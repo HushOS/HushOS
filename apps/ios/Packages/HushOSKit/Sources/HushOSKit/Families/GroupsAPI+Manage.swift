@@ -80,10 +80,11 @@ struct KeySealView: Decodable {
 
 /*
  * The family-write level this build speaks (`HushOS-Group-Write`, the web's GROUP_WRITE): 3 lets in
- * someone whose signed invitation gives roles. The server refuses such an admission from an older
- * client with 426 `unsupported` ("Update HushOS to do this.").
+ * someone whose signed invitation gives roles, and the server refuses such an admission from an older
+ * client with 426 `unsupported` ("Update HushOS to do this."). 4 knows a stand-in and reads a take-over
+ * (docs/groups-design.md 3.7).
  */
-let groupWriteLevel = "3"
+let groupWriteLevel = "4"
 
 /* A roster call's or grants post's answer as it came: no answer is status 0. Thrown only for a 401. */
 public struct CallAnswer: Sendable, Equatable {

@@ -15,6 +15,7 @@ import {
     areaGrantHolds,
     groupKeySealHolds,
     parseGroupSuccession,
+    parseSuccessionOrTakeover,
     parseRoster,
     rosterEntry,
     type Roster,
@@ -72,7 +73,7 @@ import type {
 import {
     checkGroupName,
     GROUP_NAME_MAX,
-    GROUP_WRITE_PROTOCOL,
+    GROUP_WRITE_INVITED_ROLES,
     IDENTITY_PAGE,
     INVITATION_DAYS,
     MAX_GRANTS_PER_CALL,
@@ -1717,6 +1718,11 @@ export async function getRosters(
     userId: string,
     groupId: string,
     query: { after?: number; limit?: number },
+    /*
+     * Whether the client reads a take-over (GROUP_WRITE_TAKEOVER): one that doesn't would refuse the
+     * whole list and say it couldn't check the family, so it is told to update instead.
+     */
+    { readsTakeovers = true }: { readsTakeovers?: boolean } = {},
 ) {
     const found = await membershipOf(groupId, userId, 'accepted');
     const page = await groupsRepository.listRosters(groupId, {
@@ -1725,6 +1731,11 @@ export async function getRosters(
         maxBytes: ROSTER_PAGE_BYTES,
     });
     const successions = await groupsRepository.listSuccessions(groupId);
+    if (
+        !readsTakeovers &&
+        successions.some((row) => parseSuccessionOrTakeover(row.statement).takeover)
+    )
+        throw new GroupError('unsupported', 'Reload the page to update HushOS.', 426);
     const signerKeys = Object.fromEntries(
         [...page.rosters, ...successions].map((row) => [
             sha(row.signerMlDsaPublicKey),
@@ -2305,7 +2316,7 @@ export async function admit(
      */
     await membershipOf(groupId, userId, 'members');
     if (
-        (groupWrites ?? 0) < GROUP_WRITE_PROTOCOL &&
+        (groupWrites ?? 0) < GROUP_WRITE_INVITED_ROLES &&
         (await groupsRepository.signedInvitationRoles(groupId, targetId)).length > 0
     )
         throw new GroupError('unsupported', 'Update HushOS to let them in.', 426);
