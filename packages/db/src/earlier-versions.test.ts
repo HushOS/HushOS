@@ -199,6 +199,7 @@ describe('how long a drive keeps the monthly ones', () => {
         known: true,
         live: false,
         endedAt: null,
+        open: false,
         space: null,
         ended: [],
         goneAt: null,
@@ -236,6 +237,10 @@ describe('how long a drive keeps the monthly ones', () => {
             keep: '10 years',
             goneAt: NOW,
         });
+        // Told, and somebody pays late for the one that ended: nothing goes until it is known what comes of it.
+        const told = { ...drive, ...again, endedAt: NOW - 300 * DAY };
+        expect(timeOf(told).keep).toBe('30 days');
+        expect(letGoAt({ ...told, open: true })).toBeNull();
         // One that billing says runs a while yet, though it gives nothing: 30 days from there.
         expect(letGoAt({ ...drive, ...again, endedAt: NOW + DAY })).toBe(NOW + 31 * DAY);
     });
@@ -247,6 +252,8 @@ describe('how long a drive keeps the monthly ones', () => {
         expect(owes({ ...ended, goneAt: NOW - 4 * DAY })).toBe(true);
         expect(owes({ ...ended, goneAt: NOW - 4 * DAY, toldAt: NOW - 3 * DAY })).toBe(false);
         expect(owes({ ...ended, live: true })).toBe(false);
+        // It ran out, and its subscription isn't over.
+        expect(owes({ ...ended, open: true })).toBe(false);
         expect(owes({ ...ended, goneAt: NOW - 4 * DAY, known: false })).toBe(false);
     });
 

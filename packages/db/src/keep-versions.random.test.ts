@@ -21,6 +21,7 @@ vi.mock('@hushos/env/billing', async (importOriginal) => ({
 import { setClock, startClock, stopClock } from '../test/clock';
 import { closeDatabase, createTestFamily, holdOwnWorkspace, resetDatabase } from '../test/helpers';
 import {
+    billingHears,
     currentOf,
     earlierOf,
     familyPays,
@@ -38,17 +39,18 @@ import { db } from './client';
 import * as drive from './drive';
 import { setVersionTime } from './earlier-versions';
 import { makeRoom } from './make-room';
-import { driveObjects, driveUploads, workspaceStorage } from './schema';
+import { driveObjects, driveUploads, driveVersionSettings, workspaceStorage } from './schema';
 import { tellOfEndedPlans, type VersionNotice } from './version-notices';
 
 /*
  * What happens to a file in any order: saves by two people, restores of both kinds, versions deleted by hand, the
  * time chosen, plans that end by themselves or as billing ends them, also while the worker is at it, and that come
- * back, the email about that, which goes out late or not at all for a while, the setting turned on and off between two saves and in the middle of one, and a worker that comes when it
- * does; and in a drive or a family's pool that is full, other files that come and go, what each upload is told, and
- * room made for them. After each step the versions that are left are held against the table of
- * docs/version-history-design.md section 1, written here a second time in the plainest way and from nothing of the
- * code it checks: what must be there is, what must be gone is.
+ * back, billing that hears of an end late, the email about it, which goes out late or not at all for a while, the
+ * setting turned on and off between two saves and in the middle of one, and a worker that comes when it does; and in
+ * a drive or a family's pool that is full, other files that come and go, what each upload is told, and room made for
+ * them. After each step the versions that are left are held against the table of docs/version-history-design.md
+ * section 1, written here a second time in the plainest way and from nothing of the code it checks: what must be there
+ * is, what must be gone is.
  *
  * KEEP_VERSIONS_RUNS=2000 for a long run, KEEP_VERSIONS_SEED for the first of its seeds.
  */
@@ -235,10 +237,12 @@ async function run(seed: number, kind: Kind, steps: number) {
     /* Whether its first payment is in, without which it gives no space. */
     let paid = true;
     let everPaid = false;
+    /* Whether billing has heard that it ended, where it did by itself: nobody is told before. */
+    let heard = false;
     const pays = (to: { until: Date; quotaBytes: bigint; unpaid: boolean } | null) =>
         own ? personPays(first.userId, to) : familyPays(groupId, to);
     async function plan(to: number, isPaid = true) {
-        [until, paid] = [to, isPaid];
+        [until, paid, heard] = [to, isPaid, false];
         everPaid ||= isPaid;
         await pays({ until: new Date(to), quotaBytes: share * 10n, unpaid: !paid });
     }
@@ -598,11 +602,13 @@ async function run(seed: number, kind: Kind, steps: number) {
             // Billing hears that it ended, or there is one again, which ends by itself where nobody says more.
             if (until === null && below(3)) return;
             if (planned() && below(2)) {
-                until = now;
+                [until, heard] = [now, true];
                 log.push('plan ended');
                 await pays(null);
             } else {
-                await plan(now + (1 + below(900)) * DAY, own || below(3) > 0);
+                // One of a few days ends by itself before anything else is said of it.
+                const lasts = (1 + below(pick([10, 900]))) * DAY;
+                await plan(now + lasts, own || below(3) > 0);
                 log.push(`plan until ${new Date(until!).toISOString()}, paid ${paid}`);
             }
             told = null;
@@ -665,6 +671,10 @@ async function run(seed: number, kind: Kind, steps: number) {
         },
         async mail() {
             const down = !below(3);
+            if (!planned() && below(2)) {
+                await billingHears();
+                heard = true;
+            }
             const out: VersionNotice[] = [];
             const done = await tellOfEndedPlans({
                 send: async (notice) => {
@@ -674,15 +684,25 @@ async function run(seed: number, kind: Kind, steps: number) {
             });
             log.push(`mail: ${down ? 'down' : done.sent}, told ${told}`);
             const said = `seed ${seed}, ${kind}:\n${log.slice(-12).join('\n')}`;
-            const owes = until !== null && !planned() && told === null;
-            // Only what a file that keeps more has can go.
-            const any = past.some((v) => v.counted);
+            const owes = until !== null && !planned() && heard && told === null;
+            // Only what a file that keeps more has can go, and what was chosen may be no longer than without a plan.
+            const { least, most } = stays();
+            const any = past.some((v) => v.counted) && most !== '30 days';
+            const some = any && least !== '30 days';
             if (owes && !any) told = now;
             // One that failed is tried again later, and a new end is told from the first.
             else if (owes && out.length) told = now;
             else expect(out, said).toEqual([]);
-            if (owes && any && !down && !failedOnce) expect(out, said).toHaveLength(1);
-            failedOnce = owes && any && !out.length;
+            if (owes && some && !down && !failedOnce) expect(out, said).toHaveLength(1);
+            // Changed twice within a day, either may count: then it says itself which did.
+            if (owes && any && !some && !out.length) {
+                const its = own
+                    ? eq(driveVersionSettings.workspaceId, workspaceId)
+                    : eq(driveVersionSettings.groupId, groupId);
+                const [row] = await db.select().from(driveVersionSettings).where(its);
+                if (row?.toldAt) told = now;
+            }
+            failedOnce = owes && told === null;
             for (const { deletedFrom } of out) {
                 const named = deletedFrom.getTime() - now;
                 expect(named, said).toBeGreaterThanOrEqual(30 * DAY);
@@ -709,7 +729,7 @@ async function run(seed: number, kind: Kind, steps: number) {
                 met = await waited(() => over);
                 await pays(null);
             });
-            [until, told] = [now, null];
+            [until, told, heard] = [now, null, true];
             // It had nothing to ask of the drive, and was gone before the plan was.
             await (met ? judged(work!) : check([]));
         },

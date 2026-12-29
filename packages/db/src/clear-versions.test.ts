@@ -27,6 +27,7 @@ import {
 } from '../test/helpers';
 import {
     ago,
+    billingHears,
     currentOf,
     earlierOf,
     familyPays,
@@ -89,8 +90,9 @@ afterAll(async () => {
     await closeDatabase();
 });
 
-/* The worker's two jobs: whoever is owed an email gets it (version-notices.test.ts), then what may go does. */
+/* Billing's delivery and the worker's two jobs: whoever is owed an email gets it (version-notices.test.ts), then what may go does. */
 const clear = async () => {
+    await billingHears();
     await tellOfEndedPlans({ send: async () => {} });
     const { purged, failed } = await clearEarlierVersions(60_000);
     expect(failed).toBe(0);

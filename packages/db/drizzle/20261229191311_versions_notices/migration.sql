@@ -14,10 +14,12 @@ CREATE TABLE "drive_version_notices" (
 	"gone_at" timestamp with time zone NOT NULL,
 	"next_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"failures" integer DEFAULT 0 NOT NULL,
+	"refused" integer DEFAULT 0 NOT NULL,
 	"failed_at" timestamp with time zone,
+	"last_failed_at" timestamp with time zone,
 	"sent_at" timestamp with time zone,
 	CONSTRAINT "drive_version_notices_once" UNIQUE("setting_id","user_id","gone_at"),
-	CONSTRAINT "drive_version_notices_valid" CHECK (("failures" = 0) = ("failed_at" is null))
+	CONSTRAINT "drive_version_notices_valid" CHECK (("failures" = 0) = ("failed_at" is null) and ("failures" = 0) = ("last_failed_at" is null) and "refused" between 0 and "failures")
 );
 --> statement-breakpoint
 ALTER TABLE "drive_version_settings" ADD COLUMN "told_at" timestamp with time zone;--> statement-breakpoint

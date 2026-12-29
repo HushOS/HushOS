@@ -144,7 +144,11 @@ export const driveVersionNotices = pgTable(
         // When it may be tried (again). A run that takes it puts this off, and no other takes it meanwhile.
         nextAt: timestamp('next_at', { withTimezone: true }).notNull().defaultNow(),
         failures: integer().notNull().default(0),
+        // Of those, how many count against the address: the provider had taken another of these emails since the last.
+        refused: integer().notNull().default(0),
+        // The first failure, and the last.
         failedAt: timestamp('failed_at', { withTimezone: true }),
+        lastFailedAt: timestamp('last_failed_at', { withTimezone: true }),
         // When the provider had it.
         sentAt: timestamp('sent_at', { withTimezone: true }),
     },
@@ -155,7 +159,7 @@ export const driveVersionNotices = pgTable(
             .where(sql`sent_at is null`),
         check(
             'drive_version_notices_valid',
-            sql`(${table.failures} = 0) = (${table.failedAt} is null)`,
+            sql`(${table.failures} = 0) = (${table.failedAt} is null) and (${table.failures} = 0) = (${table.lastFailedAt} is null) and ${table.refused} between 0 and ${table.failures}`,
         ),
     ],
 );

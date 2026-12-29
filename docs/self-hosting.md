@@ -166,7 +166,7 @@ Without the email settings:
 - The plan is still set to end.
 - The worker logs `Plan ending email not sent` or `Family dissolved emails not sent` each time it tries.
 - The dissolved family emails wait a week for settings that work, then are left unsent.
-- No older version is deleted because a plan ended, however long that takes. The worker logs `Emails about older versions not sent` once a day while somebody is to be told.
+- No older version is deleted because a plan ended, however long that takes. The worker logs `Emails about older versions not sent` once a day while somebody is to be told. The same goes for `EMAIL_ADAPTER=log`, which sends nobody anything.
 
 `compose.yaml` passes them to both services.
 
@@ -1828,7 +1828,8 @@ A file has one earlier version, for 30 days. With `DRIVE_KEEP_VERSIONS_ENABLED=t
 - **How long the monthly ones stay** is chosen for each drive: 30 days, a year or ten. In a family any manager chooses for all of its folders. No screen offers it yet.
 - **`A drive’s storage was counted wrongly and is set right.`** in a log is an error in HushOS, not in your setup. No version was deleted by the wrong number. Please report it.
 - **What there is at most:** 1,000 earlier versions of a file. On a server with billing, 30 days is all without a plan, and with one a file's earlier versions take a tenth of the drive's space or 50 GB, whichever is less. A server without billing goes by the rules of a plan: a year, a tenth and 50 GB. The newest earlier version always stays, and so do those that are protected, such as one that somebody else saved over, for 30 days.
-- **When a plan ends** (servers with billing), nothing is deleted for it until the worker has emailed the person, or every manager of the family, and 30 days have gone by. So the worker needs [its email settings](#settings). The job is `drive.version-notices`, every fifteen minutes. An address that refuses mail for a week counts as told, but only while others get theirs.
+- **When a plan ends** (servers with billing), nothing is deleted for it until the worker has emailed the person, or every manager of the family, and 30 days have gone by. So the worker needs [its email settings](#settings). The job is `drive.version-notices`, every fifteen minutes. An address that takes no mail counts as told after a week, but only if others got theirs between its failures. Where few of these are sent that can take very long, and nothing is deleted until then.
+- **A plan that isn't over yet** is waited for: nobody is told and nothing is deleted while Polar has the subscription as `past_due`, `unpaid`, `incomplete` or `paused`. `unpaid` and `paused` can stay so until the person does something, or you end the subscription in Polar.
 - **An app that doesn't say which key a new version is under** is refused (426, "Update HushOS to save this."). Every app from 2.0.0 on says so.
 - **If it is turned off again,** files that kept more versions go on doing so. Every other file has one earlier version again.
 - **If you go back to an earlier release anyway,** the database doesn't let it delete the versions such a file has kept. Until you go forward again nobody can save over the file or delete it for good there, and that release's clean-up of old versions and of the Trash fails (500, and errors in the worker's log). Nothing is lost.

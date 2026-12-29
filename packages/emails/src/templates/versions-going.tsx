@@ -64,12 +64,12 @@ export default function VersionsGoing({
             ? [
                   'Your files are now on the free plan. There, an older version of a file stays for 30 days, or less when new files need the space.',
                   `Versions older than that are deleted from ${deletedFrom} and can’t be restored. Your files themselves stay.`,
-                  'To keep an older version, download or restore it before then. With a paid plan again by then, they stay.',
+                  'To keep an older version, download or restore it before then. With a paid plan again by then, nothing changes.',
               ]
             : [
                   'Your family no longer has a plan. Without one, an older version of a file in the family’s folders stays for 30 days.',
                   `Versions older than that are deleted from ${deletedFrom} and can’t be restored. The files themselves stay.`,
-                  'To keep an older version, download or restore it before then. If the family has a plan again by then, they stay.',
+                  'To keep an older version, download or restore it before then. If the family has a plan again by then, nothing changes.',
               ];
     return (
         <Html lang="en">

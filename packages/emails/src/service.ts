@@ -99,6 +99,16 @@ function createEmailAdapter(): EmailAdapter {
 
 let adapter: EmailAdapter | undefined;
 
+/*
+ * Throws when the settings can't send anybody a mail, for a job that must know it before it begins. The log of a
+ * server that people use reaches none of them either.
+ */
+export function checkEmailSettings() {
+    if (emailEnv.EMAIL_ADAPTER === 'log' && process.env.NODE_ENV === 'production')
+        throw new Error('EMAIL_ADAPTER=log sends no mail.');
+    validateEmailAdapter();
+}
+
 function escapeHtml(value: string) {
     return value
         .replaceAll('&', '&amp;')

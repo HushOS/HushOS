@@ -6,7 +6,8 @@ import { failed } from './failed';
 /* Loaded with the first run and not with the worker, which starts without email settings too (jobs/groups.ts). */
 async function versionsMail() {
     try {
-        const { sendVersionsGoing } = await import('@hushos/emails/server');
+        const { checkEmailSettings, sendVersionsGoing } = await import('@hushos/emails/server');
+        checkEmailSettings();
         const { appEnv } = await import('@hushos/env/app');
         return (notice: versionNoticesRepository.VersionNotice) =>
             sendVersionsGoing(notice.email, {
@@ -45,7 +46,7 @@ export async function driveVersionNotices(job: Job<unknown>) {
             saidUnsent = Date.now();
             event.set(mail);
             event.warn(
-                'Emails about older versions not sent: the worker has no email or APP_ORIGIN settings. No version is deleted before they are',
+                'Emails about older versions not sent: check the worker’s APP_ORIGIN and email settings, of which EMAIL_ADAPTER=log sends none. No version is deleted before they are',
             );
         }
         return done;

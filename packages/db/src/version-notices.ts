@@ -37,11 +37,12 @@ const AGAIN = ['15 minutes', '1 hour', '4 hours', '1 day'] as const;
 /* A run stops after so many: the provider is down, or takes nothing. */
 const FAILURES_PER_RUN = 3;
 /*
- * When an address counts as one that can't be told: tried for a week, this often at least, and only if the provider has
- * taken another of these emails since the first failure. Otherwise it isn't the address, and nothing goes.
+ * When an address counts as one that can't be told: a week after the first failure, with so many that count against
+ * it. One does only if the provider has taken another of these emails since the one before. So however long the
+ * provider is away, it says nothing of an address, and where few of these are sent nothing goes for a long time.
  */
 const TRIED_FOR = sql`interval '7 days'`;
-const TRIED_TIMES = 7;
+const REFUSALS = 3;
 
 export type VersionNotice = {
     kind: 'own' | 'family';
@@ -113,8 +114,9 @@ async function endedPlans(from: string, upTo: string) {
 
 /*
  * Writes down a plan that is gone, or back, for all the setting stands for, and who is to be told of it. Told is when
- * each of them has been, or can't be; or at once where no earlier version is there that could go. That is asked with
- * all of a family's folders locked, so no save makes one in between, and one made later has 30 days of its own.
+ * each of them has been, or can't be; or at once where no earlier version would go for it: none is there, or 30 days
+ * is all that was chosen, in which every one that is there goes by that. It is asked with all of a family's folders
+ * locked, so no save makes one in between, and one made later has 30 days of its own.
  */
 async function settle(workspaceId: string) {
     await db.transaction(async (tx) => {
@@ -155,7 +157,7 @@ async function settle(workspaceId: string) {
                         eq(driveVersionSettings.planGoneAt, row.planGoneAt!),
                     ),
                 );
-        if (!rows[0]!.marked) {
+        if (!rows[0]!.marked || timeOf(plan).keep === '30 days') {
             await told();
             return;
         }
@@ -189,9 +191,8 @@ async function settle(workspaceId: string) {
 }
 /* Whether an email is out, or can't be. */
 const done = sql`(${driveVersionNotices.sentAt} is not null
-    or (${driveVersionNotices.failures} >= ${TRIED_TIMES}
-        and ${driveVersionNotices.failedAt} <= clock_timestamp() - ${TRIED_FOR}
-        and exists (select 1 from drive_version_notices taken where taken.sent_at > ${driveVersionNotices.failedAt})))`;
+    or (${driveVersionNotices.refused} >= ${REFUSALS}
+        and ${driveVersionNotices.failedAt} <= clock_timestamp() - ${TRIED_FOR}))`;
 
 /* The owner of a drive, or whoever manages the family now. */
 async function whoIsTold(
@@ -253,7 +254,11 @@ async function sendDue(
                 .update(driveVersionNotices)
                 .set({
                     failures: mine.failures + 1,
+                    refused: sql`drive_version_notices.refused + exists (
+                        select 1 from drive_version_notices taken
+                        where taken.sent_at > drive_version_notices.last_failed_at)::int`,
                     failedAt: sql`coalesce(${driveVersionNotices.failedAt}, clock_timestamp())`,
+                    lastFailedAt: sql`clock_timestamp()`,
                     nextAt: sql`clock_timestamp() + ${wait}::interval`,
                 })
                 .where(its);

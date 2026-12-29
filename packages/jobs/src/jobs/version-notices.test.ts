@@ -51,13 +51,13 @@ test.each([
     [
         'own',
         'Older versions of your files will be deleted from 28 January 2027 · HushOS',
-        'With a paid plan again by then, they stay.',
+        'With a paid plan again by then, nothing changes.',
         'Every manager',
     ],
     [
         'family',
         'Older versions in your family’s folders will be deleted from 28 January 2027 · HushOS',
-        'If the family has a plan again by then, they stay.',
+        'If the family has a plan again by then, nothing changes.',
         'free plan',
     ],
 ] as const)(
@@ -79,6 +79,17 @@ test.each([
         expect(text).not.toContain('{{');
     },
 );
+
+test('the log of a server that people use sends nobody any: they are still to be told', async () => {
+    settings(true);
+    vi.stubEnv('NODE_ENV', 'production');
+    owed.push({ kind: 'own', email: 'ana@example.test', deletedFrom: new Date() });
+    await run();
+    const said = lines.join('\n');
+    expect(said).not.toContain('ana@example.test');
+    expect(said).toContain('Emails about older versions not sent');
+    expect(owed).toHaveLength(1);
+});
 
 test('without email settings it says so once a day, and only while somebody is to be told', async () => {
     settings(false);
