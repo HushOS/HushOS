@@ -74,6 +74,7 @@ import {
     createDraftWriter,
     drafts,
     draftWhen,
+    answerLate,
     lookUpDraft,
     savesSettled,
     type DraftOwner,
@@ -651,6 +652,12 @@ export function TextEditor({
      * draft not yet read.
      */
     const draftPending = useRef<string | null>(null);
+    /* Settled once the first text is on screen: a lookup may answer after its wait and before that. */
+    const [onScreen] = useState(() => {
+        let told = () => {};
+        const shown = new Promise<void>((resolve) => (told = resolve));
+        return { shown, told };
+    });
     /*
      * The version the session's text was first read from (what a copy is signed from), and whether
      * it is the version read now: a draft restored from another version can't be checked, and its
@@ -802,60 +809,56 @@ export function TextEditor({
                     void store.remove(place, stored.owner).catch(() => {});
                     return null;
                 };
-                if (text.editable && !draftAsked.current && place) {
-                    draftAsked.current = true;
-                    const looked = await lookUpDraft(store, place);
-                    if (!still()) return;
-                    if (looked.status === 'answered')
-                        found = offerFor(looked.stored, text.text, versionId);
-                    else if (looked.status === 'waiting') waiting = looked.later;
-                    else unread = true;
-                }
-                if (text.editable) textSource.current = { versionId, known: true };
-                // Nothing is written to this file's slot until its draft has been read.
-                draftPending.current =
-                    (waiting !== null || unread) && place ? slotKey(place) : null;
-                if (unread) setDraftNotKept(true);
-                if (waiting && text.editable && place) {
+                // Answered late: weighed against the text and version open then (typing, a save or a
+                // copy may have come meanwhile), and offered only while this very file is still the one
+                // being written, opened as it was.
+                const answered = (later: Promise<StoredDraft | null>, asked: DraftPlace) => {
                     const openedAt = opening.current;
-                    // Answered late: weighed against the text and version open now (typing, a save
-                    // or a copy may have come meanwhile), and offered only while this very file is
-                    // still the one being written, opened as it was (not Open theirs since).
-                    void waiting.then(
-                        async (stored) => {
-                            // A save or a copy on its way settles first: what it changes (the version
-                            // the text is from, the file being written) is what the answer is weighed
-                            // against.
-                            await savesSettled(() => pending.current?.done ?? null);
-                            if (!mounted.current || deviceSession.generation() !== account0) return;
-                            const { file: writing, startedFrom } = target.current;
-                            const sameFile =
-                                writing.id === place.nodeId &&
-                                writing.workspaceId === place.workspaceId;
-                            // Another file now: nothing will write over this one's slot from here.
-                            if (!sameFile) {
-                                draftPending.current = null;
-                                return;
-                            }
-                            // Reopened (Open theirs): left unread, and still never written over.
-                            if (opening.current !== openedAt || !saved.current) return;
+                    void answerLate(later, {
+                        shown: onScreen.shown,
+                        settled: () => savesSettled(() => pending.current?.done ?? null),
+                        editor: () => {
+                            if (!mounted.current || deviceSession.generation() !== account0)
+                                return 'gone';
+                            const { file: writing } = target.current;
+                            if (
+                                writing.id !== asked.nodeId ||
+                                writing.workspaceId !== asked.workspaceId
+                            )
+                                return 'elsewhere';
+                            return opening.current === openedAt ? 'open' : 'reopened';
+                        },
+                        weigh: (stored) =>
+                            offerFor(stored, saved.current!.toString(), target.current.startedFrom),
+                        offer: (late) => {
                             draftPending.current = null;
-                            const late = offerFor(stored, saved.current.toString(), startedFrom);
-                            if (!late) {
-                                // Writes resume: text typed while it was read is kept from here.
-                                if (dirtyNow.current) writer.current?.changed();
-                                return;
-                            }
                             setOffer(late);
                             view.current?.dispatch({
                                 effects: editability.current.reconfigure(fixed(false)),
                             });
                         },
-                        () => {
-                            if (mounted.current) setDraftNotKept(true);
+                        resume: () => {
+                            draftPending.current = null;
+                            // Text typed while it was read is kept from here.
+                            if (dirtyNow.current) writer.current?.changed();
                         },
-                    );
+                        said: setDraftNotKept,
+                    });
+                };
+                const ask = text.editable && !draftAsked.current ? place : null;
+                if (ask && text.editable) {
+                    const looked = await lookUpDraft(store, ask);
+                    if (!still()) return;
+                    if (looked.status === 'answered') {
+                        try {
+                            found = offerFor(looked.stored, text.text, versionId);
+                        } catch {
+                            unread = true;
+                        }
+                    } else if (looked.status === 'waiting') waiting = looked.later;
+                    else unread = true;
                 }
+                if (text.editable) textSource.current = { versionId, known: true };
                 target.current = openedTarget(file);
                 // A table opens on the Table tab when it is named as one, on Text when found by reading it.
                 const tabled = text.editable
@@ -878,6 +881,14 @@ export function TextEditor({
                 setTextFormat(text.editable ? text.format : null);
                 setMarkdown(previewKindOf(file.name, file.metadata?.mime) === 'markdown');
                 onRead(file.currentVersion?.id ?? null, file);
+                if (ask) {
+                    // Only now: a read given up on the way here looks for the draft again.
+                    draftAsked.current = true;
+                    // Nothing is written to this file's slot until its draft has been read.
+                    draftPending.current = waiting || unread ? slotKey(ask) : null;
+                    if (unread) setDraftNotKept(true);
+                    if (waiting) answered(waiting, ask);
+                }
                 if (found) setOffer(found);
                 setPhase(
                     text.editable
@@ -892,7 +903,7 @@ export function TextEditor({
             active = false;
             void reader?.close();
         };
-    }, [loadFrom, attempt, beside, onTarget, onRead, setOffer, store]);
+    }, [loadFrom, attempt, beside, onTarget, onRead, setOffer, store, onScreen]);
 
     /* Read when the editor closes: the offer still up, and whether the person chose to leave. */
     const offerShown = useCallback(() => offerNow.current !== null, []);
@@ -1035,6 +1046,7 @@ export function TextEditor({
         editableNow.current = editable;
         setSourceView(made);
         saved.current = made.state.doc;
+        onScreen.told();
         markDirty(false);
         setEdits((count) => count + 1);
         // The language comes in after the text shows, then colours it.
@@ -1054,7 +1066,7 @@ export function TextEditor({
             setSourceView((shown) => (shown === made ? null : shown));
             saved.current = null;
         };
-    }, [shownText, editable, language, loadFrom.name, markDirty]);
+    }, [shownText, editable, language, loadFrom.name, markDirty, onScreen]);
 
     // The structured-text check, a moment after typing stops, off the main thread (lib/editor/text-check.ts).
     // It never stops a save; a newer edit or a close ends a check still running, worker and all.

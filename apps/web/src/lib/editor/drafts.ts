@@ -407,6 +407,73 @@ export async function savesSettled(inFlight: () => Promise<unknown> | null) {
     for (let running = inFlight(); running; running = inFlight()) await running.catch(() => {});
 }
 
+/* Where a late answer finds its editor: `reopened` by Open theirs, `elsewhere` once a copy took the text to another file. */
+export type LateEditor = 'gone' | 'elsewhere' | 'reopened' | 'open';
+/*
+ * What a lookup that outlasted its wait comes to, once the first text is on screen (`shown`): an answer
+ * that comes before it has nothing to be weighed against yet. Until then nothing is written over the
+ * file's draft, so there is one way out for each end, and none without: the draft offered (`offer`),
+ * nothing left unread and writes going on (`resume`), or the draft left where it is and what is typed
+ * said not to be kept (`said`). That is said too of an answer still out `LATE_SAID_AFTER_MS` after the
+ * text came, and taken back once it is in. An editor that is gone has no end to take.
+ */
+export const LATE_SAID_AFTER_MS = 10_000;
+export async function answerLate<Offer>(
+    later: Promise<StoredDraft | null>,
+    at: {
+        shown: Promise<void>;
+        /* A save or a copy on its way: what it changes is what the answer is weighed against. */
+        settled: () => Promise<void>;
+        editor: () => LateEditor;
+        /* Against the text and version open now; null when there is nothing to offer. */
+        weigh: (stored: StoredDraft | null) => Offer | null;
+        offer: (offer: Offer) => void;
+        resume: () => void;
+        said: (notKept: boolean) => void;
+    },
+) {
+    let waits = true;
+    let told = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const say = (notKept: boolean) => {
+        if (told === notKept) return;
+        told = notKept;
+        at.said(notKept);
+    };
+    void at.shown.then(() => {
+        if (!waits) return;
+        timer = setTimeout(() => {
+            const editor = at.editor();
+            if (editor === 'open' || editor === 'reopened') say(true);
+        }, LATE_SAID_AFTER_MS);
+    });
+    const resume = () => {
+        say(false);
+        at.resume();
+    };
+    try {
+        const stored = await later;
+        await at.shown;
+        await at.settled();
+        const editor = at.editor();
+        if (editor === 'gone') return;
+        if (editor === 'elsewhere') return resume();
+        // Left for the next time the file is opened: the person has just let this session's text go.
+        if (editor === 'reopened') return stored ? say(true) : resume();
+        const offer = at.weigh(stored);
+        if (!offer) return resume();
+        say(false);
+        at.offer(offer);
+    } catch {
+        const editor = at.editor();
+        if (editor === 'elsewhere') resume();
+        else if (editor !== 'gone') say(true);
+    } finally {
+        waits = false;
+        clearTimeout(timer);
+    }
+}
+
 /* About two seconds after a change, and no more often while typing. */
 export const DRAFT_WRITE_DELAY_MS = 2_000;
 
