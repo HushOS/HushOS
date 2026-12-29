@@ -36,6 +36,7 @@ import {
     workspaceGrantsResponse,
     fileReportResponse,
     foldersResponse,
+    formerWritersResponse,
     copiesCheckedResponse,
     keptConfirmedResponse,
     keptResponse,
@@ -342,6 +343,20 @@ const upgraded = {
         newKemPublicKey: b64(1568),
         signature: b64(8000),
     },
+};
+// The keys someone replaced by hand before that upgrade: such a link has no kind.
+const replaced = {
+    oldKeyVersion: 1,
+    newKeyVersion: 2,
+    oldEncryptionPublicKey: b64(32, 11),
+    oldSigningPublicKey: b64(32, 12),
+    oldMlDsaPublicKey: b64(1952, 11),
+    newEncryptionPublicKey: b64(32, 9),
+    newSigningPublicKey: b64(32, 8),
+    newMlDsaPublicKey: b64(1952, 9),
+    newKemPublicKey: b64(1184),
+    signature: b64(3373),
+    consent: null,
 };
 // Not yet upgraded: no ML-DSA key, no statement, and the oldest have no KEM key either.
 const identityV1 = {
@@ -1395,6 +1410,21 @@ const cases: Record<string, Case> = {
         stray: (v) => [...v.batches, ...v.records],
         required: ['two', (v) => delete v.records[0].batch],
     },
+    'POST /drive/workspaces/:id/former-writers': {
+        schema: formerWritersResponse,
+        samples: {
+            // One who replaced their keys by hand and then upgraded.
+            two: {
+                people: [
+                    { id: owner, ...identityV3, links: [replaced, upgraded.upgrade] },
+                    { id: editor, ...identityV2, links: [] },
+                ],
+            } satisfies Reply<typeof drive.formerWriters>,
+            none: { people: [] } satisfies Reply<typeof drive.formerWriters>,
+        },
+        stray: (v) => [...v.people, ...v.people.flatMap((person: any) => person.links)],
+        required: ['two', (v) => delete v.people[0].keyVersion],
+    },
     'POST /drive/workspaces/:id/root': {
         schema: rootResponse,
         samples: {
@@ -2021,6 +2051,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/workspaces/:id/epochs': epochsResponse,
     'GET /api/drive/workspaces/:id/rekeys': rekeysDueResponse,
     'POST /api/drive/workspaces/:id/signature-halves': signatureHalvesResponse,
+    'POST /api/drive/workspaces/:id/former-writers': formerWritersResponse,
     'GET /api/drive/workspaces/:id/grants': workspaceGrantsResponse,
     'POST /api/drive/workspaces/:id/root': rootResponse,
     'POST /api/drive/folders': foldersResponse,

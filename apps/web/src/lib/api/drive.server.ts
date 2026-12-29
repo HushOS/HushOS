@@ -79,6 +79,7 @@ import {
     workspaceGrantsResponse,
     fileReportResponse,
     foldersResponse,
+    formerWritersResponse,
     copiesCheckedResponse,
     keptConfirmedResponse,
     replacedConfirmedResponse,
@@ -367,6 +368,25 @@ export const driveApi = new Elysia()
                 },
                 async ({ user, params, body }) =>
                     drive.signatureHalves(user.id, params.id, body.ids),
+            )
+            // Whom records this account can open name although their account is gone: up to 64 records at a time.
+            .post(
+                '/drive/workspaces/:id/former-writers',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({
+                        nodeIds: t.Array(uuidSchema, { maxItems: 64 }),
+                        versionIds: t.Array(uuidSchema, { maxItems: 64 }),
+                    }),
+                    response: { 200: formerWritersResponse },
+                },
+                async ({ user, params, body }) =>
+                    drive.formerWriters(
+                        user.id,
+                        params.id,
+                        body,
+                        storageEnv.DRIVE_PAST_KEYS_ENABLED,
+                    ),
             )
             .post(
                 '/drive/workspaces/:id/root',

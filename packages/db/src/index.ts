@@ -46,4 +46,5 @@ export { APP_TABLES, LATEST_MIGRATION, missingTablePrivileges, schemaState } fro
 export type { SchemaState } from './readiness';
 export * as notificationsRepository from './notifications';
 export * as familySharesRepository from './family-shares';
+export * as formerWritersRepository from './former-writers';
 export * as keptRepository from './kept-repair';

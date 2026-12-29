@@ -42,6 +42,7 @@ import {
     hasPastKeys,
     countRead,
     historyWork,
+    listSigners,
     keepReplacedHistory,
     planRing,
     previousEntriesBack,
@@ -345,6 +346,18 @@ const changedAlready = (
         nodes.flatMap(({ id, prevKeyEnvelope, prevKeyEpoch }) =>
             prevKeyEnvelope && prevKeyEpoch !== null ? [[id, prevKeyEpoch]] : [],
         ),
+    );
+/* The same, of those among `ids`. */
+const changedOf = async (tx: Tx, ids: string[]) =>
+    changedAlready(
+        await tx
+            .select({
+                id: driveNodes.id,
+                prevKeyEnvelope: driveNodes.prevKeyEnvelope,
+                prevKeyEpoch: driveNodes.prevKeyEpoch,
+            })
+            .from(driveNodes)
+            .where(inArray(driveNodes.id, ids)),
     );
 async function workNodes(
     tx: Tx,
@@ -693,17 +706,7 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
 async function withinVersions(tx: Tx, rows: SubtreeRow[], most: number, pastKeys?: PastKeys) {
     if (!rows.length) return rows;
     const ids = rows.map((row) => row.id);
-    const nodes = pastKeys
-        ? await tx
-              .select({
-                  id: driveNodes.id,
-                  prevKeyEnvelope: driveNodes.prevKeyEnvelope,
-                  prevKeyEpoch: driveNodes.prevKeyEpoch,
-              })
-              .from(driveNodes)
-              .where(inArray(driveNodes.id, ids))
-        : null;
-    const read = await countRead(tx, ids, nodes && changedAlready(nodes));
+    const read = await countRead(tx, ids, pastKeys ? await changedOf(tx, ids) : null);
     let sum = 0;
     const past = rows.findIndex((row) => (sum += read.get(row.id) ?? 0) > most);
     return past === -1 ? rows : rows.slice(0, Math.max(past, 1));
@@ -727,9 +730,52 @@ function nameBefore(node: typeof driveNodes.$inferSelect) {
 }
 
 /*
+ * Those of the items the change on `rootId` covers: one outside it, or frozen, is left out, but for `thawed`, which it
+ * was started for. In the order asked, each once.
+ */
+async function coveredItems(
+    tx: Tx,
+    input: { workspaceId: string; rootId: string; itemIds: readonly string[] },
+    thawed: string | null = null,
+) {
+    const ids = [...new Set(input.itemIds.map((id) => id.toLowerCase()))];
+    const walks = await walkAll(tx, ids);
+    const rows: SubtreeRow[] = [];
+    for (const id of ids) {
+        const chain = walks.get(id) ?? null;
+        if (!changeable(chain, input.workspaceId)) continue;
+        const inside =
+            id === input.rootId || chain.ancestors.some(({ id: above }) => above === input.rootId);
+        if (inside && !(await inFrozen(tx, id, thawed))) rows.push({ id, depth: chain.depth });
+    }
+    return rows;
+}
+/*
+ * Whoever signed what the work of the change that runs has of these items beside their records of now: the name of
+ * before it (namesBefore), and the lists of a file's past keys (historyWork).
+ */
+export async function workSigners(
+    tx: Tx,
+    input: { workspaceId: string; itemIds: readonly string[] },
+) {
+    const running = await activeRotation(tx, input.workspaceId);
+    if (!running) return [];
+    const rows = await coveredItems(
+        tx,
+        { ...input, rootId: running.nodeId },
+        running.frozen ? running.nodeId : null,
+    );
+    const ids = rows.map(({ id }) => id);
+    const names = [...(await namesBefore(tx, ids)).values()];
+    return [
+        ...names.flatMap(({ signerId, originSignerId }) => [signerId, originSignerId]),
+        ...(await listSigners(tx, ids, await changedOf(tx, ids))),
+    ];
+}
+
+/*
  * Items of a running change as its work has them, whether or not they are work: a folder a member's
- * batch gave a dead key is at the target already, and only its children are. One outside the change, or
- * frozen, is left out. In the order asked, each once.
+ * batch gave a dead key is at the target already, and only its children are.
  */
 export async function rotationItems(input: {
     workspaceId: string;
@@ -739,20 +785,9 @@ export async function rotationItems(input: {
     linkRoles?: readonly string[];
     pastKeys?: PastKeys;
 }) {
-    return db.transaction(async (tx) => {
-        const ids = [...new Set(input.itemIds.map((id) => id.toLowerCase()))];
-        const walks = await walkAll(tx, ids);
-        const rows: SubtreeRow[] = [];
-        for (const id of ids) {
-            const chain = walks.get(id) ?? null;
-            if (!changeable(chain, input.workspaceId)) continue;
-            const inside =
-                id === input.rootId ||
-                chain.ancestors.some(({ id: above }) => above === input.rootId);
-            if (inside && !(await inFrozen(tx, id))) rows.push({ id, depth: chain.depth });
-        }
-        return workNodes(tx, rows, input.linkRoles, input.pastKeys);
-    });
+    return db.transaction(async (tx) =>
+        workNodes(tx, await coveredItems(tx, input), input.linkRoles, input.pastKeys),
+    );
 }
 
 /*

@@ -62,10 +62,9 @@ export const driveNodes = pgTable(
         envelopeSuite: smallint('envelope_suite').notNull().default(1),
         // Who wrote the metadata envelope, and their Ed25519 signature over it (see
         // docs/integrity-design.md). The server checked it on write; readers check again.
-        // Null on nodes written before signatures; the signer goes with a deleted account.
-        metadataSignerId: uuid('metadata_signer').references(() => users.id, {
-            onDelete: 'set null',
-        }),
+        // Null on nodes written before signatures. No foreign key: in a family's folder the id outlives
+        // the account, elsewhere it goes with it (the triggers in the migration 20261228230500_former_writers).
+        metadataSignerId: uuid('metadata_signer'),
         metadataSignature: recordSignature('metadata_signature'),
         /*
          * A re-keyed record's origin (docs/integrity-design.md, "Re-keyed records"): the
@@ -292,8 +291,8 @@ export const fileVersions = pgTable(
         // 72 bytes under suite 1 (the key), 84 under suites 2 and 3 (the key with the sizes); null once purged.
         contentKeyEnvelope: bytea('content_key_envelope'),
         // Who sealed the content-key envelope, and their signature over the version; null
-        // before signatures and once purged.
-        signerId: uuid('signer').references(() => users.id, { onDelete: 'set null' }),
+        // before signatures and once purged. No foreign key, as on drive_nodes.
+        signerId: uuid('signer'),
         signature: recordSignature('signature'),
         // A re-keyed version's origin, as on drive_nodes: the writer's envelope (the same
         // length as the current one, so the same suite), its signer (no foreign key) and
@@ -310,8 +309,9 @@ export const fileVersions = pgTable(
         unopened: boolean().notNull().default(false),
         /*
          * Whose upload or copy this version is, set once and never by a key change, which may put
-         * another account in every column above. No foreign key, as an origin's signer. It decides who
-         * may delete the version (deletes.ts). Null: not known, so only who holds the drive may.
+         * another account in every column above. Kept or emptied with the signer when that account is
+         * deleted. It decides who may delete the version (deletes.ts). Null: not known, so only who holds
+         * the drive may.
          */
         writtenBy: uuid('written_by'),
         /*
@@ -343,6 +343,10 @@ export const fileVersions = pgTable(
         index('file_versions_signer_idx')
             .on(table.signerId)
             .where(sql`signer is not null`),
+        // Deleting an account clears its name from what it wrote without reading every version there is.
+        index('file_versions_written_by_idx')
+            .on(table.writtenBy)
+            .where(sql`written_by is not null`),
         index('file_versions_writer_link_idx')
             .on(table.writerLink)
             .where(sql`writer_link is not null`),
@@ -790,10 +794,11 @@ export const driveShares = pgTable(
  * from the keys an app may know them by. No name, no address, nothing private. A row goes once no live
  * share needs it: ended, or sealed anew by the key change a departure owes (cleanupExpired).
  *
- * `signed`: records in version 2 may name them (docs/identity-v3-design.md 4). A member list has the
- * digest of their ML-DSA-87 key and not the key, so without it nobody could check those records any more.
- * The present pair is in the columns, those before it in `links`. The weekly job clears it once no record
- * does (cleanupHalves).
+ * `signed`: records may name them that take these keys to check (docs/identity-v3-design.md 4). In version 2,
+ * for a member list has the digest of their ML-DSA-87 key and not the key; and in a family's folder in
+ * version 1, where they had replaced the key it is signed with. The present pair is in the columns, those
+ * before it in `links`. The weekly job clears it once no record does (cleanupHalves), and nothing else can: two
+ * triggers in the migration 20261228230500_former_writers set it wherever there are links, and keep it.
  */
 export const driveFormerSealers = pgTable(
     'drive_former_sealers',

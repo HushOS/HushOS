@@ -1,4 +1,13 @@
-import { and, eq, getColumnTable, inArray, isNotNull, sql, type SQL } from 'drizzle-orm';
+import {
+    and,
+    eq,
+    getColumnTable,
+    getTableColumns,
+    inArray,
+    isNotNull,
+    sql,
+    type SQL,
+} from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { SIZES } from '@hushos/crypto/sizes';
 import { db } from './client';
@@ -14,6 +23,7 @@ import {
     driveSignatureHalves,
     driveUploads,
     fileVersions,
+    workspaces,
 } from './schema';
 import type { KeptSignature } from './schema/signatures';
 import type { Tx } from './sessions';
@@ -25,7 +35,7 @@ import type { Tx } from './sessions';
 
 type Kept = {
     signature: AnyPgColumn<{ data: KeptSignature }>;
-    /* Whose id stays there once their account is deleted. None: the column is emptied with the account. */
+    /* Who signed it, whose id may stay there once their account is deleted. None: the version beside it says. */
     signer: AnyPgColumn | null;
 };
 /*
@@ -34,8 +44,8 @@ type Kept = {
  * database's own columns.
  */
 export const SIGNATURE_COLUMNS: readonly Kept[] = [
-    { signature: driveNodes.metadataSignature, signer: null },
-    { signature: driveNodes.metadataRekeySignature, signer: null },
+    { signature: driveNodes.metadataSignature, signer: driveNodes.metadataSignerId },
+    { signature: driveNodes.metadataRekeySignature, signer: driveNodes.metadataSignerId },
     { signature: driveNodes.metadataOriginSignature, signer: driveNodes.metadataOriginSignerId },
     { signature: driveNodes.prevMetadataSignature, signer: driveNodes.prevMetadataSignerId },
     { signature: driveNodes.prevMetadataRekeySignature, signer: driveNodes.prevMetadataSignerId },
@@ -43,8 +53,8 @@ export const SIGNATURE_COLUMNS: readonly Kept[] = [
         signature: driveNodes.prevMetadataOriginSignature,
         signer: driveNodes.prevMetadataOriginSignerId,
     },
-    { signature: fileVersions.signature, signer: null },
-    { signature: fileVersions.rekeySignature, signer: null },
+    { signature: fileVersions.signature, signer: fileVersions.signerId },
+    { signature: fileVersions.rekeySignature, signer: fileVersions.signerId },
     { signature: fileVersions.originSignature, signer: fileVersions.originSignerId },
     { signature: driveHistoryKeys.signature, signer: driveHistoryKeys.signerId },
     { signature: driveHistoryKeys.prevSignature, signer: driveHistoryKeys.prevSignerId },
@@ -99,6 +109,23 @@ export async function signatureHalves(ids: readonly Buffer[]) {
 const UNNAMED_FOR = sql`interval '7 days'`;
 const isWhole = (signature: AnyPgColumn) =>
     sql`octet_length(${signature}) >= ${sql.raw(String(SIZES.writerSignature[2]))}`;
+/* Whether a row is one of a family's folder. A report's rows are of no drive: they are copies. */
+function inFamily(signature: AnyPgColumn) {
+    const { workspaceId } = getTableColumns(getColumnTable(signature));
+    return (
+        workspaceId &&
+        sql`${workspaceId} in (select ${workspaces.id} from ${workspaces} where ${workspaces.ownerKind} = 'group')`
+    );
+}
+/*
+ * Whether checking a record may take the kept keys of whoever signed it: in version 2 always, and in a family's folder
+ * in version 1 too, for somebody who had replaced theirs since.
+ */
+const takesKeptKeys = (signature: AnyPgColumn) =>
+    sql`(${sql.join(
+        [isWhole(signature), inFamily(signature)].filter((one) => one !== undefined),
+        sql` or `,
+    )})`;
 const everywhere = (each: (kept: Kept) => SQL | null) =>
     sql.join(
         SIGNATURE_COLUMNS.flatMap((kept) => each(kept) ?? []),
@@ -145,23 +172,30 @@ export async function cleanupHalves(on: Tx | typeof db = db) {
         .from(driveFormerSealers)
         .where(eq(driveFormerSealers.signed, true))
         .limit(1);
-    // The row itself goes with the next clean-up of accounts, unless a share still opens under those keys.
+    // The row itself goes with the next clean-up of accounts, unless a share still opens under those keys. Not in the
+    // first day: a write that was under way as the account went may name it only after this has looked.
     const keys = former
-        ? count(
-              await on
-                  .update(driveFormerSealers)
-                  .set({ signed: false })
-                  .where(
-                      and(
-                          eq(driveFormerSealers.signed, true),
-                          sql`not exists (select 1 from (${everywhere(
-                              ({ signature, signer }) =>
-                                  signer &&
-                                  sql`select ${signer} as id from ${getColumnTable(signature)} where ${isWhole(signature)} and ${isNotNull(signer)}`,
-                          )}) as named where named.id = ${driveFormerSealers.userId})`,
+        ? await on.transaction(async (tx) => {
+              // The database lets nobody clear it who doesn't say this: a release from before counted fewer records
+              // (the migration 20261228230500_former_writers).
+              await tx.execute(sql`select set_config('drive.counts_every_signature', 'yes', true)`);
+              return count(
+                  await tx
+                      .update(driveFormerSealers)
+                      .set({ signed: false })
+                      .where(
+                          and(
+                              eq(driveFormerSealers.signed, true),
+                              sql`${driveFormerSealers.createdAt} < now() - interval '1 day'`,
+                              sql`not exists (select 1 from (${everywhere(
+                                  ({ signature, signer }) =>
+                                      signer &&
+                                      sql`select ${signer} as id from ${getColumnTable(signature)} where ${takesKeptKeys(signature)} and ${isNotNull(signer)}`,
+                              )}) as named where named.id = ${driveFormerSealers.userId})`,
+                          ),
                       ),
-                  ),
-          )
+              );
+          })
         : 0;
     return { halves, batches, keys };
 }

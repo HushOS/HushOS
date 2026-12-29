@@ -995,7 +995,7 @@ export type VersionRow = {
     readyAt: Date | null;
 };
 
-/* A signer column as the view it is served as; a deleted account's is already null. */
+/* A signer column as the view it is served as. In a family's folder it may name an account that is gone. */
 export function signerOf(id: string | null | undefined): Signer | null {
     return id ? { id } : null;
 }
@@ -4914,6 +4914,13 @@ export async function listVersions(workspaceId: string, nodeId: string, asking?:
     });
 }
 
+/*
+ * Whether somebody with this access to a file is told of its earlier versions: where the server keeps past keys, not who
+ * may only view it.
+ */
+export const seesEarlier = (access: Access | null, pastKeys: boolean) =>
+    !pastKeys || (access !== null && atLeast(access.role, 'editor'));
+
 /* How many versions a page of a file's history has. */
 export const HISTORY_PAGE = 50;
 /*
@@ -4946,7 +4953,7 @@ export async function listHistory(input: {
         const access = await accessFor(tx, userId, chain);
         if (!holder && !access) return null;
         const writes = holder || (access !== null && atLeast(access.role, 'editor'));
-        const whole = writes || !pastKeys;
+        const whole = holder || seesEarlier(access, pastKeys);
         const cursor = sql`select l.ready_at, l.id from file_versions l where l.id = ${after} and l.node_id = ${nodeId}`;
         const rows = await tx
             .select({
@@ -6665,20 +6672,19 @@ export async function authorizeVersions(userId: string, workspaceId: string, ver
                     eq(fileVersions.workspaceId, workspaceId),
                 ),
             );
-        const allowed = new Set<string>();
-        const byNode = new Map<string, Access | null>();
-        for (const row of rows) {
-            if (!byNode.has(row.nodeId)) {
-                const chain = await walk(tx, row.nodeId);
-                byNode.set(
-                    row.nodeId,
-                    chain && !chain.purged ? await accessFor(tx, userId, chain) : null,
-                );
-            }
-            if (byNode.get(row.nodeId)) allowed.add(row.id);
-        }
-        return allowed;
+        const access = await accessByNode(tx, userId, rows);
+        return new Set(rows.flatMap((row) => (access.get(row.nodeId) ? [row.id] : [])));
     });
+}
+/* What the caller may do with the item each of these rows is of, by the item's id. */
+export async function accessByNode(tx: Tx, userId: string, rows: readonly { nodeId: string }[]) {
+    const byNode = new Map<string, Access | null>();
+    for (const { nodeId } of rows) {
+        if (byNode.has(nodeId)) continue;
+        const chain = await walk(tx, nodeId);
+        byNode.set(nodeId, chain && !chain.purged ? await accessFor(tx, userId, chain) : null);
+    }
+    return byNode;
 }
 
 /* Whether the caller may draw key epochs in a workspace they are not a member of: any live editor share. */
@@ -7076,7 +7082,7 @@ export async function listNodeShares(workspaceId: string, nodeId: string) {
         .orderBy(asc(driveShares.createdAt));
 }
 
-const formerSealerColumns = {
+export const formerSealerColumns = {
     id: driveFormerSealers.userId,
     keyVersion: driveFormerSealers.keyVersion,
     identityVersion: driveFormerSealers.version,

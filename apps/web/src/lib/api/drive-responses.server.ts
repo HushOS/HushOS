@@ -1,4 +1,4 @@
-import { upgradeLink } from '@/lib/api/auth-responses.server';
+import { linkResponse as identityLink, upgradeLink } from '@/lib/api/auth-responses.server';
 import '@/lib/server-only';
 import type { UploadRefusedView } from '@hushos/drive/api';
 import type * as drive from '@hushos/drive/server';
@@ -847,6 +847,12 @@ export const signatureHalvesResponse = t.Object({
     batches: t.Array(t.Object({ count: t.Integer(), signature: t.String() })),
     records: t.Array(
         t.Object({ id: t.String(), batch: t.Integer(), index: t.Integer(), path: t.String() }),
+    ),
+});
+/* POST /drive/workspaces/:id/former-writers: the keys of people the records name who are gone (FormerWriters). */
+export const formerWritersResponse = t.Object({
+    people: t.Array(
+        t.Object({ id: t.String(), ...servedIdentityFields, links: t.Array(identityLink) }),
     ),
 });
 /* GET /drive/workspaces/:id/rekeys: a family folder's items still due for new keys. */
