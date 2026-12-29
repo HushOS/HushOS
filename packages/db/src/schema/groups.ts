@@ -151,6 +151,9 @@ export const groupMemberships = pgTable(
         acceptedAt: timestamp('accepted_at', { withTimezone: true }),
         admittedAt: timestamp('admitted_at', { withTimezone: true }),
         leftAt: timestamp('left_at', { withTimezone: true }),
+        // What the family's plan gave as they left, which their own files go on having (docs/version-history-design.md 3).
+        // Null: not known, as for whoever left before this was written down.
+        leftSpace: bigint('left_space', { mode: 'bigint' }),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
         updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
     },

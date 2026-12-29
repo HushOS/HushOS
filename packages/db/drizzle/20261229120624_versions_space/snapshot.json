@@ -2,7 +2,7 @@
     "type": "diff",
     "version": "10",
     "dialect": "postgres",
-    "id": "fef44069-6b02-4557-956d-ec8705fa3dba",
+    "id": "d5307855-80b6-4618-900b-fbc969fdd20a",
     "prevIds": ["5b5d1647-18eb-41ae-81c1-dbe17cfd2782"],
     "footprints": [
         {
@@ -29,6 +29,16 @@
                 "e|col|public.drive_object_deletions.replica_days"
             ],
             "reads": ["n|tbl|public.drive_object_deletions", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "group_memberships", "left_space"],
+            "writes": [
+                "s|col|public.group_memberships.left_space",
+                "n|col|public.group_memberships.left_space",
+                "e|col|public.group_memberships.left_space"
+            ],
+            "reads": ["n|tbl|public.group_memberships", "n|sch|public"]
         },
         {
             "statementType": "add_column",
@@ -98,25 +108,6 @@
                 "n|col|public.drive_room.workspace_id",
                 "n|col|public.workspaces.id",
                 "e|uniqueness|public.workspaces.id"
-            ]
-        },
-        {
-            "statementType": "create_fk",
-            "statementTarget": ["table", "public", "drive_room"],
-            "writes": [
-                "s|fk|public.drive_room.drive_room_group_id_groups_id_fkey",
-                "n|fk|public.drive_room.drive_room_group_id_groups_id_fkey",
-                "e|fk|public.drive_room.drive_room_group_id_groups_id_fkey",
-                "n|con|public.drive_room.drive_room_group_id_groups_id_fkey"
-            ],
-            "reads": [
-                "n|tbl|public.drive_room",
-                "n|sch|public",
-                "n|tbl|public.groups",
-                "n|sch|public",
-                "n|col|public.drive_room.group_id",
-                "n|col|public.groups.id",
-                "e|uniqueness|public.groups.id"
             ]
         }
     ],
@@ -278,6 +269,22 @@
             "op": "create",
             "row": {
                 "schema": "public",
+                "table": "group_memberships",
+                "name": "left_space",
+                "type": "bigint",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
                 "table": "workspace_storage",
                 "name": "present_bytes",
                 "type": "bigint",
@@ -362,22 +369,6 @@
                 "columns": ["workspace_id"],
                 "schemaTo": "public",
                 "tableTo": "workspaces",
-                "columnsTo": ["id"],
-                "onUpdate": "NO ACTION",
-                "onDelete": "CASCADE",
-                "entityType": "fks"
-            }
-        },
-        {
-            "op": "create",
-            "row": {
-                "schema": "public",
-                "table": "drive_room",
-                "name": "drive_room_group_id_groups_id_fkey",
-                "nameExplicit": false,
-                "columns": ["group_id"],
-                "schemaTo": "public",
-                "tableTo": "groups",
                 "columnsTo": ["id"],
                 "onUpdate": "NO ACTION",
                 "onDelete": "CASCADE",

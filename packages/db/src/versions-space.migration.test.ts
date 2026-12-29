@@ -96,7 +96,7 @@ async function waits() {
 
 /* What requests take of each table: a write of a row, or a look at some. */
 const drive = 'update workspaces set change_seq = change_seq where false';
-const family = 'update groups set updated_at = updated_at where false';
+const family = 'update group_memberships set updated_at = updated_at where false';
 const files = 'update drive_nodes set change_seq = change_seq where false';
 const space = 'select used_bytes from workspace_storage limit 1';
 const deletions = 'select object_id from drive_object_deletions limit 1';
@@ -104,8 +104,8 @@ test.each([
     ['an upload: the drive, then its space', drive, space],
     ['a drive’s space that is read, then a write to the drive', space, drive],
     ['a save: the file, then the drive’s space', files, space],
-    ['the space of a family’s drive, then the family', space, family],
-    ['a change to a family: it, then its folders’ files', family, files],
+    ['the space of a family’s drive, then its members', space, family],
+    ['a change to a family: its members, then its folders’ files', family, files],
     ['a deletion: the file, then what is to be deleted at the store', files, deletions],
     ['what is to be deleted, then the drive', deletions, drive],
 ])(
@@ -125,3 +125,25 @@ test.each([
     },
     60_000,
 );
+
+test('it waits in line for what a vacuum holds, which has Postgres end an autovacuum in its way', async () => {
+    for (const table of ['drive_nodes', 'workspace_storage']) {
+        const { rows } = await deploy.query<{ pid: number }>('select pg_backend_pid() as pid');
+        await request.query('begin');
+        // What a vacuum has of its table.
+        await request.query(`lock table ${table} in share update exclusive mode`);
+        const ending = migrated();
+        let inLine = false;
+        for (let i = 0; i < 100 && !inLine; i++) {
+            const { rows: now } = await watcher.query(
+                'select 1 where cardinality(pg_blocking_pids($1)) > 0',
+                [rows[0]!.pid],
+            );
+            inLine = now.length > 0;
+            await new Promise((done) => setTimeout(done, 10));
+        }
+        await request.query('rollback');
+        await ending;
+        expect(inLine, table).toBe(true);
+    }
+}, 60_000);

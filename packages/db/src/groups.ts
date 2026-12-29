@@ -16,6 +16,7 @@ import {
     type SQL,
 } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import { familySpaceOf } from './earlier-versions';
 import { dropSentFiles, endAddLinks } from './add-links-end';
 import { retireWorkspaceObjects } from './retire-objects';
 import { db } from './client';
@@ -1904,6 +1905,7 @@ async function applyRoster(
                     admittedAt: now,
                     admittedBy: uploader,
                     leftAt: null,
+                    leftSpace: null,
                     updatedAt: now,
                 })
                 .where(where);
@@ -1920,7 +1922,12 @@ async function applyRoster(
             dropsHolder ||= heldBefore;
             await tx
                 .update(groupMemberships)
-                .set({ state: 'removed', leftAt: now, updatedAt: now })
+                .set({
+                    state: 'removed',
+                    leftAt: now,
+                    leftSpace: familySpaceOf(groupId),
+                    updatedAt: now,
+                })
                 .where(where);
             await revokeAccess(tx, groupId, change.userId, 'removed');
         } else if (change.status === 'active') {
@@ -2154,7 +2161,12 @@ async function depart(tx: Tx, groupId: string, userId: string): Promise<LeaveRes
     const leave = () =>
         tx
             .update(groupMemberships)
-            .set({ state: 'left', leftAt: now, updatedAt: now })
+            .set({
+                state: 'left',
+                leftAt: now,
+                leftSpace: familySpaceOf(groupId),
+                updatedAt: now,
+            })
             .where(and(eq(groupMemberships.groupId, groupId), eq(groupMemberships.userId, userId)));
     if (membership.state === 'accepted') {
         await leave();
@@ -2737,6 +2749,7 @@ async function acceptUnder(
                     admittedAt: null,
                     admittedBy: null,
                     leftAt: null,
+                    leftSpace: null,
                     updatedAt: now,
                 },
             });

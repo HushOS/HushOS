@@ -99,8 +99,9 @@ type Need = {
     uploading: boolean;
 };
 /*
- * How much has to go now. `gone`: nobody owes it any more, as the drive has a family's pool now. `unknown`: nothing
- * may be deleted by what there is to read. A pool is counted in its parts, in whole GiB, as every check of it is.
+ * How much has to go now. `gone`: nobody owes it any more, as the drive has a family's pool now, or the family is gone.
+ * `unknown`: nothing may be deleted by what there is to read. A pool is counted in its parts, in whole GiB, as every
+ * check of it is.
  */
 async function needNow(tx: Tx, room: Room): Promise<Need | 'gone' | 'unknown'> {
     const wanted = room.wantedAt === null ? null : room.wanted;
@@ -120,7 +121,9 @@ async function needNow(tx: Tx, room: Room): Promise<Need | 'gone' | 'unknown'> {
     };
     if (room.groupId) {
         const plan = await familyPlanNow(tx, room.groupId);
-        if (!plan?.live || plan.space <= 0n) return 'unknown';
+        // The family was deleted: its row here names it without a foreign key (schema/storage.ts).
+        if (!plan) return 'gone';
+        if (!plan.live || plan.space <= 0n) return 'unknown';
         const pool = await poolUsage(tx, room.groupId);
         const files = await poolUsage(tx, room.groupId, { live: true });
         return need(
@@ -180,12 +183,30 @@ async function clearFile(room: Room, why: Reason, { workspace_id, node_id, ids }
 type Run = { purged: number; failed: number; wrong: number; until: number };
 
 /* One drive's room, or one pool's. When to look at it again; null: not again, there is room; `more`: its time is up. */
-async function makeRoomFor(room: Room, run: Run): Promise<SQL | 'more' | null> {
+async function makeRoomFor(
+    room: Room,
+    wantedAt: string | null,
+    run: Run,
+): Promise<SQL | 'more' | null> {
+    /* What waited had its turn, whether there is room for it now or can't be: it asks again if it still waits. */
+    const heard = () =>
+        db
+            .update(driveRoom)
+            .set({ wanted: null, wantedAt: null })
+            .where(
+                and(
+                    eq(driveRoom.id, room.id),
+                    sql`${driveRoom.wantedAt} = ${wantedAt}::timestamptz`,
+                ),
+            );
     const need = await db.transaction((tx) => needNow(tx, room));
     if (need === 'gone') return null;
     if (need === 'unknown') return LOOK_AGAIN;
     const reasons = (['room', 'crowded'] as const).filter((why) => pickOf(why, need) > 0n);
-    if (!reasons.length) return need.uploading ? sql`interval '0'` : null;
+    if (!reasons.length) {
+        await heard();
+        return need.uploading ? sql`interval '0'` : null;
+    }
 
     const drives = await drivesOf(db, whoseRoom(room));
     // Nothing goes by a counter that is wrong. It is set right, and the next run goes by what it says then.
@@ -233,8 +254,9 @@ async function makeRoomFor(room: Room, run: Run): Promise<SQL | 'more' | null> {
                 }
             }
         }
+    await heard();
     const left = await db.transaction((tx) => needNow(tx, room));
-    const still = typeof left === 'string' || left.over > 0n || left.crowded > 0n;
+    const still = typeof left === 'string' || left.over > 0n;
     return still ? LOOK_AGAIN : sql`interval '0'`;
 }
 const PAGE = 1_000;
@@ -270,6 +292,7 @@ export async function makeRoom(milliseconds: number) {
             .select({
                 room: driveRoom,
                 asked: sql<string>`${driveRoom.askedAt}::text`,
+                wantedAt: sql<string | null>`${driveRoom.wantedAt}::text`,
                 // An upload that hasn't asked again for so long isn't waited for.
                 waits: sql<boolean>`coalesce(${driveRoom.wantedAt} > now() - ${WAITS_FOR}, false)`,
             })
@@ -279,11 +302,11 @@ export async function makeRoom(milliseconds: number) {
             .limit(1);
         if (!found) break;
         looked++;
-        const { room, asked, waits: waited } = found;
+        const { room, asked, wantedAt, waits: waited } = found;
         run.until = Math.min(end, Date.now() + milliseconds / 4);
         let again: SQL | 'more' | null = LOOK_AGAIN;
         try {
-            again = await makeRoomFor(waited ? room : { ...room, wantedAt: null }, run);
+            again = await makeRoomFor(waited ? room : { ...room, wantedAt: null }, wantedAt, run);
         } catch (error) {
             run.failed++;
             log.error({

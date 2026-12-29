@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 
 const setting = vi.hoisted(() => {
@@ -31,14 +31,14 @@ import {
     versionRow,
     waited,
 } from '../test/keep-versions';
-import { account, driveOf, holdKey, type Item } from '../test/kept-device';
-import { dueAgain, owed } from '../test/space';
+import { account, driveOf, holdKey, rowOf, type Item } from '../test/kept-device';
+import { add, dueAgain, familyWith, owed, save, storageOf, told, type Place } from '../test/space';
 import { clearEarlierVersions } from './clear-versions';
 import { db } from './client';
 import * as drive from './drive';
 import { setVersionTime } from './earlier-versions';
 import { makeRoom } from './make-room';
-import { driveObjects, workspaceStorage } from './schema';
+import { driveObjects, driveUploads, workspaceStorage } from './schema';
 
 /*
  * What happens to a file in any order: saves by two people, restores of both kinds, versions deleted by hand, the
@@ -363,22 +363,27 @@ async function run(seed: number, kind: Kind, steps: number) {
     };
     /* The room that is owed, and the largest upload that waits for it. */
     let owing: { to: bigint; wanted: { size: bigint; at: number } | null } | null = null;
-    function owe(to: bigint, size?: bigint) {
-        const before = owing?.wanted && now - owing.wanted.at <= HOUR ? owing.wanted.size : 0n;
+    function owe(to: bigint, size: { of: bigint; waits: boolean }) {
+        const before = owing?.wanted ?? null;
+        const larger = before && now - before.at <= HOUR && before.size > size.of;
+        const asks = larger ? before : { size: size.of, at: now };
+        // What waited for as much as came in now waits no more.
+        const waits = before && before.size > size.of ? before : null;
         owing = {
             to: owing && owing.to > to ? owing.to : to,
-            wanted: size
-                ? { size: size > before ? size : before, at: now }
-                : (owing?.wanted ?? null),
+            wanted: size.waits ? asks : waits,
         };
     }
+    /* Uploads that were told to wait, and may ask again. */
+    const waiting: bigint[] = [];
     /* What an upload of so many bytes is told, and who owes room from then on. */
     function saysTo(size: bigint) {
         const kept = spaceKept();
         if (size <= allowance() - taken(stored())) return 'done';
         if (kept === null || size > allowance() - taken(files())) return 'over-quota';
         const waits = size > 2n * kept - taken(stored());
-        owe(kept, waits ? size : undefined);
+        owe(kept, { of: size, waits });
+        if (waits) waiting.push(size);
         return waits ? 'making-room' : 'done';
     }
     const restores = (from: Past) => {
@@ -600,8 +605,12 @@ async function run(seed: number, kind: Kind, steps: number) {
             await check([]);
             if (below(2)) await actions.worker();
         },
-        async another() {
-            const [size, by] = [some(), pick(writers)];
+        async again() {
+            const [size] = waiting.splice(below(waiting.length), 1);
+            if (size) await actions.another(size);
+        },
+        async another(size = some()) {
+            const by = pick(writers);
             const says = saysTo(size);
             log.push(`another file of ${size / unit}: ${says}`);
             const begun = drives.upload({ into: top, size }, by);
@@ -632,13 +641,15 @@ async function run(seed: number, kind: Kind, steps: number) {
             const late = makesRoom(now + Date.now() - set);
             const both = goes.filter((v) => late.includes(v));
             await check(both, [...goes, ...late]);
+            // Whatever waited had its turn, and asks again if it still does.
+            if (owing && spaceKept() !== null) owing.wanted = null;
             // Nobody owes any once there was nothing to do.
             if (owing && spaceKept() !== null && !goes.length && !late.length) {
                 const over = pool
                     ? null
                     : stored() - (owing.to > spaceKept()! ? owing.to : spaceKept()!);
                 if ((await owed()).length === 0) owing = null;
-                else if (over !== null) expect(over > 0n || owing.wanted !== null).toBe(true);
+                else if (over !== null) expect(over > 0n).toBe(true);
             }
             expect(await drive.auditUsage()).toEqual([]);
         },
@@ -700,6 +711,7 @@ async function run(seed: number, kind: Kind, steps: number) {
         'save',
         'another',
         'another',
+        'again',
         'oneLess',
         'makeRoom',
         'makeRoom',
@@ -723,6 +735,210 @@ async function run(seed: number, kind: Kind, steps: number) {
     return { left: past.length, now };
 }
 
+/*
+ * Moves within a full pool, between Ana's own files and the folder, that begin and end with anything in between:
+ * saves by two people, versions deleted, the switch turned, room made, others let in. After each step the sums are
+ * held against the rows, worked out here once more: a move never lands on room that it hasn't, nothing is let in past
+ * twice the space, and a protected version goes only for somebody who waits.
+ */
+async function moves(seed: number, steps: number) {
+    const { below, pick } = dice(seed);
+    await setClock(new Date(Date.UTC(2016, below(12), 1)));
+    setting.on = true;
+    const { ana, ben, folder } = await familyWith(10n * GIB);
+    const unit = GIB / 4n;
+    const places = [ana, folder];
+    const files: { at: Place; item: Item }[] = [];
+    type Open = {
+        upload: Awaited<ReturnType<Place['upload']>>;
+        of: (typeof files)[number];
+        to: Place;
+        size: bigint;
+        frees: bigint;
+        reserved: bigint;
+        seq: number;
+    };
+    const open: Open[] = [];
+    const waiting: bigint[] = [];
+    let asked = false;
+    const log: string[] = [`seed ${seed}`];
+    const said = () => log.slice(-14).join('\n');
+
+    const versionsOf = async ({ id }: Item) =>
+        (
+            await db.execute<{ object: string; bytes: string; now: boolean; guarded: boolean }>(sql`
+                select v.object_id as object, o.ciphertext_size::text as bytes, n.current_version_id = v.id as now,
+                       v.superseded_at is not null and v.guard_until > now() as guarded
+                from file_versions v join drive_objects o on o.id = v.object_id join drive_nodes n on n.id = v.node_id
+                where v.node_id = ${id} and v.status = 'ready'`)
+        ).rows;
+    const bytesOf = async (item: Item) =>
+        [
+            ...new Map((await versionsOf(item)).map((v) => [v.object, BigInt(v.bytes)])).values(),
+        ].reduce((a, b) => a + b, 0n);
+    const nowOf = async (item: Item) => BigInt((await versionsOf(item)).find((v) => v.now)!.bytes);
+    const guarded = async () => {
+        let count = 0;
+        for (const { item } of files)
+            count += (await versionsOf(item)).filter((v) => v.guarded).length;
+        return count;
+    };
+    const inGib = (bytes: bigint) => ((bytes + GIB - 1n) / GIB) * GIB;
+    /* Stored and reserved of both, and the same as an upload into `to` is checked: Ana's own part to the byte. */
+    async function sums(to: Place = folder) {
+        const of = async (place: Place) => {
+            const { usedBytes, reservedBytes } = await storageOf(place.workspaceId);
+            return usedBytes + reservedBytes;
+        };
+        const [own, shared] = [await of(ana), await of(folder)];
+        return { exact: own + shared, counted: inGib(shared) + (to === ana ? own : inGib(own)) };
+    }
+    /* What was let in, or not, is held to the space there is, or to twice that. */
+    async function letIn(answer: string, to: Place, before: { exact: bigint }, size: bigint) {
+        log.push(`${size / unit}: ${answer}, ${setting.on}`);
+        expect(['done', 'over-quota', 'making-room'], said()).toContain(answer);
+        if (answer === 'making-room') {
+            expect(setting.on, said()).toBe(true);
+            waiting.push(size);
+            asked = true;
+        }
+        const after = await sums(to);
+        if (answer !== 'done') expect(after.exact, said()).toBe(before.exact);
+        else if (after.exact > before.exact)
+            expect(after.counted <= (setting.on ? 20n : 10n) * GIB, said()).toBe(true);
+    }
+    const some = () => BigInt(1 + below(7)) * unit;
+    const actions = {
+        async file(size = some(), at = pick(places)) {
+            const before = await sums();
+            const upload = add(at, size).then((item) => files.push({ at, item }));
+            await letIn(await told(upload), at, before, size);
+        },
+        async save() {
+            if (!files.length) return;
+            const [{ at, item }, size, before] = [pick(files), some(), await sums()];
+            const by = at === folder ? pick([ana, ben]).userId : ana.userId;
+            await letIn(await told(save(at, item, size, by)), at, before, size);
+        },
+        async again() {
+            const [size] = waiting.splice(below(waiting.length), 1);
+            if (size) await actions.file(size);
+        },
+        async begin() {
+            const free = files.filter((file) => !open.some(({ of }) => of === file));
+            if (!free.length) return;
+            // One with a history sooner than not: that is what a move may lean on.
+            const three = [pick(free), pick(free), pick(free)];
+            const counts = await Promise.all(three.map(({ item }) => bytesOf(item)));
+            const of = three[counts.indexOf(counts.reduce((a, b) => (a > b ? a : b)))]!;
+            const to = of.at === ana ? folder : ana;
+            const [now, frees, size] = [await nowOf(of.item), await bytesOf(of.item), some()];
+            const moveOf = {
+                workspaceId: of.at.workspaceId,
+                nodeId: of.item.id,
+                versionId: await currentOf(of.item),
+            };
+            const before = await sums();
+            let upload: Open['upload'] | undefined;
+            const begun = to.upload({ into: to.base, moveOf, size }, ana.userId);
+            await letIn(
+                await told(begun.then((made) => (upload = made))),
+                to,
+                before,
+                size > now ? size - now : 0n,
+            );
+            if (!upload) return;
+            const [row] = await db
+                .select()
+                .from(driveUploads)
+                .where(eq(driveUploads.id, upload.uploadId));
+            const reserved = row!.reservedBytes;
+            const covered = setting.on ? now : frees;
+            expect(reserved, said()).toBe(size > covered ? size - covered : 0n);
+            const seq = row!.moveChangeSeq!;
+            open.push({ upload, of, to, size, frees, reserved, seq });
+        },
+        async finish() {
+            const [one] = open.splice(below(open.length), 1);
+            if (!one) return;
+            const { of, size, reserved } = one;
+            const row = await rowOf(of.item.id);
+            const frees = row.purgedAt ? 0n : await bytesOf(of.item);
+            const before = await sums();
+            const answer = await told(one.upload.finish());
+            log.push(`a move of ${size / unit}, ${reserved / unit} reserved: ${answer}`);
+            const fits = frees === one.frees || (setting.on && size - frees <= reserved);
+            const stands = !row.purgedAt && row.changeSeq === one.seq;
+            if (stands && fits) expect(answer, said()).toBe('done');
+            if (!stands || (frees !== one.frees && size - frees > reserved))
+                expect(answer, said()).toBe('move-stale');
+            const after = await sums();
+            expect(after.exact <= before.exact, said()).toBe(true);
+            if (answer !== 'done') return;
+            files.splice(files.indexOf(of), 1);
+            files.push({ at: one.to, item: one.upload.item });
+        },
+        async discard() {
+            if (!files.length) return;
+            const { at, item } = open.length && below(4) ? pick(open).of : pick(files);
+            const earlier = await earlierOf(item);
+            if (!earlier.length) return;
+            log.push('a version deleted');
+            await drive.discardVersion(at.workspaceId, pick(earlier).id, ana.userId);
+            // And what it took is somebody else's by the time a move ends.
+            for (let i = below(4); i > 0; i--) await actions.file();
+        },
+        async turn() {
+            setting.on = !setting.on;
+            log.push(`the switch ${setting.on}`);
+        },
+        async worker() {
+            const before = await guarded();
+            await dueAgain();
+            const done = await makeRoom(120_000);
+            log.push(`the worker: ${done.purged} gone`);
+            expect(done, said()).toMatchObject({ failed: 0, wrong: 0 });
+            if (!asked) expect(await guarded(), said()).toBe(before);
+            asked = false;
+        },
+    };
+    const all = [
+        ...(['file', 'save', 'save', 'save', 'save', 'save', 'again'] as const),
+        ...(['begin', 'begin', 'begin', 'finish', 'discard', 'discard'] as const),
+        ...(['turn', 'turn', 'worker'] as const),
+    ];
+    // Close to twice the space from the start, more often than not: a file that two people wrote over by turns.
+    const turns = pick([0, 8, 12, 16]);
+    if (turns) {
+        const item = await add(folder, GIB);
+        files.push({ at: folder, item });
+        for (let i = 0; i < turns; i++) await save(folder, item, GIB, (i % 2 ? ana : ben).userId);
+        log.push(`${turns} GiB protected`);
+    }
+    setting.on = below(3) > 0;
+    for (let step = 0; step < steps; step++) {
+        await actions[pick(all)]();
+        expect(await drive.auditUsage(), said()).toEqual([]);
+        let reserved = 0n;
+        for (const place of places) reserved += (await storageOf(place.workspaceId)).reservedBytes;
+        expect(reserved, said()).toBe(open.reduce((sum, one) => sum + one.reserved, 0n));
+    }
+    while (open.length) await actions.finish();
+    // Whatever waits gets in within a few minutes, or is told that it doesn't fit.
+    setting.on = true;
+    for (const size of [unit, ...waiting]) {
+        let answer = 'making-room';
+        for (let minute = 0; minute < 3 && answer === 'making-room'; minute++) {
+            await actions.worker();
+            answer = await told(add(folder, size));
+            asked ||= answer === 'making-room';
+        }
+        log.push(`at last ${size / unit}: ${answer}`);
+        // Only what a link replaced could still be in its way, and there is none.
+        expect(['done', 'over-quota'], said()).toContain(answer);
+    }
+}
+
 const runs = Number(process.env.KEEP_VERSIONS_RUNS ?? 16);
 const from = Number(process.env.KEEP_VERSIONS_SEED ?? 1);
 test.each(
@@ -734,6 +950,14 @@ test.each(
     'whatever happens, a file has the versions the table says: %i, %s',
     async (seed, kind) => {
         await run(seed, kind, 50);
+    },
+    120_000,
+);
+
+test.each(Array.from({ length: Math.ceil(runs / 4) }, (_, index) => from + index))(
+    'whatever happens, a move takes no room that isn’t its own: %i',
+    async (seed) => {
+        await moves(seed, 40);
     },
     120_000,
 );

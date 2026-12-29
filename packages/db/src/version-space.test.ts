@@ -16,7 +16,15 @@ vi.mock('@hushos/env/billing', async (importOriginal) => ({
 }));
 
 import { closeDatabase, deleteTestAccount, resetDatabase, setTestMember } from '../test/helpers';
-import { ago, currentOf, personPays, restore, setVersion } from '../test/keep-versions';
+import {
+    ago,
+    currentOf,
+    familyPays,
+    personPays,
+    restore,
+    setVersion,
+    waited,
+} from '../test/keep-versions';
 import { rowOf, type Item } from '../test/kept-device';
 import * as signed from '../test/signed';
 import {
@@ -40,7 +48,9 @@ import {
 import { getStorageAllowance } from './auth';
 import { db } from './client';
 import * as drive from './drive';
+import { leaveGroup } from './groups';
 import { makeRoom } from './make-room';
+import { driveRoom } from './schema';
 
 /*
  * What earlier versions may keep out of a drive: nothing (docs/version-history-design.md 3). Each test has a drive
@@ -161,6 +171,66 @@ describe('an upload', () => {
         expect(await told(add(own, MIB))).toBe('done');
     });
 
+    /* A drive of 10 MiB that holds twice that, all of it protected but the files, of `live` MiB. */
+    async function atTheCeiling(live: bigint) {
+        const own = await person(40n * MIB);
+        const sizes = Array.from({ length: Number(20n - live) }, () => MIB);
+        const { item, earlier } = await fileOf(own, [...sizes, live * MIB]);
+        for (const id of earlier)
+            await setVersion(id, { guardUntil: sql`now() + interval '20 days'` });
+        await setStorage(own, { baseQuotaBytes: 10n * MIB });
+        return { own, item, earlier };
+    }
+    test('takes no protected version once it is in, only what it waited for', async () => {
+        const { own, item, earlier } = await atTheCeiling(2n);
+        expect(await told(add(own, MIB))).toBe('making-room');
+        expect(await makeRoom(60_000)).toMatchObject({ purged: 1 });
+        expect(await told(add(own, MIB))).toBe('done');
+        expect(await makeRoom(60_000)).toMatchObject({ looked: 1, purged: 0 });
+        expect(await thereIs(item)).toEqual(earlier.slice(1));
+    });
+    test('nor where it got in before the worker came', async () => {
+        const { own, item, earlier } = await atTheCeiling(2n);
+        expect(await told(add(own, MIB))).toBe('making-room');
+        await drive.discardVersion(own.workspaceId, earlier[0]!, own.userId);
+        expect(await told(add(own, MIB))).toBe('done');
+        expect(await owed()).toMatchObject([{ wanted: null, wantedAt: null }]);
+        expect(await makeRoom(60_000)).toMatchObject({ purged: 0 });
+        expect(await thereIs(item)).toEqual(earlier.slice(1));
+    });
+    test('is forgotten once there was room for it, though something else is still being uploaded', async () => {
+        const { own, earlier } = await atTheCeiling(2n);
+        expect(await told(add(own, 2n * MIB))).toBe('making-room');
+        for (const id of earlier.slice(0, 11))
+            await drive.discardVersion(own.workspaceId, id, own.userId);
+        await own.upload({ into: own.base, size: MIB });
+        expect(await owed()).toMatchObject([{ wanted: 2n * MIB }]);
+        expect(await makeRoom(60_000)).toMatchObject({ looked: 1, purged: 0 });
+        expect(await owed()).toMatchObject([{ wanted: null }]);
+    });
+    test('isn’t kept waiting by a larger one that nobody asks for any more', async () => {
+        const own = await person(40n * MIB);
+        await add(own, 4n * MIB);
+        const grows = await fileOf(own, [4n * MIB, MIB]);
+        const full = await fileOf(
+            own,
+            Array.from({ length: 11 }, () => MIB),
+        );
+        for (const id of [...grows.earlier, ...full.earlier])
+            await setVersion(id, { guardUntil: sql`now() + interval '20 days'` });
+        await setStorage(own, { baseQuotaBytes: 10n * MIB });
+        expect(await heldBy(own)).toEqual({ used: 20, present: 6, reserved: 0 });
+        expect(await told(add(own, 3n * MIB))).toBe('making-room');
+        // The files grow by what was there already, and three more have no room beside them.
+        expect(await told(restore(own, grows.item, grows.earlier[0]!))).toBe('done');
+        const heard: string[] = [];
+        for (let minute = 0; minute < 3; minute++) {
+            heard.push(await told(add(own, MIB)));
+            await makeRoom(60_000);
+        }
+        expect(heard).toEqual(['making-room', 'making-room', 'done']);
+    });
+
     test('has room made for the largest that waits, whichever asked last', async () => {
         const own = await person(20n * MIB);
         const eight = Array.from({ length: 8 }, () => MIB);
@@ -169,7 +239,10 @@ describe('an upload', () => {
             await setVersion(id, { guardUntil: sql`now() + interval '20 days'` });
         await setStorage(own, { baseQuotaBytes: 6n * MIB });
         expect(await told(add(own, 3n * MIB))).toBe('making-room');
+        const [first] = await owed();
         expect(await told(add(own, 2n * MIB))).toBe('making-room');
+        // The time is the larger one's own, or a smaller one's tries would keep it there when nobody asks for it.
+        expect(await owed()).toMatchObject([{ wanted: 3n * MIB, wantedAt: first!.wantedAt }]);
         await makeRoom(60_000);
         expect(await thereIs(item)).toHaveLength(6);
         expect(await told(add(own, 3n * MIB))).toBe('done');
@@ -197,6 +270,7 @@ describe('an upload', () => {
         await makeRoom(60_000);
         expect(await thereIs(item)).toEqual(earlier);
         await setStorage(own, { baseQuotaBytes: 5n * MIB });
+        expect(await told(add(own, 2n * MIB))).toBe('making-room');
         await db.execute(
             sql`update drive_room set look_at = now(), wanted_at = now() - interval '61 minutes'`,
         );
@@ -285,7 +359,102 @@ describe('after a plan ended', () => {
     });
 });
 
+describe('who left a family', () => {
+    /* Ben, with 7 GiB of earlier versions beside a file of 1 from a family's 10, and 2 GiB of his own since. */
+    async function left() {
+        const { ben, groupId } = await familyWith(10n * GIB);
+        const file = await fileOf(ben, [4n * GIB, 3n * GIB, GIB]);
+        expect(await leaveGroup(groupId, ben.userId)).toEqual({ status: 'left' });
+        await setStorage(ben, { baseQuotaBytes: 2n * GIB });
+        const until = new Date(Date.now() + 100 * DAY);
+        // Those who are still in it need less, and pay for less.
+        await familyPays(groupId, { until, quotaBytes: 2n * GIB });
+        return { ben, groupId, ...file };
+    }
+    test('has what its plan gave on that day, whatever it gives now', async () => {
+        const { ben, item, earlier } = await left();
+        expect(await told(add(ben, GIB))).toBe('done');
+        await makeRoom(60_000);
+        expect(await thereIs(item)).toEqual(earlier);
+        // And no more than that: 12 of 10.
+        await setStorage(ben, { baseQuotaBytes: 9n * GIB });
+        expect(await told(add(ben, 3n * GIB))).toBe('done');
+        await makeRoom(60_000);
+        expect(await thereIs(item)).toEqual(earlier.slice(1));
+    });
+    test('loses nothing for space where nobody wrote that down', async () => {
+        const { ben, item, earlier } = await left();
+        // Of another family that they left, though it is known of this one.
+        const other = await familyWith(GIB);
+        await setTestMember({ groupId: other.groupId, userId: ben.userId, state: 'left' });
+        expect(await told(add(ben, GIB))).toBe('over-quota');
+        await db.insert(driveRoom).values({ workspaceId: ben.workspaceId, keepTo: GIB });
+        expect(await makeRoom(60_000)).toMatchObject({ looked: 1, purged: 0 });
+        expect(await thereIs(item)).toEqual(earlier);
+    });
+});
+
 describe('a family', () => {
+    test('that is being changed holds up no upload, and neither is ended for the other', async () => {
+        const { folder, groupId } = await familyWith(3n * GIB);
+        await fileOf(folder, [GIB, GIB, GIB]);
+        let upload!: Promise<string>;
+        let done = false;
+        // As a change to the family does: its row first, and then its folders.
+        const change = db.transaction(async (tx) => {
+            await tx.execute(sql`select 1 from groups where id = ${groupId} for update`);
+            upload = told(add(folder, GIB)).finally(() => (done = true));
+            await waited(() => done);
+            await tx.execute(
+                sql`select 1 from workspaces where id = ${folder.workspaceId} for no key update`,
+            );
+        });
+        expect([await told(change), await upload]).toEqual(['done', 'done']);
+        expect(await owed()).toMatchObject([{ groupId }]);
+    });
+    test('that is gone owes nothing', async () => {
+        await db.insert(driveRoom).values({ groupId: randomUUID(), keepTo: GIB });
+        expect(await makeRoom(60_000)).toMatchObject({ looked: 1, failed: 0 });
+        expect(await owed()).toEqual([]);
+    });
+    test('has a move held to twice its space with all that it reserves', async () => {
+        const { ana, folder } = await familyWith(10n * GIB);
+        const { item } = await fileOf(ana, [4n * GIB, GIB]);
+        await fileOf(
+            folder,
+            Array.from({ length: 14 }, () => GIB),
+        );
+        const moveOf = {
+            workspaceId: ana.workspaceId,
+            nodeId: item.id,
+            versionId: await currentOf(item),
+        };
+        const moves = (size: bigint) => folder.upload({ into: folder.base, moveOf, size });
+        // 19 are stored, and the copy is 3 more than the file is now.
+        expect(await told(moves(4n * GIB))).toBe('making-room');
+        expect(await owed()).toMatchObject([{ wanted: 3n * GIB }]);
+        expect(await told(moves(2n * GIB))).toBe('done');
+    });
+    test.each([false, true])(
+        'has no move land on room that another upload has by now: the switch off as it begins, then %s',
+        async (after) => {
+            const { ana, folder } = await familyWith(10n * GIB);
+            const { item, earlier } = await fileOf(ana, [4n * GIB, GIB]);
+            const moveOf = {
+                workspaceId: ana.workspaceId,
+                nodeId: item.id,
+                versionId: await currentOf(item),
+            };
+            setting.on = false;
+            const moved = await folder.upload({ into: folder.base, moveOf, size: 5n * GIB });
+            expect((await storageOf(folder.workspaceId)).reservedBytes).toBe(0n);
+            await drive.discardVersion(ana.workspaceId, earlier[0]!, ana.userId);
+            expect(await told(add(folder, 9n * GIB))).toBe('done');
+            setting.on = after;
+            expect(await told(moved.finish())).toBe('move-stale');
+            expect(await heldBy(folder)).toMatchObject({ used: 9 * 1024, reserved: 0 });
+        },
+    );
     test('owes the room together: whoever the upload was from may be gone the same minute', async () => {
         const { ana, ben, folder, groupId } = await familyWith(10n * GIB);
         const { item, earlier } = await fileOf(folder, [3n * GIB, 3n * GIB, 3n * GIB]);

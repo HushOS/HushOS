@@ -117,12 +117,12 @@ export const driveRoom = pgTable(
         workspaceId: uuid('workspace_id')
             .unique()
             .references(() => workspaces.id, { onDelete: 'cascade' }),
-        groupId: uuid('group_id')
-            .unique()
-            .references(() => groups.id, { onDelete: 'cascade' }),
+        // No foreign key: it would wait for the family's row, which a change to the family holds while it waits for
+        // the folder that the upload holds. The worker clears the row of a family that is gone.
+        groupId: uuid('group_id').unique(),
         // The space there was as uploads were let in, the largest of them: no room is made below it.
         keepTo: bigint('keep_to', { mode: 'bigint' }).notNull(),
-        // The largest upload that was told to wait, and when the last one was.
+        // The largest upload that was told to wait since the worker last looked, and when that one was.
         wanted: bigint({ mode: 'bigint' }),
         wantedAt: timestamp('wanted_at', { withTimezone: true }),
         askedAt: timestamp('asked_at', { withTimezone: true }).notNull().defaultNow(),

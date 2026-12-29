@@ -69,33 +69,53 @@ export async function admit(
     const beside = await besideVersions(tx, workspaceId, storage);
     const free = beside ? beside.free : storage.free;
     if (!beside || live > free) return { status: 'over-quota', free: free > 0n ? free : 0n, owner };
-    if (stored > beside.atOnce)
-        return { status: 'making-room', wanted: { owner, space: beside.space, size: stored } };
-    await oweRoom(tx, owner, beside.space);
+    // By what it reserves: a move's may be more than it stores, as its file's versions are there until it lands.
+    if (live > beside.atOnce)
+        return { status: 'making-room', wanted: { owner, space: beside.space, size: live } };
+    await oweRoom(tx, owner, beside.space, { came: live });
     return { status: 'ok' };
 }
 
-/* Room owed from now, down to `space`, or to more if more was said before. `wanted`: the upload that waits for it. */
-async function oweRoom(tx: Tx | typeof db, owner: RoomOwner, space: bigint, wanted?: bigint) {
+/*
+ * Room owed from now, down to `space`, or to more if more was said before, for an upload that waits for it or one that
+ * just came in. The row says the largest that waits, until the worker has looked once (make-room.ts) or as much came
+ * in: whoever still waits asks again within minutes, so nothing stays there that nobody wants any more.
+ */
+async function oweRoom(
+    tx: Tx | typeof db,
+    owner: RoomOwner,
+    space: bigint,
+    size: { waits: bigint } | { came: bigint },
+) {
+    const larger = sql`${driveRoom.wantedAt} > now() - ${WAITS_FOR} and ${driveRoom.wanted} > excluded.wanted`;
+    const met = 'came' in size && sql`${driveRoom.wanted} <= ${size.came}`;
     await tx
         .insert(driveRoom)
-        .values({ ...owner, keepTo: space, ...(wanted && { wanted, wantedAt: sql`now()` }) })
+        .values({
+            ...owner,
+            keepTo: space,
+            ...('waits' in size && { wanted: size.waits, wantedAt: sql`now()` }),
+        })
         .onConflictDoUpdate({
             target: 'groupId' in owner ? driveRoom.groupId : driveRoom.workspaceId,
             set: {
                 keepTo: sql`greatest(${driveRoom.keepTo}, excluded.keep_to)`,
                 askedAt: sql`clock_timestamp()`,
                 lookAt: sql`now()`,
-                ...(wanted && {
-                    // The largest of those that still wait: whoever does asks again within minutes.
-                    wanted: sql`case when ${driveRoom.wantedAt} > now() - ${WAITS_FOR}
-                        then greatest(${driveRoom.wanted}, excluded.wanted) else excluded.wanted end`,
-                    wantedAt: sql`now()`,
-                }),
+                // A smaller one leaves the time of the larger: that is how the worker knows what it has looked at.
+                ...(met
+                    ? {
+                          wanted: sql`case when ${met} then null else ${driveRoom.wanted} end`,
+                          wantedAt: sql`case when ${met} then null else ${driveRoom.wantedAt} end`,
+                      }
+                    : {
+                          wanted: sql`case when ${larger} then ${driveRoom.wanted} else excluded.wanted end`,
+                          wantedAt: sql`case when ${larger} then ${driveRoom.wantedAt} else excluded.wanted_at end`,
+                      }),
             },
         });
 }
-/* For how long an upload that was told to wait is one that waits. The apps ask again every few minutes. */
+/* For how long an upload that was told to wait is one that waits, where the worker doesn't come to it. */
 export const WAITS_FOR = sql`interval '1 hour'`;
 
 /*
@@ -111,7 +131,7 @@ export async function withRoom<T extends { status: string }>(work: () => Promise
     if (refusedForSpace(done)) return { status: done.status, free: done.free } as unknown as T;
     if (!isWaiting(done)) return done;
     const { owner, space, size } = done.wanted;
-    await oweRoom(db, owner, space, size);
+    await oweRoom(db, owner, space, { waits: size });
     return { status: done.status } as unknown as T;
 }
 type Answer = { status: string };

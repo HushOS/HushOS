@@ -3615,8 +3615,8 @@ async function lockForCompletion(
  * leaned on the source's bytes is still within one pool (a member who left, or a
  * plan that ended, makes it two), and the file is as begin found it: not trashed
  * or deleted, nothing written to it (its change sequence: no rename, move, new or
- * restored version), its versions free what begin counted (none discarded, but for a file that keeps many: the
- * worker clears those, and what it cleared is free already).
+ * restored version), its versions free what begin counted (none discarded), or, where the file keeps many and the
+ * worker clears them, still as much as the move leans on beside what it reserved.
  * Anything else is `stale`: the copy is released and the source left as it is,
  * newer version and all. A source where all that holds but an upload of a new
  * version is under way is `busy`: deleting it would throw that version away, so the
@@ -3676,9 +3676,13 @@ async function sourceAsBegun(tx: Tx, row: UploadRow, move: MoveRecord, sourceThe
     if (!node || node.currentVersionId !== move.versionId || node.changeSeq !== move.changeSeq)
         return false;
     const frees = await bytesFreedBy(tx, move.nodeId);
-    // Of a file that keeps more versions the worker may have cleared some since: that freed them already.
+    if (frees === move.freedBytes) return true;
+    // Of a file that keeps more versions the worker may have cleared some since. That is nothing to a move that didn't
+    // lean on them: what it reserved is all the copy takes beyond what the source still frees.
     return (
-        frees === move.freedBytes || (frees < move.freedBytes && (await keepsMore(tx, move.nodeId)))
+        row.ciphertextSize !== null &&
+        row.ciphertextSize - frees <= row.reservedBytes &&
+        (await keepsMore(tx, move.nodeId))
     );
 }
 
