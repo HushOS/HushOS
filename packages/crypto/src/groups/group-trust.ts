@@ -56,6 +56,8 @@ import {
     type GroupPin,
     type PinHistory,
 } from '../trust/pins';
+import { pairsIn, type IdentityKeys, type PersonKeys } from '../trust/writer-keys';
+import { versionTwoIntegrity, type RowVerdict } from '../drive/row-verdict';
 import { remembered, replacementsOf, successionPath } from './succession-path';
 import {
     decodeKemPublicKey,
@@ -67,7 +69,6 @@ import {
     digest,
     integrityOf,
     rekeyedChecks,
-    type Integrity,
     type RekeyedRecord,
     type StatementForms,
     type TrustedSigner,
@@ -2344,6 +2345,8 @@ export type GroupReading =
  * `linksLoaded` is false when the writer's served identity or succession
  * links did not load: a signature their known keys do not hold then reads as
  * unchecked, not bad, since the key it needs may be on the chain not loaded.
+ * `keys`: the same keys as `signer`, each identity's under its key version, for
+ * what is signed in version 2. Without them that is unchecked.
  */
 export type GroupWriterTrust =
     | { trust: 'outside' }
@@ -2354,9 +2357,15 @@ export type GroupWriterTrust =
           via: string | null;
           followed: ServedKeys | null;
           linksLoaded: boolean;
+          keys?: PersonKeys;
       }
     | { trust: 'key-conflict' }
-    | { trust: 'former-member'; signer: TrustedSigner; linksLoaded: boolean };
+    | {
+          trust: 'former-member';
+          signer: TrustedSigner;
+          linksLoaded: boolean;
+          keys?: PersonKeys;
+      };
 
 /*
  * The keys a verified succession chain retired on the way from `from` to the
@@ -2412,30 +2421,100 @@ async function retiredBefore(from: PinnedKeys, chain: MemberLink[], pinned: Pinn
 async function provenOnlyVersion2(
     userId: string,
     { current, retired }: TrustedSigner,
-    served: (ServedKeys & { keysSignature?: string }) | null,
+    served: ServedMember | null,
     links: readonly MemberLink[],
     verified: Map<string, boolean>,
 ) {
     const theirs = [current, ...retired].map((key) => encode(key));
     const replacements = await replacementsOf(userId, theirs, links, verified);
     const proven = replacements.flatMap(({ old, next }) => onlyVersion2Keys([old, next]));
-    const { keysSignature } = served ?? {};
-    if (served && keysSignature && onlyVersion2Keys([served]).length) {
-        const { keyVersion, encryptionPublicKey, signingPublicKey, mlDsaPublicKey, kemPublicKey } =
-            served;
-        const keys = {
-            keyVersion,
-            encryptionPublicKey,
-            signingPublicKey,
-            mlDsaPublicKey,
-            kemPublicKey,
-            keysSignature,
-        };
-        const holds = () => verifyServedIdentity(userId, keys);
-        if (await remembered(verified, ['keys', userId, ...Object.values(keys)], holds))
-            proven.push(signingPublicKey);
-    }
+    if (
+        served &&
+        onlyVersion2Keys([served]).length &&
+        (await statementHolds(userId, served, verified))
+    )
+        proven.push(served.signingPublicKey);
     return proven.map((key) => decode(key, 32));
+}
+
+type ServedMember = ServedKeys & { keysSignature?: string };
+/* Whether the served identity comes with its owner's word for all of it, its key version among them. */
+async function statementHolds(
+    userId: string,
+    served: ServedMember,
+    verified: Map<string, boolean>,
+) {
+    const { keyVersion, encryptionPublicKey, signingPublicKey, mlDsaPublicKey, kemPublicKey } =
+        served;
+    const { keysSignature } = served;
+    if (!keysSignature) return false;
+    const keys = {
+        keyVersion,
+        encryptionPublicKey,
+        signingPublicKey,
+        mlDsaPublicKey,
+        kemPublicKey,
+        keysSignature,
+    };
+    const holds = () => verifyServedIdentity(userId, keys);
+    return remembered(verified, ['keys', userId, ...Object.values(keys)], holds);
+}
+
+/*
+ * The identities behind `known`, each with both its keys under its key version. `walks`: the links that were followed
+ * to say what `known` says, so nothing counts here that doesn't there. `lag`: those past the entry.
+ *
+ * The version is the member's own word wherever there is one, a followed link's or their keys statement's. Only
+ * without either is it the list's, which is a manager's: a wrong one then names a pair that signed something else.
+ */
+async function identitiesOf(
+    entry: RosterMember,
+    known: TrustedSigner,
+    served: ServedMember | null,
+    links: readonly MemberLink[],
+    { walks, lag }: { walks: readonly (readonly MemberLink[] | null)[]; lag: MemberLink[] | null },
+    verified: Map<string, boolean>,
+): Promise<PersonKeys> {
+    const theirs = [known.current, ...known.retired].map((key) => encode(key));
+    const plain = ({ keyVersion, signingPublicKey, mlDsaPublicKey }: IdentityKeys) => ({
+        keyVersion,
+        signingPublicKey,
+        mlDsaPublicKey,
+    });
+    const followed = walks
+        .flatMap((walk) => walk ?? [])
+        .flatMap((link) => Object.values(linkEnds(link)).map(plain))
+        .filter(({ signingPublicKey }) => theirs.includes(signingPublicKey));
+    let mlDsaPublicKey: string | null = null;
+    for (const key of [
+        ...(served ? [served.mlDsaPublicKey] : []),
+        ...links.flatMap((link) => [link.oldMlDsaPublicKey, link.newMlDsaPublicKey]),
+    ])
+        if ((await mlDsaDigest(key)) === entry.mlDsaPublicKeyDigest) {
+            mlDsaPublicKey = key;
+            break;
+        }
+    const { signingPublicKey } = entry;
+    const same = (a: IdentityKeys, b: IdentityKeys) =>
+        a.signingPublicKey === b.signingPublicKey && a.mlDsaPublicKey === b.mlDsaPublicKey;
+    let listed: IdentityKeys = {
+        keyVersion: entry.keyVersion,
+        signingPublicKey,
+        mlDsaPublicKey,
+    };
+    const said = followed.find((keys) => same(keys, listed));
+    if (said) listed = said;
+    else if (
+        served &&
+        same(served, listed) &&
+        (await statementHolds(entry.userId, served, verified))
+    )
+        listed = plain(served);
+    const current = lag ? plain(linkEnds(lag.at(-1)!).next) : listed;
+    const retired: IdentityKeys[] = [];
+    for (const keys of [listed, ...followed])
+        if (![current, ...retired].some((held) => same(held, keys))) retired.push(keys);
+    return { current, retired };
 }
 
 /*
@@ -2579,7 +2658,15 @@ export async function groupWriterTrust(input: {
     };
     // A former member still holds their keys, and a signature has no trustworthy date. Marked
     // before any personal pin is consulted: inside the group's areas, leaving is what matters.
-    if (entry.status === 'left') return { trust: 'former-member', signer, linksLoaded };
+    const keys = await identitiesOf(
+        entry,
+        known,
+        served,
+        links ?? [],
+        { walks: [toEntry, lag, fromPin], lag },
+        verified,
+    );
+    if (entry.status === 'left') return { trust: 'former-member', signer, linksLoaded, keys };
     const agrees = (
         keys: { encryptionPublicKey: string; signingPublicKey: string },
         digest: string,
@@ -2589,7 +2676,7 @@ export async function groupWriterTrust(input: {
         pinned.signingPublicKey === keys.signingPublicKey &&
         sameKeyDigest(pinned.mlDsaPublicKeyHash, digest);
     if (!pinned)
-        return { trust: 'roster', signer, via: chain.groupId, followed: null, linksLoaded };
+        return { trust: 'roster', signer, via: chain.groupId, followed: null, linksLoaded, keys };
     // The pin agrees with the entry (then follows a succession no roster has folded in yet), or
     // with that succession's identity already.
     // A pin trusted through a group is that group's word, not the reader's own check.
@@ -2601,9 +2688,10 @@ export async function groupWriterTrust(input: {
             via,
             followed: lagging ? served : null,
             linksLoaded,
+            keys,
         };
     if (served && lagging && agrees(served, (await mlDsaDigest(served.mlDsaPublicKey))!))
-        return { trust: 'roster', signer, via, followed: null, linksLoaded };
+        return { trust: 'roster', signer, via, followed: null, linksLoaded, keys };
     // Without what the pin needs checking against, nothing is known to disagree. For an account that is
     // gone nothing more will come: the pin and the entry disagree, never the entry's word instead.
     if (!served || !links) return { trust: gone ? 'key-conflict' : 'unchecked' };
@@ -2611,7 +2699,7 @@ export async function groupWriterTrust(input: {
     // ever vouch as retired.
     // (Keys only: the served version is unsigned here, so it never decides a conflict.)
     if (((await servedKeysAreEntry(served, entry)) || lagging) && fromPin)
-        return { trust: 'roster', signer, via: chain.groupId, followed: served, linksLoaded };
+        return { trust: 'roster', signer, via: chain.groupId, followed: served, linksLoaded, keys };
     return { trust: 'key-conflict' };
 }
 
@@ -2635,7 +2723,7 @@ export function pastKeySigner(
 }
 
 /* A record's verdict inside a group's areas, beyond the personal ones: a key conflict, or a former member's. */
-export type GroupIntegrity = Integrity | 'key-conflict' | 'former-member';
+export type GroupIntegrity = RowVerdict | 'key-conflict' | 'former-member';
 
 /*
  * What a reader shows for one record in light of `trust` (groupWriterTrust):
@@ -2653,32 +2741,62 @@ export async function groupIntegrityOf(
     trust: GroupWriterTrust,
     personal: TrustedSigner | null,
 ): Promise<{ integrity: GroupIntegrity; via: string | null }> {
-    return groupVerdictOf(trust, personal, !!signature, (signer) =>
-        integrityOf(statements, signature, signer),
+    return groupVerdictOf(trust, !!signature, (by) =>
+        integrityOf(statements, signature, by ? by.signer : personal),
     );
 }
 
-/* groupIntegrityOf over any check of one signature under the keys it is given (Rust's group_integrity). */
+/*
+ * The same for a row signed in version 2 (drive/row-verdict.ts), by the pair of keys its key version had. One in a
+ * form that came after this app blames nobody, whoever it names.
+ */
+export async function groupVersionTwoIntegrity(
+    given: Parameters<typeof versionTwoIntegrity>[0],
+    trust: GroupWriterTrust,
+    personal: Vouched | null,
+): Promise<{ integrity: GroupIntegrity; via: string | null }> {
+    const row = { ...given, signature: copyOf(given.signature) };
+    if ((await versionTwoIntegrity(row, null)) === 'newer-app')
+        return { integrity: 'newer-app', via: null };
+    return groupVerdictOf(trust, true, (by) => {
+        const known = by ?? personal;
+        return versionTwoIntegrity(
+            row,
+            known && {
+                writer:
+                    known.keys && row.signerId
+                        ? pairsIn(row.signerId, known.keys, known.signer.seen)
+                        : null,
+            },
+        );
+    });
+}
+/* Somebody a reader has keys for. `keys` null: which of them go with which key version isn't known. */
+export type Vouched = { signer: TrustedSigner; keys?: PersonKeys | null };
+
+/*
+ * groupIntegrityOf over any check of one signature under the keys it is given (Rust's group_integrity): the group's
+ * word for them, or null where it has none, and the reader's own keys count.
+ */
 async function groupVerdictOf(
     trust: GroupWriterTrust,
-    personal: TrustedSigner | null,
     signed: boolean,
-    check: (signer: TrustedSigner | null) => Promise<Integrity>,
+    check: (by: Vouched | null) => Promise<RowVerdict>,
 ): Promise<{ integrity: GroupIntegrity; via: string | null }> {
     // No signature is unsigned whatever the roster says: an unloaded roster must not hide a stripped one.
     if (!signed) return { integrity: 'unsigned', via: null };
     // Without the writer's served identity and links, a key their chain retired may be missing.
-    const unknown = (integrity: Integrity, linksLoaded: boolean): Integrity =>
+    const unknown = (integrity: RowVerdict, linksLoaded: boolean): RowVerdict =>
         integrity === 'bad-signature' && !linksLoaded ? 'unchecked' : integrity;
     switch (trust.trust) {
         case 'outside':
-            return { integrity: await check(personal), via: null };
+            return { integrity: await check(null), via: null };
         case 'unchecked':
             return { integrity: 'unchecked', via: null };
         case 'key-conflict':
             return { integrity: 'key-conflict', via: null };
         case 'former-member': {
-            const integrity = unknown(await check(trust.signer), trust.linksLoaded);
+            const integrity = unknown(await check(trust), trust.linksLoaded);
             const valid = ['verified', 'seen', 'saved-from-link', 'resealed', 'retired-key'];
             return {
                 integrity: valid.includes(integrity) ? 'former-member' : integrity,
@@ -2686,7 +2804,7 @@ async function groupVerdictOf(
             };
         }
         case 'roster': {
-            const integrity = unknown(await check(trust.signer), trust.linksLoaded);
+            const integrity = unknown(await check(trust), trust.linksLoaded);
             const vouched = integrity === 'verified' || integrity === 'saved-from-link';
             return { integrity, via: vouched ? trust.via : null };
         }
@@ -2741,16 +2859,11 @@ export async function groupRekeyedIntegrityOf(
         const checks = await rekeyedChecks(record, nodeKey);
         // Attested: the re-key signature verified under the current key the group's trust names for them.
         let attested = false;
-        const rekeyer = await groupVerdictOf(
-            trust.rekeyer,
-            trust.rekeyerPersonal,
-            checks.rekeySigned,
-            async (signer) => {
-                const integrity = await checks.rekeyer(signer);
-                attested = integrity === 'verified' || integrity === 'seen';
-                return integrity;
-            },
-        );
+        const rekeyer = await groupVerdictOf(trust.rekeyer, checks.rekeySigned, async (by) => {
+            const integrity = await checks.rekeyer(by ? by.signer : trust.rekeyerPersonal);
+            attested = integrity === 'verified' || integrity === 'seen';
+            return integrity;
+        });
         const bound = checks.bound(attested);
         if (bound === false)
             return { origin: { integrity: 'bad-signature', via: null }, rekeyer, bound };
@@ -2758,12 +2871,11 @@ export async function groupRekeyedIntegrityOf(
             return { origin: { integrity: 'unchecked', via: null }, rekeyer, bound };
         // With no origin signer named, no roster or pin speaks for anyone: judged under no keys at all.
         const origin = checks.originSignerGone
-            ? await groupVerdictOf({ trust: 'outside' }, null, checks.originSigned, checks.origin)
-            : await groupVerdictOf(
-                  trust.origin,
-                  trust.originPersonal,
-                  checks.originSigned,
-                  checks.origin,
+            ? await groupVerdictOf({ trust: 'outside' }, checks.originSigned, () =>
+                  checks.origin(null),
+              )
+            : await groupVerdictOf(trust.origin, checks.originSigned, (by) =>
+                  checks.origin(by ? by.signer : trust.originPersonal),
               );
         return { origin, rekeyer, bound };
     } catch {

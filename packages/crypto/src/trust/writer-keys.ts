@@ -144,3 +144,55 @@ export function writerOf(
         }
     );
 }
+
+/*
+ * One person's identities as a reader knows them, each under its own key version, whichever version it signs:
+ * `mlDsaPublicKey` null where the reader has that key by its digest alone, and nobody brought it.
+ */
+export type IdentityKeys = {
+    keyVersion: number;
+    signingPublicKey: string;
+    mlDsaPublicKey: string | null;
+};
+export type PersonKeys = { current: IdentityKeys; retired: readonly IdentityKeys[] };
+
+/* Those a pin knows, with the pairs `served` lets it tell (pairsOf). Null for a pin without a key version. */
+export async function keysOfPin(
+    userId: string,
+    pinned: SignerPin,
+    served: Omit<ServedWriter, 'id'>,
+): Promise<PersonKeys | null> {
+    const pin = { ...pinned, replacedKeys: pinned.replacedKeys?.map((one) => ({ ...one })) };
+    const { current, retired } = await pairsOf(userId, pin, { id: userId, ...served });
+    const told = [current, ...retired].map((pair) => pair?.keyVersion);
+    const versions = [
+        pin.keyVersion ?? 0,
+        ...(pin.replacedKeys ?? []).map((one) => one.keyVersion),
+    ];
+    const others = [...new Set(versions)].flatMap((keyVersion): IdentityKeys[] => {
+        const keys = told.includes(keyVersion) ? null : keysAt(pin, keyVersion);
+        return keys
+            ? [
+                  {
+                      keyVersion,
+                      signingPublicKey: keys.signingPublicKey,
+                      mlDsaPublicKey: null,
+                  },
+              ]
+            : [];
+    });
+    const present = current ?? others.find(({ keyVersion }) => keyVersion === pin.keyVersion);
+    return present
+        ? { current: present, retired: [...retired, ...others.filter((keys) => keys !== present)] }
+        : null;
+}
+
+/* The pairs of a person's identities that sign version 2; null while the present one isn't known to. */
+export function pairsIn(userId: string, { current, retired }: PersonKeys, seen = false) {
+    const pair = (keys: IdentityKeys): SignerPair[] =>
+        keys.mlDsaPublicKey && isMlDsa87PublicKey(keys.mlDsaPublicKey)
+            ? [{ ...keys, mlDsaPublicKey: keys.mlDsaPublicKey }]
+            : [];
+    const [present = null] = pair(current);
+    return writerOf(userId, { current: present, retired: retired.flatMap(pair) }, seen);
+}

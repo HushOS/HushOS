@@ -17,6 +17,11 @@ import {
     type RekeyedRecord,
     type TrustedSigner,
 } from '../primitives/signatures';
+import { packRecordSignature } from '../drive/record-signature';
+import { edHalf } from '../drive/row-verdict';
+import { recordStatement, type RecordForm, type SignedRecord } from '../drive/signed-records';
+import { signBatch, type BatchProof } from '../primitives/signature-batch';
+import { servedKeyDigest } from '../trust/pins';
 import { recordVerdicts } from './group-verdicts';
 import type { MemberLink } from '../account/identity-v3';
 import { signIdentity } from '../primitives/identity-signatures';
@@ -449,6 +454,201 @@ describe('a version 1 record in a family folder', () => {
             );
         expect(await by({ served: { keysSignature: undefined } })).toEqual(signed.statementDigest);
         expect(await by({})).toBeNull();
+    });
+});
+
+/* One signed in version 2, by both halves, under the pair of keys its key version had. */
+describe('a version 2 record in a family folder', () => {
+    let replaced: Person, link: MemberLink;
+    beforeAll(async () => {
+        ({ next: replaced, link } = await replaceKeys(kim3));
+    });
+    const NAME: SignedRecord = { record: 'metadata', statement: RECORD, envelope: ENVELOPE };
+    const statements = () => metadataStatements(RECORD, ENVELOPE);
+    /* What `by` signs, as a row has it, with its lattice half. */
+    const signedBy2 = async (by: Person, form: Exclude<RecordForm, 'rekeyed'> = 'written') => {
+        const writer = { kind: 'account' as const, userId: by.userId, keyVersion: by.keyVersion };
+        const message = await recordStatement(NAME, { form, writer });
+        const { signature, places } = await signBatch([message], writer, by.signer.mlDsaSecretKey);
+        return {
+            row: packRecordSignature({
+                form,
+                writer: 'account',
+                version: by.keyVersion,
+                linkId: null,
+                originVersion: null,
+                held: false,
+                signature: await signStatement(message, by.signer.signingKey),
+            }),
+            proof: { ...places[0]!, signature } as BatchProof,
+        };
+    };
+    type Row = Awaited<ReturnType<typeof signedBy2>>;
+    const listOf = async (...lists: ReturnType<Person['entry']>[]) => {
+        const own = await history();
+        for (const entry of lists) await own.roster(maya, [maya.entry([...MANAGER]), entry]);
+        return acceptedOf(own, [maya, kim, kim3, replaced]);
+    };
+    type Reader = Partial<Parameters<typeof recordVerdicts>[0]['writers'][number]> & {
+        chain: AcceptedRosters | null;
+        me?: Person;
+        signer?: Person | null;
+    };
+    /* What is said of `row`, which names Kim, to a reader who was served what `now` has. */
+    const read = async (row: Row, now: Person, reader: Reader) => {
+        const { chain, me = maya, signer = kim, ...writer } = reader;
+        const trusted = new Map<string, TrustedSigner>();
+        const keysOf = (who: Person, retired: Person[] = []) => ({
+            current: decode(who.served.signingPublicKey),
+            retired: retired.map((one) => decode(one.served.signingPublicKey)),
+        });
+        if (writer.personal) trusted.set(kim.userId, keysOf(now));
+        trusted.set(me.userId, keysOf(me));
+        const verdict = recordVerdicts({
+            groupId: GROUP,
+            workspaceId: AREA,
+            reading: chain ? { status: 'accepted', chain } : { status: 'unavailable' },
+            writers: [
+                {
+                    userId: kim.userId,
+                    pinned: null,
+                    served: now.served,
+                    links: [],
+                    personal: null,
+                    ...writer,
+                },
+            ],
+            trusted,
+            me: me.userId,
+            own: { current: me.served, retired: [] },
+            areas: { [AREA]: 1 },
+            proofOf: (ed) => (encode(ed) === encode(edHalf(row.row)) ? row.proof : null),
+        });
+        const id = signer?.userId ?? null;
+        const { integrity, via } = await verdict(statements, id, encode(row.row), () => NAME);
+        return via ? `${integrity} by the family` : integrity;
+    };
+
+    test('is its member’s once both halves hold, and a former member’s after they left', async () => {
+        const [chain, left] = [
+            await listOf(kim3.entry([])),
+            await listOf(kim3.entry([]), kim3.entry([], 2, 'left')),
+        ];
+        const [row, other] = [await signedBy2(kim3), await signedBy2(kim3, 'saved')];
+        expect(await read(row, kim3, { chain })).toBe('verified by the family');
+        expect(await read(other, kim3, { chain })).toBe('saved-from-link by the family');
+        expect(await read(await signedBy2(kim3, 'resealed'), kim3, { chain })).toBe('resealed');
+        expect(await read(row, kim3, { chain: left })).toBe('former-member');
+        for (const list of [chain, left]) {
+            const said = (over: Partial<Row>) => read({ ...row, ...over }, kim3, { chain: list });
+            expect(await said({ proof: null as never })).toBe('unchecked');
+            expect(await said({ proof: other.proof })).toBe('bad-signature');
+            expect(await said({ row: other.row, proof: row.proof })).toBe('bad-signature');
+        }
+        // Nobody's name on it: whoever that was.
+        expect(await read(row, kim3, { chain, signer: null })).toBe('unknown-signer');
+    });
+
+    test('counts under new keys before the list has them, along a link that holds', async () => {
+        const row = await signedBy2(kim3);
+        const chain = await listOf(kim.entry([]));
+        const wrong = { ...kimLink, signature: mayaLink.signature } as MemberLink;
+        expect(await read(row, kim3, { chain, links: [kimLink] })).toBe('verified by the family');
+        for (const links of [[], [wrong], null])
+            expect(await read(row, kim3, { chain, links })).toBe('unchecked');
+        // And two steps on.
+        const next = await signedBy2(replaced);
+        const links = [kimLink, link];
+        expect(await read(next, replaced, { chain, links })).toBe('verified by the family');
+        expect(await read(row, replaced, { chain, links })).toBe('retired-key');
+    });
+
+    test('is under a replaced pair only where the family knew its member by it', async () => {
+        const row = await signedBy2(kim3);
+        const links = [kimLink, link];
+        for (const chain of [
+            await listOf(kim3.entry([])),
+            await listOf(kim3.entry([]), { ...replaced.entry([]), sinceVersion: 1 }),
+        ])
+            expect(await read(row, replaced, { chain, links })).toBe('retired-key');
+        // They came with the new keys: whose the old ones were is nothing the list says.
+        const chain = await listOf(replaced.entry([]));
+        expect(await read(row, replaced, { chain, links })).toBe('unchecked');
+        // Never tried under another pair than the one it names.
+        const named = await signedBy2({ ...kim3, keyVersion: replaced.keyVersion });
+        expect(await read(named, replaced, { chain, links })).toBe('bad-signature');
+    });
+
+    test('goes by the member’s own word for a key version before a manager’s', async () => {
+        const row = await signedBy2(kim3);
+        const chain = await listOf({ ...kim3.entry([]), keyVersion: 1000 });
+        expect(await read(row, kim3, { chain })).toBe('verified by the family');
+        const [unsaid, links] = [{ ...kim3.served, keysSignature: undefined }, [link]];
+        expect(await read(row, kim3, { chain, served: unsaid })).toBe('unchecked');
+        const next = { ...replaced.served, keysSignature: undefined };
+        expect(await read(row, replaced, { chain, served: next, links })).toBe('retired-key');
+        // Nor by the server's, where nobody signed it.
+        const lie = { ...unsaid, keyVersion: 7 };
+        const listed = await listOf(kim3.entry([]));
+        expect(await read(row, kim3, { chain: listed, served: lie })).toBe(
+            'verified by the family',
+        );
+    });
+
+    test('accuses nobody where the keys can’t be told', async () => {
+        const row = await signedBy2(kim3);
+        const chain = await listOf(kim3.entry([]));
+        const { mlDsaPublicKey } = maya3.served;
+        for (const reader of [
+            { chain: null },
+            { chain, served: null, links: null },
+            // Their account is gone, and nobody brought its keys.
+            { chain, served: null, links: null, gone: true },
+            { chain, served: { ...kim3.served, mlDsaPublicKey } },
+        ])
+            expect(await read(row, kim3, reader)).toBe('unchecked');
+        // Keys kept of an account that is gone count like any other, by the list.
+        const kept = { chain, gone: true };
+        expect(await read(row, kim3, kept)).toBe('verified by the family');
+        // A form that came after this app says so whoever it names, and whatever is known of them.
+        const later = {
+            ...row,
+            row: Uint8Array.from(row.row, (byte, at) => (at === 1 ? 9 : byte)),
+        };
+        const pinned = {
+            keyVersion: 1,
+            encryptionPublicKey: sam.served.encryptionPublicKey,
+            signingPublicKey: sam.served.signingPublicKey,
+            mlDsaPublicKeyHash: (await servedKeyDigest(sam.served.mlDsaPublicKey))!,
+            trustedVia: null,
+        };
+        expect(await read(row, kim3, { chain, pinned })).toBe('key-conflict');
+        for (const reader of [
+            { chain },
+            { chain: null },
+            { chain, pinned },
+            { chain, signer: null },
+        ])
+            expect(await read(later, kim3, reader)).toBe('newer-app');
+    });
+
+    test('goes by this person’s own keys, and by their pin of somebody the list doesn’t name', async () => {
+        const row = await signedBy2(kim3);
+        const chain = await listOf(sam.entry([]));
+        expect(await read(row, kim3, { chain, me: kim3 })).toBe('verified');
+        expect(await read(row, kim3, { chain })).toBe('unknown-signer');
+        const personal = {
+            current: kim3.served.signingPublicKey,
+            retired: [],
+            pin: {
+                keyVersion: kim3.keyVersion,
+                encryptionPublicKey: kim3.served.encryptionPublicKey,
+                signingPublicKey: kim3.served.signingPublicKey,
+                mlDsaPublicKeyHash: await servedKeyDigest(kim3.served.mlDsaPublicKey),
+            },
+        };
+        expect(await read(row, kim3, { chain, personal })).toBe('verified');
+        expect(await read(row, kim3, { chain, personal, served: null })).toBe('unchecked');
     });
 });
 
