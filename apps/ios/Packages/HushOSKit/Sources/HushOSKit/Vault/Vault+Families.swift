@@ -507,14 +507,15 @@ extension Vault {
     /*
      * A family folder's row opened by the folder's ledger, which holds its key from then on. Every way into the ledger is this
      * one: a write's answer (a file taken in, an upload's end, a repair) puts nothing into the ledger of a folder let go of since
-     * the write began, though that ledger may hold the folder's keys still (the family no longer lists it). `afresh`: what the
-     * ledger holds of the item may be another key of the same epoch, and makes way for this row's. Asked first here too: a late
-     * answer takes no key from a folder opened again since.
+     * the write began, though that ledger may hold the folder's keys still (the family no longer lists it). `afreshFor`: the item a
+     * repair is for. What the ledger holds of it may be another key of the same epoch, and makes way for this row's: never
+     * another item's, whatever the row names. Asked first here too: a late answer takes no key from a folder opened again since.
      */
-    func openByLedger(_ node: NodeView, afresh: Bool = false) throws -> Data {
+    func openByLedger(_ node: NodeView, afreshFor item: NodeRef? = nil) throws -> Data {
+        if let item { try node.checkWritten(for: item) }
         try requireWriteStands(node.workspaceId)
         let served = try node.servedKey()
-        if afresh, !areaLedger.holdsKeyOf(workspaceId: node.workspaceId, node: served) { areaLedger.forgetNodeKey(workspaceId: node.workspaceId, nodeId: node.id) }
+        if item != nil, !areaLedger.holdsKeyOf(workspaceId: node.workspaceId, node: served) { areaLedger.forgetNodeKey(workspaceId: node.workspaceId, nodeId: node.id) }
         return try areaLedger.openListedNode(workspaceId: node.workspaceId, node: served)
     }
 

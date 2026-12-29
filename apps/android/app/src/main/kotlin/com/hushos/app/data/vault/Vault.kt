@@ -3046,14 +3046,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * A family folder's row opened by the folder's ledger, which holds its key from then on, and the folder's invalidation count
      * as it did. Every way into the ledger is this one. Checked and opened in one step under the lock a forget takes: a write's
      * answer (an Undo, a file taken in, an upload's end, a repair) puts nothing into the ledger of a folder let go of since the
-     * write began, though that ledger may hold the folder's keys still (route 25 no longer lists it). `afresh`: what the ledger
-     * holds of the item may be another key of the same epoch, and makes way for this row's. In the same step: a late answer
-     * takes no key from a folder opened again since.
+     * write began, though that ledger may hold the folder's keys still (route 25 no longer lists it). `afreshFor`: the item a repair
+     * is for. What the ledger holds of it may be another key of the same epoch, and makes way for this row's: never another
+     * item's, whatever the row names. In the same step: a late answer takes no key from a folder opened again since.
      */
-    internal fun openByLedger(node: NodeView, afresh: Boolean = false): Pair<ByteArray, Long> = synchronized(familyCopiesLock) {
+    internal fun openByLedger(node: NodeView, afreshFor: NodeView? = null): Pair<ByteArray, Long> = synchronized(familyCopiesLock) {
+        afreshFor?.let { checkWritten(node, it.workspaceId, it.id) }
         requireOpeningStands(node.workspaceId)
         whileLedgerOpens?.invoke()
-        if (afresh && !areaLedger.holdsKeyOf(node.workspaceId, servedKey(node))) areaLedger.forgetNodeKey(node.workspaceId, node.id)
+        if (afreshFor != null && !areaLedger.holdsKeyOf(node.workspaceId, servedKey(node))) areaLedger.forgetNodeKey(node.workspaceId, node.id)
         areaLedger.openListedNode(node.workspaceId, servedKey(node)) to familyEpoch(node.workspaceId)
     }
 

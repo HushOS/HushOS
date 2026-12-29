@@ -14,6 +14,11 @@ public struct NodeRef: Hashable, Sendable {
 extension NodeView {
     public var ref: NodeRef { NodeRef(workspaceId: workspaceId, nodeId: id) }
 
+    /* A node the server answered a write with must be the one written, in the workspace written to (Android's checkWritten). */
+    func checkWritten(for asked: NodeRef) throws {
+        guard ref == asked else { throw DriveAPIError.server(502, "HushOS answered with a different item. Refresh to see what was saved.") }
+    }
+
     /* The envelope suite every client reads today; a row sealed in a later one is shown as unopenable, never guessed at. */
     static let readableEnvelopeSuite = 1
 
