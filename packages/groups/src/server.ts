@@ -1278,7 +1278,10 @@ async function writeChain(
  * places, and the repository only compares them (classifyResend): nothing
  * unchecked is ever handed to a write, whatever the revision is by then.
  */
-async function answerResend(
+async function answerResend(...resend: Parameters<typeof classifyResend>) {
+    return chainAnswer(await classifyResend(...resend));
+}
+async function classifyResend(
     groupId: string,
     uploader: string,
     call: { roster?: SignedStatementWire; succession?: SignedStatementWire },
@@ -1299,15 +1302,13 @@ async function answerResend(
     } catch {
         throw invalid('statement');
     }
-    return chainAnswer(
-        await groupsRepository.classifyResend({
-            groupId,
-            uploaderUserId: uploader,
-            roster,
-            succession,
-            takeover,
-        }),
-    );
+    return groupsRepository.classifyResend({
+        groupId,
+        uploaderUserId: uploader,
+        roster,
+        succession,
+        takeover,
+    });
 }
 
 /*
@@ -1407,7 +1408,7 @@ async function requireGrantsOwed(
 async function requireSealsCoverHolders(
     groupId: string,
     head: Roster,
-    seals: readonly groupsRepository.SealInput[],
+    seals: readonly Pick<groupsRepository.SealInput, 'groupKeyVersion' | 'holderUserId'>[],
     groupKeyVersion: number,
     admitted: string | null,
     refusal: () => GroupError = () => invalid('succession-seals'),
@@ -1848,18 +1849,33 @@ function withReplaced(
 }
 
 /*
+ * The ML-KEM key an entry names, when it isn't the account's present one. Every identity an account had is
+ * kept (moveIdentityOn), and a list never names another, so it is there as long as the account is. Whoever
+ * seals to it checks it against the entry's digest.
+ */
+function listedKem(entry: RosterMember, identities: readonly IdentityRow[]) {
+    const listed = identities.find((identity) => names(entry, identity));
+    return !listed || listed.current ? {} : { listedKemPublicKey: b64(listed.kemPublicKey) };
+}
+
+/*
  * Route 6: the identity and succession links (consent included) of every
  * entry on the head roster, those marked left among them, in user id order a
  * page of accounts at a time: what verdicts and seal openers need, which the
  * contacts routes serve only one at a time. A former member's records still
  * need their links to tell a retired key from a stranger's; an account that is
- * gone has no identity and no links (null and []).
+ * gone has no identity and no links (null and []). Where the head still names
+ * earlier keys of theirs, `listedKemPublicKey` is the ML-KEM key it names: what
+ * is sealed to them goes to that one until a list names their present keys.
  */
 export async function getIdentities(userId: string, groupId: string, after: string | null) {
     const found = await membershipOf(groupId, userId, 'active');
     const head = await groupsRepository.getRoster(groupId, found.group.rosterVersion);
     if (!head) throw unavailable();
-    const ids = [...new Set(parseRoster(head.statement).members.map((entry) => entry.userId))]
+    const entries = new Map(
+        parseRoster(head.statement).members.map((entry) => [entry.userId, entry]),
+    );
+    const ids = [...entries.keys()]
         .sort()
         .filter((memberId) => after === null || memberId > after.toLowerCase());
     const page = ids.slice(0, IDENTITY_PAGE);
@@ -1877,6 +1893,7 @@ export async function getIdentities(userId: string, groupId: string, after: stri
         out.push({
             userId: memberId,
             identity: current ? served(current) : null,
+            ...listedKem(entries.get(memberId)!, identities.get(memberId) ?? []),
             links: links
                 .filter((link) => until === null || link.replacedAt <= until)
                 .flatMap((link) => encodeLink(link).map((served) => withReplaced(served, link))),
@@ -2078,12 +2095,33 @@ export async function finishTakeover(
             { roster: call.roster, succession: call.takeover },
             { takeover: true },
         );
-    await requireTakeoverDue(groupId, userId);
+    const refused = await takeoverRefused(groupId, userId);
+    if (refused) {
+        // The same call, sent twice, may have landed since this one read the family.
+        const landed = await classifyResend(
+            groupId,
+            userId,
+            { roster: call.roster, succession: call.takeover },
+            { takeover: true },
+        );
+        if (landed.status === 'replayed') return chainAnswer(landed);
+        throw refused;
+    }
     const budget = rosterBudget(groupId);
     await budget.check();
     const checked = await checkTakeover(group, chain, call, userId);
     checkAreaRows(checked.roster, []);
     const { groupKeyVersion } = checked.next;
+    // A manager who left since the stand-in's device read the family, or whose account is gone: it makes the
+    // call again. Asked before the seals are checked, which takes the keys an account has.
+    await requireSealsCoverHolders(
+        groupId,
+        checked.roster,
+        call.seals,
+        groupKeyVersion,
+        null,
+        () => new GroupError('members-changed', REFUSED, 409, { reason: 'takeover-seals' }),
+    );
     const seals = await checkSeals(
         groupId,
         call.seals,
@@ -2092,15 +2130,6 @@ export async function finishTakeover(
         rosterLookup(groupId, { roster: checked.roster, digest: checked.digest }),
         userId,
         checked.identities,
-    );
-    // A manager who left since the stand-in's device read the family: it makes the call again.
-    await requireSealsCoverHolders(
-        groupId,
-        checked.roster,
-        seals,
-        groupKeyVersion,
-        null,
-        () => new GroupError('members-changed', REFUSED, 409, { reason: 'takeover-seals' }),
     );
     const result = await groupsRepository.appendChain({
         groupId,
@@ -2116,11 +2145,14 @@ export async function finishTakeover(
     return chainAnswer(result);
 }
 
-/* The caller's own, running, and its 30 days over. Asked again under the family's lock (appendChain). */
-async function requireTakeoverDue(groupId: string, userId: string) {
+/*
+ * Null once the caller's own runs and its 30 days are over, else what to answer. Asked again under the
+ * family's lock (appendChain).
+ */
+async function takeoverRefused(groupId: string, userId: string) {
     const running = await groupsRepository.takeoverOf(groupId);
-    if (running?.userId !== userId) throw takeoverNotDue(null);
-    if (!running.due) throw takeoverNotDue(running.readyAt);
+    if (running?.userId !== userId) return takeoverNotDue(null);
+    return running.due ? null : takeoverNotDue(running.readyAt);
 }
 
 /*
@@ -3129,7 +3161,7 @@ export async function rosterBodyContext(
     | { status: 'not-member' | 'not-holder' }
     | { status: 'ok'; headStatementBytes: number; areas: number }
 > {
-    const found = await groupsRepository.getGroupFor(groupId, userId);
+    let found = await groupsRepository.getGroupFor(groupId, userId);
     // A stranger or a former member: the wipe answer. Anyone else in the group is only refused.
     if (!found) return { status: 'not-member' };
     if (found.membership.state !== 'active') return { status: 'not-holder' };
@@ -3137,7 +3169,13 @@ export async function rosterBodyContext(
     if (!found.membership.roles.includes('members')) {
         if (!takeover) return { status: 'not-holder' };
         requireTakeovers();
-        await requireTakeoverDue(groupId, userId);
+        const refused = await takeoverRefused(groupId, userId);
+        if (refused) {
+            // Theirs may have landed since they were read: they manage the family now.
+            const now = await groupsRepository.getGroupFor(groupId, userId);
+            if (!now?.membership.roles.includes('members')) throw refused;
+            found = now;
+        }
     }
     const head = await groupsRepository.getRoster(groupId, found.group.rosterVersion);
     return {

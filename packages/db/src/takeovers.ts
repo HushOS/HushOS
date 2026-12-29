@@ -126,13 +126,27 @@ export function isTakeover(statement: Buffer) {
     }
 }
 
-/* Asked under the family's lock, which a suspension takes before it writes (setUserSuspended). */
-export async function isSuspended(tx: Tx, userId: string) {
-    const [account] = await tx
+/*
+ * Asked under the family's lock. With `wait`, a suspension under way is waited for, and one that comes after
+ * waits until this transaction is over: for an asking, which it could not see otherwise (setUserSuspended).
+ */
+export async function isSuspended(tx: Tx, userId: string, { wait = false } = {}) {
+    const account = tx
         .select({ suspendedAt: users.suspendedAt })
         .from(users)
         .where(eq(users.id, userId));
-    return !account || account.suspendedAt !== null;
+    const [row] = await (wait ? account.for('share') : account);
+    return !row || row.suspendedAt !== null;
+}
+
+/* The families in which somebody takes over now, in the order their locks are taken in. */
+export async function takesOverIn(tx: Tx, userId: string) {
+    const rows = await tx
+        .select({ groupId: groupTakeovers.groupId })
+        .from(groupTakeovers)
+        .where(eq(groupTakeovers.standInUserId, userId))
+        .orderBy(groupTakeovers.groupId);
+    return rows.map((row) => row.groupId);
 }
 
 /* Drops at most `batch` rows that say nothing any more. */

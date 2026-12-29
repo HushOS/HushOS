@@ -27,7 +27,7 @@ import { SIZES } from '@hushos/crypto/sizes';
 import { db } from './client';
 import { isUpgradeLink } from './upgraded';
 import { departAllForDeletion, endTakeoversOf } from './groups';
-import { dropEndedTakeovers } from './takeovers';
+import { dropEndedTakeovers, takesOverIn } from './takeovers';
 import { uuids } from './kept';
 import { ownStorage, poolName, storageFigures } from './pool';
 import { pgCode } from './readiness';
@@ -2649,20 +2649,45 @@ export async function putSettingsKey(
  * they asked for as a family's stand-in ends for good (docs/groups-design.md 3.7).
  */
 export async function setUserSuspended(userId: string, suspended: boolean) {
-    return db.transaction(async (tx) => {
-        if (suspended) await endTakeoversOf(tx, userId);
-        const [row] = await tx
-            .update(users)
-            .set({
-                suspendedAt: suspended ? sql`coalesce(${users.suspendedAt}, now())` : null,
-                updatedAt: new Date(),
-            })
-            .where(eq(users.id, userId))
-            .returning({ id: users.id, email: users.email, suspendedAt: users.suspendedAt });
-        if (row && suspended) await tx.delete(sessions).where(eq(sessions.userId, userId));
-        return row ?? null;
-    });
+    for (;;) {
+        const row = await suspendOnce(userId, suspended);
+        if (row !== 'again') return row;
+    }
 }
+
+/*
+ * One try. An asking holds the account's row until it is stored, so once this has the row, every one that came
+ * first can be seen. One that couldn't be seen before that runs in a family whose lock isn't held here, and
+ * that lock comes before the account's: all is let go of and begun `again`, which finds it.
+ */
+async function suspendOnce(userId: string, suspended: boolean) {
+    return db
+        .transaction(async (tx) => {
+            if (suspended) await endTakeoversOf(tx, userId);
+            const [row] = await tx
+                .update(users)
+                .set({
+                    suspendedAt: suspended ? sql`coalesce(${users.suspendedAt}, now())` : null,
+                    updatedAt: new Date(),
+                })
+                .where(eq(users.id, userId))
+                .returning({
+                    id: users.id,
+                    email: users.email,
+                    suspendedAt: users.suspendedAt,
+                });
+            if (row && suspended) {
+                if ((await takesOverIn(tx, userId)).length > 0) throw AGAIN;
+                await tx.delete(sessions).where(eq(sessions.userId, userId));
+            }
+            return row ?? null;
+        })
+        .catch((error: unknown) => {
+            if (error === AGAIN) return 'again' as const;
+            throw error;
+        });
+}
+const AGAIN = Symbol('again');
 
 /* Operator roles are granted from the command line only. */
 export async function setUserRole(normalizedEmail: string, role: 'member' | 'admin') {

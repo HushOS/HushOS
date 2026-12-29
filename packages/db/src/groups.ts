@@ -29,6 +29,7 @@ import {
     namedStandIn,
     runningTakeover,
     takeoverWait,
+    takesOverIn,
 } from './takeovers';
 import {
     activeRotation,
@@ -2559,7 +2560,7 @@ export async function askTakeover(groupId: string, userId: string): Promise<AskR
                     return { status: 'not-member' };
                 if (
                     (await namedStandIn(tx, groupId, group.rosterVersion)) !== userId ||
-                    (await isSuspended(tx, userId))
+                    (await isSuspended(tx, userId, { wait: true }))
                 )
                     return { status: 'forbidden' };
                 const running = await runningTakeover(tx, groupId);
@@ -2646,17 +2647,13 @@ export async function endTakeoversByOldApp(userId: string) {
 
 /*
  * In the transaction that suspends an account, before it writes the account: whatever that person asked for
- * ends, under each of their families' locks, taken in id order as a deletion takes them. An asking under way
- * is waited for, and one that comes after reads the suspension.
+ * ends, under each of those families' locks, taken in id order as a deletion takes them.
  */
 export async function endTakeoversOf(tx: Tx, userId: string) {
-    const theirs = await tx
-        .select({ groupId: groupMemberships.groupId })
-        .from(groupMemberships)
-        .where(and(eq(groupMemberships.userId, userId), eq(groupMemberships.state, 'active')))
-        .orderBy(groupMemberships.groupId);
-    for (const { groupId } of theirs)
-        if (await lockGroup(tx, groupId)) await endTakeoverOf(tx, groupId, userId);
+    for (const groupId of await takesOverIn(tx, userId)) {
+        await lockGroup(tx, groupId);
+        await endTakeoverOf(tx, groupId, userId);
+    }
 }
 
 /* Holds whose placer no longer holds `members` (or whose account is gone) end. */

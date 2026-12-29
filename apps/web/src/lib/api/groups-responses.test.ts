@@ -364,6 +364,7 @@ const cases: Record<string, Case> = {
                     {
                         userId: newcomer,
                         identity: identity(3),
+                        listedKemPublicKey: b64(1184, 5),
                         links: [{ ...upgrade, replaced }, upgrade, replacement],
                     },
                 ],

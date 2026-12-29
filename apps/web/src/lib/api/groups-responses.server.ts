@@ -144,13 +144,15 @@ export const rostersResponse = t.Object({
 
 /*
  * GET /groups/:id/identities (route 6): each head entry's identity (null for an account that is
- * gone) and its succession links, consent null on links from before consent.
+ * gone) and its succession links, consent null on links from before consent; the ML-KEM key the
+ * head names, where that isn't the identity's.
  */
 export const identitiesResponse = t.Object({
     identities: t.Array(
         t.Object({
             userId: t.String(),
             identity: t.Nullable(servedIdentity),
+            listedKemPublicKey: t.Optional(t.String()),
             links: t.Array(linkResponse),
         }),
     ),

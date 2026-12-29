@@ -4,7 +4,16 @@ import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vit
 import { acceptStoredChain } from '@hushos/crypto/group-trust/server';
 import { rosterDigest, signGroupTakeover, type GroupRole } from '@hushos/crypto/groups';
 import { authRepository, groupsRepository } from '@hushos/db';
-import { groupKeyAt, type Person } from '../../crypto/src/groups/group-testkit';
+import { createAreaLedger } from '../../crypto/src/groups/area-ledger';
+import { acceptedOf, groupKeyAt, type Person } from '../../crypto/src/groups/group-testkit';
+import { pinAfter } from '../../crypto/src/groups/group-trust';
+import {
+    createGroupSession,
+    type GroupHost,
+    type GroupMessage,
+    type GroupResults,
+    type ListedSigner,
+} from '../../crypto/src/groups/session-groups';
 import { db } from '../../db/src/client';
 import {
     accountIdentities,
@@ -457,6 +466,30 @@ describe('taking over', () => {
         });
     });
 
+    test('a manager who deletes their account after the call was made is somebody who left too', async () => {
+        const fam = await family();
+        const account = await deletable();
+        const rita = account.member;
+        // Keys of the larger size, which nobody can tell of a seal once the account is gone.
+        await upgradeIdentity(rita);
+        await admitted(fam, rita, MANAGES);
+        const sam = await member();
+        await admitted(fam, sam);
+        await naming(fam, sam.userId);
+        await ask(fam, sam);
+        await endsIn(fam, -1);
+        const call = await takingOver(fam, sam, { holders: [fam.organizer, rita, sam] });
+        expect(await account.remove()).toBe(true);
+        expect(await refusal(finish(fam, sam, call))).toEqual({
+            code: 'members-changed',
+            reason: 'takeover-seals',
+        });
+        const seals = call.seals.filter((seal) => seal.holderUserId !== rita.userId);
+        await expect(finish(fam, sam, { ...call, seals })).resolves.toMatchObject({
+            groupKeyVersion: 2,
+        });
+    });
+
     test('a departure waits on: the take-over settles none, and the new manager’s next list has to', async () => {
         const { fam, maya, rita, sam } = await withRita();
         await groups.leave(rita.userId, fam.groupId);
@@ -560,6 +593,73 @@ describe('taking over', () => {
     });
 });
 
+/*
+ * Sam's device, set up anew: it knows the family only as routes 5 and 6 answer now. Gives the call it makes.
+ */
+async function onFreshDevice(fam: Family, sam: Member, people: Person[]) {
+    const worker = createGroupSession({
+        unlocked: () => ({ userId: sam.userId, root: new Uint8Array(32).fill(5), keyVersion: 1 }),
+        identity: () => ({ userId: sam.userId, served: sam.who.served, history: [] }),
+        hybridKeys: () => ({
+            signingKey: sam.who.signer.signingKey.slice(),
+            mlDsaSecretKey: sam.who.signer.mlDsaSecretKey.slice(),
+        }),
+        asListed: async (_chain: unknown, sign: (signer: ListedSigner) => unknown) =>
+            sign({ keys: sam.who.signer, mlDsaPublicKey: sam.who.mlDsaPublicKey }),
+        granteeSecrets: () => sam.who.secrets,
+        ledger: createAreaLedger(),
+    } as unknown as GroupHost);
+    let id = 0;
+    const call = <K extends keyof GroupResults>(operation: K, input: unknown) =>
+        worker.handle({ id: ++id, operation, input } as GroupMessage) as Promise<GroupResults[K]>;
+    const { groupId } = fam;
+    const checkedAt = '2027-01-28T10:00:00.000Z';
+    const pin = await pinAfter([], await acceptedOf(fam.h, people), checkedAt);
+    worker.useSettings(sam.userId, { groups: { [groupId]: pin }, contacts: {} } as never);
+    const accepted = await call('groupAccept', {
+        userId: sam.userId,
+        groupId,
+        served: await groups.getRosters(sam.userId, groupId, {}),
+        record: null,
+        checkedAt,
+    });
+    expect(accepted.status).toBe('accepted');
+    const { identities } = await groups.getIdentities(sam.userId, groupId, null);
+    const kems = Object.fromEntries(
+        identities.map((row) => [row.userId, row.listedKemPublicKey ?? row.identity!.kemPublicKey]),
+    );
+    const { revision } = await head(groupId);
+    return { expectedRevision: revision, ...(await call('groupTakeover', { groupId, kems })) };
+}
+
+test.each([
+    ['started over', succeedIdentity],
+    ['upgraded', upgradeIdentity],
+])(
+    'the only manager %s and no list has their new keys: Sam still takes over, sealed to the ones it names',
+    async (_, moves) => {
+        const { fam, maya, sam } = await walker();
+        const listed = maya.who;
+        await moves(maya);
+        const { identities } = await groups.getIdentities(sam.userId, fam.groupId, null);
+        const row = (who: Member) => identities.find((at) => at.userId === who.userId)!;
+        expect(row(maya).identity!.kemPublicKey).toBe(maya.who.served.kemPublicKey);
+        expect(row(maya).listedKemPublicKey).toBe(listed.served.kemPublicKey);
+        expect(row(sam)).not.toHaveProperty('listedKemPublicKey');
+        await ask(fam, sam);
+        await endsIn(fam, -1);
+        const call = await onFreshDevice(fam, sam, [listed, sam.who]);
+        expect(await groups.finishTakeover(sam.userId, fam.groupId, call)).toMatchObject({
+            version: 4,
+            groupKeyVersion: 2,
+        });
+        expect(await groups.getKeySeal(maya.userId, fam.groupId)).toMatchObject({
+            groupKeyVersion: 2,
+            holderKeyVersion: 1,
+        });
+    },
+);
+
 describe('what ends it', () => {
     test('a manager or the stand-in stops it, nobody else, and only in their own family', async () => {
         const [one, other] = [await walker(), await walker()];
@@ -591,8 +691,8 @@ describe('what ends it', () => {
         expect(await stop(left.fam, left.maya)).toEqual({ stopped: false });
 
         const account = await deletable();
-        const deleted = await walker(account.sam);
-        await ask(deleted.fam, account.sam);
+        const deleted = await walker(account.member);
+        await ask(deleted.fam, account.member);
         expect(await account.remove()).toBe(true);
         expect(await row(deleted.fam)).toMatchObject({ standInUserId: null });
     });
@@ -731,10 +831,10 @@ async function deletable() {
     const { user, workspaceId } = await registered();
     // The kit makes them keys whose private halves it has.
     await db.delete(accountIdentities).where(eq(accountIdentities.userId, user.id));
-    const sam = await member({ userId: user.id, workspaceId, email: user.email });
+    const account = await member({ userId: user.id, workspaceId, email: user.email });
     const sessionTokenHash = await signedIn(user.id);
     return {
-        sam,
+        member: account,
         remove: () =>
             authRepository.deleteAccount({
                 userId: user.id,
@@ -749,7 +849,13 @@ async function deletable() {
  * before it they have done by then, so a call that decides first and locks after decides wrongly here, and
  * two that lock in different orders stop each other.
  */
-async function atOnce(fam: Family, first: () => Promise<unknown>, second: () => Promise<unknown>) {
+async function atOnce(
+    fam: Family,
+    first: () => Promise<unknown>,
+    second: () => Promise<unknown>,
+    /* The account whose row is held instead: for what waits for it with the family's lock in hand. */
+    account?: Member,
+) {
     const blocker = new Client({ connectionString: process.env.DATABASE_URL });
     await blocker.connect();
     const settled = (promise: Promise<unknown>) =>
@@ -762,7 +868,9 @@ async function atOnce(fam: Family, first: () => Promise<unknown>, second: () => 
         );
     try {
         await blocker.query('begin');
-        await blocker.query('select 1 from groups where id = $1 for update', [fam.groupId]);
+        if (account)
+            await blocker.query('select 1 from users where id = $1 for update', [account.userId]);
+        else await blocker.query('select 1 from groups where id = $1 for update', [fam.groupId]);
         const one = settled(first());
         expect(await lockWaiters(blocker, 1)).toBe(1);
         const two = settled(second());
@@ -792,6 +900,39 @@ describe('at the same moment, one of the two comes first and the other sees it',
         expect(await atOnce(taken.fam, taken.finishing, () => stop(taken.fam, taken.maya))).toEqual(
             [expect.objectContaining({ groupKeyVersion: 2 }), { stopped: false }],
         );
+    });
+
+    test('the same take-over twice: the second reads the family before the first is stored, and what runs after it', async () => {
+        const one = await due();
+        const [seals, running] = [0, 1].map(
+            () => new Client({ connectionString: process.env.DATABASE_URL }),
+        ) as [Client, Client];
+        await Promise.all([seals.connect(), running.connect()]);
+        try {
+            // The first has ended what ran and waits to store the seals.
+            await seals.query('begin');
+            await seals.query('lock table group_key_seals in share row exclusive mode');
+            const first = one.finishing();
+            expect(await lockWaiters(seals, 1)).toBe(1);
+            // Whoever asks what runs now waits until it is through.
+            await running.query('begin');
+            const held = running.query('lock table group_takeovers in access exclusive mode');
+            expect(await lockWaiters(seals, 2)).toBe(2);
+            const second = one.finishing();
+            const body = groups.rosterBodyContext(one.sam.userId, one.fam.groupId, {
+                takeover: true,
+            });
+            expect(await lockWaiters(seals, 4)).toBe(4);
+            await seals.query('rollback');
+            const landed = await first;
+            await held;
+            await running.query('rollback');
+            expect(landed).toMatchObject({ replayed: false, version: 4 });
+            expect(await second).toEqual({ ...landed, replayed: true });
+            expect(await body).toMatchObject({ status: 'ok' });
+        } finally {
+            await Promise.all([seals.end(), running.end()]);
+        }
     });
 
     test('a list that clears the name and taking over', async () => {
@@ -853,14 +994,15 @@ describe('at the same moment, one of the two comes first and the other sees it',
 
     test('a suspension, with asking and with taking over', async () => {
         const suspend = (sam: Member) => () => authRepository.setUserSuspended(sam.userId, true);
+        // The suspension looks before the asking is stored and doesn't find it; with the account's row, it does.
         const asking = await walker();
         const askNow = () => ask(asking.fam, asking.sam);
-        // The asking lands first and the suspension, which waited for it, ends it.
-        const [asked] = await atOnce(asking.fam, askNow, suspend(asking.sam));
+        const [asked] = await atOnce(asking.fam, askNow, suspend(asking.sam), asking.sam);
         expect(asked).toMatchObject({ userId: asking.sam.userId });
         expect(await runs(asking.fam)).toBe(false);
         const late = await walker();
-        expect(await atOnce(late.fam, suspend(late.sam), () => ask(late.fam, late.sam))).toEqual([
+        const askLate = () => ask(late.fam, late.sam);
+        expect(await atOnce(late.fam, suspend(late.sam), askLate, late.sam)).toEqual([
             expect.objectContaining({ id: late.sam.userId }),
             'forbidden',
         ]);
@@ -871,11 +1013,36 @@ describe('at the same moment, one of the two comes first and the other sees it',
         );
     });
 
+    test('a suspension that finds an asking late, while the next one holds the family: both end', async () => {
+        const { fam, sam } = await walker();
+        const blocker = new Client({ connectionString: process.env.DATABASE_URL });
+        await blocker.connect();
+        try {
+            await blocker.query('begin');
+            await blocker.query('select 1 from users where id = $1 for update', [sam.userId]);
+            // The first asking has the family and waits for the account, the suspension waits after it.
+            const first = ask(fam, sam);
+            expect(await lockWaiters(blocker, 1)).toBe(1);
+            const suspended = authRepository.setUserSuspended(sam.userId, true);
+            expect(await lockWaiters(blocker, 2)).toBe(2);
+            // The second gets the family next, and wants the account the suspension has by then.
+            const second = ask(fam, sam).catch((error: groups.GroupError) => error.code);
+            expect(await lockWaiters(blocker, 3)).toBe(3);
+            await blocker.query('rollback');
+            expect(await first).toMatchObject({ userId: sam.userId });
+            expect(await suspended).toMatchObject({ id: sam.userId });
+            expect(await second).not.toBe('unavailable');
+        } finally {
+            await blocker.end();
+        }
+        expect(await runs(fam)).toBe(false);
+    });
+
     test('a suspension, with leaving and with deleting the account, neither stops the other', async () => {
         for (const suspendFirst of [true, false])
             for (const how of ['leave', 'delete'] as const) {
                 const account = await deletable();
-                const { fam, sam } = await walker(account.sam);
+                const { fam, sam } = await walker(account.member);
                 await ask(fam, sam);
                 const suspend = () => authRepository.setUserSuspended(sam.userId, true);
                 const going = () => (how === 'leave' ? leaving({ fam, sam }) : account.remove());
