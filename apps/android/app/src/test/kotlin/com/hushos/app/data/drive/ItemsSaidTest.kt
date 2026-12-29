@@ -216,7 +216,9 @@ class ItemsSaidTest {
         shut("a listing without it")
         server.putBack(notes)
         listed(rome)
-        stands("a listing with it")
+        shut("a listing with it says nothing of the folders above")
+        readFeed()
+        stands("the feed was read since")
         // Moved, and not heard of yet: gone from there, until the feed says where it is.
         server.moveAs(notes, trips)
         listed(rome)

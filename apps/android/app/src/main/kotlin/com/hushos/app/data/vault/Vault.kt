@@ -3346,9 +3346,20 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* The shares opened again, for `id` of someone's `drive`. Throws the refusal of the one it is, or was last seen in, where none of those opens now. */
     private fun openShareOf(id: String, drive: String) {
-        val over = mountShares().filter { it.share.workspaceId.equals(drive, ignoreCase = true) && descends(id, it.share.node.id) }
-        if (over.none { it.root != null }) over.firstOrNull()?.let { throw it.refusal() }
+        openOver(mountShares(), id, drive)
     }
+
+    private fun openOver(mounts: List<ShareMount>, id: String, drive: String): Opened? {
+        val over = mounts.filter { it.share.workspaceId.equals(drive, ignoreCase = true) && descends(id, it.share.node.id) }
+        return over.firstNotNullOfOrNull { it.root } ?: over.firstOrNull()?.let { throw it.refusal() }
+    }
+
+    /*
+     * The top of the share a folder of somebody else's drive is in, by which a job finds it again; null in this account's own drive.
+     * `mounts`: the shares as the screen has them. Throws where none of them opens it: a job without it would look in this account's drive.
+     */
+    fun shareTop(folder: Opened, mounts: List<ShareMount>?): String? = if (folder.node.workspaceId.equals(workspaceId, ignoreCase = true)) null else
+        openOver(mounts ?: mountShares(), folder.id, folder.node.workspaceId)?.id ?: throw NotFound("This item no longer exists.")
 
     /*
      * The folder of this id in `drive`, whatever else here has it: the row held, else as the server gives the folder itself (the

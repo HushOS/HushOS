@@ -487,7 +487,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
         // Every route answers with JSON. A page in its place (a Wi-Fi sign-in), or nothing, is no answer.
         answer(sent, call).let { text -> try { JSONObject(text) } catch (_: JSONException) { throw Unreachable() } }.also { heard(sent.asked, it) }
 
-    private val standing by lazy { StandingNoes.of(session) }
+    private val standing get() = StandingNoes.of(session)
 
     private fun heard(asked: Asked, said: JSONObject) {
         Silence.over()

@@ -248,9 +248,10 @@ class FilesKeptTest {
     @Test
     fun aRefusedVersionOfTheAppShutsEveryCopy() {
         val phone = vault()
+        val another = java.util.UUID.randomUUID().toString()
         fun refuse() {
             server.falseReply = { _, path -> if (path.endsWith("/url")) 426 to words("unsupported") else null }
-            assertThrows(Exception::class.java) { phone.api.versionUrl(java.util.UUID.randomUUID().toString(), server.workspace) }
+            assertThrows(Exception::class.java) { phone.api.versionUrl(another, server.workspace) }
             server.falseReply = null
         }
         server.beforeAnswer = { _, path -> if (path.endsWith("/workspace")) throw java.io.IOException("no answer") }

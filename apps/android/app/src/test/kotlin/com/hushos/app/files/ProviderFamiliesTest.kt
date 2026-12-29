@@ -404,13 +404,17 @@ class ProviderFamiliesTest {
         else {
             // The app reads the folder's feed once the family is accepted there; Files' own vault never does. First, since its
             // first check clears what was read of a family before.
-            val phone = family.phone(File(app.noBackupFilesDir, com.hushos.app.data.families.FamilyRecords.FOLDER))
-            assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
-            phone.vault.indexAreas(mapOf(family.workspaceId to family.groupId))
+            appLooks()
             assertEquals("marker-family", read(provider(), file))
         }
         assertEquals("the copies here", kept to !kept, com.hushos.app.data.drive.Offline.isKept(app, key) to copies.any { it.isFile })
         return restart()
+    }
+    /* The app accepts the family and reads its folder's feed to the end. */
+    private fun appLooks() {
+        val phone = family.phone(File(app.noBackupFilesDir, com.hushos.app.data.families.FamilyRecords.FOLDER))
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        phone.vault.indexAreas(mapOf(family.workspaceId to family.groupId))
     }
     private val copies get() = FamilyCopies.folder(app.cacheDir, family.workspaceId)!!.walkTopDown()
 
@@ -442,8 +446,13 @@ class ProviderFamiliesTest {
                     return restart().also { server.falseReply = { _, path -> if (path.contains(route, ignoreCase = true) && (route == "groups" || route == one || path.endsWith(route))) status to words(code) else null } }
                 }
                 for (status in listOf(408, 429, 500, 503)) assertEquals("$route $status, kept $kept", "marker-family", read(says(status, "busy"), file))
-                for ((status, code) in if (route == "groups") listOf(501 to "unsupported") else if (route == one) emptyList() else listOf(403 to "forbidden", 404 to "not-found", 423 to "locked", 426 to "upgrade", 501 to "unsupported", 418 to "new-to-this-app"))
+                for ((status, code) in if (route == "groups") listOf(501 to "unsupported") else if (route == one) emptyList() else listOf(403 to "forbidden", 404 to "not-found", 423 to "locked", 426 to "upgrade", 501 to "unsupported", 418 to "new-to-this-app")) {
                     shut("$route $status", says(status, code))
+                    // What a no is noted of opens again once the app read the feed: none of these stands for the next one.
+                    online()
+                    appLooks()
+                    if (!kept) assertEquals("marker-family", read(restart(), file))
+                }
                 online()
                 assertEquals("asked again after $route, kept $kept", "marker-family", read(restart(), file))
             }
@@ -470,9 +479,7 @@ class ProviderFamiliesTest {
                 offline()
                 shut("offline, before the app looked", restart())
                 online()
-                val phone = family.phone(File(app.noBackupFilesDir, com.hushos.app.data.families.FamilyRecords.FOLDER))
-                assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
-                phone.vault.indexAreas(mapOf(family.workspaceId to family.groupId))
+                appLooks()
                 if (!kept) assertEquals("marker-family", read(restart(), file))
                 offline()
                 assertEquals("offline once the app looked, kept $kept", "marker-family", read(restart(), file))
@@ -551,7 +558,7 @@ class ProviderFamiliesTest {
         for (kept in both) {
             val provider = fileHere(kept)
             server.falseReply = { method, path -> if (method == "POST" && "groups" in path) 426 to words("unsupported") else null }
-            assertEquals(426, api.sendCall(family.groupId, com.hushos.core.ChainRoute.Rosters, "{}").status)
+            assertEquals(426, api.postGrants(family.groupId, family.workspaceId, "{}").status)
             offline()
             shut("too old", provider)
             online()

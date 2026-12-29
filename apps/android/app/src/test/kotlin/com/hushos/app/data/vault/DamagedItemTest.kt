@@ -239,7 +239,7 @@ class DamagedItemTest {
 
     /*
      * A file shared by itself, and one in a shared folder, whose share stops opening while no row of it is held: they are there, so
-     * a download, a kept folder's job and a file on its way into the folder say why the share stays shut. Fails if any calls them
+     * a download, a kept folder (as it is asked for, and its job) and a file on its way into the folder say why the share stays shut. Fails if any calls them
      * gone, or a file nobody knows the place of; or if one whose share ended is not.
      */
     @Test
@@ -253,9 +253,10 @@ class DamagedItemTest {
         server.shareWithMe(alone)
         vault.mountShares()
         vault.listChildren(folder, server.graceWorkspace)
+        val kept = vault.nodes.row(server.graceWorkspace, below)!!
         fun read(id: String) = File(app.cacheDir, "read/$id").also { vault.download(id, it, workspaceId = server.graceWorkspace) }.readText()
         fun refused(ask: () -> Unit): String { vault.nodes.forgetRows(); return assertThrows(Refused::class.java) { ask() }.message!! }
-        val asks = listOf<() -> Unit>({ read(alone) }, { read(inside) }, { vault.openKeptFolder(below, folder) },
+        val asks = listOf<() -> Unit>({ read(alone) }, { read(inside) }, { vault.openKeptFolder(below, folder) }, { vault.shareTop(kept, null) },
             { vault.uploadKept(File(app.cacheDir, "read/$inside"), "New.txt", "text/plain", folder, server.graceWorkspace, null, null, "job") })
         assertEquals("alone" to "inside", read(alone) to read(inside))
 
@@ -267,6 +268,7 @@ class DamagedItemTest {
         for (id in listOf(folder, alone)) server.renameAs(id, "Again")
         vault.nodes.forgetRows()
         assertEquals("alone" to "inside", read(alone) to read(inside))
+        assertEquals(folder, vault.shareTop(kept, null))
 
         // In a share that opens, where it lies not remembered: not looked for, so not gone.
         vault.nodes.forgetRows()
