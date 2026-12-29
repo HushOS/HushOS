@@ -2720,11 +2720,17 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
-#### Keeping more earlier versions (`20261229021614_keep_versions`)
+#### Keeping more earlier versions (`20261229101652_keep_versions`)
 
 - Adds nine columns and five indexes to `file_versions`, a trigger that refuses to have a kept version deleted without a reason, and the table `drive_version_settings`. Nothing uses them until you turn on [`DRIVE_KEEP_VERSIONS_ENABLED`](#keeping-more-earlier-versions), which is off.
 - No row is rewritten. `file_versions` is locked, reads included, and writes of `workspaces` and `groups` wait, until the migration commits: under a second with 1.3 million versions. It takes the three locks together or not at all and tries again for 30 seconds. Not had in time, the migration fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+
+#### Links for adding files end once (`20261229040710_add_links_pin`)
+
+- Ends every live link that lets people add files, since the addresses made from here on hold more. There is none unless `DRIVE_ADD_LINKS_ENABLED=true`. What was sent and waits stays, and whoever made the link takes it in as before. Make a new link in its place.
+- It locks `drive_add_links` for milliseconds, and waits at most five seconds for the lock (`lock_timeout`). Not had in time, it fails with nothing applied. Run it again.
+- Rolling back can leave the links ended, but the previous release can't make new ones: the table takes only the longer form. Leave `DRIVE_ADD_LINKS_ENABLED` unset there.
 
 #### Who wrote a family's files, after their account is deleted (`20261228230500_former_writers`)
 

@@ -80,7 +80,6 @@ import {
     workspaceGrantsResponse,
     fileReportResponse,
     foldersResponse,
-    formerWritersResponse,
     copiesCheckedResponse,
     keptConfirmedResponse,
     replacedConfirmedResponse,
@@ -125,6 +124,7 @@ import {
     versionsResponse,
     historyDiscardedResponse,
     historyResponse,
+    recordWritersResponse,
     signatureHalvesResponse,
     workspaceResponse,
 } from '@/lib/api/drive-responses.server';
@@ -174,6 +174,11 @@ async function noticeShare(
  * none. The others never do: what a write without it replaces is kept (packages/db/src/kept.ts).
  */
 const seenSchema = t.Optional(t.Integer({ minimum: 1 }));
+/* The items and versions whose writers are asked for. */
+const writersOfSchema = t.Object({
+    nodeIds: t.Array(uuidSchema, { maxItems: 64 }),
+    versionIds: t.Array(uuidSchema, { maxItems: 64 }),
+});
 const shareBody = {
     workspaceId: uuidSchema,
     changeSeq: seenSchema,
@@ -370,16 +375,29 @@ export const driveApi = new Elysia()
                 async ({ user, params, body }) =>
                     drive.signatureHalves(user.id, params.id, body.ids),
             )
-            // Whom records this account can open name although their account is gone: up to 64 records at a time.
+            // Whom records this account can open name, up to 64 records at a time: everybody but this account, and
+            // below only those whose account is gone.
+            .post(
+                '/drive/workspaces/:id/writers',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: writersOfSchema,
+                    response: { 200: recordWritersResponse },
+                },
+                async ({ user, params, body }) =>
+                    drive.recordWriters(
+                        user.id,
+                        params.id,
+                        body,
+                        storageEnv.DRIVE_PAST_KEYS_ENABLED,
+                    ),
+            )
             .post(
                 '/drive/workspaces/:id/former-writers',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    body: t.Object({
-                        nodeIds: t.Array(uuidSchema, { maxItems: 64 }),
-                        versionIds: t.Array(uuidSchema, { maxItems: 64 }),
-                    }),
-                    response: { 200: formerWritersResponse },
+                    body: writersOfSchema,
+                    response: { 200: recordWritersResponse },
                 },
                 async ({ user, params, body }) =>
                     drive.formerWriters(

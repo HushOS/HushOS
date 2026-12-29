@@ -1,0 +1,74 @@
+[
+    {
+        "madeBy": "web",
+        "maker": {
+            "userId": "0DABB7CF-3A7F-4A75-BA78-E8885DB61334",
+            "workspaceId": "33988704-9C5C-42CF-998F-CC0315160789",
+            "nodeId": "500E6982-C8E6-4123-86C4-BFB17D5CC62C",
+            "linkId": "5B771031-AB00-46DB-A376-4BD373267435",
+            "generation": 3
+        },
+        "settingsKey": "Iys8GfLtJmtIczSZ5sUxQmfsqvQGc22ifw2Oy-IWIfs",
+        "seed": "LImzvaLTYr8OJg_hROftk8ikj6_nY2-ucIqJfPm2EPY",
+        "blind": "lmmhKWy92mDklpHampGbkUcG4a_O8B2G7hAj3ozm50I",
+        "token": "nPi7L0X8KJVjRVPwQQYntldDgJNAhdZyrzYCExKQwic",
+        "makerRecord": "8UdvpBImSkqqzTAaia4mwmaw6OSxJUeIFTdNoimhy7CZceaF8SFUUdH1RrM_BU9hPWuj8GuBQk_QU80kib0G8Y2fl0htgg5G8JUlbmee0GmNT0zcTYNYbA0kEYfiylUZftGp88Z2_1Uq_1BwT-fyY3xXr_IJeDHMPW85NpxCPNQnRDrgvRwoV_yXBQLT0rdUdUsaWpAWKWlJGwzLYvA1jX38FAX1VwuO",
+        "drops": [
+            {
+                "context": {
+                    "workspaceId": "33988704-9C5C-42CF-998F-CC0315160789",
+                    "linkId": "5B771031-AB00-46DB-A376-4BD373267435",
+                    "dropId": "E018FF14-F8FF-4BDA-8801-446B1F8AA65C",
+                    "objectId": "41DF6807-721A-4115-9E35-72844D5B5133"
+                },
+                "contentKey": "6WYNyplMbAq5iLdnim87QoT4A57Hen3IN-siPdM8Xtc",
+                "plaintextSize": 5000000000,
+                "thumbnailBytes": 1234,
+                "details": {
+                    "name": "Quittung “März” 📁.pdf",
+                    "mime": "application/pdf",
+                    "modified": "2026-12-01T09:00:00.000Z",
+                    "from": "José"
+                },
+                "keyEnvelope": "KyChudCcL6SOCavdDTEaQ78vQzjeif6iL2C5Vvuzo2yKeeJhh-O5416xcQVZTtrdypD3aMRRUPcAZYCx8CTzn_nXmut5htRcwopVBD2NZ9v6i27KJpvqXVOCIcF1hN6kslxNO0bv12dazkH7bnGuVPoZdA8vfoTe4HKOWuuMGPc5syjT8ppB4cM6OYORA4ftue_uLYZ-cH9y2ib3pyQ29svDm-2K1oLUQJgtnmBMb4YZ2repHri6gPUyQUmxYpw19Zq5k6oEOzkw4Lx_GLlOsABt3pdeSZZctO1InMEY5qti-lz22BkqSpOV_GuiouijE2_oPJP4mU5R1ZY4bb2RqwqvKKLB4z7FIYr6LyWSVqZfPpfOiSHtc3jodVFZlANn3YFBersmG4FEecAlo3YqzMlEIOOGIqwhZr6ufjjABrOCeaoWBFSYHLBqmUr2XJWnm1rb7bqt0el7eIXqoyjLOkXPQl2rqr1pUYwa9WQmww7jGUSDBpRkh7drBAU_Tv3yXp17KBKpurvEKR_RBC2UBTX0empKFhgwPL7-AJoHhaJ15Nl5RsgwLtJudJDcN64xqM4K_4BbhAvso9_34rx92Fn9PVxvUvGVw3-2dIyJmIERcy3nWDTEmCpQlhRN8OBI5JurgExIsajq2NVy2v1W7JbeUvrAzOOlM5Rnt-aBqjNLgsX2jq7HPfhPCFxGRkeNhFLHzl_LXETFsXFrpUL6KuSkCD5_wrT5xAIs7oKK3I_WAhcoxUHmnq2r4wNDcEa6uIS_M2_P0KI0HnhbFtjJLIOvBTK_BXD83xzs26qnhrj4cHJeWrIlGrF6loOleyndQDeW74SfbhSxSvTwSMVfDx6M2s-NgzeXNlUZDlt4dL4dnhCEjcdL6mN5aEycQ-HC9txh0d5WBqeMuxo4sAE4xxzwcncQLlnReZFwUridLJm6G2RZGjpukG1BKb0OmIZ9cLLe6IFByrHClWc93-2AVgePj5l8bvrbc3LTVzBVIR1scAJUaS5OYPxck9a3zZHpKVr1Ap-yHvYvj7gWJo3t2z_F4v1qjicTrSFJCO3usuCs1847uPQSpsfk73hSaBWn_5Ez7YctTQZOTS-Ljfq-G0jkmPOxPIkNgb6qlIcPuWdJTu1eG0_nZOF6agzUcGvdR5gMw7okpQlVS8_p9R5RuquNy6ceEWkajANxSYgBqkr_pBoSXTA79D3CXTdbBjrgTNZ-A0VXU_P2ZNwjJfS5eloxXgtleJfJx6GM_HXoUFcn62rphwZG03LxMppA6N6tcFSacnWGBEkL5SWsv1Ub3hnFqQ482M5zGzcCNQLm635VKHsXcFtj4G5W4uuTpniSEjP2nNV_LYBGA9H_f2JsuKUEmtW0WkMEdl8QvdpKskhpt3tSqvhVRLL_gVGQu0sYZD4n5tke5orc85f0q-nTmXQnoudMJSTSZSx2NbTN7e46aWLJGvzD4pU1YQfxvRioSWDlBJIDEd9qUPtZ4SfYKwChmioeC3Mq0hrFoOQcKhpVNVnUMIitosAE8uyFL6anIEb-hmarFA_b--02BjQi6Rk2TpDEwkEcFZpgTdMPzWRUrQYwPMt332-cxlhXDCJDldUjO2L9ywASxlA7Uk2UcbBEHmpT-Vo0pctqDri-dJP9ewefNAMNyCr6YtMdZyV1HNoy7fYngfX7JxfRa5ZXILwW8QCrGnhEdsWVoRf-2i17zF7l1S0iLCnKLHk3IWZSBtG2rpLsfbOClTW_I7yuhdQjF_iFtEbkcEvUxcFJkht5oSAQUSaRsvA7ZIV4f9fxMnVCYTQ_gPiigdzen6gtCxKdPP8abDG8Mi-9hdzyhJ6aBdqqopFqPeAvrkbCPRg7nConS3ldHqiOxiWOtJVEtYaOlyxJFgxkEvN28YdVlS9J2XhBEXhEGItinJQfIJfWBfyM6iuTnOJ0Zf1UcjxKxW1zfyZoq5a_YwSNIgshNHvCPLcaI6_A_9K8GS7tmvSVuWPAh4i-rKMzg1llcKyLuM2xwhdu_egWg5vU9kggylstVAblN5HwCWqI1DVh8CRuY2I1USgXULYVYdNxJlFxWIN3FlYX0rc47hbY40MSVojpSxUz7Sm1B-KL-ArObh_mLc97XtoNNGWGNBHcI0Je8zcbudG9JGljEUYUzPYb6eqcvTPmG1KRxaj_xTTBDvur-IMiU6tqeMdsuG0LfiMqK-D83bR2ltXjp7jgcsOgLOVIZN2gv3MK-VNDeRp5I3SqVFaH8Ya8Dl9LvmfF0Lu7-8siNuId2mle",
+                "bodyEnvelope": "fT6j347lGS7Y3sgpq2N8J5dp66KGRUO90bSYOIYlGhayqHuxuxejMR8VDv3UcppdZ8FPY_35T-oMnh1TlDDCUe0qWL6SCTCRv3wcO-ilMN5bcVcfRnPd2ZNQaozioY4aRAujSO7dGeiCQ1eAUC4a_v29tbZ1eCOQ0j3h9VPcn0p8uiHVz2KIUtDZoM0-aSfo6jFuRDDSleJxIPfPq0mxBI7vE1sby_30sQUz_bANin5UKzifpM1dRh2oc9goQO5NL-Gau3r24QFSsYQt7cXMLKsA5LmE3nfip9mv0SlFwwrRSTXOuaTYfOvC46H11PzfPy1HLJ53fB2jRenUucWjHy_GQXZQonnWgS0wrrx5FxOahS30Vc5tcU-TmfD3tHSWBgdP3kVEg0hCyepztvX3WiXRybRHxbsoYW2uLJHsieBTxrm6zwZ1Suttl0-jK7hfsDiG_g"
+            }
+        ]
+    },
+    {
+        "madeBy": "core",
+        "maker": {
+            "generation": 3,
+            "linkId": "5D1E0000-0000-4000-8000-00000000000C",
+            "nodeId": "5D1E0000-0000-4000-8000-00000000000B",
+            "userId": "C0A80101-7F3E-4D2C-9B1A-0123456789AB",
+            "workspaceId": "5D1E0000-0000-4000-8000-00000000000A"
+        },
+        "settingsKey": "b76izqG5dajnYIrp7szB0wlGQPW4_rCDzBMyfBKUykY",
+        "seed": "pqK55ZHX8Fhi3pbBExiF-E6Pr99GWTnXhs1SyiCk74A",
+        "blind": "joHhedOf4jQo2ThjonKVVq4gkEnNCzGCx52XVUm7oAY",
+        "token": "YGgROIn6xR-Iyw6CBqxHpfHWuLE4bqkX4U19IJqPZCE",
+        "makerRecord": "rjSVYeuvYOhYr57PT0moIjeRsBbZBFMqUwhDK9O4JEhzlTQHLjzW6SAQi7_G6340UU2gZuT8qmxbZbjUQu7fTgYoc0SlDN0XHgvGJuRwC_F2RlJgAbS-J-KBR2YqUjLCKC0KeokwMoMV8d5dp1T-6scOoYyEidhOZSw7KEd8HUFxdAm7gizKh7qhICXOiYfI0Ry9FgyC-fLjF1gfSGPx7-lG5t7EaoYh",
+        "drops": [
+            {
+                "bodyEnvelope": "ATFtkFFOvcCsqNTKH7vc4BKyVPl0tH1iYm1dMrxtK0whuF6u-KwGFSc05akV_op9GLvFpl6p3xjD1JebyARPN8HWaUND-KAU91s_usumbtyFI_KTuBScjP4IABjrdQ5bc9V5YUym_i_tScojY6mqvmqnRh37leqtgw0q0jWhBLXpRysLxCYyQbNEasEzrF61Tl4DXXKH0KcdTMYY67hMc5oWfe7fbMqAdNhbCe6aPgKP0A9KN6ApbQrUTbDv6npXtk4sGf3qut4Be9J87duF6-1c1Qr9-Y2GtrbdoVVuhWJd-OfkClBZl5CBpTKKmwd-UbtTRwg-IsP_v1vmJ35LDjLSd-O4VJA2JhxLNza2739BuWLR1tAm2HmgoxseI5Dtwy5WLr9_aLbswlO6t8PeAuSjE57ON2tuqVc3D3IlxM0FDsxaeXl6m7gngXGxPrDE6kgZOA",
+                "contentKey": "F72Spf3hpYYGhJFGseRHoUDGjo4zVB8XeKen82yKTPs",
+                "context": {
+                    "dropId": "5D1E0000-0000-4000-8000-000000000101",
+                    "linkId": "5D1E0000-0000-4000-8000-00000000000C",
+                    "objectId": "5D1E0000-0000-4000-8000-000000000201",
+                    "workspaceId": "5D1E0000-0000-4000-8000-00000000000A"
+                },
+                "details": {
+                    "from": "José",
+                    "mime": "application/pdf",
+                    "modified": "2026-12-01T09:00:00.000Z",
+                    "name": "Quittung “März” 📁.pdf"
+                },
+                "keyEnvelope": "RTLIJ7L-yNi3u1RBp7Pgyt_uMPaWt7nlp4pV3XTvnEW2fpnvTIuZV6WzIxjVmPs1S4gwwxWYuQXufWhqpDe5CMUOxI_pBhb6sh_AXTuUFH3M7FK9mQCIYbQ1orrC96w2FX8hfzvKRDHCZ00mE9Aqn3VQFFJKpMJ1UOf6jqsHa98qbS0RJ0RrRNKar5Oc0WX9OvRMrTmAEiM2W9NLOBEahswcIpiQyl0B-SQcQLi25ELIq_sXRdtzfrysEBalqCTSWSJL444f4gaFrqFgwSAGe1lurDFrLUEZZSygBNcKpAyKMSUdg7quP8DrB9f2O9aLDsNb1HKLVCFchXNVN_EimBQPmiOApyq36EF2bfu0zMIysgnSi_kpalbMcgWkoN32W8TCE-pSFmPs8W2lzpqXpCj7jnFVxpwzf3zpmDEPTi3gGQ9AMeXP298Ev5rH9ixTY_aY44Lizv39zySPs8WFcRvW4qlt_siy54Yyc7rk4BZcXZQNlOt_i0Hrzgv5csJ4uqj8PN2QPjumwgvZ2LGTScVrsSTVbFmM1V3sAE4y0bnihGgnhEILN65t8MLKmCxaV02v4tiXECCJer-0OueWFjXmk8q6l6YLVMMuXH-yH_CZl7kzBbmSzL-0Ild8vBVe2EKZcUU9OQzmORYNYThdF951LmXU3FxzBqf48nFjPKp3lR6lO3WoHF653bzw1aE-n4nrzzUxcX4CwyCKZ7LRNzTChjMSU0W_3bFCDB27IVAnrV63XhXrrlBm9GnXCYM9RcWgMVZmaBSigrzE-vwqP8n1-tZ5Ekj2koJJtM83C2_Du0Nuc5m3m52w9M3NBfoOKx4xOdYXLmJhRAlQhHo7if6z0TuELi7A2MGZi4VgoZzkhR5VPAMw6hG-NG2uiAG2hu5IrY2kNiaiA19NGhJSJbEX0nAWnmtM5fSaGMNMMxHNPODIa2OyW86NiQv06lxMH60BbdNyBt2-Bpmp86gwv0r2LKRIcxImwxN8rAo5kZwtuQdYXoht_YeT70R8JIwKECQnOYTd9HPDwNu33ph1Exu5R9qSoGQ4Nm5GWVwVddspxNBMX7z1J_wL4Up6yc0aJnsdMv2VywBev4aHuAyExUV8fQ8GzZ2PA7pGZTIEbXJgmRrWsc0P1orqe0A3BZzOEwHvGzFN_qgr8SuPbpzgsNPbRpRCJoWo7FISjyHXuFDWGe0XjSWtRMWYSMMd1xHO3Ovd1RiWOvnbkgMKU6opFNcfAvhJJdLRxaltue_PMEZgsGRXayXV7TmpCoBerthB7bdTNZD7dqaO8Odrb0MZ7fHwUJph5z0vvnEqSxrOOEdBjG9gczTJaItzX6iBwONJ0HmhaWiANsJ4gVFgYzGrR51saA8sRD4d8ivmLpC-wlpfC4bXk1f_wp6zxDPXxfrSvHXeeWJPzepmZj2LpUzFqcr2SOPwe1wWylcnKUgNNn2tTjD5GcD8H5sSwK-JRHk-DCYT2mqwX91Vf3N-bPL6iDa8rIJXvm5Pv8o2tMsK1quPoGuvDnUaxR-M33q0ZXTcJLdQSIAks6mb4yLQYS3WiA92XjvQeHf9bPsqomhsS2qMO5l0ghtBUIqF09_O3WC6unl0TN36n2mQvtcN0p5N2xjSgFqJR15ExeHcKOiVEJtwRIVd__jnvhStNKOFFuojNzyxmSP-OjlBdr4vmNp1aGo61KQKEo9FVfGEhI9Yvf8FUAPkygEXE-A5nkXsBNt24zaMurV19vEKOtrpLmayBy1oy7EZlDNPC8RSdc76zhCb3KNLfuSQ1zD31HrpSM0iiJlEJdbmi6gPB3Y7p1PX24vw6aklAv3z7rehEzOzWVeBFQtpSe3FxZaApljnrmNRn9EqxHbw7ECRCtwsXdn2W--7P9Mn9jk6NAANWeQnpvdRiS-5rGnIyXUimHMakDxm_n9RoiLiFjtrbz0LD54xqfcQaFHnrrqUSxexHBTqS0jBX1wnojvO2pi65WS4cHAnD0gyhIocwa7NoDA85rFqzIALL1GjjepjkDD0XR0HI3bzwzPRcHXQH-A2uQ1NSpaTKefZbtaZCHdtb_qRsaCrjbpV3qgUh47cSzhl5Yn_Zs13ayPhSiMXybgk-_46ICjQrbZjNfEDRj_yV8E3EHellCSv1f2bDgIHD7EAh3liTVQG2j3BOgpp_ekbG7CvJSS_VR9_ZZ1ym6vUAZJfhrvRvMprOJEzYULn8hndakTfPPpXXG3iOKFmJCpBlQwZl2ZH-nWkUWBmfE5W48tnU46ZbB_hxZDVfuBs",
+                "plaintextSize": 5000000000,
+                "thumbnailBytes": 1234
+            }
+        ]
+    }
+]

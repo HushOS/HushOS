@@ -31,12 +31,14 @@ import {
     openDocument,
     openNodeKey,
     openPreviousRootKey,
-    sealDocument,
+    openDocumentText,
+    sealDocumentText,
     sealMetadata,
     wrapNodeKey,
     wrapPreviousRootKey,
     type NodeMetadata,
 } from '../drive/drive';
+import { ADD_LINKS_DOCUMENT, emptyAddLinks } from '../drive/add-links-document';
 import { underPastKey, type Listed } from '../drive/past-versions';
 import { namesSide } from '../account/consent-due';
 import { CryptoError } from '../primitives/errors';
@@ -117,6 +119,7 @@ import {
     changedPolicies,
     nextPolicies,
     policyOf,
+    standInOf,
     unknownPolicies,
     type SharingPolicy,
 } from './policies';
@@ -532,10 +535,11 @@ export type GroupView = {
     deadBranches: { version: number; signerUserId: string }[];
     /*
      * The family's policies as its member list sets them (docs/family-sharing-design.md 1):
-     * every registered one at its value or default, and `unknown` when the list carries a
+     * every registered one at its value or default (`standIn`: an account id, or null for
+     * nobody), and `unknown` when the list carries a
      * policy this worker does not know, which it then refuses to change.
      */
-    policies: { sharing: SharingPolicy };
+    policies: { sharing: SharingPolicy; standIn: string | null };
     unknownPolicies: boolean;
     /* The family key is still of the smaller size, and this account is on version 3 (groupLargerKey). */
     largerKeyWaits?: true;
@@ -1269,6 +1273,8 @@ export type GroupHost = {
         nodes: DriveNodeEnvelopes[],
     ): Promise<DriveOpenedNode[]>;
     workspaceKey(workspaceId: string, version: number): Uint8Array | undefined;
+    /* The highest version of the folder's list of its links read here, `read` with it (drive/session-add-links.ts). */
+    linksSeen(workspaceId: string, read: number): number;
     dropWorkspace(workspaceId: string): void;
     currentKeyOf(workspaceId: string, node: RotateNodeInput): Promise<Uint8Array<ArrayBuffer>>;
     /* The node's key at `epoch` as the session holds it, not to be zeroed; null when it does not. */
@@ -1675,7 +1681,10 @@ function viewOf(chain: AcceptedRosters, own: ServedIdentity): GroupView {
         ownEntryWrongAt: [...chain.ownEntryWrongAt],
         ownEntryBehindAt: [...chain.ownEntryBehindAt],
         deadBranches: chain.deadBranches.map((branch) => ({ ...branch })),
-        policies: { sharing: policyOf(chain.roster, 'sharing') },
+        policies: {
+            sharing: policyOf(chain.roster, 'sharing'),
+            standIn: standInOf(chain.roster),
+        },
         unknownPolicies: unknownPolicies(chain.roster).length > 0,
     };
 }
@@ -1702,39 +1711,46 @@ function folderMetadata(name: string): NodeMetadata {
  * The empty document of each kind a rotation may have to stand in for one it
  * cannot open (docs/groups-server.md 8): the kinds shipped clients write
  * (DOCUMENT_KINDS in @hushos/drive/protocol), each as its reader takes "none"
- * (emptyRegistry in @hushos/drive/tags).
+ * (emptyRegistry in @hushos/drive/tags), and the one the next will.
  */
-const EMPTY_DOCUMENTS: Record<string, () => unknown> = {
-    tags: () => ({ version: 2, tags: [], items: {} }),
+const EMPTY_DOCUMENTS: Record<string, unknown> = {
+    tags: { version: 2, tags: [], items: {} },
+    [ADD_LINKS_DOCUMENT]: emptyAddLinks(),
 };
 
 /*
  * A workspace document as a rotation carries it on: opened under the key
- * being replaced, or, when it does not open there (bytes a member wrote that
- * are no document of its kind), an empty document of its kind. Nobody could
- * read the junk before either, and aborting would let one member's bytes
- * block every removal of the folder. A kind with no empty form is refused.
+ * being replaced, its text exactly as written, or, when it does not open there
+ * (bytes a member wrote that are no document of its kind), an empty document of
+ * its kind. Nobody could read the junk before either, and aborting would let one
+ * member's bytes block every removal of the folder. A kind with no empty form is
+ * refused. A folder's links older than the version read here go on empty too:
+ * sealed again they would pass for the newest, with links taken out since. Their
+ * makers' devices put back the ones that still live. `linksSeen` gives the highest
+ * version read, the one it is told of with it: one that opened counts as read,
+ * whatever comes of the change.
  */
 async function openOrReplace(
     document: RotatedDocumentWire,
     key: Uint8Array,
     workspaceId: string,
-): Promise<{ value: unknown; replaced: boolean }> {
+    linksSeen: (read: number) => number,
+): Promise<{ text: string; replaced: boolean }> {
+    const { kind, version } = document;
     try {
-        return {
-            value: await openDocument(decode(document.envelope), key, {
-                workspaceId,
-                kind: document.kind,
-                version: document.version,
-            }),
-            replaced: false,
-        };
+        const at = { workspaceId, kind, version };
+        const text = await openDocumentText(decode(document.envelope), key, at);
+        if (kind === ADD_LINKS_DOCUMENT && linksSeen(version) > version)
+            throw new CryptoError('This is an older list of links.');
+        try {
+            JSON.parse(text);
+        } catch {
+            throw new CryptoError('This document could not be opened. It may be damaged.');
+        }
+        return { text, replaced: false };
     } catch (error) {
-        const empty = Object.hasOwn(EMPTY_DOCUMENTS, document.kind)
-            ? EMPTY_DOCUMENTS[document.kind]
-            : undefined;
-        if (!(error instanceof CryptoError) || !empty) throw error;
-        return { value: empty(), replaced: true };
+        if (!(error instanceof CryptoError) || !Object.hasOwn(EMPTY_DOCUMENTS, kind)) throw error;
+        return { text: JSON.stringify(EMPTY_DOCUMENTS[kind]), replaced: true };
     }
 }
 
@@ -2537,7 +2553,7 @@ export function createGroupSession(host: GroupHost) {
             if (kinds.has(document.kind))
                 throw new CryptoError('A folder’s document is sealed again only once.');
             kinds.add(document.kind);
-            let value: unknown;
+            let text: string;
             if (document.kind === FAMILY_SHARES_DOCUMENT) {
                 // A list that does not open, or (with the rosters to check it by) does not verify,
                 // never stalls the call: it carries no share or link and is written again, empty,
@@ -2582,10 +2598,10 @@ export function createGroupSession(host: GroupHost) {
                         }),
                     );
                     replaced.push({ workspaceId, kind: document.kind });
-                    value = fresh.document;
+                    text = JSON.stringify(fresh.document);
                     mark = fresh.mark;
                 } else {
-                    value = opened;
+                    text = JSON.stringify(opened);
                     if (rotation.familyShares)
                         try {
                             mark = markAfterRead(premark, carryChain.roster, list);
@@ -2597,15 +2613,16 @@ export function createGroupSession(host: GroupHost) {
                         }
                 }
             } else {
-                const opened = await openOrReplace(document, fromKey, workspaceId);
+                const seen = (read: number) => host.linksSeen(workspaceId, read);
+                const opened = await openOrReplace(document, fromKey, workspaceId, seen);
                 if (opened.replaced) replaced.push({ workspaceId, kind: document.kind });
-                value = opened.value;
+                text = opened.text;
             }
             documents.push({
                 kind: document.kind,
                 version: document.version,
                 envelope: encode(
-                    await sealDocument(value, areaKey, {
+                    await sealDocumentText(text, areaKey, {
                         workspaceId,
                         kind: document.kind,
                         version: document.version + 1,
@@ -3835,6 +3852,8 @@ export function createGroupSession(host: GroupHost) {
         const refolded: string[] = [];
         /* Every live folder gets a new key: for them, or with too many new keys for one call. */
         let allNew = false;
+        /* The stand-in is let back in under keys nothing vouches for: nobody is named any more. */
+        let dropStandIn = false;
         /* A member's new keys where a signed chain leads to them; true for one Continue lets back in. */
         const takeKeys = async (
             { userId, served, links }: FoldInInput,
@@ -3942,6 +3961,10 @@ export function createGroupSession(host: GroupHost) {
                         // A manager among several let back in at once loses the role the same way:
                         // the server takes that on POST rosters for an entry with new keys.
                         const roles = entry.roles.filter((role) => verified || role !== 'members');
+                        // Nor do they stay the stand-in over keys nobody compared: a manager names them
+                        // again (docs/groups-design.md 3.7).
+                        if (!verified && entry.userId === standInOf(chain.roster))
+                            dropStandIn = true;
                         put(
                             await newRosterEntry(pin, member.served, {
                                 roles,
@@ -4039,6 +4062,7 @@ export function createGroupSession(host: GroupHost) {
                     rosterFormat(chain.roster),
                 ) as RosterFormat,
                 ...(op.kind === 'policies' ? { policies: op.policies } : {}),
+                dropStandIn,
                 areaKeys: [...secrets.areaKeys].map(([workspaceId, workspaceKey]) => ({
                     workspaceId,
                     workspaceKey,

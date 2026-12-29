@@ -26,12 +26,12 @@ import { versionsOf } from '../../db/test/history-device';
 import { driveOf, rowOf, type Item } from '../../db/test/kept-device';
 import * as signed from '../../db/test/signed';
 import { file, member, root, type Account } from '../test/fixtures';
-import { FORMER_WRITERS_PER_MINUTE, MAX_FORMER_WRITER_RECORDS } from './protocol';
+import { FORMER_WRITERS_PER_MINUTE, MAX_WRITER_RECORDS, WRITERS_PER_MINUTE } from './protocol';
 import * as server from './server';
 
 /*
- * The keys of who wrote something and deleted their account, as a client asks for them: by the records, in a drive it
- * can read, so many at a time. Whom a record names and who may ask about it is packages/db's (former-writers.test.ts).
+ * The keys of who wrote something, or of those alone who deleted their account, as a client asks for them: by the
+ * records, in a drive it can read, so many at a time. Whom a record names and who may ask about it is packages/db's (former-writers.test.ts).
  */
 
 let maya: Account;
@@ -55,16 +55,13 @@ beforeEach(async () => {
 });
 afterAll(closeDatabase);
 
-test('the keys and links are handed over as any person’s are, and only once they are gone', async () => {
+test('the keys and links of a writer are handed over alike while they are there and once they are gone, and by the older route only then', async () => {
     await replacedVersion2(ben.userId);
     const keys = (await db.select().from(accountIdentities)).find(
         ({ userId }) => userId === ben.userId,
     );
-    const ask = () => server.formerWriters(maya.userId, ws, written);
-    expect(await ask()).toEqual({ people: [] });
-    expect(await deletesAccount(ben.userId)).toBe(true);
     const b64 = (bytes: Buffer | null) => bytes!.toString('base64url');
-    expect(await ask()).toEqual({
+    const his = {
         people: [
             {
                 id: ben.userId,
@@ -84,29 +81,43 @@ test('the keys and links are handed over as any person’s are, and only once th
                 ],
             },
         ],
-    });
+    };
+    const ask = async () => [
+        await server.recordWriters(maya.userId, ws, written),
+        await server.formerWriters(maya.userId, ws, written),
+    ];
+    expect(await ask()).toEqual([his, { people: [] }]);
+    expect(await deletesAccount(ben.userId)).toBe(true);
+    expect(await ask()).toEqual([his, his]);
 });
 
-test('somebody who can read nothing in the drive is refused; so are none, too many at once and too many a minute', async () => {
-    const stranger = await createTestAccount();
-    await expect(server.formerWriters(stranger.userId, ws, written)).rejects.toMatchObject({
-        status: 404,
-    });
-    const ids = (count: number) => Array.from({ length: count }, () => randomUUID());
-    const half = MAX_FORMER_WRITER_RECORDS / 2;
-    const ask = (nodeIds: string[], versionIds: string[]) =>
-        server.formerWriters(maya.userId, ws, { nodeIds, versionIds });
-    for (const [nodes, versions] of [
-        [0, 0],
-        [half, half + 1],
-    ] as const)
-        await expect(ask(ids(nodes), ids(versions))).rejects.toMatchObject({
-            code: 'invalid',
-            status: 400,
-        });
-    for (let sent = 0; sent < FORMER_WRITERS_PER_MINUTE; sent += 1) await ask(ids(half), ids(half));
-    await expect(ask(ids(1), [])).rejects.toMatchObject({ status: 429 });
-}, 60_000);
+test.each([
+    ['writers', server.recordWriters, WRITERS_PER_MINUTE, server.formerWriters],
+    ['former writers', server.formerWriters, FORMER_WRITERS_PER_MINUTE, server.recordWriters],
+] as const)(
+    'asked for %s, who can read nothing in the drive is refused; so are none, too many at once and too many a minute',
+    async (_, route, perMinute, other) => {
+        const stranger = await createTestAccount();
+        await expect(route(stranger.userId, ws, written)).rejects.toMatchObject({ status: 404 });
+        const ids = (count: number) => Array.from({ length: count }, () => randomUUID());
+        const half = MAX_WRITER_RECORDS / 2;
+        const ask = (nodeIds: string[], versionIds: string[]) =>
+            route(maya.userId, ws, { nodeIds, versionIds });
+        for (const [nodes, versions] of [
+            [0, 0],
+            [half, half + 1],
+        ] as const)
+            await expect(ask(ids(nodes), ids(versions))).rejects.toMatchObject({
+                code: 'invalid',
+                status: 400,
+            });
+        for (let sent = 0; sent < perMinute; sent += 1) await ask(ids(half), ids(half));
+        await expect(ask(ids(1), [])).rejects.toMatchObject({ status: 429 });
+        // Each counts its own.
+        expect((await other(maya.userId, ws, written)).people).toBeDefined();
+    },
+    60_000,
+);
 
 /*
  * Records that stand beside a file's own: each of these people signed one of them, and is gone. The keys of whoever is

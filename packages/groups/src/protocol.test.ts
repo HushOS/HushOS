@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'vitest';
+import { ADD_LINKS_MAX_BYTES } from '@hushos/crypto/add-links-document';
+import { DOCUMENT_ENVELOPE_MAX_BYTES, documentPadStep } from '@hushos/crypto/drive';
+import { familySharesStatement, MAX_FAMILY_SHARES } from '@hushos/crypto/family-shares';
 import { SIZES } from '@hushos/crypto/sizes';
+import { WORKSPACE_DOCUMENT_BYTES } from '@hushos/drive/protocol';
 import type { GrantWire, SealWire } from './api';
 import {
     checkGroupName,
@@ -64,6 +68,42 @@ describe('what a call may weigh, with everybody on identity version 3', () => {
         expect(weight({ expectedRevision: version, succession, seals })).toBeLessThanOrEqual(
             SEALS_BODY_BYTES,
         );
+    });
+
+    test('a folder’s tags, shares and links, each at its fullest, are stored and change keys together', () => {
+        // Written once for each change of a share, so ten million is out of reach.
+        const listVersion = 9_999_999;
+        const shares = familySharesStatement({
+            groupId: id,
+            workspaceId: id,
+            listVersion,
+            previousDigest: wire(32),
+            writerUserId: id,
+            writerKeyVersion: version,
+            rosterVersion: version,
+            entries: Array.from({ length: MAX_FAMILY_SHARES }, (_, index) => {
+                const digest = Buffer.alloc(32);
+                digest.writeUInt32BE(index);
+                return {
+                    digest: digest.toString('base64url'),
+                    addedAt: listVersion,
+                    nodeId: id,
+                    grantee: `link:${id}`,
+                };
+            }).sort((one, other) => (one.digest < other.digest ? -1 : 1)),
+        });
+        const written = weight({
+            format: 1,
+            statement: Buffer.from(shares).toString('base64url'),
+            signature: wire(SIZES.identity[3].hybridSignature),
+            mlDsaPublicKey: wire(SIZES.mlDsa[87].publicKey),
+        });
+        const sealed = (bytes: number) => {
+            const step = documentPadStep(bytes);
+            return 24 + Math.ceil(bytes / step) * step + 16;
+        };
+        const all = DOCUMENT_ENVELOPE_MAX_BYTES + sealed(written) + sealed(ADD_LINKS_MAX_BYTES);
+        expect(all).toBeLessThanOrEqual(WORKSPACE_DOCUMENT_BYTES);
     });
 
     test('and so does a member list with both, grown since the last one, in a family with one folder or fifty', () => {

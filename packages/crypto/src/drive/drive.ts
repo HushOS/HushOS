@@ -565,40 +565,73 @@ export async function sealDocument(
     workspaceKey: Uint8Array,
     ctx: DocumentContext,
 ) {
-    let plaintext: Uint8Array;
+    let text: string;
     try {
-        plaintext = new TextEncoder().encode(JSON.stringify(document));
+        text = JSON.stringify(document);
     } catch {
         throw new CryptoError('This document cannot be saved.');
     }
-    if (document === undefined || plaintext.length > DOCUMENT_MAX_BYTES)
+    if (document === undefined) throw new CryptoError('This document is too large to save.');
+    return sealDocumentText(text, workspaceKey, ctx);
+}
+/* The same for one that is text already: a key change carries it on as its writer left it. */
+export async function sealDocumentText(
+    text: string,
+    workspaceKey: Uint8Array,
+    ctx: DocumentContext,
+) {
+    const plaintext = new TextEncoder().encode(text);
+    if (plaintext.length > DOCUMENT_MAX_BYTES)
         throw new CryptoError('This document is too large to save.');
-    return seal(
-        padded(plaintext, documentPadStep(plaintext.length), DOCUMENT_MAX_BYTES),
-        workspaceKey,
-        documentContext(ctx),
-    );
+    const body = padded(plaintext, documentPadStep(plaintext.length), DOCUMENT_MAX_BYTES);
+    const aad = documentContext(ctx);
+    const key = new Uint8Array(workspaceKey);
+    try {
+        return await seal(body, key, aad);
+    } finally {
+        key.fill(0);
+    }
 }
 export async function openDocument(
     envelope: Uint8Array,
     workspaceKey: Uint8Array,
     ctx: DocumentContext,
 ): Promise<unknown> {
-    await sodium.ready;
-    const { nonce, body } = split(envelope);
-    if (body.length > DOCUMENT_MAX_BYTES + CHUNK_TAG_BYTES)
-        throw new CryptoError('This encrypted envelope is damaged.');
-    const aad = documentContext(ctx);
-    let plaintext: Uint8Array;
+    const text = await openDocumentText(envelope, workspaceKey, ctx);
     try {
-        plaintext = new Uint8Array(
-            sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, body, aad, nonce, workspaceKey),
-        );
+        return JSON.parse(text);
     } catch {
         throw new CryptoError('This document could not be opened. It may be damaged.');
     }
+}
+/* The same as its text, without the padding, for a reader that holds it to one verdict in both languages (ambiguousJson). */
+export async function openDocumentText(
+    envelope: Uint8Array,
+    workspaceKey: Uint8Array,
+    ctx: DocumentContext,
+): Promise<string> {
+    // Before it is copied: whoever served it chose how large it is.
+    if (envelope.length > DOCUMENT_ENVELOPE_MAX_BYTES)
+        throw new CryptoError('This encrypted envelope is damaged.');
+    // What it was handed is the caller's again while the library loads.
+    const { nonce, body } = split(new Uint8Array(envelope));
+    const aad = documentContext(ctx);
+    const key = new Uint8Array(workspaceKey);
+    let plaintext: Uint8Array;
     try {
-        return JSON.parse(strictText(plaintext));
+        await sodium.ready;
+        plaintext = new Uint8Array(
+            sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, body, aad, nonce, key),
+        );
+    } catch {
+        throw new CryptoError('This document could not be opened. It may be damaged.');
+    } finally {
+        key.fill(0);
+    }
+    let end = plaintext.length;
+    while (end > 0 && plaintext[end - 1] === 0x20) end--;
+    try {
+        return strictText(plaintext.subarray(0, end));
     } catch {
         throw new CryptoError('This document could not be opened. It may be damaged.');
     }

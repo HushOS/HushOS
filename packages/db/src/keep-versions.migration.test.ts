@@ -11,7 +11,7 @@ import { afterAll, beforeAll, expect, test } from 'vitest';
  * Postgres ends one of two that wait for each other, and either would be missed.
  */
 
-const KEEP = '20261229021614_keep_versions';
+const KEEP = '20261229101652_keep_versions';
 const migrationsFolder = fileURLToPath(new URL('../drizzle', import.meta.url));
 const all = readMigrationFiles({ migrationsFolder });
 

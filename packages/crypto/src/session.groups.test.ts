@@ -1,9 +1,15 @@
-import { describe, expect, test } from 'vitest';
-import type { ContactPin, SettingsEnvelope, SettingsKeyEnvelope } from './trust/contacts';
+import { describe, expect, test, vi } from 'vitest';
+import {
+    openSettingsKey,
+    type ContactPin,
+    type SettingsEnvelope,
+    type SettingsKeyEnvelope,
+} from './trust/contacts';
 import { createDeviceKey, rememberAccountKey } from './account/device';
 import { fingerprint, hexBytes, keyDigest } from './primitives/fingerprint';
 import type { GroupChainCache, JoinMark } from './groups/group-trust';
 import {
+    groupKeyDigest,
     groupKeyPair,
     newGroupSeed,
     parseRoster,
@@ -28,10 +34,19 @@ import {
     upgradeToV3,
     type AnyIdentityEnvelope,
 } from './account/identity-v3';
+import { addFilesPin, openAddFilesBox, openMakerRecord, sealDrop } from './drive/add-files';
+import { sealRecordBefore } from './drive/add-files-testkit';
+import { linkKeyFrom, passwordKey } from './drive/links';
+import { UNKNOWN_PHOTO } from './drive/photo';
 import {
+    ciphertextSize,
     CONTENT_SUITE,
+    encryptChunk,
+    generateContentNonce,
     generateKey,
     openNodeKey,
+    openDocumentText,
+    sealDocumentText,
     sealMetadata,
     sealVersion,
     wrapNodeKey,
@@ -3354,8 +3369,14 @@ describe('the write version (F9)', () => {
         expect(staged.body.rotations ?? []).toEqual([]);
         await alice.call('groupDrop', { outboxId: staged.outboxId });
         f.server.store(staged.body);
-        expect((await f.sync(alice, f.marks.alice)).view.policies).toEqual({ sharing: 'everyone' });
-        expect((await f.sync(bob, f.marks.bob)).view.policies).toEqual({ sharing: 'everyone' });
+        expect((await f.sync(alice, f.marks.alice)).view.policies).toEqual({
+            sharing: 'everyone',
+            standIn: null,
+        });
+        expect((await f.sync(bob, f.marks.bob)).view.policies).toEqual({
+            sharing: 'everyone',
+            standIn: null,
+        });
         // Unchanged again: refused, nothing signed.
         await expect(
             alice.call('groupStage', {
@@ -4990,6 +5011,63 @@ describe('one’s own identity', () => {
                 selfGrant: null,
             }),
         ).resolves.toMatchObject({ version: 1 });
+    });
+
+    test.each([
+        ['stays named over a verified pin', BOB, true],
+        ['is named no more over one nobody compared', BOB, false],
+        ['stays named where it is somebody else who comes back', CAROL, false],
+    ])('a stand-in and keys no link reaches: %s', async (_, standIn, verified) => {
+        const f = await family();
+        const { alice, bob, groupId, ws, server, marks } = f;
+        const carol = await account(CAROL);
+        await checkWords(alice, bob, carol);
+        const kems = { [BOB]: bob.served.kemPublicKey, [CAROL]: carol.served.kemPublicKey };
+        const ops: CryptoRequests['groupStage']['op'][] = [
+            { kind: 'admit', userId: CAROL, served: carol.served, roles: [], invitation: null },
+            { kind: 'policies', policies: { standIn } },
+        ];
+        for (const [index, op] of ops.entries()) {
+            const call = await alice.call('groupStage', {
+                groupId,
+                expectedRevision: 2 + index,
+                op,
+                kems,
+            });
+            if (call.outboxId === null) throw new Error('nothing staged');
+            await alice.call('groupDrop', { outboxId: call.outboxId });
+            server.store(call.body);
+            await f.sync(alice, marks.alice);
+        }
+        expect((await f.sync(alice, marks.alice)).view.policies.standIn).toBe(standIn);
+        // Bob started over: new keys, and no link from the ones the list names.
+        const served = publicIdentity(await createIdentity(bob.root, BOB, 2));
+        const pin = await pinOf({ userId: BOB, served });
+        alice.settings.contacts![BOB] = verified ? pin : { ...pin, fingerprint: '' };
+        await saveSettings(alice);
+        await loadSettings(alice);
+        const staged = await alice.call('groupStage', {
+            groupId,
+            expectedRevision: 4,
+            op: {
+                kind: 'foldIn',
+                members: [{ userId: BOB, served, links: [] }],
+                continued: [BOB],
+                rotations: [
+                    { workspaceId: ws, targetEpoch: 7, root: f.rootInput(), documents: [] },
+                ],
+            },
+            kems,
+        });
+        if (staged.outboxId === null) throw new Error('nothing staged');
+        const roster = parseRoster(decode(staged.body.roster.statement));
+        expect(roster.members.find((entry) => entry.userId === BOB)).toMatchObject({
+            status: 'active',
+            signingPublicKey: served.signingPublicKey,
+        });
+        expect(roster.policies).toEqual([
+            { name: 'standIn', value: verified || standIn === CAROL ? standIn : 'none' },
+        ]);
     });
 
     test('after an upgrade, one’s entry takes the new keys, signed with the old ones, and they sign what follows', async () => {
@@ -7064,5 +7142,479 @@ describe('a family folder read from what this device kept', () => {
             }),
         ).rejects.toThrow(/not signed by the group key/);
         await expect(read(refusing, [rootListing])).rejects.toThrow(/isn’t open/);
+    });
+});
+
+/*
+ * What opens the files sent through a family's links, in the family's folder
+ * (docs/editable-links-design.md 19): Alice makes the links, and Bob, any member, has nothing of hers.
+ */
+describe('a link that lets people add files, on a family folder', () => {
+    const LINK = '71717171-0000-4000-8000-000000000001';
+    const SECOND = '72727272-0000-4000-8000-000000000002';
+    const [DROP, OBJECT] = [CHILD, GRAND];
+    type Link = CryptoResults['driveAddLinkMake'];
+    type At = CryptoRequests['driveAddLinksRead'];
+
+    /* The folder's list as the server has it: none, or the one a write gave. */
+    const at = (f: Family, write: Link['links'] | null = null, seen = 0): At => ({
+        workspaceId: f.ws,
+        row: write && {
+            version: write.over + 1,
+            workspaceKeyVersion: write.workspaceKeyVersion,
+            envelope: write.envelope,
+        },
+        seen,
+    });
+    const make = (
+        f: Family,
+        links: CryptoRequests['driveAddLinkMake']['links'] | undefined,
+        linkId = LINK,
+        call = f.alice.call,
+    ) =>
+        call('driveAddLinkMake', {
+            userId: ALICE,
+            workspaceId: f.ws,
+            nodeId: f.area.root.id,
+            linkId,
+            password: null,
+            title: 'Holiday photos',
+            links,
+        });
+    const placeOf = (f: Family, linkId = LINK) => ({
+        workspaceId: f.ws,
+        nodeId: f.area.root.id,
+        linkId,
+    });
+    const recordOf = (f: Family, { makerRecord }: Link, linkId = LINK) => ({
+        ...placeOf(f, linkId),
+        generation: 1,
+        record: makerRecord,
+    });
+    /* A list anybody with the folder's key could have stored, whatever is in it. */
+    const planted = (
+        f: Family,
+        document: unknown,
+        version = 1,
+        kind = 'add-links',
+        workspaceId = f.ws,
+    ) => plantedText(f, JSON.stringify(document), version, kind, workspaceId);
+    async function plantedText(
+        f: Family,
+        text: string,
+        version: number,
+        kind = 'add-links',
+        workspaceId = f.ws,
+    ): Promise<At> {
+        const { alice, area, groupId } = f;
+        const key = await openAreaSelfGrant(alice.root, ALICE, groupId, area.selfGrant);
+        const envelope = encode(await sealDocumentText(text, key, { workspaceId, kind, version }));
+        return { workspaceId: f.ws, row: { version, workspaceKeyVersion: 1, envelope }, seen: 0 };
+    }
+
+    /* A file a stranger's page sent through it, and the object the store then has. */
+    async function sent(f: Family, link: Link, linkId = LINK) {
+        const ctx = { workspaceId: f.ws, linkId };
+        const linkKey = await linkKeyFrom(
+            decode(link.secret),
+            await passwordKey(null, decode(link.salt)),
+        );
+        const keys = await openAddFilesBox(decode(link.box), decode(link.secret), linkKey, ctx);
+        const [contentKey, contentNonce] = [generateKey(), generateContentNonce()];
+        const said = { name: 'beach.jpg', mime: null, modified: null, from: 'Erik' };
+        const drop = await sealDrop(
+            { contentKey, plaintextSize: 5, thumbnailBytes: 0 },
+            said,
+            keys,
+            { ...ctx, dropId: DROP, objectId: OBJECT },
+        );
+        const size = ciphertextSize(CONTENT_SUITE, 5, 0);
+        const object = await encryptChunk(new Uint8Array(size - 16), contentKey, contentNonce, {
+            workspaceId: f.ws,
+            objectId: OBJECT,
+            suite: CONTENT_SUITE,
+            index: 0,
+            chunkCount: 1,
+            plaintextSize: 5,
+            thumbnailBytes: 0,
+        });
+        const file = {
+            linkId,
+            id: DROP,
+            objectId: OBJECT,
+            keyEnvelope: encode(drop.keyEnvelope),
+            body: encode(drop.bodyEnvelope),
+            contentSuite: CONTENT_SUITE,
+            chunkCount: 1,
+            contentNonce: encode(contentNonce),
+            ciphertextSize: String(size),
+        };
+        return { file, object };
+    }
+
+    /* One member's device: the file proven, and made one of the folder. */
+    async function takenIn(f: Family, call: Call, object: Uint8Array<ArrayBuffer>) {
+        vi.stubGlobal('fetch', async () => new Response(object.slice(), { status: 206 }));
+        try {
+            await call('driveSentRead', { reader: 'proof', objectId: OBJECT });
+            const url = 'https://store.test/object';
+            const read = await call('driveDownloadChunk', { reader: 'proof', url, index: 0 });
+            expect(read.ok).toBe(true);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+        const { fingerprint: _, ...photo } = UNKNOWN_PHOTO;
+        return call('driveSentTakeIn', {
+            workspaceId: f.ws,
+            objectId: OBJECT,
+            node: { parentId: f.area.root.id, parentKeyEpoch: 1, keyEpoch: 4 },
+            name: 'beach.jpg',
+            photo,
+        });
+    }
+
+    test('any member takes in what came through somebody’s link, as the very file its maker would', async () => {
+        const f = await family();
+        const { alice, bob } = f;
+        await bob.call('driveOpenNodes', { workspaceId: f.ws, nodes: [f.rootListing] });
+        const link = await make(f, at(f));
+        const { file, object } = await sent(f, link);
+        const list = at(f, link.links);
+        // Nothing of the maker's is there, nor is her settings key asked for.
+        const others = { userId: BOB, links: [placeOf(f)], families: [list], files: [file] };
+        expect((await bob.call('driveSentOpen', others)).files).toEqual([
+            { name: 'beach.jpg', mime: null, modified: null, from: 'Erik', size: 5 },
+        ]);
+        const hers = { userId: ALICE, links: [recordOf(f, link)], files: [file] };
+        expect((await alice.call('driveSentOpen', hers)).files).toMatchObject([{ size: 5 }]);
+        const [byBob, byAlice] = [
+            await takenIn(f, bob.call, object as Uint8Array<ArrayBuffer>),
+            await takenIn(f, alice.call, object as Uint8Array<ArrayBuffer>),
+        ];
+        expect([byBob.node, byBob.version]).toEqual([byAlice.node, byAlice.version]);
+        // Whichever row the server kept opens for both: neither holds on to the key it made itself.
+        const { node, keyEnvelope, metadataEnvelope } = byAlice;
+        const row = {
+            id: node.id,
+            parentId: f.area.root.id,
+            parentKeyEpoch: 1,
+            keyEpoch: 4,
+            keyEnvelope,
+            metadataVersion: 1,
+            metadataEnvelope,
+        };
+        for (const { call } of [alice, bob])
+            expect(
+                (await call('driveOpenNodes', { workspaceId: f.ws, nodes: [row] })).nodes,
+            ).toMatchObject([{ id: node.id, metadata: { name: 'beach.jpg' } }]);
+        // The very address the maker has, for whoever may give it out.
+        expect(
+            await bob.call('driveAddLinkAddress', {
+                ...list,
+                linkId: LINK,
+                nodeId: f.area.root.id,
+            }),
+        ).toEqual({ token: link.token, secret: link.secret });
+    });
+
+    test('its address names the family’s key as this device checked it', async () => {
+        const f = await family();
+        const link = await make(f, undefined);
+        const pin = await addFilesPin(LINK, {
+            groupId: f.groupId,
+            groupKeyVersion: 1,
+            groupKeyDigest: await groupKeyDigest(f.server.served().firstKeys),
+        });
+        const { settings, root } = f.alice;
+        const settingsKey = await openSettingsKey(root.slice(), ALICE, settings.key!);
+        const context = { ...recordOf(f, link), userId: ALICE };
+        const record = await openMakerRecord(decode(link.makerRecord), settingsKey, context);
+        expect(record.pin).toEqual(pin);
+    });
+
+    test('an entry opens for its own link and folder only, whatever the server says of them', async () => {
+        const f = await family();
+        const first = await make(f, at(f));
+        const both = await make(f, at(f, first.links), SECOND);
+        const { file } = await sent(f, first);
+        const list = at(f, both.links);
+        const open = async (link: ReturnType<typeof placeOf>, one = file) =>
+            (
+                await f.bob.call('driveSentOpen', {
+                    userId: BOB,
+                    links: [link],
+                    families: [list],
+                    files: [one],
+                })
+            ).files;
+        expect(await open(placeOf(f))).toMatchObject([{ name: 'beach.jpg' }]);
+        // Said to be on another folder: where whoever may take it in could be somebody else.
+        expect(await open({ ...placeOf(f), nodeId: CHILD })).toEqual([{ error: 'link' }]);
+        // Said to have come through the other link, which has other keys.
+        expect(await open(placeOf(f, SECOND), { ...file, linkId: SECOND })).toEqual([
+            { error: 'file' },
+        ]);
+        expect(await open(placeOf(f, LATER), { ...file, linkId: LATER })).toEqual([
+            { error: 'link' },
+        ]);
+        await expect(
+            f.bob.call('driveAddLinkAddress', { ...list, linkId: LINK, nodeId: CHILD }),
+        ).rejects.toThrow(/aren’t in the family’s folder/);
+        // A list of a folder this session has not open is another family's, as far as it knows.
+        await expect(
+            f.bob.call('driveAddLinksRead', { ...list, workspaceId: OTHER_WS }),
+        ).rejects.toThrow(/Open Drive first/);
+    });
+
+    test('an older list, or none where there was one, is refused, and a made-up version raises nothing', async () => {
+        const f = await family();
+        const { call } = f.alice;
+        const first = await make(f, at(f));
+        const second = await make(f, at(f, first.links), SECOND);
+        // Kept by the device from before this session.
+        await expect(f.bob.call('driveAddLinksRead', at(f, first.links, 2))).rejects.toThrow(
+            /older list of links/,
+        );
+        // A version nobody sealed says nothing of how new the list is.
+        const raised = at(f, { ...first.links!, over: 89 });
+        expect(await call('driveAddLinksRead', raised)).toMatchObject({
+            state: 'unreadable',
+            seen: 1,
+        });
+        expect(await call('driveAddLinksRead', at(f, second.links))).toEqual({
+            state: 'here',
+            seen: 2,
+            links: [LINK, SECOND].map((linkId) => ({ linkId, nodeId: f.area.root.id })),
+        });
+        for (const older of [at(f, first.links), at(f)]) {
+            await expect(call('driveAddLinksRead', older)).rejects.toThrow(/older list of links/);
+            await expect(call('driveAddLinksWrite', { ...older, over: [] })).rejects.toThrow(
+                /older list of links/,
+            );
+            await expect(make(f, older, LATER)).rejects.toThrow(/older list of links/);
+        }
+    });
+
+    test('what opens for nobody is replaced and stops nothing; a newer app’s is left alone', async () => {
+        const f = await family();
+        const { call } = f.alice;
+        const good = { format: 1, links: {} };
+        // Each of a later version than what the one before was replaced with.
+        for (const [why, row] of [
+            ['no document', await planted(f, 'x', 1)],
+            ['another folder’s', await planted(f, good, 3, 'add-links', OTHER_WS)],
+            ['the tags', await planted(f, good, 5, 'tags')],
+            ['nothing', { ...at(f), row: { version: 7, workspaceKeyVersion: 1, envelope: '' } }],
+        ] as const) {
+            expect(await call('driveAddLinksRead', row), why).toMatchObject({
+                state: 'unreadable',
+                links: [],
+            });
+            const { links } = await make(f, row);
+            expect(links!.over, why).toBe(row.row!.version);
+            expect((await call('driveAddLinksRead', at(f, links))).links, why).toHaveLength(1);
+        }
+        const newer = await planted(f, { format: 2, links: [] }, 9);
+        expect(await call('driveAddLinksRead', newer)).toEqual({
+            state: 'later',
+            seen: 9,
+            links: [],
+        });
+        await expect(make(f, newer)).rejects.toThrow(/Update HushOS/);
+        await expect(call('driveAddLinksWrite', { ...newer, over: [LINK] })).rejects.toThrow(
+            /Update HushOS/,
+        );
+    });
+
+    test('its maker’s record puts back what another member took out or changed, and nobody else’s does', async () => {
+        const f = await family();
+        const { alice, bob } = f;
+        await bob.call('driveOpenNodes', { workspaceId: f.ws, nodes: [f.rootListing] });
+        const link = await make(f, at(f));
+        const { file } = await sent(f, link);
+        const own = { userId: ALICE, links: [recordOf(f, link)] };
+        const right = at(f, link.links);
+        const nothing = { ...right, over: [SECOND], own };
+        expect(await alice.call('driveAddLinksWrite', nothing)).toEqual({ write: null });
+        const both = { ...(await planted(f, { format: 1, links: {} })), over: [LINK], own };
+        expect(await alice.call('driveAddLinksWrite', both)).toEqual({ write: null });
+        const { write: without } = await bob.call('driveAddLinksWrite', {
+            ...right,
+            over: [LINK],
+        });
+        const key = encode(new Uint8Array(32).fill(1));
+        const entry = [f.area.root.id, key, key, key, key];
+        const altered = await planted(f, { format: 1, links: { [LINK]: entry } }, 3);
+        for (const damaged of [at(f, without), altered]) {
+            // Opened once, it stays open here.
+            await alice.call('driveSentForget', { objectIds: [OBJECT] });
+            const opens = async (list: At) =>
+                (
+                    await alice.call('driveSentOpen', {
+                        userId: ALICE,
+                        links: [placeOf(f)],
+                        families: [list],
+                        files: [file],
+                    })
+                ).files[0];
+            expect(await opens(damaged)).toHaveProperty('error');
+            // Bob's account says nothing of a record that isn't his, nor of another link.
+            const bobs = { userId: BOB, links: own.links };
+            expect(
+                await bob.call('driveAddLinksWrite', { ...damaged, over: [], own: bobs }),
+            ).toEqual({
+                write: null,
+            });
+            const mended = await alice.call('driveAddLinksWrite', { ...damaged, over: [], own });
+            const list = at(f, mended.write);
+            expect(await opens(list)).toMatchObject({ name: 'beach.jpg' });
+            expect(
+                await alice.call('driveAddLinkAddress', {
+                    ...list,
+                    linkId: LINK,
+                    nodeId: f.area.root.id,
+                }),
+            ).toEqual({ token: link.token, secret: link.secret });
+        }
+    });
+
+    test('a record from before there were pins puts its link in, to open what waits and for no address', async () => {
+        const f = await family();
+        const { alice, bob } = f;
+        const link = await make(f, undefined);
+        const { file } = await sent(f, link);
+        const settingsKey = await openSettingsKey(alice.root, ALICE, alice.settings.key!);
+        const mine = { ...recordOf(f, link), userId: ALICE };
+        const now = await openMakerRecord(decode(link.makerRecord), settingsKey, mine);
+        const record = encode(await sealRecordBefore(now, settingsKey.slice(), mine));
+        const own = { userId: ALICE, links: [{ ...recordOf(f, link), record }] };
+        const { write } = await alice.call('driveAddLinksWrite', { ...at(f), over: [], own });
+        const list = at(f, write);
+        const asked = { userId: BOB, links: [placeOf(f)], families: [list], files: [file] };
+        expect((await bob.call('driveSentOpen', asked)).files).toMatchObject([
+            { name: 'beach.jpg', from: 'Erik' },
+        ]);
+        await expect(
+            bob.call('driveAddLinkAddress', { ...list, linkId: LINK, nodeId: f.area.root.id }),
+        ).rejects.toThrow(/aren’t in the family’s folder/);
+    });
+
+    test('a key change carries it on, opens under the new key only, and is stopped by nothing in its place', async () => {
+        const f = await family();
+        const { alice, bob, groupId, ws, area, server, marks, sync } = f;
+        const link = await make(f, at(f));
+        const { version, envelope } = at(f, link.links).row!;
+        const stage = (envelope: string, at = version) =>
+            alice.call('groupStage', {
+                groupId,
+                expectedRevision: 2,
+                op: {
+                    kind: 'rotate',
+                    rotation: {
+                        workspaceId: ws,
+                        targetEpoch: 5,
+                        root: f.rootInput(),
+                        documents: [{ kind: 'add-links', version: at, envelope }],
+                    },
+                },
+                kems: { [BOB]: bob.served.kemPublicKey },
+                writers: [],
+            });
+        // Of a later version than the list, which it doesn't make an older one.
+        const junk = await stage(encode(crypto.getRandomValues(new Uint8Array(300))), 9);
+        if (junk.outboxId === null) throw new Error('nothing staged');
+        expect(junk.replaced).toEqual([{ workspaceId: ws, kind: 'add-links' }]);
+        await alice.call('groupDrop', { outboxId: junk.outboxId });
+        const staged = await stage(envelope);
+        if (staged.outboxId === null) throw new Error('nothing staged');
+        expect(staged.replaced).toEqual([]);
+        await alice.call('groupDrop', { outboxId: staged.outboxId });
+        server.store(staged.body);
+        await sync(alice, marks.alice);
+        const opened = { groupId, workspaceId: ws, idSeed: area.idSeed, servedVersion: 2 };
+        const { selfGrant } = staged.body.rotation!;
+        await alice.call('groupOpenArea', { ...opened, grant: null, selfGrant });
+        const [carried] = staged.body.rotation!.documents;
+        const row = { version: version + 1, workspaceKeyVersion: 2, envelope: carried!.envelope };
+        const now = { workspaceId: ws, row, seen: version };
+        expect(await alice.call('driveAddLinksRead', now)).toMatchObject({
+            state: 'here',
+            links: [{ linkId: LINK }],
+        });
+        // The old one served again under its old key: refused, and never taken for junk to replace.
+        const stale = { workspaceId: ws, row: at(f, link.links).row, seen: 0 };
+        const late = { ...stale, row: { ...stale.row!, version: 9 } };
+        await expect(alice.call('driveAddLinksRead', late)).rejects.toThrow(/current key/);
+        await expect(make(f, late, SECOND)).rejects.toThrow(/current key/);
+        // Nor does a device behind on the change take the new one for junk.
+        await expect(bob.call('driveAddLinksRead', now)).rejects.toThrow(/current key/);
+    });
+
+    test('a key change carries the list’s text untouched, and none older than was read here', async () => {
+        const f = await family();
+        const { alice, bob, groupId, ws, area } = f;
+        const carried = async (row: At['row']) => {
+            const { version, envelope } = row!;
+            const staged = await alice.call('groupStage', {
+                groupId,
+                expectedRevision: 2,
+                op: {
+                    kind: 'rotate',
+                    rotation: {
+                        workspaceId: ws,
+                        targetEpoch: 5,
+                        root: f.rootInput(),
+                        documents: [{ kind: 'add-links', version, envelope }],
+                    },
+                },
+                kems: { [BOB]: bob.served.kemPublicKey },
+                writers: [],
+            });
+            if (staged.outboxId === null) throw new Error('nothing staged');
+            await alice.call('groupDrop', { outboxId: staged.outboxId });
+            const { documents, selfGrant } = staged.body.rotation!;
+            const key = await openAreaSelfGrant(alice.root, ALICE, groupId, selfGrant);
+            const text = await openDocumentText(decode(documents[0]!.envelope), key, {
+                workspaceId: ws,
+                kind: 'add-links',
+                version: version + 1,
+            });
+            return { text, replaced: staged.replaced.length };
+        };
+        // A key twice, which no device reads: parsed and written again, it would read as the last one.
+        const twice = `{"format": 1, "links":{"${LINK}":["${area.root.id}"], "${LINK}":[]}}`;
+        const odd = await plantedText(f, twice, 3);
+        expect(await carried(odd.row)).toEqual({ text: twice, replaced: 0 });
+        // It opened, so it was read here, though nothing came of the change.
+        const before = await planted(f, { format: 1, links: {} }, 2);
+        await expect(alice.call('driveAddLinksRead', before)).rejects.toThrow(
+            /older list of links/,
+        );
+        // Sealed again as the next version, an older one would pass for the newest.
+        const older = await planted(f, { format: 1, links: {}, of: 'before' }, 3);
+        await expect(alice.call('driveAddLinksRead', { ...older, seen: 4 })).rejects.toThrow(
+            /older list of links/,
+        );
+        const empty = '{"format":1,"links":{}}';
+        expect(await carried(older.row)).toEqual({ text: empty, replaced: 1 });
+    });
+
+    test('no page is handed it, and a list goes with its own folder’s link', async () => {
+        const f = await family();
+        const link = await make(f, at(f));
+        const { version, envelope } = at(f, link.links).row!;
+        const kind = 'add-links';
+        await expect(
+            f.alice.call('driveOpenDocument', { workspaceId: f.ws, kind, version, envelope }),
+        ).rejects.toThrow(/don’t leave the crypto worker/);
+        const document = { format: 1, links: {} };
+        await expect(
+            f.alice.call('driveSealDocument', { workspaceId: f.ws, kind, version: 1, document }),
+        ).rejects.toThrow(/don’t leave the crypto worker/);
+        const { links } = await f.alice.call('driveAddLinksRead', at(f, link.links));
+        expect(links).toEqual([{ linkId: LINK, nodeId: f.area.root.id }]);
+        await expect(make(f, { ...at(f), workspaceId: OTHER_WS }, SECOND)).rejects.toThrow(
+            /belongs to another folder/,
+        );
     });
 });

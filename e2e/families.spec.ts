@@ -795,20 +795,16 @@ test.describe.serial('two people', () => {
 });
 
 /*
- * A folder inside a family folder, opened from its row. "Updating this folder" comes and goes above
- * the rows while a key change is looked at, and moves them: a press that was on its way then misses
- * the row, so it is pressed again until the folder is open. Once the notice no longer moves the
- * rows, one press will do.
+ * A folder inside a family folder, opened from its row. One press: "Updating this folder" above the
+ * rows never moves them under it (area-notice.tsx).
  */
 async function openSubfolder(who: Person, name: string) {
-    const link = fileRow(who.page, name).getByRole('link', { name });
-    const title = who.page
-        .getByRole('navigation', { name: 'Folder path' })
-        .getByRole('heading', { level: 1 });
-    await expect(async () => {
-        if ((await title.textContent()) !== name) await link.click({ timeout: 10_000 });
-        await expect(title).toHaveText(name, { timeout: 5_000 });
-    }).toPass({ timeout: 60_000 });
+    await fileRow(who.page, name).getByRole('link', { name }).click({ timeout: 60_000 });
+    await expect(
+        who.page
+            .getByRole('navigation', { name: 'Folder path' })
+            .getByRole('heading', { level: 1 }),
+    ).toHaveText(name, { timeout: 60_000 });
 }
 
 /* The family's own page (`/app/family`, Account → Family), where its members and Technical details are. */

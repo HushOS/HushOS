@@ -169,6 +169,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "add_links_document"
+path = "fuzz_targets/add_links_document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "drop_details"
+path = "fuzz_targets/drop_details.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "photo_index"
 path = "fuzz_targets/photo_index.rs"
 test = false

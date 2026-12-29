@@ -605,6 +605,27 @@ describe('format 3 member lists and older writers', () => {
     });
 });
 
+test('no list may name a stand-in before the switch', async () => {
+    const fam = await family();
+    const sam = await member();
+    await admitted(fam, sam);
+    fam.h.format = 3;
+    const post = async (value: string) => {
+        fam.h.policies = [{ name: 'standIn', value }];
+        const { call } = await nextRoster(fam, fam.organizer, entries(fam.h));
+        return groups.postRoster(fam.organizer.userId, fam.groupId, call);
+    };
+    // Every device would take this list.
+    expect(await refusal(post(sam.userId))).toMatchObject({
+        code: 'invalid',
+        data: { reason: 'stand-in' },
+    });
+    expect(await rosterCount(fam.groupId)).toBe(2);
+    fam.h.rosters.pop();
+    fam.h.statements.pop();
+    expect(await post('none')).toMatchObject({ version: 3 });
+});
+
 describe('the route policy and departures', () => {
     test('a plain roster cannot add a member, an admission cannot change anyone else, a removal names its target', async () => {
         const { fam, holder } = await withHolder();

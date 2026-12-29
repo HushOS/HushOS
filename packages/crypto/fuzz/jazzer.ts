@@ -37,6 +37,8 @@ export const kept = plain('kept');
 export const recovery_phrase = plain('recovery_phrase');
 export const photo = plain('photo');
 export const photo_index = plain('photo_index');
+export const add_links_document = plain('add_links_document');
+export const drop_details = plain('drop_details');
 export const chunk = plain('chunk');
 export const look = plain('look');
 export const replaced = plain('replaced');
@@ -123,8 +125,8 @@ export function rosterDocument(data: Buffer) {
         format,
         // Format 3's policies, known and unknown; none at all reads as an empty list.
         policies: Array.from({ length: p.consumeIntegralInRange(0, 3) }, () => ({
-            name: plausible(p, ['downloads', 'sharing', 'sharing', 'zones', 'Sharing']),
-            value: plausible(p, ['everyone', 'managers', 'off', 'none', 'Off']),
+            name: plausible(p, ['downloads', 'sharing', 'sharing', 'standIn', 'zones', 'Sharing']),
+            value: plausible(p, ['everyone', 'managers', 'off', 'none', 'Off', USERS[0]!]),
         })),
     };
     return new TextEncoder().encode(JSON.stringify(roster));

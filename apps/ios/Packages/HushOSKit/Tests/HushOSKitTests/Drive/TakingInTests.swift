@@ -60,7 +60,8 @@ import Testing
     }
 
     static func said(_ name: String?) -> WaitingFile.Opened {
-        .said(.init(details: DropDetails(name: name, mime: nil, modified: nil, from: "Erik"), content: ContentKey(key: Data(count: 32), plaintextSize: 1, thumbnailBytes: 0)))
+        .said(.init(details: DropDetails(name: name, mime: nil, modified: nil, from: "Erik"), content: ContentKey(key: Data(count: 32), plaintextSize: 1, thumbnailBytes: 0),
+                    node: NewId(id: "", seed: ""), version: NewId(id: "", seed: "")))
     }
     static func file(_ id: String, in workspace: String = mine, _ opened: WaitingFile.Opened? = nil) -> WaitingFile {
         WaitingFile(file: WaitingPage.File(id: id, linkId: link, objectId: id, keyEnvelope: "", body: "",

@@ -28,10 +28,13 @@ policies = [[name,value],...]   sorted by name, each name once
 
 - **A policy** is a name and a value. Each name is defined once, in one registry shared by the TS crypto, the Rust core and the server (shared fixtures), which says:
     - which group kinds may carry it;
-    - its allowed values and its default when absent;
+    - its allowed values, or that it names one member, and its default when absent;
     - which role may change it;
     - whether the server can enforce it, and on which routes.
 - **The first policy:** `sharing`, with values `"off" | "managers" | "everyone"` and default `"off"`. Families may carry it; a member with `members` changes it.
+- **The second policy:** `standIn`, with the value `none` (default) or the account id of one member. Families may carry it; a member with `members` changes it. Whoever is named may take over once nobody who manages the family comes back (`docs/groups-design.md` 3.7).
+    - On every list that names them, they are active and don't hold `members`. Any other list is refused.
+    - A list that takes them off, or lets them manage, says `none` by itself. So does one that lets them back in with Continue under keys the signer's device hasn't verified. That is done beside a policy the device doesn't know, too: a removal never waits for an update.
 - **Who changes policies:** whoever the registry names for that policy, in a new roster version signed by them and sent through the staging gate and outbox on every client, as role changes are.
 - **Why it's safe:** every client checks the policies along the member list's chain, so the server can neither switch a policy on nor widen it. The server enforces what it can see (refusing a share, ending disallowed ones), and clients enforce the rest.
 - **Format:** rosters on format 1 or 2 have no policies: every policy reads as its default. A group moves to format 3 the first time a policy is set.

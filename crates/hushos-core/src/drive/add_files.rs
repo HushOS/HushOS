@@ -1,13 +1,17 @@
 //! The keys of a link that lets people add files (docs/editable-links-design.md
 //! 17), as `packages/crypto/src/drive/add-files.ts` makes them. Whoever has the
-//! link seals files to keys of the link's own, and only the person who made it
-//! opens them.
+//! link seals files to keys of the link's own, and only who holds the link's
+//! seed opens them: in My files the person who made it, in a family's folder
+//! its members too (`add_links_document.rs`).
 //!
 //! - The seed makes the link's X25519 and ML-KEM-1024 keys. It stays in the
 //!   maker's record, sealed under a key from their settings key.
 //! - The box holds the public halves, under the link key every link has
 //!   (`links.rs`). The secret in the address is a digest over them, so a server
 //!   that swaps them is refused before anything is sent.
+//! - The pin stands in the address beside them: in a family's folder it names
+//!   the key the family signed with when the link was made, in My files it is
+//!   zeros. Nothing goes by it yet; an address can't be given it later.
 //! - The pass is what a visitor shows the server: it follows from the link key,
 //!   so a wrong password gives another one.
 //! - A drop is one sent file: a key sealed to the link's public keys, and under
@@ -15,7 +19,8 @@
 //!
 //! Every key is HKDF-SHA-256 with one salt and an info that names its use and
 //! the link. Every seal is a 24-byte nonce and XChaCha20-Poly1305 bound to what
-//! it belongs to. One version, one length. No app calls any of this yet.
+//! it belongs to. One version, one length, but for a maker's record from before
+//! there were pins ([`records_seed`]).
 
 use crate::drive::drive::{
     ambiguous_json, check_name, read_version_record, version_record, ContentKey, METADATA_MAX_BYTES,
@@ -28,14 +33,15 @@ use crate::drive::short_text::{
 use crate::primitives::bytes::{
     encode, random, same_bytes, Redacted, SecretBytes, KEY_BYTES, NONCE_BYTES, TAG_BYTES,
 };
-use crate::primitives::canonical::{encode_statement, integer, uuid};
+use crate::primitives::canonical::{digest_of, encode_statement, integer, uuid};
 use crate::primitives::envelope::{open, seal};
 use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::primitives::ids::{derive_id, IdKind, NewId, ID_SEED_BYTES};
 use crate::primitives::pq_v3::kem_1024_public_key;
 use crate::primitives::sealing_v3::{open_anonymous_v3, seal_anonymous_v3, AnonymousKind};
 use crate::primitives::sizes::{
-    ADD_FILES_BOX, ADD_FILES_MAKER_RECORD, ADD_FILES_PUBLIC_KEYS, ADD_FILES_TITLE, ML_KEM_1024,
-    VERSION_RECORD,
+    ADD_FILES_BOX, ADD_FILES_MAKER_RECORD, ADD_FILES_MAKER_RECORD_BEFORE, ADD_FILES_PUBLIC_KEYS,
+    ADD_FILES_TITLE, ML_KEM_1024, VERSION_RECORD,
 };
 use hkdf::Hkdf;
 use serde_json::{json, Value};
@@ -106,8 +112,21 @@ fn exactly(value: &[u8], length: usize, what: &str) -> CoreResult<()> {
 }
 
 fn derive(from: &[u8], name: &str, length: usize, link_id: &str) -> CoreResult<Zeroizing<Vec<u8>>> {
+    derive_of(from, name, length, link_id, vec![])
+}
+
+/* `of`: what else it is for, where the link alone doesn't say it. */
+fn derive_of(
+    from: &[u8],
+    name: &str,
+    length: usize,
+    link_id: &str,
+    of: Vec<Value>,
+) -> CoreResult<Zeroizing<Vec<u8>>> {
     exactly(from, KEY_BYTES, "link key")?;
-    let info = encode_statement(&[json!(DOMAIN), json!(1), json!(name), id(link_id, "link id")?])?;
+    let mut info = vec![json!(DOMAIN), json!(1), json!(name), id(link_id, "link id")?];
+    info.extend(of);
+    let info = encode_statement(&info)?;
     let mut key = Zeroizing::new(vec![0u8; length]);
     Hkdf::<Sha256>::new(Some(SALT), from).expand(&info, &mut key).map_err(|_| input("HKDF failed"))?;
     Ok(key)
@@ -161,14 +180,45 @@ pub fn add_files_keys(seed: Vec<u8>, link_id: String) -> CoreResult<AddFilesKeys
     })
 }
 
-/// What stands after the # in the link's address: it names the public keys,
-/// blinded, so it says nothing of them.
-pub fn add_files_secret(ctx: AddFilesContext, blind: Vec<u8>, public_keys: Vec<u8>) -> CoreResult<Vec<u8>> {
-    secret_of(&ctx, &blind, &public_keys)
+/// The key a family signs with now, as this device checked it
+/// ([`AcceptedRosters`](crate::AcceptedRosters)).
+#[derive(Debug, Clone)]
+pub struct FamilyKey {
+    pub group_id: String,
+    pub group_key_version: u64,
+    pub group_key_digest: String,
 }
 
-fn secret_of(ctx: &AddFilesContext, blind: &[u8], public_keys: &[u8]) -> CoreResult<Vec<u8>> {
+/// The pin of a new link: of the family whose folder it is on, or of My files
+/// (`None`), where there is nobody to name. It differs from link to link, so it
+/// tells whoever has the address nothing.
+pub fn add_files_pin(link_id: String, family: Option<FamilyKey>) -> CoreResult<Vec<u8>> {
+    let Some(family) = family else { return Ok(vec![0; KEY_BYTES]) };
+    let statement = encode_statement(&[
+        json!(format!("{DOMAIN}/renewer")),
+        json!(1),
+        id(&link_id, "link id")?,
+        id(&family.group_id, "group id")?,
+        json!(integer(family.group_key_version, "group key version")?),
+        json!(digest_of(&family.group_key_digest, "group key digest")?),
+    ])?;
+    Ok(Sha256::digest(statement).to_vec())
+}
+
+/// What stands after the # in the link's address: it names the public keys,
+/// blinded, so it says nothing of them, and the pin ([`add_files_pin`]).
+pub fn add_files_secret(
+    ctx: AddFilesContext,
+    blind: Vec<u8>,
+    pin: Vec<u8>,
+    public_keys: Vec<u8>,
+) -> CoreResult<Vec<u8>> {
+    secret_of(&ctx, &Zeroizing::new(blind), &pin, &public_keys)
+}
+
+fn secret_of(ctx: &AddFilesContext, blind: &[u8], pin: &[u8], public_keys: &[u8]) -> CoreResult<Vec<u8>> {
     exactly(blind, KEY_BYTES, "link blind")?;
+    exactly(pin, KEY_BYTES, "link pin")?;
     exactly(public_keys, ADD_FILES_PUBLIC_KEYS, "link keys")?;
     let statement = encode_statement(&[
         json!(format!("{DOMAIN}/secret")),
@@ -177,6 +227,7 @@ fn secret_of(ctx: &AddFilesContext, blind: &[u8], public_keys: &[u8]) -> CoreRes
         id(&ctx.workspace_id, "workspace id")?,
         json!(encode(blind)),
         json!(encode(&Sha256::digest(public_keys))),
+        json!(encode(pin)),
     ])?;
     Ok(Sha256::digest(statement).to_vec())
 }
@@ -186,13 +237,15 @@ pub fn add_files_box_seal(
     ctx: AddFilesContext,
     link_key: Vec<u8>,
     blind: Vec<u8>,
+    pin: Vec<u8>,
     public_keys: Vec<u8>,
 ) -> CoreResult<Vec<u8>> {
     let link_key = Zeroizing::new(link_key);
     let blind = Zeroizing::new(blind);
     exactly(&blind, KEY_BYTES, "link blind")?;
+    exactly(&pin, KEY_BYTES, "link pin")?;
     exactly(&public_keys, ADD_FILES_PUBLIC_KEYS, "link keys")?;
-    let body = Zeroizing::new([blind.as_slice(), &public_keys].concat());
+    let body = Zeroizing::new([blind.as_slice(), &public_keys, &pin].concat());
     seal(&derive(&link_key, "box", KEY_BYTES, &ctx.link_id)?, &body, &link_statement("box", &ctx)?)
 }
 
@@ -212,8 +265,9 @@ pub fn add_files_box_open(
     }
     let key = derive(&link_key, "box", KEY_BYTES, &ctx.link_id)?;
     let body = unsealed(&key, &envelope, &link_statement("box", &ctx)?, LINK_CHANGED)?;
-    let (blind, public_keys) = body.split_at(KEY_BYTES);
-    if !same_bytes(&secret_of(&ctx, blind, public_keys)?, &secret) {
+    let (blind, rest) = body.split_at(KEY_BYTES);
+    let (public_keys, pin) = rest.split_at(ADD_FILES_PUBLIC_KEYS);
+    if !same_bytes(&secret_of(&ctx, blind, pin, public_keys)?, &secret) {
         return Err(changed());
     }
     Ok(public_keys.to_vec())
@@ -278,6 +332,8 @@ pub struct MakerRecord {
     pub token: SecretBytes,
     /// The password stretched ([`link_password_key`](crate::link_password_key)), or 32 zeros without one.
     pub from_password: SecretBytes,
+    /// [`add_files_pin`].
+    pub pin: Vec<u8>,
 }
 
 impl fmt::Debug for MakerRecord {
@@ -305,8 +361,10 @@ pub fn maker_record_seal(
 ) -> CoreResult<Vec<u8>> {
     let settings_key = Zeroizing::new(settings_key);
     exactly(&settings_key, KEY_BYTES, "settings key")?;
-    let mut body = Zeroizing::new(Vec::with_capacity(4 * KEY_BYTES));
-    for field in [&record.seed, &record.blind, &record.token, &record.from_password] {
+    let mut body = Zeroizing::new(Vec::with_capacity(5 * KEY_BYTES));
+    let MakerRecord { seed, blind, token, from_password, pin } = &record;
+    let fields: [&[u8]; 5] = [seed, blind, token, from_password, pin];
+    for field in fields {
         exactly(field, KEY_BYTES, "link record")?;
         body.extend_from_slice(field);
     }
@@ -319,19 +377,77 @@ pub fn maker_record_open(
     envelope: Vec<u8>,
 ) -> CoreResult<MakerRecord> {
     let settings_key = Zeroizing::new(settings_key);
-    exactly(&settings_key, KEY_BYTES, "settings key")?;
     if envelope.len() != ADD_FILES_MAKER_RECORD {
         return Err(CoreError::Sealed(RECORD_UNREADABLE.into()));
     }
-    let key = derive(&settings_key, "maker", KEY_BYTES, &ctx.link_id)?;
-    let body = unsealed(&key, &envelope, &maker_statement(&ctx)?, RECORD_UNREADABLE)?;
-    let field = |at: usize| SecretBytes::from(body[at * KEY_BYTES..(at + 1) * KEY_BYTES].to_vec());
-    Ok(MakerRecord { seed: field(0), blind: field(1), token: field(2), from_password: field(3) })
+    let body = record_body(&ctx, &settings_key, &envelope)?;
+    let field = |at| key_at(&body, at);
+    Ok(MakerRecord {
+        seed: field(0).into(),
+        blind: field(1).into(),
+        token: field(2).into(),
+        from_password: field(3).into(),
+        pin: field(4),
+    })
+}
+
+fn record_body(ctx: &MakerContext, settings_key: &[u8], envelope: &[u8]) -> CoreResult<Zeroizing<Vec<u8>>> {
+    exactly(settings_key, KEY_BYTES, "settings key")?;
+    let key = derive(settings_key, "maker", KEY_BYTES, &ctx.link_id)?;
+    unsealed(&key, envelope, &maker_statement(ctx)?, RECORD_UNREADABLE)
+}
+
+fn key_at(body: &[u8], at: usize) -> Vec<u8> {
+    body[at * KEY_BYTES..(at + 1) * KEY_BYTES].to_vec()
+}
+
+/// What opens the files sent through one link and names it in its address.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LinkSeed {
+    pub seed: SecretBytes,
+    pub blind: SecretBytes,
+    pub token: SecretBytes,
+    pub pin: Vec<u8>,
+}
+
+impl fmt::Debug for LinkSeed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LinkSeed").field("seed", &Redacted).finish_non_exhaustive()
+    }
+}
+
+/// What a maker's record says of what was sent, also one from before there were
+/// pins: 32 bytes shorter, its pin zeros here. That is for opening the files
+/// that still wait and for the family's list of them, never for the address,
+/// the title or the password: the links of those records have ended, and none
+/// of their addresses is one of now.
+pub fn records_seed(ctx: MakerContext, settings_key: Vec<u8>, envelope: Vec<u8>) -> CoreResult<LinkSeed> {
+    let settings_key = Zeroizing::new(settings_key);
+    let old = envelope.len() == ADD_FILES_MAKER_RECORD_BEFORE;
+    if !old && envelope.len() != ADD_FILES_MAKER_RECORD {
+        return Err(CoreError::Sealed(RECORD_UNREADABLE.into()));
+    }
+    let body = record_body(&ctx, &settings_key, &envelope)?;
+    let field = |at| key_at(&body, at);
+    let pin = if old { vec![0; KEY_BYTES] } else { field(4) };
+    Ok(LinkSeed { seed: field(0).into(), blind: field(1).into(), token: field(2).into(), pin })
 }
 
 // ---------------------------------------------------------------------------
 // Drops
 // ---------------------------------------------------------------------------
+
+/// The ids a sent file has once it is in the drive, with the seeds the server asks for: the file's and
+/// its version's. They follow from the link's seed and the object, so every device that takes it in makes
+/// the same file.
+pub fn sent_file_ids(seed: &[u8], ctx: &AddFilesContext, object_id: &str) -> CoreResult<[NewId; 2]> {
+    let object = id(object_id, "object id")?;
+    let made = |kind, name| -> CoreResult<NewId> {
+        let seed = encode(&derive_of(seed, name, ID_SEED_BYTES, &ctx.link_id, vec![object.clone()])?);
+        Ok(NewId { id: derive_id(kind, ctx.workspace_id.to_lowercase(), seed.clone())?, seed })
+    };
+    Ok([made(IdKind::Node, "node")?, made(IdKind::Version, "version")?])
+}
 
 /// What the sender's device says of the file. Nobody has checked any of it.
 #[derive(Clone, PartialEq, Eq)]
@@ -526,7 +642,7 @@ pub fn drop_open(ctx: DropContext, keys: AddFilesKeys, sealed: SealedDrop) -> Co
     })
 }
 
-fn read_details(bytes: &[u8]) -> Option<DropDetails> {
+pub(crate) fn read_details(bytes: &[u8]) -> Option<DropDetails> {
     let text = std::str::from_utf8(bytes).ok()?;
     // What the web would read differently is refused alike.
     if ambiguous_json(text) {
@@ -581,40 +697,116 @@ mod tests {
     struct Link {
         seed: Vec<u8>,
         blind: Vec<u8>,
+        pin: Vec<u8>,
         keys: AddFilesKeys,
         secret: Vec<u8>,
     }
+    fn family() -> FamilyKey {
+        FamilyKey {
+            group_id: "0190a8c0-7777-4777-8777-777777777777".into(),
+            group_key_version: 2,
+            group_key_digest: encode(&[7; 32]),
+        }
+    }
     fn link() -> Link {
+        link_of(Some(family()))
+    }
+    fn link_of(family: Option<FamilyKey>) -> Link {
         let (seed, blind) = (random(32), random(32));
+        let pin = add_files_pin(ctx().link_id, family).unwrap();
         let keys = add_files_keys(seed.clone(), ctx().link_id).unwrap();
-        let secret = add_files_secret(ctx(), blind.clone(), keys.public_keys.clone()).unwrap();
-        Link { seed, blind, keys, secret }
+        let secret = add_files_secret(ctx(), blind.clone(), pin.clone(), keys.public_keys.clone()).unwrap();
+        Link { seed, blind, pin, keys, secret }
+    }
+
+    #[test]
+    fn an_address_names_the_family_s_key_or_nobody() {
+        let pin = |link: &str, family| add_files_pin(link.into(), family).unwrap();
+        let (id, mine) = (ctx().link_id, family());
+        let said = statement(json!([
+            "hushos/drive/request/renewer",
+            1,
+            id,
+            mine.group_id,
+            mine.group_key_version,
+            mine.group_key_digest
+        ]));
+        let right = pin(&id, Some(mine));
+        assert_eq!(right, Sha256::digest(said).to_vec());
+        assert_eq!(pin(&id, None), vec![0; 32]);
+        for (link, other) in [
+            (OTHER, family()),
+            (&*id, FamilyKey { group_id: OTHER.into(), ..family() }),
+            (&*id, FamilyKey { group_key_version: 3, ..family() }),
+            (&*id, FamilyKey { group_key_digest: encode(&[8; 32]), ..family() }),
+        ] {
+            assert_ne!(pin(link, Some(other)), right);
+        }
+        let short = FamilyKey { group_key_digest: encode(&[7; 31]), ..family() };
+        assert!(add_files_pin(id, Some(short)).is_err());
+    }
+
+    #[test]
+    fn a_link_of_my_files_and_one_of_a_family_s_never_pass_for_each_other() {
+        let link_key = random(32);
+        for (of, forged) in [(None, Some(family())), (Some(family()), None)] {
+            let Link { blind, keys, secret, .. } = link_of(of);
+            let pin = add_files_pin(ctx().link_id, forged).unwrap();
+            let sealed = add_files_box_seal(ctx(), link_key.clone(), blind, pin, keys.public_keys).unwrap();
+            assert!(kept_aside(add_files_box_open(ctx(), link_key.clone(), secret, sealed)));
+        }
+    }
+
+    #[test]
+    fn a_sent_file_s_ids_are_the_same_everywhere_and_others_for_another() {
+        let (seed, object) = (random(32), at().object_id);
+        let ids =
+            |seed: &[u8], ctx: AddFilesContext, object: &str| sent_file_ids(seed, &ctx, object).unwrap();
+        let [node, version] = ids(&seed, ctx(), &object);
+        let capitals = AddFilesContext {
+            workspace_id: ctx().workspace_id.to_uppercase(),
+            link_id: ctx().link_id.to_uppercase(),
+        };
+        assert_eq!(ids(&seed, capitals, &object.to_uppercase()), [node.clone(), version.clone()]);
+        // What the server asks of an id: that its seed makes it, for its kind and its drive.
+        for (kind, made) in [(IdKind::Node, &node), (IdKind::Version, &version)] {
+            assert_eq!(derive_id(kind, ctx().workspace_id, made.seed.clone()).unwrap(), made.id);
+        }
+        assert_ne!(node.seed, version.seed);
+        let elsewhere = AddFilesContext { link_id: OTHER.into(), ..ctx() };
+        for others in
+            [ids(&random(32), ctx(), &object), ids(&seed, elsewhere, &object), ids(&seed, ctx(), OTHER)]
+        {
+            assert!(others[0].id != node.id && others[1].id != version.id);
+        }
     }
 
     #[test]
     fn the_box_gives_the_keys_its_address_names_and_no_others() {
-        let (link_key, Link { blind, keys, secret, .. }) = (random(32), link());
+        let (link_key, Link { blind, pin, keys, secret, .. }) = (random(32), link());
         let public_keys = keys.public_keys;
-        let sealed = add_files_box_seal(ctx(), link_key.clone(), blind.clone(), public_keys.clone()).unwrap();
+        let seal = |ctx, blind: &[u8], pin: &[u8], held| {
+            add_files_box_seal(ctx, link_key.clone(), blind.to_vec(), pin.to_vec(), held).unwrap()
+        };
+        let sealed = seal(ctx(), &blind, &pin, public_keys.clone());
         let open =
             |ctx, key: &[u8], envelope| add_files_box_open(ctx, key.to_vec(), secret.clone(), envelope);
         assert_eq!(open(ctx(), &link_key, sealed.clone()).unwrap(), public_keys);
 
         // Whoever knows the address can seal a box: one with other keys is another address's.
-        for (what, blind, held) in [
-            ("every public key", blind.clone(), link().keys.public_keys),
-            ("one bit of the X25519 key", blind.clone(), flipped(&public_keys, 0)),
-            ("one bit of the ML-KEM key", blind.clone(), flipped(&public_keys, 1599)),
-            ("the blind", random(32), public_keys.clone()),
+        for (what, blind, pin, held) in [
+            ("every public key", blind.clone(), pin.clone(), link().keys.public_keys),
+            ("one bit of the X25519 key", blind.clone(), pin.clone(), flipped(&public_keys, 0)),
+            ("one bit of the ML-KEM key", blind.clone(), pin.clone(), flipped(&public_keys, 1599)),
+            ("the blind", random(32), pin.clone(), public_keys.clone()),
+            ("the pin", blind.clone(), random(32), public_keys.clone()),
         ] {
-            let forged = add_files_box_seal(ctx(), link_key.clone(), blind, held).unwrap();
+            let forged = seal(ctx(), &blind, &pin, held);
             assert!(kept_aside(open(ctx(), &link_key, forged)), "{what}");
         }
         // The same keys sealed for another link or space answer to this address neither here nor there.
         for elsewhere in elsewhere() {
-            let moved =
-                add_files_box_seal(elsewhere.clone(), link_key.clone(), blind.clone(), public_keys.clone())
-                    .unwrap();
+            let moved = seal(elsewhere.clone(), &blind, &pin, public_keys.clone());
             assert!(kept_aside(open(ctx(), &link_key, moved.clone())));
             assert!(kept_aside(open(elsewhere, &link_key, moved)));
         }
@@ -738,6 +930,7 @@ mod tests {
             blind: random(32).into(),
             token: random(32).into(),
             from_password: random(32).into(),
+            pin: random(32),
         };
         let sealed = maker_record_seal(maker(), settings_key.clone(), record.clone()).unwrap();
         let open = |ctx, envelope: &[u8]| maker_record_open(ctx, settings_key.clone(), envelope.to_vec());
@@ -755,8 +948,12 @@ mod tests {
         assert!(kept_aside(open(maker(), &flipped(&sealed, 30))));
         assert!(kept_aside(open(maker(), &sealed[1..])));
         assert!(kept_aside(maker_record_open(maker(), random(32), sealed)));
-        let short = MakerRecord { token: random(31).into(), ..record };
-        assert!(maker_record_seal(maker(), settings_key.clone(), short).is_err());
+        for short in [
+            MakerRecord { token: random(31).into(), ..record.clone() },
+            MakerRecord { pin: random(31), ..record },
+        ] {
+            assert!(maker_record_seal(maker(), settings_key.clone(), short).is_err());
+        }
     }
 
     fn at() -> DropContext {

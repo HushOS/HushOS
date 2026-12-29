@@ -4,6 +4,15 @@ import { API, SignatureKind, SymbolFlags, type Type } from 'typescript/unstable/
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import linkCases from '../../../crates/hushos-core/fixtures/link-writer-cases.json';
 import {
+    addFilesPin,
+    openRecordsSeed,
+    sealMakerRecord,
+    sentFileIds,
+    type MakerContext,
+} from './drive/add-files';
+import { sealRecordBefore } from './drive/add-files-testkit';
+import { openDocumentText, sealDocumentText } from './drive/drive';
+import {
     linkKeysDigest,
     linkWordStatement,
     linkWritingKeys,
@@ -63,8 +72,18 @@ import {
     type RecordVerdict,
     type VerifiedFamilyShares,
 } from './groups/family-shares';
-import type { AcceptedRosters } from './groups/group-trust';
-import { acceptedTo, AREA, history, NODE, person, type Person } from './groups/group-testkit';
+import { nextRoster, type AcceptedRosters } from './groups/group-trust';
+import {
+    acceptedTo,
+    AREA,
+    areaKeyAt,
+    history,
+    NODE,
+    OTHER_AREA,
+    person,
+    rootKeyAt,
+    type Person,
+} from './groups/group-testkit';
 import type { Roster } from './groups/groups';
 import { signIdentity, verifyIdentitySignature } from './primitives/identity-signatures';
 import { decode, encode } from './primitives/keys';
@@ -182,6 +201,7 @@ const byMaker = () => ({
 const makersContext = { ...at, userId: uuid(3), nodeId: uuid(4) };
 const makersRecord = () => ({ secret: random(32), token: random(32), fromPassword: random(32) });
 const familysLink = () => familyCase(linkCases.family.base, { name: '', opens: true });
+const documentAt = { workspaceId: AREA, kind: 'add-links', version: 4 };
 const nameContext = { ...at, nodeId: uuid(4), versionId: uuid(5), objectId: uuid(6) };
 
 /* The list of a file's past key, signed by the maker. */
@@ -408,6 +428,35 @@ const TABLE: Record<string, Record<string, Asked>> = {
             );
         },
     },
+    'drive/add-files': {
+        addFilesPin: () =>
+            ask(addFilesPin, [
+                at.linkId,
+                { groupId: uuid(7), groupKeyVersion: 3, groupKeyDigest: 'a'.repeat(42) + 'A' },
+            ]),
+        openRecordsSeed: async () => {
+            const [settingsKey, mine] = [random(32), { ...at, userId: uuid(3), nodeId: uuid(4) }];
+            const [seed, blind, token] = [random(32), random(32), random(32)];
+            const whole = { seed, blind, token, fromPassword: random(32), pin: random(32) };
+            const context: MakerContext = mine;
+            for (const sealed of [
+                await sealMakerRecord(whole, settingsKey, context),
+                await sealRecordBefore(whole, settingsKey, context),
+            ])
+                await ask(openRecordsSeed, [sealed, settingsKey, context]);
+        },
+        sentFileIds: () => ask(sentFileIds, [random(32), { ...at, objectId: uuid(6) }]),
+    },
+    'drive/drive': {
+        sealDocumentText: () =>
+            ask(sealDocumentText, ['{"links":{}}', secret, documentAt], (sealed) =>
+                openDocumentText(sealed, secret, documentAt),
+            ),
+        openDocumentText: async () => {
+            const sealed = await sealDocumentText('{"links":{}}', secret, documentAt);
+            await ask(openDocumentText, [sealed, secret, documentAt]);
+        },
+    },
     'drive/link-writer': {
         linkWritingKeys: () => ask(linkWritingKeys, [secret, random(32), at]),
         linkKeysDigest: () => ask(linkKeysDigest, [publicKeys(), at]),
@@ -465,6 +514,31 @@ const TABLE: Record<string, Record<string, Asked>> = {
         openWriterName: async () => {
             const sealed = await sealWriterName('Erik', secret, nameContext);
             await ask(openWriterName, [sealed, secret, nameContext]);
+        },
+    },
+    'groups/group-trust': {
+        // Each of what the next list is made of: who signs it, the people, a policy, whether the
+        // stand-in is dropped, a new folder's keys and a deleted folder.
+        nextRoster: async () => {
+            const family = await history('family', { format: 3 });
+            family.policies = [{ name: 'standIn', value: friend.userId }];
+            const people = [maker.entry(['billing', 'members']), friend.entry([])];
+            await family.roster(maker, people);
+            const head = await acceptedTo(family, 1, [maker]);
+            const next = (options: Omit<Parameters<typeof nextRoster>[2], 'signerUserId'>) =>
+                ask(nextRoster, [head, people, { signerUserId: maker.userId, ...options }]);
+            await next({ dropStandIn: true });
+            await next({ policies: { sharing: 'everyone' } });
+            await next({
+                areaKeys: [
+                    {
+                        workspaceId: OTHER_AREA,
+                        workspaceKey: areaKeyAt(OTHER_AREA, 1),
+                        rootKey: rootKeyAt(OTHER_AREA, 1),
+                    },
+                ],
+                retireAreas: [AREA],
+            });
         },
     },
     'groups/family-shares': {
@@ -698,7 +772,7 @@ const OWED: Record<string, string> = {
     'groups/entry-upgrade': 'entryAfterUpgrade entryBeforeUpgrade',
     'groups/group-trust-server': 'acceptStoredChain',
     'groups/group-trust':
-        'acceptKept acceptRosters acceptStored checkNextRoster checkNextSuccession firstRoster foldInEntry groupIntegrityOf groupRekeyedIntegrityOf groupWriterTrust joinCode newRosterEntry nextRoster ownEntry ownRosterEntry pairCodeAt pairCodeOf pinAfter pinHistoryOf servedIsEntry trustAsGroupDoes',
+        'acceptKept acceptRosters acceptStored checkNextRoster checkNextSuccession firstRoster foldInEntry groupIntegrityOf groupRekeyedIntegrityOf groupWriterTrust joinCode newRosterEntry ownEntry ownRosterEntry pairCodeAt pairCodeOf pinAfter pinHistoryOf servedIsEntry trustAsGroupDoes',
     'groups/groups':
         'areaGrantHolds areaGrantStatement areaRows checkAreaRoot groupFingerprint groupKeyDigest groupKeyPair groupKeySealHolds groupKeySealStatement groupWords memberRecipient memberSigner nextAreaKey openAreaGrant openEarlierAreaGrant openGroupKey rosterDigest sealAreaGrant sealGroupKey signGroup signGroupSuccession signRoster verifyGroup verifyMemberSignature',
     'groups/invitation':
