@@ -97,6 +97,8 @@ type Need = {
     crowded: bigint;
     /* Whether something is still being uploaded there. */
     uploading: boolean;
+    /* When the upload that waits was told to, as the row has it: which wait this goes by. */
+    wantedAt: string | null;
 };
 /*
  * How much has to go now. `gone`: nobody owes it any more, as the drive has a family's pool now, or the family is gone.
@@ -119,6 +121,7 @@ async function needNow(tx: Tx, room: Room): Promise<Need | 'gone' | 'unknown'> {
             .select({
                 keepTo: driveRoom.keepTo,
                 wanted: driveRoom.wanted,
+                wantedAt: sql<string | null>`${driveRoom.wantedAt}::text`,
                 // An upload that hasn't asked again for so long isn't waited for.
                 waits: sql<boolean>`coalesce(${driveRoom.wantedAt} > now() - ${WAITS_FOR}, false)`,
             })
@@ -131,6 +134,7 @@ async function needNow(tx: Tx, room: Room): Promise<Need | 'gone' | 'unknown'> {
             over: used - keep,
             crowded: wanted === null || !fits(wanted) ? 0n : used + reserved + wanted - 2n * keep,
             uploading,
+            wantedAt: owed.wantedAt,
         };
     };
     if (room.groupId) {
@@ -197,12 +201,13 @@ async function clearFile(room: Room, why: Reason, { workspace_id, node_id, ids }
 type Run = { purged: number; failed: number; wrong: number; until: number };
 
 /* One drive's room, or one pool's. When to look at it again; null: not again, there is room; `more`: its time is up. */
-async function makeRoomFor(
-    room: Room,
-    wantedAt: string | null,
-    run: Run,
-): Promise<SQL | 'more' | null> {
-    /* What waited had its turn, whether there is room for it now or can't be: it asks again if it still waits. */
+async function makeRoomFor(room: Room, run: Run): Promise<SQL | 'more' | null> {
+    const need = await db.transaction((tx) => needNow(tx, room));
+    if (need === 'gone') return null;
+    if (need === 'unknown') return LOOK_AGAIN;
+    /* The wait this went by last: a larger one may have come since it began. */
+    let { wantedAt } = need;
+    /* It had its turn, whether there is room for it now or can't be: whoever waits still asks again. */
     const heard = () =>
         db
             .update(driveRoom)
@@ -213,9 +218,6 @@ async function makeRoomFor(
                     sql`${driveRoom.wantedAt} = ${wantedAt}::timestamptz`,
                 ),
             );
-    const need = await db.transaction((tx) => needNow(tx, room));
-    if (need === 'gone') return null;
-    if (need === 'unknown') return LOOK_AGAIN;
     const reasons = (['room', 'crowded'] as const).filter((why) => pickOf(why, need) > 0n);
     if (!reasons.length) {
         await heard();
@@ -237,7 +239,9 @@ async function makeRoomFor(
         for (;;) {
             if (Date.now() >= run.until) return 'more';
             const now = await db.transaction((tx) => needNow(tx, room));
-            if (typeof now === 'string' || pickOf(why, now) <= 0n) break;
+            if (typeof now === 'string') break;
+            if (why === 'crowded') wantedAt = now.wantedAt;
+            if (pickOf(why, now) <= 0n) break;
             const found = await goingFirst(
                 db,
                 why,
@@ -306,7 +310,6 @@ export async function makeRoom(milliseconds: number) {
             .select({
                 room: driveRoom,
                 asked: sql<string>`${driveRoom.askedAt}::text`,
-                wantedAt: sql<string | null>`${driveRoom.wantedAt}::text`,
             })
             .from(driveRoom)
             .where(sql`${driveRoom.lookAt} <= ${began.rows[0]!.at}::timestamptz`)
@@ -314,11 +317,11 @@ export async function makeRoom(milliseconds: number) {
             .limit(1);
         if (!found) break;
         looked++;
-        const { room, asked, wantedAt } = found;
+        const { room, asked } = found;
         run.until = Math.min(end, Date.now() + milliseconds / 4);
         let again: SQL | 'more' | null = LOOK_AGAIN;
         try {
-            again = await makeRoomFor(room, wantedAt, run);
+            again = await makeRoomFor(room, run);
         } catch (error) {
             run.failed++;
             log.error({

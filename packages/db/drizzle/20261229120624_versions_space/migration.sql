@@ -7,7 +7,8 @@
 -- past twice the space, where only what a link's save replaced stays.
 -- "drive_room" names a family without a foreign key (schema/storage.ts). "family_space" is what a family's plan gave
 -- somebody who left it. The UPDATE: for whoever has left one already that isn't known, and nothing is deleted for space
--- there. So too for whoever accepted again since, whose membership doesn't say any more that they left.
+-- there. So too for whoever accepted again since, whose membership doesn't say any more that they left. Somebody who
+-- only withdrew and accepted again looks the same, and is taken for unknown too: in doubt nothing goes.
 -- Hand-edited: this header, the locks, the default set apart from the column, the UPDATE, and the functions and the
 -- trigger, which Drizzle can't describe.
 -- Locks: SHARE ROW EXCLUSIVE on "workspaces" (the new table's key to it) and on "drive_nodes" (its new trigger), ACCESS

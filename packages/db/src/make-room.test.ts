@@ -413,7 +413,7 @@ describe('an upload that waited and gets in while the worker is at it', () => {
      */
     async function meanwhile(
         between: (at: { ana: Place; ben: Place; hers: string }) => Promise<unknown>,
-        after = async () => {},
+        { after = async () => {}, purged = 1 } = {},
     ) {
         const { ana, ben, folder, groupId } = await familyWith(100n * GIB);
         const first = await fileOf(ana, [GIB, GIB]);
@@ -444,8 +444,9 @@ describe('an upload that waited and gets in while the worker is at it', () => {
             await between({ ana, ben, hers: last.earlier[0]! });
         });
         await after();
-        expect(await work).toMatchObject({ purged: 1, failed: 0 });
-        expect(await thereIs(second.item)).toHaveLength(second.earlier.length);
+        expect(await work).toMatchObject({ purged, failed: 0 });
+        expect(await thereIs(second.item)).toHaveLength(second.earlier.length + 1 - purged);
+        return ben;
     }
     test('costs no other version, once it is in', async () => {
         await meanwhile(async ({ ana, ben, hers }) => {
@@ -453,6 +454,19 @@ describe('an upload that waited and gets in while the worker is at it', () => {
             expect(await told(add(ben, 2n * GIB))).toBe('done');
         });
         expect(await drive.auditUsage()).toEqual([]);
+    });
+    test('nor one after a larger one that room was made for instead, and that never came', async () => {
+        const large = (5n * GIB) / 2n;
+        const ben = await meanwhile(
+            async ({ ben }) => expect(await told(add(ben, large))).toBe('making-room'),
+            // 11 and two and a half are past 12: two of the folder's go for it.
+            { purged: 3 },
+        );
+        expect(await owed()).toMatchObject([{ wanted: null }]);
+        // With this one there are 10 of 12: the other would be too much again.
+        expect(await told(add(ben, GIB))).toBe('done');
+        await dueAgain();
+        expect(await run()).toBe(0);
     });
     test('nor where that is between what is read of the drives and of who waits', async () => {
         const tables = new Client({ connectionString: process.env.DATABASE_URL });
@@ -469,14 +483,35 @@ describe('an upload that waited and gets in while the worker is at it', () => {
                     await tables.query(adds, [ben.workspaceId, String(2n * GIB)]);
                     await tables.query('update drive_room set wanted = null, wanted_at = null');
                 },
-                async () => {
-                    await waited();
-                    await tables.query('commit');
+                {
+                    after: async () => {
+                        await waited();
+                        await tables.query('commit');
+                    },
                 },
             );
         } finally {
             await tables.end();
         }
+    });
+    test('is still waited for where it came as the worker was done with another', async () => {
+        const own = await person(100n * MIB);
+        await owes(own, 100n * MIB, MIB);
+        let work!: ReturnType<typeof makeRoom>;
+        await db.transaction(async (tx) => {
+            // Told to wait, though not yet to be seen by who looks.
+            await tx.update(driveRoom).set({
+                wanted: 2n * MIB,
+                wantedAt: sql`clock_timestamp()`,
+                askedAt: sql`clock_timestamp()`,
+                // This run doesn't come to it again.
+                lookAt: later('1 minute'),
+            });
+            work = makeRoom(60_000);
+            await waited();
+        });
+        expect(await work).toMatchObject({ looked: 1, failed: 0 });
+        expect(await owed()).toMatchObject([{ wanted: 2n * MIB }]);
     });
 });
 
