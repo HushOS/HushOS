@@ -2153,8 +2153,9 @@ export function createGroupSession(host: GroupHost) {
         return chain;
     }
     /*
-     * The last step of every call that signs or seals for a family: still the session it `began` in
-     * (`generation` as it was then), and the family's list and key still the ones it was built on.
+     * The last step of every call that signs or seals for a family, with nothing awaited after it: still
+     * the session it `began` in (`generation` as it was then), and the family's list and key still the
+     * ones it was built on.
      * The key alone can be replaced and leave the list as it was. The twin of the core's
      * call_still_holds.
      */
@@ -4194,6 +4195,14 @@ export function createGroupSession(host: GroupHost) {
             } finally {
                 root.fill(0);
             }
+            const code =
+                op.kind === 'admit'
+                    ? await joinCode(
+                          stagedChain.rosterDigest,
+                          stagedChain.groupKey,
+                          stagedChain.groupKeyVersion,
+                      )
+                    : null;
             requireCallHolds(began, chain);
             staged.set(outboxId, { groupId, op: op.kind, chain: stagedChain, secrets });
             kept = true;
@@ -4201,17 +4210,7 @@ export function createGroupSession(host: GroupHost) {
                 outboxId,
                 body,
                 stagedEnvelope,
-                joinCode:
-                    op.kind === 'admit'
-                        ? {
-                              rosterVersion: next,
-                              code: await joinCode(
-                                  stagedChain.rosterDigest,
-                                  stagedChain.groupKey,
-                                  stagedChain.groupKeyVersion,
-                              ),
-                          }
-                        : null,
+                joinCode: code && { rosterVersion: next, code },
                 needsCheck,
                 replaced: parts.replaced,
                 carries: parts.carries,
@@ -4537,6 +4536,7 @@ export function createGroupSession(host: GroupHost) {
     async function reseal(
         input: GroupRequests['groupReseal'],
     ): Promise<GroupResults['groupReseal']> {
+        const began = generation;
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
         const seed = seeds.get(seedSlot(chain.groupId, chain.groupKeyVersion));
@@ -4549,6 +4549,7 @@ export function createGroupSession(host: GroupHost) {
                 throw new CryptoError('The group key is sealed only to members who hold it.');
             seals.push(await sealTo(chain, seed, chain.groupKeyVersion, entry!, kems));
         }
+        requireCallHolds(began, chain);
         return { seals };
     }
 

@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { NOT_THIS_ACCOUNT } from '../protocol';
 import { ACCOUNT_KEY, rotationInput } from './removal-calls-testkit';
 import { family, session } from './roster-calls-testkit';
@@ -15,8 +15,29 @@ import { browser } from './takeover-testkit';
 const FOLLOWING = 'does not follow the family’s member list';
 type Session = Awaited<ReturnType<typeof session>>;
 
+afterEach(() => {
+    vi.restoreAllMocks();
+});
+
+/* `now` once the call to come has sealed its first key. */
+const sealing = (call: Session, now: () => Promise<void>) => call.during(now);
+/* `now` while the call to come works out a join code, the last thing an admission does. */
+function joinCode(_call: Session, now: () => Promise<void>) {
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const spy = vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+        if (Buffer.from(data as Uint8Array).includes('hushos/group/join-code/v1')) {
+            spy.mockRestore();
+            await now();
+        }
+        return digest(algorithm, data);
+    });
+}
+
 /* `make`, prepared first, while each of these happens. The family is as it was before for each. */
-async function whileItMoves(prepare: (call: Session) => Promise<() => Promise<unknown>>) {
+async function whileItMoves(
+    prepare: (call: Session) => Promise<() => Promise<unknown>>,
+    at: typeof sealing = sealing,
+) {
     const f = await family();
     const [one] = f.p;
     const rosters = [...f.h.rosters];
@@ -30,7 +51,7 @@ async function whileItMoves(prepare: (call: Session) => Promise<() => Promise<un
         const call = await session(1, { seed: true, area: true, accountKeyVersion: ACCOUNT_KEY });
         const make = await prepare(call);
         let happened = false;
-        call.during(async () => {
+        at(call, async () => {
             await happens(call);
             happened = true;
         });
@@ -69,6 +90,28 @@ test('a change of the list', async () => {
                 kems,
             }),
     );
+});
+
+test('letting somebody in, until its join code is worked out', async () => {
+    const f = await family();
+    const { userId, served } = f.p[3]!;
+    await whileItMoves(
+        async (call) => () =>
+            call('groupStage', {
+                groupId: f.groupId,
+                expectedRevision: 7,
+                op: { kind: 'admit', userId, served, roles: [] },
+                kems: {},
+            }),
+        joinCode,
+    );
+});
+
+test('the family’s key sealed again to somebody who manages it', async () => {
+    const f = await family();
+    const { userId, served } = f.p[2]!;
+    const holders = [{ userId, kemPublicKey: served.kemPublicKey }];
+    await whileItMoves(async (call) => () => call('groupReseal', { groupId: f.groupId, holders }));
 });
 
 test('a kept change whose folder is read again', async () => {
