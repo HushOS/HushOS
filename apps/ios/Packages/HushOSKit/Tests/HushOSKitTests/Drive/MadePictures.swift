@@ -10,9 +10,10 @@ import zlib
 enum MadePictures {
     /*
      * Of the kinds no Apple system writes: one colour each, 4096 x 3072, 4032 x 3024, 1600 x 1200 or 400 x 304 (`heif-enc`, `cwebp`).
-     * `large-alpha` is in small tiles, but how see-through it is comes as one picture of 12 MP.
+     * `large-alpha` is in small tiles, but how see-through it is comes as one picture of 12 MP. `noisy-tiles`, 1024 x 1024, is one tile
+     * of noise 144 times over: it is drawn three times until its small picture fits.
      */
-    static let fixtures = ["untiled.heic", "tiny-tiles.heic", "large-tiles.heic", "little.heic", "alpha.heic", "large-alpha.heic", "grey.heic", "ten.heic", "lossless.webp", "lossy.webp", "alpha.webp"]
+    static let fixtures = ["untiled.heic", "tiny-tiles.heic", "noisy-tiles.heic", "large-tiles.heic", "little.heic", "alpha.heic", "large-alpha.heic", "grey.heic", "ten.heic", "lossless.webp", "lossy.webp", "alpha.webp"]
     static func fixture(_ name: String) throws -> Data { try Data(contentsOf: Checkout.file("apps/ios/Packages/HushOSKit/Tests/Fixtures/pictures/\(name)")) }
 
     static func four(_ value: Int) -> Data { withUnsafeBytes(of: UInt32(value).bigEndian) { Data($0) } }
