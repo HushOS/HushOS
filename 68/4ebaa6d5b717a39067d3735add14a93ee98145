@@ -1,0 +1,70 @@
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_1ff904969120d5 30,1308
+packages/billing/src/server.ts
+  s_4677cab5ae2f49::t_ec52f86a3f2b0d 406,644,646,663,670-673,690-691,693-702,717,993-998,1071
+  s_e07ec5a012edaa::t_8f4db3e641b8fa 1072,1074
+packages/db/src/schema/growth.ts
+  s_4677cab5ae2f49::t_80c83bf1d42956 169-170
+  s_4677cab5ae2f49::t_39423b2d0bf114 6,9,13-14,31-33,65-66,70-89,98-168,171-180,240-244,252-253,258,260-263,273-280
+packages/billing/src/endings.ts
+  s_4677cab5ae2f49::t_858ee4eb6e92bd 1663-1664
+packages/db/src/affiliate-tree.migration.test.ts
+  s_4677cab5ae2f49::t_94ee9a763fa742 1-108
+packages/db/src/billing.ts
+  s_4677cab5ae2f49::t_8d181c3017d96e 2460-2461
+packages/db/src/auth.delete-account.test.ts
+  s_4677cab5ae2f49::t_6ac6e2600bf83b 670-673
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_8119f271498eec 836,2267-2268,2270-2274
+  s_4677cab5ae2f49::t_a6d03f266d1035 2269
+packages/db/src/growth.ts
+  s_4677cab5ae2f49::t_6e9c2b682fba74 3,8,22-24,26,41-43,89-101,121,434-576,578-586,588-593,595-600,602-620,622-627,630-634,640,643,645-668,671-675,678-755,758-761,763-767,769-791,793-817,823-824,826,828-830,832-841,855-856,867,906,908-913,924,937-943,957,962-973,977,980,984,1015-1016,1064-1093,1095-1144,1146-1147,1150,1159-1163,1170-1182,1185,1193-1194,1196,1208,1212
+  s_4677cab5ae2f49::t_635e1cb4e8eaa3 577,587,621,756-757,762,768,792
+  s_e07ec5a012edaa::t_91ac95e1a356d7 669-670,676-677
+  s_e07ec5a012edaa::t_084f5197d6d485 1183,1186-1192,1195,1197-1198,1200,1202-1207,1209-1211,1213-1214,1221-1222,1244-1245
+packages/db/src/affiliate-tree.test.ts
+  s_4677cab5ae2f49::t_05eeea52184ead 1-8,15-189,213,252-591
+  s_3cfedee1197535::t_3e933a2018bd76 9-14,190-212,214-251
+packages/billing/src/growth.ts
+  s_4677cab5ae2f49::t_934cde28e79e7b 366,380-393
+  s_4677cab5ae2f49::t_d46a834dacce6d 379
+  s_4677cab5ae2f49::t_ffc40b0607403c 445,452-455,507,521-524,526,554,569
+packages/db/src/growth.test.ts
+  s_4677cab5ae2f49::t_c86030ee462ba4 402,419,438,456,465,502,504,506
+apps/web/src/lib/api/billing.server.ts
+  s_4677cab5ae2f49::t_c136856df6cbb8 255-259,288-298,308-312
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_69c53cc76d11eb 2691-2705,3235-3345,3695-3697,3703-3707,8819
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "684ebaa6d5b717a39067d3735add14a93ee98145",
+  "prompts": {},
+  "sessions": {
+    "s_3cfedee1197535": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c416-efb6-74a3-941f-98cf04c6020f",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_e07ec5a012edaa": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2d139e05-2285-4203-ac08-22eb88e207b3",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
