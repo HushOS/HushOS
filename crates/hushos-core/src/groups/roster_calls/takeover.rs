@@ -105,11 +105,7 @@ impl AreaLedger {
             seals.push(key_seal_wire(&after, &seed, holder, kem, &me_id, &keys)?);
         }
         #[cfg(test)]
-        AFTER_SIGNING.with(|hook| {
-            if let Some(hook) = hook.borrow().as_ref() {
-                hook(self)
-            }
-        });
+        self.after_signing();
         if self.call_still_holds(&group_id, state.generation, &chain)?.is_none() {
             return Err(input(NOT_FOLLOWING));
         }
