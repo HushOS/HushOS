@@ -258,7 +258,7 @@ extension OnFakeDrive {
             #expect(try phone.held.family(family.groupId)?.rosterVersion == 2)
 
             server.notMember = true
-            #expect(await phone.sync.sync(family.summary) == .failed(GuardWords.unsaved))
+            #expect(await phone.sync.sync(family.summary) == .failed(GuardWords.unsaved, .removal))
             #expect(phone.records.read(userId: family.member.userId, groupId: family.groupId) != nil, "the wipe deleted before the guard was stored")
 
             writes.writable = true

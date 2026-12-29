@@ -226,8 +226,7 @@ public struct FamilyVerdictBook: Sendable {
      * answer at all says nothing new, and what was judged before stays on screen (read only).
      */
     public static func moves(after state: FamilyState) -> Bool {
-        if case .failed(let words) = state, words == FamilyWords.noAnswer { return false }
-        return true
+        !state.unanswered
     }
 
     /*
@@ -284,8 +283,34 @@ public struct FamilyListings: Sendable {
         guard clears[groupId, default: 0] == mark.clears else { return false }
         switch state {
         case .accepted: return true
-        case .failed(let words): return words == FamilyWords.noAnswer
+        case .failed: return state?.unanswered == true
         default: return false
         }
     }
+}
+
+/*
+ * What the screens make of a families' list that didn't come. Refused, by HushOS or with an answer this app can't place, it
+ * closes every family open here, as its own check would, with why; nothing of a family goes from this phone for it, and none
+ * is let go of. The next list that comes has each checked, which opens it again. No answer changes nothing.
+ */
+public struct FamilyListFailure: Sendable {
+    /* The server has no families. */
+    public let unserved: Bool
+    /* The families that close, and as what. */
+    public let closed: [String: FamilyState]
+
+    /* `served`: whether the server has listed families in this session, nil before it said. */
+    public init(_ error: Error, served: Bool?, states: [String: FamilyState]) {
+        let cause = FamilySync.cause(of: error)
+        let refused = cause == .refusal || cause == .outdated
+        // A server without families says so (501). One from before them has no such route, and its bare 404 counts only
+        // where no family was heard of: in front of a server that has them it is somebody else's.
+        let status = (error as? GroupsAPIError)?.status
+        unserved = (status == 404 || status == 501) && (refused || served != true && states.isEmpty)
+        closed = refused ? states.filter { !FamilyReleases.letsGo($0.value) }.mapValues { _ in .failed(FamilyWords.error(error), cause) } : [:]
+    }
+
+    /* Whether the list is asked for by itself again: always, but of a server that has no families, and had none open here. */
+    public static func asksAgain(served: Bool?, states: [String: FamilyState]) -> Bool { served != false || !states.isEmpty }
 }

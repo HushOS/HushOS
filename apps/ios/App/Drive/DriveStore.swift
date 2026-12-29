@@ -2044,8 +2044,9 @@ final class DriveStore {
             if !current(session) || removed() || cleared() || !listingOrder.admits(ticket, of: id) { return }
             // A family folder's refusal is said in the families' words, never the generic failure.
             if isFamilyFolder(id) {
-                if case DriveAPIError.transport = error {
-                    // Offline: as its feed last had it (a kept folder opens so), each file not on this phone dimmed.
+                if FamilySync.transient(error) {
+                    // No answer: the rows on screen stay. With none, as its feed last had it (a kept folder opens so), each file
+                    // not on this phone dimmed.
                     let held = familyIndexed.values.filter { $0.node.parentId?.lowercased() == id.lowercased() }
                     if folders[id] == nil, !held.isEmpty {
                         // Accepted above (listingOrder), as every listing shown: a new folder's row seen already stays.
@@ -2053,7 +2054,7 @@ final class DriveStore {
                         dropStalePending()
                         reconcileIncoming(held.map(\.id), in: id)
                     }
-                    if folders[id] == nil { folderProblems[id] = .notOnPhone }
+                    if folders[id] == nil { folderProblems[id] = FamilySync.unanswered(error) ? .notOnPhone : .family(FamilyWords.error(error)) }
                 } else if !isSessionEnd(error) {
                     folderProblems[id] = .family(FamilyWords.error(error))
                 } else {
@@ -2359,7 +2360,7 @@ final class DriveStore {
     }
 
     private func familyProblem(_ state: FamilyState) -> String {
-        if case .failed(let words) = state { return words }
+        if case .failed(let words, _) = state { return words }
         return FamilyWords.openAgain
     }
 
@@ -3493,8 +3494,8 @@ final class DriveStore {
             // Families too, about once a minute (refreshFamilies reuses a pass under a minute old), on a server
             // that serves them: a removal on another device reaches an open app without a relaunch.
             // Retried while the list hasn't loaded (offline, a 5xx at launch); only a server that said it has no
-            // families (404/501) is left alone.
-            if tick % 6 == 0, familiesServed != false { await refreshFamilies() }
+            // families (404/501) is left alone, unless this session had one open: it opens again once it is listed.
+            if tick % 6 == 0, FamilyListFailure.asksAgain(served: familiesServed, states: familyStates) { await refreshFamilies() }
             if tick % 6 == 0 { lookForArrivals() }
             // A link's place that couldn't be found for want of an answer is looked for again now there may be one.
             if !offline { looksAgain += 1 }

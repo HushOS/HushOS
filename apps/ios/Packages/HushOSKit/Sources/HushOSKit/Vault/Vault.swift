@@ -1556,7 +1556,8 @@ public actor Vault {
         var last: NodeView? = nil
         repeat {
             try refuseEndedSession()
-            let page = try await api.children(of: folderId, workspaceId: workspaceId, after: after)
+            // What a no takes from the screen in a family folder, only the server's own does.
+            let page = try await api.children(of: folderId, workspaceId: workspaceId, after: after, certain: isFamilyWorkspace(workspaceId))
             if let afterListingPage { await afterListingPage() }
             // Out while the page was on its way: nothing of it is opened or indexed.
             try refuseEndedSession()

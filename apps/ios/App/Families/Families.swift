@@ -374,13 +374,15 @@ extension DriveStore {
                 self.familiesSyncedAt = Date()
                 for groupId in found.removed { self.removed(groupId) }
                 for (groupId, words) in found.failed { self.couldntRemove(groupId, words) }
-            case .failure(let error as GroupsAPIError) where error.status == 404 || error.status == 501:
-                self.familyList = nil
-                self.familiesServed = false
-                self.familyListing = (asked, false)
-            case .failure:
-                // No answer: what was shown stays.
-                break
+            case .failure(let error):
+                let met = FamilyListFailure(error, served: self.familiesServed, states: self.familyStates)
+                if met.unserved {
+                    self.familyList = nil
+                    self.familiesServed = false
+                    self.familyListing = (asked, false)
+                }
+                // Refused, they close; no answer, and what was shown stays.
+                for (groupId, state) in met.closed { self.close(groupId, state, problem: .family(FamilySync.checkProblem(state) ?? FamilyWords.openAgain)) }
             }
         })
         return found?.0.listed
@@ -471,7 +473,9 @@ extension DriveStore {
      */
     private func show(_ state: FamilyState, of summary: GroupSummary, previous: FamilyState?, revision: UInt64? = nil, filesGeneration: UInt64? = nil,
                       session: Session) async {
-        guard current(session), publishFamily(state, of: summary.id, revision: revision) else { return }
+        guard current(session) else { return }
+        if FamilyReleases.staysClosed(familyStates[summary.id], after: state) { return familyRefreshed[summary.id, default: 0] += 1 }
+        guard publishFamily(state, of: summary.id, revision: revision) else { return }
         let shownAs = familyGenerations.current(summary.id)
         func stillShown() -> Bool { current(session) && familyGenerations.current(summary.id) == shownAs }
         familyCheckedAt[summary.id] = Date()
@@ -533,13 +537,14 @@ extension DriveStore {
                 await self.sayEnding()
             }
             startRekeys(view, summary: summary, session: session)
-        } else if case .failed(let message) = state, message == FamilyWords.noAnswer {
+        } else if state.unanswered {
             // No answer: what this phone opened before stays on screen, read only.
         } else {
             var roots: [String] = []
             if case .accepted(let view)? = previous { roots = view.areas.compactMap { $0.root?.id } }
-            clearFamily(summary.id, roots: roots, details: state == .wiped,
-                        problem: state == .wiped ? .removed : .family(FamilyWords.openAgain))
+            // An app too old for the server says so in each folder's place: opening the family again wouldn't help.
+            let words = if case .failed(let words, .outdated) = state { words } else { FamilyWords.openAgain }
+            clearFamily(summary.id, roots: roots, details: state == .wiped, problem: state == .wiped ? .removed : .family(words))
             // Removed from the family: what was queued into its folders fails now, its plaintext removed.
             if state == .wiped {
                 BackgroundTransfers.shared.endFamily(summary.id)
@@ -578,12 +583,17 @@ extension DriveStore {
      * here, and its device record and guard kept, so the next pass asks again.
      */
     func couldntRemove(_ groupId: String, _ words: String) {
+        close(groupId, .failed(words, .removal), problem: .family(FamilyWords.openAgain))
+    }
+
+    /* A family closed for what its list said: nothing of it is open here, and nothing of it goes from this phone. */
+    private func close(_ groupId: String, _ state: FamilyState, problem: FolderProblem) {
         var roots: [String] = []
         if case .accepted(let view)? = familyStates[groupId] { roots = view.areas.compactMap { $0.root?.id } }
         roots += familyRoots.filter { $0.value == groupId }.map(\.key)
-        publishFamily(.failed(words), of: groupId)
+        publishFamily(state, of: groupId)
         familyCheckedAt[groupId] = Date()
-        clearFamily(groupId, roots: roots, details: false)
+        clearFamily(groupId, roots: roots, details: false, problem: problem)
     }
 
     /*
@@ -747,6 +757,9 @@ extension DriveStore {
         guard let session = beginSession() else { return }
         if let groupId = familyGroup(ofFolder: id), let summary = familyList?.first(where: { $0.id == groupId }) {
             await refreshFamily(summary, session: session)
+        } else {
+            // The list was refused: only another opens it.
+            await refreshFamilies(force: true, session: session)
         }
         guard current(session) else { return }
         await refresh(folder: id, session: session)
@@ -866,7 +879,7 @@ extension DriveStore {
     private func landUnlisted(_ groupId: String, _ revised: FamilySync.Revised) {
         switch revised.state {
         case .wiped: removed(groupId)
-        case .failed(let words): couldntRemove(groupId, words)
+        case .failed(let words, _): couldntRemove(groupId, words)
         default: break
         }
     }
@@ -1364,8 +1377,8 @@ struct FamilyPage: View {
     private var state: FamilyState? { store.familyStates[groupId] }
     private var view: Accepted? {
         if case .accepted(let view) = state { return view }
-        // No answer at all: what was accepted last is still what this phone holds open, read only.
-        if case .failed(let message) = state, message == FamilyWords.noAnswer { return store.familyShown[groupId] }
+        // No answer: what was accepted last is still what this phone holds open, read only.
+        if state?.unanswered == true { return store.familyShown[groupId] }
         return nil
     }
 
@@ -1527,7 +1540,7 @@ struct FamilyPage: View {
         switch state {
         case .fork(let fork):
             FamilyForkSection(name: name, fork: fork, organizer: organizer)
-        case .failed(let message):
+        case .failed(let message, _):
             notice(title: "Couldn’t check \(name)", message: message, danger: false) {
                 // A family route 2 no longer lists (a removal that couldn't be saved yet) is asked about by listing again.
                 Button("Try again") { Task { if let summary { await store.refreshFamily(summary) } else { await store.refreshFamilies(force: true) } } }

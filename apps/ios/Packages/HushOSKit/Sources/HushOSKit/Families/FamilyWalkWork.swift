@@ -15,7 +15,7 @@ import os
  *   batch's keys are pending, so a stopped pass has committed or dropped every key and released
  *   every lock.
  * - Only a confirmed not-member wipes; an unanswered or failed removal check keeps the pass coming
- *   back. No answer, 408, 429 and 5xx are worth another pass (FamilySync.transient).
+ *   back. No answer (FamilySync.transient) is worth another pass, and so is a list refused while this phone holds a family.
  */
 public enum FamilyWalkPass: Sendable, Equatable {
     case done
@@ -67,13 +67,15 @@ public final class FamilyReleases: Sendable {
 
     public init(lettingGo: (@Sendable (String, UInt64) -> Void)? = nil) { self.lettingGo = lettingGo }
 
-    /* Whether a state lets the family go on this device: anything but an acceptance or no answer. */
+    /* Whether a state lets the family go on this device's screens: anything but an acceptance or no answer. */
     public static func letsGo(_ state: FamilyState) -> Bool {
-        switch state {
-        case .accepted: false
-        case .failed(let words): words != FamilyWords.noAnswer
-        default: true
-        }
+        if case .accepted = state { return false }
+        return !state.unanswered
+    }
+
+    /* Whether a family closed as `held` stays so after a later look found `state`: no answer opens nothing, and covers no reason. */
+    public static func staysClosed(_ held: FamilyState?, after state: FamilyState) -> Bool {
+        state.unanswered && held.map(letsGo) == true
     }
 
     func post(_ groupId: String, _ revised: FamilySync.Revised) {
@@ -176,9 +178,14 @@ extension FamilySync {
             return .stopped
         } catch let error as DriveAPIError {
             if case .notAuthenticated = error { return .signedOut }
-            return Self.transient(error) ? .retry : .done
+            return listFailed(error)
         } catch {
-            return Self.transient(error) ? .retry : .done
+            return listFailed(error)
         }
+    }
+
+    /* A list that failed. Refused, it says nothing of the families this phone holds: they wait, as for one whose own check is refused. */
+    private func listFailed(_ error: Error) -> FamilyWalkPass {
+        Self.transient(error) || !unsettled([]).isEmpty ? .retry : .done
     }
 }

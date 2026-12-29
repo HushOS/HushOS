@@ -100,6 +100,17 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
         return false
     }
 
+    /*
+     * Whether a reply that is no success says nothing of what was asked: none at all (0), a timeout, too many tries, a server in
+     * trouble, or a 4xx without a code, which each of HushOS's own comes with: a hotel's page or a proxy's. A 501 is the server's
+     * word for what it doesn't offer, and a 401 is about the session. The web's rule (platform/no-answer.ts).
+     */
+    static func saysNothing(_ status: Int, code: String?) -> Bool {
+        if [0, 408, 429].contains(status) { return true }
+        if status >= 500 { return status != 501 }
+        return (400 ..< 500).contains(status) && status != 401 && code == nil
+    }
+
     /* What `ask` asks of this account's drive itself: a not-found there is the drive's, never an item's. */
     static func ofDrive<T: Sendable>(_ ask: @Sendable () async throws -> T) async throws -> T {
         do { return try await ask() } catch DriveAPIError.notFound { throw DriveAPIError.notFound(unloaded) }
