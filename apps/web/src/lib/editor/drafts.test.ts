@@ -123,36 +123,6 @@ describe('the draft store', () => {
         expect(await store.read(place(1, OTHER_USER))).toBeNull();
     });
 
-    test('a workspace let go of takes its drafts, whoever wrote them, and one being sealed then is not kept', async () => {
-        let sealed!: () => void;
-        const sealing = new Promise<void>((resolve) => (sealed = resolve));
-        let slow = false;
-        const store = createDraftStore(
-            {
-                ...sealer(),
-                seal: async (...args) => {
-                    if (slow) await sealing;
-                    return sealer().seal(...args);
-                },
-            },
-            'hushos-drafts',
-            () => NOW,
-        );
-        const elsewhere = { ...place(3), workspaceId: 'd4d4d4d4-0000-4000-8000-000000000004' };
-        await store.write(place(1), draft('mine'), MINE);
-        await store.write(place(2), draft('theirs'), THEIRS);
-        await store.write(elsewhere, draft('kept'), MINE);
-        await store.write(place(1, OTHER_USER), draft('another account’s'), MINE);
-        slow = true;
-        const late = store.write(place(4), draft('late'), MINE);
-        await store.forget(USER, WORKSPACE);
-        sealed();
-        expect(await late).toBe(false);
-        for (const n of [1, 2, 4]) expect(await store.read(place(n)), `${n}`).toBeNull();
-        expect((await store.read(elsewhere))?.draft.text).toBe('kept');
-        expect((await store.read(place(1, OTHER_USER)))?.draft.text).toBe('another account’s');
-    });
-
     test('one draft per account and file: the last write wins', async () => {
         const store = createDraftStore(sealer(), 'hushos-drafts', () => NOW);
         await store.write(place(), draft('first'), MINE);

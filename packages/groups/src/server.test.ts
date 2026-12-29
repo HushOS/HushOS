@@ -66,6 +66,7 @@ import {
     storeTestIdentity,
     unchecked,
 } from '../../db/test/helpers';
+import { letEdit } from '../../db/test/edit-link';
 import {
     ADDRESS,
     ORGANIZER,
@@ -3414,7 +3415,7 @@ describe('the root a roster rotation re-keys (route 29)', () => {
         });
         if (made.status !== 'created') throw new Error(made.status);
         const [inner] = made.nodes;
-        // An edit link, which no route makes yet: with the record every new family link has.
+        // An edit link, with the record every new family link has.
         const editLink = async (node: { id: string; keyEpoch: number }) => {
             const [row] = await db
                 .insert(driveLinks)
@@ -3423,7 +3424,6 @@ describe('the root a roster rotation re-keys (route 29)', () => {
                     nodeId: node.id,
                     granterUserId: fam.organizer.userId,
                     sharedBy: fam.organizer.userId,
-                    role: 'editor',
                     tokenHash: randomBytes(32),
                     keyEpoch: node.keyEpoch,
                     linkEnvelope: randomBytes(72),
@@ -3434,7 +3434,7 @@ describe('the root a roster rotation re-keys (route 29)', () => {
                     recordMlDsaKey: randomBytes(1952),
                 })
                 .returning();
-            return row!.id;
+            return (await letEdit(row!.id)).id;
         };
         const edit = await editLink(root);
         const editInside = await editLink(inner!);

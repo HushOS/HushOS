@@ -1,4 +1,4 @@
-import { upgradeLink } from '@/lib/api/auth-responses.server';
+import { linkResponse as identityLink, upgradeLink } from '@/lib/api/auth-responses.server';
 import '@/lib/server-only';
 import type { UploadRefusedView } from '@hushos/drive/api';
 import type * as drive from '@hushos/drive/server';
@@ -165,6 +165,10 @@ const shareFields = {
     record: t.Optional(t.Nullable(shareRecord)),
 };
 /* LinkView: the owner's view of a live link, never its token. Null secret on links made before it. */
+/* What a family's managers have to choose for a link since somebody went. */
+export const linkChoice = t.Optional(
+    t.Object({ after: t.Union([t.Literal('left'), t.Literal('removed')]), since: t.String() }),
+);
 const linkFields = {
     id: t.String(),
     keyEpoch: t.Integer(),
@@ -181,6 +185,15 @@ const linkFields = {
     sharedById: t.Optional(t.Nullable(t.String())),
     recordDigest: t.Optional(t.Nullable(t.String())),
     record: t.Optional(t.Nullable(shareRecord)),
+    generation: t.Optional(t.Integer()),
+    edit: t.Optional(
+        t.Object({
+            writerRecord: t.String(),
+            writerRecordKeyVersion: t.Nullable(t.Integer()),
+            spaceLimit: t.Nullable(t.String()),
+            choice: linkChoice,
+        }),
+    ),
 };
 
 /* GET /drive/workspace: the personal workspace, the member's grant, its root and any rotation. */
@@ -365,7 +378,7 @@ export const historyResponse = t.Object({
             keyId: t.String(),
             keyEnvelope: t.Nullable(t.String()),
             keyEpoch: t.Integer(),
-            listed: t.String(),
+            listed: t.Nullable(t.String()),
             // The list's signature covers which of their keys it was made with.
             signer: t.Object({ id: t.String(), keyVersion: t.Integer() }),
             signature: t.String(),
@@ -383,17 +396,14 @@ export const nodeSharesResponse = t.Object({ shares: t.Array(t.Object(shareField
 export const nodeLinksResponse = t.Object({ links: t.Array(t.Object(linkFields)) });
 
 /* GET /drive/workspaces/:id/documents/:kind: the sealed document, or null before the first write. */
-export const documentResponse = t.Object({
-    document: t.Nullable(
-        t.Object({
-            kind: t.String(),
-            version: t.Integer(),
-            envelope: t.String(),
-            updatedAt: t.String(),
-            envelopeSuite: t.Integer(),
-        }),
-    ),
+const document = t.Object({
+    kind: t.String(),
+    version: t.Integer(),
+    envelope: t.String(),
+    updatedAt: t.String(),
+    envelopeSuite: t.Integer(),
 });
+export const documentResponse = t.Object({ document: t.Nullable(document) });
 
 /*
  * GET /drive/workspaces/:id/changes. Each change is told apart by `kind`, so no change matches
@@ -710,6 +720,8 @@ export const rotationWorkNode = t.Object({
     // A file's past keys, in a change that carries them.
     history: t.Optional(
         t.Object({
+            // The version of the lists `open` has the lines of: 2 for an asker on version 3 keys, else 1.
+            list: t.Optional(t.Literal(2)),
             ...pastWork,
             unnamed: t.Array(t.String()),
             before: t.Optional(t.Object({ ...pastWork, keyEpoch: t.Integer() })),
@@ -739,6 +751,11 @@ export const rotationWorkNode = t.Object({
             t.Object({
                 id: t.String(),
                 kdfVersion: t.Integer(),
+                generation: t.Integer(),
+                writerRecord: t.String(),
+                writerRecordKeyVersion: t.Nullable(t.Integer()),
+                signingPublicKey: t.String(),
+                mlDsaPublicKey: t.String(),
                 record: t.Nullable(shareRecord),
             }),
         ),
@@ -773,6 +790,9 @@ export const openLinkResponse = t.Object({
         linkSalt: t.String(),
         linkEnvelope: t.String(),
         expiresAt: t.Nullable(t.String()),
+        edit: t.Optional(
+            t.Object({ generation: t.Integer(), paused: t.Optional(t.Literal(true)) }),
+        ),
     }),
     node: visitorNode,
 });
@@ -807,6 +827,7 @@ export const capabilitiesResponse = t.Object({
     // Absent while off, so that an app from before them is told nothing new.
     identityV3: t.Optional(t.Literal(true)),
     addLinks: t.Optional(t.Literal(true)),
+    editLinks: t.Optional(t.Literal(true)),
     photos: t.Optional(t.Literal(true)),
 });
 
@@ -828,6 +849,12 @@ export const signatureHalvesResponse = t.Object({
     batches: t.Array(t.Object({ count: t.Integer(), signature: t.String() })),
     records: t.Array(
         t.Object({ id: t.String(), batch: t.Integer(), index: t.Integer(), path: t.String() }),
+    ),
+});
+/* POST /drive/workspaces/:id/former-writers: the keys of people the records name who are gone (FormerWriters). */
+export const formerWritersResponse = t.Object({
+    people: t.Array(
+        t.Object({ id: t.String(), ...servedIdentityFields, links: t.Array(identityLink) }),
     ),
 });
 /* GET /drive/workspaces/:id/rekeys: a family folder's items still due for new keys. */
@@ -1090,12 +1117,48 @@ export const resealedResponse = t.Object({
 /* DELETE /drive/shares/:id and DELETE /drive/links/:id. */
 export const revokedResponse = t.Object({ revoked: t.Boolean() });
 
-/* POST /drive/nodes/:id/links and PATCH /drive/links/:id: the link as the owner lists it. */
+/* POST /drive/nodes/:id/links, PATCH /drive/links/:id and POST /drive/edit-links/:id/keep: the link as listed. */
 export const linkResponse = t.Object({
     link: t.Object(linkFields),
-    /* Null when only its end date changed, which changes nothing of the item. */
+    /* Null when only its end date changed or it was kept, which changes nothing of the item. */
     changeSeq: t.Nullable(t.Integer()),
 });
+
+/* A link that lets people edit, made or changed; in a family folder with its list as it is now. */
+export const editLinkResponse = t.Object({
+    link: t.Object(linkFields),
+    changeSeq: t.Integer(),
+    document: t.Optional(document),
+});
+/* POST /drive/link-writers: the keys some generations write with, and who vouches for them. */
+export const linkWritersResponse = t.Object({
+    writers: t.Array(
+        t.Object({
+            linkId: t.String(),
+            generation: t.Integer(),
+            nodeId: t.String(),
+            signingPublicKey: t.String(),
+            mlDsaPublicKey: t.String(),
+            word: t.Nullable(
+                t.Object({
+                    keyEpoch: t.Integer(),
+                    granterUserId: t.String(),
+                    granterKeyVersion: t.Integer(),
+                    signature: t.String(),
+                }),
+            ),
+            record: t.Nullable(shareRecord),
+            lastKeyEpoch: t.Nullable(t.Integer()),
+        }),
+    ),
+});
+/* What an edit link's visitor signs, and the ticket they get for it. */
+export const editChallengeResponse = t.Object({
+    challenge: t.String(),
+    generation: t.Integer(),
+    sealed: t.String(),
+});
+export const editVisitResponse = t.Object({ ticket: t.String(), endsAt: t.String() });
 
 /* A link that lets people add files, as a member of the drive sees it (AddLinkView in api.ts). */
 const addLinkFields = {
@@ -1216,15 +1279,7 @@ export const takenInResponse = t.Object({
 export const deletedWaitingResponse = t.Object({ deleted: t.Boolean() });
 
 /* PUT /drive/workspaces/:id/documents/:kind: the document as written. */
-export const putDocumentResponse = t.Object({
-    document: t.Object({
-        kind: t.String(),
-        version: t.Integer(),
-        envelope: t.String(),
-        updatedAt: t.String(),
-        envelopeSuite: t.Integer(),
-    }),
-});
+export const putDocumentResponse = t.Object({ document });
 
 /* POST /drive/nodes/:id/rotation: the rotation started, or the one already running there. */
 export const startRotationResponse = t.Object({ rotation });

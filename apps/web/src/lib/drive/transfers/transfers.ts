@@ -1,6 +1,7 @@
 import { isAlbum } from '@hushos/drive/album';
 import type { DriveClient, DriveNode } from '@hushos/drive/client';
 import type { NodeView } from '@hushos/drive/api';
+import { COPY_ROOM_BYTES } from '@hushos/drive/copy-room';
 import { createIndexedDbJournal, type JournalEntry, type QueuedEntry } from '@hushos/drive/journal';
 import { abandonRuns, resultsWaiting } from '@hushos/drive/save-runs-live';
 import {
@@ -276,6 +277,7 @@ export const transfers = createTransferManager({
     // Nothing is queued from a sign-out until the next sign-in, nor by work begun before one.
     session: deviceSession,
     stash: stashAvailable() ? uploadStash : undefined,
+    copyRoom: COPY_ROOM_BYTES,
     openNodes,
     // A family folder that may not be written fails the upload at prepare; one a key change has
     // not reached yet makes it wait, and it goes once the walk has re-keyed the folder.

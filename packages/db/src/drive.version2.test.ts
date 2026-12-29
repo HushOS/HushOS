@@ -16,7 +16,12 @@ import { onSigningVersion3, penV1, penV2, type Pen } from '../test/writing';
 import * as links from './add-links';
 import { db } from './client';
 import * as drive from './drive';
-import { checkRecords, keepSignatures, UpgradedIdentityError } from './record-signatures';
+import {
+    checkRecords,
+    keepSignatures,
+    signingIdentity,
+    UpgradedIdentityError,
+} from './record-signatures';
 import { restoreAsNew } from './restore';
 import { driveNodes, driveSignatureBatches, driveSignatureHalves, fileVersions } from './schema';
 import * as sent from './sent-files';
@@ -462,22 +467,30 @@ test('what an account began in version 1 before its upgrade is still finished af
 
 /* As a family's folder is made (groups.ts): its request goes again as the very same bytes after an upgrade. */
 test('a family folder signed just before the upgrade lands after it, and nobody else’s in version 1', async () => {
-    const make = async (resent: boolean) => {
+    const make = async (listKey?: Buffer) => {
         const [by, id] = [penV1(owner.userId), randomUUID()];
         const input = { ...mine(), id, envelopes: await sealed(by, id, 'folder', 1) };
-        return db.transaction((tx) => drive.createRootIn(tx, { ...input, resent }));
+        return db.transaction((tx) => drive.createRootIn(tx, { ...input, listKey }));
     };
+    const present = async () =>
+        (await db.transaction((tx) => signingIdentity(tx, owner.userId)))!.mlDsaPublicKey!;
+    const refused = (listKey?: Buffer) =>
+        expect(make(listKey)).rejects.toBeInstanceOf(UpgradedIdentityError);
     // One that began on version 3, or whose larger keys were replaced since, signed nothing just before.
     await driveOn(3);
-    await expect(make(true)).rejects.toBeInstanceOf(UpgradedIdentityError);
+    await refused(await present());
     await driveOn(2);
+    const first = await present();
     await onVersion3(owner.userId);
     await replacedVersion3(owner.userId);
-    await expect(make(true)).rejects.toBeInstanceOf(UpgradedIdentityError);
+    await refused(first);
     await driveOn(2);
+    const before = await present();
     await onVersion3(owner.userId);
-    await expect(make(false)).rejects.toBeInstanceOf(UpgradedIdentityError);
-    expect((await make(true)).status).toBe('created');
+    await refused();
+    // Its member list is signed with the keys of now: so would the folder be.
+    await refused(await present());
+    expect((await make(before)).status).toBe('created');
 });
 
 test('a half that is sent again keeps one row, with its date renewed', async () => {

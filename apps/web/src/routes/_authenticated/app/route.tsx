@@ -24,6 +24,7 @@ import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/u
 import { Button } from '@/components/ui/button';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
 import { billingApi } from '@/lib/billing/billing-api';
+import { stopStrayDrops } from '@/lib/platform/stray-drops';
 import { usePageRestored } from '@/lib/platform/page-restore';
 import {
     billingQueryOptions,
@@ -185,6 +186,7 @@ function AppLayout() {
             active = false;
         };
     }, [user.id, user.credentialVersion, router, queryClient]);
+    useEffect(stopStrayDrops, []);
     // Uploads outlive any page under /app; the panel and the unload guard live here.
     useEffect(() => {
         bindTransfersToQueries(queryClient);

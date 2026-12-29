@@ -66,14 +66,45 @@ export function changeState(
  * accepted check writes the state anew.
  */
 export function closeState(ctx: Keeping, groupId: string, part: Partial<FamilyState>) {
+    return ctx.store.putState(ctx.userId, groupId, (row) => closed(ctx, groupId, part, row));
+}
+async function closed(
+    ctx: Keeping,
+    groupId: string,
+    part: Partial<FamilyState>,
+    row: StateRow | null,
+): Promise<Pick<StateRow, 'folders' | 'envelope' | 'keys'> | null> {
+    if (!row?.envelope) return null;
+    try {
+        const state = await openState(ctx, groupId, row);
+        return state && (await sealState(ctx, groupId, { ...state, ...part }));
+    } catch {
+        return { folders: row.folders, envelope: null };
+    }
+}
+/*
+ * The stay in the family a row is of: `none` without a row. One from before stays had ids goes by the
+ * family's, whether its end could be noted or not, so that end is one however often it is met.
+ */
+export const stayOf = (groupId: string, row: StateRow | null) =>
+    row ? (row.stay ?? `before-ids:${groupId}`) : 'none';
+/*
+ * The same for a family that ended for this account, noted once a stay, whatever can be sealed. Where
+ * nothing is held of a stay (it was wiped whole), nothing is noted. `only`: while it is still that stay,
+ * for an end found by a check that may have begun before the last end and a return.
+ */
+export function noteEnd(ctx: Keeping, groupId: string, part: Partial<FamilyState>, only?: string) {
     return ctx.store.putState(ctx.userId, groupId, async (row) => {
-        if (!row?.envelope) return null;
-        try {
-            const state = await openState(ctx, groupId, row);
-            return state && (await sealState(ctx, groupId, { ...state, ...part }));
-        } catch {
-            return { folders: row.folders, envelope: null };
-        }
+        if (only !== undefined && stayOf(groupId, row) !== only) return null;
+        if (!row && !(await ctx.store.chain(ctx.userId, groupId))) return null;
+        const next = (await closed(ctx, groupId, part, row)) ?? row;
+        return {
+            folders: next?.folders ?? [],
+            envelope: next?.envelope ?? null,
+            keys: next?.keys ?? [],
+            stay: row ? stayOf(groupId, row) : crypto.randomUUID(),
+            ended: row?.ended ?? 'found',
+        };
     });
 }
 

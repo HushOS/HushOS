@@ -42,6 +42,7 @@ import {
 } from '@hushos/billing/server';
 import { authRepository, familySharesRepository, groupsRepository, madeFor } from '@hushos/db';
 import {
+    choiceView,
     nodeEnvelopesInput,
     nodeView,
     requestHalves,
@@ -54,6 +55,7 @@ import { WORKSPACE_DOCUMENT_BYTES, WORKSPACE_DOCUMENT_KINDS } from '@hushos/driv
 import { sendGroupInvitation } from '@hushos/emails/server';
 import { appEnv } from '@hushos/env/app';
 import { groupsEnv } from '@hushos/env/groups';
+import { storageEnv } from '@hushos/env/storage';
 import type {
     AreaWire,
     CreateGroupBody,
@@ -323,6 +325,15 @@ export async function familyShares(userId: string, groupId: string) {
                           granterMlDsaPublicKey: b64(link.recordMlDsaKey),
                       }
                     : null,
+            ...(storageEnv.DRIVE_EDIT_LINKS_ENABLED && link.role === 'editor'
+                ? {
+                      edit: {
+                          generation: link.generation,
+                          spaceLimit: link.spaceLimit?.toString() ?? null,
+                          ...choiceView(link),
+                      },
+                  }
+                : {}),
         })),
     };
 }
@@ -857,6 +868,7 @@ function rotationInputs(rotations: readonly RotationWire[]): groupsRepository.Ro
             toVersion: rotation.toVersion,
             targetEpoch: rotation.targetEpoch,
             root: rotatedNodeInput(rotation.root),
+            halves: requestHalves(rotation.halves),
             // The old root key under the new area key: what opens the unrotated rest (option A).
             previousRootKeyEnvelope: bytes(
                 rotation.previousRootKeyEnvelope,

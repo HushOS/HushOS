@@ -217,7 +217,7 @@ public actor PhotoFinder {
                     continue
                 } catch {
                     try Task.checkCancellation()
-                    if error is CancellationError || error is PhotosClosed { throw error }
+                    if error is CancellationError || error is PhotosClosed || Vault.endsPhotoLook(error) { throw error }
                     // The phone couldn't read it now: that says nothing of what it is.
                     if compareAll { try due(photo) }
                     found[photo] = .waits(photo)
@@ -490,6 +490,9 @@ public actor PhotoFinder {
             if !its.heard || due.count < most || !more() { return answered }
         }
     }
+
+    /* Whether more of them are due than were asked about since. */
+    func asksMore(since: Date) throws -> Bool { try !mirror.photosToAsk(at: place, before: now().addingTimeInterval(-Self.month), tried: since, most: 1).isEmpty }
 
     /* Nil where there is nothing to ask, or nobody can say who the folder is open to. `heard`: the server had a word on each. */
     private func recheck(_ due: [(PhotoRef, ListedPhoto)]) async throws -> (answered: Int, heard: Bool)? {

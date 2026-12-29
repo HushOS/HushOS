@@ -132,6 +132,8 @@ const MAX_LEN: Record<RunTarget, number> = {
     past: 16384,
     // Keys and one statement's fields.
     link_writer: 8192,
+    // One lattice key and one lattice signature.
+    signed_v2: 16384,
     // A zip with a few entries; the fixtures larger than this are cut, which is itself a test.
     archive: 65536,
     // A tar's headers are 512 bytes and its records 10 KiB: a few entries, or a tar.gz of a few.

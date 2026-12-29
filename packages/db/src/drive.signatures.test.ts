@@ -8,11 +8,12 @@ import {
     resetDatabase,
     type TestSigner,
 } from '../test/helpers';
+import { deletesAccount } from '../test/accounts';
 import * as signed from '../test/signed';
 import { db } from './client';
 import * as drive from './drive';
 import * as rotations from './rotations';
-import { driveNodes, fileVersions, users, workspaceKeys, workspaceStorage } from './schema';
+import { driveNodes, fileVersions, workspaceKeys, workspaceStorage } from './schema';
 import { metadataStatement, versionStatement } from './signatures';
 
 /*
@@ -500,7 +501,7 @@ describe('renaming', () => {
         if (result.status !== 'ok') throw new Error(result.status);
         expect(result.node.metadataSigner?.id).toBe(editor.userId);
         // The editor's account goes: the signature stays, the name it was shown under does not.
-        await db.delete(users).where(eq(users.id, editor.userId));
+        expect(await deletesAccount(editor.userId)).toBe(true);
         const [after] = await db.transaction((tx) => drive.selectNodes(tx, [rootId]));
         expect(after!.metadataSigner).toBeNull();
         expect(after!.metadataSignerId).toBeNull();

@@ -86,6 +86,19 @@ import {
 } from '../src/drive/link-writer';
 import { vouching } from '../src/drive/link-writer-testkit';
 import { entryAfterUpgrade, entryBeforeUpgrade, upgradedFrom } from '../src/groups/entry-upgrade';
+import {
+    checkedHistoryListV2,
+    listedVersion,
+    listSignature,
+    type HistoryList,
+} from '../src/drive/history';
+import {
+    mixedIntegrity,
+    type SignedRecord,
+    type StoredBytes,
+    type TrustedWriter,
+} from '../src/drive/signed-records';
+import type { BatchProof } from '../src/primitives/signature-batch';
 import { judgeKept, keptRef, type KeptInput } from '../src/drive/kept';
 import { judgeLook, type LookInput } from '../src/drive/look';
 import {
@@ -182,7 +195,9 @@ import {
     coreJoin,
     coreLedger,
     coreRosterCalls,
+    filesV4Cases,
     groups,
+    historyCases,
     linkWriter,
     people,
     photoCases,
@@ -234,6 +249,7 @@ export const TARGETS = [
     'ring',
     'past',
     'link_writer',
+    'signed_v2',
 ] as const;
 export type Target = (typeof TARGETS)[number];
 
@@ -2275,6 +2291,8 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
             return dropDetails(data);
         case 'link_writer':
             return withJson(data, linkWriterVerdict);
+        case 'signed_v2':
+            return withJson(data, signedV2);
         case 'chunk':
             return chunk(data);
         case 'look':
@@ -2416,6 +2434,193 @@ function dropDetails(data: Uint8Array): Verdict {
     } catch {
         return refused;
     }
+}
+
+/*
+ * What is signed in version 2 around a key change (history.ts, signed-records.ts), as targets.rs has it: a document is
+ * a shared case with its `op`. `list`: a list by the pair and the lattice half that come with it, which holds only as a
+ * fixture signed it. `stored`: which version of a list a stored signature is over. `line`: a version's place on a list.
+ * `mixed`: a version 2 record locked again in version 1, which says nothing of who wrote it unless it is bound.
+ */
+async function signedV2(value: Doc): Promise<Verdict | undefined> {
+    const op = text(value, 'op');
+    if (op === 'list') return signedList(value);
+    if (op === 'mixed') return mixedRecord(value);
+    if (op === 'stored') {
+        const [stored, keyVersion] = [bytes(value, 'stored'), number(value, 'keyVersion')];
+        if (!stored || keyVersion === undefined) return undefined;
+        return either(
+            () => listSignature(stored, keyVersion),
+            (read) => {
+                if (!read) return null;
+                const whole = read.version === 1 ? stored.length : stored.length - 12;
+                invariant(whole === 64, 'a list’s signature is of another length');
+                invariant(
+                    sameBytes(read.signature, stored.slice(-64)),
+                    'a list’s signature isn’t the stored one',
+                );
+                return [read.version, encode(read.signature)];
+            },
+        );
+    }
+    const [version, listVersion] = [value.version, small(value, 'listVersion')];
+    if (op !== 'line' || !isObject(version) || listVersion === undefined) return undefined;
+    const line = all({
+        versionId: text(version, 'versionId'),
+        objectId: text(version, 'objectId'),
+        contentSuite: small(version, 'contentSuite'),
+        contentKeyEnvelope: bytes(version, 'contentKeyEnvelope'),
+        bytes: storedBytes(version),
+        signerId: optionalText(version, 'signer'),
+        signature: nullable(version, 'signature', bytesOfText),
+        rekeySignature: nullable(version, 'rekeySignature', bytesOfText),
+    });
+    if (!line) return undefined;
+    return either(
+        () => listedVersion(listVersion, line),
+        (place) => {
+            invariant(!place || place.length === 32, 'a line is of another length');
+            return place && encode(place);
+        },
+    );
+}
+function storedBytes(value: Doc): StoredBytes | undefined {
+    if (value.bytes === 'unread') return 'unread';
+    return isObject(value.bytes) ? all({ root: text(value.bytes, 'root') }) : undefined;
+}
+/* A lattice half: none, not asked for, or one whose signature `read` finds. */
+function halfOf(
+    value: Doc,
+    read: (proof: Doc) => Uint8Array | undefined,
+): BatchProof | null | 'not asked' | undefined {
+    const { proof } = value;
+    if (proof === null) return null;
+    if (proof === 'not asked') return proof;
+    if (!isObject(proof)) return undefined;
+    return all({
+        signature: read(proof),
+        count: small(proof, 'count'),
+        index: small(proof, 'index'),
+        path: bytes(proof, 'path'),
+    });
+}
+
+async function signedList(value: Doc): Promise<Verdict | undefined> {
+    const { list, keys: by } = value;
+    if (!isObject(list) || !isObject(by)) return undefined;
+    const { closes, signer: named } = list;
+    if (!Array.isArray(closes) || !isObject(named)) return undefined;
+    const key = closes[0] === 'key' ? bytesOfText(closes[1]) : undefined;
+    const signer = all({ userId: text(named, 'userId'), keyVersion: number(named, 'keyVersion') });
+    const writer = all({ userId: text(by, 'userId'), keyVersion: number(by, 'keyVersion') });
+    const said = all({
+        version: small(list, 'version'),
+        workspaceId: text(list, 'workspaceId'),
+        nodeId: text(list, 'nodeId'),
+        closes: closes[0] === 'upgrade' ? ('upgrade' as const) : key && { key },
+        signer,
+    }) satisfies HistoryList | undefined;
+    const pair = all({
+        writer: writer && { kind: 'account' as const, ...writer },
+        signingPublicKey: bytes(by, 'signingPublicKey'),
+        mlDsaPublicKey: bytes(by, 'mlDsaPublicKey'),
+    });
+    const [listed, signature] = [bytes(value, 'listed'), bytes(value, 'signature')];
+    const half = halfOf(value, (proof) => bytes(proof, 'signature'));
+    if (!said || !pair || !listed || !signature || half === undefined) return undefined;
+    const held = async (asked: typeof half) => {
+        const found = await checkedHistoryListV2(said, listed, signature, asked, pair);
+        return found instanceof Uint8Array ? encode(found) : found;
+    };
+    const [whole, byOne] = [await held(half), await held('not asked')];
+    if (whole === 'unchecked') {
+        invariant(half === null, 'a list is unchecked with all there was to ask');
+        invariant(byOne !== null, 'a list is unchecked that nobody signed');
+    } else if (whole !== null) {
+        const signed = historyCases().listsV2.some((each: Json) => each.expected === whole);
+        invariant(signed, 'a list held that nobody signed');
+        invariant(whole === byOne, 'a list held by its lattice half alone');
+    } else invariant(half !== null || byOne === null, 'a list without its half was refused');
+    return ok(whole);
+}
+
+async function mixedRecord(value: Doc): Promise<Verdict | undefined> {
+    const cases = filesV4Cases();
+    const { row, trust } = value;
+    if (!isObject(row) || !isObject(row.signed) || !isObject(row.origin)) return undefined;
+    const { signed, origin } = row;
+    // Null where it says so, and no case where it isn't there.
+    const said = (of: Doc, name: string) =>
+        of[name] === undefined ? undefined : nullable(of, name, bytesOfText);
+    const envelope = bytes(signed, 'envelope');
+    const parts = { metadata: metadataStatementOf, version: versionStatementOf };
+    const record = text(signed, 'record');
+    if (!envelope || (record !== 'metadata' && record !== 'version')) return undefined;
+    const statement = parts[record](signed.statement);
+    const stored = record === 'version' ? storedBytes(signed) : 'unread';
+    if (!statement || !stored) return undefined;
+    const half = halfOf(row, (proof) => {
+        const at = cases.latticeSignatures[number(proof, 'signature') ?? -1];
+        return at && decode(at);
+    });
+    const served = all({
+        keyEpoch: number(row, 'keyEpoch'),
+        signature: said(row, 'signature'),
+        origin: all({
+            envelope: bytes(origin, 'envelope'),
+            signerId: optionalText(origin, 'signerId'),
+            signature: bytes(origin, 'signature'),
+            keyEnvelope: bytes(origin, 'keyEnvelope'),
+        }),
+        proof: half,
+    });
+    const nodeKey = said(value, 'nodeKey');
+    if (!served || nodeKey === undefined) return undefined;
+    const keys = (name: unknown) => {
+        if (typeof name !== 'string' || !Object.hasOwn(cases.keys, name)) return undefined;
+        const { writer, signingPublicKey, mlDsaPublicKey } = cases.keys[name];
+        return {
+            writer,
+            signingPublicKey: decode(signingPublicKey),
+            mlDsaPublicKey: decode(mlDsaPublicKey),
+        };
+    };
+    const trusted = (of: unknown): TrustedWriter | null | undefined => {
+        if (of === null) return null;
+        if (!isObject(of) || !Array.isArray(of.retired) || typeof of.seen !== 'boolean')
+            return undefined;
+        const [current, retired] = [keys(of.current), of.retired.map(keys)];
+        if (!current || retired.includes(undefined)) return undefined;
+        return { current, retired: retired as TrustedWriter['retired'], seen: of.seen };
+    };
+    let by: Parameters<typeof mixedIntegrity>[2] = null;
+    if (trust !== null) {
+        if (!isObject(trust)) return undefined;
+        const [rekeyer, writer] = [trusted(trust.rekeyer), trusted(trust.origin)];
+        if (rekeyer === undefined || writer === undefined) return undefined;
+        by = {
+            rekeyer: rekeyer && {
+                current: rekeyer.current.signingPublicKey,
+                retired: rekeyer.retired.map((each) => each.signingPublicKey),
+                seen: rekeyer.seen,
+            },
+            origin: writer,
+        };
+    }
+    const locked = { record, statement, envelope, bytes: stored } as SignedRecord;
+    const found = await mixedIntegrity({ ...served, signed: locked }, nodeKey, by);
+    if (found.bound !== true)
+        invariant(
+            ['unchecked', 'newer-app', 'bad-signature'].includes(found.origin),
+            'a writer is named for a record that isn’t bound to theirs',
+        );
+    if (!nodeKey || !by)
+        invariant(
+            ['unchecked', 'newer-app'].includes(found.rekeyer) && found.origin === found.rekeyer,
+            'a verdict on nothing',
+        );
+    invariant(found.origin !== 'by-link', 'a link’s record is vouched for by nobody');
+    return ok(found);
 }
 
 /*

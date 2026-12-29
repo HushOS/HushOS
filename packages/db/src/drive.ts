@@ -30,6 +30,7 @@ import {
     familySharing,
     inFamily,
     isRekeyDue,
+    linkMaker,
     makerOf,
     mayEnd,
     rekeyDue,
@@ -994,7 +995,7 @@ export type VersionRow = {
     readyAt: Date | null;
 };
 
-/* A signer column as the view it is served as; a deleted account's is already null. */
+/* A signer column as the view it is served as. In a family's folder it may name an account that is gone. */
 export function signerOf(id: string | null | undefined): Signer | null {
     return id ? { id } : null;
 }
@@ -1252,7 +1253,7 @@ export async function broughtByLink(tx: Pick<Tx, 'select'>, nodeIds: string[]) {
 }
 
 /* A node's name and its version's record as they are about to be stored, as both versions of a signature have them. */
-function metadataSigned(
+export function metadataSigned(
     workspaceId: string,
     nodeId: string,
     kind: NodeKind,
@@ -1348,8 +1349,8 @@ export type CreateRootInput = {
     id: string;
     envelopes: NodeEnvelopes;
     halves?: RequestHalves;
-    /* With a member list, whose request goes again byte for byte (checkRecords). */
-    resent?: boolean;
+    /* With a member list, whose request goes again byte for byte: the key it is signed with (signingAccount). */
+    listKey?: Buffer;
 };
 export async function createRoot(input: CreateRootInput) {
     return db.transaction((tx) => createRootIn(tx, input));
@@ -1367,8 +1368,8 @@ export async function createRootIn(tx: Tx, input: CreateRootInput) {
     if (!(await epochWasAllocated(tx, input.workspaceId, input.envelopes.keyEpoch)))
         return { status: 'stale' as const };
     const record = metadataSigned(input.workspaceId, input.id, 'folder', 1, input.envelopes);
-    const { halves, resent } = input;
-    const [name] = (await checkRecords(tx, input.userId, [record], halves, { resent })) ?? [];
+    const { halves, listKey } = input;
+    const [name] = (await checkRecords(tx, input.userId, [record], halves, listKey)) ?? [];
     if (!name) return { status: 'bad-signature' as const };
     const changeSeq = await nextChangeSeq(tx, input.workspaceId);
     const [metadataSignature] = await keepSignatures(tx, [name]);
@@ -4913,6 +4914,13 @@ export async function listVersions(workspaceId: string, nodeId: string, asking?:
     });
 }
 
+/*
+ * Whether somebody with this access to a file is told of its earlier versions: where the server keeps past keys, not who
+ * may only view it.
+ */
+export const seesEarlier = (access: Access | null, pastKeys: boolean) =>
+    !pastKeys || (access !== null && atLeast(access.role, 'editor'));
+
 /* How many versions a page of a file's history has. */
 export const HISTORY_PAGE = 50;
 /*
@@ -4925,8 +4933,13 @@ export async function listHistory(input: {
     userId: string;
     after: string | null;
     pastKeys: boolean;
+    /*
+     * The app keeps a key's list from the page that first has a version under it, and needs it no more after that:
+     * it has 32 bytes for each version there was, on every page the same.
+     */
+    listsOnce?: boolean;
 }) {
-    const { workspaceId, nodeId, userId, after, pastKeys } = input;
+    const { workspaceId, nodeId, userId, after, pastKeys, listsOnce = false } = input;
     return db.transaction(async (tx) => {
         const chain = await walk(tx, nodeId);
         if (
@@ -4940,7 +4953,8 @@ export async function listHistory(input: {
         const access = await accessFor(tx, userId, chain);
         if (!holder && !access) return null;
         const writes = holder || (access !== null && atLeast(access.role, 'editor'));
-        const whole = writes || !pastKeys;
+        const whole = holder || seesEarlier(access, pastKeys);
+        const cursor = sql`select l.ready_at, l.id from file_versions l where l.id = ${after} and l.node_id = ${nodeId}`;
         const rows = await tx
             .select({
                 version: versionColumns,
@@ -4961,15 +4975,28 @@ export async function listHistory(input: {
                     eq(fileVersions.status, 'ready'),
                     whole ? undefined : isNull(fileVersions.supersededAt),
                     after
-                        ? sql`(${fileVersions.readyAt}, ${fileVersions.id}) < (
-                              select l.ready_at, l.id from file_versions l
-                              where l.id = ${after} and l.node_id = ${nodeId})`
+                        ? sql`(${fileVersions.readyAt}, ${fileVersions.id}) < (${cursor})`
                         : undefined,
                 ),
             )
             .orderBy(desc(fileVersions.readyAt), desc(fileVersions.id))
             .limit(HISTORY_PAGE + 1);
         const page = rows.slice(0, HISTORY_PAGE);
+        const keyIds = page.flatMap((row) => (row.keyId ? [row.keyId] : []));
+        const listed =
+            after && listsOnce && keyIds.length
+                ? await tx
+                      .selectDistinct({ keyId: fileVersions.keyId })
+                      .from(fileVersions)
+                      .where(
+                          and(
+                              eq(fileVersions.nodeId, nodeId),
+                              eq(fileVersions.status, 'ready'),
+                              inArray(fileVersions.keyId, keyIds),
+                              sql`(${fileVersions.readyAt}, ${fileVersions.id}) >= (${cursor})`,
+                          ),
+                      )
+                : [];
         const [node] = await tx
             .select({ currentVersionId: driveNodes.currentVersionId })
             .from(driveNodes)
@@ -4987,7 +5014,8 @@ export async function listHistory(input: {
             pastKeys: await pastKeysOf(
                 tx,
                 nodeId,
-                page.flatMap((row) => (row.keyId ? [row.keyId] : [])),
+                keyIds,
+                listed.flatMap((row) => (row.keyId ? [row.keyId] : [])),
             ),
             nextCursor: rows.length > HISTORY_PAGE ? page.at(-1)!.version.id : null,
             /* Every version there is, on this page and the others; not where a viewer is told of the present one only. */
@@ -6644,20 +6672,19 @@ export async function authorizeVersions(userId: string, workspaceId: string, ver
                     eq(fileVersions.workspaceId, workspaceId),
                 ),
             );
-        const allowed = new Set<string>();
-        const byNode = new Map<string, Access | null>();
-        for (const row of rows) {
-            if (!byNode.has(row.nodeId)) {
-                const chain = await walk(tx, row.nodeId);
-                byNode.set(
-                    row.nodeId,
-                    chain && !chain.purged ? await accessFor(tx, userId, chain) : null,
-                );
-            }
-            if (byNode.get(row.nodeId)) allowed.add(row.id);
-        }
-        return allowed;
+        const access = await accessByNode(tx, userId, rows);
+        return new Set(rows.flatMap((row) => (access.get(row.nodeId) ? [row.id] : [])));
     });
+}
+/* What the caller may do with the item each of these rows is of, by the item's id. */
+export async function accessByNode(tx: Tx, userId: string, rows: readonly { nodeId: string }[]) {
+    const byNode = new Map<string, Access | null>();
+    for (const { nodeId } of rows) {
+        if (byNode.has(nodeId)) continue;
+        const chain = await walk(tx, nodeId);
+        byNode.set(nodeId, chain && !chain.purged ? await accessFor(tx, userId, chain) : null);
+    }
+    return byNode;
 }
 
 /* Whether the caller may draw key epochs in a workspace they are not a member of: any live editor share. */
@@ -6830,7 +6857,7 @@ const familySharingRefused = { status: 'family-sharing' as const };
  * rotation), instead of revoking the new grant as one it did not re-seal
  * (rotateNodeIn). Devices re-read the node, as for any change to it.
  */
-async function sealedOnNode(tx: Tx, nodeId: string, changeSeq: number) {
+export async function sealedOnNode(tx: Tx, nodeId: string, changeSeq: number) {
     await tx.update(driveNodes).set({ changeSeq }).where(eq(driveNodes.id, nodeId));
 }
 
@@ -6843,7 +6870,7 @@ async function sealedOnNode(tx: Tx, nodeId: string, changeSeq: number) {
  * still stands. The phone apps up to 1.15.0 name none; required
  * once the released apps all do.
  */
-function asSeen(chain: Walk, changeSeq: number | undefined) {
+export function asSeen(chain: Walk, changeSeq: number | undefined) {
     return changeSeq === undefined || Number(chain.node.change_seq) === changeSeq;
 }
 
@@ -6856,7 +6883,7 @@ function asSeen(chain: Walk, changeSeq: number | undefined) {
  * (nextChangeSeq), which every published version and every restore takes too, so nothing can land
  * between this check and the grant.
  */
-async function versionMoved(tx: Tx, nodeId: string, expected: string | null | undefined) {
+export async function versionMoved(tx: Tx, nodeId: string, expected: string | null | undefined) {
     if (!expected) return null;
     const [row] = await tx
         .select({ currentVersionId: driveNodes.currentVersionId })
@@ -6997,7 +7024,7 @@ export async function createShare(input: CreateShare) {
  * key change on a device that doesn't know its kind (rotations.ts, knownLinkRoles). It opens for
  * nobody until it is sealed again, or the key change would not have shut its visitors out.
  */
-function linkOpens() {
+export function linkOpens() {
     return and(
         isNull(driveLinks.revokedAt),
         or(isNull(driveLinks.expiresAt), gt(driveLinks.expiresAt, new Date())),
@@ -7055,7 +7082,7 @@ export async function listNodeShares(workspaceId: string, nodeId: string) {
         .orderBy(asc(driveShares.createdAt));
 }
 
-const formerSealerColumns = {
+export const formerSealerColumns = {
     id: driveFormerSealers.userId,
     keyVersion: driveFormerSealers.keyVersion,
     identityVersion: driveFormerSealers.version,
@@ -7492,6 +7519,8 @@ export async function createLink(input: CreateLink) {
 
 const linkColumns = {
     id: driveLinks.id,
+    role: driveLinks.role,
+    generation: driveLinks.generation,
     workspaceId: driveLinks.workspaceId,
     nodeId: driveLinks.nodeId,
     keyEpoch: driveLinks.keyEpoch,
@@ -7511,10 +7540,15 @@ const linkColumns = {
  * The same for whoever may be its maker, with who that is and the maker's private note: the service
  * hands the note to them alone. A visitor's read (resolveLink) takes linkColumns, without it.
  */
-const managedLinkColumns = {
+export const managedLinkColumns = {
     ...linkColumns,
-    sharedById: makerOf(driveLinks),
+    sharedById: linkMaker,
     noteEnvelope: driveLinks.noteEnvelope,
+    writerRecord: driveLinks.writerRecord,
+    writerRecordKeyVersion: driveLinks.writerRecordKeyVersion,
+    spaceLimit: driveLinks.spaceLimit,
+    choice: driveLinks.choice,
+    choiceSince: driveLinks.choiceSince,
 };
 
 /* The owner's view of a node's links: live ones, never the token, which was shown once. */
@@ -7539,7 +7573,7 @@ export async function listLinksByGranter(userId: string) {
             .from(driveLinks)
             .where(
                 and(
-                    eq(makerOf(driveLinks), userId),
+                    eq(linkMaker, userId),
                     isNull(driveLinks.revokedAt),
                     // A family link outlives a maker who left, but its use is no longer theirs to see.
                     grantedByMember(userId, driveLinks.workspaceId),
@@ -7573,6 +7607,8 @@ export async function updateLink(input: {
     expiresAt?: Date | null;
     /* Null for none; absent, it stays as it is. */
     noteEnvelope?: Buffer | null;
+    /* Only an edit link's, in bytes; null for no limit of its own. */
+    spaceLimit?: bigint | null;
     /* Who asks: in a family folder, the link's maker or a manager (docs/family-sharing-design.md 4). */
     userId: string;
 }) {
@@ -7593,9 +7629,11 @@ export async function updateLink(input: {
             .select({
                 id: driveLinks.id,
                 nodeId: driveLinks.nodeId,
-                maker: makerOf(driveLinks),
+                maker: linkMaker,
                 keyEpoch: driveLinks.keyEpoch,
                 recorded: sql<boolean>`${driveLinks.record} is not null`,
+                role: driveLinks.role,
+                expiresAt: driveLinks.expiresAt,
             })
             .from(driveLinks)
             .where(
@@ -7607,6 +7645,9 @@ export async function updateLink(input: {
             )
             .for('update');
         if (!link) return { status: 'not-found' as const };
+        const edits = link.role === 'editor';
+        // One that lets people edit ends at its end date, for good (endExpiredEditLinks).
+        if (edits && link.expiresAt! <= new Date()) return { status: 'not-found' as const };
         // A family link from before records takes no new seal or expiry; one with a record keeps
         // its password and expiry as a link in My files does, changed by its maker or a manager.
         if ((await inGroupArea(tx, input.workspaceId)) && !link.recorded)
@@ -7615,10 +7656,15 @@ export async function updateLink(input: {
             return { status: 'forbidden' as const };
         if (input.noteEnvelope !== undefined && link.maker !== input.userId)
             return { status: 'forbidden' as const };
+        // Its password goes with keys of its own (changeEditLink), and it always has an end date. An app
+        // that knows only view links sends both.
+        if (edits ? input.seal || input.expiresAt === null : input.spaceLimit !== undefined)
+            return { status: 'other-kind' as const };
         const chain = await walk(tx, link.nodeId);
         if (!chain || chain.purged) return { status: 'not-found' as const };
         // The note is under none of the item's keys, so neither its state nor its epoch holds it up.
-        const nothing = !input.seal && input.expiresAt === undefined;
+        const nothing =
+            !input.seal && input.expiresAt === undefined && input.spaceLimit === undefined;
         const noteAlone = nothing && input.noteEnvelope !== undefined;
         if (!noteAlone && (await inFrozen(tx, link.nodeId))) return { status: 'frozen' as const };
         // Every app names the epoch the link is sealed under, as it was served. A link a key change
@@ -7645,6 +7691,7 @@ export async function updateLink(input: {
                 ...(input.seal ? { kdfVersion: LINK_KDF_VERSION } : {}),
                 ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
                 ...(input.noteEnvelope !== undefined ? { noteEnvelope: input.noteEnvelope } : {}),
+                ...(input.spaceLimit !== undefined ? { spaceLimit: input.spaceLimit } : {}),
             })
             .where(eq(driveLinks.id, link.id))
             .returning(managedLinkColumns);
@@ -7652,15 +7699,19 @@ export async function updateLink(input: {
     });
 }
 
-/* A link stopped, by whom revokeShare says may; a family link from before records marks the area due. */
+/*
+ * A link stopped, by whom revokeShare says may; a family link from before records marks the area due. The
+ * item of one that let people edit is owed new keys in My files too: whoever wrote through it knows its key.
+ */
 export async function revokeLink(workspaceId: string, linkId: string, userId: string) {
     return db.transaction(async (tx) => {
         const workspace = await lockForRevocation(tx, workspaceId);
         if (!workspace) return null;
         const [link] = await tx
             .select({
-                maker: makerOf(driveLinks),
+                maker: linkMaker,
                 recorded: sql<boolean>`${driveLinks.record} is not null`,
+                role: driveLinks.role,
                 revokedAt: driveLinks.revokedAt,
             })
             .from(driveLinks)
@@ -7681,7 +7732,8 @@ export async function revokeLink(workspaceId: string, linkId: string, userId: st
             )
             .returning({ id: driveLinks.id, nodeId: driveLinks.nodeId });
         if (row && !link.recorded) await rotationDueAfterRevocation(tx, workspace, workspaceId);
-        if (row && link.recorded) await rekeyDue(tx, [{ workspaceId, nodeId: row.nodeId }]);
+        if (row && (link.recorded || link.role === 'editor'))
+            await rekeyDue(tx, [{ workspaceId, nodeId: row.nodeId }]);
         return row ?? null;
     });
 }
@@ -7754,25 +7806,30 @@ export async function authorizeLink(tokenHash: Buffer, nodeId: string) {
     });
 }
 
-/* The subset of `versionIds` inside a live link's subtree. */
+/* The subset of `versionIds` inside a live link's subtree, and the item the link is on. */
 export async function authorizeLinkVersions(tokenHash: Buffer, versionIds: string[]) {
-    if (!versionIds.length) return { workspaceId: null, allowed: new Set<string>() };
+    if (!versionIds.length)
+        return { workspaceId: null, linkedId: null, allowed: new Set<string>() };
     const rows = await db
         .select({ id: fileVersions.id, nodeId: fileVersions.nodeId })
         .from(fileVersions)
         .where(inArray(fileVersions.id, versionIds));
     const allowed = new Set<string>();
     let workspaceId: string | null = null;
+    let linkedId: string | null = null;
     const byNode = new Map<string, boolean>();
     for (const row of rows) {
         if (!byNode.has(row.nodeId)) {
             const access = await authorizeLink(tokenHash, row.nodeId);
             byNode.set(row.nodeId, access !== null);
-            if (access) workspaceId = access.workspaceId;
+            if (access) {
+                workspaceId = access.workspaceId;
+                linkedId = access.boundary;
+            }
         }
         if (byNode.get(row.nodeId)) allowed.add(row.id);
     }
-    return { workspaceId, allowed };
+    return { workspaceId, linkedId, allowed };
 }
 
 /* ------------------------------------------------------------------------- */
@@ -8071,7 +8128,7 @@ export async function getWorkspaceDocument(workspaceId: string, kind: string) {
         );
     return (row as DocumentRow | undefined) ?? null;
 }
-export async function putWorkspaceDocument(input: {
+export type PutDocument = {
     workspaceId: string;
     kind: string;
     version: number; // the version the client saw; 0 for none
@@ -8092,95 +8149,98 @@ export async function putWorkspaceDocument(input: {
     limits: { kinds: number; bytes: number };
     /* A kind only a personal drive keeps (PERSONAL_DOCUMENT_KINDS): refused in a group area. */
     personalOnly?: boolean;
-}) {
-    return db.transaction(async (tx) => {
-        /*
-         * The workspace's row first, as every Drive write and a roster's area lock take it:
-         * writes to its documents queue here, so two cannot both pass the limits below, and a
-         * roster that re-seals them (lockAreas, then the rows) sees each write whole or not.
-         */
-        const [workspace] = await tx
-            .select({
-                groupId: workspaces.groupId,
-                workspaceKeyVersion: workspaces.workspaceKeyVersion,
-            })
-            .from(workspaces)
-            .where(eq(workspaces.id, input.workspaceId))
-            .for('no key update');
-        if (!workspace) throw new Error('Workspace not found.');
-        if (input.writer)
-            await requireStillWriter(tx, input.workspaceId, input.writer, workspace.groupId);
-        if (workspace.groupId && input.personalOnly) return { status: 'personal-only' as const };
-        if (workspace.groupId && input.keyVersion !== workspace.workspaceKeyVersion)
-            return {
-                status: 'key-changed' as const,
-                keyVersion: workspace.workspaceKeyVersion,
-            };
-        const columns = {
+};
+export async function putWorkspaceDocument(input: PutDocument) {
+    return db.transaction((tx) => putDocumentIn(tx, input));
+}
+/* The same in the caller's transaction, for a document that goes with something else or not at all (edit-links.ts). */
+export async function putDocumentIn(tx: Tx, input: PutDocument) {
+    /*
+     * The workspace's row first, as every Drive write and a roster's area lock take it:
+     * writes to its documents queue here, so two cannot both pass the limits below, and a
+     * roster that re-seals them (lockAreas, then the rows) sees each write whole or not.
+     */
+    const [workspace] = await tx
+        .select({
+            groupId: workspaces.groupId,
+            workspaceKeyVersion: workspaces.workspaceKeyVersion,
+        })
+        .from(workspaces)
+        .where(eq(workspaces.id, input.workspaceId))
+        .for('no key update');
+    if (!workspace) throw new Error('Workspace not found.');
+    if (input.writer)
+        await requireStillWriter(tx, input.workspaceId, input.writer, workspace.groupId);
+    if (workspace.groupId && input.personalOnly) return { status: 'personal-only' as const };
+    if (workspace.groupId && input.keyVersion !== workspace.workspaceKeyVersion)
+        return {
+            status: 'key-changed' as const,
+            keyVersion: workspace.workspaceKeyVersion,
+        };
+    const columns = {
+        kind: workspaceDocuments.kind,
+        version: workspaceDocuments.version,
+        envelope: workspaceDocuments.envelope,
+        envelopeSuite: workspaceDocuments.envelopeSuite,
+        updatedAt: workspaceDocuments.updatedAt,
+    };
+    const held = await tx
+        .select({
             kind: workspaceDocuments.kind,
             version: workspaceDocuments.version,
-            envelope: workspaceDocuments.envelope,
-            envelopeSuite: workspaceDocuments.envelopeSuite,
-            updatedAt: workspaceDocuments.updatedAt,
-        };
-        const held = await tx
-            .select({
-                kind: workspaceDocuments.kind,
-                version: workspaceDocuments.version,
-                bytes: sql<number>`octet_length(${workspaceDocuments.envelope})`.mapWith(Number),
+            bytes: sql<number>`octet_length(${workspaceDocuments.envelope})`.mapWith(Number),
+        })
+        .from(workspaceDocuments)
+        .where(eq(workspaceDocuments.workspaceId, input.workspaceId));
+    const mine = held.find((row) => row.kind === input.kind);
+    // A stale write is answered stale first: the client merges, and only then meets a limit.
+    if ((mine?.version ?? 0) === input.version) {
+        if (!mine && held.length >= input.limits.kinds)
+            return { status: 'limit' as const, limit: 'kinds' as const };
+        const others = held
+            .filter((row) => row.kind !== input.kind)
+            .reduce((sum, row) => sum + row.bytes, 0);
+        if (others + input.envelope.length > input.limits.bytes)
+            return { status: 'limit' as const, limit: 'bytes' as const };
+    }
+    if (input.version === 0) {
+        const [inserted] = await tx
+            .insert(workspaceDocuments)
+            .values({
+                workspaceId: input.workspaceId,
+                kind: input.kind,
+                version: 1,
+                envelope: input.envelope,
             })
-            .from(workspaceDocuments)
-            .where(eq(workspaceDocuments.workspaceId, input.workspaceId));
-        const mine = held.find((row) => row.kind === input.kind);
-        // A stale write is answered stale first: the client merges, and only then meets a limit.
-        if ((mine?.version ?? 0) === input.version) {
-            if (!mine && held.length >= input.limits.kinds)
-                return { status: 'limit' as const, limit: 'kinds' as const };
-            const others = held
-                .filter((row) => row.kind !== input.kind)
-                .reduce((sum, row) => sum + row.bytes, 0);
-            if (others + input.envelope.length > input.limits.bytes)
-                return { status: 'limit' as const, limit: 'bytes' as const };
-        }
-        if (input.version === 0) {
-            const [inserted] = await tx
-                .insert(workspaceDocuments)
-                .values({
-                    workspaceId: input.workspaceId,
-                    kind: input.kind,
-                    version: 1,
-                    envelope: input.envelope,
-                })
-                .onConflictDoNothing()
-                .returning(columns);
-            if (inserted) return { status: 'ok' as const, document: inserted as DocumentRow };
-        } else {
-            const [updated] = await tx
-                .update(workspaceDocuments)
-                .set({
-                    version: input.version + 1,
-                    envelope: input.envelope,
-                    updatedAt: new Date(),
-                })
-                .where(
-                    and(
-                        eq(workspaceDocuments.workspaceId, input.workspaceId),
-                        eq(workspaceDocuments.kind, input.kind),
-                        eq(workspaceDocuments.version, input.version),
-                    ),
-                )
-                .returning(columns);
-            if (updated) return { status: 'ok' as const, document: updated as DocumentRow };
-        }
-        const [current] = await tx
-            .select(columns)
-            .from(workspaceDocuments)
+            .onConflictDoNothing()
+            .returning(columns);
+        if (inserted) return { status: 'ok' as const, document: inserted as DocumentRow };
+    } else {
+        const [updated] = await tx
+            .update(workspaceDocuments)
+            .set({
+                version: input.version + 1,
+                envelope: input.envelope,
+                updatedAt: new Date(),
+            })
             .where(
                 and(
                     eq(workspaceDocuments.workspaceId, input.workspaceId),
                     eq(workspaceDocuments.kind, input.kind),
+                    eq(workspaceDocuments.version, input.version),
                 ),
-            );
-        return { status: 'stale' as const, document: (current as DocumentRow | undefined) ?? null };
-    });
+            )
+            .returning(columns);
+        if (updated) return { status: 'ok' as const, document: updated as DocumentRow };
+    }
+    const [current] = await tx
+        .select(columns)
+        .from(workspaceDocuments)
+        .where(
+            and(
+                eq(workspaceDocuments.workspaceId, input.workspaceId),
+                eq(workspaceDocuments.kind, input.kind),
+            ),
+        );
+    return { status: 'stale' as const, document: (current as DocumentRow | undefined) ?? null };
 }

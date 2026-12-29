@@ -50,6 +50,8 @@ extension OnFakeDrive {
     /* The feed's server, which hands back what the store was given as well. */
     final class Store: FeedServerProtocol {
         nonisolated(unsafe) static var fetched = 0
+        /* Every request of the phone, as it comes: the feed's and the store's too. */
+        nonisolated(unsafe) static var heard: @Sendable (URLRequest) -> Void = { _ in }
         /* What the store answers instead of the file. */
         nonisolated(unsafe) static var instead: (status: Int, bytes: Int)?
         /* How many bytes short its next answer comes: something on the way cut it. */
@@ -57,6 +59,7 @@ extension OnFakeDrive {
         /* Whether the next piece of this version comes spoiled. */
         nonisolated(unsafe) static var spoils: (String) -> Bool = { _ in false }
         override func startLoading() {
+            Self.heard(request)
             let parts = (request.url?.path ?? "").split(separator: "/").map(String.init)
             guard request.httpMethod == "GET", parts.first == "objects", let server = FakeDrive.current else { return super.startLoading() }
             Self.fetched += 1

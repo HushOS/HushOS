@@ -1,5 +1,5 @@
 import type { WorkspaceKeyEnvelope } from '@hushos/crypto';
-import type { UpgradeLink } from '@hushos/crypto/identity-v3';
+import type { ServedLink, UpgradeLink } from '@hushos/crypto/identity-v3';
 import type { Made } from '@hushos/crypto/made';
 import type { Ring } from '@hushos/crypto/ring';
 import type { Capabilities, DriveErrorCode } from './protocol';
@@ -546,6 +546,11 @@ export type RotationWorkNode = NodeView & {
      * file then, and `versions` has the present one and the ones whose key isn't named. Absent, all are sealed again.
      */
     history?: PastWork & {
+        /*
+         * The version of a list that the lines and digests of `open` are of (listedVersion), here and in `before`: 2
+         * for an account on version 3 keys, whose lists are. Absent: 1. One that is there says its own by its signature.
+         */
+        list?: 2;
         unnamed: string[];
         /* Of a file this change gave a key already: what it had before, and the epoch its key had. */
         before?: PastWork & { keyEpoch: number };
@@ -932,8 +937,11 @@ export type HistoryPage = {
         keyId: string;
         keyEnvelope: string | null;
         keyEpoch: number;
-        /* The digests of the versions there were when the key ended, and who signed for them. */
-        listed: string;
+        /*
+         * The digests of the versions there were when the key ended, and who signed for them. Null where an earlier
+         * page had it, for whoever asks for each list once: the same one, by the same signature.
+         */
+        listed: string | null;
         signer: Signer & { keyVersion: number };
         signature: string;
     }[];
@@ -1036,6 +1044,15 @@ export type ServedIdentity = {
     /* The link that brought them to these keys, while an upgrade did (docs/identity-v3-design.md 2). */
     upgrade?: { kind: 'upgrade' } & UpgradeLink;
 };
+/*
+ * The public keys of people who deleted their account and whom some records still name, each person once, with every
+ * link between the keys they had (docs/identity-v3-design.md 4). Asked by the records, up to
+ * MAX_FORMER_WRITER_RECORDS. The server vouches for none of it: a reader holds the keys to the family's member list,
+ * or to a pin of their own.
+ */
+export type FormerWriters = {
+    people: (Omit<ServedIdentity, 'upgrade'> & { id: string; links: ServedLink[] })[];
+};
 /* A share received: the node as a root of its own, and the granter's key to check against a pin. */
 export type SharedWithMeView = {
     id: string;
@@ -1088,6 +1105,108 @@ export type LinkView = {
     recordDigest?: string | null;
     /* In a family folder, the record itself: what a client takes it off the folder's list by. */
     record?: ShareRecordView | null;
+    /* How many pairs of keys it has written with; absent on a link that never let anybody edit. */
+    generation?: number;
+    /* Only of one that lets people edit now. */
+    edit?: {
+        /* What opens the link again (@hushos/crypto/link-writer): the maker's in My files, the family's there. */
+        writerRecord: string;
+        /* The version of the folder's key the family's is under; null in My files. */
+        writerRecordKeyVersion: number | null;
+        /* Bytes, as a decimal string; null for no limit of the link's own. */
+        spaceLimit: string | null;
+        choice?: LinkChoiceView;
+    };
+};
+/*
+ * What a family's managers have to choose for a link because somebody who knew its address went: a new
+ * address, to keep it, or to turn it off. After a removal it only shows until then. `since` names the
+ * choice when a manager keeps the link. A refusal to let a view link edit may say 'old' (DriveErrorCode
+ * 'choice-owed'): it is from before departures were noted, and takes a new address.
+ */
+export type LinkChoiceView = { after: 'left' | 'removed'; since: string };
+/* In a family folder: the link's record, and the folder's list with it on, sealed under `keyVersion` of its key. */
+export type FamilyLinkInput = {
+    record: ShareRecordView;
+    list: { version: number; envelope: string };
+    keyVersion: number;
+};
+/*
+ * One generation of a link that lets people edit (docs/editable-links-design.md 18): its public keys, who
+ * says they are the link's (`word` in My files, `family` in a family folder), what opens the link again,
+ * and the link itself sealed for them.
+ */
+export type LinkGenerationInput = {
+    signingPublicKey: string;
+    mlDsaPublicKey: string;
+    word?: string;
+    family?: FamilyLinkInput;
+    writerRecord: string;
+    linkEnvelope: string;
+    linkSalt: string;
+    hasPassword: boolean;
+};
+export type EditLinkInput = LinkGenerationInput & {
+    linkId: string;
+    linkIdSeed: string;
+    token: string;
+    keyEpoch: number;
+    changeSeq?: number;
+    expectedVersionId?: string;
+    expiresAt: string;
+    spaceLimit: string | null;
+};
+/* The next generation: with `token` at a new address, which only a family's manager gives. */
+export type EditLinkChange = LinkGenerationInput & {
+    /* What the link was when this was made for it: `viewer` lets people edit from now on. Another by now: `stale`. */
+    from: 'viewer' | 'editor';
+    /* The one it was changed from, 0 for a link that never let anybody edit. */
+    generation: number;
+    keyEpoch: number;
+    token?: string;
+    expiresAt?: string;
+    spaceLimit?: string | null;
+};
+export type ViewLinkChange = {
+    generation: number;
+    keyEpoch: number;
+    /* The secret under the item's key, as every view link's. */
+    secretEnvelope: string;
+    family?: FamilyLinkInput;
+};
+/*
+ * An edit link sealed again at the generation it is at, for its item's present key: `linkEnvelope` for one a
+ * key change left behind, `word` in My files, `writerRecord` with the version of the folder's key it is
+ * under, null in My files.
+ */
+export type ResealedLink = {
+    linkEnvelope?: string;
+    word?: string;
+    writerRecord?: { envelope: string; keyVersion: number | null };
+};
+export type LinkSealInput = ResealedLink & { generation: number; keyEpoch: number };
+export type LinkWritersInput = {
+    workspaceId: string;
+    /* An item the caller can open, of the drive the links are in. */
+    nodeId: string;
+    writers: { linkId: string; generation: number }[];
+};
+export type LinkWriterView = {
+    linkId: string;
+    generation: number;
+    /* What the link is on, or was. */
+    nodeId: string;
+    signingPublicKey: string;
+    mlDsaPublicKey: string;
+    word: {
+        keyEpoch: number;
+        granterUserId: string;
+        granterKeyVersion: number;
+        signature: string;
+    } | null;
+    record: ShareRecordView | null;
+    /* The last key of the linked item the generation went with, so far while it goes on. */
+    lastKeyEpoch: number | null;
 };
 /*
  * A link that lets whoever has it add files to a folder (docs/editable-links-design.md 3). Every
@@ -1555,7 +1674,13 @@ export interface DriveApi {
     copy(workspaceId: string, sourceNodeId: string, input: CopyInput): Promise<{ node: NodeView }>;
     versions(workspaceId: string, nodeId: string): Promise<{ versions: VersionListView[] }>;
     restoreVersion(workspaceId: string, versionId: string): Promise<{ node: NodeView }>;
-    history(workspaceId: string, nodeId: string, after?: string | null): Promise<HistoryPage>;
+    /* `listsOnce`: a past key's list only on the first page that has a version under it. */
+    history(
+        workspaceId: string,
+        nodeId: string,
+        after?: string | null,
+        listsOnce?: boolean,
+    ): Promise<HistoryPage>;
     /* Up to 200 files, each answered for itself; a file at most once. */
     restoreVersions(
         workspaceId: string,

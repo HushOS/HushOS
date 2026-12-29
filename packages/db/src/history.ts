@@ -1,9 +1,16 @@
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import type { Tx } from './drive';
 import { uuids } from './kept';
-import { keptV1, type KeptSignature } from './record-signatures';
-import { accountIdentities, driveHistoryKeys, fileVersions } from './schema';
-import { digest, historyListStatement, listedVersion, verifySignature } from './signatures';
+import {
+    checkedList,
+    recordSignature,
+    signedByLink,
+    type Checked,
+    type KeptSignature,
+    type SigningAccount,
+} from './record-signatures';
+import { driveHistoryKeys, fileVersions } from './schema';
+import { digest, historyListStatement, listedVersion } from './signatures';
 
 /*
  * A file's past keys in a key change (docs/version-history-design.md 4). The change seals the present version again
@@ -141,16 +148,30 @@ async function entriesOf(tx: Tx, nodeIds: readonly string[]) {
     return rows;
 }
 
-/* What is on the list of some versions: in the order of the bytes, so that everybody makes the same one. */
-export function listOf(versions: readonly Earlier[]) {
+/*
+ * Which version a list is, its lines with it: 2 from an account on version 3 keys. One that is there says so by its
+ * signature.
+ */
+type ListVersion = 1 | 2;
+const versionOfList = (signature: Buffer): ListVersion => (recordSignature(signature) ? 2 : 1);
+const byLink = (version: Earlier) => signedByLink(version.rekey_signature ?? version.signature);
+/*
+ * What is on the list of some versions: in the order of the bytes, so that everybody makes the same one. Without
+ * those a link signed on a list of version 1, which has no words for them and isn't taken where there are any
+ * (planRing).
+ */
+export function listOf(versions: readonly Earlier[], listVersion: ListVersion) {
     return Buffer.concat(
         versions
+            .filter((version) => listVersion === 2 || !byLink(version))
             .map((version) =>
-                listedVersion({
+                listedVersion(listVersion, {
                     versionId: version.id,
                     objectId: version.object_id,
                     contentSuite: version.content_suite,
                     contentKeyEnvelope: version.content_key_envelope,
+                    // Nothing stored so far has a root over its bytes (versionSigned in drive.ts).
+                    bytes: 'unread',
                     signerId: version.signer,
                     signature: version.signature,
                     rekeySignature: version.rekey_signature,
@@ -173,6 +194,8 @@ export type OpenKey = {
     listed: Buffer | null;
 };
 export type HistoryWork = {
+    /* The version of the lists `open` has the lines of, which the asker's keys sign; 1 if it isn't there. */
+    list?: 2;
     entries: {
         keyId: Buffer;
         keyEnvelope: Buffer | null;
@@ -233,40 +256,50 @@ function entryOf(
                     },
     };
 }
+/* The entries the work has of these files, and of one the running change gave a key already those of before it. */
+function entriesServed(
+    rows: readonly EntryRow[],
+    changed: Changed,
+    epochs: ReadonlyMap<string, number> = new Map(),
+) {
+    const from = endedBefore(changed);
+    return {
+        now: rows.map((row) => entryOf(row, epochs)),
+        before: rows
+            .filter((row) => changed.has(row.node_id) && from(row))
+            .map((row) => entryOf(row, epochs, true)),
+    };
+}
+/* Whoever signed a list that the work of these files has. */
+export async function listSigners(tx: Tx, nodeIds: readonly string[], changed: Changed) {
+    if (!nodeIds.length) return [];
+    const { now, before } = entriesServed(await entriesOf(tx, nodeIds), changed);
+    return [...now, ...before].flatMap(({ closed }) => (closed ? [closed.signerId] : []));
+}
 /* What a key change needs of these files besides their present versions, by file; nothing for one without a past. */
 export async function historyWork(
     tx: Tx,
     nodeIds: readonly string[],
+    listVersion: ListVersion,
     changed: Changed = new Map(),
 ) {
     const out = new Map<string, HistoryWork>();
     if (!nodeIds.length) return out;
     const entries = await entriesOf(tx, nodeIds);
-    const from = endedBefore(changed);
-    const versions = grouped(await earlierOf(tx, nodeIds, entries.filter(from)));
+    const versions = grouped(await earlierOf(tx, nodeIds, entries.filter(endedBefore(changed))));
     const rows = grouped(entries);
     const epochs = await epochsOf(tx, [...rows.keys()]);
     for (const nodeId of new Set([...rows.keys(), ...versions.keys()])) {
         const [own, earlier] = [rows.get(nodeId) ?? [], versions.get(nodeId) ?? []];
         const unnamed = earlier.filter((version) => !version.key_id).map((version) => version.id);
-        const now = pastOf(
-            own.map((row) => entryOf(row, epochs)),
-            earlier,
-        );
+        const { now, before } = entriesServed(own, changed, epochs);
         const keyEpoch = changed.get(nodeId);
         out.set(nodeId, {
-            ...now,
+            ...(listVersion === 2 ? { list: 2 } : {}),
+            ...pastOf(now, earlier, listVersion),
             unnamed,
             ...(keyEpoch !== undefined
-                ? {
-                      before: {
-                          keyEpoch,
-                          ...pastOf(
-                              own.filter(from).map((row) => entryOf(row, epochs, true)),
-                              earlier,
-                          ),
-                      },
-                  }
+                ? { before: { keyEpoch, ...pastOf(before, earlier, listVersion) } }
                 : {}),
         });
     }
@@ -283,14 +316,18 @@ export function grouped<Row extends { node_id: string }>(rows: readonly Row[]) {
     return out;
 }
 /* These entries, and the keys of the versions that have none, which no list closes. */
-function pastOf(entries: HistoryWork['entries'], versions: readonly Earlier[]) {
+function pastOf(
+    entries: HistoryWork['entries'],
+    versions: readonly Earlier[],
+    listVersion: ListVersion,
+) {
     const closed = new Set(entries.map((entry) => named(entry.keyId)));
     const under = underKeys(versions.filter(({ key_id }) => key_id && !closed.has(named(key_id))));
     // Also where a record of one is kept, as it is of every version a batch named the key of: a manager's device may
     // find that another key opens the version, or put its record back.
     const whole = versions.some((version) => version.key_id === null || version.replaced);
     const open = [...under.values()].map((each): OpenKey => {
-        const listed = listOf(each);
+        const listed = listOf(each, listVersion);
         return {
             keyId: each[0]!.key_id!,
             count: listed.length / LISTED_BYTES,
@@ -360,7 +397,12 @@ export async function pastPage(tx: Tx, nodeIds: readonly string[]) {
                     return {
                         ...entry,
                         ofEpoch: epochs.get(ofFile(entry)) ?? null,
-                        rest: waiting && listOf(waiting.filter((version) => !version.key_id_waits)),
+                        rest:
+                            waiting &&
+                            listOf(
+                                waiting.filter((version) => !version.key_id_waits),
+                                versionOfList(entry.signature),
+                            ),
                     };
                 }),
             kept: kept.filter((entry) => entry.node_id === id),
@@ -390,7 +432,8 @@ export type RingInput = {
 export type RingPlan = {
     input: RingInput;
     entries: { keyId: Buffer; keyEnvelope: Buffer | null; had: boolean }[];
-    closes: Map<string, { listed: Buffer; signature: KeptSignature }>;
+    /* By the past key's name. */
+    closes: Map<string, { listed: Buffer; signature: Checked }>;
     signerKeyVersion: number;
     /* Of a file given a key again: its entries are those of before the change. */
     fromBefore: boolean;
@@ -415,7 +458,7 @@ export async function planRing(
         /* The file's epoch before the batch. */
         keyEpoch: number;
         ring: RingInput;
-        signer: { userId: string; key: Uint8Array };
+        signer: SigningAccount;
         /* The owner of the drive, or someone who manages the family: what waits may be put right. */
         holder: boolean;
         /* The earlier versions the batch seals under the new key itself: under no key that ends. */
@@ -477,15 +520,8 @@ export async function planRing(
     if ([...under].some((key) => !sent.has(key))) return 'stale';
 
     if (!once(lists.map((each) => named(each.keyId)))) return 'stale';
-    const [identity] = lists.length
-        ? await tx
-              .select({ keyVersion: accountIdentities.keyVersion })
-              .from(accountIdentities)
-              .where(eq(accountIdentities.userId, signer.userId))
-        : [];
-    // As for a signature that doesn't hold: the account has no keys that could have made one.
-    if (lists.length && !identity) return 'bad-signature';
-    const signerKeyVersion = identity?.keyVersion ?? 0;
+    const signerKeyVersion = signer.keyVersion;
+    const listVersion = signer.whole ? 2 : 1;
     const closes: RingPlan['closes'] = new Map();
     for (const { keyId, signature } of lists) {
         const key = named(keyId);
@@ -496,17 +532,24 @@ export async function planRing(
         const anew = row && input.since !== null && sealedBefore(row) > input.since;
         if (row && !row.waits && !anew) return 'stale';
         if (row && !holder) return 'unsupported';
-        const listed = listOf(there);
-        const statement = historyListStatement({
+        // It waits for somebody on version 3 keys.
+        if (listVersion === 1 && there.some(byLink)) return 'unsupported';
+        const listed = listOf(there, listVersion);
+        const list = {
             workspaceId,
             nodeId,
             keyId,
             signerId: signer.userId,
             signerKeyVersion,
             listed,
-        });
-        if (!verifySignature(signer.key, statement, signature)) return 'bad-signature';
-        closes.set(key, { listed, signature: keptV1(signature) });
+        };
+        const checked = await checkedList(
+            signer,
+            (version) => historyListStatement(version, list),
+            signature,
+        );
+        if (!checked) return 'bad-signature';
+        closes.set(key, { listed, signature: checked });
     }
     if ([...under].some((key) => !had.has(key) && !closes.has(key))) return 'stale';
     const leftBefore = (key: string) => {
@@ -549,15 +592,27 @@ export async function keepReplacedHistory(tx: Tx, nodeId: string, plan: RingPlan
         on conflict do nothing`);
 }
 
-/* The entries and lists of these past keys of a file, for whoever opens the versions under them. */
-export async function pastKeysOf(tx: Tx, nodeId: string, keyIds: readonly Buffer[]) {
+/*
+ * The entries and lists of these past keys of a file, for whoever opens the versions under them; without the list of
+ * one of `known`, which they have. Its signature is over the list, so it says whether that is still the one.
+ */
+export async function pastKeysOf(
+    tx: Tx,
+    nodeId: string,
+    keyIds: readonly Buffer[],
+    known: readonly Buffer[] = [],
+) {
     if (!keyIds.length) return [];
     return tx
         .select({
             keyId: driveHistoryKeys.keyId,
             keyEnvelope: driveHistoryKeys.keyEnvelope,
             keyEpoch: driveHistoryKeys.keyEpoch,
-            listed: driveHistoryKeys.listed,
+            listed: known.length
+                ? sql<Buffer | null>`case when ${inArray(driveHistoryKeys.keyId, [...known])} then null else ${driveHistoryKeys.listed} end`.mapWith(
+                      driveHistoryKeys.listed,
+                  )
+                : driveHistoryKeys.listed,
             signerId: driveHistoryKeys.signerId,
             signerKeyVersion: driveHistoryKeys.signerKeyVersion,
             signature: driveHistoryKeys.signature,
@@ -610,6 +665,8 @@ export async function writeRing(
         waits: boolean;
     },
     plan: RingPlan,
+    /* Of its lists, once their halves are stored (keepSignatures). */
+    kept: (signature: Checked) => KeptSignature,
 ) {
     const { workspaceId, nodeId, waits } = input;
     for (const entry of plan.entries) {
@@ -620,7 +677,7 @@ export async function writeRing(
         const close = plan.closes.get(named(entry.keyId));
         const list = close && {
             listed: close.listed,
-            signature: close.signature,
+            signature: kept(close.signature),
             signerId: input.signerId,
             signerKeyVersion: plan.signerKeyVersion,
         };

@@ -24,9 +24,9 @@ export const TRASH_BATCH_BODY_BYTES = 56 * KiB;
 /*
  * A rotation request: clients send a work page in parts of at most 4 MiB (ROTATION_REQUEST_BYTES
  * in @hushos/drive/protocol), each node whole, so the cap must take the heaviest single node the
- * route's schema allows, about 17.4 MiB: a thousand hybrid shares in the longest form, each in a
- * family folder with the walker's previous envelope beside it. heaviest-body.test.ts holds the two together. Read
- * only for a signed-in account, rate limited (`signedIn` below).
+ * route's schema allows, about 18.8 MiB: a thousand hybrid shares in the longest form, each in a
+ * family folder with the walker's previous envelope beside it, and the lattice halves of the node's signatures.
+ * heaviest-body.test.ts holds the two together. Read only for a signed-in account, rate limited (`signedIn` below).
  */
 export const ROTATION_BODY_BYTES = 20 * MiB;
 
@@ -42,8 +42,8 @@ type Cap = {
     path: RegExp;
     bytes: number;
     signedInFirst?: boolean;
-    /* Its routes are there only while this is on (add-links.server.ts, restore-versions.server.ts). */
-    only?: 'addLinks' | 'pastKeys';
+    /* Its routes are there only while this is on (add-links.server.ts, edit-links.server.ts, restore-versions.server.ts). */
+    only?: 'addLinks' | 'editLinks' | 'pastKeys';
 };
 
 /* One key envelope per operator, up to 500, to version 3 keys all of them: about 1.2 MiB. */
@@ -121,6 +121,14 @@ export const BODY_CAPS: readonly Cap[] = [
         path: /^\/drive\/workspaces\/[^/]+\/documents\/[^/]+$/,
         bytes: 1.5 * MiB,
         signedInFirst: true,
+    },
+    // One generation of an edit link, about 30 KB, with a family folder's sealed list as it is after it.
+    {
+        method: 'POST',
+        path: /^\/drive\/(nodes\/[^/]+\/edit-links|edit-links\/[^/]+\/(generation|view))$/,
+        bytes: 1.5 * MiB,
+        signedInFirst: true,
+        only: 'editLinks',
     },
     // A part of a rotation work page: up to 4 MiB, or one node heavier than that.
     {

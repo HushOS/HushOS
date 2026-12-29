@@ -17,13 +17,15 @@ use crate::drive::drive::{
     metadata_context, version_context, version_envelope_len, MetadataContext, OriginKeyContext, OriginRecord,
     VersionContext, METADATA_ENVELOPE_MAX_BYTES,
 };
+use crate::drive::record_signature::{record_signature_read, ServedSignature, SignatureForm};
 use crate::primitives::bytes::{decode, expect_len};
 use crate::primitives::envelope::context;
 use crate::primitives::error::{input, CoreResult};
 use crate::primitives::signature_batch::{batch_verify, BatchProof, RecordWriter};
 use crate::primitives::signatures::{
-    digest, id, metadata_messages, safe_positive, sign, verify, version_messages, Integrity,
-    MetadataStatement, Sealed, ServedOrigin, Unbound, VersionStatement, SIGNATURE_BYTES,
+    digest, id, metadata_messages, metadata_rekeyed_message, rekeyer_verdict, safe_positive, sign, verify,
+    version_messages, version_rekeyed_message, Integrity, MetadataStatement, RecordOrigin, Sealed,
+    ServedOrigin, TrustedKeys, Unbound, VersionStatement, SIGNATURE_BYTES,
 };
 use crate::primitives::sizes::VERSION_ENVELOPE_4;
 use serde_json::{json, Value};
@@ -99,7 +101,7 @@ impl SignedRecord {
 }
 
 /* Suite 4 always names its root, and no older suite has one. */
-fn bytes_parts(suite: u32, bytes: &StoredBytes) -> CoreResult<Value> {
+pub(crate) fn bytes_parts(suite: u32, bytes: &StoredBytes) -> CoreResult<Value> {
     match (suite, bytes) {
         (0, _) => Err(input("Invalid content suite.")),
         (SIGNED_CONTENT_SUITE, StoredBytes::Root { root }) => {
@@ -242,9 +244,10 @@ fn is_newer(record: &SignedRecord) -> bool {
     matches!(record, SignedRecord::Version { statement, .. } if statement.content_suite > SIGNED_CONTENT_SUITE)
 }
 
-/* The lattice half, asked for or not. `Proof(None)`: the server gave none, which can't be told from it having withheld one. */
-#[derive(Clone, Copy)]
-enum Asked<'a> {
+/// The lattice half, asked for or not. `Proof(None)`: the server gave none, which can't be told from it having withheld
+/// one.
+#[derive(Debug, Clone, Copy)]
+pub enum Asked<'a> {
     Not,
     Proof(Option<&'a BatchProof>),
 }
@@ -412,7 +415,8 @@ pub fn kept_integrity(
         signer_verdict(&record, &change, &writer, signature.as_deref(), by_rekeyer, trust.rekeyer.as_ref());
     // Only a present key's word blames somebody for a kept record that doesn't open.
     let attested = matches!(rekeyer, SignedVerdict::Of(Integrity::Verified | Integrity::Seen));
-    let bound = origin_bound(&record, &origin, &node_key, attested);
+    let bound =
+        origin_bound(&record, &origin.envelope, &origin.key_envelope, origin.key_epoch, &node_key, attested);
     let trusted = trust.origin.as_ref();
     let held = origin.held;
     let kept = record.with_envelope(&origin.envelope);
@@ -430,6 +434,107 @@ pub fn kept_integrity(
     OriginVerdicts { origin, rekeyer, bound }
 }
 
+/// A record signed in version 2 that a member still on version 2 keys has locked again, as it is served: their version 1
+/// statement ([`crate::metadata_rekeyed_statement`]) over the origin's signature as it is stored, head included.
+#[derive(Debug, Clone)]
+pub struct MixedRow {
+    pub record: SignedRecord,
+    /// The epoch of the node key it is under.
+    pub key_epoch: u64,
+    pub signature: Option<Vec<u8>>,
+    pub origin_envelope: Vec<u8>,
+    /// None for a link's, and once the account is gone and nobody keeps its id.
+    pub origin_signer_id: Option<String>,
+    /// As it is stored (`record_signature.rs`).
+    pub origin_signature: Vec<u8>,
+    pub origin_key_envelope: Vec<u8>,
+}
+
+/// Whose keys a reader goes by for the two people of such a record.
+#[derive(Debug, Clone)]
+pub struct MixedTrust {
+    pub rekeyer: Option<TrustedKeys>,
+    pub origin: Option<TrustedWriter>,
+}
+
+/// [`kept_integrity`] for such a record (`docs/identity-v3-design.md` 4, "A version 1 statement over a version 2
+/// record"). The three answers are found each by itself. `rekeyer` rests on Ed25519 alone, so whoever shows the record
+/// never says "both halves" of it. And version 1 has no `held`: nobody says that a link's signature still counted when
+/// the keys changed, so a link's record is `Unchecked`. An origin in version 1 belongs to
+/// [`crate::metadata_rekeyed_integrity`], and is `Unchecked` here. `asked` is about the origin: the change has no
+/// lattice half.
+pub fn mixed_integrity(
+    row: MixedRow,
+    asked: Asked,
+    node_key: Option<Vec<u8>>,
+    trust: Option<MixedTrust>,
+) -> OriginVerdicts {
+    let node_key = node_key.map(Zeroizing::new);
+    let neither = |verdict| OriginVerdicts { origin: verdict, rekeyer: verdict, bound: None };
+    if is_newer(&row.record) {
+        return neither(SignedVerdict::NewerApp);
+    }
+    let of = SignedVerdict::Of;
+    let (Some(node_key), Some(trust)) = (node_key, trust) else {
+        return neither(of(Integrity::Unchecked));
+    };
+    let message = row.origin_signer_id.clone().map(|signer_id| {
+        let origin = RecordOrigin {
+            envelope: row.origin_envelope.clone(),
+            signer_id,
+            signature: row.origin_signature.clone(),
+            key_envelope: row.origin_key_envelope.clone(),
+        };
+        match &row.record {
+            SignedRecord::Metadata { statement, envelope } => {
+                metadata_rekeyed_message(statement, row.key_epoch, envelope, &origin)
+            }
+            SignedRecord::Version { statement, envelope, .. } => {
+                version_rekeyed_message(statement, row.key_epoch, envelope, &origin)
+            }
+        }
+    });
+    let rekeyer = rekeyer_verdict(row.signature.as_deref(), trust.rekeyer.as_ref(), message.as_ref());
+    let attested = matches!(rekeyer, Integrity::Verified | Integrity::Seen);
+    let (envelope, key_envelope) = (&row.origin_envelope, &row.origin_key_envelope);
+    let bound = origin_bound(&row.record, envelope, key_envelope, row.key_epoch, &node_key, attested);
+    let origin = match bound {
+        None => of(Integrity::Unchecked),
+        Some(false) => of(Integrity::BadSignature),
+        Some(true) => mixed_origin(&row, asked, trust.origin.as_ref()),
+    };
+    OriginVerdicts { origin, rekeyer: of(rekeyer), bound }
+}
+
+fn mixed_origin(row: &MixedRow, asked: Asked, trusted: Option<&TrustedWriter>) -> SignedVerdict {
+    let of = SignedVerdict::Of;
+    let by = match record_signature_read(row.origin_signature.clone()) {
+        Ok(ServedSignature::V2 { signed }) => signed,
+        Ok(ServedSignature::Newer) => return SignedVerdict::NewerApp,
+        Ok(ServedSignature::V1 { .. }) => return of(Integrity::Unchecked),
+        Err(_) => return of(Integrity::BadSignature),
+    };
+    let form = match by.form {
+        SignatureForm::Written => RecordForm::Written,
+        SignatureForm::Saved => RecordForm::Saved,
+        SignatureForm::Resealed => RecordForm::Resealed,
+        // An origin is what its writer signed, and never a change of keys.
+        SignatureForm::Rekeyed => return of(Integrity::BadSignature),
+    };
+    let writer = match (by.link_id, &row.origin_signer_id) {
+        (Some(link_id), _) => RecordWriter::Link { link_id, generation: by.version.into() },
+        (None, Some(user_id)) => {
+            RecordWriter::Account { user_id: user_id.clone(), key_version: by.version.into() }
+        }
+        (None, None) => return of(Integrity::UnknownSigner),
+    };
+    let kept = row.record.with_envelope(&row.origin_envelope);
+    match signer_verdict(&kept, &form, &writer, Some(&by.signature), asked, trusted) {
+        SignedVerdict::ByLink => of(Integrity::Unchecked),
+        verdict => verdict,
+    }
+}
+
 /* A link's good signature on a kept record, by the word of whoever made the key change that they looked at it. */
 fn of_link(held: bool, rekeyer: SignedVerdict) -> SignedVerdict {
     match rekeyer {
@@ -443,17 +548,24 @@ fn of_link(held: bool, rekeyer: SignedVerdict) -> SignedVerdict {
  * Whether the kept record holds the same bytes as the present one, read with the node's key: `None` where that
  * couldn't be found out. `attested`: the device that made the change signed for it, and that holds.
  */
-fn origin_bound(record: &SignedRecord, origin: &KeptOrigin, node_key: &[u8], attested: bool) -> Option<bool> {
+fn origin_bound(
+    record: &SignedRecord,
+    envelope: &[u8],
+    key_envelope: &[u8],
+    key_epoch: u64,
+    node_key: &[u8],
+    attested: bool,
+) -> Option<bool> {
     let kept = ServedOrigin {
-        envelope: origin.envelope.clone(),
+        envelope: envelope.to_vec(),
         signer_id: None,
         signature: None,
-        key_envelope: origin.key_envelope.clone(),
+        key_envelope: key_envelope.to_vec(),
     };
     let key_ctx = |workspace_id: &str, node_id: &str, record| OriginKeyContext {
         workspace_id: workspace_id.into(),
         node_id: node_id.into(),
-        key_epoch: origin.key_epoch,
+        key_epoch,
         record,
         origin_envelope: kept.envelope.clone(),
     };

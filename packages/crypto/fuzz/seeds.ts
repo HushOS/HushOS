@@ -9,6 +9,8 @@ import {
     coreLedger,
     coreRosterCalls,
     entryUpgradeCases,
+    filesV4Cases,
+    historyCases,
     rosterCallSessions,
     settingsAreaCases,
     groups,
@@ -955,6 +957,19 @@ export function documents(target: Target): Uint8Array[] {
                     json({ op: 'trust', standing: k.standing, place: k.place }),
                 ),
             ];
+        case 'signed_v2': {
+            const { listsV2, listSignatures, versions } = historyCases();
+            const said = (op: string, more: object = {}) => {
+                const answer = { name: undefined, expected: undefined, statement: undefined };
+                return (k: Json) => json({ ...k, ...answer, signingSeed: undefined, ...more, op });
+            };
+            return [
+                ...listsV2.map(said('list')),
+                ...listSignatures.map(said('stored', { is: undefined, keyVersion: 4 })),
+                ...versions.map(said('line', { listed: undefined, refused: undefined })),
+                ...filesV4Cases().mixed.map(said('mixed')),
+            ];
+        }
         case 'area_ledger':
             // Each scenario's steps, and its first half: a walk or a write cut short.
             return ledgerScenarios().scenarios.flatMap((k: Json) => [

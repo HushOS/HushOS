@@ -20,9 +20,14 @@ import {
     type MetadataStatement,
     type Rekeyed,
 } from '@hushos/crypto/signatures';
-import { halfId, packRecordSignature } from '@hushos/crypto/record-signature';
+import {
+    halfId,
+    packRecordSignature,
+    readRecordSignature,
+    rowWriter,
+} from '@hushos/crypto/record-signature';
 import { signBatch } from '@hushos/crypto/signature-batch';
-import { recordStatement } from '@hushos/crypto/signed-records';
+import { recordStatement, type SignedAs, type SignedRecord } from '@hushos/crypto/signed-records';
 import { driveRepository, groupsRepository, scopedId } from '@hushos/db';
 import { SIZES } from '@hushos/crypto/sizes';
 // The group core's test kits, area commitments and seals: test-only, not package exports.
@@ -44,6 +49,7 @@ import {
     workspaceDocuments,
 } from '../../db/src/schema';
 import { createTestAccount, storeTestIdentity } from '../../db/test/helpers';
+import type { RekeyWire, SignatureHalves } from '@hushos/drive/api';
 import type {
     AreaWire,
     GrantWire,
@@ -72,9 +78,11 @@ export const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url
 
 export type Member = Awaited<ReturnType<typeof createTestAccount>> & { who: Person };
 let people = 10;
-/* An account with a real identity at key version 1. */
-export async function member(): Promise<Member> {
-    const account = await createTestAccount();
+/* An account with a real identity at key version 1: a new one, or `made` without any keys yet. */
+export async function member(
+    made?: Awaited<ReturnType<typeof createTestAccount>>,
+): Promise<Member> {
+    const account = made ?? (await createTestAccount());
     const who = await person(people++, 1, { userId: account.userId });
     await storeTestIdentity(account.userId, who.served);
     return { ...account, who };
@@ -330,38 +338,37 @@ export async function areaRoot(
 ): Promise<Pick<AreaWire, 'root' | 'halves'>> {
     const root = await rootWire(workspaceId, by);
     if (!onVersion3(by)) return { root };
-    await sodium.ready;
-    const writer = { kind: 'account', userId: by.userId, keyVersion: by.keyVersion } as const;
-    const message = await recordStatement(
+    const { signature, halves } = await inVersion2(
+        by,
         {
             record: 'metadata',
             statement: { workspaceId, nodeId: root.id, kind: 'folder', metadataVersion: 1 },
             envelope: Buffer.from(root.metadataEnvelope, 'base64url'),
         },
-        { form: 'written', writer },
+        { form: 'written', writer: writerOf(by) },
     );
+    return { root: { ...root, metadataSignature: signature }, halves };
+}
+
+const writerOf = (by: Person) =>
+    ({ kind: 'account', userId: by.userId, keyVersion: by.keyVersion }) as const;
+/* One record signed with both halves of `by`'s version 3 keys, as a request brings them. */
+async function inVersion2(by: Person, record: SignedRecord, as: SignedAs) {
+    await sodium.ready;
+    const message = await recordStatement(record, as);
     const signature = sodium.crypto_sign_detached(message, by.signer.signingKey);
-    const { signature: over, places } = await signBatch(
-        [message],
-        writer,
-        by.signer.mlDsaSecretKey,
-    );
-    const { index, path } = places[0]!;
-    const metadataSignature = b64(
-        packRecordSignature({
-            form: 'written',
-            writer: 'account',
-            version: by.keyVersion,
-            linkId: null,
-            originVersion: null,
-            held: false,
-            signature,
-        }),
-    );
+    const batch = await signBatch([message], writerOf(by), by.signer.mlDsaSecretKey);
+    const { index, path } = batch.places[0]!;
+    const origin = as.form === 'rekeyed' ? as.origin : null;
+    const originVersion =
+        origin &&
+        (origin.writer.kind === 'link' ? origin.writer.generation : origin.writer.keyVersion);
+    const head = { form: as.form, writer: 'account', version: by.keyVersion } as const;
+    const about = { linkId: null, originVersion, held: origin?.held ?? false };
     return {
-        root: { ...root, metadataSignature },
+        signature: b64(packRecordSignature({ ...head, ...about, signature })),
         halves: {
-            batches: [{ count: 1, signature: b64(over) }],
+            batches: [{ count: 1, signature: b64(batch.signature) }],
             records: [{ id: b64(await halfId(signature)), batch: 0, index, path: b64(path) }],
         },
     };
@@ -391,7 +398,42 @@ export async function rotationWire(
         .from(driveNodes)
         .where(and(eq(driveNodes.workspaceId, workspaceId), isNull(driveNodes.parentId)));
     const metadataEnvelope = randomBytes(24 + 16 + 256);
+    const { id: nodeId, metadataVersion } = root!;
+    const statement = { workspaceId, nodeId, kind: 'folder' as const, metadataVersion };
+    const written = {
+        envelope: root!.metadataOriginEnvelope ?? root!.metadataEnvelope!,
+        signerId: root!.metadataOriginSignerId ?? root!.metadataSignerId!,
+        signature: root!.metadataOriginSignature ?? root!.metadataSignature!,
+    };
+    const relocked = async (): Promise<{ metadataRekey: RekeyWire; halves?: SignatureHalves }> => {
+        const keyEpoch = range!.from;
+        // A family folder's rotation keeps the writer's record: re-keyed, never re-signed.
+        if (!onVersion3(by)) {
+            const about = { ...statement, metadataEnvelope, keyEpoch };
+            return { metadataRekey: await rekeyMetadata(by, about, written) };
+        }
+        const keyEnvelope = randomBytes(72);
+        const read = readRecordSignature(written.signature);
+        if (read.is === 'newer') throw new Error('Not in a test.');
+        const writer =
+            read.is === 'v2'
+                ? rowWriter(read, written.signerId)!
+                : { kind: 'account' as const, userId: written.signerId, keyVersion: 1 };
+        const kept = { writer, envelope: written.envelope, signature: read.signature };
+        const { signature, halves } = await inVersion2(
+            by,
+            { record: 'metadata', statement, envelope: metadataEnvelope },
+            {
+                form: 'rekeyed',
+                writer: writerOf(by),
+                origin: { ...kept, keyEpoch, keyEnvelope, held: true },
+            },
+        );
+        return { metadataRekey: { originKeyEnvelope: b64(keyEnvelope), signature }, halves };
+    };
+    const { metadataRekey, halves } = await relocked();
     return {
+        ...(halves ? { halves } : {}),
         workspaceId,
         fromVersion,
         toVersion: fromVersion + 1,
@@ -403,23 +445,7 @@ export async function rotationWire(
             keyEnvelope: b64(randomBytes(72)),
             rotated: {
                 metadataEnvelope: b64(metadataEnvelope),
-                // A family folder's rotation keeps the writer's record: re-keyed, never re-signed.
-                metadataRekey: await rekeyMetadata(
-                    by,
-                    {
-                        workspaceId,
-                        nodeId: root!.id,
-                        kind: 'folder',
-                        metadataVersion: root!.metadataVersion,
-                        metadataEnvelope,
-                        keyEpoch: range!.from,
-                    },
-                    {
-                        envelope: root!.metadataOriginEnvelope ?? root!.metadataEnvelope!,
-                        signerId: root!.metadataOriginSignerId ?? root!.metadataSignerId!,
-                        signature: root!.metadataOriginSignature ?? root!.metadataSignature!,
-                    },
-                ),
+                metadataRekey,
                 versions: [],
                 shares: [],
                 links: [],

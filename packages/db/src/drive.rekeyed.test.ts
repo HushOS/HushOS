@@ -29,6 +29,7 @@ import { db } from './client';
 import * as drive from './drive';
 import * as groups from './groups';
 import { scopedId } from './ids';
+import { RequestHalves } from './record-signatures';
 import * as reports from './reports';
 import * as rotations from './rotations';
 import {
@@ -43,7 +44,6 @@ import {
 } from './schema';
 import {
     metadataRekeyedStatement,
-    metadataSigned,
     metadataStatement,
     verifySignature,
     versionRekeyedStatement,
@@ -1349,8 +1349,7 @@ describe('the origin columns', () => {
         const { node, version } = await rekeyedFile();
         expect(node.metadataOriginSignerId).toBe(writer.userId);
         await db.delete(users).where(eq(users.id, writer.userId));
-        // A foreign key would have nulled it (and made the re-key statement unbuildable); the
-        // owner's decision is that a gone writer reads as someone unknown, the re-keyer verifying.
+        // The re-key statement names them: without the id nobody could check it.
         const after = await nodeRow(node.id);
         expect(after.metadataOriginSignerId).toBe(writer.userId);
         expect(after.metadataSignerId).toBe(owner.userId);
@@ -1519,42 +1518,55 @@ describe('a legacy signature beside a re-key over one’s own origin', () => {
                       }
                     : null,
             },
-            key: key.publicKey,
+            by: {
+                userId: ROTATOR,
+                keyVersion: 1,
+                signingPublicKey: key.publicKey,
+                whole: null,
+                halves: new RequestHalves(),
+            },
             fromLink,
-            rotator: ROTATOR,
             inScope: true,
             group: false,
-            legacy: (envelope, signature) =>
-                metadataSigned({ ...fields, metadataEnvelope: envelope }, signature),
+            record: (metadataEnvelope, metadataSignature) => {
+                const { workspaceId, nodeId, kind, metadataVersion } = fields;
+                return drive.metadataSigned(workspaceId, nodeId, kind, metadataVersion, {
+                    metadataEnvelope,
+                    metadataSignature,
+                });
+            },
             envelope: next,
+            keyEpoch: 9,
             rekeyed: (full) =>
                 metadataRekeyedStatement({ ...fields, metadataEnvelope: next, keyEpoch: 9 }, full),
         });
     };
-    const status = (result: ReturnType<typeof check>) =>
-        typeof result === 'string' ? result : 'ok';
+    const status = async (result: ReturnType<typeof check>) => {
+        const checked = await result;
+        return typeof checked === 'string' ? checked : 'ok';
+    };
 
-    test('a file sent through a link never comes back ordinary, re-keyed or not', () => {
+    test('a file sent through a link never comes back ordinary, re-keyed or not', async () => {
         for (const rekeys of [true, false]) {
             const of = (form: StatementForm, fromLink: boolean) =>
                 status(check(form, form, { rekeys, fromLink }));
-            expect(of('ordinary', true)).toBe('unsupported');
-            expect(of('ordinary', false)).toBe('ok');
-            expect(of('saved', true)).toBe('ok');
+            expect(await of('ordinary', true)).toBe('unsupported');
+            expect(await of('ordinary', false)).toBe('ok');
+            expect(await of('saved', true)).toBe('ok');
         }
     });
 
-    test('a re-sealed origin of one’s own (after a drop) never comes back ordinary or saved', () => {
-        expect(status(check('resealed', 'ordinary'))).toBe('unsupported');
-        expect(status(check('resealed', 'saved'))).toBe('unsupported');
-        expect(status(check('resealed', 'resealed'))).toBe('ok');
+    test('a re-sealed origin of one’s own (after a drop) never comes back ordinary or saved', async () => {
+        expect(await status(check('resealed', 'ordinary'))).toBe('unsupported');
+        expect(await status(check('resealed', 'saved'))).toBe('unsupported');
+        expect(await status(check('resealed', 'resealed'))).toBe('ok');
     });
 
-    test('an ordinary origin stays ordinary, a saved one saved, and neither turns into the other', () => {
-        expect(status(check('ordinary', 'ordinary'))).toBe('ok');
-        expect(status(check('saved', 'saved'))).toBe('ok');
-        expect(status(check('saved', 'ordinary'))).toBe('unsupported');
-        expect(status(check('ordinary', 'saved'))).toBe('unsupported');
+    test('an ordinary origin stays ordinary, a saved one saved, and neither turns into the other', async () => {
+        expect(await status(check('ordinary', 'ordinary'))).toBe('ok');
+        expect(await status(check('saved', 'saved'))).toBe('ok');
+        expect(await status(check('saved', 'ordinary'))).toBe('unsupported');
+        expect(await status(check('ordinary', 'saved'))).toBe('unsupported');
     });
 });
 
@@ -1588,9 +1600,39 @@ describe('a report of a re-keyed record', () => {
             .where(eq(driveReportItems.reportId, filed.report.id));
         // The re-keyer locked it; the writer wrote it: evidence keeps both, not the re-keyer alone.
         expect(item!.metadataSignerId).toBe(owner.userId);
-        expect(item!.metadataOriginSignerId).toBe(writer.userId);
         expect(item!.versionSignerId).toBe(owner.userId);
-        expect(item!.versionOriginSignerId).toBe(writer.userId);
+        // And with who wrote it, all that a reader checks that by, until the report is let go.
+        const [version] = await db
+            .select()
+            .from(fileVersions)
+            .where(eq(fileVersions.nodeId, doc.id));
+        const kept = [
+            'metadataOriginSignerId',
+            'metadataOriginEnvelope',
+            'metadataOriginKeyEnvelope',
+            'metadataOriginSignature',
+            'metadataRekeySignature',
+        ] as const;
+        for (const column of kept) expect(item![column]).toEqual(row[column]);
+        expect(item!.metadataOriginSignerId).toBe(writer.userId);
+        expect(item).toMatchObject({
+            versionOriginSignerId: writer.userId,
+            versionOriginEnvelope: version!.originEnvelope,
+            versionOriginKeyEnvelope: version!.originKeyEnvelope,
+            versionOriginSignature: version!.originSignature,
+            versionRekeySignature: version!.rekeySignature,
+        });
+        await reports.resolveReport(filed.report.id, operator.userId, {
+            status: 'dismissed',
+            hold: false,
+        });
+        const [after] = await db
+            .select()
+            .from(driveReportItems)
+            .where(eq(driveReportItems.reportId, filed.report.id));
+        const gone = Object.entries(after!).filter(([name]) => /Origin|Rekey|Signature/.test(name));
+        expect(gone).toHaveLength(12);
+        expect(gone.filter(([, value]) => value !== null)).toEqual([]);
     });
 });
 

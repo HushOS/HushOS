@@ -41,6 +41,9 @@ public actor PhoneLibrary: PhotoLibrary {
 
     public init() {}
 
+    /* Said of every change in the library, from the first look at it on: before the person allowed one, asking would bring up the phone's question. */
+    public nonisolated func whenChanged(_ tell: @escaping @Sendable () -> Void) { changes.tell(tell) }
+
     public func loads(_ may: @escaping @Sendable () -> Bool) async { self.may = may }
 
     /* Photos gives an app the place, whichever photos it lets it see. */
@@ -84,17 +87,16 @@ public actor PhoneLibrary: PhotoLibrary {
     public func read(_ photo: PhotoRef, into take: @escaping @Sendable (Data) throws -> Void) async throws {
         let resource = try Self.resource(photo)
         let options = PHAssetResourceRequestOptions()
-        let reading = Reading(take), may = may
+        let reading = Request<Void> { PHAssetResourceManager.default().cancelDataRequest($0) }, may = may
         // One that is only in iCloud comes down for it, and only while the phone may use the network: asked again as it comes.
         options.isNetworkAccessAllowed = may()
-        options.progressHandler = { _ in if !may() { reading.over(NoNetwork()) } }
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
-                reading.begin(done) {
-                    PHAssetResourceManager.default().requestData(for: resource, options: options, dataReceivedHandler: reading.took) { reading.over($0) }
-                }
-            }
-        } onCancel: { reading.over(CancellationError()) }
+        options.progressHandler = { _ in if !may() { reading.over(.failure(NoNetwork())) } }
+        try await reading.answer {
+            PHAssetResourceManager.default().requestData(for: resource, options: options, dataReceivedHandler: {
+                if reading.isOver { return }
+                do { try take($0) } catch { reading.over(.failure(error)) }
+            }) { reading.over($0.map { .failure($0) } ?? .success(())) }
+        }
     }
 
     /* Only a video's, which may be too large to be read from its start each time. One that is only in iCloud has none. */
@@ -106,12 +108,14 @@ public actor PhoneLibrary: PhotoLibrary {
         options.version = which == .now ? .current : .original
         options.deliveryMode = .highQualityFormat
         options.isNetworkAccessAllowed = false
-        return await withCheckedContinuation { done in
+        // It ends with whoever asked: Photos may take longer than iOS lets the app run.
+        let asking = Request<PhotoFile?> { PHImageManager.default().cancelImageRequest($0) }
+        return try await asking.answer {
             PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { video, _, _ in
                 // A slow-motion video as it plays is put together from pieces: there is no file of it.
-                guard let url = (video as? AVURLAsset)?.url, let file = try? FileHandle(forReadingFrom: url) else { return done.resume(returning: nil) }
+                guard let url = (video as? AVURLAsset)?.url, let file = try? FileHandle(forReadingFrom: url) else { return asking.over(.success(nil)) }
                 try? file.close()
-                done.resume(returning: PhotoFile(url: url, keeps: video))
+                asking.over(.success(PhotoFile(url: url, keeps: video)))
             }
         }
     }
@@ -146,44 +150,48 @@ public actor PhoneLibrary: PhotoLibrary {
         private let lock = NSLock()
         private var its = 0
         private var hears = false
+        private var told: @Sendable () -> Void = {}
+        func tell(_ tell: @escaping @Sendable () -> Void) { lock.withLock { told = tell } }
         var count: Int {
             lock.withLock {
                 if !hears { PHPhotoLibrary.shared().register(self); hears = true }
                 return its
             }
         }
-        func photoLibraryDidChange(_ change: PHChange) { lock.withLock { its += 1 } }
+        func photoLibraryDidChange(_ change: PHChange) { lock.withLock { its += 1; return told }() }
     }
 
     private struct NoNetwork: Error {}
 
-    /* One request, over once: by Photos, by whoever takes the bytes, or by the task that asked. */
-    private final class Reading: @unchecked Sendable {
+    /* One question to Photos, over once: by its answer, by whoever takes the bytes, or as the task that asked is cancelled. */
+    private final class Request<Answer: Sendable>: @unchecked Sendable {
         private let lock = NSLock()
-        private let take: @Sendable (Data) throws -> Void
-        private var done: CheckedContinuation<Void, any Error>?
-        private var request: PHAssetResourceDataRequestID?
-        private var ended: (any Error)??
-        init(_ take: @escaping @Sendable (Data) throws -> Void) { self.take = take }
+        private let cancel: @Sendable (Int32) -> Void
+        private var done: CheckedContinuation<Answer, any Error>?
+        private var request: Int32?
+        private var ended: Result<Answer, any Error>?
+        init(cancel: @escaping @Sendable (Int32) -> Void) { self.cancel = cancel }
 
-        func begin(_ done: CheckedContinuation<Void, any Error>, _ ask: () -> PHAssetResourceDataRequestID) {
-            if let ended = lock.withLock({ if self.ended == nil { self.done = done }; return self.ended }) { return done.resume(with: ended.map { .failure($0) } ?? .success(())) }
-            let id = ask()
-            if lock.withLock({ request = id; return ended != nil }) { PHAssetResourceManager.default().cancelDataRequest(id) }
+        /* `ask`: answers Photos' number of it. */
+        func answer(_ ask: () -> Int32) async throws -> Answer {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { done in
+                    if let ended = lock.withLock({ if ended == nil { self.done = done }; return ended }) { return done.resume(with: ended) }
+                    let id = ask()
+                    if lock.withLock({ request = id; return ended != nil }) { cancel(id) }
+                }
+            } onCancel: { over(.failure(CancellationError())) }
         }
-        @Sendable func took(_ data: Data) {
-            if lock.withLock({ ended != nil }) { return }
-            do { try take(data) } catch { over(error) }
-        }
-        func over(_ error: (any Error)?) {
-            let (done, id): (CheckedContinuation<Void, any Error>?, PHAssetResourceDataRequestID?) = lock.withLock {
+        var isOver: Bool { lock.withLock { ended != nil } }
+        func over(_ how: Result<Answer, any Error>) {
+            let (done, id): (CheckedContinuation<Answer, any Error>?, Int32?) = lock.withLock {
                 guard ended == nil else { return (nil, nil) }
-                ended = .some(error)
+                ended = how
                 defer { self.done = nil }
-                return (self.done, error == nil ? nil : request)
+                return (self.done, request)
             }
-            if let id { PHAssetResourceManager.default().cancelDataRequest(id) }
-            if let error { done?.resume(throwing: error) } else { done?.resume() }
+            if case .failure = how, let id { cancel(id) }
+            done?.resume(with: how)
         }
     }
 }

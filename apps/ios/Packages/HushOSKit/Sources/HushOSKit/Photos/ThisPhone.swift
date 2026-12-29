@@ -17,6 +17,20 @@ public struct ThisPhone: BackupPhone {
     /* The same phone for a run of its own, from any thread. */
     public func running(mobileData: @escaping @Sendable () -> Bool, asked: Bool) -> ThisPhone { ThisPhone(battery, mobileData) { asked } }
 
+    /* How the phone is, now and each time its network, battery, charger or Low Power Mode changed, in that order. */
+    @MainActor public static func follow(_ tell: @escaping @MainActor (_ now: BackupNow, _ charging: Bool) -> Void) {
+        let here = ThisPhone(mobileData: { false })
+        let say: @Sendable () -> Void = {
+            // As it was then: a connection that went and came back says so twice.
+            let now = here.now(), charging = here.charging
+            DispatchQueue.main.async { MainActor.assumeIsolated { tell(now, charging) } }
+        }
+        NetworkWatch.shared.observe { _ in say() }
+        PhoneBattery.shared.told = say
+        NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: nil) { _ in say() }
+        say()
+    }
+
     public func now() -> BackupNow {
         let network = NetworkWatch.shared
         return BackupNow(online: network.online, costly: network.metered, low: battery.now.low || ProcessInfo.processInfo.isLowPowerModeEnabled, asked: asked())
@@ -44,6 +58,7 @@ struct BatteryState: Equatable, Sendable {
     static let shared = PhoneBattery()
     private nonisolated let lock = NSLock()
     private nonisolated(unsafe) var state = BatteryState()
+    var told: () -> Void = {}
     nonisolated var now: BatteryState { lock.withLock { state } }
 
     private init() {
@@ -60,6 +75,7 @@ struct BatteryState: Equatable, Sendable {
         let its = UIDevice.current
         let now = BatteryState(level: its.batteryLevel, plugged: its.batteryState == .charging || its.batteryState == .full)
         lock.withLock { state = now }
+        told()
     }
     #endif
 }

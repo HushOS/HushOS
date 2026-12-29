@@ -1,7 +1,7 @@
 import '@/lib/server-only';
 import { t } from 'elysia';
 import { linkResponse } from '@/lib/api/auth-responses.server';
-import { rotationWorkNode } from '@/lib/api/drive-responses.server';
+import { linkChoice, rotationWorkNode } from '@/lib/api/drive-responses.server';
 
 /*
  * What every groups and invitations route answers (groups.server.ts), field for field. Elysia
@@ -208,6 +208,14 @@ export const familySharesResponse = t.Object({
                     statement: t.String(),
                     signature: t.String(),
                     granterMlDsaPublicKey: t.String(),
+                }),
+            ),
+            // Only of one that lets people edit.
+            edit: t.Optional(
+                t.Object({
+                    generation: t.Integer(),
+                    spaceLimit: t.Nullable(t.String()),
+                    choice: linkChoice,
                 }),
             ),
         }),

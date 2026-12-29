@@ -181,6 +181,43 @@ fn a_record_locked_again_is_judged_as_the_cases_say() {
 }
 
 #[test]
+fn a_record_locked_again_in_version_1_is_judged_as_the_cases_say() {
+    let cases = cases();
+    for at in each(&cases, "mixed") {
+        let (row, origin) = (&at["row"], &at["row"]["origin"]);
+        let served = MixedRow {
+            record: record(&row["signed"]),
+            key_epoch: n(row, "keyEpoch"),
+            signature: maybe(row, "signature"),
+            origin_envelope: b(origin, "envelope"),
+            origin_signer_id: origin["signerId"].as_str().map(str::to_owned),
+            origin_signature: b(origin, "signature"),
+            origin_key_envelope: b(origin, "keyEnvelope"),
+        };
+        let half = if row["proof"].is_object() { proof(&cases, &row["proof"]) } else { None };
+        let asked = if row["proof"] == "not asked" { Asked::Not } else { Asked::Proof(half.as_ref()) };
+        let trust = &at["trust"];
+        let trust = trust.is_object().then(|| MixedTrust {
+            // A member on version 2: a reader goes by their Ed25519 keys, whichever version those had.
+            rekeyer: trusted(&cases, &trust["rekeyer"]).map(|by| TrustedKeys {
+                current: by.current.signing_public_key,
+                retired: by.retired.into_iter().map(|keys| keys.signing_public_key).collect(),
+                seen: by.seen,
+            }),
+            origin: trusted(&cases, &trust["origin"]),
+        });
+        let expected = &at["expected"];
+        let expected = OriginVerdicts {
+            origin: verdict(&expected["origin"]),
+            rekeyer: verdict(&expected["rekeyer"]),
+            bound: expected["bound"].as_bool(),
+        };
+        let found = mixed_integrity(served, asked, maybe(at, "nodeKey"), trust);
+        assert_eq!(found, expected, "{}", s(at, "name"));
+    }
+}
+
+#[test]
 fn a_chunk_opens_only_as_the_one_its_writer_stored() {
     let cases = cases();
     let chunk = &cases["chunk"];

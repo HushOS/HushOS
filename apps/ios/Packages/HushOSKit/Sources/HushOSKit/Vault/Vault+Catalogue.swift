@@ -639,11 +639,13 @@ extension Vault {
             return Task { false }
         }
         if mirror != nil { catalogueState = .building }
-        let build = Task {
-            let pulled = await self.performBuild()
-            self.catalogueBuilding = nil
-            self.tellOpening()
-            return pulled
+        let build: Task<Bool, Never> = BackupTurn.apart {
+            Task {
+                let pulled = await self.performBuild()
+                self.catalogueBuilding = nil
+                self.tellOpening()
+                return pulled
+            }
         }
         catalogueBuilding = build
         return build

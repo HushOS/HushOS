@@ -9,7 +9,7 @@ import { useQueries, useQuery } from '@tanstack/react-query';
 import { useHotkey } from '@tanstack/react-hotkeys';
 import { Link, useNavigate, useRouter, useSearch } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { ArrowLeftIcon, CheckIcon, ClockIcon, FileUpIcon, HouseIcon, TagIcon } from 'lucide-react';
+import { ArrowLeftIcon, CheckIcon, ClockIcon, HouseIcon, TagIcon } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { AccessCell, FamilyAccess, useAccessIndex } from '@/components/drive/sharing/access';
 import { AddFirst, AddMenu, DROP_HINT } from '@/components/drive/add-menu';
@@ -52,6 +52,7 @@ import { Swatch } from '@/components/drive/tags/tag-colour';
 import { TagStamps } from '@/components/drive/tags/tag-stamp';
 import {
     UploadInputs,
+    DropNotice,
     useDropZone,
     usePasteUpload,
     type UploadPicker,
@@ -451,8 +452,19 @@ function RecentView({ page }: { page: RecentPage }) {
 
     // The whole page takes dropped files, into the top folder, as a folder page does.
     const folder = top.data?.folder;
-    const over = useDropZone(dropRef, folder, top.data?.children ?? []);
-    usePasteUpload(dropRef, folder, top.data?.children ?? [], enabled);
+    // Before that is listed, they wait for it.
+    const waiting = top.isPending
+        ? { folderId: rootId, family: false, workspaceId: null }
+        : undefined;
+    const taking = {
+        folderId: rootId,
+        title: 'My files',
+        folder,
+        known: top.data?.children ?? [],
+        waiting,
+    };
+    const over = useDropZone(dropRef, taking);
+    usePasteUpload(dropRef, taking, enabled);
     const now = useNow();
     const nameOf = (node: DriveNode) => (
         <HomeName
@@ -488,17 +500,7 @@ function RecentView({ page }: { page: RecentPage }) {
             className={cn('relative flex flex-[1_0_auto] flex-col', marquee && 'select-none')}
         >
             <MarqueeBox ref={marqueeRef} />
-            {over && folder && (
-                <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-3 top-0 bottom-3 z-20 flex flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-primary bg-[color-mix(in_oklab,var(--accent)_88%,transparent)] sm:inset-x-6 sm:bottom-6"
-                >
-                    <FileUpIcon className="size-8 text-primary" strokeWidth={1.8} />
-                    <p className="px-6 text-center text-xl font-bold text-accent-foreground">
-                        Drop to add to “My files”
-                    </p>
-                </div>
-            )}
+            {over && <DropNotice {...over} />}
             <PageHeader
                 title={home ? 'Home' : 'Recent files'}
                 back={

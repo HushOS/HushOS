@@ -35,7 +35,7 @@ import { admissionFits, lockPool } from './pool';
 import { pgCode } from './readiness';
 import type { RequestHalves } from './record-signatures';
 import { unheldWorkspaceCondition } from './reports';
-import { endDisallowedShares } from './family-shares';
+import { endDisallowedShares, oweLinkChoices } from './family-shares';
 import {
     rootWorkIn,
     rotateNodeIn,
@@ -246,6 +246,7 @@ export type RotationInput = {
     toVersion: number;
     targetEpoch: number;
     root: RotatedNodeInput;
+    halves?: RequestHalves;
     previousRootKeyEnvelope: Buffer;
     selfGrant: SelfGrantInput;
     documents: RotationDocumentInput[];
@@ -844,7 +845,14 @@ async function upsertGrants(
 }
 
 /* A new area of the group: its workspace, its starting quota and the creator's self-grant. */
-async function insertArea(tx: Tx, groupId: string, uploader: string, area: AreaInput) {
+async function insertArea(
+    tx: Tx,
+    groupId: string,
+    uploader: string,
+    area: AreaInput,
+    /* What the member list in the same request is signed with (signingAccount). */
+    listKey?: Buffer,
+) {
     if (!madeFor('workspace', groupId, area.workspaceId, area.idSeed)) invalid('area-id');
     if (
         area.selfGrant.workspaceKeyVersion !== undefined &&
@@ -891,7 +899,7 @@ async function insertArea(tx: Tx, groupId: string, uploader: string, area: AreaI
             id: area.root.id,
             envelopes: area.root.envelopes,
             halves: area.root.halves,
-            resent: true,
+            listKey,
         });
         if (created.status !== 'created') invalid(`area-root-${created.status}`);
     }
@@ -943,7 +951,14 @@ async function retireArea(tx: Tx, groupId: string, workspaceId: string) {
  * `toVersion` and no longer due, and the uploader's self-grant at the new
  * version. Called after lockAreas.
  */
-async function applyRotation(tx: Tx, groupId: string, uploader: string, rotation: RotationInput) {
+async function applyRotation(
+    tx: Tx,
+    groupId: string,
+    uploader: string,
+    rotation: RotationInput,
+    /* What the member list that commits to the new key is signed with (signingAccount). */
+    listKey?: Buffer,
+) {
     const [area] = await tx
         .select({ version: workspaces.workspaceKeyVersion })
         .from(workspaces)
@@ -1052,6 +1067,8 @@ async function applyRotation(tx: Tx, groupId: string, uploader: string, rotation
             targetEpoch: rotation.targetEpoch,
             userId: uploader,
             byRoster: true,
+            halves: rotation.halves,
+            listKey,
         },
         rotation.root,
         false, // a folder, which no link brings
@@ -1180,7 +1197,10 @@ async function lockAreas(tx: Tx, groupId: string) {
  * they could reach (by a grant, a self-grant or a share to them) is marked
  * due for rotation.
  */
-async function revokeAccess(tx: Tx, groupId: string, userId: string) {
+async function revokeAccess(tx: Tx, groupId: string, userId: string, how: 'left' | 'removed') {
+    // Somebody who leaves while a manager has them paused counts as removed: nothing they know of the
+    // family's links goes on for it. Asked before the pause goes with their membership.
+    const owes = how === 'removed' || (await liveHold(tx, groupId, userId)) ? 'removed' : 'left';
     // A hold on them, and every hold they placed, ends with their membership.
     await tx
         .delete(groupHolds)
@@ -1256,6 +1276,7 @@ async function revokeAccess(tx: Tx, groupId: string, userId: string) {
         )!;
         await dropSentFiles(tx, theirs);
         await endAddLinks(tx, theirs);
+        await oweLinkChoices(tx, groupId, owes);
     }
     if (reached.size > 0)
         await tx
@@ -1451,7 +1472,10 @@ export async function createGroup(input: {
                 await upsertSeals(tx, input.id, input.creatorUserId, true, 1, [input.keySeal]);
                 if (input.pooled)
                     await tx.insert(groupStorage).values({ groupId: input.id, quotaBytes: 0n });
-                if (input.area) await insertArea(tx, input.id, input.creatorUserId, input.area);
+                if (input.area) {
+                    const listKey = input.roster.signerMlDsaPublicKey;
+                    await insertArea(tx, input.id, input.creatorUserId, input.area, listKey);
+                }
                 await upsertGrants(tx, input.id, input.creatorUserId, true, input.grants ?? []);
                 await writeCache(tx, input.id, 1, input.cache);
                 return { status: 'created' as const, head: headOf(group) };
@@ -1710,12 +1734,14 @@ export async function appendChain(input: {
                     head = { ...head, groupKeyVersion: succession.newVersion };
                     successionDue = false;
                 }
-                if (route.kind === 'area') await insertArea(tx, groupId, uploader, route.area);
+                const listKey = roster?.signerMlDsaPublicKey;
+                if (route.kind === 'area')
+                    await insertArea(tx, groupId, uploader, route.area, listKey);
                 if (route.kind === 'retire') await retireArea(tx, groupId, route.workspaceId);
                 if ((input.rotations?.length ?? 0) > 0 && !roster) invalid('rotation-roster');
                 await checkRotationDocuments(tx, groupId, input.rotations ?? []);
                 for (const rotation of input.rotations ?? [])
-                    await applyRotation(tx, groupId, uploader, rotation);
+                    await applyRotation(tx, groupId, uploader, rotation, listKey);
                 await upsertSeals(
                     tx,
                     groupId,
@@ -1886,6 +1912,8 @@ async function applyRoster(
             // They left (or their account went) while the removal was in flight: a plain mark-left.
             if (member?.state !== 'active' && departed.has(change.userId)) {
                 dropsHolder ||= heldBefore;
+                // Of the family's links it is the removal it was meant to be.
+                await oweLinkChoices(tx, groupId, 'removed', { leftOnly: true });
                 continue;
             }
             if (member?.state !== 'active') membersChanged('remove-target');
@@ -1894,7 +1922,7 @@ async function applyRoster(
                 .update(groupMemberships)
                 .set({ state: 'removed', leftAt: now, updatedAt: now })
                 .where(where);
-            await revokeAccess(tx, groupId, change.userId);
+            await revokeAccess(tx, groupId, change.userId, 'removed');
         } else if (change.status === 'active') {
             if (member?.state !== 'active') membersChanged('entry-not-member');
             if (!sameRoles(member!.roles, change.roles)) {
@@ -2138,7 +2166,7 @@ async function depart(tx: Tx, groupId: string, userId: string): Promise<LeaveRes
     if (others.length === 0) {
         if (await billedPlan(tx, groupId)) return { status: 'billed' };
         await leave();
-        await revokeAccess(tx, groupId, userId);
+        await revokeAccess(tx, groupId, userId, 'left');
         await tx
             .update(groups)
             .set({ dissolvedAt: now, updatedAt: now })
@@ -2153,7 +2181,7 @@ async function depart(tx: Tx, groupId: string, userId: string): Promise<LeaveRes
     const blocked = blocker(membership.roles, others);
     if (blocked) return { status: blocked };
     await leave();
-    await revokeAccess(tx, groupId, userId);
+    await revokeAccess(tx, groupId, userId, 'left');
     await tx
         .insert(groupDepartures)
         .values({ groupId, userId, heldMembers: membership.roles.includes('members') })

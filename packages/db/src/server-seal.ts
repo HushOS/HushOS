@@ -3,7 +3,7 @@ import { serverHashKey } from './hash-key';
 
 /*
  * Something the server hands out and reads back later, which nobody else may read or change: a
- * grantee's feed cursor (share-cursor.ts), a sender's ticket (add-ticket.ts). AES-256-GCM with a
+ * grantee's feed cursor (share-cursor.ts), a visitor's ticket (visit-ticket.ts). AES-256-GCM with a
  * fresh nonce every time, under a key of its own for each `label`, derived from the server hash key
  * (hash-key.ts): shared by every process when OPAQUE_SERVER_SETUP is set, otherwise one process's,
  * and refused by another like a changed one. `about` is bound in as associated data.

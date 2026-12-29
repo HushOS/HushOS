@@ -590,6 +590,35 @@ extension OnFakeDrive {
         #expect(!ImageClean.mayReplaceOriginal(try await vault.versionsNow(of: file.ref)))
     }
 
+    /*
+     * A past key's list, 32 bytes for each version there was, comes once and serves every page. Fails if each page brings it again, or
+     * the later pages' versions are left without it.
+     */
+    @Test func aListIsServedOnceAndCountsOnEveryPage() async throws {
+        for _ in 0 ..< 5 { try server.locked { try server.savedElsewhere(server.g) } }
+        try await changeKeys()
+        past.page = 2
+        let (vault, file) = try await phone()
+        let versions = try await vault.versions(of: file.ref).filter { $0.pastKey != nil }
+        #expect(versions.count == 5 && past.lists == 1)
+        #expect(try await vault.read(versions, of: file).allSatisfy { $0.listed == .listed })
+    }
+
+    /* A list signed again after the page that had it: the next page is read whole. Fails if the one from before is taken for it, or none is. */
+    @Test func aListSignedAgainBetweenPagesIsReadAgain() async throws {
+        for _ in 0 ..< 5 { try server.locked { try server.savedElsewhere(server.g) } }
+        try await changeKeys()
+        past.page = 2
+        let (vault, file) = try await phone()
+        let again = base64urlEncode(bytes: Data(repeating: 9, count: 64))
+        let (g, shelf) = (server.g, past)
+        past.afterPage = { if $0 == 1 { (shelf.entries[g]![0].signature, shelf.entries[g]![0].listed) = (again, Data(repeating: 8, count: 32)) } }
+        let keys = try await vault.versions(of: file.ref).compactMap(\.pastKey)
+        #expect(keys.first?.signature != again && keys.last?.signature == again)
+        #expect(keys.last?.listed == base64urlEncode(bytes: Data(repeating: 8, count: 32)))
+        #expect(past.lists == 2)
+    }
+
     /* Two pages that name each other: the list isn't had. Fails if it is asked for as long as the server answers. */
     @Test func aHistoryThatGoesRoundIsNoList() async throws {
         for _ in 0 ..< 4 { try server.locked { try server.savedElsewhere(server.g) } }

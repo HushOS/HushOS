@@ -64,8 +64,7 @@ import { useMediaQuery } from '@/hooks/use-mobile';
 import { segmentOn, segmentTrack } from '@/components/ui/segment';
 import { unlockedNow } from '@/lib/auth/auth-view';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
-import { invalidateFolders, nodeSize, refuseChange } from '@/lib/drive/drive';
-import { FOLDER_GONE } from '@/lib/drive/space-registry';
+import { invalidateFolders, nodeSize } from '@/lib/drive/drive';
 import { authClient } from '@/lib/auth/auth-client';
 import { saveFailure } from '@/lib/editor/save-failure';
 import { useUnmounted } from '@/lib/editor/leave-guard';
@@ -641,6 +640,8 @@ export function TextEditor({
         offerNow.current = value;
         setOfferShown(value);
     }, []);
+    /* Made as the editor opens: what it writes counts from then, not from a later check of the family. */
+    const [store] = useState(drafts);
     /* A draft is looked for once, at the first open: never again after Open theirs. */
     const draftAsked = useRef(false);
     /* The account session this editor opened under: no draft is written for another. */
@@ -798,14 +799,12 @@ export function TextEditor({
                     );
                     if (kind !== 'same') return { ...stored, kind, openedVersionId, place };
                     // The file already holds that text: the draft is spent, unless rewritten since.
-                    void drafts()
-                        .remove(place, stored.owner)
-                        .catch(() => {});
+                    void store.remove(place, stored.owner).catch(() => {});
                     return null;
                 };
                 if (text.editable && !draftAsked.current && place) {
                     draftAsked.current = true;
-                    const looked = await lookUpDraft(drafts(), place);
+                    const looked = await lookUpDraft(store, place);
                     if (!still()) return;
                     if (looked.status === 'answered')
                         found = offerFor(looked.stored, text.text, versionId);
@@ -893,7 +892,7 @@ export function TextEditor({
             active = false;
             void reader?.close();
         };
-    }, [loadFrom, attempt, beside, onTarget, onRead, setOffer]);
+    }, [loadFrom, attempt, beside, onTarget, onRead, setOffer, store]);
 
     /* Read when the editor closes: the offer still up, and whether the person chose to leave. */
     const offerShown = useCallback(() => offerNow.current !== null, []);
@@ -924,8 +923,6 @@ export function TextEditor({
             !editableNow.current ||
             offerNow.current ||
             draftPending.current === slotKey(place) ||
-            // Its family folder was let go of here: its drafts went with it, and none is written again.
-            refuseChange(place.workspaceId) === FOLDER_GONE ||
             endedNow.current ||
             reloadingNow.current
         )
@@ -970,7 +967,7 @@ export function TextEditor({
             locked: () => sessionEnding() || deviceSession.generation() !== openedUnder.current,
             // A lock is not an end: a draft sealed as it came still lands, as ciphertext.
             ended: () => !deviceSession.open(),
-            store: drafts(),
+            store,
             onKept: (kept) => {
                 if (mounted.current) setDraftNotKept(!kept);
             },
@@ -999,7 +996,7 @@ export function TextEditor({
             made.stop();
             if (writer.current === made) writer.current = null;
         };
-    }, [draftSnapshot, placeNow, offerShown, discardedNow]);
+    }, [draftSnapshot, placeNow, offerShown, discardedNow, store]);
 
     // The editor itself, once there is text to show.
     const shown = phase.kind === 'editing' || phase.kind === 'read-only' ? phase : null;

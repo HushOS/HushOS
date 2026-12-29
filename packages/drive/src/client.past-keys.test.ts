@@ -462,7 +462,7 @@ describe('a file that a member’s app gave a dead key comes back with its past 
         // The folder as well, with the other file still to go: that is how a walk meets dead keys.
         const above = await run.send(await at(plans.id), await at(f.top.id), { by, dead: true });
         const { keyId, listed } = closed!;
-        const statement = historyListStatement({
+        const statement = historyListStatement(1, {
             workspaceId: f.ws,
             nodeId: id,
             keyId,
@@ -664,8 +664,8 @@ describe('versions of a file whose key has changed', () => {
             sharedWithMe: () => server.listSharedWithMe(userId),
             children: (of: string, folder: string, after?: string) =>
                 server.listChildren(userId, of, folder, after),
-            history: (of: string, node: string, after?: string) =>
-                server.listHistory(userId, of, node, after, setting.on),
+            history: (of: string, node: string, after?: string, once?: boolean) =>
+                server.listHistory(userId, of, node, after, setting.on, once),
             restoreVersions: async (of: string, files: server.RestoreVersionWire[]) => {
                 sent.push(...files);
                 return server.restoreVersions(userId, of, files);
@@ -714,8 +714,8 @@ describe('versions of a file whose key has changed', () => {
             workspace: async () => ({ ...(await server.getWorkspace(userId)), grant }),
             children: (_: string, folder: string, after?: string) =>
                 server.listChildren(userId, workspaceId, folder, after),
-            history: (_: string, node: string, after?: string) =>
-                server.listHistory(userId, workspaceId, node, after, setting.on),
+            history: (_: string, node: string, after?: string, once?: boolean) =>
+                server.listHistory(userId, workspaceId, node, after, setting.on, once),
             restoreVersions: async (_: string, files: server.RestoreVersionWire[]) => {
                 if (!sent.length) await first();
                 sent.push(...files.map((file) => file.fromVersionId));
@@ -747,6 +747,49 @@ describe('versions of a file whose key has changed', () => {
             `update drive_history_keys set signature = decode(repeat('5a', 64), 'hex') where node_id = '${file.id}'`,
         );
         expect(await shown()).toEqual([10, 'unchecked']);
+    });
+
+    test('are on their list on every page, though it comes once, and again when it changed meanwhile', async () => {
+        const file = await theirs.file(await now(shared.id));
+        for (let i = 0; i < 52; i++) await older(theirs, file, editor.userId);
+        await changeKeys();
+        const { workspaceId, userId } = owner;
+        const served: (number | null)[] = [];
+        let between = async () => {};
+        const { client, row } = await listed(file.id, undefined, {
+            history: async (_, node, after, once) => {
+                const at = after ?? undefined;
+                const page = await server.listHistory(userId, workspaceId, node, at, true, once);
+                served.push(
+                    ...page.pastKeys.map(({ listed: list }) =>
+                        list === null ? null : bytes(list).length,
+                    ),
+                );
+                if (!after) await between();
+                return page;
+            },
+        });
+        const past = async () =>
+            (await client.versions(await row()))
+                .filter((version) => !version.current)
+                .map((version) => version.integrity);
+        expect(await past()).toEqual(Array(52).fill('verified'));
+        expect(served).toEqual([52 * 32, null]);
+
+        // On the first page nobody signed it, and by the next one it is as it was.
+        const signed = async (signature: Uint8Array) =>
+            db.execute(
+                `update drive_history_keys set signature = decode('${Buffer.from(signature).toString('hex')}', 'hex') where node_id = '${file.id}'`,
+            );
+        const [entry] = await entriesOf(file.id);
+        await signed(garbage(64));
+        between = () => signed(entry!.signature).then(() => {});
+        served.length = 0;
+        expect(await past()).toEqual([
+            ...Array(50).fill('unchecked'),
+            ...Array(2).fill('verified'),
+        ]);
+        expect(served).toEqual([52 * 32, null, 52 * 32]);
     });
 
     test('read no better on a list than the version itself does', async () => {

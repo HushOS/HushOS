@@ -31,6 +31,17 @@ describe('the transfers headline', () => {
         ).toBe('2 files waiting for a folder update');
     });
 
+    test('copies that only wait for others to be read are said to wait, not to be finished', () => {
+        const title = (uploads: ReturnType<typeof up>[]) =>
+            transferHeadline({ uploads, downloads: [], downloadsActive: 0, offline: false }).title;
+        expect(title([up('queued'), up('queued'), up('done')])).toBe('2 files waiting');
+        expect(title([up('queued'), up('paused')])).toBe('1 paused');
+        // Its bytes being opened, it isn't paused: there is nothing to resume.
+        const opening = { ...up('paused'), opening: true };
+        expect(title([opening, up('queued')])).toBe('2 files waiting');
+        expect(title([opening, up('paused')])).toBe('1 paused');
+    });
+
     test('what moves beside a waiting upload leads, counted without it', () => {
         expect(
             transferHeadline({

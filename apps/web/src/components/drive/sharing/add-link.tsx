@@ -109,7 +109,7 @@ export async function refreshLinks(queryClient: QueryClient, node: Pick<DriveNod
 
 const GB = 1024n ** 3n;
 const AMOUNTS = [1, 5, 20, 100].map((gb) => ({ value: `${gb}`, bytes: BigInt(gb) * GB }));
-/* The least the server takes (MIN_ADD_LINK_SPACE). */
+/* The least the server takes (MIN_LINK_SPACE). */
 const LEAST = 100n * 1024n * 1024n;
 
 type SpaceChoice = { value: string; custom: string };

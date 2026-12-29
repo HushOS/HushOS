@@ -100,6 +100,11 @@ export type JournalEntry = {
     /* The file this upload moves here, when it is a move; absent on older rows. */
     move?: UploadMove | null;
     parts: Record<string, JournalPart>;
+    /*
+     * Whether its completion may have been sent, written before it is: only one never finished is sent
+     * again where the server no longer knows it (mayHaveFinished). Absent on older rows, which can't say.
+     */
+    finishAsked?: boolean;
     expiresAt: string;
     createdAt: number;
     updatedAt: number;
@@ -142,12 +147,20 @@ export interface UploadJournal {
     /* One upload's rows as they are now, begun and queued; empty once it finished. */
     get(id: string): Promise<{ entries: JournalEntry[]; waiting: QueuedEntry[] }>;
     put(entry: JournalEntry): Promise<void>;
-    /* Read-modify-write of one entry; a missing entry is left missing. */
-    update(id: string, patch: (entry: JournalEntry) => JournalEntry): Promise<void>;
+    /*
+     * Read-modify-write of one entry; a missing one is left missing, and so is one `patch` answers null
+     * for as it was. Whether it was written.
+     */
+    update(id: string, patch: (entry: JournalEntry) => JournalEntry | null): Promise<boolean>;
+    /* The begun row alone: what is left says the upload never began, and a copy's is sent from the start. */
     remove(id: string): Promise<void>;
+    /*
+     * An upload's rows, begun and queued, in one transaction: never the queued one left without what the
+     * begun one said of it.
+     */
+    forget(id: string): Promise<void>;
     listQueued(workspaceId?: string): Promise<QueuedEntry[]>;
     putQueued(entry: QueuedEntry): Promise<void>;
-    removeQueued(id: string): Promise<void>;
     /* Sign-out: every entry and every queued file gone, names and chunk digests with them, and save runs' rows. */
     clear(): Promise<void>;
 }
@@ -363,14 +376,25 @@ export function createIndexedDbJournal(name = 'hushos-drive'): UploadJournal {
             const db = await open();
             const tx = db.transaction('uploads', 'readwrite', { durability: 'strict' });
             const current = await tx.store.get(id);
-            if (current) await tx.store.put({ ...patch(current), updatedAt: Date.now() });
+            const next = current ? patch(current) : null;
+            if (next) await tx.store.put({ ...next, updatedAt: Date.now() });
             await tx.done;
+            return next !== null;
         },
         async remove(id) {
             const db = await open();
             const tx = db.transaction('uploads', 'readwrite', { durability: 'strict' });
             await tx.store.delete(id);
             await tx.done;
+        },
+        async forget(id) {
+            const db = await open();
+            const tx = db.transaction(['uploads', 'queued'], 'readwrite', { durability: 'strict' });
+            await Promise.all([
+                tx.objectStore('uploads').delete(id),
+                tx.objectStore('queued').delete(id),
+                tx.done,
+            ]);
         },
         async listQueued(workspaceId) {
             const db = await open();
@@ -382,12 +406,6 @@ export function createIndexedDbJournal(name = 'hushos-drive'): UploadJournal {
             const db = await open();
             const tx = db.transaction('queued', 'readwrite', { durability: 'strict' });
             await tx.store.put(entry);
-            await tx.done;
-        },
-        async removeQueued(id) {
-            const db = await open();
-            const tx = db.transaction('queued', 'readwrite', { durability: 'strict' });
-            await tx.store.delete(id);
             await tx.done;
         },
         async clear() {
@@ -432,11 +450,16 @@ export function createMemoryJournal(): UploadJournal & {
         },
         async update(id, patch) {
             const current = entries.get(id);
-            if (current)
-                entries.set(id, { ...patch(structuredClone(current)), updatedAt: Date.now() });
+            const next = current ? patch(structuredClone(current)) : null;
+            if (next) entries.set(id, { ...next, updatedAt: Date.now() });
+            return next !== null;
         },
         async remove(id) {
             entries.delete(id);
+        },
+        async forget(id) {
+            entries.delete(id);
+            queued.delete(id);
         },
         async listQueued(workspaceId) {
             return [...queued.values()].filter(
@@ -445,9 +468,6 @@ export function createMemoryJournal(): UploadJournal & {
         },
         async putQueued(entry) {
             queued.set(entry.id, structuredClone(entry));
-        },
-        async removeQueued(id) {
-            queued.delete(id);
         },
         async clear() {
             entries.clear();

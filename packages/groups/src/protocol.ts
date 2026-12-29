@@ -145,7 +145,8 @@ export function rosterBodyLimit(
 ) {
     const counted = Math.min(Math.max(areas, 0), GROUP_AREA_LIMIT_MAX);
     const statement = Math.ceil(((headStatementBytes + 256 * 1024) * 4) / 3);
-    const rotations = counted * 8 * 1024;
+    // Each with the halves of its folder’s record, which are most of it.
+    const rotations = counted * 16 * 1024;
     const resealed = documents === 'all' ? counted : documents === 'one' ? 1 : 0;
     return (
         Math.min(

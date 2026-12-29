@@ -197,6 +197,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "signed_v2"
+path = "fuzz_targets/signed_v2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "pins"
 path = "fuzz_targets/pins.rs"
 test = false

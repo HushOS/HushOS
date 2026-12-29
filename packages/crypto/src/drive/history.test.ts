@@ -1,11 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { decode, encode } from '../primitives/keys';
-import type { Writer } from '../primitives/signature-batch';
+import { changedWhileAsked } from '../primitives/reused-buffer-testkit';
 import {
     checkedHistoryList,
+    checkedHistoryListV2,
     historyKeyId,
+    historyListBy,
     isListed,
+    listSignature,
     listedVersion,
     openHistoryEntry,
     sealHistoryEntry,
@@ -18,7 +21,6 @@ import {
  * scripts/history-cases.ts puts every expected byte together from the agreed form, not from this code. A form that
  * differs by one byte on one client has another's lists fail there, and its files' earlier versions stop opening.
  */
-type WireWriter = ['account' | 'link', string, number];
 type WireList = {
     version: number;
     workspaceId: string;
@@ -50,13 +52,28 @@ const cases = JSON.parse(
             objectId: string;
             contentSuite: number;
             contentKeyEnvelope: string;
-            writer: WireWriter;
+            bytes: 'unread' | { root: string };
+            signer: string | null;
             signature: string | null;
             rekeySignature: string | null;
         };
     }[];
     lists: (Served & { signingSeed: string; statement: string; digest: string })[];
     refusedLists: Served[];
+    listsV2: (Omit<Served, 'signingPublicKey'> & {
+        signingSeed?: string;
+        statement?: string;
+        proof:
+            | { signature: string; count: number; index: number; path: string }
+            | null
+            | 'not asked';
+        keys: { userId: string; keyVersion: number } & Record<
+            'signingPublicKey' | 'mlDsaPublicKey',
+            string
+        >;
+        expected: string | null;
+    })[];
+    listSignatures: { name: string; stored: string; is: 1 | 2 | null; signature: string }[];
     entries: {
         name: string;
         context: { workspaceId: string; nodeId: string; keyId: string; keyEpoch: number };
@@ -66,10 +83,6 @@ const cases = JSON.parse(
     }[];
 };
 
-const writerOf = ([kind, id, number]: WireWriter): Writer =>
-    kind === 'account'
-        ? { kind, userId: id, keyVersion: number }
-        : { kind, linkId: id, generation: number };
 const listOf = ({ closes, ...list }: WireList): HistoryList => ({
     ...list,
     closes: closes[0] === 'key' ? { key: decode(closes[1]) } : 'upgrade',
@@ -88,15 +101,21 @@ test('a key has the name every client gives it', async () => {
 test.each(cases.versions)(
     'a version on a list: $name',
     async ({ listVersion, version, ...said }) => {
-        const place = listedVersion(listVersion, {
+        const row = () => ({
             ...version,
             contentKeyEnvelope: decode(version.contentKeyEnvelope),
-            writer: writerOf(version.writer),
-            signature: version.signature && decode(version.signature),
-            rekeySignature: version.rekeySignature && decode(version.rekeySignature),
-        } as Parameters<typeof listedVersion>[1]);
-        if (said.refused) await expect(place).rejects.toThrow();
-        else expect(await place.then((bytes) => bytes && encode(bytes))).toBe(said.listed);
+            signerId: version.signer,
+            signature: version.signature ? decode(version.signature) : null,
+            rekeySignature: version.rekeySignature ? decode(version.rekeySignature) : null,
+        });
+        const place = listedVersion(listVersion, row());
+        if (said.refused) {
+            await expect(place).rejects.toThrow();
+            return;
+        }
+        expect(await place.then((bytes) => bytes && encode(bytes))).toBe(said.listed);
+        const reused = await changedWhileAsked([listVersion, row()], listedVersion);
+        expect(reused && encode(reused)).toBe(said.listed);
     },
 );
 
@@ -120,6 +139,96 @@ test.each(cases.refusedLists)('a list that doesn’t: $name', async (each) => {
     expect(
         await checkedHistoryList(listOf(each.list), listedOf(each.listed), signature, by),
     ).toBeNull();
+});
+
+test.each(cases.listsV2)('a list of version 2: $name', async (each) => {
+    const { userId, keyVersion, signingPublicKey, mlDsaPublicKey } = each.keys;
+    const asked = () => {
+        const { proof } = each;
+        return [
+            listOf(each.list),
+            listedOf(each.listed),
+            decode(each.signature),
+            proof === null || proof === 'not asked'
+                ? proof
+                : {
+                      ...proof,
+                      signature: decode(proof.signature),
+                      path: listedOf(proof.path),
+                  },
+            {
+                writer: { kind: 'account' as const, userId, keyVersion },
+                signingPublicKey: decode(signingPublicKey),
+                mlDsaPublicKey: decode(mlDsaPublicKey),
+            },
+        ] as const;
+    };
+    const text = (held: Uint8Array | string | null) =>
+        held instanceof Uint8Array ? encode(held) : held;
+    expect(text(await checkedHistoryListV2(...asked()))).toBe(each.expected);
+    expect(text(await changedWhileAsked([...asked()], checkedHistoryListV2))).toBe(each.expected);
+    // By its Ed25519 half alone it is no list of version 1 either.
+    const [list, listed, signature] = asked();
+    if (list.version === 2)
+        expect(
+            await checkedHistoryList(list, listed, signature, decode(signingPublicKey)),
+        ).toBeNull();
+    if (!each.signingSeed) return;
+    const secret = new Uint8Array([...decode(each.signingSeed), ...decode(signingPublicKey)]);
+    const signed = await signHistoryList(list, listed.length / 32, await sha256(listed), secret);
+    expect(new TextDecoder().decode(signed.statement)).toBe(each.statement);
+    expect([encode(signed.signature), encode(signed.statementDigest)]).toEqual([
+        each.signature,
+        each.expected,
+    ]);
+});
+
+test.each(cases.listSignatures)('the signature of a list: $name', ({ stored, is, signature }) => {
+    const read = listSignature(decode(stored), 4);
+    expect(read && { ...read, signature: encode(read.signature) }).toEqual(
+        is && { version: is, signature },
+    );
+    expect(() => listSignature(decode(stored).subarray(1), 4)).toThrow();
+});
+
+test('nothing is said against a list of version 2 where only Ed25519 keys are at hand', async () => {
+    const { list, listed, signingPublicKey } = cases.lists[0]!;
+    const signer = { keys: [decode(signingPublicKey)], linksLoaded: true };
+    const by = (stored: Uint8Array) =>
+        historyListBy(listOf(list), listedOf(listed), stored, signer);
+    const { stored } = cases.listSignatures.find(({ is }) => is === 2)!;
+    expect(await by(decode(stored))).toBe('unchecked');
+    expect(await by(new Uint8Array(64))).toBeNull();
+});
+
+test('a list is checked as it was handed over, whatever its caller does with it meanwhile', async () => {
+    const good = cases.lists[0]!;
+    const by = decode(good.signingPublicKey);
+    const asked = () => [listOf(good.list), listedOf(good.listed), decode(good.signature)] as const;
+    const digest = async (held: Promise<Uint8Array | string | null>) =>
+        encode((await held) as Uint8Array);
+    expect(await digest(changedWhileAsked([...asked(), by], checkedHistoryList))).toBe(good.digest);
+    // The key that holds is not the first, so that every one of them is waited for.
+    const signer = { keys: [new Uint8Array(32).fill(9), by], linksLoaded: true };
+    expect(await digest(changedWhileAsked([...asked(), signer], historyListBy))).toBe(good.digest);
+
+    // Said to be of version 1, and of version 2 by the time its statement is made: one half is all it has.
+    const later = cases.refusedLists.find(({ list }) => list.version === 2)!;
+    for (const check of [
+        checkedHistoryList,
+        (...[list, listed, signature, key]: Parameters<typeof checkedHistoryList>) =>
+            historyListBy(list, listed, signature, { keys: [key], linksLoaded: true }),
+    ]) {
+        const list = { ...listOf(later.list), version: 1 };
+        const held = check(
+            list,
+            listedOf(later.listed),
+            decode(later.signature),
+            decode(later.signingPublicKey),
+        );
+        list.version = 2;
+        expect(await held).toBeNull();
+    }
 });
 
 test('what is on a list is found there, and nothing across two of its places', () => {

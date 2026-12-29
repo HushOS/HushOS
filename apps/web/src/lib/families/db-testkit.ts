@@ -1,3 +1,4 @@
+import { noDrafts } from '@/lib/groups/test-harness';
 import { randomBytes, createHash } from 'node:crypto';
 import type { GroupRole } from '@hushos/crypto';
 import type { FamilySharesMark } from '@hushos/crypto/family-shares';
@@ -261,6 +262,7 @@ export async function deviceOf(who: Person, pins: Person[]) {
         },
         forgetFolders: async () => {},
         forgetCopies: async () => {},
+        drafts: noDrafts,
         rotations,
     };
     async function open(id: string) {
