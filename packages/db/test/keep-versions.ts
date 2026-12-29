@@ -31,15 +31,18 @@ export async function versionRow(id: string) {
 export const setVersion = (id: string, to: Written) =>
     db.update(fileVersions).set(to).where(eq(fileVersions.id, id));
 
-/* A save by `by`, and the version it made. */
+/* A save by `by`, and the version it made. `between`: what happens after it is begun and before it is finished. */
 export async function saveOver(
     drives: Drives,
     item: Item,
     by = drives.owner,
     editSession?: { id: string; amends: string | null },
+    between: () => void = () => {},
 ) {
     const keyId = buffer(await historyKeyId(item.key));
-    await (await drives.upload({ onto: item, keyId, editSession }, by)).finish();
+    const begun = await drives.upload({ onto: item, keyId, editSession }, by);
+    between();
+    await begun.finish();
     return currentOf(item);
 }
 

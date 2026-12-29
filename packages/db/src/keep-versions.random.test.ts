@@ -1,11 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 
-vi.hoisted(() => {
+const setting = vi.hoisted(() => {
     process.env.PGOPTIONS = '-c search_path=clock,pg_catalog,public';
+    return { on: true };
 });
-vi.mock('@hushos/env/versions', () => ({ versionsEnv: { DRIVE_KEEP_VERSIONS_ENABLED: true } }));
+vi.mock('@hushos/env/versions', () => ({
+    versionsEnv: {
+        get DRIVE_KEEP_VERSIONS_ENABLED() {
+            return setting.on;
+        },
+    },
+}));
 vi.mock('@hushos/env/billing', async (importOriginal) => ({
     ...(await importOriginal<object>()),
     billingEnv: { BILLING_PROVIDER: 'polar' },
@@ -16,21 +22,26 @@ import { closeDatabase, createTestFamily, holdOwnWorkspace, resetDatabase } from
 import {
     currentOf,
     earlierOf,
+    familyPays,
     manyMore,
+    personPays,
     restore,
     saveOver,
     versionRow,
+    waited,
 } from '../test/keep-versions';
 import { account, driveOf, holdKey, type Item } from '../test/kept-device';
 import { clearEarlierVersions } from './clear-versions';
 import { db } from './client';
 import * as drive from './drive';
 import { setVersionTime } from './earlier-versions';
-import { groupStorage, storageEntitlements, workspaceStorage } from './schema';
+import { workspaceStorage } from './schema';
 
 /*
  * What happens to a file in any order: saves by two people, restores of both kinds, versions deleted by hand, the
- * time chosen, plans that end and come back, and a worker that comes when it does. After each step the versions
+ * time chosen, plans that end by themselves or as billing ends them, also while the worker is at it, and that come
+ * back, the setting turned on and off between two saves and in the middle of one, and a worker that comes when it
+ * does. After each step the versions
  * that are left are held against the table of docs/version-history-design.md section 1, written here a second time
  * in the plainest way and from nothing of the code it checks: what must be there is, what must be gone is.
  *
@@ -64,8 +75,10 @@ type Past = {
     since: number;
     replaced: number;
     protectedUntil: number;
+    /* Whether the file kept more by then, or somebody has saved over it since it does. */
+    counted: boolean;
 };
-type Present = { id: string; object: string; since: number; whose: string; protectedUntil: number };
+type Present = Omit<Past, 'replaced'> & { whose: string };
 
 const month = (at: number) => new Date(at).toISOString().slice(0, 7);
 const shortest = (a: Past, b: Past) =>
@@ -83,10 +96,11 @@ function goesNext(may: Past[], now: number) {
     return from?.reduce(shortest);
 }
 
-/* Those that age takes at `now`, where the monthly ones stay for `keep`. */
+/* Those that age takes at `now`, where the monthly ones stay for `keep`: of a file from before, its only one. */
 function tooOld(past: Past[], now: number, keep: Keep) {
     const old = past.filter((v) => now - v.replaced > 30 * DAY && v.protectedUntil <= now);
     return old.filter((v) => {
+        if (!v.counted) return true;
         const end = new Date(v.replaced);
         end.setUTCFullYear(end.getUTCFullYear() + YEARS[keep]);
         const later = old.some(
@@ -133,7 +147,14 @@ afterAll(async () => {
 });
 
 /* What a run is about. The first knows no limits; the others stay close to one. */
-const KINDS = ['by age', 'by age, in a person’s own drive', 'at a thousand', 'by size'] as const;
+const KINDS = [
+    'by age',
+    'by age, in a person’s own drive',
+    'at a thousand',
+    'by size',
+    'from before',
+    'from before, in a person’s own drive',
+] as const;
 type Kind = (typeof KINDS)[number];
 
 async function run(seed: number, kind: Kind, steps: number) {
@@ -142,7 +163,9 @@ async function run(seed: number, kind: Kind, steps: number) {
     await setClock(new Date(now));
     /* When the clock was set to `now`: it goes on from there. */
     let set = Date.now();
-    const own = kind === 'by age, in a person’s own drive';
+    const own = kind.endsWith('own drive');
+    const before = kind.startsWith('from before');
+    setting.on = !before;
     const people = [await account(), await account()];
     const [first, second] = people as [(typeof people)[0], (typeof people)[0]];
     let workspaceId = first.workspaceId;
@@ -160,24 +183,19 @@ async function run(seed: number, kind: Kind, steps: number) {
     const drives = driveOf(workspaceId, first.userId);
     const writers = own ? [first.userId] : people.map((one) => one.userId);
 
-    /* A plan until then, or never one. In a tenth of the space there is room for six in the runs about size. */
-    const share = kind === 'by size' ? 6n * SIZE : 1n << 40n;
+    /* A plan until then, or never one. In a tenth of the space there is room for six in the runs about size, for two from before. */
+    const room = kind === 'by size' ? 6n : 2n;
+    const share = kind === 'by size' || (before && !own) ? room * SIZE : 1n << 40n;
     let until: number | null = null;
-    async function plan(to: number) {
-        until = to;
-        const set = { expiresAt: new Date(to), quotaBytes: share * 10n };
-        if (!own) await db.update(groupStorage).set(set).where(eq(groupStorage.groupId, groupId));
-        else {
-            await db.delete(storageEntitlements);
-            await db.insert(storageEntitlements).values({
-                workspaceId,
-                source: 'polar',
-                sourceReference: randomUUID(),
-                startsAt: new Date(0),
-                ...set,
-            });
-        }
+    /* Whether its first payment is in, without which it gives no space. */
+    let paid = true;
+    const pays = (to: { until: Date; quotaBytes: bigint; unpaid: boolean } | null) =>
+        own ? personPays(first.userId, to) : familyPays(groupId, to);
+    async function plan(to: number, isPaid = true) {
+        [until, paid] = [to, isPaid];
+        await pays({ until: new Date(to), quotaBytes: share * 10n, unpaid: !paid });
     }
+    const planned = () => until !== null && now < until;
     await db.update(workspaceStorage).set({ baseQuotaBytes: 0n });
     if (own) await db.update(workspaceStorage).set({ baseQuotaBytes: 1n << 40n });
     if (!own || below(3)) await plan(now + 4000 * DAY);
@@ -216,8 +234,20 @@ async function run(seed: number, kind: Kind, steps: number) {
         since: start.readyAt!.getTime(),
         whose: first.userId,
         protectedUntil: 0,
+        counted: setting.on,
     };
     let saved = false;
+    /* Once a version of it was made or kept by a server set to keep more, a file does. */
+    const keepsMore = (begun = false) =>
+        setting.on || begun || present.counted || past.some((v) => v.counted);
+    /* From then on the one from before goes by the same rule, guarded from when it was replaced. */
+    function adopted() {
+        for (const v of past) {
+            if (v.counted) continue;
+            v.protectedUntil = Math.max(v.protectedUntil, v.replaced + 30 * DAY);
+            v.counted = true;
+        }
+    }
 
     if (kind === 'at a thousand') {
         const old = await saveOver(drives, file);
@@ -238,6 +268,7 @@ async function run(seed: number, kind: Kind, steps: number) {
             since: at(i) - stood[i]!,
             replaced: at(i),
             protectedUntil: i % 3 ? 0 : at(i) + 30 * DAY,
+            counted: true,
         }));
         const row = await versionRow(start.id);
         past.push({ ...present, replaced: row.supersededAt!.getTime() });
@@ -263,14 +294,26 @@ async function run(seed: number, kind: Kind, steps: number) {
         expect(await currentOf(file), told).toBe(present.id);
     }
 
-    /* `by` has replaced the present one by `next`, and the limit of a thousand is kept to. */
-    async function replaced(by: string, id: string, whose: string, from: string | null) {
+    /*
+     * `by` has replaced the present one by `id`, and the limit of a thousand is kept to. `begun`: by a server set
+     * to keep more, whatever the one that finished it is set to.
+     */
+    async function replaced(
+        by: string,
+        id: string,
+        whose: string,
+        from: string | null,
+        begun = false,
+    ) {
         const row = await versionRow(id);
         const at = (await versionRow(present.id)).supersededAt!.getTime();
         expect(Math.abs(at - (now + Date.now() - set))).toBeLessThan(60_000);
+        const keeps = keepsMore(begun);
+        if (keeps) adopted();
         const days = present.whose !== by ? 30 : at - present.since >= DAY ? 7 : 0;
-        const guard = Math.max(present.protectedUntil, days ? at + days * DAY : 0);
-        past.push({ ...present, replaced: at, protectedUntil: guard });
+        const guard = Math.max(present.protectedUntil, keeps && days ? at + days * DAY : 0);
+        const others = past.filter((v) => v.id !== id);
+        past.push({ ...present, replaced: at, protectedUntil: guard, counted: keeps });
         const again = past.find((v) => v.id === id);
         past = past.filter((v) => v.id !== id);
         present = {
@@ -280,7 +323,10 @@ async function run(seed: number, kind: Kind, steps: number) {
             since: again?.since ?? row.readyAt!.getTime(),
             whose,
             protectedUntil: again?.protectedUntil ?? 0,
+            counted: keeps,
         };
+        // By the rule from before there is one, what was just replaced.
+        if (!keeps) return check(others);
         saved = true;
         const gone: Past[] = [];
         for (
@@ -309,32 +355,57 @@ async function run(seed: number, kind: Kind, steps: number) {
     const actions = {
         async save() {
             const by = pick(writers);
-            const id = await roomFor(saveOver(drives, file, by));
-            log.push(`save by ${name(by)}: ${id ? 'done' : 'no room'}`);
-            if (id) await replaced(by, id, by, null);
+            const begun = setting.on;
+            // The setting may be another by the time it is finished.
+            const turn = before && !below(4);
+            const between = () => {
+                if (turn) setting.on = !setting.on;
+            };
+            const id = await roomFor(saveOver(drives, file, by, undefined, between));
+            log.push(`save by ${name(by)}: ${id ? 'done' : 'no room'}, ${begun} to ${setting.on}`);
+            if (id) await replaced(by, id, by, null, begun);
         },
         async session() {
             const by = pick(writers);
             const session = randomUUID();
+            const begun = setting.on;
             const one = await roomFor(saveOver(drives, file, by, { id: session, amends: null }));
-            log.push(`a session of ${name(by)}`);
+            log.push(`a session of ${name(by)}, ${begun}`);
             if (!one) return;
-            await replaced(by, one, by, null);
+            await replaced(by, one, by, null, begun);
             for (let i = below(3); i > 0; i--) {
+                if (before && below(2)) setting.on = !setting.on;
                 // The session's own version goes, and no other does.
                 const id = await roomFor(
                     saveOver(drives, file, by, { id: session, amends: present.id }),
                 );
                 if (!id) return;
+                log.push(`and again, ${setting.on}`);
+                const keeps = keepsMore();
+                if (keeps) adopted();
+                saved ||= keeps;
                 const row = await versionRow(id);
                 present = {
                     ...present,
                     id,
                     object: row.objectId!,
                     since: row.readyAt!.getTime(),
+                    counted: keeps,
                 };
                 await check([]);
             }
+            // Nobody saves for a while: what a session took along, or didn't, is as old as it needs to be.
+            if (before && below(2)) {
+                now += 40 * DAY;
+                await setClock(new Date(now));
+                set = Date.now();
+                await actions.worker();
+            }
+        },
+        async turn() {
+            if (before) setting.on = !setting.on;
+            log.push(`the setting is ${setting.on}`);
+            await check([]);
         },
         async restore() {
             if (!past.length) return;
@@ -371,40 +442,74 @@ async function run(seed: number, kind: Kind, steps: number) {
             await check([]);
         },
         async plan() {
-            // It ends now, or in a while, or there is one again.
+            // Billing hears that it ended, or there is one again, which ends by itself where nobody says more.
             if (until === null && below(3)) return;
-            const to =
-                until !== null && now < until && below(2) ? now : now + (1 + below(900)) * DAY;
-            log.push(`plan until ${new Date(to).toISOString()}`);
-            await plan(to);
+            if (planned() && below(2)) {
+                until = now;
+                log.push('plan ended');
+                await pays(null);
+            } else {
+                await plan(now + (1 + below(900)) * DAY, own || below(3) > 0);
+                log.push(`plan until ${new Date(until!).toISOString()}, paid ${paid}`);
+            }
             seenGone = null;
             await check([]);
+            if (below(2)) await actions.worker();
         },
         async worker() {
             log.push('worker');
-            if (until !== null && now >= until && past.some((v) => now - v.replaced > 30 * DAY))
-                seenGone ??= now;
-            const { least, most } = stays();
-            const live = until !== null && now < until;
-            const goes = (keep: Keep, at: number) => {
-                const old = tooOld(past, at, keep);
-                const rest = past.filter((v) => !old.includes(v));
-                return saved && live ? [...old, ...tooLarge(rest, present, at, share)] : old;
-            };
-            const result = await clearEarlierVersions(120_000);
-            expect(result.failed).toBe(0);
-            // It may have come to one that turned as old as that while it was at it.
-            await check(goes(most, now), goes(least, now + Date.now() - set));
-            saved = false;
-            expect(await drive.auditUsage()).toEqual([]);
+            await judged(clearEarlierVersions(120_000));
+        },
+        async endsMeanwhile() {
+            if (!planned()) return;
+            log.push('worker, and the plan ends before it has the drive');
+            let work: ReturnType<typeof clearEarlierVersions> | undefined;
+            let [over, met] = [false, false];
+            await db.transaction(async (tx) => {
+                await drive.lockWorkspace(tx, workspaceId);
+                work = clearEarlierVersions(120_000).finally(() => (over = true));
+                met = await waited(() => over);
+                await pays(null);
+            });
+            [until, seenGone] = [now, null];
+            // It had nothing to ask of the drive, and was gone before the plan was.
+            await (met ? judged(work!) : check([]));
         },
     };
+    async function judged(work: ReturnType<typeof clearEarlierVersions>) {
+        const result = await work;
+        if (until !== null && !planned() && past.some((v) => now - v.replaced > 30 * DAY))
+            seenGone ??= now;
+        const { least, most } = stays();
+        const goes = (keep: Keep, at: number) => {
+            const old = tooOld(past, at, keep);
+            const rest = past.filter((v) => !old.includes(v));
+            return saved && planned() && paid
+                ? [...old, ...tooLarge(rest, present, at, share)]
+                : old;
+        };
+        expect(result.failed).toBe(0);
+        // It may have come to one that turned as old as that while it was at it.
+        await check(goes(most, now), goes(least, now + Date.now() - set));
+        saved = false;
+        expect(await drive.auditUsage()).toEqual([]);
+    }
     const wait = () => {
         const spans = [HOUR / 60, HOUR, 5 * HOUR, DAY, 4 * DAY, 20 * DAY, 70 * DAY];
-        return Math.floor(pick(kind === 'by age' || own ? spans : spans.slice(0, 5)) * next());
+        // Where the size counts, saves have to come within the days that something is guarded for.
+        return Math.floor(pick(own || kind === 'by age' ? spans : spans.slice(0, 5)) * next());
     };
     const often = ['save', 'save', 'save', 'save', 'worker', 'worker', 'worker'] as const;
-    const all = [...often, 'session', 'restore', 'swap', 'byHand', 'choose', 'plan'] as const;
+    const rare = [
+        'session',
+        'restore',
+        'swap',
+        'byHand',
+        'choose',
+        'plan',
+        'endsMeanwhile',
+    ] as const;
+    const all = [...often, ...rare, ...(before ? (['turn', 'session'] as const) : [])];
     for (let step = 0; step < steps; step++) {
         now += wait() + 5_000;
         await setClock(new Date(now));
