@@ -1321,12 +1321,13 @@ type Standing =
     | { kind: 'succession'; pin: Pin }
     | { kind: 'changed'; pin: Pin | null; entry: GuardEntry | null; wasVerified: boolean }
     | { kind: 'not-upgraded'; pin: Pin };
+type SettingsReader = () => Promise<LoadedSettings>;
 async function stand(
     userId: string,
     contactId: string,
     served: Served,
     { act, follow, sealUnsaved = false }: { act: boolean; follow: boolean; sealUnsaved?: boolean },
-    settings: () => Promise<LoadedSettings> = () => loadSettingsNow(userId),
+    settings: SettingsReader = () => loadSettingsNow(userId),
 ): Promise<Standing> {
     const loaded = await settings();
     const found = pinOf(loaded.settings.contacts, contactId);
@@ -1695,7 +1696,9 @@ export async function addContact(
     // someone already there.
     const before = guardRevision();
     const added = await withGuardLock(userId, () =>
-        decidedAgain(() => addDecided(queryClient, userId, contact, firstSeen)),
+        decidedAgain(userId, (settings) =>
+            addDecided(queryClient, userId, contact, firstSeen, settings),
+        ),
     );
     return added.outcome === 'already'
         ? { ...added, trustChanged: guardRevision() !== before }
@@ -1706,13 +1709,22 @@ export async function addContact(
  * An act decided over what the settings held, run again once when another
  * device moved the person's pin before it saved (TrustMovedError): the second
  * decision meets what that device saved, as a change when the keys differ.
+ * `act` decides over the settings it is handed the reader of, and never over
+ * others: a caller's own copy (`settings`) serves the first decision alone, for
+ * the second is never made from what the first one was. Settings that can't be
+ * read then decide nothing, and the act fails.
  */
-async function decidedAgain<T>(act: () => Promise<T>): Promise<T> {
+async function decidedAgain<T>(
+    userId: string,
+    act: (settings: SettingsReader) => Promise<T>,
+    settings?: SettingsReader,
+): Promise<T> {
+    const now = () => loadSettingsNow(userId);
     try {
-        return await act();
+        return await act(settings ?? now);
     } catch (error) {
         if (!(error instanceof TrustMovedError)) throw error;
-        return act();
+        return act(now);
     }
 }
 
@@ -1720,9 +1732,16 @@ async function addDecided(
     queryClient: QueryClient,
     userId: string,
     contact: ContactIdentity,
-    firstSeen: 'added' | 'family' = 'added',
+    firstSeen: 'added' | 'family',
+    settings: SettingsReader,
 ): Promise<Added> {
-    const standing = await stand(userId, contact.userId, contact, { act: true, follow: true });
+    const standing = await stand(
+        userId,
+        contact.userId,
+        contact,
+        { act: true, follow: true },
+        settings,
+    );
     if (standing.kind === 'ok')
         return { outcome: 'already', pin: standing.pin, trustChanged: false };
     if (standing.kind === 'not-upgraded') throw new Error(notUpgradedWords(contact.name));
@@ -2104,9 +2123,9 @@ export async function trustGrantee(
     served: Served,
     { follow = false, sealUnsaved = false }: { follow?: boolean; sealUnsaved?: boolean } = {},
 ): Promise<TrustedGrantee> {
-    const decide = async (): Promise<TrustedGrantee> => {
+    const decide = async (settings: SettingsReader): Promise<TrustedGrantee> => {
         const look = (keys: Served) =>
-            stand(userId, granteeUserId, keys, { act: true, follow, sealUnsaved });
+            stand(userId, granteeUserId, keys, { act: true, follow, sealUnsaved }, settings);
         let standing = await look(served);
         if (
             standing.kind !== 'ok' &&
@@ -2138,7 +2157,7 @@ export async function trustGrantee(
             kemPublicKey: served.kemPublicKey,
         };
     };
-    return withGuardLock(userId, () => decidedAgain(decide));
+    return withGuardLock(userId, () => decidedAgain(userId, decide));
 }
 
 /* Behind the share dialog: the pinned contact's served identity, checked against the pin. */
@@ -2280,7 +2299,11 @@ export async function trustGranters(
         while (answers.length < asked.length && settingsGeneration === generation) {
             const { granter, explicit } = asked[answers.length]!;
             answers.push(
-                await decidedAgain(() => granterKeys(userId, granter, explicit, settings)).then(
+                await decidedAgain(
+                    userId,
+                    (current) => granterKeys(userId, granter, explicit, current),
+                    settings,
+                ).then(
                     (keys) => ({ keys }),
                     (error: unknown) => ({ error }),
                 ),
@@ -2295,7 +2318,7 @@ async function granterKeys(
     userId: string,
     granter: Granter,
     explicit: boolean,
-    settings: () => Promise<LoadedSettings>,
+    settings: SettingsReader,
 ): Promise<TrustedGranter> {
     const first = firstNameOf(granter.name);
     // Every open remembers the pin it uses in the guard; only the person's own open follows.

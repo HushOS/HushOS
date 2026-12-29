@@ -462,13 +462,13 @@ describe('a contact who upgraded', () => {
  * record in the old form isn't theirs on any screen. Only ever for keys that were checked, and never taken back.
  */
 describe('a contact who began on version 3', () => {
-    async function began() {
+    async function began(userId = MAYA) {
         const root = crypto.getRandomValues(new Uint8Array(32));
-        let identity = await createIdentityV3(root, MAYA);
+        let identity = await createIdentityV3(root, userId);
         return {
             served: () => asContact(publicIdentityV3(identity), 3),
             replace: async () => {
-                const next = await replaceIdentityV3(root, MAYA, identity);
+                const next = await replaceIdentityV3(root, userId, identity);
                 identity = next.identity;
                 return { ...next.link, kind: 'replacement' } as MemberLink;
             },
@@ -624,6 +624,54 @@ describe('a contact who began on version 3', () => {
             await expect(trustGrantee(ME, MAYA, contact)).rejects.toBeInstanceOf(refused);
             auth.settings.mockImplementation(settings);
         }
+    });
+
+    test('is not opened from in a listing that read the settings before she was removed', async () => {
+        const JONAS = 'a1a1a1a1-0000-4000-8000-0000000000d4';
+        const { stored, replace } = await world();
+        const contact = (await began()).served();
+        const jonas = { ...(await began(JONAS)).served(), userId: JONAS, name: 'Jonas Weber' };
+        const his = {
+            [JONAS]: { ...(await olderPin(jonas)), userId: JONAS, name: jonas.name },
+        };
+        const held = {
+            ...(await stored()),
+            contacts: { [MAYA]: await olderPin(contact), ...his },
+        };
+        const removed = {
+            ...held,
+            contacts: his,
+            removedContacts: { [MAYA]: new Date(0).toISOString() },
+        };
+        const settings = auth.settings.getMockImplementation()!;
+        const save = auth.saveSettings.getMockImplementation()!;
+        // What it says of each, where the settings fail to load that many times after her removal.
+        const listing = async (fails: number) => {
+            await replace(held);
+            auth.saveSettings.mockImplementationOnce(async (input) => {
+                await replace(removed);
+                let left = fails;
+                auth.settings.mockImplementation(async () => {
+                    if (left-- > 0) throw new TypeError('Failed to fetch');
+                    return settings();
+                });
+                return save(input);
+            });
+            const answers = await trustGranters(
+                [contact, jonas].map((granter) => ({
+                    granter: { ...granter, id: granter.userId },
+                    explicit: false,
+                })),
+            );
+            auth.settings.mockImplementation(settings);
+            return answers;
+        };
+        const opened = { keys: expect.objectContaining({ keyVersion: jonas.keyVersion }) };
+        const unread = { error: expect.any(TypeError) };
+        // Read again, or not: she is never judged by the copy from before, and Jonas is by one of his own.
+        expect(await listing(1)).toEqual([{ error: expect.any(GranterWaitingError) }, opened]);
+        expect(await listing(2)).toEqual([unread, opened]);
+        expect(await listing(Infinity)).toEqual([unread, unread]);
     });
 
     test('keeps what the pin noted when an older app saves it without that meanwhile', async () => {
