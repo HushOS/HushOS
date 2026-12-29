@@ -1,0 +1,27 @@
+crates/hushos-core/fuzz/src/structured.rs
+  s_4677cab5ae2f49::t_3bebe34aa1e479 21,140-145
+packages/crypto/fuzz/arbitraries.ts
+  s_4677cab5ae2f49::t_65d9b9e82d60e9 145-157,164-169,171
+packages/crypto/fuzz/fixtures.ts
+  s_4677cab5ae2f49::t_f3891400e6471e 203-223
+packages/crypto/fuzz/jazzer.ts
+  s_4677cab5ae2f49::t_a3abe82a381f9f 174,259-263
+packages/crypto/fuzz/seeds.ts
+  s_4677cab5ae2f49::t_266f098808a727 17,864-875
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "90f1630d1f7a77a9ddb00e14c334e005b8d126de",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
