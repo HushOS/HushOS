@@ -1,0 +1,149 @@
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_f9c9c429ea4f0d 40,1111-1129,1133,1152-1153
+packages/db/src/rotations.version2.test.ts
+  s_4677cab5ae2f49::t_0e59162261bed0 14,41,414-471
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_68898385e50b97 854-855
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_d53cd6fa72b4bb 35,1413-1427,1429,2069-2070
+apps/web/src/lib/api/drive.server.ts
+  s_4677cab5ae2f49::t_ee9007796b0006 127,177-181,378-394,399-400
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_e61624a4ca7611 393-399
+  s_4677cab5ae2f49::t_05811fa2a9e05c 129,133-137,380-381
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_e222e1f5b97561 2461-2467,2469-2473
+  s_4677cab5ae2f49::t_ce543c4eb4c0c7 30,2468
+packages/db/src/former-writers.test.ts
+  s_4677cab5ae2f49::t_c058097077775b 25,765-882
+packages/db/src/former-writers.ts
+  s_4677cab5ae2f49::t_15ba59305d4f8e 2,4,8,10,16-54,56-111,113-145
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_2ba7135e23509f 1048-1051,1053
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_a23bbfd7b94374 111-113
+packages/drive/src/server.former-writers.test.ts
+  s_4677cab5ae2f49::t_acfd9d9475e958 29,33-34,58,64,84-91,94-120
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_d00f902ab9f987 35,99-100,454-456,458-469,474-485,488,490,492
+apps/web/src/components/drive/sharing/unverified-mark.tsx
+  s_4677cab5ae2f49::t_3f6d5cf383a0b8 307
+apps/web/src/lib/groups/writers.test.ts
+  s_4677cab5ae2f49::t_ece00ee10dae39 95-105,238-248
+  s_4677cab5ae2f49::t_16e6ba4c3e4371 108-128
+apps/web/src/lib/trust/contacts.upgrade.test.ts
+  s_4677cab5ae2f49::t_45a55ab2032f85 287-294,296
+  s_4677cab5ae2f49::t_d70bf826d33aeb 95,460-464,466,468-470,472-531,537-579,770-855
+  s_4677cab5ae2f49::t_617ffc5164d2f8 23-29,532-536,580-607,699-769
+apps/web/src/lib/trust/integrity-lines.test.ts
+  s_4677cab5ae2f49::t_c134ed541631e7 10,96-101
+apps/web/src/lib/trust/integrity-lines.ts
+  s_4677cab5ae2f49::t_e5f4002fad5441 148,232-235,268-269,351,359,780
+packages/auth/src/crypto-transport.test.ts
+  s_4677cab5ae2f49::t_26c6ede1bcc2fc 337-380,388,418-419
+packages/auth/src/crypto-transport.ts
+  s_15a0e118ee5ba4::t_e2fb67bfaffb6b 227-228,231,233-235,270-271,398-400,439-443
+packages/crypto/src/asked.test.ts
+  s_4677cab5ae2f49::t_53a8014c17ddd5 49-50,112,114,276,283,384-404,419-439
+  s_4677cab5ae2f49::t_6430c1dce79121 103,299-321,880
+  s_4677cab5ae2f49::t_4725f582e01775 113,405-418,886
+packages/crypto/src/drive/row-verdict.test.ts
+  s_4677cab5ae2f49::t_66ce352b14e381 1-198
+packages/crypto/src/drive/row-verdict.ts
+  s_4677cab5ae2f49::t_99211609b79da2 1-75
+packages/crypto/src/primitives/signatures.test.ts
+  s_4677cab5ae2f49::t_2cf2a5920e0067 25,841-866
+packages/crypto/src/primitives/signatures.ts
+  s_4677cab5ae2f49::t_b5a10e3c3d786d 15,91-94,100-101,109,111-112,663-670,951-952,954
+  s_4677cab5ae2f49::t_fe756a1fd06492 102-108,646-647,649-652,942
+  s_4677cab5ae2f49::t_a7ac737500f73c 110
+packages/crypto/src/protocol.ts
+  s_4677cab5ae2f49::t_411c20346d7d76 1,188,201-204
+packages/crypto/src/session.identity-v3.test.ts
+  s_4677cab5ae2f49::t_b7af9cb1e36147 10,18-19,21-22,24,233-400,402,423-435
+  s_4677cab5ae2f49::t_5e9e400a34b7ac 401,403-422
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_67932c6b61260f 168-172,232-233,254-261,752-756,773,775,1123-1128,1131-1144,1184,1188,1814-1815,1821,1848-1849,1851,1854-1910,4300-4304,4312-4313,4318-4357,4408,4424-4429,4475-4481
+  s_4677cab5ae2f49::t_46a70ba157d048 1129-1130,1801,1816-1820
+  s_42a1f000eaf2f9::t_388ccb3cbf5527 230,2563,4373
+packages/crypto/src/trust/writer-keys.test.ts
+  s_4677cab5ae2f49::t_409a6236b88a26 1-220
+packages/crypto/src/trust/writer-keys.ts
+  s_4677cab5ae2f49::t_f9987ead6fc73d 1-7,9-123,127-146
+  s_4677cab5ae2f49::t_555732c503f872 8,124-126
+packages/drive/src/row-now.ts
+  s_4677cab5ae2f49::t_d9bde1a78f76a7 28
+packages/drive/src/trust.test.ts
+  s_4677cab5ae2f49::t_d4c4b631b7bfb7 71-86,115,226,332-333,459-468,597,657
+packages/drive/src/trust.ts
+  s_4677cab5ae2f49::t_eac814dd34d6c7 32-33,35,227-228,242-248,527,545-546,635
+  s_4677cab5ae2f49::t_b7498e4b133a16 7,11,188-190,197,241,309-312,318-322,353-356,358-363,389-390,398,408,414
+  s_4677cab5ae2f49::t_f4bb3c805fcedf 6,236,325,334,357
+apps/web/src/lib/trust/contact-guard.ts
+  s_4677cab5ae2f49::t_727799ccb28559 6,173-174,186
+apps/web/src/lib/trust/contacts.ts
+  s_4677cab5ae2f49::t_aaf5b2c763f205 14,20,35,119-120,122,136,1412-1427,1437,1449,1453,1466,1480,1486-1491,1499-1507,1510-1528,1531-1539,1784-1788,1790-1803,1810-1815,1871,1885,1898,1911,1983,2458-2461,2463,2477
+crates/hushos-core/fixtures/pin-cases.json
+  s_4677cab5ae2f49::t_ab5c9087690c17 2,1604-2233
+packages/crypto/scripts/pin-cases.ts
+  s_4677cab5ae2f49::t_55091267912df6 1,4,12-13,553-728,785,795-798
+packages/crypto/src/trust/pins.ts
+  s_4677cab5ae2f49::t_0c14d895f30520 12,144-183,186,194,196-205,333-334,677-678,686-688,722
+  s_4677cab5ae2f49::t_4502b597222261 184-185,187-193,195,691-692,694-700
+packages/drive/src/pin-cases.test.ts
+  s_4677cab5ae2f49::t_d62c44d01d7fb9 7-17,88-115
+packages/crypto/src/drive/history.test.ts
+  s_4677cab5ae2f49::t_3a4ebcaef599c6 10,205-224
+packages/crypto/src/drive/history.ts
+  s_4677cab5ae2f49::t_b55d7d0a65020a 6-13,302-310
+packages/crypto/src/groups/group-trust.ts
+  s_4677cab5ae2f49::t_5ca863f8aa2e3a 46,2634
+  s_4677cab5ae2f49::t_7dec987b882bc6 51-59,2407-2440,2461-2467,2487,2569,2573-2579
+packages/crypto/src/groups/group-verdicts.ts
+  s_4677cab5ae2f49::t_898f61a4899504 10,150
+  s_4677cab5ae2f49::t_c981b799841672 68
+packages/crypto/src/session.drive.test.ts
+  s_4677cab5ae2f49::t_bfa770b36ac05e 2288,2294,2426-2460
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_ad63f5898de4af 143-146
+apps/web/src/lib/groups/writers.ts
+  s_4677cab5ae2f49::t_f3a413c3a351b2 1-2,43-45,51,61-63,65-74,108
+packages/crypto/src/groups/family-v3.test.ts
+  s_4677cab5ae2f49::t_63aa3487e64763 2,4-5,13,16,25-26,241-375
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_d6f5250aee8ecb 368,371-376
+packages/crypto/src/groups/succession-path.ts
+  s_4677cab5ae2f49::t_813d7456a8b1aa 82-104,183-219,238-239
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9ae5355493271cbe5d897816fa85a72e3b9083fc",
+  "prompts": {},
+  "sessions": {
+    "s_15a0e118ee5ba4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "90da6d19-2a27-47a0-b414-2a2158d6b21d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_42a1f000eaf2f9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a17a44f5f1659f2eb",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
