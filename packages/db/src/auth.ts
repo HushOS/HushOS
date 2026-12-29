@@ -27,6 +27,7 @@ import { SIZES } from '@hushos/crypto/sizes';
 import { db } from './client';
 import { isUpgradeLink } from './upgraded';
 import { departAllForDeletion } from './groups';
+import { uuids } from './kept';
 import { ownStorage, poolName, storageFigures } from './pool';
 import { pgCode } from './readiness';
 import { retireWorkspaceObjects } from './retire-objects';
@@ -2464,7 +2465,7 @@ export async function linksOf(on: Pick<typeof db, 'select'>, userIds: string[]) 
     const rows = await on
         .select({ userId: accountIdentityHistory.userId, ...linkFields })
         .from(accountIdentityHistory)
-        .where(inArray(accountIdentityHistory.userId, userIds))
+        .where(sql`${accountIdentityHistory.userId} = any(${uuids(userIds)})`)
         .orderBy(asc(accountIdentityHistory.keyVersion));
     for (const { userId, ...link } of rows)
         out.set(userId, [...(out.get(userId) ?? []), ...encodeLink(link)]);
