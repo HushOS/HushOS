@@ -17,7 +17,7 @@ import {
     type RekeyedRecord,
     type TrustedSigner,
 } from '../primitives/signatures';
-import { packRecordSignature } from '../drive/record-signature';
+import { packRecordSignature, readRecordSignature } from '../drive/record-signature';
 import { edHalf } from '../drive/row-verdict';
 import {
     recordStatement,
@@ -29,6 +29,7 @@ import { signBatch, type BatchProof } from '../primitives/signature-batch';
 import { servedKeyDigest } from '../trust/pins';
 import { judgeWith, recordVerdicts } from './group-verdicts';
 import type { MemberLink } from '../account/identity-v3';
+import type { GroupWriter } from './session-groups';
 import { signIdentity } from '../primitives/identity-signatures';
 import { openV3Known, sealV3 } from '../primitives/sealing-v3';
 import {
@@ -489,6 +490,14 @@ describe('a version 2 record in a family folder', () => {
         };
     };
     type Row = Awaited<ReturnType<typeof signedBy2>>;
+    /* `who`'s keys as this person's own pin has them. */
+    const pinnedAs = async ({ keyVersion, served }: Person) => ({
+        keyVersion,
+        encryptionPublicKey: served.encryptionPublicKey,
+        signingPublicKey: served.signingPublicKey,
+        mlDsaPublicKeyHash: (await servedKeyDigest(served.mlDsaPublicKey))!,
+        trustedVia: null,
+    });
     const listOf = async (...lists: ReturnType<Person['entry']>[]) => {
         const own = await history();
         for (const entry of lists) await own.roster(maya, [maya.entry([...MANAGER]), entry]);
@@ -552,6 +561,44 @@ describe('a version 2 record in a family folder', () => {
         }
         // Nobody's name on it: whoever that was.
         expect(await read(row, kim3, { chain, signer: null })).toBe('unknown-signer');
+    });
+
+    test('is copied for what it is once both halves hold, and not at all while that can’t be told', async () => {
+        const chain = await listOf(kim3.entry([]));
+        const copied = async (row: Row, over: Partial<Row> = {}) => {
+            const { row: signature, proof } = { ...row, ...over };
+            const verdict = recordVerdicts({
+                groupId: GROUP,
+                workspaceId: AREA,
+                reading: { status: 'accepted', chain },
+                writers: [
+                    {
+                        userId: kim.userId,
+                        pinned: null,
+                        served: kim3.served,
+                        links: [],
+                        personal: null,
+                    },
+                ],
+                trusted: new Map(),
+                me: maya.userId,
+                areas: { [AREA]: 1 },
+                proofOf: () => proof,
+            });
+            return judgeWith(verdict)({
+                statements,
+                signed: () => NAME,
+                signer: kim.userId,
+                signature: encode(signature),
+            });
+        };
+        const [row, other] = [await signedBy2(kim3), await signedBy2(kim3, 'saved')];
+        expect(await copied(row)).toBe('ordinary');
+        expect(await copied(other)).toBe('saved');
+        expect(await copied(row, { proof: other.proof })).toBe('resealed');
+        const later = Uint8Array.from(row.row, (byte, at) => (at === 1 ? 9 : byte));
+        for (const over of [{ proof: null as never }, { row: later }])
+            await expect(copied(row, over)).rejects.toThrow('couldn’t check who wrote this');
     });
 
     test('counts under new keys before the list has them, along a link that holds', async () => {
@@ -633,6 +680,17 @@ describe('a version 2 record in a family folder', () => {
         const unsaid = { ...kim3.served, keysSignature: undefined };
         expect(await read(wrong, kim3, { chain, served: unsaid })).toBe('unchecked');
         expect(await read(wrong, replaced, { chain, links: [link] })).toBe('bad-signature');
+        // Hers too by the link that led to the keys she joined with, which nobody has to follow.
+        const joined = await listOf(replaced.entry([]));
+        const [mine, not] = [await signedBy2(replaced), await signedBy2(replaced, 'saved')];
+        const mixed = { ...mine, proof: not.proof };
+        const now = { chain: joined, served: { ...replaced.served, keysSignature: undefined } };
+        expect(await read(mixed, replaced, { ...now, links: [link] })).toBe('bad-signature');
+        // One that doesn't hold says nothing, nor does any of the keys they replaced.
+        const broken = { ...link, signature: mayaLink.signature } as MemberLink;
+        for (const links of [[], [broken]])
+            expect(await read(mixed, replaced, { ...now, links })).toBe('unchecked');
+        expect(await read(row, replaced, { ...now, links: [link] })).toBe('unchecked');
     });
 
     test('is read past a link that isn’t one, as version 1 is', async () => {
@@ -729,6 +787,99 @@ describe('a version 2 record in a family folder', () => {
             { chain, signer: null },
         ])
             expect(await read(later, kim3, reader)).toBe('newer-app');
+    });
+
+    test('of somebody who is gone names nobody where nothing joins the pin and the list, and isn’t copied', async () => {
+        const chain = await listOf(replaced.entry([]));
+        const pinned = await pinnedAs(kim3);
+        const gone = async (by: Person, over: Partial<GroupWriter>) => {
+            const { row, proof } = await signedBy2(by);
+            const verdict = recordVerdicts({
+                groupId: GROUP,
+                workspaceId: AREA,
+                reading: { status: 'accepted', chain },
+                writers: [
+                    {
+                        userId: kim.userId,
+                        pinned,
+                        served: replaced.served,
+                        links: [link],
+                        gone: true,
+                        personal: null,
+                        ...over,
+                    },
+                ],
+                trusted: new Map(),
+                me: maya.userId,
+                areas: { [AREA]: 1 },
+                proofOf: () => proof,
+                signs: true,
+            });
+            const signature = encode(row);
+            const signed = () => NAME;
+            const { integrity } = await verdict(statements, kim.userId, signature, signed);
+            const record = { statements, signed, signer: kim.userId, signature };
+            return [integrity, await judgeWith(verdict)(record).catch(() => 'refused')];
+        };
+        // The link they signed joins the pin to the keys on the list.
+        expect(await gone(replaced, {})).toEqual(['verified', 'ordinary']);
+        for (const over of [
+            { served: null, links: null },
+            { links: [] },
+            { links: [{ ...link, signature: mayaLink.signature } as MemberLink] },
+        ])
+            for (const by of [replaced, kim3])
+                expect(await gone(by, over)).toEqual(['untold', 'refused']);
+        // The server's word that they are gone, of somebody who is there.
+        const stranger = { pinned: await pinnedAs(sam) };
+        expect(await gone(replaced, stranger)).toEqual(['untold', 'refused']);
+        expect(await gone(replaced, { ...stranger, gone: false })).toEqual([
+            'key-conflict',
+            'resealed',
+        ]);
+    });
+
+    test('is signed again by the keys the server kept, and one in version 1 as it was before it kept any', async () => {
+        // The pin has the keys she upgraded from, and the link leads to those on the list.
+        const chain = await listOf(kim3.entry([]));
+        const pinned = await pinnedAs(kim);
+        const signature = await signStatement(
+            await metadataStatement(RECORD, ENVELOPE),
+            kim.signer.signingKey,
+        );
+        const said = async (kept: boolean, signs: boolean) => {
+            const verdict = recordVerdicts({
+                groupId: GROUP,
+                workspaceId: AREA,
+                reading: { status: 'accepted', chain },
+                writers: [
+                    {
+                        userId: kim.userId,
+                        pinned,
+                        served: kept ? kim3.served : null,
+                        links: kept ? [kimLink] : null,
+                        gone: true,
+                        personal: null,
+                    },
+                ],
+                trusted: new Map(),
+                me: maya.userId,
+                areas: { [AREA]: 1 },
+                signs,
+            });
+            const record = {
+                statements,
+                signed: () => NAME,
+                signer: kim.userId,
+                signature: encode(signature),
+            };
+            const { integrity } = await verdict(statements, record.signer, record.signature);
+            return [integrity, await judgeWith(verdict)(record)];
+        };
+        // On screen it reads better with them; what is signed by it stays what it was.
+        expect((await said(true, false))[0]).toBe('verified');
+        expect(await said(true, true)).toEqual(['unknown-signer', 'resealed']);
+        expect(await said(false, true)).toEqual(['unknown-signer', 'resealed']);
     });
 
     test('goes by this person’s own keys, and by their pin of somebody the list doesn’t name', async () => {
@@ -841,6 +992,18 @@ describe('a record locked again in a family folder', () => {
             rekeySignature,
         };
     };
+    /* The same record, with the change signed anew by `by` in version 1. */
+    const relocked = async (record: RekeyedRecord, by: Person): Promise<RekeyedRecord> => ({
+        ...record,
+        rekeySignature: await signStatement(
+            await metadataRekeyedStatement(
+                { ...RECORD, keyEpoch: 2 },
+                record.envelope,
+                record.origin as Parameters<typeof metadataRekeyedStatement>[2],
+            ),
+            by.signer.signingKey,
+        ),
+    });
     /* A list for each entry of Kim's, Maya's own beside it. */
     const listOf = async (manager: Person, ...entries: ReturnType<Person['entry']>[]) => {
         const own = await history();
@@ -945,6 +1108,20 @@ describe('a record locked again in a family folder', () => {
         expect(before).toEqual(['unchecked', 'verified', true]);
         const hers = await lockedAgain(maya3, kim3);
         expect((await said(hers, kim3)).slice(0, 2)).toEqual(['verified', 'unchecked']);
+        // Nobody's keys make a record of a change of keys, whatever version its writer is said to have.
+        const kept = readRecordSignature(mixed.origin.signature!);
+        if (kept.is !== 'v2') throw new Error('Expected version 2.');
+        const { is: _, ...head } = kept;
+        const changed = packRecordSignature({
+            ...head,
+            form: 'rekeyed',
+            originVersion: 1,
+            held: true,
+        });
+        const { signature: __, ...rest } = mixed.origin;
+        const again = await relocked({ ...mixed, origin: { ...rest, signature: changed } }, maya);
+        const planted = await said(again, maya, await listOf(maya, entry), [maya, replaced]);
+        expect(planted).toEqual(['bad-signature', 'verified', true]);
         // Other content is, whosever keys: that is by the one who locked it.
         const swapped = await lockedAgain(kim3, maya3, [2, 2], { envelope: await seal('x', key) });
         expect(await said(swapped, maya3)).toEqual(['bad-signature', 'verified', false]);
@@ -1032,6 +1209,7 @@ describe('a record locked again in a family folder', () => {
         const judge = async (record: RekeyedRecord, over: Partial<Writers[number]> = {}) =>
             judgeWith(verdictsOf(chain, people, [], over))({
                 statements: () => metadataStatements(RECORD, record.envelope),
+                signed: () => nameOf(record.envelope),
                 signer: maya3.userId,
                 signature: null,
                 rekeyed: { record, nodeKey: key, rekeyer: maya3.userId },
@@ -1040,6 +1218,20 @@ describe('a record locked again in a family folder', () => {
         await expect(judge(row, gone)).rejects.toThrow('couldn’t check who wrote this');
         for (const one of later)
             await expect(judge(one)).rejects.toThrow('couldn’t check who wrote this');
+        // Nor one whose key isn't here, in version 2. In version 1 that says as much as it ever did.
+        const shut = async (record: RekeyedRecord) =>
+            judgeWith(verdictsOf(chain, people))({
+                statements: () => metadataStatements(RECORD, record.envelope),
+                signed: () => nameOf(record.envelope),
+                signer: maya3.userId,
+                signature: null,
+                rekeyed: { record, nodeKey: null, rekeyer: maya3.userId },
+            });
+        await expect(shut(row)).rejects.toThrow('couldn’t check who wrote this');
+        expect(await shut(await lockedAgain(kim, maya, [1, 1]))).toBe('resealed');
+        // Somebody's for certain, but of other content than what they wrote.
+        const swapped = await lockedAgain(kim3, maya3, [2, 2], { envelope: await seal('x', key) });
+        expect(await judge(swapped)).toBe('resealed');
     });
 });
 

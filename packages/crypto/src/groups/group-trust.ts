@@ -2488,6 +2488,8 @@ export type GroupReading =
  *   the entry's keys and from the member's first set of keys on the chain
  *   (the one a words check admitted), never a set a holder wrote in later;
  * - key-conflict: the reader's personal pin differs and no chain joins them;
+ * - untold: the same for somebody whose account is gone, so that nothing more will come: which of the two are their
+ *   keys can't be told, and nobody is accused;
  * - former-member: their entry is `left`.
  * `linksLoaded` is false when the writer's served identity or succession
  * links did not load: a signature their known keys do not hold then reads as
@@ -2507,6 +2509,7 @@ export type GroupWriterTrust =
           keys?: PersonKeys;
       }
     | { trust: 'key-conflict' }
+    | { trust: 'untold' }
     | {
           trust: 'former-member';
           signer: TrustedSigner;
@@ -2611,7 +2614,7 @@ async function statementHolds(
  * The identities behind `known`, each with both its keys under its key version. `walks`: the links that were followed
  * to say what `known` says, so nothing counts here that doesn't there. `lag`: those past the entry.
  *
- * The version is the member's own word wherever there is one, a followed link's or their keys statement's. Only
+ * The version is the member's own word wherever there is one, a link's that holds or their keys statement's. Only
  * without either is it the list's, which is a manager's, and `claimed`: under it nothing reads as wrong.
  */
 async function identitiesOf(
@@ -2649,7 +2652,13 @@ async function identitiesOf(
         mlDsaPublicKey,
         claimed: true,
     };
-    const said = followed.find((keys) => same(keys, listed));
+    // Or a replacement no walk followed, as of keys they had from before they joined: it says whose version the listed
+    // pair's is all the same, and nothing of the keys at its other end.
+    const replacements = await replacementsOf(entry.userId, [signingPublicKey], links, verified);
+    const said = [
+        ...followed,
+        ...replacements.flatMap(({ old, next }) => [old, next].map(plain)),
+    ].find((keys) => same(keys, listed));
     if (said) listed = said;
     else if (
         served &&
@@ -2697,10 +2706,11 @@ export async function groupWriterTrust(given: {
     served: (ServedKeys & { keysSignature?: string }) | null;
     links: MemberLink[] | null;
     /*
-     * The server answered and has no identity for the writer: their account is gone, and no later
-     * answer brings links. It only counts them as loaded: a signature no known key holds is bad, not
-     * unchecked for good, and a pin the entry's keys disagree with is a conflict, which is all that can
-     * be known. The server says it unsigned, so it never makes a key trusted.
+     * The server answered that the writer's account is gone, and no later answer brings links. `served` and `links`
+     * are then what it kept of their keys, held to the list and the pin as anybody's are, or both null. Without them
+     * the links count as loaded: a signature no known key holds is bad, not unchecked for good. A pin the entry's
+     * keys disagree with is `untold` with nothing to join them. The server says it unsigned, so it never makes a key
+     * trusted, and of somebody who is there it gets no more than that.
      */
     gone?: boolean;
     /*
@@ -2730,7 +2740,9 @@ export async function groupWriterTrust(given: {
     if (pinned && (pinned.trustedVia === '' || pinned.trustedVia === undefined))
         return { trust: 'unchecked' };
     let { served, links } = input;
-    const gone = input.gone === true && !served;
+    const gone = input.gone === true;
+    // Nothing of theirs is kept, or not with their links, which says nothing.
+    const bare = gone && !served;
     const verified = input.verified ?? new Map<string, boolean>();
     let forked = false;
     let overflow = false;
@@ -2776,7 +2788,7 @@ export async function groupWriterTrust(given: {
         links = null;
         fromFirst = toEntry = lag = fromPin = null;
     }
-    const linksLoaded = gone || (served !== null && links !== null);
+    const linksLoaded = bare || (served !== null && links !== null);
     const lagging = lag !== null;
     const retired: Uint8Array[] = [];
     const retire = (keys: Uint8Array[]) => {
@@ -2852,13 +2864,13 @@ export async function groupWriterTrust(given: {
         return { trust: 'roster', signer, via, followed: null, linksLoaded, keys };
     // Without what the pin needs checking against, nothing is known to disagree. For an account that is
     // gone nothing more will come: the pin and the entry disagree, never the entry's word instead.
-    if (!served || !links) return { trust: gone ? 'key-conflict' : 'unchecked' };
+    if (!served || !links) return { trust: bare ? 'untold' : 'unchecked' };
     // A legitimate succession, not a conflict: the keys it replaced, from the pinned one on, only
     // ever vouch as retired.
     // (Keys only: the served version is unsigned here, so it never decides a conflict.)
     if (((await servedKeysAreEntry(served, entry)) || lagging) && fromPin)
         return { trust: 'roster', signer, via: chain.groupId, followed: served, linksLoaded, keys };
-    return { trust: 'key-conflict' };
+    return { trust: gone ? 'untold' : 'key-conflict' };
 }
 
 /*
@@ -2880,8 +2892,12 @@ export function pastKeySigner(
     return listSignerOf(trust.signer, trust.linksLoaded);
 }
 
-/* A record's verdict inside a group's areas, beyond the personal ones: a key conflict, or a former member's. */
-export type GroupIntegrity = RowVerdict | 'key-conflict' | 'former-member';
+/*
+ * A record's verdict inside a group's areas, beyond the personal ones: a key conflict, or a former member's. Or
+ * `untold`, of one signed in version 2 by somebody whose keys can't be told (GroupWriterTrust): it reads as
+ * `unknown-signer` does, which is what one in version 1 is, and nothing is signed again by it.
+ */
+export type GroupIntegrity = RowVerdict | 'key-conflict' | 'former-member' | 'untold';
 
 /*
  * What a reader shows for one record in light of `trust` (groupWriterTrust):
@@ -2918,6 +2934,7 @@ export async function groupVersionTwoIntegrity(
     const [row, trust, personal] = structuredClone(given);
     if ((await versionTwoIntegrity(row, null)) === 'newer-app')
         return { integrity: 'newer-app', via: null };
+    if (trust.trust === 'untold') return { integrity: 'untold', via: null };
     return groupVerdictOf(trust, true, async (by) => {
         const known = by ?? personal;
         const integrity = await versionTwoIntegrity(
@@ -2960,6 +2977,8 @@ export async function groupVerdictOf(
             return { integrity: 'unchecked', via: null };
         case 'key-conflict':
             return { integrity: 'key-conflict', via: null };
+        case 'untold':
+            return { integrity: 'unknown-signer', via: null };
         case 'former-member': {
             const integrity = unknown(await check(trust), trust.linksLoaded);
             const valid = ['verified', 'seen', 'saved-from-link', 'resealed', 'retired-key'];

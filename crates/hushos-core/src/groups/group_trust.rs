@@ -2780,6 +2780,10 @@ pub enum GroupWriterTrust {
     Roster { signer: TrustedKeys, via: Option<String>, followed: Option<ServedKeys>, links_loaded: bool },
     /// The reader's personal pin differs and no chain joins them.
     KeyConflict,
+    /// The same for somebody whose account is gone, so that nothing more will
+    /// come: which of the two are their keys can't be told, nobody is accused,
+    /// and a record of theirs reads as one by an unknown signer.
+    Untold,
     /// Their entry is `Left`.
     FormerMember { signer: TrustedKeys, links_loaded: bool },
 }
@@ -2877,12 +2881,14 @@ impl WriterPin {
 /// (`WriterPin::trusted_via`) is that group's word: links from it need the
 /// successor's consent up to the entry's keys, wherever its keys sit in the
 /// member's history, and a verdict it agrees with names that group. More links than anyone has, on the lag or pin walk, read as links
-/// that did not load. `gone`: the server answered and has no identity for the
-/// writer. Their account is gone, and no later answer brings links. It only
-/// counts them as loaded: a signature no known key holds is bad, not unchecked
-/// for good, and a pin the entry's keys disagree with is a conflict, which is
-/// all that can be known. The server says it unsigned, so it never makes a key
-/// trusted. `cache`, when given, is shared across calls.
+/// that did not load. `gone`: the server answered that the writer's account is
+/// gone, and no later answer brings links. `served` and `links` are then what
+/// it kept of their keys, held to the list and the pin as anybody's are, or
+/// both `None`. Without them the links count as loaded: a signature no known
+/// key holds is bad, not unchecked for good. A pin the entry's keys disagree
+/// with, with nothing to join them, is [`GroupWriterTrust::Untold`]. The server
+/// says it unsigned, so it never makes a key trusted, and of somebody who is
+/// there it gets no more than that. `cache`, when given, is shared across calls.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 #[allow(clippy::too_many_arguments)]
 pub fn group_writer_trust(
@@ -2899,9 +2905,9 @@ pub fn group_writer_trust(
 ) -> GroupWriterTrust {
     let writer = ServedWriter {
         pinned,
-        gone: gone && served.is_none(),
         served,
         links: links.map(|links| links.into_iter().map(IdentityLink::from).collect()),
+        gone,
     };
     writer_trust(&group_id, &areas, reading, &workspace_id, &writer_user_id, writer, cache.as_deref())
 }
@@ -2911,7 +2917,7 @@ pub(crate) struct ServedWriter {
     pub(crate) pinned: Option<WriterPin>,
     pub(crate) served: Option<ServedKeys>,
     pub(crate) links: Option<Vec<IdentityLink>>,
-    /* The server answered and has no identity for them (`served` is `None`). */
+    /* Their account is gone: the others are what the server kept, or `None`. */
     pub(crate) gone: bool,
 }
 
@@ -2937,6 +2943,8 @@ pub(crate) fn writer_trust(
         ml_dsa_public_key_hash: pin.ml_dsa_public_key_hash,
     });
     let (mut served, mut links) = (served, links);
+    // Nothing of theirs is kept.
+    let bare = gone && served.is_none();
     if !areas.contains_key(workspace_id) {
         return GroupWriterTrust::Outside;
     }
@@ -3025,7 +3033,7 @@ pub(crate) fn writer_trust(
         (served, links) = (None, None);
         (from_first, to_entry, lag, from_pin) = (None, None, None, None);
     }
-    let links_loaded = gone || (served.is_some() && links.is_some());
+    let links_loaded = bare || (served.is_some() && links.is_some());
     let lagging = lag.is_some();
     let mut retired: Vec<Vec<u8>> = vec![];
     match &pinned {
@@ -3108,7 +3116,7 @@ pub(crate) fn writer_trust(
     // Without what the pin needs checking against, nothing is known to disagree. For an account that is
     // gone nothing more will come: the pin and the entry disagree, never the entry's word instead.
     let (Some(served), Some(_)) = (served, links) else {
-        return if gone { GroupWriterTrust::KeyConflict } else { GroupWriterTrust::Unchecked };
+        return if bare { GroupWriterTrust::Untold } else { GroupWriterTrust::Unchecked };
     };
     // A legitimate succession, not a conflict: the keys it replaced, from the pinned one on, only
     // ever vouch as retired.
@@ -3121,7 +3129,11 @@ pub(crate) fn writer_trust(
             links_loaded,
         };
     }
-    GroupWriterTrust::KeyConflict
+    if gone {
+        GroupWriterTrust::Untold
+    } else {
+        GroupWriterTrust::KeyConflict
+    }
 }
 
 /// A record's verdict inside a group's areas: the personal ones, a key
@@ -3190,6 +3202,7 @@ fn group_integrity(
         GroupWriterTrust::Outside => (check(personal).into(), None),
         GroupWriterTrust::Unchecked => (GroupVerdict::Unchecked, None),
         GroupWriterTrust::KeyConflict => (GroupVerdict::KeyConflict, None),
+        GroupWriterTrust::Untold => (GroupVerdict::UnknownSigner, None),
         GroupWriterTrust::FormerMember { signer, links_loaded } => {
             match unknown(check(Some(signer)), links_loaded) {
                 Integrity::Verified

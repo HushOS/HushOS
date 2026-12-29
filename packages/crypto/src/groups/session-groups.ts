@@ -60,6 +60,8 @@ import { requireAccepted } from '../trust/accepted';
 import type { DriveNodeEnvelopes, DriveOpenedNode } from '../session';
 import type { GuardEntry } from '../trust/first-seen';
 import type { SignerPin } from '../trust/writer-keys';
+import { proofsIn, type ServedHalves } from '../drive/row-verdict';
+import { recordOfRow, type SignedRecord } from '../drive/signed-records';
 import {
     acceptKept,
     acceptRosters,
@@ -361,8 +363,8 @@ export type ServedChain = {
 /*
  * A writer as a group verdict takes them: the reader's pin of them (with its
  * origin), their identity and links as route 6 served them (null when they did
- * not load; `gone` when it answered and has none, as after the account was
- * deleted: groupWriterTrust), and the personal keys driveVerify would use, for records the
+ * not load; `gone` when their account was deleted: they are then what the
+ * server kept, or null, as groupWriterTrust has it), and the personal keys driveVerify would use, for records the
  * roster does not speak for.
  */
 export type GroupWriter = {
@@ -385,6 +387,8 @@ export type GroupRotationTrust = {
     /* The roster call whose staged chain judges (a removal's rotation), or null for the committed chain. */
     staged: string | null;
     writers: GroupWriter[];
+    /* The lattice halves of the records judged, as the server hands them out. */
+    halves?: ServedHalves;
 };
 
 /*
@@ -847,6 +851,10 @@ export type GroupRequests = {
         workspaceId: string;
         writers: GroupWriter[];
         nodes: DriveSignedNode[];
+        /* The lattice halves of these records, as the server hands them out: without its own, one is unchecked. */
+        halves?: ServedHalves;
+        /* Something is signed by what this says (VerdictInput). */
+        signs?: boolean;
     };
     /*
      * The join code an admin reads to a newcomer: over the committed chain,
@@ -1221,6 +1229,8 @@ function rekeyCheckOf(verdict: {
  */
 export type RecordJudge = (record: {
     statements: () => Promise<StatementForms>;
+    /* What a version 2 signature is over: without it nothing could be said of one. */
+    signed: () => SignedRecord;
     signer: string | null;
     signature: string | null;
     /*
@@ -2326,6 +2336,8 @@ export function createGroupSession(host: GroupHost) {
         reading: GroupReading,
         writers: GroupWriter[],
         trusted: Map<string, TrustedSigner>,
+        halves: ServedHalves | undefined,
+        signs: boolean,
     ) {
         const { userId, served, history } = host.identity();
         return recordVerdicts({
@@ -2340,6 +2352,8 @@ export function createGroupSession(host: GroupHost) {
                 [...areasOf(groupId)].map(([at, area]) => [at, area.version]),
             ),
             verified,
+            proofOf: proofsIn(halves),
+            signs,
         });
     }
     function personalOf(writers: GroupWriter[]) {
@@ -2405,18 +2419,21 @@ export function createGroupSession(host: GroupHost) {
             throw new CryptoError('This folder is not one of this family’s.');
         return reading.chain;
     }
+    /* The verdicts something is signed by: a copy, and what goes back of what a key change replaced. */
+    function verdictsToSign(
+        workspaceId: string,
+        group: GroupRotationTrust,
+        trusted: Map<string, TrustedSigner>,
+    ) {
+        const { groupId, reading } = areaReading(workspaceId, group);
+        const { writers, halves } = group;
+        return verdicts(groupId, workspaceId, reading, writers, trusted, halves, true);
+    }
     /* Who wrote a family folder's records, as its member list says, and who of them is in it now. */
     function writersOf(workspaceId: string, group: GroupRotationTrust) {
-        const { groupId, reading } = areaReading(workspaceId, group);
         const chain = walkChainOf(workspaceId, group);
         return {
-            verdicts: verdicts(
-                groupId,
-                workspaceId,
-                reading,
-                group.writers,
-                personalOf(group.writers),
-            ),
+            verdicts: verdictsToSign(workspaceId, group, personalOf(group.writers)),
             active: (userId: string) =>
                 chain.roster.members.some(
                     (member) =>
@@ -2475,8 +2492,7 @@ export function createGroupSession(host: GroupHost) {
         group: GroupRotationTrust,
         trusted: Map<string, TrustedSigner>,
     ): Promise<RecordJudge> {
-        const { groupId, reading } = areaReading(workspaceId, group);
-        return judgeWith(verdicts(groupId, workspaceId, reading, group.writers, trusted));
+        return judgeWith(verdictsToSign(workspaceId, group, trusted));
     }
 
     /*
@@ -4692,6 +4708,8 @@ export function createGroupSession(host: GroupHost) {
             reading,
             input.writers,
             personalOf(input.writers),
+            input.halves,
+            input.signs === true,
         );
         const nodes: GroupResults['groupVerify']['nodes'] = [];
         for (const node of input.nodes) {
@@ -4727,11 +4745,7 @@ export function createGroupSession(host: GroupHost) {
                         metadataStatements(metadataStatement, decode(node.metadataEnvelope)),
                     node.metadataSigner,
                     node.metadataSignature,
-                    () => ({
-                        record: 'metadata',
-                        statement: metadataStatement,
-                        envelope: decode(node.metadataEnvelope),
-                    }),
+                    () => recordOfRow('metadata', metadataStatement, decode(node.metadataEnvelope)),
                 );
             const versions: GroupResults['groupVerify']['nodes'][number]['versions'] = [];
             for (const version of node.versions ?? []) {
@@ -4778,12 +4792,7 @@ export function createGroupSession(host: GroupHost) {
                     version.signer,
                     version.signature,
                     // One in suite 4 says what its bytes are, and no row brings that yet: it reads `newer-app`.
-                    () => ({
-                        record: 'version',
-                        statement,
-                        envelope: decode(version.contentKeyEnvelope),
-                        bytes: 'unread',
-                    }),
+                    () => recordOfRow('version', statement, decode(version.contentKeyEnvelope)),
                 );
                 past?.key?.fill(0);
                 versions.push({ id: version.id, ...result, ...under });

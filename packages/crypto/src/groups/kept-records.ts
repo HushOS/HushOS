@@ -49,10 +49,12 @@ export async function groupKeptIntegrity(
     const said = (side: 'rekeyer' | 'origin', verdict: OriginVerdicts['origin'], signed = true) =>
         verdict === 'newer-app' || verdict === 'by-link'
             ? { integrity: verdict === 'by-link' ? ('unchecked' as const) : verdict, via: null }
-            : groupVerdictOf(whose[side].trust, signed, async () =>
-                  // Somebody the reader has keys for is no stranger: the pair the row names isn't here.
-                  verdict === 'unknown-signer' && known[side] ? 'unchecked' : verdict,
-              );
+            : side === 'origin' && whose.origin.trust.trust === 'untold'
+              ? { integrity: 'untold' as const, via: null }
+              : groupVerdictOf(whose[side].trust, signed, async () =>
+                    // Somebody the reader has keys for is no stranger: the pair the row names isn't here.
+                    verdict === 'unknown-signer' && known[side] ? 'unchecked' : verdict,
+                );
     return {
         // What isn't bound to the present record says nothing of its writer, whoever they are.
         origin:
@@ -64,6 +66,15 @@ export async function groupKeptIntegrity(
     };
 }
 
+/* What nobody's keys are asked about: a change of keys is no record a writer made, whoever signed it. */
+function isKeyChange(signature: Uint8Array) {
+    try {
+        const by = readRecordSignature(signature);
+        return by.is === 'v2' && by.form === 'rekeyed';
+    } catch {
+        return false;
+    }
+}
 const nothing = (verdict: 'newer-app' | 'unchecked'): OriginVerdicts => ({
     origin: verdict,
     rekeyer: verdict,
@@ -120,7 +131,7 @@ async function joined(
             nodeKey,
             { rekeyer: known.rekeyer?.signer ?? null, origin: pairsOf(signerId, known.origin) },
         );
-        return held(verdicts, namedVersion(signature), null);
+        return held(verdicts, isKeyChange(signature) ? null : namedVersion(signature), null);
     }
     let by, own;
     try {

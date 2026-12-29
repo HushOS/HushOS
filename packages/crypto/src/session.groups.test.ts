@@ -6274,6 +6274,98 @@ describe('copying in a family folder (1c step 7)', () => {
         });
     });
 
+    test('a copy of what somebody wrote whose account is gone is signed as before the server kept their keys', async () => {
+        const f = await family();
+        const { alice, bob, groupId, ws, area } = f;
+        const file = await bobsFile(f);
+        // Written with keys Bob took after the last member list, which his own link leads to.
+        const { identity, signature, consent } = await bob.call('identitySucceed', {
+            userId: BOB,
+            identity: bob.identity,
+        });
+        const next = publicIdentity(identity as IdentityEnvelope);
+        const key = await openIdentitySigningKey(bob.root, BOB, identity as IdentityEnvelope);
+        const statement = {
+            workspaceId: ws,
+            nodeId: FILE,
+            kind: 'file' as const,
+            metadataVersion: 1,
+        };
+        const name = await signStatement(
+            await metadataStatement(statement, decode(file.metadataEnvelope)),
+            key,
+        );
+        const source = { ...file, metadataSignature: encode(name) };
+        const kept: GroupWriter = {
+            userId: BOB,
+            pinned: null,
+            served: next,
+            links: [
+                {
+                    oldKeyVersion: bob.served.keyVersion,
+                    newKeyVersion: next.keyVersion,
+                    oldEncryptionPublicKey: bob.served.encryptionPublicKey,
+                    oldSigningPublicKey: bob.served.signingPublicKey,
+                    oldMlDsaPublicKey: bob.served.mlDsaPublicKey,
+                    newEncryptionPublicKey: next.encryptionPublicKey,
+                    newSigningPublicKey: next.signingPublicKey,
+                    newMlDsaPublicKey: next.mlDsaPublicKey,
+                    newKemPublicKey: next.kemPublicKey,
+                    signature,
+                    consent,
+                },
+            ],
+            gone: true,
+            personal: null,
+        };
+        const said = async (signs?: boolean) => {
+            const { nodes } = await alice.call('groupVerify', {
+                groupId,
+                workspaceId: ws,
+                writers: [kept],
+                nodes: [
+                    {
+                        id: FILE,
+                        kind: 'file',
+                        metadataVersion: 1,
+                        metadataEnvelope: file.metadataEnvelope,
+                        metadataSigner: BOB,
+                        metadataSignature: source.metadataSignature,
+                    },
+                ],
+                ...(signs === undefined ? {} : { signs }),
+            });
+            return nodes[0]!.metadata;
+        };
+        expect(await said()).toBe('verified');
+        expect(await said(true)).toBe('bad-signature');
+        const copy = async (writer: GroupWriter) => {
+            const { metadataEnvelope, metadataSignature } = await alice.call('driveCopyFile', {
+                workspaceId: ws,
+                signers: {},
+                source,
+                node: {
+                    id: COPY,
+                    parentId: area.root.id,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 4,
+                    metadata: folder('notes (copy).txt'),
+                },
+                versionId: COPY_VERSION,
+                group: { groupId, staged: null, writers: [writer] },
+            });
+            // Whether Alice says of the copy that it is hers.
+            return verifyStatement(
+                await metadataStatement(copyCtx(ws), decode(metadataEnvelope)),
+                decode(metadataSignature),
+                decode(alice.served.signingPublicKey, 32),
+            );
+        };
+        expect(await copy(kept)).toBe(false);
+        // Of somebody who is there the same keys count.
+        expect(await copy({ ...kept, gone: false })).toBe(true);
+    });
+
     test('a copy is judged by the family: a member’s file is vouched for, a former member’s only re-sealed', async () => {
         const f = await family();
         const { alice, bob, groupId, ws, area, server, marks } = f;

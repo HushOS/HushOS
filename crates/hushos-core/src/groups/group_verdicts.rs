@@ -36,8 +36,8 @@ use zeroize::Zeroizing;
 /// A writer as a family verdict takes them: the reader's pin of them (with
 /// its origin), their identity and links as served (`None` when they did not
 /// load), and the personal keys the reader trusts for them, used where the
-/// roster does not speak. `gone` when the server answered and has no identity
-/// for them, as after the account was deleted ([`group_writer_trust`]).
+/// roster does not speak. `gone` when their account was deleted: `served` and
+/// `links` are then what the server kept, or `None` ([`group_writer_trust`]).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct GroupWriter {
@@ -140,6 +140,17 @@ impl Judge {
         }
     }
 
+    /*
+     * The same for what is signed by the answer: a record in version 1 is signed again as it was before the keys of
+     * people who are gone were kept, whatever is said of it on screen since. The twin of `signs` in recordVerdicts.
+     */
+    pub(crate) fn signing(mut self) -> Judge {
+        for writer in self.writers.values_mut().filter(|writer| writer.gone) {
+            (writer.served, writer.links) = (None, None);
+        }
+        self
+    }
+
     /* Whether the family's list names them, as a member or as somebody who left. */
     pub(crate) fn names(&self, user_id: Option<&str>) -> bool {
         let Some(id) = user_id.map(str::to_lowercase) else { return false };
@@ -175,9 +186,10 @@ impl Judge {
         match self.trust_of(&id) {
             GroupWriterTrust::Roster { signer, links_loaded, .. }
             | GroupWriterTrust::FormerMember { signer, links_loaded } => all(signer, links_loaded),
-            GroupWriterTrust::Outside | GroupWriterTrust::Unchecked | GroupWriterTrust::KeyConflict => {
-                ListSigner::Unchecked
-            }
+            GroupWriterTrust::Outside
+            | GroupWriterTrust::Unchecked
+            | GroupWriterTrust::KeyConflict
+            | GroupWriterTrust::Untold => ListSigner::Unchecked,
         }
     }
 

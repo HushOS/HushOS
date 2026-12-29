@@ -2401,7 +2401,7 @@ impl AreaLedger {
             state.check_family(&group_id, workspace_id)?;
             let node_key =
                 record.key_epoch.and_then(|epoch| state.key_at_epoch(workspace_id, node_id, epoch));
-            (state.judge(&group_id, workspace_id, reader, writers, cache), node_key)
+            (state.judge(&group_id, workspace_id, reader, writers, cache).signing(), node_key)
         };
         let node_key = node_key.map(Zeroizing::new);
         let verdict = match (&record.rekey, record.key_epoch) {
@@ -2674,7 +2674,8 @@ impl AreaLedger {
             id_seed: area.ok_or_else(|| refused(NOT_CHECKED_KEYS))?.id_seed.clone(),
             keys,
             family,
-            judge: state.judge(group_id, workspace_id, reader, writers, cache),
+            // What goes back is signed by what it says.
+            judge: state.judge(group_id, workspace_id, reader, writers, cache).signing(),
         })
     }
 
@@ -5743,6 +5744,44 @@ pub(crate) mod tests {
         assert_eq!(form(&replaced, writers(true)), Ok(Integrity::Resealed));
         assert!(form(&replaced, writers(false)).is_err());
         assert_eq!(form(&records[1], writers(true)), Ok(Integrity::Verified), "the listed keys");
+        // Whatever it kept of their keys says more on screen, and changes nothing of what is signed by it.
+        let kept = {
+            let (old, next) = (writers(false)[1].clone(), &f.writers()[2]);
+            let old_keys = f.writers()[1].served.clone().unwrap();
+            let next =
+                crate::account::identity::ServedKeys { key_version: 2, ..next.served.clone().unwrap() };
+            let mut link = crate::SuccessionLink {
+                old_key_version: old_keys.key_version,
+                new_key_version: next.key_version,
+                old_encryption_public_key: old_keys.encryption_public_key,
+                old_signing_public_key: old_keys.signing_public_key,
+                old_ml_dsa_public_key: old_keys.ml_dsa_public_key,
+                new_encryption_public_key: next.encryption_public_key.clone(),
+                new_signing_public_key: next.signing_public_key.clone(),
+                new_ml_dsa_public_key: next.ml_dsa_public_key.clone(),
+                new_kem_public_key: next.kem_public_key.clone(),
+                signature: String::new(),
+                consent: None,
+            };
+            let statement =
+                crate::primitives::signatures::succession_statement(f.id(2), link.clone()).unwrap();
+            let keys = &f.people[1].keys;
+            let (ed, ml) = (keys.signing_seed.to_vec(), keys.ml_dsa_seed.to_vec());
+            let signature = crate::primitives::signatures::hybrid_sign(ed, ml, statement);
+            link.signature = crate::primitives::bytes::base64url_encode(signature.unwrap());
+            let mut writers = writers(true);
+            writers[1] = GroupWriter { served: Some(next), links: Some(vec![link.into()]), ..old };
+            writers[1].gone = true;
+            writers
+        };
+        let read = reading.record_verdict(GROUP.into(), f.reader(4), kept.clone(), replaced.clone(), None);
+        assert_eq!(read, Ok(RecordVerdict::Signed { verdict: side(GroupVerdict::Verified, true) }));
+        assert_eq!(form(&replaced, kept.clone()), Ok(Integrity::Resealed));
+        // Nor of what goes back of what a key change replaced.
+        let ground = reading.replaced_ground(GROUP, AREA, f.reader(4), kept, None).unwrap();
+        let ServedRecord { statement, envelope, signer, signature, .. } = &replaced;
+        let said = ground.judge.signed(statement, envelope, signer.as_deref(), signature.as_deref());
+        assert_eq!(said.verdict, GroupVerdict::BadSignature);
         // Only out of a folder this family's chain lists and this device opened under it.
         assert_eq!(
             message(reading.copy_form(

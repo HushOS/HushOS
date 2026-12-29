@@ -640,7 +640,7 @@ export type RecordProbe = {
     pinnedVia?: string | null;
     served: ServedKeys | null;
     links: SuccessionLink[] | null;
-    /* The server has no identity for the writer: their account is gone. */
+    /* The writer's account is gone: `served` and `links` are what the server kept, or null. */
     gone?: boolean;
     /* The workspace the record is in, when not the family's area (which alone is in the areas). */
     workspaceId?: string;
@@ -1636,23 +1636,23 @@ export async function groupCases(): Promise<GroupCase[]> {
                 'bad-signature',
                 null,
             ],
-            // The pin and the entry disagree: a conflict, never the entry's word instead.
+            // The pin and the entry disagree, and nothing will join them: nobody's word, and nobody accused.
             [
                 'record-gone-pin-disagrees',
                 { signature: byNew, pinned: await adult.pinned() },
-                'key-conflict',
+                'unknown-signer',
                 null,
             ],
             [
                 'record-gone-pin-disagrees-replaced-key',
                 { signature: byOld, pinned: await adult.pinned() },
-                'key-conflict',
+                'unknown-signer',
                 null,
             ],
             [
                 'record-gone-family-pin-disagrees',
                 { signature: byNew, pinned: await adult.pinned(), pinnedVia: GROUP },
-                'key-conflict',
+                'unknown-signer',
                 null,
             ],
         ];
@@ -1670,6 +1670,66 @@ export async function groupCases(): Promise<GroupCase[]> {
             record: { ...lag, signature: byOld, gone: false },
             expected: reads('retired-key', null, 3),
         });
+        // What the server kept of their keys comes with their links, and is held to the list and the pin.
+        const rival = await person(child.n, 2);
+        const kept = { ...gone, served: servedKeysOf(adult2), links: [link] };
+        // Neither signature is over it: its consent alone would hold too, for both pairs of keys sign that.
+        const broken = { ...link, signature: second.signature, consent: second.consent };
+        const aside = { served: servedKeysOf(rival), links: [await linkBetween(adult, rival)] };
+        const [pinned, strangers] = [await adult.pinned(), await outsider.pinned()];
+        const byThird = encode(await recordSignature(adult3.signer.signingKey));
+        const byRival = encode(await recordSignature(rival.signer.signingKey));
+        const keptCases: [string, Partial<RecordProbe>, string, string | null][] = [
+            ['entry-key', { signature: byNew }, 'verified', GROUP],
+            ['replaced-key', { signature: byOld }, 'retired-key', null],
+            ['pin-joined', { signature: byNew, pinned }, 'verified', GROUP],
+            ['pin-joined-replaced-key', { signature: byOld, pinned }, 'retired-key', null],
+            // Without a link, or with one that doesn't hold, they are the server's word alone.
+            ['no-link-replaced-key', { signature: byOld, links: [] }, 'bad-signature', null],
+            ['no-link-pin', { signature: byNew, links: [], pinned }, 'unknown-signer', null],
+            ['bad-link-replaced-key', { signature: byOld, links: [broken] }, 'bad-signature', null],
+            ['bad-link-pin', { signature: byNew, links: [broken], pinned }, 'unknown-signer', null],
+            [
+                'no-link-newer-key',
+                { signature: byThird, served: servedKeysOf(adult3), links: [] },
+                'bad-signature',
+                null,
+            ],
+            // From the pin, but to other keys than the list's; and from the list's, with a pin of others.
+            ['pin-elsewhere', { signature: byNew, ...aside, pinned }, 'unknown-signer', null],
+            [
+                'pin-elsewhere-its-key',
+                { signature: byRival, ...aside, pinned },
+                'unknown-signer',
+                null,
+            ],
+            [
+                'list-elsewhere',
+                {
+                    signature: byThird,
+                    served: servedKeysOf(adult3),
+                    links: [second],
+                    pinned: strangers,
+                },
+                'unknown-signer',
+                null,
+            ],
+            // Of somebody who is there it hides a conflict, and gives no name.
+            ['conflict', { signature: byNew, pinned: strangers }, 'unknown-signer', null],
+            [
+                'conflict-not-gone',
+                { signature: byNew, pinned: strangers, gone: false },
+                'key-conflict',
+                null,
+            ],
+        ];
+        for (const [name, over, integrity, via] of keptCases)
+            cases.push({
+                name: `record-kept-${name}`,
+                input: listed,
+                record: { ...kept, ...over },
+                expected: reads(integrity, via, 3),
+            });
         // And marked as left in the member list.
         await h.roster(organizer, [owner, adult2.entry(['billing'], 1, 'left')]);
         cases.push({
@@ -1683,6 +1743,12 @@ export async function groupCases(): Promise<GroupCase[]> {
             input: fromOne(h),
             record: { ...gone, signature: byOld },
             expected: reads('bad-signature', null, 4),
+        });
+        cases.push({
+            name: 'record-kept-left-replaced-key',
+            input: fromOne(h),
+            record: { ...gone, served: servedKeysOf(adult2), links: [link], signature: byOld },
+            expected: reads('former-member', null, 4),
         });
     }
     // The fifth review's probes. p4: an unsigned chain naming the child as signer, against a pin;
