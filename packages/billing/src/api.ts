@@ -235,7 +235,7 @@ export type ReferralSummary = {
     /* Storage earned when invited accounts first paid for a plan. */
     paid: RewardTotals;
     /* Every creator this account runs, oldest first, each with its code, sign-ups and earnings; most run none. */
-    affiliates: AffiliateView[];
+    affiliates: OwnAffiliateView[];
 };
 
 export type EarningTotals = Record<string, { unpaid: number; paid: number }>;
@@ -258,6 +258,24 @@ export type AffiliateView = {
     providerDiscountId: string | null;
     createdAt: string;
     stats: { signups: number; orders: number; earnings: EarningTotals };
+};
+
+/* A creator as their own Invite friends page shows it; the rest of AffiliateView is the operator's. */
+export type OwnAffiliateView = Pick<
+    AffiliateView,
+    | 'id'
+    | 'name'
+    | 'code'
+    | 'url'
+    | 'percentOff'
+    | 'duration'
+    | 'durationMonths'
+    | 'commissionBps'
+    | 'active'
+    | 'stats'
+> & {
+    /* Whether a checkout takes anything off with this code. */
+    hasDiscount: boolean;
 };
 
 export type AffiliateInput = {

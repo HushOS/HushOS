@@ -1,4 +1,4 @@
-import type { AffiliateView, ReferralSummary } from '@hushos/billing/api';
+import type { OwnAffiliateView, ReferralSummary } from '@hushos/billing/api';
 import { useQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
 import { RotateCcwIcon } from 'lucide-react';
@@ -402,7 +402,7 @@ function Seats({ taken, total }: { taken: number; total: number }) {
 }
 
 /* The creator codes the account runs, if any: one card each, under its own name when there are several. */
-function CreatorCodes({ affiliates }: { affiliates: AffiliateView[] }) {
+function CreatorCodes({ affiliates }: { affiliates: OwnAffiliateView[] }) {
     if (affiliates.length === 0) return null;
     const [only] = affiliates;
     if (only && affiliates.length === 1)
@@ -440,7 +440,7 @@ function CreatorCodes({ affiliates }: { affiliates: AffiliateView[] }) {
     );
 }
 
-const CodeState = ({ of }: { of: AffiliateView }) => (
+const CodeState = ({ of }: { of: OwnAffiliateView }) => (
     <Badge variant="secondary">{of.active ? 'Active' : 'Paused'}</Badge>
 );
 
@@ -448,7 +448,7 @@ const CodeState = ({ of }: { of: AffiliateView }) => (
  * One creator code: its page and code to copy, what it gives and earns, and its numbers. Earnings
  * stay per code: each is owed and paid out on its own, often in different currencies.
  */
-function CreatorRows({ affiliate }: { affiliate: AffiliateView }) {
+function CreatorRows({ affiliate }: { affiliate: OwnAffiliateView }) {
     const { stats } = affiliate;
     const owed = money(stats.earnings, 'unpaid');
     return (
@@ -466,7 +466,7 @@ function CreatorRows({ affiliate }: { affiliate: AffiliateView }) {
                 <Mono>{affiliate.code}</Mono>
             </Setting>
             {/* Without a discount at Polar, checkout takes nothing off: their page names none either. */}
-            {affiliate.providerDiscountId && (
+            {affiliate.hasDiscount && (
                 <Fact label="They get">{describeDiscount(affiliate, 'their')}</Fact>
             )}
             <Fact label="You earn">
