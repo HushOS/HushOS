@@ -19,7 +19,7 @@ import Testing
 
     @Test func everyShapeOfRowsAndChangesIsRead() {
         func said(_ body: String, _ request: URLRequest) -> [String: [String: UInt64]] {
-            ItemsSaid(200, Data(body.utf8), to: request, asked: Date()).workspaces.mapValues { $0.rows.mapValues(\.seq) }
+            ItemsSaid(200, Data(body.utf8), to: request).workspaces.mapValues(\.rows)
         }
         let listing = #"{"folder":\#(node("f", 3)),"ancestors":[\#(node("top", 1))],"children":[\#(node("A", 7)),\#(node("b", 8))],"nextCursor":null}"#
         #expect(said(listing, request("/nodes/f/children?workspaceId=DRIVE")) == [drive: ["f": 3, "top": 1, "a": 7, "b": 8]])
@@ -42,7 +42,7 @@ import Testing
         let rows = (1 ... 500).map { #"{"name":"\#(long)","id":"r\#($0)","sig":"\#(long)","changeSeq":\#($0)}"# }
         let body = Data(#"{"children":[\#(rows.joined(separator: ","))]}"#.utf8)
         try #require(body.count > 4 << 20 && (try? JSONSerialization.jsonObject(with: body)) != nil)
-        #expect(ItemsSaid(200, body, to: request("/nodes/f/children?workspaceId=DRIVE"), asked: Date()).workspaces[drive]?.rows.mapValues(\.seq) == Dictionary(uniqueKeysWithValues: (1 ... 500).map { ("r\($0)", UInt64($0)) }))
+        #expect(ItemsSaid(200, body, to: request("/nodes/f/children?workspaceId=DRIVE")).workspaces[drive]?.rows == Dictionary(uniqueKeysWithValues: (1 ... 500).map { ("r\($0)", UInt64($0)) }))
         #expect(ItemsSaid.short(body).count < 64 << 10)
     }
 
@@ -68,29 +68,43 @@ import Testing
         ("/nodes/A/parent", move, 403, "forbidden", []), ("/nodes/A/metadata", #"{"workspaceId":"DRIVE"}"#, 403, "held", []), ("/nodes/A/parent", move, 409, "stale", []), ("/nodes/A/parent", move, 503, "busy", []),
         ("/workspaces/DRIVE/changes?since=0", nil, 404, "not-found", []),
     ] as [(String, String?, Int, String, Set<String>)]) func aRefusalIsOfWhatTheServerSays(path: String, body: String?, status: Int, code: String, gone: Set<String>) {
-        let said = ItemsSaid(status, Data(#"{"message":"No.","code":"\#(code)"}"#.utf8), to: request(path, body == nil ? "GET" : "POST", body), asked: Date())
-        #expect(said.workspaces.mapValues { Set($0.gone.keys) } == (gone.isEmpty ? [:] : [drive: gone]))
+        let said = ItemsSaid(status, Data(#"{"message":"No.","code":"\#(code)"}"#.utf8), to: request(path, body == nil ? "GET" : "POST", body))
+        #expect(said.workspaces.mapValues(\.gone) == (gone.isEmpty ? [:] : [drive: gone]))
         // A proxy's or a hotel's page says nothing of anybody's items.
-        #expect(ItemsSaid(status, Data("<html>".utf8), to: request(path, "POST", body), asked: Date()).workspaces.isEmpty)
-        if status == 403 { #expect(ItemsSaid(status, Data(#"{"message":"Sign in to the Wi-Fi"}"#.utf8), to: request(path), asked: Date()).workspaces.isEmpty) }
-        #expect(ItemsSaid(status, Data("{}".utf8), to: request(path, "POST", body), asked: Date()).workspaces.isEmpty)
+        #expect(ItemsSaid(status, Data("<html>".utf8), to: request(path, "POST", body)).workspaces.isEmpty)
+        if status == 403 { #expect(ItemsSaid(status, Data(#"{"message":"Sign in to the Wi-Fi"}"#.utf8), to: request(path)).workspaces.isEmpty) }
+        #expect(ItemsSaid(status, Data("{}".utf8), to: request(path, "POST", body)).workspaces.isEmpty)
     }
 
     /* A new version is refused for the one the file has by now. Fails if the one before it stays the current one here, or goes where it still is. */
     @Test(arguments: [(#""v2""#, true), ("null", true), (#""v1""#, false)]) func aSaveRefusedForAnotherVersionSaysSo(now: String, another: Bool) {
-        let said = ItemsSaid(409, Data(#"{"message":"No.","code":"stale","data":{"currentVersionId":\#(now)}}"#.utf8), to: request("/uploads", "POST", Self.file), asked: Date())
-        #expect(said.workspaces[drive]?.gone.keys.sorted() == (another ? ["a"] : nil))
+        let said = ItemsSaid(409, Data(#"{"message":"No.","code":"stale","data":{"currentVersionId":\#(now)}}"#.utf8), to: request("/uploads", "POST", Self.file))
+        #expect(said.workspaces[drive]?.gone == (another ? ["a"] : nil))
     }
 
-    /* An upload is refused at its end, by a request that names only the upload. Fails if what its beginning named isn't what is gone, or if letting go of one that is gone shuts the folder. */
+    /*
+     * An upload is refused at its end, by a request that names only the upload. Fails if what its beginning named isn't what is gone, if
+     * a request that is about the upload alone shuts the folder, or if one that is over is remembered, which adds up in an extension that goes on.
+     */
     @Test func anUploadRefusedAtItsEndIsOfWhatItBeganWith() async throws {
         let ear = ItemsEar(), heard = Mutex<[Set<String>]>([])
-        ear.set { said in heard.withLock { $0.append(Set(said.workspaces.values.flatMap(\.gone.keys))) } }
-        try await ear.heard(request("/uploads", "POST", Self.made), 200, Data(#"{"upload":{"id":"U"},"parts":[]}"#.utf8), asked: Date())
-        try await ear.heard(request("/uploads/U/abort", "POST", #"{"workspaceId":"DRIVE"}"#), 404, Data(#"{"message":"No.","code":"not-found"}"#.utf8), asked: Date())
-        for upload in ["U", "somebody else's"] {
-            try await ear.heard(request("/uploads/\(upload)/complete", "POST", #"{"workspaceId":"DRIVE","parts":[]}"#), 409, Data(#"{"message":"No.","code":"parent-trashed"}"#.utf8), asked: Date())
+        ear.set { said in heard.withLock { $0.append(Set(said.workspaces.values.flatMap(\.gone))) } }
+        func begin() async throws { try await ear.heard(request("/uploads", "POST", Self.made), 200, Data(#"{"upload":{"id":"U"},"parts":[]}"#.utf8)) }
+        func asked(_ path: String, _ status: Int, _ code: String) async throws -> [Set<String>] {
+            try await ear.heard(request(path, "POST", #"{"workspaceId":"DRIVE"}"#), status, Data(#"{"message":"No.","code":"\#(code)"}"#.utf8))
+            return heard.withLock { said in defer { said = [] }; return said }
         }
-        #expect(heard.withLock { $0 } == [["p"]])
+        try await begin()
+        #expect(try await asked("/uploads/U/parts", 404, "not-found") == [])
+        #expect(try await asked("/uploads/V/complete", 409, "parent-trashed") == [])
+        // It may be finished once the folder is back.
+        for _ in 1 ... 2 { #expect(try await asked("/uploads/U/complete", 409, "parent-trashed") == [["p"]]) }
+        #expect(try await asked("/uploads/U/complete", 404, "not-found") == [["p"]])
+        #expect(try await asked("/uploads/U/complete", 409, "parent-trashed") == [])
+        for last in ["complete", "abort"] {
+            try await begin()
+            #expect(try await asked("/uploads/U/\(last)", 200, "") == [])
+            #expect(try await asked("/uploads/U/complete", 409, "parent-trashed") == [])
+        }
     }
 }

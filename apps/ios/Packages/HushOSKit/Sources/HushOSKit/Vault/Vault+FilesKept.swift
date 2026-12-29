@@ -42,13 +42,13 @@ extension Offline {
 
 /*
  * What `ask` answers, or that nobody did once `limit` is over: it is cancelled then, and what it still says is for nobody.
- * Without a limit, and once the server said no to something `ask` asked (`DriveAPI.noes`), it takes as long as it takes: a no
- * may still be made sense of by then, or be on its way out of `ask`.
+ * Without a limit, and once the server said no to what `ask` needs (`DriveAPI.noes`), it takes as long as it takes: a no may
+ * still be made sense of by then, or be on its way out of `ask`.
  */
-func answered<T: Sendable>(within limit: Duration?, _ ask: @escaping @Sendable () async throws -> T) async throws -> T {
+func answered<T: Sendable>(within limit: Duration?, _ api: DriveAPI, _ ask: @escaping @Sendable () async throws -> T) async throws -> T {
     guard let limit else { return try await ask() }
     let (answers, first) = AsyncThrowingStream.makeStream(of: T.self)
-    let noes = Vault.Counter()
+    let noes = Vault.Counter(), before = api.noesToAll.now
     let asking = Task {
         do {
             first.yield(try await DriveAPI.$noes.withValue(noes) { try await ask() })
@@ -57,7 +57,7 @@ func answered<T: Sendable>(within limit: Duration?, _ ask: @escaping @Sendable (
     }
     let clock = Task {
         try await Task.sleep(for: limit)
-        guard noes.now == 0 else { return }
+        guard noes.now == 0, api.noesToAll.now == before, !api.looksIntoTooOld else { return }
         first.finish(throwing: DriveAPIError.transport(DriveAPIError.noReply))
     }
     defer {
@@ -86,7 +86,7 @@ extension Vault {
         let here = keptHere(id, gate) != nil
         let asked: FileAsked?, item: Opened, rootId: String, kept: KeptObject?
         do {
-            let found = try await answered(within: here ? patience : nil) { try await self.ask(id, apart: here) }
+            let found = try await answered(within: here ? patience : nil, api) { try await self.ask(id, apart: here) }
             (asked, item, rootId) = (found.asked, found.asked.item, found.rootId)
             kept = keptObject(item, found.asked.opened.content.plaintextSize, family: nil, gate)
         } catch where Offline.unanswered(error) {

@@ -778,10 +778,10 @@ final class Mirror: AccountDatabase {
     /*
      * What the server said to the Files extension that the rows here don't say yet: the extension asks it itself, and the app,
      * which fills the rows here, may not run for weeks. `rows`: newer ones, by id with the change they stand at, until the rows here
-     * are past it. `refused`: items and versions it said are gone, and when. That names no change, so it is over once the server
-     * was asked since and shows the item, or the app has read the feed to its end since (`settle`); a refused version shuts the
-     * file only while the row here has that version. `all`, and `every` of the refused: more than are kept one by one, so every
-     * row is in doubt.
+     * are past it. `refused`: items and versions it said are gone, and when. That names no change, so it is over once the app has
+     * read the feed to its end since (`settle`), and by no answer to Files: a row says nothing of the folders above it, and a
+     * version's address is given of a file in the trash too. A refused version shuts the file only while the row here has that
+     * version. `all`, and `every` of the refused: more than are kept one by one, so every row is in doubt.
      */
     struct Shown: Codable, Equatable {
         static let most = 500, every = "every"
@@ -802,12 +802,10 @@ final class Mirror: AccountDatabase {
     /* Noted before Files is answered with it (`Vault.note`); whether it is. Nothing is written where the rows here are as new, which is nearly always. */
     func noteShown(_ workspaceId: String, _ said: ItemsSaid.Of, gate: FamilyCopyGate) throws -> Bool {
         guard let cursor = state(workspaceId)?.cursor else { return false }
-        let refused = refused(workspaceId)
-        guard !said.gone.isEmpty || said.rows.contains(where: { $1.seq > cursor || $1.isAfter(refused[$0]) }) else { return true }
+        guard !said.gone.isEmpty || said.rows.values.contains(where: { $0 > cursor }) else { return true }
         return try changeShown(workspaceId, gate) { now in
-            now.rows.merge(said.rows.mapValues(\.seq), uniquingKeysWith: max)
-            now.refused.merge(said.gone, uniquingKeysWith: max)
-            for (id, row) in said.rows where row.isAfter(now.refused[id]) { now.refused[id] = nil }
+            now.rows.merge(said.rows, uniquingKeysWith: max)
+            for id in said.gone { now.refused[id] = Date() }
         }
     }
 

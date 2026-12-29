@@ -141,8 +141,16 @@ public final class DriveAPI: Sendable {
     let calls = SessionCalls()
     /* Hears what the server says of items before whoever asked does (`exchange`): the vault that answers for the Files app. */
     let ear = ItemsEar()
-    /* Counts the noes to what is asked for one file, in whichever task. One that came is an answer, however long what is made of it takes (`answered(within:)`). */
+    /*
+     * Counts the noes: a no that came is an answer, however long what is made of it takes (`answered(within:)`). One about an item
+     * counts for the file it was asked for, in whichever task (`noes`). One about none, as to the drive itself, a session or an app
+     * too old, is every file's that is being asked for, also where another began the request they wait for (`noesToAll`).
+     */
     @TaskLocal static var noes: Vault.Counter?
+    let noesToAll = Vault.Counter()
+    /* How often the server's 426 was looked into, and how often that was done with: one that is under way is a no too. */
+    private let (looks, looked) = (Vault.Counter(), Vault.Counter())
+    var looksIntoTooOld: Bool { looks.now != looked.now }
 
     /*
      * A request that got no answer: the network's (`transport`, the offline line, retried by the
@@ -308,6 +316,8 @@ public final class DriveAPI: Sendable {
 
     /* A 426's body: whether the app is too old for the server altogether (AppUpdate). Over with the session, which then says nothing. */
     func heardTooOld(_ body: Data) async {
+        _ = looks.next()
+        defer { _ = looked.next() }
         await AppUpdate.heard(body, session.origin) { request in
             // A pass of photo backup that may not work any more leaves the question to whoever asks next.
             try BackupTurn.current?.mayWork()
@@ -320,7 +330,6 @@ public final class DriveAPI: Sendable {
      * What it says of items goes to `ear` here, before it goes to anybody, and before a refusal becomes an error.
      */
     private func exchange(_ request: URLRequest, _ kept: Dispatch? = nil) async throws -> (status: Int, data: Data) {
-        let asked = Date()
         let (data, response): (Data, URLResponse)
         if let kept {
             (data, response) = try await dispatch(request, kept)
@@ -329,8 +338,10 @@ public final class DriveAPI: Sendable {
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         SessionVerdicts.heard(status, session)
-        if let noes = Self.noes, Self.isNo(status, data) { _ = noes.next() }
-        try await ear.heard(request, status, data, asked: asked)
+        if Self.isNo(status, data) {
+            _ = ([401, 426].contains(status) || ItemsSaid.Named(request).isOfNoItem ? noesToAll : Self.noes)?.next()
+        }
+        try await ear.heard(request, status, data)
         return (status, data)
     }
 

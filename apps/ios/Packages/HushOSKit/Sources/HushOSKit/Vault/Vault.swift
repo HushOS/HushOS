@@ -1009,6 +1009,8 @@ public actor Vault {
         workspace = view
         workspaceKey = key
     }
+    /* Tests: the same drive as only the copy kept here has it, with the server still to be asked. */
+    func adoptAsSaved() { (savedWorkspace, savedWorkspaceKey, workspace) = (workspace, workspaceKey, nil) }
 
     /*
      * The identity's private keys, opened once under the account key. An identity served as
@@ -1571,12 +1573,16 @@ public actor Vault {
             after = page.nextCursor
         } while after != nil
         guard let base = first, let last else { throw notThere("This folder no longer exists.") }
-        // Looked for and not there, which no row says. Not where it was looked for in the wrong place: the app has it in another folder since.
-        if let sought = sought?.lowercased(), !([base.folder] + base.ancestors + all).contains(where: { $0.id.lowercased() == sought }),
-           mirror?.chain(workspaceId, sought)?.first.map({ $0.parentId?.lowercased() == folderId.lowercased() }) ?? true {
-            try await api.ear.missing(sought, in: workspaceId)
+        if let sought = sought?.lowercased(), !([base.folder] + base.ancestors + all).contains(where: { $0.id.lowercased() == sought }) {
+            try await missing(sought, from: folderId, in: workspaceId)
         }
         return OpenedListing(listing: Listing(folder: base.folder, ancestors: base.ancestors, children: all, nextCursor: nil), folder: last, closed: closed)
+    }
+
+    /* Looked for in the server's list of its folder and not there, which no row says. Not where that was the wrong place to look: the app has it in another folder since. */
+    func missing(_ id: String, from folderId: String, in workspaceId: String) async throws {
+        guard mirror?.chain(workspaceId, id)?.first.map({ $0.parentId?.lowercased() == folderId.lowercased() }) ?? true else { return }
+        try await api.ear.missing(id, in: workspaceId)
     }
 
     /* A folder's children, opened and sorted folders first; `workspace` as listChildren's. */
@@ -1625,7 +1631,7 @@ public actor Vault {
         if let root = workspace.root, root.id == nodeId {
             listing = try await listChildren(of: root.id)
         } else if let parent = lastSeen(nodeId) {
-            listing = try await listChildren(of: parent)
+            listing = try await openListing(of: parent, for: nodeId).listing
         } else {
             throw notOpened("Open this item again, then try again.")
         }
