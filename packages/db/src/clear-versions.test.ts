@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const setting = vi.hoisted(() => {
@@ -48,6 +48,7 @@ import {
     driveReplacedParts,
     driveReportItems,
     driveReports,
+    driveRounds,
     driveUploads,
     driveVersionSettings,
     fileVersions,
@@ -796,6 +797,35 @@ test('what turned 30 days old may take all of a run’s time: the monthly ones s
     });
     expect(await run).toEqual({ purged: 2, failed: 0 });
     expect((await versionRow(monthly!)).status).toBe('purged');
+});
+
+test('the monthly ones of the drive after the one a run stopped at go first, and then the others', async () => {
+    const { workspaceId } = await theirs(1);
+    const { workspaceId: another } = await theirs(1);
+    const [low, high] = [workspaceId, another].sort() as [string, string];
+    // Both have one that is past any time.
+    await db
+        .update(fileVersions)
+        .set({ retained: true, monthKept: true, supersededAt: at('2010-01-01') })
+        .where(isNotNull(fileVersions.supersededAt));
+    await db.insert(driveRounds).values({ name: 'monthly versions', after: low });
+    const purgedIn = async (id: string) =>
+        (
+            await db
+                .select({ id: fileVersions.id })
+                .from(fileVersions)
+                .where(and(eq(fileVersions.workspaceId, id), eq(fileVersions.status, 'purged')))
+        ).length;
+    let run: ReturnType<typeof clearEarlierVersions> | undefined;
+    await db.transaction(async (tx) => {
+        // The first of them all is held up, and would hold up everybody after it.
+        await drive.lockWorkspace(tx, low);
+        run = clearEarlierVersions(60_000);
+        await expect.poll(() => purgedIn(high), { timeout: 5_000 }).toBe(1);
+        expect(await purgedIn(low)).toBe(0);
+    });
+    expect(await run).toEqual({ purged: 2, failed: 0 });
+    expect(await purgedIn(low)).toBe(1);
 });
 
 describe('a reported file', () => {
