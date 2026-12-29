@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { parseRoster, rosterEntry, type Roster } from '@hushos/crypto/groups';
-import { maySharePolicy, policyOf } from '@hushos/crypto/policies';
+import { maySharePolicy, policyOf, standInOf } from '@hushos/crypto/policies';
 import {
     granteeKeysDigest,
     parseShareRecord,
@@ -101,6 +101,16 @@ export function rosterOf(statement: Buffer) {
     } catch {
         return null;
     }
+}
+
+/* Who the family's list at `version` names as the stand-in (docs/groups-design.md 3.7). */
+export async function namedStandIn(tx: Tx | typeof db, groupId: string, version: number) {
+    const [row] = await tx
+        .select({ statement: groupRosters.statement })
+        .from(groupRosters)
+        .where(and(eq(groupRosters.groupId, groupId), eq(groupRosters.version, version)));
+    const roster = row && rosterOf(row.statement);
+    return roster ? standInOf(roster) : null;
 }
 
 export type FamilySharing =
