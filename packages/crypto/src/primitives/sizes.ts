@@ -141,9 +141,11 @@ export const SIZES = {
      */
     addFiles: {
         publicKeys: X25519 + ML_KEM_1024.publicKey,
-        box: sealed(KEY + X25519 + ML_KEM_1024.publicKey),
+        box: sealed(KEY + X25519 + ML_KEM_1024.publicKey + KEY),
         title: sealed(2 + 400),
-        makerRecord: sealed(4 * KEY),
+        makerRecord: sealed(5 * KEY),
+        /* One from before there were pins: only of a link that has ended, while files wait for it. */
+        makerRecordBefore: sealed(4 * KEY),
         dropKey: hybridSealLength(ML_KEM_1024, KEY + DIGEST, 0),
     },
     /*

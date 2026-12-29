@@ -4,6 +4,15 @@ import { API, SignatureKind, SymbolFlags, type Type } from 'typescript/unstable/
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import linkCases from '../../../crates/hushos-core/fixtures/link-writer-cases.json';
 import {
+    addFilesPin,
+    openRecordsSeed,
+    sealMakerRecord,
+    sentFileIds,
+    type MakerContext,
+} from './drive/add-files';
+import { sealRecordBefore } from './drive/add-files-testkit';
+import { openDocumentText, sealDocumentText } from './drive/drive';
+import {
     linkKeysDigest,
     linkWordStatement,
     linkWritingKeys,
@@ -192,6 +201,7 @@ const byMaker = () => ({
 const makersContext = { ...at, userId: uuid(3), nodeId: uuid(4) };
 const makersRecord = () => ({ secret: random(32), token: random(32), fromPassword: random(32) });
 const familysLink = () => familyCase(linkCases.family.base, { name: '', opens: true });
+const documentAt = { workspaceId: AREA, kind: 'add-links', version: 4 };
 const nameContext = { ...at, nodeId: uuid(4), versionId: uuid(5), objectId: uuid(6) };
 
 /* The list of a file's past key, signed by the maker. */
@@ -416,6 +426,35 @@ const TABLE: Record<string, Record<string, Asked>> = {
                 [list, listed, signature, proof, { writer, ...keys }],
                 (held) => held instanceof Uint8Array && encode(held),
             );
+        },
+    },
+    'drive/add-files': {
+        addFilesPin: () =>
+            ask(addFilesPin, [
+                at.linkId,
+                { groupId: uuid(7), groupKeyVersion: 3, groupKeyDigest: 'a'.repeat(42) + 'A' },
+            ]),
+        openRecordsSeed: async () => {
+            const [settingsKey, mine] = [random(32), { ...at, userId: uuid(3), nodeId: uuid(4) }];
+            const [seed, blind, token] = [random(32), random(32), random(32)];
+            const whole = { seed, blind, token, fromPassword: random(32), pin: random(32) };
+            const context: MakerContext = mine;
+            for (const sealed of [
+                await sealMakerRecord(whole, settingsKey, context),
+                await sealRecordBefore(whole, settingsKey, context),
+            ])
+                await ask(openRecordsSeed, [sealed, settingsKey, context]);
+        },
+        sentFileIds: () => ask(sentFileIds, [random(32), { ...at, objectId: uuid(6) }]),
+    },
+    'drive/drive': {
+        sealDocumentText: () =>
+            ask(sealDocumentText, ['{"links":{}}', secret, documentAt], (sealed) =>
+                openDocumentText(sealed, secret, documentAt),
+            ),
+        openDocumentText: async () => {
+            const sealed = await sealDocumentText('{"links":{}}', secret, documentAt);
+            await ask(openDocumentText, [sealed, secret, documentAt]);
         },
     },
     'drive/link-writer': {

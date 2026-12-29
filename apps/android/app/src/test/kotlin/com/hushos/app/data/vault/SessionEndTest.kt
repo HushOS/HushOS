@@ -194,7 +194,8 @@ class SessionEndTest {
         }
         fun take(name: String, asItGoes: () -> Unit = {}) {
             val sent = com.hushos.app.data.drive.WaitingPage.File(UUID.randomUUID().toString(), UUID.randomUUID().toString(), UUID.randomUUID().toString(), "", "", 2u, 1uL, "", "17", "https://store.test/x")
-            val file = WaitingFile(sent, server.workspace.lowercase(), WaitingFile.Opened.Said(com.hushos.core.DropDetails(name, null, null, "Erik"), com.hushos.core.ContentKey(randomBytes(32u), 1uL, 0u)))
+            val file = WaitingFile(sent, server.workspace.lowercase(), WaitingFile.Opened.Said(com.hushos.core.DropDetails(name, null, null, "Erik"), com.hushos.core.ContentKey(randomBytes(32u), 1uL, 0u),
+                com.hushos.core.newId(com.hushos.core.IdKind.NODE, server.workspace.lowercase()), com.hushos.core.newId(com.hushos.core.IdKind.VERSION, server.workspace.lowercase())))
             vault.sentProven.add(file.id)
             assertTrue(runCatching { vault.takeIn(listOf(file to name), vault.resolve(inbox).node, emptyList(), asItGoes) }.isFailure)
         }

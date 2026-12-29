@@ -668,6 +668,8 @@ extension Vault {
         let wrapped = DriveAPI.Rewrapped(parentKeyEpoch: parent.node.keyEpoch, keyEnvelope: base64urlEncode(bytes: envelope), keyEpoch: node.keyEpoch,
                                          changeSeq: node.changeSeq)
         let moved = try await api.move(nodeId: node.id, workspaceId: ws, parentId: parent.id, wrapped: wrapped)
+        // Another item's row would let go of what is held of that one.
+        try moved.checkWritten(for: node.ref)
         takeAgain(moved.keeping(node.currentVersion))
         return moved
     }
@@ -694,9 +696,7 @@ extension Vault {
             try await openFolderChain(parent, in: ws)
         }
         if family {
-            let served = try node.servedKey()
-            if !areaLedger.holdsKeyOf(workspaceId: ws, node: served) { areaLedger.forgetNodeKey(workspaceId: ws, nodeId: node.id) }
-            _ = try areaLedger.openListedNode(workspaceId: ws, node: served)
+            _ = try openByLedger(node, afreshFor: item.node.ref)
             guard let held = try areaLedger.writableNodeKey(workspaceId: ws, nodeId: node.id) else { throw DriveAPIError.stale(Self.changedSinceOpened) }
             key = held.key
         } else {
@@ -713,6 +713,7 @@ extension Vault {
         try await sendingIntoFamily(ws)
         let renamed = try await api.rename(nodeId: node.id, workspaceId: ws, metadataVersion: node.metadataVersion, keyEpoch: node.keyEpoch,
                                            metadataEnvelope: base64urlEncode(bytes: sealed), metadataSignature: signature, changeSeq: node.changeSeq)
+        try renamed.checkWritten(for: item.node.ref)
         takeAgain(renamed.keeping(item.node.currentVersion))
     }
 

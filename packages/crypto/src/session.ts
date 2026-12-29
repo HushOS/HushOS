@@ -70,6 +70,7 @@ import {
     type SettleReplaced,
 } from './groups/replaced-session';
 import type { ReplacedVerdict } from './drive/replaced';
+import type { NewId } from './primitives/ids';
 import { judgeLook, type Looked, type LookInput, type LookVerdict } from './drive/look';
 import {
     chunkCheck,
@@ -122,6 +123,7 @@ import {
     type ServedOperator,
 } from './drive/reports';
 import { openTitleWithKey } from './drive/add-files';
+import { ADD_LINKS_DOCUMENT } from './drive/add-links-document';
 import {
     createAddLinksSession,
     type AddLinkRequests,
@@ -219,6 +221,7 @@ import {
     type NodeMetadata,
     sealDocument,
     openDocument,
+    openDocumentText,
 } from './drive/drive';
 import { historyKeyId, type ListSigner } from './drive/history';
 import { underPastKey, type Listed, type PastKey } from './drive/past-versions';
@@ -1009,13 +1012,13 @@ type BaseRequests = {
      * file of a folder that is open: under a key of its own, both records signed as saved, with the link
      * it came through and the name its sender typed beside its name. Refused until its last chunk was
      * opened (driveSentRead), which proves its sizes. `name`: its own, or with a number where that is
-     * taken.
+     * taken. Its ids aren't asked for: they follow from the link and the object (sentFileIds), so that
+     * whichever device takes it in makes the same file.
      */
     driveSentTakeIn: {
         workspaceId: string;
         objectId: string;
-        versionId: string;
-        node: { id: string; parentId: string; parentKeyEpoch: number; keyEpoch: number };
+        node: { parentId: string; parentKeyEpoch: number; keyEpoch: number };
         name: string;
         photo: Omit<PhotoDetails, 'fingerprint'>;
     };
@@ -1399,6 +1402,8 @@ type BaseResults = {
     drivePhotoIndexOpen: { body: Uint8Array<ArrayBuffer> | null };
     driveUploadReopen: { chunkCount: number; ciphertextSize: number };
     driveSentTakeIn: {
+        node: NewId;
+        version: NewId;
         keyEnvelope: string;
         metadataEnvelope: string;
         metadataSignature: string;
@@ -2411,6 +2416,9 @@ export function createCryptoSession() {
     function requirePagesDocument(kind: string) {
         if (kind === BACKUP_DOCUMENT)
             throw new CryptoError('The backup record doesn’t leave the crypto worker.');
+        // With a seed a page could open what a stranger sent, for as long as the link lives.
+        if (kind === ADD_LINKS_DOCUMENT)
+            throw new CryptoError('The keys of a folder’s links don’t leave the crypto worker.');
     }
     async function readBackup({ workspaceId, row, mark, me }: BackupAt) {
         if (!row) return readBackupRecord(null, mark, me);
@@ -2787,6 +2795,33 @@ export function createCryptoSession() {
                 throw new CryptoError('Open your settings key first.');
             return settingsKey.key;
         },
+        familyOf(workspaceId) {
+            if (isArea(workspaceId)) return groups.familyChainOf(workspaceId);
+            // Not known to be anybody's yet: a family's folder must not pass for one's own.
+            if (!ledger.workspaceVersions(workspaceId)) throw new CryptoError('Open Drive first.');
+            return null;
+        },
+        async openLinks(workspaceId, row) {
+            const [current] = ledger.documentOpenVersions(workspaceId).versions;
+            const key =
+                current === row.workspaceKeyVersion && ledger.workspaceKey(workspaceId, current);
+            if (!key)
+                throw new CryptoError(
+                    'This document is not sealed under the folder’s current key.',
+                );
+            try {
+                return await openDocumentText(decode(row.envelope), key, {
+                    workspaceId,
+                    kind: ADD_LINKS_DOCUMENT,
+                    version: row.version,
+                });
+            } catch (error) {
+                if (error instanceof CryptoError) return null;
+                throw error;
+            }
+        },
+        sealLinks: (workspaceId, version, document) =>
+            sealWorkspaceDocument(workspaceId, ADD_LINKS_DOCUMENT, version, document),
     });
     const replaced = createReplacedSession({
         pageKeys(workspaceId) {
@@ -2797,6 +2832,7 @@ export function createCryptoSession() {
         writers: (...input) => groups.writersOf(...input),
     });
     const groups = createGroupSession({
+        linksSeen: (workspaceId, read) => addLinks.linksSeen(workspaceId, read),
         unlocked() {
             if (!accountKey || !unlockedUserId) throw new CryptoError('Unlock your account first.');
             return {
@@ -4996,6 +5032,12 @@ export function createCryptoSession() {
                 return addLinks.secretOf(message.input);
             case 'driveAddLinkChange':
                 return addLinks.change(message.input);
+            case 'driveAddLinksRead':
+                return addLinks.listLinks(message.input);
+            case 'driveAddLinksWrite':
+                return addLinks.changeLinks(message.input);
+            case 'driveAddLinkAddress':
+                return addLinks.addressOf(message.input);
             case 'driveAddPageOpen':
                 return addLinks.openPage(message.input);
             case 'driveSealPageReport':
@@ -5048,7 +5090,7 @@ export function createCryptoSession() {
                 return { chunkCount: chunks, proven: file.proven };
             }
             case 'driveSentTakeIn': {
-                const { workspaceId, objectId, versionId, node, name, photo } = message.input;
+                const { workspaceId, objectId, node, name, photo } = message.input;
                 requireWritable(workspaceId);
                 const file = addLinks.heldFile(objectId);
                 // It goes into the drive its link is in, and nowhere before its sizes are proven.
@@ -5057,7 +5099,8 @@ export function createCryptoSession() {
                 if (!identityKey) throw new CryptoError('Open your identity first.');
                 const { contentKey, plaintextSize } = file.record;
                 const { mime, modified, from } = file.details;
-                const at = { workspaceId, nodeId: node.id };
+                const { ids } = file;
+                const at = { workspaceId, nodeId: ids.node.id };
                 const attributes = {
                     [SENT_LINK_ATTRIBUTE]: file.linkId,
                     ...(from === null ? {} : { [SENT_NAME_ATTRIBUTE]: from }),
@@ -5068,19 +5111,24 @@ export function createCryptoSession() {
                         photoOwner(),
                     ),
                 };
-                const { key, keyEnvelope } = await ledger.newNodeKey(workspaceId, node);
+                const parentKey = wrapKeyFor(workspaceId, node.parentId, node.parentKeyEpoch);
+                // Not held for the file, as a new folder's is: under these very ids another device may
+                // have been first, with a key of its own. It opens from its row, like anybody's.
+                const key = generateKey();
                 try {
+                    const keyEnvelope = await wrapNodeKey(key, parentKey, { ...node, ...at });
                     const metadata = await sealMetadata(
                         { name, mime, size: plaintextSize, modified, attributes },
                         key,
                         { ...at, metadataVersion: 1 },
                     );
-                    const version = { ...at, versionId, objectId };
+                    const version = { ...at, versionId: ids.version.id, objectId };
                     const envelope = await sealVersion(file.record, key, {
                         ...version,
                         suite: CONTENT_SUITE,
                     });
                     return {
+                        ...ids,
                         keyEnvelope: encode(keyEnvelope),
                         metadataEnvelope: encode(metadata),
                         metadataSignature: await signMetadata(
@@ -5095,10 +5143,8 @@ export function createCryptoSession() {
                             'saved',
                         ),
                     };
-                } catch (error) {
-                    ledger.forgetNodeKey(workspaceId, node.id);
+                } finally {
                     key.fill(0);
-                    throw error;
                 }
             }
             case 'driveExportKeys': {

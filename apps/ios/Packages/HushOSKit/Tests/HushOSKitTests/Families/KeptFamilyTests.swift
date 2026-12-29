@@ -25,17 +25,29 @@ extension OnFakeDrive {
             var value: Bool { lock.withLock { on } }
         }
 
-        struct Bench {
+        /* The shelf is read and written under the server's lock, or while nothing is asked. */
+        struct Bench: @unchecked Sendable {
             let family: FamilyFixture
             let server: FamilyServer
             let shelf: KeptShelf
             let phone: FamilyFixture.Phone
             let deep: NodeView
+            /* Another family the member is in, its server beside this one's. */
+            let other: FamilyFixture?
         }
 
         /* The family of the walk tests, its phone in and the folder's rows opened, and the server keeping from here on. */
-        func bench() async throws -> Bench {
+        func bench(inAnother: Bool = false) async throws -> Bench {
             let (family, server, deep) = try await FamilyWalkTests.walkable()
+            var other: FamilyFixture?
+            if inAnother {
+                let member = family.member
+                let its = try await onLargeStack { try FamilyFixture.$joining.withValue(member) { try FamilyFixture() } }
+                let pin = try its.pin(through: [its.r1, its.r2])
+                server.beside = its.server(chain: [its.r1, its.r2], pin: pin)
+                try server.editSettings { $0.setGroupPin(its.groupId, pin) }
+                other = its
+            }
             let shelf = KeptShelf()
             let phone = try await family.phone(server)
             guard case .accepted = await phone.sync.sync(family.summary) else { throw FamilyFailure(message: "not accepted") }
@@ -125,7 +137,7 @@ extension OnFakeDrive {
                     }
                 }
             }
-            return Bench(family: family, server: server, shelf: shelf, phone: phone, deep: deep)
+            return Bench(family: family, server: server, shelf: shelf, phone: phone, deep: deep, other: other)
         }
 
         /* Another member with edit access moves `id` within the folder, under an envelope of their choosing. */
@@ -140,6 +152,24 @@ extension OnFakeDrive {
                 } ?? randomBytes(length: 72)
                 b.shelf.keepKey(old, by: b.family.creator.userId, owner: false, seen: false, sameKey: false, above: KeptShelf.ancestors(of: id, in: b.server.tree))
                 b.server.change(id) { $0["keyEnvelope"] = base64urlEncode(bytes: envelope) }
+            }
+        }
+
+        /* A name record of `id`, sealed under `key`. */
+        func named(_ b: Bench, _ id: String, _ name: String, at version: UInt64, under key: Data) throws -> String {
+            let ctx = MetadataContext(workspaceId: b.family.workspaceId, nodeId: id, metadataVersion: version)
+            return base64urlEncode(bytes: try metadataSeal(ctx: ctx, nodeKey: key, metadata: NodeMetadata(name: name, mime: nil, size: nil, modified: nil, attributes: [:])))
+        }
+
+        /* Another member moves `id` under a key of their own and names it under that: its right key and its name are both to go back. */
+        func swapped(_ b: Bench, _ id: String) throws {
+            let other = try randomBytes(length: 32)
+            try moved(b, id, under: other)
+            try b.server.lock.withLock {
+                let old = try #require(b.server.tree[id])
+                b.shelf.keepName(old, by: b.family.creator.userId, owner: false, seen: false)
+                let sealed = try named(b, id, "Theirs.txt", at: old.metadataVersion + 1, under: other)
+                b.server.change(id) { ($0["metadataVersion"], $0["metadataEnvelope"], $0["metadataSignature"]) = (old.metadataVersion + 1, sealed, NSNull()) }
             }
         }
 
@@ -170,6 +200,70 @@ extension OnFakeDrive {
             #expect(server.name(of: family.docs.id) == "Docs" && server.name(of: b.deep.id) == "Packing.txt" && server.name(of: late.id) == "Late.txt")
             #expect(b.phone.vault.areaLedger.rotateDropAll(workspaceId: family.workspaceId) == 0)
             #expect(await look(b).isEmpty && b.shelf.isEmpty)
+        }
+
+        /*
+         * While a file's right key goes back, another process lets go of the folder, and another device gives the file new keys,
+         * which this phone reads. Fails if the name's turn after that drops the file's new key, for a folder that isn't the
+         * repair's any more: the file would stay in sight, and nothing could change it.
+         */
+        @Test func aRepairTakesNoKeyReadSinceItsFolderWasLetGoOf() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, vault, id, folder, ws) = (b.server, b.phone.vault, b.deep.id, try #require(b.deep.parentId), b.family.workspaceId)
+            let mirror = FamilyIndexTests.mirrorFile()
+            await vault.useMirror(try #require(Mirror(url: mirror)), page: 50)
+            _ = try await vault.children(of: folder, in: ws)
+            try swapped(b, id)
+            server.lock.withLock { server.holdsReply = { $0.url?.path.hasSuffix("/parent") == true } }
+            async let looked = look(b)
+            #expect(await server.arrived())
+            #expect(try #require(Mirror(url: mirror)).letGo(of: [ws], rows: false))
+            let fresh = try randomBytes(length: 32)
+            try server.lock.withLock {
+                let old = try #require(server.tree[id])
+                let wrapped = try nodeWrap(ctx: NodeKeyContext(workspaceId: ws, nodeId: id, parentId: folder, parentKeyEpoch: old.parentKeyEpoch, keyEpoch: old.keyEpoch + 1),
+                                           parentKey: try #require(server.keyOf(folder)), nodeKey: fresh)
+                let sealed = try named(b, id, "Later.txt", at: old.metadataVersion, under: fresh)
+                server.change(id) { ($0["keyEnvelope"], $0["keyEpoch"], $0["metadataEnvelope"]) = (base64urlEncode(bytes: wrapped), old.keyEpoch + 1, sealed) }
+            }
+            #expect(try await vault.children(of: folder, in: ws).contains { $0.name == "Later.txt" })
+            server.heldRelease.signal()
+            _ = await looked
+            #expect(vault.areaLedger.nodeKey(workspaceId: ws, nodeId: id)?.key == fresh)
+            #expect(server.name(of: id) == "Later.txt")
+        }
+
+        /*
+         * A file's right key and its name go back, and the server answers one of the two with a file of another family, under
+         * a key that isn't that file's. Fails if the answer is taken for the file asked about: the other one would be out of
+         * sight, or its key gone, and nothing could change it.
+         */
+        @Test(arguments: ["parent", "metadata"]) func anAnswerNamingAnotherItemTouchesNothingOfIt(to write: String) async throws {
+            let b = try await bench(inAnother: true)
+            defer { b.phone.done() }
+            let (server, vault, other) = (b.server, b.phone.vault, try #require(b.other))
+            guard case .accepted = await b.phone.sync.sync(other.summary) else { Issue.record("the other family wasn't accepted"); return }
+            _ = try await vault.children(of: other.rootId, in: other.workspaceId)
+            func its() -> Data? { vault.areaLedger.nodeKey(workspaceId: other.workspaceId, nodeId: other.fileId)?.key }
+            #expect(its() == other.fileKey)
+            let answer = try FamilyFixture.node(id: other.fileId, in: other.workspaceId, parent: other.rootId, parentKey: other.rootKey, key: try randomBytes(length: 32),
+                                                kind: .file, name: "Theirs.txt", writer: other.creator)
+            try swapped(b, b.deep.id)
+            let (served, answered) = (server.keptRoute, Flag())
+            server.keptRoute = { [unowned server] method, rest, sent, query in
+                let own = served?(method, rest, sent, query)
+                guard let own, own.0 == 200, rest.count == 3, rest[0] == "nodes", rest[2] == write else { return own }
+                answered.set(true)
+                return (200, ["node": server.node(json: answer)])
+            }
+            _ = await look(b)
+            #expect(answered.value)
+            #expect(await vault.trustedRow(other.file.ref) != nil)
+            #expect(its() == other.fileKey)
+            // Nor where the ledger lets go of a key, whoever asks it to.
+            await #expect(throws: DriveAPIError.self) { try await vault.openByLedger(answer, afreshFor: b.deep.ref) }
+            #expect(its() == other.fileKey)
         }
 
         /* The folder's own feed says something is kept, as its index reads it. */

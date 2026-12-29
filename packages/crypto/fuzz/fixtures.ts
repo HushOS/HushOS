@@ -68,6 +68,12 @@ export const groups = () => read('packages/crypto/src/__fixtures__/core-groups.j
 export const webGroups = () => read('crates/hushos-core/fixtures/web-groups.json');
 /* crates/hushos-core/fixtures/area-ledger-scenarios.json: the family write rules as steps. */
 export const ledgerScenarios = () => read('crates/hushos-core/fixtures/area-ledger-scenarios.json');
+/* crates/hushos-core/fixtures/add-links-document-cases.json: a family's links as text, and what is read of them. */
+export const addLinksCases = () =>
+    read('crates/hushos-core/fixtures/add-links-document-cases.json') as Json[];
+/* crates/hushos-core/fixtures/add-files-cases.json: what a sender's device may say of a file. */
+export const dropDetailsCases = () =>
+    read('crates/hushos-core/fixtures/add-files-cases.json').details as Json[];
 /* crates/hushos-core/fixtures/kept-cases.json: what a device makes of kept keys and names. */
 export const keptCases = () => read('crates/hushos-core/fixtures/kept-cases.json').cases;
 /* crates/hushos-core/fixtures/look-cases.json: what a key change does with what doesn't open. */

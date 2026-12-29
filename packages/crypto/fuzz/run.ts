@@ -117,6 +117,10 @@ const MAX_LEN: Record<RunTarget, number> = {
     photo: 256,
     // A head and a dozen photos; the zeros up to 64 KiB are the target's own.
     photo_index: 1024,
+    // Two or three links; the size a folder's may have is add-links-document.test.ts's.
+    add_links_document: 1024,
+    // Every field at its longest is 832.
+    drop_details: 1024,
     // A head of four bytes and sixteen changes.
     chunk: 64,
     // The same with what the items hold beside them.

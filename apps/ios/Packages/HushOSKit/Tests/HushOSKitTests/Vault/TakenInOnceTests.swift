@@ -26,11 +26,13 @@ extension OnFakeDrive {
         }
 
         /* A new one, whose sizes hold. */
-        func sent(in workspaceId: String) throws -> WaitingFile {
+        func sent(in workspaceId: String, as node: String? = nil) throws -> WaitingFile {
+            let made = try newId(kind: .node, scopeId: workspaceId.lowercased())
             let json: [String: Any] = ["id": UUID().uuidString.lowercased(), "linkId": UUID().uuidString.lowercased(), "objectId": UUID().uuidString.lowercased(), "keyEnvelope": "",
                                        "body": "", "contentSuite": 2, "chunkCount": 1, "contentNonce": "", "ciphertextSize": "17", "url": "https://store.test/x"]
             let said = WaitingFile.Said(details: DropDetails(name: "Lease.pdf", mime: nil, modified: nil, from: "Erik"),
-                                        content: ContentKey(key: try randomBytes(length: 32), plaintextSize: 1, thumbnailBytes: 0))
+                                        content: ContentKey(key: try randomBytes(length: 32), plaintextSize: 1, thumbnailBytes: 0),
+                                        node: NewId(id: node ?? made.id, seed: made.seed), version: try newId(kind: .version, scopeId: workspaceId.lowercased()))
             return WaitingFile(file: try JSONDecoder().decode(WaitingPage.File.self, from: JSONSerialization.data(withJSONObject: json)),
                                workspaceId: workspaceId.lowercased(), opened: .said(said))
         }
@@ -98,6 +100,179 @@ extension OnFakeDrive {
             #expect(parents == [inbox.id, inbox.id, taxes.id])
             try #require(ids.count == 3)
             #expect(ids[0] == ids[1])
+        }
+
+        /*
+         * Another device took it in under the same id, and its contents were changed since, so that nothing here says it is the
+         * same file. Fails if the key made for it here takes that file's own key's place, or takes it along when it goes.
+         */
+        @Test func oneTakenInElsewhereKeepsItsOwnKey() async throws {
+            let family = try FamilyFixture()
+            let server = try index.server(family)
+            server.put(family.photo)
+            let phone = try await index.indexed(family, server)
+            defer { phone.done() }
+            let (photo, row) = (family.photo, try Self.wire(family.photo))
+            #expect(await phone.vault.familyIndexed().contains { $0.id == photo.id })
+            let file = try sent(in: family.workspaceId, as: photo.id)
+            await phone.vault.proved(file)
+            let own = try #require(await phone.vault.areaLedger.nodeKey(workspaceId: family.workspaceId, nodeId: photo.id))
+            for (status, answer) in [(409, ["code": "stale", "message": "This changed meanwhile."]), (200, Self.taken(file, row))] as [(Int, [String: Any])] {
+                server.keptRoute = { _, rest, _, _ in rest.last == "take-in" ? (status, answer) : nil }
+                let done = try? await phone.vault.takeIn([(file, "Lease.pdf")], into: family.root, audience: []) {}
+                let expected: [Vault.TakenIn]? = status == 200 ? [.done(added: false)] : nil
+                #expect(done == expected)
+                let held = await phone.vault.areaLedger.nodeKey(workspaceId: family.workspaceId, nodeId: photo.id)
+                #expect(held?.key == own.key && held?.epoch == own.epoch)
+            }
+        }
+
+        /* Fails if a file taken in here has no key in the folder's ledger, and so can't be changed here. */
+        @Test func oneTakenInHereCanBeChangedAtOnce() async throws {
+            let family = try FamilyFixture()
+            let server = try index.server(family)
+            let phone = try await index.indexed(family, server)
+            defer { phone.done() }
+            let (file, row) = (try sent(in: family.workspaceId), try Self.wire(family.file))
+            await phone.vault.proved(file)
+            server.keptRoute = { _, rest, body, _ in rest.last == "take-in" ? Self.takenAsSent(file, row, body) : nil }
+            let said = try #require(file.said)
+            #expect(try await phone.vault.takeIn([(file, "Lease.pdf")], into: family.root, audience: []) {} == [.done(added: true)])
+            #expect(try await phone.vault.areaLedger.writableNodeKey(workspaceId: family.workspaceId, nodeId: said.node.id) != nil)
+        }
+
+        /*
+         * The family's folder is let go of while the file is on its way, its ledger still holding the folder's keys (the family
+         * no longer lists it): by this vault, whether or not the disk takes the count, or by Files in a process of its own, as the
+         * mirror counts it, also where that opened only since. Or nothing can say whether it was. The file is in, and nothing of
+         * it is here. Fails if the answer opens or keeps anything.
+         */
+        @Test(arguments: LetGo.allCases) func oneWhoseFolderWasLetGoOfMeanwhileIsNotKept(letGo: LetGo) async throws {
+            let family = try FamilyFixture()
+            let server = try index.server(family)
+            let mirror = FamilyIndexTests.mirrorFile()
+            let phone = try await index.indexed(family, server, file: mirror)
+            defer { phone.done() }
+            let (file, row) = (try sent(in: family.workspaceId), try Self.wire(family.file))
+            await phone.vault.proved(file)
+            server.keptRoute = { _, rest, body, _ in rest.last == "take-in" ? Self.takenAsSent(file, row, body) : nil }
+            let (vault, folder, index) = (phone.vault, family.workspaceId, self.index)
+            switch letGo {
+            case .elsewhereSinceOpened: await vault.mirrorDidNotOpen { Mirror(url: mirror) }
+            case .unreadable: await vault.mirrorDidNotOpen { nil }
+            default: break
+            }
+            let done = try await vault.takeIn([(file, "Lease.pdf")], into: family.root, audience: []) {
+                switch letGo {
+                case .here: _ = await vault.forgetWorkspaces([folder])
+                case .hereNotNoted:
+                    try index.sql("CREATE TRIGGER stuck BEFORE INSERT ON documents WHEN NEW.key LIKE 'let-goes:%' BEGIN SELECT RAISE(ABORT, 'stuck'); END", on: mirror)
+                    let before = try #require(Mirror(url: mirror)).letGoes(of: folder)
+                    _ = await vault.forgetWorkspaces([folder])
+                    #expect(try #require(Mirror(url: mirror)).letGoes(of: folder) == before, "the disk took it: not the case tested")
+                case .elsewhere, .elsewhereSinceOpened: #expect(try #require(Mirror(url: mirror)).letGo(of: [folder]))
+                case .unreadable: break
+                }
+            }
+            #expect(done == [.done(added: true)])
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: try #require(file.said).node.id)
+            #expect(await vault.trustedRow(ref) == nil)
+            #expect(await vault.nodeKey(ref.nodeId) == nil)
+            #expect(await vault.areaLedger.nodeKey(workspaceId: ref.workspaceId, nodeId: ref.nodeId) == nil)
+        }
+
+        enum LetGo: CaseIterable { case here, hereNotNoted, elsewhere, elsewhereSinceOpened, unreadable }
+
+        /* Nobody let go of the folder, and the mirror opened only since. Fails if an answer isn't kept there until the next launch. */
+        @Test func oneIsKeptWhereTheMirrorOpenedSince() async throws {
+            let family = try FamilyFixture()
+            let server = try index.server(family)
+            let mirror = FamilyIndexTests.mirrorFile()
+            let phone = try await index.indexed(family, server, file: mirror)
+            defer { phone.done() }
+            let (file, row) = (try sent(in: family.workspaceId), try Self.wire(family.file))
+            await phone.vault.proved(file)
+            server.keptRoute = { _, rest, body, _ in rest.last == "take-in" ? Self.takenAsSent(file, row, body) : nil }
+            await phone.vault.mirrorDidNotOpen { Mirror(url: mirror) }
+            #expect(try await phone.vault.takeIn([(file, "Lease.pdf")], into: family.root, audience: []) {} == [.done(added: true)])
+            #expect(await phone.vault.trustedRow(NodeRef(workspaceId: family.workspaceId, nodeId: try #require(file.said).node.id)) != nil)
+        }
+
+        /*
+         * The same for any other write: a rename's answer. Fails if a family write's answer is kept without asking whether its
+         * folder still stands as when the write began.
+         */
+        @Test func aRenameWhoseFolderWasLetGoOfMeanwhileIsNotKept() async throws {
+            let family = try FamilyFixture()
+            let server = try index.server(family)
+            let phone = try await index.indexed(family, server)
+            defer { phone.done() }
+            let (vault, ref) = (phone.vault, family.file.ref)
+            #expect(await vault.trustedRow(ref) != nil)
+            await vault.setBeforeGate { _ = await vault.forgetWorkspaces([$0]) }
+            _ = try await vault.rename(ref.nodeId, to: "Renamed.txt")
+            #expect(await vault.trustedRow(ref) == nil)
+            #expect(await vault.nodeKey(ref.nodeId) == nil)
+        }
+
+        /*
+         * An upload finished by a later launch has no key of its own, so its row is opened from the server's answer. Fails if
+         * that opens anything of a folder another process let go of while the answer was on its way.
+         */
+        @Test func anUploadWhoseFolderWasLetGoOfMeanwhileIsNotKept() async throws {
+            let family = try FamilyFixture()
+            let server = try index.server(family)
+            let mirror = FamilyIndexTests.mirrorFile()
+            let (before, phone) = (try await index.indexed(family, server), try await index.indexed(family, server, file: mirror))
+            defer { before.done(); phone.done() }
+            let vault = phone.vault
+            let sealed = try await before.vault.sealUpload(fileURL: try temporaryFile("note.txt", Data("note".utf8)), name: "note.txt", mime: "text/plain", in: family.rootId,
+                                                           replacing: nil, thumbnail: nil, into: try temporaryFolder())
+            server.holdsReply = { $0.url?.path.hasSuffix("/complete") == true }
+            async let finished = vault.finishUpload(sealed, etags: Dictionary(uniqueKeysWithValues: (1 ... sealed.partCount).map { ($0, "\"part\"") }))
+            #expect(await server.arrived())
+            #expect(try #require(Mirror(url: mirror)).letGo(of: [family.workspaceId]))
+            #expect(await vault.trustedRow(family.root.ref) != nil, "the folder isn't open: it would fail before the row is opened")
+            server.heldRelease.signal()
+            // It is at the server: landed, never a failed one.
+            do { _ = try await finished; Issue.record("the row was handed back") } catch { #expect(error is UploadLanded) }
+            #expect(await vault.trustedRow(NodeRef(workspaceId: family.workspaceId, nodeId: sealed.nodeId)) == nil)
+            #expect(await vault.areaLedger.nodeKey(workspaceId: family.workspaceId, nodeId: sealed.nodeId) == nil)
+        }
+
+        /*
+         * A folder let go of while a write runs is opened again by the family's check that write asks for. Fails if the check is
+         * held to what the write began with: the folder would stay shut.
+         */
+        @Test func aCheckInsideAWriteOpensTheFolderAgain() async throws {
+            let family = try FamilyFixture()
+            let server = try index.server(family)
+            let phone = try await index.indexed(family, server)
+            defer { phone.done() }
+            try await WriteIntent.$entry.withValue(WriteEntry()) {
+                _ = try await phone.vault.familyTarget(family.workspaceId)
+                await phone.vault.forgetWorkspaces([family.workspaceId])
+                guard case .accepted(let view) = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+                #expect(view.areas.first?.openable == true)
+            }
+            #expect(await phone.vault.trustedRow(family.root.ref) != nil)
+        }
+
+        /* As the server answers for one it published just as it was sent. */
+        private static func takenAsSent(_ file: WaitingFile, _ row: [String: Any], _ body: [String: Any]) -> (Int, Any)? {
+            guard let sent = (body["files"] as? [[String: Any]])?.first?["node"] as? [String: Any] else { return nil }
+            var node = row
+            node["metadataVersion"] = 1
+            node["currentVersion"] = nil
+            for name in ["id", "parentId", "parentKeyEpoch", "keyEpoch", "keyEnvelope", "metadataEnvelope"] { node[name] = sent[name] }
+            return (200, taken(file, node))
+        }
+
+        private static func wire(_ node: NodeView) throws -> [String: Any] {
+            try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(node)) as? [String: Any])
+        }
+        private static func taken(_ file: WaitingFile, _ node: [String: Any]) -> [String: Any] {
+            ["results": [["id": file.file.id, "status": "taken", "node": node]]]
         }
 
         /*

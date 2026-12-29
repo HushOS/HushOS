@@ -112,7 +112,7 @@ async function someone() {
 /* Everything a password goes into, sealed as the maker's device does (docs/editable-links-design.md 17). */
 async function sealed(
     who: Person,
-    link: { id: string; seed: Uint8Array; blind: Uint8Array; token: Uint8Array },
+    link: { id: string; seed: Uint8Array; blind: Uint8Array; token: Uint8Array; pin: Uint8Array },
     settingsKey: Uint8Array,
     generation: number,
     password: string | null,
@@ -120,7 +120,7 @@ async function sealed(
 ) {
     const ctx = { workspaceId: who.workspaceId, linkId: link.id };
     const { publicKeys } = await addFiles.addFilesKeys(link.seed, link.id);
-    const secret = await addFiles.addFilesSecret(link.blind, publicKeys, ctx);
+    const secret = await addFiles.addFilesSecret(link, publicKeys, ctx);
     const salt = randomBytes(16);
     const fromPassword = await passwordKey(password, salt);
     const linkKey = await linkKeyFrom(secret, fromPassword);
@@ -128,7 +128,7 @@ async function sealed(
         secret,
         fields: {
             salt: b64(salt),
-            box: b64(await addFiles.sealAddFilesBox(link.blind, publicKeys, linkKey, ctx)),
+            box: b64(await addFiles.sealAddFilesBox(link, publicKeys, linkKey, ctx)),
             title: b64(await addFiles.sealLinkTitle(title, linkKey, ctx)),
             makerRecord: b64(
                 await addFiles.sealMakerRecord({ ...link, fromPassword }, settingsKey, {
@@ -151,6 +151,7 @@ async function madeBy(who: Person, over: object = {}) {
         ...addFiles.generateAddFilesSeed(),
         id,
         token: new Uint8Array(randomBytes(32)),
+        pin: await addFiles.addFilesPin(id, null),
     };
     const settingsKey = new Uint8Array(randomBytes(32));
     const { secret, fields } = await sealed(who, link, settingsKey, 1, PASSWORD, 'Holiday photos');

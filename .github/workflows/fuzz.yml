@@ -201,6 +201,8 @@ jobs:
                     - recovery_phrase
                     - photo
                     - photo_index
+                    - add_links_document
+                    - drop_details
                     - chunk
                     - look
                     - replaced
