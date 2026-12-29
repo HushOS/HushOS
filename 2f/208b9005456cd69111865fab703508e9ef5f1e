@@ -1,0 +1,65 @@
+apps/web/src/components/drive/sharing/unverified-mark.tsx
+  s_4677cab5ae2f49::t_3f6d5cf383a0b8 307
+apps/web/src/lib/groups/writers.test.ts
+  s_4677cab5ae2f49::t_ece00ee10dae39 95-105,217-227
+apps/web/src/lib/trust/contacts.upgrade.test.ts
+  s_4677cab5ae2f49::t_45a55ab2032f85 280-287,289
+apps/web/src/lib/trust/integrity-lines.test.ts
+  s_4677cab5ae2f49::t_c134ed541631e7 10,96-101
+apps/web/src/lib/trust/integrity-lines.ts
+  s_4677cab5ae2f49::t_e5f4002fad5441 148,232-235,268-269,351,359,780
+packages/auth/src/crypto-transport.test.ts
+  s_4677cab5ae2f49::t_26c6ede1bcc2fc 337-380,388,418-419
+packages/auth/src/crypto-transport.ts
+  s_15a0e118ee5ba4::t_e2fb67bfaffb6b 227-228,231,233-235,270-271,398-400,439-443
+packages/crypto/src/asked.test.ts
+  s_4677cab5ae2f49::t_53a8014c17ddd5 40-41,92-94,255,262,340-381
+packages/crypto/src/drive/row-verdict.test.ts
+  s_4677cab5ae2f49::t_66ce352b14e381 1-198
+packages/crypto/src/drive/row-verdict.ts
+  s_4677cab5ae2f49::t_99211609b79da2 1-75
+packages/crypto/src/primitives/signatures.test.ts
+  s_4677cab5ae2f49::t_2cf2a5920e0067 25,841-866
+packages/crypto/src/primitives/signatures.ts
+  s_4677cab5ae2f49::t_b5a10e3c3d786d 15,91-94,100-105,654-661,937,947-948,950
+packages/crypto/src/protocol.ts
+  s_4677cab5ae2f49::t_411c20346d7d76 1,188,201-204
+packages/crypto/src/session.identity-v3.test.ts
+  s_4677cab5ae2f49::t_b7af9cb1e36147 10,18-19,21-22,24,233-415
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_67932c6b61260f 166-170,229-230,251-258,749-753,770,772,1120-1139,1179,1183,1806-1809,1836-1837,1839,1842-1898,4260-4264,4272-4273,4278-4317,4368,4384-4389,4435-4441
+packages/crypto/src/trust/writer-keys.test.ts
+  s_4677cab5ae2f49::t_409a6236b88a26 1-220
+packages/crypto/src/trust/writer-keys.ts
+  s_4677cab5ae2f49::t_f9987ead6fc73d 1-162
+packages/drive/src/row-now.ts
+  s_4677cab5ae2f49::t_d9bde1a78f76a7 28
+packages/drive/src/trust.test.ts
+  s_4677cab5ae2f49::t_d4c4b631b7bfb7 71-86,115,226,332-333,459-468,597,657
+packages/drive/src/trust.ts
+  s_4677cab5ae2f49::t_eac814dd34d6c7 29-30,32,221-222,234-240,497,515-516,605
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2f208b9005456cd69111865fab703508e9ef5f1e",
+  "prompts": {},
+  "sessions": {
+    "s_15a0e118ee5ba4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "90da6d19-2a27-47a0-b414-2a2158d6b21d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
