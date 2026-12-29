@@ -69,8 +69,11 @@ public struct PreviewPlan {
         case (.jpeg, .pieces): return (pixels > 64_000_000 ? 9 * mb + pixels : pixels > 50_000_000 ? 8 * mb : 7 * mb) + width * 110
         case (.jpeg, .shrunk): return 7 * mb + pixels * 3 / 5 + width * 120
         case (.png, .pieces): return 5 * mb + width * (header.pixelBytes > 8 ? 3800 : 1480)
-        case (.heif, .pieces): return 7 * mb + header.tile.pixels * 6 + header.tiles * 12 << 10 + pixels * 3 / 20
-        case (.heif, .whole) where header.pixelBytes > 12: return 83 * mb + pixels * header.pixelBytes
+        // Whatever its size: the system's libraries, the small picture a few times over, and the whole one halved until its long side is
+        // under 1024. The decoder's buffers, each of one tile. And 24 KB for a tile, each of the three times it may be drawn (`encoded` in
+        // Thumbnails): where no chip scales them, as on GitHub's Macs, the graphics driver takes 1 MB for every 50 and keeps it.
+        case (.heif, .pieces): return 10 * mb + header.tile.pixels * 6 + 3 * header.tiles * 24 << 10
+        case (.heif, .whole) where header.pixelBytes > 12: return 96 * mb + pixels * header.pixelBytes
         default: return 6 * mb + pixels * header.pixelBytes
         }
     }
