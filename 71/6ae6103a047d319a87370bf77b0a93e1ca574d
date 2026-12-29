@@ -1,0 +1,97 @@
+.github/workflows/fuzz.yml
+  s_4677cab5ae2f49::t_0632e286879843 187
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_4677cab5ae2f49::t_4a37d2f3f0bb1c 352,355
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyManageTest.kt
+  s_4677cab5ae2f49::t_4472dbe3bb8bdc 301-302
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI+Manage.swift
+  s_4677cab5ae2f49::t_2f07a4abf08c33 83-85,87
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageTests.swift
+  s_4677cab5ae2f49::t_696dee8056cf24 163
+apps/web/src/lib/api/groups.server.ts
+  s_4677cab5ae2f49::t_9fff429ff158f9 9,13,131-138
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_51863606b787ee 82,600,608
+crates/hushos-core/docs/families.md
+  s_4677cab5ae2f49::t_407e74c62899d7 33,162,191-192,246-247,249
+crates/hushos-core/fixtures/stand-in-cases.json
+  s_4677cab5ae2f49::t_4364a8cf53d38e 9-11,68,70,76,78,84,86,92,94,100,102,108,110,116,118,124,126,132,134,140,142,148,150,156,158,164,166,172,174,180,182,188,190,196,198,204,206,212,214-2107,2110,2112-2121,2124-2140,2144-2292,2296-2488,2491-2494,2497-2500,2503-2509,2512-2518,2521,2523-2524,2526-2527,2530,2532-2533,2535-2536,2539,2541-2542,2544-2545,2548-2552,2554-2560,2563-2569,2572-2578,2581-2585,2587-2599,2602-2634,2636-2639,2642-2656,2658-2661,2664-2669,2671-2672,2675-2690,2692-2701,2704-2719,2721-2730,2733-2741,2743-2756,2759-2767,2769-2770,2773-2781,2783-2794,2797-2812,2814-2823,2826-2910,2912-2915,2918-2933,2935-2938,2941-2965,2967-2988,2990-2993,2996-3023,3025-3027,3030,3032-3041,3044-3052,3055-3107
+crates/hushos-core/fuzz/Cargo.toml
+  s_4677cab5ae2f49::t_ae3bfe39365578 101-107
+crates/hushos-core/fuzz/fuzz_targets/group_takeover.rs
+  s_4677cab5ae2f49::t_d7bbc81d44eade 1-3
+crates/hushos-core/fuzz/src/structured.rs
+  s_4677cab5ae2f49::t_a83560e9f62177 21,140-145
+crates/hushos-core/fuzz/src/targets.rs
+  s_4677cab5ae2f49::t_d8a2dc2f548e19 26,61,176-190
+crates/hushos-core/src/groups/group_trust.rs
+  s_4677cab5ae2f49::t_3909a8bd7765e4 25-27,30-31,648-653,926-927,1067-1069,1085-1086,1116-1119,1140,1153-1157,1182,1212-1241,1244-1245,1247,1250,1263-1271,1273,1275,1280,1283-1284,1297-1367,1376-1378,1386,1440-1444,1456-1458,1498-1506,1769,1842-1845,1851-1855,2184-2192,2228-2252,2580,2684,3350-3351,6792-6877
+crates/hushos-core/src/groups/groups.rs
+  s_4677cab5ae2f49::t_b4345c625a5d4d 1028-1041,1054-1063,1075,1103-1119,1121-1122,1140,1161-1175,2496-2531
+crates/hushos-core/src/groups/policies.rs
+  s_4677cab5ae2f49::t_11dacaf8bcf88a 231-269
+crates/hushos-core/src/groups/roster_calls/tests.rs
+  s_4677cab5ae2f49::t_1b9c0d20dfb737 1035-1080
+crates/hushos-core/src/groups/stand_in_cases_tests.rs
+  s_4677cab5ae2f49::t_71dbe584f5963a 6-7,11-12,176-476
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_5754d6244a347e 247-254
+docs/groups-design.md
+  s_4677cab5ae2f49::t_97280aec51c522 408,1777,1826-1830,1942
+docs/groups-invariants.md
+  s_4677cab5ae2f49::t_7256e5a7346951 32,148,153-163,167,223,225-226
+docs/groups-threat-model.md
+  s_4677cab5ae2f49::t_cda284e5ef7dcd 103
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_d6fa2c6ae56867 1998
+packages/crypto/fuzz/arbitraries.ts
+  s_4677cab5ae2f49::t_18595dbcaf7fca 2,218-234,431,441,453-460
+packages/crypto/fuzz/fixtures.ts
+  s_4677cab5ae2f49::t_1c5de0f5959ea1 207-229
+packages/crypto/fuzz/jazzer.ts
+  s_4677cab5ae2f49::t_4ebd9b4831d49f 25,176,261-265
+packages/crypto/fuzz/run.ts
+  s_4677cab5ae2f49::t_84df29b79c22dd 98
+packages/crypto/fuzz/seeds.ts
+  s_4677cab5ae2f49::t_aa3e909789089e 16-17,137-139,866-877
+packages/crypto/fuzz/verdicts.ts
+  s_4677cab5ae2f49::t_79833881079d1d 28,32,229,658-677,2277-2278
+packages/crypto/scripts/stand-in-cases.ts
+  s_4677cab5ae2f49::t_8207f3adda4353 5,10-11,15-29,31,33,48-50,318-992,999,1005-1009
+packages/crypto/src/asked.test.ts
+  s_4677cab5ae2f49::t_24f5d178d30e5f 78,93,95,100,104,201-225,693-695,802-821,825-826
+packages/crypto/src/groups/group-trust.ts
+  s_4677cab5ae2f49::t_b92a097ad475b3 10-17,33-34,826-827,1013-1020,1023-1024,1047,1059,1095-1098,1123,1144-1184,1187-1188,1192,1194-1195,1197,1199-1200,1204,1207,1216-1218,1222-1298,1321-1323,1331,1370,1379,1551,1606-1609,1615-1616,1939-1949,1985-2016
+packages/crypto/src/groups/groups.ts
+  s_4677cab5ae2f49::t_c3e7de03bcd10e 808-830,846,864-882,884-885,900,928-966
+packages/crypto/src/groups/policies.ts
+  s_4677cab5ae2f49::t_1142cacd61ffe3 158-195
+packages/crypto/src/groups/stand-in-cases.test.ts
+  s_4677cab5ae2f49::t_2bcf76111fe8d4 3-5,8-19,21-28,65-83,153-372
+packages/crypto/src/groups/takeover.test.ts
+  s_4677cab5ae2f49::t_ad6b183c9c3d2b 1-150
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_0295696a940f4b 18-19,21,27,63,5138-5235
+packages/groups/src/protocol.ts
+  s_4677cab5ae2f49::t_fdb18a1408fd0e 193-195,198-202
+packages/groups/src/server.test.ts
+  s_4677cab5ae2f49::t_94e2999214f20e 6,30,630-682
+packages/groups/src/server.ts
+  s_4677cab5ae2f49::t_d0ab3a131be8df 18,76,1721-1725,1734-1738,2319
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "716ae6103a047d319a87370bf77b0a93e1ca574d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
