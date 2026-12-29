@@ -24,9 +24,9 @@ export const TRASH_BATCH_BODY_BYTES = 56 * KiB;
 /*
  * A rotation request: clients send a work page in parts of at most 4 MiB (ROTATION_REQUEST_BYTES
  * in @hushos/drive/protocol), each node whole, so the cap must take the heaviest single node the
- * route's schema allows, about 17.4 MiB: a thousand hybrid shares in the longest form, each in a
- * family folder with the walker's previous envelope beside it. heaviest-body.test.ts holds the two together. Read
- * only for a signed-in account, rate limited (`signedIn` below).
+ * route's schema allows, about 18.8 MiB: a thousand hybrid shares in the longest form, each in a
+ * family folder with the walker's previous envelope beside it, and the lattice halves of the node's signatures.
+ * heaviest-body.test.ts holds the two together. Read only for a signed-in account, rate limited (`signedIn` below).
  */
 export const ROTATION_BODY_BYTES = 20 * MiB;
 

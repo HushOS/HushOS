@@ -788,7 +788,7 @@ describe('in a family, a member’s batch', () => {
         const before = await entriesOf(start.id);
         // With one that came since on it as well.
         const late = await older(family, start, carol.userId);
-        const statement = historyListStatement({
+        const statement = historyListStatement(1, {
             workspaceId: family.workspaceId,
             nodeId: start.id,
             keyId: before[0]!.keyId,
@@ -823,7 +823,7 @@ describe('in a family, a member’s batch', () => {
                 const { keyId } = ring.entries[0]!;
                 const at = { workspaceId: family.workspaceId, nodeId: start.id, keyId };
                 const by = { signerId: manager.userId, signerKeyVersion: 1 };
-                const statement = historyListStatement({ ...at, ...by, listed });
+                const statement = historyListStatement(1, { ...at, ...by, listed });
                 const signature = signerFor(manager.userId).sign(statement);
                 return { ...ring, closes: [{ keyId, signature }] };
             },
@@ -852,7 +852,7 @@ describe('in a family, a member’s batch', () => {
         const next = await change(family, above.now, manager.userId);
         const top2 = await next.send(above.now, area);
         const folder2 = await next.send(folder.now, top2.now);
-        const statement = historyListStatement({
+        const statement = historyListStatement(1, {
             workspaceId: family.workspaceId,
             nodeId: start.id,
             keyId,
@@ -1069,7 +1069,7 @@ describe('in a family, a member’s batch', () => {
         const now = await walked(start, carol.userId, {
             key,
             ring: async (ring) => {
-                const statement = historyListStatement({
+                const statement = historyListStatement(1, {
                     ...at,
                     signerId: carol.userId,
                     signerKeyVersion: 1,
@@ -1194,7 +1194,7 @@ describe('in a family, a member’s batch', () => {
             run.send(hers, above.now, { by, held: [file], ring });
         expect((await send(carol.userId)).status).toBe('unsupported');
         // Nor another list for it, a manager's either.
-        const statement = historyListStatement({
+        const statement = historyListStatement(1, {
             workspaceId: family.workspaceId,
             nodeId: file.id,
             keyId: first!.keyId,
@@ -1355,7 +1355,7 @@ describe('in a family, a member’s batch', () => {
                 ring: async (ring) => {
                     const ids = [found.id, ...(own ? [own.id] : [])];
                     const lines = await Promise.all(ids.map((id) => linesFor(id, file.id)));
-                    const statement = historyListStatement({
+                    const statement = historyListStatement(1, {
                         workspaceId: family.workspaceId,
                         nodeId: file.id,
                         keyId,
@@ -1445,7 +1445,8 @@ describe('in a family, a member’s batch', () => {
 
     async function linesFor(versionId: string, nodeId: string) {
         const row = (await versionsOf(nodeId)).find((version) => version.id === versionId)!;
-        return listedVersion({
+        return listedVersion(1, {
+            bytes: 'unread',
             ...row,
             versionId,
             objectId: row.objectId!,

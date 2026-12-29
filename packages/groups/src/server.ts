@@ -868,6 +868,7 @@ function rotationInputs(rotations: readonly RotationWire[]): groupsRepository.Ro
             toVersion: rotation.toVersion,
             targetEpoch: rotation.targetEpoch,
             root: rotatedNodeInput(rotation.root),
+            halves: requestHalves(rotation.halves),
             // The old root key under the new area key: what opens the unrotated rest (option A).
             previousRootKeyEnvelope: bytes(
                 rotation.previousRootKeyEnvelope,

@@ -1,6 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
-import { packRecordSignature, type RecordSignature } from '@hushos/crypto/record-signature';
+import {
+    packRecordSignature,
+    readRecordSignature,
+    rowWriter,
+    type RecordSignature,
+} from '@hushos/crypto/record-signature';
 import { signBatch, type Writer } from '@hushos/crypto/signature-batch';
 import {
     recordStatement,
@@ -8,17 +12,23 @@ import {
     type SignedAs,
     type SignedRecord,
 } from '@hushos/crypto/signed-records';
-import { eq } from 'drizzle-orm';
+import { and, eq, getColumnTable, isNull, sql } from 'drizzle-orm';
 import { db } from '../src/client';
-import { RequestHalves, type SentHalves } from '../src/record-signatures';
-import { accountIdentities } from '../src/schema';
+import { SIGNATURE_COLUMNS } from '../src/halves';
+import { keepSignatures, RequestHalves, type SentHalves } from '../src/record-signatures';
+import {
+    accountIdentities,
+    driveNodes,
+    driveObjects,
+    driveSignatureHalves,
+    fileVersions,
+} from '../src/schema';
 import { metadataStatement, versionStatement, type StatementForm } from '../src/signatures';
-import { signerFor } from './helpers';
+import { latticeOf, signerFor } from './helpers';
 
 /* Records signed as a device signs them, in version 1 or in version 2 with both halves. */
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest();
-const latticeOf = (userId: string) => ml_dsa87.keygen(sha256(Buffer.from(`lattice:${userId}`)));
 
 /* Moves an account createTestIdentity gave its keys to version 3, with the lattice key it signs with here. */
 export async function onSigningVersion3(userId: string, keyVersion = 2) {
@@ -55,7 +65,7 @@ export type Pen = {
     halves: () => Promise<RequestHalves | undefined>;
 };
 
-type Signed = { message: Uint8Array; ed25519: Buffer };
+export type Signed = { message: Uint8Array; ed25519: Buffer };
 export function penV1(userId: string, form: StatementForm = 'ordinary'): Pen {
     const { sign } = signerFor(userId);
     return {
@@ -122,10 +132,46 @@ export async function signRecord(
     return { message, ed25519, signature };
 }
 
+const asSent = new WeakMap<RequestHalves, SentHalves>();
+/* What a request brings that these were read from. */
+export const sentOf = (halves: RequestHalves) => asSent.get(halves)!;
+/* The same as a request has them on the wire. */
+export const onWire = (sent: SentHalves) => ({
+    batches: sent.batches.map(({ count, signature }) => ({
+        count,
+        signature: signature.toString('base64url'),
+    })),
+    records: sent.records.map(({ id, path, ...at }) => ({
+        ...at,
+        id: id.toString('base64url'),
+        path: path.toString('base64url'),
+    })),
+});
+/* The halves of two batches as one request brings them. */
+export function bothHalves(one: RequestHalves, two: RequestHalves) {
+    const [first, second] = [sentOf(one), sentOf(two)];
+    const sent = {
+        batches: [...first.batches, ...second.batches],
+        records: [
+            ...first.records,
+            ...second.records.map((each) => ({
+                ...each,
+                batch: each.batch + first.batches.length,
+            })),
+        ],
+    };
+    const halves = new RequestHalves(sent);
+    asSent.set(halves, sent);
+    return halves;
+}
 /* The lattice half over all of `signed`, by `userId`'s key, in one batch. */
-export const halvesOver = async (userId: string, writer: Writer, signed: readonly Signed[]) =>
-    new RequestHalves(await sentHalves(userId, writer, signed));
-async function sentHalves(
+export async function halvesOver(userId: string, writer: Writer, signed: readonly Signed[]) {
+    const sent = await sentHalves(userId, writer, signed);
+    const halves = new RequestHalves(sent);
+    asSent.set(halves, sent);
+    return halves;
+}
+export async function sentHalves(
     userId: string,
     writer: Writer,
     signed: readonly Signed[],
@@ -151,3 +197,129 @@ export const keysOf = (userId: string, keyVersion = 2) => ({
     signingPublicKey: signerFor(userId).publicKey,
     mlDsaPublicKey: latticeOf(userId).publicKey,
 });
+
+/*
+ * A record locked again under the key of `keyEpoch`, by an account on version 3 keys: over its writer's, as the row
+ * has that, or by itself where there is none.
+ */
+export async function relocked(
+    userId: string,
+    keyVersion: number,
+    record: SignedRecord,
+    origin: { envelope: Buffer; signerId: string | null; signature: Buffer } | null,
+    keyEpoch: number,
+    originKeyEnvelope: Buffer = randomBytes(72),
+) {
+    const writer: Writer = { kind: 'account', userId, keyVersion };
+    if (!origin) {
+        const signed = await signRecord(userId, record, { form: 'resealed', writer });
+        return { signed, signature: signed.signature, rekey: null };
+    }
+    const read = readRecordSignature(origin.signature);
+    if (read.is === 'newer') throw new Error('Not in a test.');
+    const by: Writer | null =
+        read.is === 'v2'
+            ? rowWriter(read, origin.signerId)
+            : { kind: 'account', userId: origin.signerId!, keyVersion: 1 };
+    const signed = await signRecord(userId, record, {
+        form: 'rekeyed',
+        writer,
+        origin: {
+            writer: by!,
+            envelope: origin.envelope,
+            signature: read.signature,
+            keyEpoch,
+            keyEnvelope: originKeyEnvelope,
+            held: true,
+        },
+    });
+    return { signed, signature: null, rekey: { originKeyEnvelope, signature: signed.signature } };
+}
+
+/* What a record says its bytes are, where nothing holds it to them. */
+export const ROOT = randomBytes(32).toString('base64url');
+/*
+ * An item's name and present version as somebody on version 3 keys wrote them, or a link did, both halves stored:
+ * what every way in leaves (drive.version2.test.ts), in place of what the item was made with. `holder`: whose test
+ * keys stand in for the link's.
+ */
+export async function writtenInVersion2(
+    nodeId: string,
+    by: { userId: string; keyVersion?: number } | { link: string; holder: string },
+    form: Exclude<RecordForm, 'rekeyed'> = 'written',
+) {
+    const writer: Writer =
+        'link' in by
+            ? { kind: 'link', linkId: by.link, generation: 2 }
+            : { kind: 'account', userId: by.userId, keyVersion: by.keyVersion ?? 2 };
+    const signer = 'link' in by ? by.holder : by.userId;
+    const named = 'link' in by ? null : by.userId;
+    const keys = { ...keysOf(signer), writer };
+    const kept = async (record: SignedRecord) => {
+        const one = await signRecord(signer, record, { form, writer });
+        const half = await (
+            await halvesOver(signer, writer, [one])
+        ).covering(one.message, one.ed25519, keys);
+        const checked = { checked: one.signature, half: half! };
+        return (await db.transaction((tx) => keepSignatures(tx, [checked])))[0];
+    };
+    const [node] = await db.select().from(driveNodes).where(eq(driveNodes.id, nodeId));
+    const { workspaceId, kind, metadataVersion, metadataEnvelope } = node!;
+    await db
+        .update(driveNodes)
+        .set({
+            metadataSignerId: named,
+            metadataSignature: await kept({
+                record: 'metadata',
+                statement: { workspaceId, nodeId, kind, metadataVersion },
+                envelope: metadataEnvelope!,
+            }),
+        })
+        .where(eq(driveNodes.id, nodeId));
+    const present = and(eq(fileVersions.nodeId, nodeId), isNull(fileVersions.supersededAt));
+    const versions = await db
+        .select({ version: fileVersions, contentSuite: driveObjects.contentSuite })
+        .from(fileVersions)
+        .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
+        .where(present);
+    for (const { version, contentSuite } of versions)
+        await db
+            .update(fileVersions)
+            .set({
+                signerId: named,
+                signature: await kept({
+                    record: 'version',
+                    statement: {
+                        workspaceId,
+                        nodeId,
+                        versionId: version.id,
+                        objectId: version.objectId!,
+                        // A link's always says what its bytes are, which only this suite does.
+                        contentSuite: 'link' in by ? 4 : contentSuite,
+                    },
+                    envelope: version.contentKeyEnvelope!,
+                    bytes: 'link' in by ? { root: ROOT } : 'unread',
+                }),
+            })
+            .where(eq(fileVersions.id, version.id));
+}
+/* How many signatures of version 2 the database holds, and how many of them have no half stored. */
+export async function wholeSignatures() {
+    const halves = new Set(
+        (await db.select({ id: driveSignatureHalves.id }).from(driveSignatureHalves)).map(
+            ({ id }) => id.toString('hex'),
+        ),
+    );
+    const found: string[] = [];
+    for (const { signature } of SIGNATURE_COLUMNS) {
+        const { rows } = await db.execute<{ is: Buffer }>(
+            sql`select ${signature} as "is" from ${getColumnTable(signature)} where octet_length(${signature}) > 64`,
+        );
+        found.push(...rows.map((row) => sha256(row.is.subarray(-64)).toString('hex')));
+    }
+    return {
+        held: found.length,
+        bare: found.filter((id) => !halves.has(id)).length,
+        halves: halves.size,
+    };
+}

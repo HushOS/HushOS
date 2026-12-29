@@ -12,14 +12,18 @@ import {
 import {
     count,
     digest,
+    metadataRekeyedStatement,
     metadataStatements,
     openOriginAs,
+    rekeyerIntegrityOf,
     statement,
     text,
     verifyStatement,
+    versionRekeyedStatement,
     versionStatements,
     type Integrity,
     type MetadataStatement,
+    type TrustedSigner,
     type VersionStatement,
 } from '../primitives/signatures';
 import { SIZES } from '../primitives/sizes';
@@ -30,6 +34,7 @@ import {
     metadataContext,
     versionEnvelopeBytes,
 } from './drive';
+import { readRecordSignature, rowWriter } from './record-signature';
 
 /*
  * Version 2 of what a writer signs over a file's or a folder's record
@@ -104,7 +109,7 @@ const signedAsCopy = (as: SignedAs): SignedAs =>
         : { ...as, writer: { ...as.writer } };
 
 /* Suite 4 always names its root, and no older suite has one. */
-function bytesParts(suite: number, bytes: StoredBytes) {
+export function bytesParts(suite: number, bytes: StoredBytes) {
     const signed = count(suite, 'content suite') === SIGNED_CONTENT_SUITE;
     if (suite > SIGNED_CONTENT_SUITE)
         throw new CryptoError('This file was stored in a way this app does not support.');
@@ -387,6 +392,103 @@ export async function keptIntegrity(
         : await versionOneVerdict(kept, origin, trust.origin);
     return { origin: own === 'by-link' ? ofLink(origin.held, rekeyer) : own, rekeyer, bound };
 }
+
+/*
+ * A record signed in version 2 that a member still on version 2 keys has locked again, as it is served: their version 1
+ * statement (metadataRekeyedStatement) over the origin's signature as it is stored, head included.
+ */
+export type MixedRow = {
+    signed: SignedRecord;
+    /* The epoch of the node key it is under. */
+    keyEpoch: number;
+    signature: Uint8Array | null;
+    origin: {
+        envelope: Uint8Array;
+        /* Null for a link's, and once the account is gone and nobody keeps its id. */
+        signerId: string | null;
+        /* As it is stored (record-signature.ts). */
+        signature: Uint8Array;
+        keyEnvelope: Uint8Array;
+    };
+    /* The origin's lattice half; the change has none. `not asked` for a row that is only listed. */
+    proof: BatchProof | null | 'not asked';
+};
+/*
+ * keptIntegrity for such a record (docs/identity-v3-design.md 4, "A version 1 statement over a version 2 record"). The
+ * three answers are found each by itself. `rekeyer` rests on Ed25519 alone, so whoever shows the record never says "both
+ * halves" of it. And version 1 has no `held`: nobody says that a link's signature still counted when the keys changed,
+ * so a link's record is `unchecked`. An origin in version 1 belongs to rekeyedIntegrityOf, and is `unchecked` here.
+ */
+export async function mixedIntegrity(
+    row: MixedRow,
+    key: Uint8Array | null,
+    known: { rekeyer: TrustedSigner | null; origin: TrustedWriter | null } | null,
+): Promise<OriginVerdicts> {
+    const [signed, { keyEpoch }] = [recordCopy(row.signed), row];
+    const { signerId } = row.origin;
+    const named = {
+        envelope: copyOf(row.origin.envelope),
+        signature: copyOf(row.origin.signature),
+        keyEnvelope: copyOf(row.origin.keyEnvelope),
+    };
+    const proof =
+        row.proof === null || row.proof === 'not asked' ? row.proof : proofCopy(row.proof);
+    if (isNewer(signed)) return { origin: 'newer-app', rekeyer: 'newer-app', bound: null };
+    if (!key || !known) return { origin: 'unchecked', rekeyer: 'unchecked', bound: null };
+    const nodeKey = copyOf(key);
+    const trusted = trustedCopy(known.origin);
+    const { envelope } = signed;
+    const rekeyer = await rekeyerIntegrityOf(
+        () => {
+            const origin = { ...named, signerId: signerId! };
+            return signed.record === 'metadata'
+                ? metadataRekeyedStatement({ ...signed.statement, keyEpoch }, envelope, origin)
+                : versionRekeyedStatement({ ...signed.statement, keyEpoch }, envelope, origin);
+        },
+        row.signature,
+        known.rekeyer,
+        signerId === null,
+    );
+    const bound = await originBound(
+        signed,
+        { ...named, keyEpoch },
+        nodeKey,
+        rekeyer === 'verified' || rekeyer === 'seen',
+    );
+    nodeKey.fill(0);
+    if (bound === null) return { origin: 'unchecked', rekeyer, bound };
+    if (!bound) return { origin: 'bad-signature', rekeyer, bound };
+    const asked = proof === 'not asked' ? proof : { proof };
+    const kept: SignedRecord = { ...signed, envelope: named.envelope };
+    return {
+        origin: await originVerdict(kept, named.signature, signerId, asked, trusted),
+        rekeyer,
+        bound,
+    };
+}
+async function originVerdict(
+    kept: SignedRecord,
+    stored: Uint8Array,
+    signerId: string | null,
+    asked: Asked,
+    trusted: TrustedWriter | null,
+): Promise<OriginVerdicts['origin']> {
+    try {
+        const by = readRecordSignature(stored);
+        if (by.is === 'newer') return 'newer-app';
+        if (by.is === 'v1') return 'unchecked';
+        // An origin is what its writer signed, and never a change of keys.
+        if (by.form === 'rekeyed') return 'bad-signature';
+        const writer = rowWriter(by, signerId);
+        if (!writer) return 'unknown-signer';
+        const as = { form: by.form, writer };
+        const own = await signerVerdict(kept, as, by.signature, asked, trusted);
+        return own === 'by-link' ? 'unchecked' : own;
+    } catch (error) {
+        return failed(error);
+    }
+}
+
 /* A link's good signature on a kept record, by the word of whoever made the key change that they looked at it. */
 function ofLink(held: boolean, rekeyer: SignedVerdict) {
     if (!held || !HOLDS.includes(rekeyer)) return 'unchecked';
@@ -400,7 +502,7 @@ function ofLink(held: boolean, rekeyer: SignedVerdict) {
  */
 async function originBound(
     signed: SignedRecord,
-    origin: KeptOrigin,
+    origin: Pick<KeptOrigin, 'envelope' | 'keyEpoch' | 'keyEnvelope'>,
     nodeKey: Uint8Array,
     attested: boolean,
 ): Promise<boolean | null> {

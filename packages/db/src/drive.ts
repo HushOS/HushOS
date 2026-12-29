@@ -1253,7 +1253,7 @@ export async function broughtByLink(tx: Pick<Tx, 'select'>, nodeIds: string[]) {
 }
 
 /* A node's name and its version's record as they are about to be stored, as both versions of a signature have them. */
-function metadataSigned(
+export function metadataSigned(
     workspaceId: string,
     nodeId: string,
     kind: NodeKind,
@@ -1349,8 +1349,8 @@ export type CreateRootInput = {
     id: string;
     envelopes: NodeEnvelopes;
     halves?: RequestHalves;
-    /* With a member list, whose request goes again byte for byte (checkRecords). */
-    resent?: boolean;
+    /* With a member list, whose request goes again byte for byte: the key it is signed with (signingAccount). */
+    listKey?: Buffer;
 };
 export async function createRoot(input: CreateRootInput) {
     return db.transaction((tx) => createRootIn(tx, input));
@@ -1368,8 +1368,8 @@ export async function createRootIn(tx: Tx, input: CreateRootInput) {
     if (!(await epochWasAllocated(tx, input.workspaceId, input.envelopes.keyEpoch)))
         return { status: 'stale' as const };
     const record = metadataSigned(input.workspaceId, input.id, 'folder', 1, input.envelopes);
-    const { halves, resent } = input;
-    const [name] = (await checkRecords(tx, input.userId, [record], halves, { resent })) ?? [];
+    const { halves, listKey } = input;
+    const [name] = (await checkRecords(tx, input.userId, [record], halves, listKey)) ?? [];
     if (!name) return { status: 'bad-signature' as const };
     const changeSeq = await nextChangeSeq(tx, input.workspaceId);
     const [metadataSignature] = await keepSignatures(tx, [name]);

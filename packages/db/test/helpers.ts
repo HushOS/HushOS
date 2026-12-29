@@ -1,4 +1,4 @@
-import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { ml_dsa65, ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import {
     createHash,
     createPrivateKey,
@@ -306,12 +306,16 @@ export async function createTestIdentity(
     return signer;
 }
 
+/* The lattice key an account signs with here once it is on version 3. */
+export const latticeOf = (userId: string) =>
+    ml_dsa87.keygen(createHash('sha256').update(`lattice:${userId}`).digest());
 /*
  * Moves an account createTestIdentity gave its keys to the larger ones, as the upgrade does
- * (docs/identity-v3-design.md 2): the same signing key, the old identity in the history, and a link
+ * (docs/identity-v3-design.md 2): the same signing key, a lattice key it signs with, the old identity in the history, and a link
  * beside it that only has the length of one.
  */
-export const onVersion3 = (userId: string) => nextIdentity(userId, 8000);
+export const onVersion3 = (userId: string) =>
+    nextIdentity(userId, 8000, { mlDsaPublicKey: Buffer.from(latticeOf(userId).publicKey) });
 /* And replaces those by hand, signing key and all, with the longer link that takes. */
 export const replacedVersion3 = (userId: string) =>
     nextIdentity(userId, 9382, { signingPublicKey: randomBytes(32) });
@@ -321,7 +325,7 @@ export const replacedVersion2 = (userId: string) =>
 async function nextIdentity(
     userId: string,
     linkBytes: number,
-    signing: { signingPublicKey?: Buffer } = {},
+    signing: { signingPublicKey?: Buffer; mlDsaPublicKey?: Buffer } = {},
     version: 2 | 3 = 3,
 ) {
     const [old] = await db
@@ -339,7 +343,7 @@ async function nextIdentity(
         newEncryptionPublicKey: next.encryptionPublicKey,
         newSigningPublicKey: signing.signingPublicKey ?? old!.signingPublicKey,
         newKemPublicKey: next.kemPublicKey,
-        newMlDsaPublicKey: next.mlDsaPublicKey,
+        newMlDsaPublicKey: signing.mlDsaPublicKey ?? next.mlDsaPublicKey,
         successionSignature: randomBytes(linkBytes),
     });
     await db

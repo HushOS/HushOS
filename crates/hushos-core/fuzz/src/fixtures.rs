@@ -74,6 +74,18 @@ pub fn link_writer(by: &str) -> Option<&'static Value> {
     }
 }
 
+/// `crates/hushos-core/fixtures/history-cases.json`: the lists of a file's past keys, in both versions.
+pub fn history() -> &'static Value {
+    static HISTORY: OnceLock<Value> = OnceLock::new();
+    HISTORY.get_or_init(|| read("crates/hushos-core/fixtures/history-cases.json"))
+}
+
+/// `crates/hushos-core/fixtures/files-v4-cases.json`: records signed in version 2, with their keys and lattice halves.
+pub fn files_v4() -> &'static Value {
+    static FILES: OnceLock<Value> = OnceLock::new();
+    FILES.get_or_init(|| read("crates/hushos-core/fixtures/files-v4-cases.json"))
+}
+
 /// The four people of the group fixtures, derived from the shared seeds.
 pub fn people() -> &'static [Person] {
     static PEOPLE: OnceLock<Vec<Person>> = OnceLock::new();

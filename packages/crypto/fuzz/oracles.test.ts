@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { core, coreJoin, entryUpgradeCases } from './fixtures';
+import { core, coreJoin, entryUpgradeCases, filesV4Cases, historyCases } from './fixtures';
 import { sessionHoldsMark, sessionRules, verdict } from './verdicts';
 
 /*
@@ -31,6 +31,28 @@ describe('an entry and a pin around an upgrade', () => {
             expect([name, said]).toEqual([name, expected]);
             if (!expected) expect(got).toEqual({ ok: false });
         }
+    });
+});
+
+describe('what is signed in version 2 around a key change', () => {
+    it('is judged as every case states', async () => {
+        const judge = async (op: string, input: object) =>
+            verdict('signed_v2', new TextEncoder().encode(JSON.stringify({ ...input, op })));
+        const { listsV2, listSignatures, versions } = historyCases();
+        for (const { name, expected, ...each } of listsV2)
+            expect([name, await judge('list', each)]).toEqual([name, { ok: true, out: expected }]);
+        for (const { name, is, signature, stored } of listSignatures)
+            expect([name, await judge('stored', { stored, keyVersion: 4 })]).toEqual([
+                name,
+                { ok: true, out: is && [is, signature] },
+            ]);
+        for (const { name, refused, listed, ...each } of versions)
+            expect([name, await judge('line', each)]).toEqual([
+                name,
+                refused ? { ok: false } : { ok: true, out: listed },
+            ]);
+        for (const { name, expected, ...each } of filesV4Cases().mixed)
+            expect([name, await judge('mixed', each)]).toEqual([name, { ok: true, out: expected }]);
     });
 });
 

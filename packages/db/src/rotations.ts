@@ -12,7 +12,6 @@ import {
     REPAIR_MS,
     changeable,
     broughtByLink,
-    currentSigningKey,
     lockWorkspace,
     nextChangeSeq,
     rotationAsked,
@@ -21,17 +20,18 @@ import {
     signerOf,
     NO_METADATA_ORIGIN,
     NO_NAME_BEFORE,
+    metadataSigned,
     namesBefore,
     type NameBefore,
     walk,
     walkAll,
     type NodeRow,
     type Signer,
-    type SignedStatement,
     type SignerKeys,
     type Tx,
     type StoredSignature,
     type VersionRow,
+    versionSigned,
     vouchedFor,
 } from './drive';
 import { rekeyedFor } from '@hushos/crypto/rekeyed-scope';
@@ -67,15 +67,25 @@ import {
     uuids,
 } from './kept';
 import { recordedKeys } from './family-shares';
-import { keptV1, type KeptSignature } from './record-signatures';
+import {
+    checkedRecord,
+    checkedRekey,
+    keepSignatures,
+    listVersionOf,
+    recordSignature,
+    signedByLink,
+    signingAccount,
+    UpgradedIdentityError,
+    type Checked,
+    type KeptSignature,
+    type RequestHalves,
+    type SentRecord,
+    type SigningAccount,
+} from './record-signatures';
 import { grantedByMember } from './membership';
 import {
     metadataRekeyedStatement,
-    metadataSigned,
-    signedForm,
-    verifySignature,
     versionRekeyedStatement,
-    versionSigned,
     type RecordOriginInput,
 } from './signatures';
 import {
@@ -365,6 +375,7 @@ async function workNodes(
     /* The kinds of link the asking device names. */
     linkRoles?: readonly string[],
     pastKeys?: PastKeys,
+    askedBy?: string,
 ): Promise<RotationWorkNode[]> {
     const ids = page.map((row) => row.id);
     const nodes = await selectNodes(tx, ids);
@@ -410,7 +421,8 @@ async function workNodes(
                   ),
               )
         : [];
-    const history = await historyWork(tx, [...carries], changedAlready(nodes));
+    const list = askedBy && carries.size ? await listVersionOf(tx, askedBy) : 1;
+    const history = await historyWork(tx, [...carries], list, changedAlready(nodes));
     const shares = ids.length
         ? await tx
               .select({
@@ -614,6 +626,8 @@ type RotationWorkInput = {
     /* The kinds of link the asking device names (knownLinkRoles). Without them, view links alone. */
     linkRoles?: readonly string[];
     pastKeys?: PastKeys;
+    /* Whose device asks: a file's past is told in the version of a list their keys sign (HistoryWork). */
+    askedBy?: string;
 };
 export async function listRotationWork(input: RotationWorkInput) {
     return db.transaction((tx) => rotationWorkIn(tx, input));
@@ -692,7 +706,7 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
         input.pastKeys,
     );
     const last = page.at(-1);
-    const nodes = await workNodes(tx, page, input.linkRoles, input.pastKeys);
+    const nodes = await workNodes(tx, page, input.linkRoles, input.pastKeys, input.askedBy);
     // Asked for before every batch: the change is being walked (underUnrotatedParent).
     await rotationAsked(tx, input.workspaceId, input.rootId);
     return {
@@ -784,9 +798,17 @@ export async function rotationItems(input: {
     /* The kinds of link the asking device names (knownLinkRoles). */
     linkRoles?: readonly string[];
     pastKeys?: PastKeys;
+    /* As the work's. */
+    askedBy?: string;
 }) {
     return db.transaction(async (tx) =>
-        workNodes(tx, await coveredItems(tx, input), input.linkRoles, input.pastKeys),
+        workNodes(
+            tx,
+            await coveredItems(tx, input),
+            input.linkRoles,
+            input.pastKeys,
+            input.askedBy,
+        ),
     );
 }
 
@@ -913,17 +935,18 @@ type StoredRecord = StoredSignature & {
     originKeyEnvelope?: Buffer | null;
     rekeySignature?: KeptSignature | null;
 };
-/* What one checked record writes: its signer and legacy signature, and its origin columns. */
+/* What one checked record writes, once its halves are stored: its signer and legacy signature, and its origin columns. */
 export type SignedRecord = {
-    signature: KeptSignature | null;
+    signature: Checked | null;
     /* Signed as this account's own writing, by the legacy signature alone. */
     own?: true;
     origin: {
         envelope: Buffer;
-        signerId: string;
+        /* Null where a link signed it, which its signature names. */
+        signerId: string | null;
         signature: KeptSignature;
         keyEnvelope: Buffer;
-        rekeySignature: KeptSignature;
+        rekeySignature: Checked;
     } | null;
     /*
      * The kept origin a legacy re-seal dropped (dropOrigin), recorded whole as evidence, with
@@ -931,7 +954,7 @@ export type SignedRecord = {
      */
     dropped: {
         envelope: Buffer;
-        signerId: string;
+        signerId: string | null;
         signature: KeptSignature;
         keyEnvelope: Buffer;
         rekeySignature: KeptSignature;
@@ -939,6 +962,10 @@ export type SignedRecord = {
         previousEnvelope: Buffer;
     } | null;
 };
+
+/* Whether anybody can say whose a signature is: a link's names the link, an account's has its row's column. */
+const isNamed = (record: Pick<StoredRecord, 'signerId' | 'signature'>) =>
+    !!record.signerId || signedByLink(record.signature);
 
 /*
  * One re-sealed record against the rules (docs/integrity-design.md, "What the
@@ -959,37 +986,51 @@ export type SignedRecord = {
  *   re-sealed, and only for a record there is no writer's signature to keep.
  * In every scope a stranger's file, sent through a link (`fromLink`), is refused
  * the ordinary legacy form, which would make it the rotating account's own writing.
- * Outside the re-keyed scope (`inScope` false: rekeyedFor, personal
- * workspaces until native clients read origins) a re-key is refused and the
- * legacy form is taken exactly as before, writing no origin. One that claims as
+ *
+ * An account on version 3 keys signs in version 2 (docs/identity-v3-design.md 4): a re-keyed record with that one
+ * signature and none beside it, or alone the re-sealed one, where there is nothing to keep or it is dropped. Its
+ * own records too, in every scope, so that who wrote a record rests on what they signed and never on a second try.
+ * A record that holds a signature of version 2 is kept by everybody. One a link signed is locked again only by
+ * version 2, as version 1 has no words for a link: a member on version 2 keys leaves it to somebody on version 3.
+ *
+ * Outside that scope, and the re-keyed one (rekeyedFor, personal workspaces until native clients read origins),
+ * a re-key is refused and the legacy form is taken exactly as before, writing no origin. One that claims as
  * its own what is nobody's is taken too, and counted (overclaimed, below).
  */
-export function checkRotatedRecord(input: {
+export async function checkRotatedRecord(input: {
     stored: StoredRecord;
     sent: RotatedRecordSignatures;
-    key: Uint8Array;
-    rotator: string;
+    by: SigningAccount;
     /* A stranger sent it through a link: this version, or the file whose name it is. */
     fromLink?: boolean;
+    /* Where every record is re-keyed (rekeyedFor), whoever's it is. */
     inScope: boolean;
     group: boolean;
-    /* The writer statements over an envelope, in the three forms (metadataSigned, versionSigned). */
-    legacy: (envelope: Buffer, signature: Buffer) => SignedStatement;
-    /* The submitted envelope, as `legacy` takes it. */
+    /* The record with such an envelope and signature (metadataSigned, versionSigned). */
+    record: (envelope: Buffer, signature: Buffer) => SentRecord;
+    /* The submitted envelope, and the epoch of the key it is under. */
     envelope: Buffer;
+    keyEpoch: number;
+    /* What version 1 says of it. */
     rekeyed: (origin: RecordOriginInput) => Buffer;
-}): SignedRecord | 'bad-signature' | 'unsupported' {
-    const { stored, sent, key, rotator, group } = input;
-    const legacyForm = sent.signature
-        ? signedForm(key, input.legacy(input.envelope, sent.signature))
-        : null;
-    if (sent.signature && legacyForm === null) return 'bad-signature';
-    const legacy = sent.signature && keptV1(sent.signature);
+}): Promise<SignedRecord | 'bad-signature' | 'unsupported'> {
+    const { stored, sent, by, group, envelope } = input;
+    const legacy =
+        sent.signature && (await checkedRecord(by, input.record(envelope, sent.signature)));
+    if (sent.signature && !legacy) return 'bad-signature';
+    const legacyForm = legacy && legacy.form;
     if (legacyForm === 'ordinary' && input.fromLink) return 'unsupported';
+    const writers = stored.originSignature ?? stored.signature;
+    if (!by.whole && signedByLink(writers)) return 'unsupported';
+    const inVersion2 = [writers, stored.rekeySignature].some(
+        (each) => each && recordSignature(each),
+    );
+    // Whoever's it is, a signature with a named writer is kept there, and nobody's own words stand alone.
+    const keeps = group || by.whole !== null || inVersion2;
     // Personal workspaces, for now: what shipped clients write, and nothing that leaves an origin.
-    if (!input.inScope) {
+    if (!keeps && !input.inScope) {
         if (sent.rekey) return 'unsupported';
-        if (!sent.signature || legacyForm === null) return 'bad-signature';
+        if (!legacy) return 'bad-signature';
         const own = legacyForm === 'ordinary' ? { own: true as const } : {};
         return { signature: legacy, origin: null, dropped: null, ...own };
     }
@@ -1002,7 +1043,7 @@ export function checkRotatedRecord(input: {
               }
             : null;
     if (sent.rekey) {
-        if (sent.dropOrigin) return 'unsupported';
+        if (sent.dropOrigin || (by.whole && legacy)) return 'unsupported';
         const origin =
             kept ??
             (stored.envelope && stored.signature
@@ -1013,33 +1054,31 @@ export function checkRotatedRecord(input: {
                   }
                 : null);
         // Unsigned, or its writer no longer named: nothing to keep (decision D6), re-sealed instead.
-        if (!origin || !origin.signerId) return 'unsupported';
-        const full = {
-            ...origin,
-            signerId: origin.signerId,
-            keyEnvelope: sent.rekey.originKeyEnvelope,
-        };
-        if (!verifySignature(key, input.rekeyed(full), sent.rekey.signature))
-            return 'bad-signature';
+        if (!origin || !isNamed(origin)) return 'unsupported';
+        const { signature } = sent.rekey;
+        const full = { ...origin, keyEnvelope: sent.rekey.originKeyEnvelope };
+        const rekeySignature = await checkedRekey(
+            by,
+            input.record(envelope, signature).record,
+            () => input.rekeyed({ ...full, signerId: full.signerId! }),
+            signature,
+            { ...full, keyEpoch: input.keyEpoch },
+        );
+        if (!rekeySignature) return 'bad-signature';
         if (legacyForm !== null && legacyForm !== 'resealed') {
-            if (group || origin.signerId.toLowerCase() !== rotator.toLowerCase())
-                return 'unsupported';
+            if (group || origin.signerId?.toLowerCase() !== by.userId) return 'unsupported';
             // Only the form the rotator's own origin holds in: never more than it signed.
-            if (signedForm(key, input.legacy(origin.envelope, origin.signature)) !== legacyForm)
-                return 'unsupported';
+            const own = await checkedRecord(by, input.record(origin.envelope, origin.signature));
+            if (own?.form !== legacyForm) return 'unsupported';
         }
-        return {
-            signature: legacy,
-            origin: { ...full, rekeySignature: keptV1(sent.rekey.signature) },
-            dropped: null,
-        };
+        return { signature: legacy, origin: { ...full, rekeySignature }, dropped: null };
     }
-    if (!sent.signature || legacyForm === null) return 'bad-signature';
+    if (!legacy) return 'bad-signature';
     if (kept && (!sent.dropOrigin || legacyForm !== 'resealed')) return 'unsupported';
-    if (group) {
+    if (keeps) {
         if (legacyForm !== 'resealed') return 'unsupported';
         // A signed record with a named writer is kept, never re-signed in the walker's name.
-        if (!kept && stored.signature && stored.signerId) return 'unsupported';
+        if (!kept && stored.signature && isNamed(stored)) return 'unsupported';
     }
     return {
         signature: legacy,
@@ -1047,7 +1086,7 @@ export function checkRotatedRecord(input: {
         // The server cannot check binding, so a drop leaves a trace of whose signature went.
         dropped:
             kept &&
-            kept.signerId &&
+            isNamed(kept) &&
             stored.originKeyEnvelope &&
             stored.rekeySignature &&
             stored.envelope
@@ -1068,14 +1107,15 @@ export function checkRotatedRecord(input: {
  * How many records of one item were signed as this account's own writing although what they are made
  * from is nobody's (drive.ts, vouchedFor): a copy, a move or a rename is refused for it. A key change
  * isn't, since a refused item stops the change for good and leaves what somebody lost still open to
- * them. No released app signs one so. Once the log has shown none for a while, this can refuse too.
+ * them. No released app signs one so. Once the log has shown none for a while, this can refuse too, as
+ * it does an account on version 3 keys, whose apps never did.
  */
 type Claim = {
     stored: StoredSignature;
-    signed: (envelope: Buffer, signature: Buffer) => SignedStatement;
+    signed: (envelope: Buffer, signature: Buffer) => SentRecord;
 };
-async function overclaimed(tx: Tx, claims: Claim[], by: { userId: string; key: Uint8Array }) {
-    const known: SignerKeys = new Map([[by.userId, { present: by.key }]]);
+async function overclaimed(tx: Tx, claims: Claim[], by: SigningAccount) {
+    const known: SignerKeys = new Map([[by.userId, { present: by.signingPublicKey }]]);
     let records = 0;
     for (const { stored, signed } of claims)
         if (!(await vouchedFor(tx, stored, signed, known))) records++;
@@ -1102,19 +1142,43 @@ export async function rotateNodes(input: {
      */
     byRoster?: boolean;
     pastKeys?: PastKeys;
+    halves?: RequestHalves;
 }) {
-    const results: { id: string; status: RotateOutcome }[] = [];
+    /* `upgraded`: signed in version 1 by an account that has version 3 keys since (UpgradedIdentityError). */
+    const results: { id: string; status: RotateOutcome; upgraded?: true }[] = [];
     const fromLink = await broughtByLink(
         db,
         input.nodes.map(({ id }) => id),
     );
     for (const item of input.nodes) {
-        const status = await db.transaction((tx) =>
-            rotateNodeIn(tx, input, item, fromLink.has(item.id)),
-        );
-        results.push({ id: item.id, status });
+        try {
+            const status = await db.transaction((tx) =>
+                rotateNodeIn(tx, input, item, fromLink.has(item.id)),
+            );
+            results.push({ id: item.id, status });
+        } catch (error) {
+            // Those before it stand, and the answer has to say so.
+            if (!(error instanceof UpgradedIdentityError)) throw error;
+            results.push({ id: item.id, status: 'bad-signature', upgraded: true });
+        }
     }
     return results;
+}
+
+/* Every signature one node of a batch brings. */
+const signaturesOf = (rotated: NonNullable<RotatedNodeInput['rotated']>) =>
+    [
+        rotated.metadataSignature,
+        rotated.metadataRekey?.signature,
+        ...rotated.versions.flatMap((version) => [version.signature, version.rekey?.signature]),
+        ...(rotated.ring?.closes ?? []).map((close) => close.signature),
+    ].filter((signature) => !!signature);
+/* Those of one node as its columns take them, all its halves stored at once. */
+async function signaturesKept(tx: Tx, all: readonly (Checked | null)[]) {
+    const checked = all.filter((each) => each !== null);
+    const kept = await keepSignatures(tx, checked);
+    const columns = new Map(checked.map((each, at) => [each, kept[at]!]));
+    return (each: Checked) => columns.get(each)!;
 }
 
 /*
@@ -1137,6 +1201,10 @@ export async function rotateNodeIn(
          * may do to a file that has past keys already: it would have to open them first.
          */
         pastKeys?: PastKeys;
+        /* The request's, with every record of the node in them that is signed in version 2. */
+        halves?: RequestHalves;
+        /* What the roster in the same request is signed with (signingAccount). */
+        listKey?: Buffer;
     },
     item: RotatedNodeInput,
     /* Whether a link brought it (broughtByLink): settled as the item was made. */
@@ -1336,8 +1404,14 @@ export async function rotateNodeIn(
         );
     });
     if (!(await shareFormsHold(tx, input.userId, forms))) return 'stale';
-    const key = await currentSigningKey(tx, input.userId);
-    if (!key) return 'bad-signature';
+    const by = await signingAccount(
+        tx,
+        input.userId,
+        signaturesOf(rotated),
+        input.halves,
+        input.listKey,
+    );
+    if (!by) return 'bad-signature';
     // Every record is checked before anything is written. Signed over what is stored: the
     // node's kind and unchanged metadata version, each version's own object and suite, and
     // the epoch the rotation moves the node to.
@@ -1356,13 +1430,7 @@ export async function rotateNodeIn(
             ))
     )
         return 'unsupported';
-    const metadataFields = {
-        workspaceId: input.workspaceId,
-        nodeId: item.id,
-        kind: node.kind,
-        metadataVersion: node.metadataVersion,
-        metadataEnvelope: rotated.metadataEnvelope ?? node.metadataEnvelope!,
-    };
+    const newName = rotated.metadataEnvelope ?? node.metadataEnvelope!;
     /* The records a member's batch replaced that this one puts back: what it is checked against, as the row's own would be. */
     const putsBack =
         rotated.metadataFromReplaced || rotated.versions.some((sent) => sent.fromReplaced);
@@ -1382,10 +1450,10 @@ export async function rotateNodeIn(
     /* What is signed as this account's own writing, and what each was made from. */
     const claims: Claim[] = [];
     const nameAt = (metadataVersion: number) => (envelope: Buffer, signature: Buffer) =>
-        metadataSigned(
-            { ...metadataFields, metadataVersion, metadataEnvelope: envelope },
-            signature,
-        );
+        metadataSigned(input.workspaceId, item.id, node.kind, metadataVersion, {
+            metadataEnvelope: envelope,
+            metadataSignature: signature,
+        });
     if (nameCarried) metadata = { signature: null, origin: null, dropped: null };
     else if (renames) {
         // As renameNode takes a name, at the next version and in the sender's own words.
@@ -1411,14 +1479,22 @@ export async function rotateNodeIn(
                   )
             : [nameBack];
         if (!from) return 'stale';
-        const { metadataSignature: signature } = rotated;
-        const fields = { ...metadataFields, metadataVersion: node.metadataVersion + 1 };
-        const form = signature && signedForm(key, metadataSigned(fields, signature));
-        if (!form) return 'bad-signature';
-        if (form === 'ordinary' && fromLink) return 'unsupported';
-        if (form === 'ordinary')
-            claims.push({ stored: from, signed: nameAt(from.metadataVersion!) });
-        metadata = { signature: keptV1(signature), origin: null, dropped: null };
+        const { metadataSignature: sent } = rotated;
+        const signature =
+            sent && (await checkedRecord(by, nameAt(node.metadataVersion + 1)(newName, sent)));
+        if (!signature) return 'bad-signature';
+        if (signature.form === 'ordinary') {
+            if (fromLink) return 'unsupported';
+            const claim = { stored: from, signed: nameAt(from.metadataVersion!) };
+            // A name nobody can be named for isn't theirs either, as with any record here (checkRotatedRecord).
+            const theirs = from.originSignature
+                ? { signerId: from.originSignerId, signature: from.originSignature }
+                : from;
+            if (by.whole && !(isNamed(theirs) && (await vouchedFor(tx, from, claim.signed))))
+                return 'unsupported';
+            claims.push(claim);
+        }
+        metadata = { signature, origin: null, dropped: null };
     } else {
         const check = (stored: Parameters<typeof checkRotatedRecord>[0]['stored']) =>
             checkRotatedRecord({
@@ -1428,15 +1504,25 @@ export async function rotateNodeIn(
                     rekey: rotated.metadataRekey,
                     dropOrigin: rotated.metadataDropOrigin,
                 },
-                key,
-                rotator: input.userId,
+                by,
                 fromLink,
                 inScope,
                 group,
-                legacy: nameAt(node.metadataVersion),
-                envelope: metadataFields.metadataEnvelope,
+                record: nameAt(node.metadataVersion),
+                envelope: newName,
+                keyEpoch: epoch,
                 rekeyed: (origin) =>
-                    metadataRekeyedStatement({ ...metadataFields, keyEpoch: epoch }, origin),
+                    metadataRekeyedStatement(
+                        {
+                            workspaceId: input.workspaceId,
+                            nodeId: item.id,
+                            kind: node.kind,
+                            metadataVersion: node.metadataVersion,
+                            metadataEnvelope: newName,
+                            keyEpoch: epoch,
+                        },
+                        origin,
+                    ),
             });
         const present = {
             envelope: node.metadataEnvelope,
@@ -1448,7 +1534,7 @@ export async function rotateNodeIn(
             originKeyEnvelope: node.metadataOriginKeyEnvelope,
             rekeySignature: node.metadataRekeySignature,
         };
-        metadata = check(nameBack ?? present);
+        metadata = await check(nameBack ?? present);
         // Given a key again: re-sealed, it may be from the name her batch replaced.
         if (
             typeof metadata === 'string' &&
@@ -1458,7 +1544,7 @@ export async function rotateNodeIn(
             node.prevMetadataKeyEpoch === node.prevKeyEpoch &&
             node.prevMetadataVersion === node.metadataVersion
         )
-            metadata = check({
+            metadata = await check({
                 envelope: node.prevMetadataEnvelope,
                 signerId: node.prevMetadataSignerId,
                 signature: node.prevMetadataSignature,
@@ -1509,22 +1595,22 @@ export async function rotateNodeIn(
             ? replaced.find((part) => part.versionId === version.id)
             : null;
         if (back === undefined || back?.unopened) return 'stale';
-        const legacy = (envelope: Buffer, signature: Buffer) =>
-            versionSigned({ ...fields, contentKeyEnvelope: envelope }, signature);
-        const signed = checkRotatedRecord({
+        const record = (envelope: Buffer, signature: Buffer) =>
+            versionSigned({ ...fields, contentKeyEnvelope: envelope, signature });
+        const signed = await checkRotatedRecord({
             stored: back ?? row,
             sent: version,
-            key,
-            rotator: input.userId,
+            by,
             fromLink: row.writerLink !== null,
             inScope,
             group,
-            legacy,
+            record,
             envelope: contentKeyEnvelope,
+            keyEpoch: epoch,
             rekeyed: (origin) => versionRekeyedStatement({ ...fields, keyEpoch: epoch }, origin),
         });
         if (typeof signed === 'string') return signed;
-        if (signed.own) claims.push({ stored: row, signed: legacy });
+        if (signed.own) claims.push({ stored: row, signed: record });
         versions.push({
             id: version.id,
             contentKeyEnvelope,
@@ -1540,20 +1626,28 @@ export async function rotateNodeIn(
               nodeId: item.id,
               keyEpoch: node.keyEpoch,
               ring,
-              signer: { userId: input.userId, key },
+              signer: by,
               holder,
               sealed: ready.flatMap((row) => (row.supersededAt ? [row.id] : [])),
               since: again === null ? null : node.prevKeyEpoch,
           })
         : null;
     if (typeof plan === 'string') return plan;
-    const records = await overclaimed(tx, claims, { userId: input.userId, key });
+    const records = await overclaimed(tx, claims, by);
     // Without ids: how many, and never whose or of what.
     if (records)
         log.warn({
             message: 'A key change signed what is nobody’s as written by its account',
             keyChange: { records },
         });
+    // Nothing refuses the node from here on: a refusal that commits would leave halves without their record.
+    const kept = await signaturesKept(tx, [
+        ...[metadata, ...versions.map(({ signed }) => signed)].flatMap(({ signature, origin }) => [
+            signature,
+            origin && origin.rekeySignature,
+        ]),
+        ...(plan ? [...plan.closes.values()].map(({ signature }) => signature) : []),
+    ]);
     /*
      * New keys for an item whose family share ended (family-shares.ts, rekeyDue): no longer due.
      * Only here, once every check passed: a refused node is answered and its transaction
@@ -1609,18 +1703,19 @@ export async function rotateNodeIn(
                       metadataVersion: node.metadataVersion + (renames ? 1 : 0),
                       // The account rotating sealed the envelope: the re-keyer, whatever else it signed.
                       metadataSignerId: input.userId,
-                      metadataSignature: metadata.signature,
+                      metadataSignature: metadata.signature && kept(metadata.signature),
                       metadataOriginEnvelope: metadata.origin?.envelope ?? null,
                       metadataOriginKeyEnvelope: metadata.origin?.keyEnvelope ?? null,
                       metadataOriginSignerId: metadata.origin?.signerId ?? null,
                       metadataOriginSignature: metadata.origin?.signature ?? null,
-                      metadataRekeySignature: metadata.origin?.rekeySignature ?? null,
+                      metadataRekeySignature:
+                          metadata.origin && kept(metadata.origin.rekeySignature),
                   }),
             ...(nameBack?.originEnvelope && metadata.origin
                 ? { metadataDroppedSignerId: null, metadataOriginDroppedBy: null }
                 : {}),
             // A drop's trace stays with the record until it is purged: the first one counts.
-            ...(metadata.dropped && !node.metadataDroppedSignerId
+            ...(metadata.dropped && !node.metadataOriginDroppedBy
                 ? {
                       metadataDroppedSignerId: metadata.dropped.signerId,
                       metadataOriginDroppedBy: input.userId,
@@ -1644,14 +1739,14 @@ export async function rotateNodeIn(
                 keyId: ring?.keyId ?? null,
                 keyEpoch: ring ? epoch : null,
                 signerId: input.userId,
-                signature: version.signed.signature,
+                signature: version.signed.signature && kept(version.signed.signature),
                 originEnvelope: version.signed.origin?.envelope ?? null,
                 originKeyEnvelope: version.signed.origin?.keyEnvelope ?? null,
                 originSignerId: version.signed.origin?.signerId ?? null,
                 originSignature: version.signed.origin?.signature ?? null,
-                rekeySignature: version.signed.origin?.rekeySignature ?? null,
+                rekeySignature: version.signed.origin && kept(version.signed.origin.rekeySignature),
                 ...(version.undropped ? { droppedSignerId: null, originDroppedBy: null } : {}),
-                ...(version.signed.dropped && !version.row.droppedSignerId
+                ...(version.signed.dropped && !version.row.originDroppedBy
                     ? {
                           droppedSignerId: version.signed.dropped.signerId,
                           originDroppedBy: input.userId,
@@ -1670,6 +1765,7 @@ export async function rotateNodeIn(
                 waits: compared,
             },
             plan,
+            kept,
         );
     await dropKeptNames(tx, item.id, rotated.hold || plan?.incomplete);
     // Every drop, as evidence that outlives the record: whose signature, which, who, when, and

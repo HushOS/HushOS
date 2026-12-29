@@ -3,9 +3,10 @@
 //! client has another's lists fail there, and its files' earlier versions stop opening.
 
 use hushos_core::{
-    history_checked_list, history_entry_open, history_entry_seal, history_is_listed, history_key_id,
-    history_listed_version, history_sign_list, HistoryCloses, HistoryEntry, HistoryEntryContext, HistoryList,
-    ListedVersion, RecordWriter, SecretBytes,
+    history_checked_list, history_checked_list_v2, history_entry_open, history_entry_seal, history_is_listed,
+    history_key_id, history_list_signature, history_listed_version, history_sign_list, Asked, BatchPlace,
+    BatchProof, HistoryCloses, HistoryEntry, HistoryEntryContext, HistoryList, ListHeld, ListedVersion,
+    RecordWriter, SecretBytes, StoredBytes, WriterKeys,
 };
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -45,7 +46,6 @@ fn a_version_has_the_place_on_a_list_every_client_gives_it() {
     let cases = cases();
     for case in each(&cases, "versions") {
         let (name, version) = (text(&case["name"]), &case["version"]);
-        let (id, at) = (text(&version["writer"][1]), number(&version["writer"][2]));
         let place = history_listed_version(
             number(&case["listVersion"]) as u32,
             ListedVersion {
@@ -53,10 +53,11 @@ fn a_version_has_the_place_on_a_list_every_client_gives_it() {
                 object_id: text(&version["objectId"]),
                 content_suite: number(&version["contentSuite"]) as u32,
                 content_key_envelope: bytes(&version["contentKeyEnvelope"]),
-                writer: match version["writer"][0].as_str() {
-                    Some("account") => RecordWriter::Account { user_id: id, key_version: at },
-                    _ => RecordWriter::Link { link_id: id, generation: at },
+                bytes: match version["bytes"]["root"].as_str() {
+                    Some(root) => StoredBytes::Root { root: root.into() },
+                    None => StoredBytes::Unread,
                 },
+                signer_id: version["signer"].as_str().map(str::to_owned),
                 signature: some_bytes(&version["signature"]),
                 rekey_signature: some_bytes(&version["rekeySignature"]),
             },
@@ -110,6 +111,66 @@ fn a_list_holds_as_it_was_signed_and_in_no_other_way() {
     }
     for case in each(&cases, "refusedLists") {
         assert_eq!(checked(case), None, "{}", case["name"]);
+    }
+}
+
+#[test]
+fn a_list_of_version_2_holds_with_both_halves_and_in_no_other_way() {
+    let cases = cases();
+    for case in each(&cases, "listsV2") {
+        let (name, keys, listed) = (text(&case["name"]), &case["keys"], bytes(&case["listed"]));
+        let proof = &case["proof"];
+        let proof = proof.is_object().then(|| BatchProof {
+            signature: bytes(&proof["signature"]),
+            place: BatchPlace {
+                count: number(&proof["count"]) as u32,
+                index: number(&proof["index"]) as u32,
+                path: bytes(&proof["path"]),
+            },
+        });
+        let asked = if case["proof"] == "not asked" { Asked::Not } else { Asked::Proof(proof.as_ref()) };
+        let writer = RecordWriter::Account {
+            user_id: text(&keys["userId"]),
+            key_version: number(&keys["keyVersion"]),
+        };
+        let pair = WriterKeys {
+            writer: writer.clone(),
+            signing_public_key: bytes(&keys["signingPublicKey"]),
+            ml_dsa_public_key: bytes(&keys["mlDsaPublicKey"]),
+        };
+        let (list, signature) = (list_of(&case["list"]), bytes(&case["signature"]));
+        let expected = match case["expected"].as_str() {
+            None => ListHeld::No,
+            Some("unchecked") => ListHeld::Unchecked,
+            Some(_) => ListHeld::By(bytes(&case["expected"])),
+        };
+        assert_eq!(history_checked_list_v2(&list, &listed, &signature, asked, &pair), expected, "{name}");
+        // With one half alone it is no list of version 1 either.
+        if list.version == 2 {
+            let by_one = (list.clone(), listed.clone(), signature.clone(), pair.signing_public_key);
+            assert_eq!(history_checked_list(by_one.0, by_one.1, by_one.2, by_one.3), None, "{name}");
+        }
+        let Some(seed) = case["signingSeed"].as_str() else { continue };
+        let signed = history_sign_list(
+            list,
+            (listed.len() / 32) as u64,
+            Sha256::digest(&listed).to_vec(),
+            SecretBytes::new(hushos_core::base64url_decode(seed.into()).unwrap()),
+        )
+        .expect(&name);
+        assert_eq!(signed.signature, signature, "{name}");
+        assert_eq!(String::from_utf8(signed.statement).unwrap(), text(&case["statement"]), "{name}");
+    }
+}
+
+#[test]
+fn the_signature_of_a_list_says_which_version_it_is() {
+    let cases = cases();
+    for case in each(&cases, "listSignatures") {
+        let stored = bytes(&case["stored"]);
+        let expected = case["is"].as_u64().map(|version| (version as u32, bytes(&case["signature"])));
+        assert_eq!(history_list_signature(stored.clone(), 4).unwrap(), expected, "{}", case["name"]);
+        assert!(history_list_signature(stored[1..].to_vec(), 4).is_err());
     }
 }
 

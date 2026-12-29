@@ -20,12 +20,12 @@ use crate::drive::history::{
     KEY_ID_BYTES, LISTED_BYTES,
 };
 use crate::drive::kept::KeptKeys;
+use crate::drive::signed_records::StoredBytes;
 use crate::groups::group_verdicts::RecordReader;
 use crate::groups::rotation_records::RotatingVersion;
 use crate::primitives::bytes::{expect_len, SecretBytes};
 use crate::primitives::envelope::open;
 use crate::primitives::error::{input, CoreResult};
-use crate::primitives::signature_batch::RecordWriter;
 use crate::primitives::signatures::NodeKind;
 use sha2::{Digest as _, Sha256};
 use std::collections::HashSet;
@@ -286,12 +286,8 @@ impl FileAt<'_> {
     }
 }
 
-/* A version's line on a list, as the server has the version. */
+/* A version's line on a list, as the server has the version. None: signed by nobody who can be named, and on no list. */
 pub(crate) fn line_of(version: &RotatingVersion) -> CoreResult<Option<Vec<u8>>> {
-    // Signed by nobody who can be named: on no list, and never read as better than unsigned.
-    let Some(user_id) = version.signer.clone().filter(|signer| !signer.is_empty()) else {
-        return Ok(None);
-    };
     history_listed_version(
         LIST_VERSION,
         ListedVersion {
@@ -299,7 +295,9 @@ pub(crate) fn line_of(version: &RotatingVersion) -> CoreResult<Option<Vec<u8>>> 
             object_id: version.object_id.clone(),
             content_suite: version.content_suite,
             content_key_envelope: version.envelope.clone(),
-            writer: RecordWriter::Account { user_id, key_version: 0 },
+            // A line of version 1 has no word for them.
+            bytes: StoredBytes::Unread,
+            signer_id: version.signer.clone().filter(|signer| !signer.is_empty()),
             signature: version.signature.clone().filter(|signature| !signature.is_empty()),
             rekey_signature: version.rekey.as_ref().map(|rekey| rekey.signature.clone()),
         },
