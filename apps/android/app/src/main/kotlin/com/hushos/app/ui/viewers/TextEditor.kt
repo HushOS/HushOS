@@ -195,7 +195,9 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                /* Opened again after the app lock: what was unsaved comes back without a question. */
                private var resumed: Boolean = false,
                /* Whether a save of the file may go (FamiliesModel.saves): asked as it starts, before its bytes go and before the version is made. */
-               private val saves: (Opened) -> () -> Boolean = { { true } }) {
+               private val saves: (Opened) -> () -> Boolean = { { true } },
+               /* How many families had ended when it was opened (FamilyEnds.count): one of its file's since closes it, whatever holds now. */
+               val ends: Long = com.hushos.app.data.families.FamilyEnds.count.value) {
     /* The account session this editor opened under: a 401 ends it only while it is still the one in use (refused). */
     private val signedIn = com.hushos.app.data.drive.Shared.session(context)
 
@@ -267,12 +269,16 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
     private var folderGone by mutableStateOf(false)
     /* Why the file can't be changed where it is, by what the server listed last; null `may` leaves it as it was (it can't be told now). */
     var unchangeable by mutableStateOf<String?>(null); private set
-    fun mayChange(may: Boolean?, why: String?, unsure: Boolean = false) {
+    fun mayChange(may: Boolean?, why: String?, unsure: Boolean = false, said: Boolean = unsure) {
         if (may != null) unchangeable = why.takeIf { !may }
         this.unsure = unsure
+        unsureSaid = said
     }
-    /* Its family couldn't be checked, or was refused: Save is off and a notice says why, with Try again; the changes stay. */
+    /* Its family couldn't be checked, was refused, or isn't checked yet: Save is off; the changes stay. */
     var unsure by mutableStateOf(false); private set
+    /* A notice says why, with Try again: not while the first check is only on its way. */
+    private var unsureSaid by mutableStateOf(false)
+    val saysUnsure: Boolean get() = !savable && unsureSaid
     val savable: Boolean get() = !unsure || toMine
     /* The text, edited in place by the EditText: never copied per keystroke, never put in a Bundle. */
     val buffer = SpannableStringBuilder()
@@ -1211,7 +1217,6 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, checkAgain: () -> Unit =
                     TextEdit.Phase.Editing -> {
                         val line = if (edit.closing) EditorWords.FINISHING else edit.failure ?: edit.status.takeIf { !edit.edited }
                         line?.let { Note(it, failed = !edit.closing && edit.failure != null) }
-                        edit.unchangeable?.let { Note(it) } ?: if (!edit.savable) AccessUnsure(checkAgain) else Unit
                         if (edit.previewTooLong && !side) Note(EditorWords.PREVIEW_TOO_LONG)
                         if (edit.table != null && !edit.tableShowable) Note(TableEditing.TOO_LARGE)
                         // A table that keeps its breaks writes each one as it was: nothing is rewritten.
@@ -1219,7 +1224,7 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, checkAgain: () -> Unit =
                         if (edit.draftNotKept) Note(EditorWords.DRAFT_NOT_KEPT)
                         val tableShown = edit.showTable && edit.tableShowable
                         // The EditText stays while the preview or the table shows (out of sight, focus and TalkBack): it holds the text.
-                        Box(Modifier.fillMaxSize()) {
+                        Box(Modifier.fillMaxWidth().weight(1f)) {
                             SourceAndPreview(side) {
                                 PlainText(text = null, buffer = edit.buffer, onEdit = edit::textTyped, scroll = scroll, hidden = (edit.previewing && !side) || tableShown)
                                 if (side || edit.previewing) MarkdownPreview(edit.preview, listState, divided = side, unavailable = edit.previewTooLong)
@@ -1229,6 +1234,8 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, checkAgain: () -> Unit =
                             if (tableShown && doc != null && format != null) TableGrid(doc, edit.tableRevision, editable = edit.offer == null && !edit.saving, format = format,
                                 cellEdit = edit.cellEdit, onCellEdit = { edit.cellEdit = it }, onEdit = edit::tableEdit, onRefused = edit::moveRefused)
                         }
+                        // Under the text: it comes by itself, and above it the text would move under a finger.
+                        edit.unchangeable?.let { Note(it) } ?: if (edit.saysUnsure) AccessUnsure(checkAgain) else Unit
                     }
                 }
             }

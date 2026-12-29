@@ -45,14 +45,14 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
 
     /*
      * Writes `row` unless a record at a later roster version is stored, comparing under the lock. False when it kept the
-     * later one; throws when the write failed, since a record that may not be on disk must not be followed by a pin. `standing`: asked
-     * under the lock a wipe's delete takes too; no, and Ended is thrown.
+     * later one; throws when the write failed, since a record that may not be on disk must not be followed by a pin. Never over an
+     * end that isn't finished, nor against `standing`: both are asked first, under the lock a wipe's delete takes too, and Ended is thrown.
      */
     fun put(userId: String, groupId: String, row: Row, standing: () -> Boolean = { true }): Boolean = synchronized(LOCK) {
         val file = file(userId, groupId, "json") ?: throw Unsaved()
         sameSession()
+        if (readEnd(userId, groupId) != null || !standing()) throw Ended()
         read(userId, groupId)?.let { stored -> if (stored.rosterVersion > row.rosterVersion) return false }
-        if (!standing()) throw Ended()
         write(file, JSONObject().put("envelope", row.envelope).put("rosterVersion", row.rosterVersion.toLong()).put("areas", JSONArray(row.areas)).toString())
         true
     }
@@ -82,26 +82,36 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
         Unit
     }
 
-    /* The family's end was found while a check asked: its older answer is not kept. */
+    /* The family's end was found while a check asked, or isn't finished: an older answer is not kept. */
     class Ended : Exception()
 
-    /* The family ended, and what is unsaved in these folders isn't deleted yet (FamilySync.end). */
-    fun readEnd(userId: String, groupId: String): List<String>? {
-        val note = file(userId, groupId, "end")?.takeUnless { java.nio.file.Files.notExists(it.toPath()) } ?: return null
-        // One that can't be read now is no answer, never "none".
-        return (runCatching { note.readText() }.getOrNull() ?: throw Unsaved()).split(' ').filter { it.isNotEmpty() }
+    /*
+     * The family ended, and what is unsaved in these folders isn't deleted yet (FamilySync.end): noted beside the record, and held by
+     * the process too, for as long as the session lasts, where the phone won't write it. Null when there is none. Throws when the phone
+     * can't say, which is no proof that there is none.
+     */
+    fun readEnd(userId: String, groupId: String): List<String>? = synchronized(LOCK) {
+        val note = file(userId, groupId, "end") ?: return null
+        val held = LEFT[note.absolutePath]?.takeIf { GENERATION == generation }
+        if (java.nio.file.Files.notExists(note.toPath())) return held
+        ((runCatching { note.readText() }.getOrNull() ?: throw Unsaved()).split(' ').filter { it.isNotEmpty() } + held.orEmpty()).distinct()
     }
 
+    /* What isn't written now is written with the next try to finish it. */
     fun putEnd(userId: String, groupId: String, workspaces: Collection<String>) = synchronized(LOCK) {
         sameSession()
-        write(file(userId, groupId, "end") ?: throw Unsaved(), workspaces.joinToString(" "))
+        val note = file(userId, groupId, "end") ?: throw Unsaved()
+        LEFT[note.absolutePath] = workspaces.toList()
+        runCatching { write(note, workspaces.joinToString(" ")) }
+        Unit
     }
 
-    /* Whether it is gone. */
+    /* The end is finished: nothing remembers it any more. False when its note is still there, or the phone can't say. */
     fun deleteEnd(userId: String, groupId: String): Boolean = synchronized(LOCK) {
         val note = file(userId, groupId, "end") ?: return true
-        if (open() && GENERATION == generation) note.delete()
-        java.nio.file.Files.notExists(note.toPath())
+        if (GENERATION != generation || !open()) return false
+        note.delete()
+        java.nio.file.Files.notExists(note.toPath()).also { gone -> if (gone) LEFT.remove(note.absolutePath) }
     }
 
     /*
@@ -185,6 +195,8 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
         private val LOCK get() = FamilyCopies.LOCK
         /* Moved by every wipe, under the lock: a store made before it writes nothing. */
         @Volatile private var GENERATION = 0L
+        /* The ends that aren't finished, by their note's file, under LOCK (`putEnd`). */
+        private val LEFT = HashMap<String, List<String>>()
         const val FOLDER = "groups"
         private val ID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
@@ -200,6 +212,7 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
         /* Every wipe of the account: under the lock, so a write holding it finishes first and is deleted. */
         fun deleteAll(noBackup: File): Boolean = synchronized(LOCK) {
             GENERATION++
+            LEFT.clear()
             File(noBackup, FOLDER).deleteRecursively()
         }
     }

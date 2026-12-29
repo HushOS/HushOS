@@ -3,22 +3,25 @@ package com.hushos.app.data.families
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 
 /*
- * The folders of families that ended for an account (FamilySync.end), as any vault or job of this process found them: the screens
- * hear of it here. They only follow: what was unsaved in the folders is gone by then.
+ * The families that ended for an account of this process (FamilySync.end), whichever of its vaults or jobs found it: a count that only
+ * grows, and where it stood at each folder's last end. The screens hold the count from when they opened something (an editor, one
+ * waiting to come back, a notice about one) and ask whether its folder's family ended since: being let in again takes nothing of that
+ * back, so an end is heard however soon the next acceptance follows. What was unsaved in the folders is gone by then.
  */
 object FamilyEnds {
-    private val _folders = MutableStateFlow<Set<Pair<String, String>>>(emptySet())
-    val folders: StateFlow<Set<Pair<String, String>>> = _folders.asStateFlow()
+    private val last = HashMap<Pair<String, String>, Long>()
+    private val _count = MutableStateFlow(0L)
+    val count: StateFlow<Long> = _count.asStateFlow()
 
-    fun has(userId: String, workspaceId: String): Boolean = userId.lowercase() to workspaceId.lowercase() in _folders.value
+    fun ended(userId: String, workspaceId: String, since: Long): Boolean = synchronized(last) { (last[key(userId, workspaceId)] ?: 0L) > since }
 
-    internal fun post(userId: String, workspaces: Collection<String>) = _folders.update { it + of(userId, workspaces) }
+    internal fun post(userId: String, workspaces: Collection<String>) = synchronized(last) {
+        val now = _count.value + 1
+        for (workspace in workspaces) last[key(userId, workspace)] = now
+        _count.value = now
+    }
 
-    /* Accepted again (invited back). */
-    internal fun over(userId: String, workspaces: Collection<String>) = _folders.update { it - of(userId, workspaces) }
-
-    private fun of(userId: String, workspaces: Collection<String>) = workspaces.map { userId.lowercase() to it.lowercase() }.toSet()
+    private fun key(userId: String, workspaceId: String) = userId.lowercase() to workspaceId.lowercase()
 }

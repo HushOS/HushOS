@@ -84,8 +84,8 @@ public struct FamilyRecords: Sendable {
     /*
      * Writes `row` unless a record at a later roster version is stored, comparing under the
      * lock. False when it kept the later one; throws when the lock or the write failed, since a
-     * record that may not be on disk must not be followed by a settings pin. `standing`: asked under the lock a wipe's delete takes
-     * too; no, and `Ended` is thrown.
+     * record that may not be on disk must not be followed by a settings pin. Never over an end that isn't finished, nor against
+     * `standing`: both are asked first, under the lock a wipe's delete takes too, and `Ended` is thrown.
      */
     @discardableResult
     public func put(userId: String, groupId: String, _ row: Row, standing: () -> Bool = { true }) throws -> Bool {
@@ -96,15 +96,12 @@ public struct FamilyRecords: Sendable {
         // An ended session writes nothing: the record there now may be the next session's.
         guard whileOpen({
             FileLock.withLock(lockPath, activity: activity) {
-                if let stored = read(userId: userId, groupId: groupId), stored.rosterVersion > row.rosterVersion {
-                    outcome = .success(false)
-                    return
-                }
-                guard standing() else {
-                    outcome = .failure(Ended())
-                    return
-                }
                 do {
+                    guard try endLeft(userId, groupId) == nil, standing() else { throw Ended() }
+                    if let stored = read(userId: userId, groupId: groupId), stored.rosterVersion > row.rosterVersion {
+                        outcome = .success(false)
+                        return
+                    }
                     try JSONEncoder().encode(row).write(to: url, options: .atomic)
                     outcome = .success(true)
                 } catch {
@@ -136,16 +133,17 @@ public struct FamilyRecords: Sendable {
      * match" and the end of the join, so a relaunch finishes it without asking again; and the
      * join check's escalation (`holds`), which a wrong pair leaves and every check replaces, so a
      * relaunch hides the same two words and keeps the alarm. Neither is a mark or a record: they
-     * are written last-wins, under the folder's lock like the record. `end`: the family ended, and what
-     * is unsaved in these folders isn't deleted yet (FamilySync.end); not sealed, folder ids as the record's.
+     * are written last-wins, under the folder's lock like the record.
      */
     public enum Kept: String, Sendable {
-        case joins, holds, end
+        case joins, holds
     }
 
-    private func file(_ userId: String, _ groupId: String, _ kept: Kept) -> URL? {
+    private func file(_ userId: String, _ groupId: String, _ kept: Kept) -> URL? { file(userId, groupId, kept.rawValue) }
+
+    private func file(_ userId: String, _ groupId: String, _ suffix: String) -> URL? {
         guard Self.valid(userId.lowercased()), Self.valid(groupId) else { return nil }
-        return folder.appendingPathComponent("\(userId.lowercased())_\(groupId).\(kept.rawValue)")
+        return folder.appendingPathComponent("\(userId.lowercased())_\(groupId).\(suffix)")
     }
 
     public func read(_ kept: Kept, userId: String, groupId: String) -> String? {
@@ -153,10 +151,44 @@ public struct FamilyRecords: Sendable {
         return String(data: data, encoding: .utf8).flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    /* Whether it is there; throws when the phone can't say, which is no proof that it isn't. */
-    func has(_ kept: Kept, userId: String, groupId: String) throws -> Bool {
-        guard let url = file(userId, groupId, kept) else { return false }
-        return try !DraftStore.missing(url)
+    /*
+     * The family ended, and what is unsaved in these folders isn't deleted yet (`FamilySync.end`): noted beside the record, folder ids
+     * in the clear as the record's, and held by the process too, for as long as the session lasts, where the phone won't write it.
+     * Nil when there is none. Throws when the phone can't say, which is no proof that there is none, and once the session ended.
+     */
+    func end(userId: String, groupId: String) throws -> [String]? {
+        guard let left = try whileOpen({ Result { try endLeft(userId, groupId) } }) else { throw RecordsError.busy }
+        return try left.get()
+    }
+
+    /* `end`, under the locks its caller holds. */
+    private func endLeft(_ userId: String, _ groupId: String) throws -> [String]? {
+        guard let url = file(userId, groupId, "end") else { return nil }
+        let held = session?.account.endsLeft[url.path]
+        if try DraftStore.missing(url) { return held }
+        guard let data = try? Data(contentsOf: url) else { throw RecordsError.busy }
+        return Set((held ?? []) + String(decoding: data, as: UTF8.self).split(separator: " ").map(String.init)).sorted()
+    }
+
+    /* What isn't written now is written with the next try to finish it. Nothing for an ended session: its own next check finds the end. */
+    func noteEnd(userId: String, groupId: String, _ workspaces: [String]) {
+        guard let url = file(userId, groupId, "end") else { return }
+        Unbacked.folder(folder)
+        _ = whileOpen {
+            session?.account.endsLeft[url.path] = workspaces
+            FileLock.withLock(lockPath, activity: activity) { try? Data(workspaces.joined(separator: " ").utf8).write(to: url, options: .atomic) }
+        }
+    }
+
+    /* The end is finished: nothing remembers it any more. False when its note is still there, or the phone can't say. */
+    func endFinished(userId: String, groupId: String) -> Bool {
+        guard let url = file(userId, groupId, "end") else { return true }
+        return whileOpen {
+            if !FileLock.withLock(lockPath, activity: activity, { try? FileManager.default.removeItem(at: url) }) { try? FileManager.default.removeItem(at: url) }
+            guard (try? DraftStore.missing(url)) == true else { return false }
+            session?.account.endsLeft[url.path] = nil
+            return true
+        } ?? false
     }
 
     /* Throws when the lock or the write failed: a joins record that may not be on disk must not be followed by its acceptance. */
@@ -193,7 +225,7 @@ public struct FamilyRecords: Sendable {
         }
     }
 
-    /* The family's end was found while a check asked: its older answer is not kept. */
+    /* The family's end was found while a check asked, or isn't finished: an older answer is not kept. */
     struct Ended: Error {}
 
     enum RecordsError: Error, LocalizedError {

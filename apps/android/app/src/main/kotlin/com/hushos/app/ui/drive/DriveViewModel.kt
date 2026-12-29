@@ -711,7 +711,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         File(context.cacheDir, "kit").deleteRecursively()
         // Kept copies a family's removal took off the phone, found by any vault or job of this process: the lists and the notice follow.
         viewModelScope.launch { Offline.changes.drop(1).collect { if (state.value.gate == Gate.SIGNED_IN) { refreshOffline(); closeRemovedReading(); sayRemovedKept() } } }
-        viewModelScope.launch { com.hushos.app.data.families.FamilyEnds.folders.drop(1).collect { followEnds() } }
+        viewModelScope.launch { com.hushos.app.data.families.FamilyEnds.count.drop(1).collect { followEnds() } }
         // Started without a network: say so at once rather than after the first request fails.
         if (connectivity.activeNetwork == null) _state.update { it.copy(unreachable = true) }
         viewModelScope.launch { state.map { it.unreachable }.distinctUntilChanged().collect { if (!it) showNewest() } }
@@ -1916,7 +1916,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* An editor open as the app locked, by its file: opened again at the unlock with what was unsaved, for the same account. No name is kept. */
-    private data class Resume(val owner: String?, val id: String, val workspace: String?, val image: Boolean, val unsaved: Boolean)
+    private data class Resume(val owner: String?, val id: String, val workspace: String?, val image: Boolean, val unsaved: Boolean, val ends: Long)
     private var resume: Resume? = null
     /* The last editor said to have its unsaved changes here, and the notice that says so. */
     private var saidKept: Pair<Resume, Long>? = null
@@ -1925,7 +1925,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun lockedAway() {
         val open = textEdit?.target ?: imageEdit?.target
         // An offer to restore that wasn't answered is made again.
-        resume = open?.let { Resume(ownerOf(vault), it.id, it.node.workspaceId, imageEdit != null, textEdit?.let { edit -> edit.offer == null && edit.unsaved } == true || imageEdit?.edited == true) } ?: resume
+        resume = open?.let { Resume(ownerOf(vault), it.id, it.node.workspaceId, imageEdit != null, textEdit?.let { edit -> edit.offer == null && edit.unsaved } == true || imageEdit?.edited == true,
+            textEdit?.ends ?: imageEdit?.ends ?: com.hushos.app.data.families.FamilyEnds.count.value) } ?: resume
         val user = state.value.user
         // An invitation still on screen goes with the families: its link opens it again, and what was asked for since is asked for still.
         val invited = routed?.takeIf { it.invitation != null && it.invitation == families.invitation }?.link
@@ -1949,18 +1950,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // A family's file is there once its folders are listed.
             val file = find(at.id, at.workspace) ?: (seek(at.id, System.nanoTime()) {} as? Sought.Here)?.item?.takeIf { at.workspace == null || it.node.workspaceId.equals(at.workspace, ignoreCase = true) } ?: find(at.id, at.workspace)
             // Locked again meanwhile: the next unlock's.
+            val vault = vault
             if (resume !== at || vault == null) return@launch
             resume = null
+            // Its family let go of meanwhile: what was unsaved went with it, and nothing says that it comes back.
+            fun gone() = familyEnded(vault.api.session.userId, at.workspace, at.ends)
+            if (gone()) return@launch
             if (file == null) {
-                // Its family let go of meanwhile: what was unsaved went with it, and nothing says that it comes back.
-                val vault = vault ?: return@launch
                 draftLane.settled()
                 val here = withContext(Dispatchers.IO) { vault.holdsDraft(com.hushos.app.data.editor.DraftStore.of(context), at.workspace.orEmpty(), at.id, picture = at.image) }
-                if (at.unsaved && here) saidKept = at to notifyUntilRead("The file you were editing can’t be opened now. Your unsaved changes stay on this phone and come back with the file.")
+                // Asked again: the app may have locked, or the family ended, while it was looked.
+                if (at.unsaved && here && vault === this@DriveViewModel.vault && !gone()) saidKept = at to notifyUntilRead("The file you were editing can’t be opened now. Your unsaved changes stay on this phone and come back with the file.")
                 return@launch
             }
             if (state.value.editing != null || state.value.editingImage != null) return@launch
-            if (at.image) editImage(file, resumed = at.unsaved) else edit(file, resumed = at.unsaved)
+            if (at.image) editImage(file, resumed = at.unsaved, ends = at.ends) else edit(file, resumed = at.unsaved, ends = at.ends)
         }
     }
 
@@ -5429,14 +5433,16 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun followEnds() {
         // Locked there is no vault, and what is to come back after it says whose it is.
         val user = vault?.api?.session?.userId ?: resume?.owner?.substringBefore(' ') ?: return
-        fun theirs(workspace: String?) = workspace != null && com.hushos.app.data.families.FamilyEnds.has(user, workspace)
-        textEdit?.let { open -> if (theirs(open.target.node.workspaceId)) closeEditor(gone = true) }
-        imageEdit?.let { open -> if (theirs(open.target.node.workspaceId)) closeImageEditor(gone = true) }
-        // The one Edit was only just asked for, and the one to open again after the lock, not found yet.
-        if (theirs(toEdit?.node?.workspaceId)) toEdit = null
-        if (theirs(resume?.workspace)) resume = null
-        saidKept?.let { (at, notice) -> if (theirs(at.workspace)) { saidKept = null; notices.withdraw(notice) } }
+        fun theirs(workspace: String?, ends: Long) = familyEnded(user, workspace, ends)
+        textEdit?.let { open -> if (theirs(open.target.node.workspaceId, open.ends)) closeEditor(gone = true) }
+        imageEdit?.let { open -> if (theirs(open.target.node.workspaceId, open.ends)) closeImageEditor(gone = true) }
+        // The one to open again after the lock, not found yet.
+        resume?.let { at -> if (theirs(at.workspace, at.ends)) resume = null }
+        saidKept?.let { (at, notice) -> if (theirs(at.workspace, at.ends)) { saidKept = null; notices.withdraw(notice) } }
     }
+
+    /* Whether the family of this folder ended since `ends` (FamilyEnds.count as something of it opened), whatever holds now. */
+    private fun familyEnded(user: String, workspace: String?, ends: Long) = workspace != null && com.hushos.app.data.families.FamilyEnds.ended(user, workspace, ends)
 
     private val draftLane = com.hushos.app.data.editor.DraftLane()
 
@@ -5454,13 +5460,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun startEditing(item: Opened) {
         val opening = vault ?: return
         toEdit = item
+        val ends = com.hushos.app.data.families.FamilyEnds.count.value
         viewModelScope.launch {
             val kept = holdsPicture(item)
             // Its family let go of meanwhile, or another Edit since.
             if (toEdit !== item) return@launch
             toEdit = null
+            if (familyEnded(opening.api.session.userId, item.node.workspaceId, ends)) return@launch
             if (vault !== opening || state.value.editing != null || state.value.editingImage != null) return@launch
-            if (kept || !editsAsText(item)) editImage(item) else edit(item)
+            if (kept || !editsAsText(item)) editImage(item, ends = ends) else edit(item, ends = ends)
         }
     }
 
@@ -5469,14 +5477,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         private set
 
     /* Edit: a text file this person may change opens in the editor, read afresh from the server. */
-    fun edit(item: Opened, resumed: Boolean = false) {
+    fun edit(item: Opened, resumed: Boolean = false, ends: Long = com.hushos.app.data.families.FamilyEnds.count.value) {
         closeImageEditor()
         textEdit?.end()
         // Bound to the vault it opens under: a save never runs under a vault a later sign-in made.
         val opening = vault ?: return
         // A 401 under it goes to the session check with the session it opened under, as an archive's does.
         textEdit = TextEdit(item, context, viewModelScope, opening, current = { vault }, saved = { parent -> parent?.let { refresh(it) } },
-            lane = draftLane, refused = ::archiveRefused, resumed = resumed, saves = families::saves).also { it.load() }
+            lane = draftLane, refused = ::archiveRefused, resumed = resumed, saves = families::saves, ends = ends).also { it.load() }
         _state.update { it.copy(editing = item.id) }
     }
 
@@ -5485,7 +5493,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         private set
 
     /* Edit: an image this person may change opens in the image editor, read afresh from the server into memory. */
-    fun editImage(item: Opened, resumed: Boolean = false) {
+    fun editImage(item: Opened, resumed: Boolean = false, ends: Long = com.hushos.app.data.families.FamilyEnds.count.value) {
         // One editor at a time; the text editor's draft stays (its own close would remove it).
         textEdit?.end()
         textEdit = null
@@ -5494,7 +5502,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val opening = vault ?: return
         imageEdit = com.hushos.app.ui.viewers.ImageEdit(item, context, viewModelScope, opening, current = { vault },
             sharing = { asking, file -> com.hushos.app.ui.viewers.imageSharing(this, asking, file) },
-            saved = { parent -> parent?.let { refresh(it) } }, lane = draftLane, refused = ::archiveRefused, resumed = resumed, saves = families::saves).also { it.load() }
+            saved = { parent -> parent?.let { refresh(it) } }, lane = draftLane, refused = ::archiveRefused, resumed = resumed, saves = families::saves, ends = ends).also { it.load() }
         _state.update { it.copy(editingImage = item.id) }
     }
 

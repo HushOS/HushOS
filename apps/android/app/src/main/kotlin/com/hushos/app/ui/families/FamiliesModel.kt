@@ -1457,7 +1457,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
      */
     fun saves(item: Opened): () -> Boolean {
         val vault = model.currentVault
-        val groupId = familyOf(item) ?: vault?.familyAreas?.get(item.node.workspaceId.lowercase()) ?: return { true }
+        val groupId = groupOf(item) ?: return { true }
         return { vault?.families?.stands(groupId) == true }
     }
 
@@ -1466,6 +1466,12 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         familyOf(item)?.let { states[it] }
         return saves(item)()
     }
+
+    /* Whether a check of the family `item` is in came back since this session began, whatever it said: before that nothing has failed. */
+    fun answered(item: Opened): Boolean = groupOf(item)?.let { states[it] } != null
+
+    /* By the vault too, which knows a folder before the screens have its family. */
+    private fun groupOf(item: Opened): String? = familyOf(item) ?: model.currentVault?.familyAreas?.get(item.node.workspaceId.lowercase())
 
     /* The check of the family `item` is in, asked again. */
     fun checkAgain(item: Opened) {

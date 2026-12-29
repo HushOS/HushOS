@@ -351,6 +351,8 @@ struct MainView: View {
     /* The editor to open again; none when something else was asked for, and what it had unsaved is said to be there. */
     private func resumeEditor(_ editor: DriveStore.KeptEditor?, instead: DriveStore.KeptEditor?, in store: DriveStore) {
         store.resumeEditor = editor
+        // Its family may have ended while the app was locked.
+        store.followEnds()
         if editor == nil, let instead { store.sayKept(instead, "Your unsaved changes stay on this phone and come back with the file.") }
     }
 

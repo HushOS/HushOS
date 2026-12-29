@@ -318,14 +318,16 @@ private fun Opened(model: DriveViewModel, state: DriveState) {
         val may = mayChangeNow(model, state, edit.target)
         val why = if (may == false) whyUnchangeable(model, state, edit.target) else null
         val unsure = !model.families.savesNow(edit.target)
-        LaunchedEffect(may, why, edit.target, unsure) { edit.mayChange(may, why, unsure) }
+        val said = unsureSaid(model, edit.target, unsure)
+        LaunchedEffect(may, why, edit.target, unsure, said) { edit.mayChange(may, why, unsure, said) }
         TextEditorScreen(edit, close = model::closeEditor, checkAgain = { model.families.checkAgain(edit.target) }, marks = { row -> EditorMarks(model, state, row, edit.contentUnknown) })
     } }
     state.editingImage?.let { id -> model.imageEdit?.takeIf { it.item.id == id }?.let { edit ->
         val may = mayChangeNow(model, state, edit.target)
         val why = if (may == false) whyUnchangeable(model, state, edit.target) else null
         val unsure = !model.families.savesNow(edit.target)
-        LaunchedEffect(may, why, edit.target, unsure) { edit.mayChange(may, why, unsure) }
+        val said = unsureSaid(model, edit.target, unsure)
+        LaunchedEffect(may, why, edit.target, unsure, said) { edit.mayChange(may, why, unsure, said) }
         com.hushos.app.ui.viewers.ImageEditorScreen(edit, close = model::closeImageEditor, checkAgain = { model.families.checkAgain(edit.target) }, marks = { row -> EditorMarks(model, state, row, edit.markUnknown) })
     } }
     // After the viewers too: asked from one, it lies above it on a phone turned meanwhile.
@@ -998,3 +1000,19 @@ private fun RoomOption(icon: androidx.compose.ui.graphics.vector.ImageVector, ti
         }
     }
 }
+
+/* Whether the line that Save is off is worth a word: a check came back and none stands, or the first one has taken this long. */
+@Composable
+internal fun unsureSaid(model: DriveViewModel, item: com.hushos.app.data.vault.Opened, unsure: Boolean): Boolean {
+    var waited by remember(item.id) { mutableStateOf(false) }
+    LaunchedEffect(item.id, unsure) {
+        waited = false
+        if (unsure) {
+            kotlinx.coroutines.delay(UNSURE_AFTER_MS)
+            waited = true
+        }
+    }
+    return unsure && (waited || model.families.answered(item))
+}
+
+internal const val UNSURE_AFTER_MS = 5_000L

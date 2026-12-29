@@ -576,7 +576,11 @@ public enum TemporaryCopies {
 public final class CopyEpoch: @unchecked Sendable {
     public static let process = CopyEpoch()
     /* Read and moved only under TemporaryCopies.forgetLock. */
-    var value: UInt64 = 0
+    var value: UInt64 = 0 { didSet { endsLeft = [:] } }
+    /* The families' ends that aren't finished, by their note's file, for as long as the session lasts: what counts where the phone won't write one (`FamilyRecords.noteEnd`). Under the same lock. */
+    var endsLeft: [String: [String]] = [:]
+    /* The families that ended, for the screens: over a lock, which ends no session. */
+    let familyEnds = FamilyEnds()
     /* The session this epoch serves now, as an extension last admitted it (`TemporaryCopies.follow`); under the same lock. */
     var followed: SharedKeychain.Session?
     public init() {}

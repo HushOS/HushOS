@@ -1422,7 +1422,7 @@ extension Vault {
     func upload(
         source: PlainSource, name: String, mime: String?, in parentId: String, replacing: Opened?,
         thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String], copied: PhotoSaid? = nil, half: PhotoHalf? = nil,
-        moveOf: MoveSource?, expected: String?? = nil, keepName: Bool = false, onBegun: @Sendable (BegunIds) throws -> Void = { _ in },
+        moveOf: MoveSource?, expected: String?? = nil, keepName: Bool = false, onBegun: @Sendable (BegunIds) async throws -> Void = { _ in },
         ready: LivePhoto.Ready? = nil, onCompleting: @Sendable (String) async throws -> Void = { _ in }, progress: @Sendable (Double) -> Void, held: NodeRef? = nil,
         editSession: EditSessionSave? = nil, settles: Bool = false
     ) async throws -> Opened {
@@ -1442,7 +1442,7 @@ extension Vault {
     private func uploadOnce(
         source: PlainSource, photo: PhotoSaid, name: String, mime: String?, in parentId: String, replacing: Opened?,
         thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String],
-        moveOf: MoveSource?, expected: String??, keepName: Bool, onBegun: @Sendable (BegunIds) throws -> Void, ready: LivePhoto.Ready?,
+        moveOf: MoveSource?, expected: String??, keepName: Bool, onBegun: @Sendable (BegunIds) async throws -> Void, ready: LivePhoto.Ready?,
         onCompleting: @Sendable (String) async throws -> Void, progress: @Sendable (Double) -> Void, held: NodeRef?,
         editSession: EditSessionSave?, settles: Bool
     ) async throws -> Opened {
@@ -1451,7 +1451,7 @@ extension Vault {
                                     expected: expected, keepName: keepName, held: held, editSession: editSession)
         // A result's run writes these ids down first: if it can't, nothing is sent and the reservation goes.
         do {
-            try onBegun(BegunIds(workspaceId: begun.workspaceId, uploadId: begun.uploadId, nodeId: begun.nodeId, versionId: begun.versionId))
+            try await onBegun(BegunIds(workspaceId: begun.workspaceId, uploadId: begun.uploadId, nodeId: begun.nodeId, versionId: begun.versionId))
         } catch {
             await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
             throw error
@@ -1581,7 +1581,7 @@ extension Vault {
     public func uploadResult(
         _ bytes: Data, name: String, mime: String?, in parentId: String, replacing: Opened?, startedFrom: String?,
         thumbnail: Data? = nil, signing: (metadata: Signing, version: Signing), attributes: [String: String] = [:], modified: Date = Date(),
-        onBegun: @escaping @Sendable (BegunIds) throws -> Void = { _ in }, onCompleting: @escaping @Sendable (String) async throws -> Void = { _ in },
+        onBegun: @escaping @Sendable (BegunIds) async throws -> Void = { _ in }, onCompleting: @escaping @Sendable (String) async throws -> Void = { _ in },
         progress: @Sendable (Double) -> Void = { _ in }, held: NodeRef? = nil, editSession: EditSessionSave? = nil
     ) async throws -> Opened {
         try await uploadProduced(.memory(bytes, modified: modified), name: name, mime: mime, in: parentId, replacing: replacing, startedFrom: startedFrom,
@@ -1597,7 +1597,7 @@ extension Vault {
      */
     public func uploadStreamed(
         _ stream: EntryStream, name: String, mime: String?, in parentId: String, signing: (metadata: Signing, version: Signing),
-        attributes: [String: String] = [:], modified: Date = Date(), onBegun: @escaping @Sendable (BegunIds) throws -> Void = { _ in },
+        attributes: [String: String] = [:], modified: Date = Date(), onBegun: @escaping @Sendable (BegunIds) async throws -> Void = { _ in },
         onCompleting: @escaping @Sendable (String) async throws -> Void = { _ in }, progress: @Sendable (Double) -> Void = { _ in }, held: NodeRef? = nil
     ) async throws -> Opened {
         if stream.started { throw EntryStreamFailure.again }
@@ -1609,7 +1609,7 @@ extension Vault {
     private func uploadProduced(
         _ source: PlainSource, name: String, mime: String?, in parentId: String, replacing: Opened?, startedFrom: String?,
         thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String],
-        onBegun: @escaping @Sendable (BegunIds) throws -> Void, onCompleting: @escaping @Sendable (String) async throws -> Void,
+        onBegun: @escaping @Sendable (BegunIds) async throws -> Void, onCompleting: @escaping @Sendable (String) async throws -> Void,
         progress: @Sendable (Double) -> Void, held: NodeRef?, editSession: EditSessionSave? = nil
     ) async throws -> Opened {
         // Whether `startedFrom` is still current is the server's to say, at begin and at completion: never this phone's row,
@@ -1619,7 +1619,7 @@ extension Vault {
             return try await upload(source: source, name: name, mime: mime, in: parentId, replacing: replacing,
                                     thumbnail: thumbnail, signing: signing, attributes: attributes, moveOf: nil,
                                     expected: replacing == nil ? nil : .some(startedFrom), keepName: true,
-                                    onBegun: { ids in begun.ids = ids; try onBegun(ids) }, onCompleting: onCompleting, progress: progress,
+                                    onBegun: { ids in begun.ids = ids; try await onBegun(ids) }, onCompleting: onCompleting, progress: progress,
                                     held: held, editSession: replacing == nil ? nil : editSession)
         } catch let landed as UploadLanded {
             // Completed on the server, though this process can't file its row now: a save that landed, answered with the

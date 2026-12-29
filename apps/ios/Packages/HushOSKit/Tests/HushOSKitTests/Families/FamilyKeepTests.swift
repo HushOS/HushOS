@@ -1150,7 +1150,7 @@ extension OnFakeDrive {
                 kit.server.notMember = true
                 try await locked {
                     let found = await phone.sync.syncRevised(waiting)
-                    #expect(found.cause == .removal && phone.vault.familyEnds.has(kit.family.workspaceId) && kit.files == ["Beach.jpg", "Letter.txt"])
+                    #expect(found.cause == .removal && phone.vault.familyEnded(kit.family.workspaceId, since: 0) && kit.files == ["Beach.jpg", "Letter.txt"])
                 }
                 #expect(await phone.sync.sync(waiting) == .wiped)
                 #expect(kit.files.isEmpty && Offline.entries().isEmpty)

@@ -168,7 +168,7 @@ extension OnFakeDrive {
             try server.storeSettings(pin: nil)
             server.serve(chain: [family.r1, family.r2Other])
             guard case .fork = try await phone.sync.joinStatus(family.groupId) else { Issue.record("no fork"); return }
-            #expect(phone.drafts.read(at: place, key: key).isAbsent && phone.vault.familyEnds.has(family.workspaceId))
+            #expect(phone.drafts.read(at: place, key: key).isAbsent && phone.vault.familyEnded(family.workspaceId, since: 0))
         }
 
         /*

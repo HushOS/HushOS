@@ -182,6 +182,15 @@ extension DriveStore {
         return view.areas.first { $0.workspaceId.lowercased() == workspace.lowercased() }
     }
 
+    /*
+     * Whether the folder's family stands by the sync's own last check, which a save goes by: what the screens show may be older (no
+     * screen shows the check a save asked for while it waited out a key change).
+     */
+    func familyStands(workspace: String) -> Bool {
+        _ = familyStandings
+        return familyAreaGroups[workspace.lowercased()].map { listenedFamilies?.lastCheckAccepted($0) == true } ?? false
+    }
+
     func familyWritable(_ item: Opened) -> Bool { familyWritable(workspace: item.node.workspaceId) }
 
     /*
@@ -811,9 +820,11 @@ extension DriveStore {
         // Handed the sync on each post, never holding it: a replaced session's sync and vault go with it.
         families.onReleases { [weak self] families in Task { @MainActor [weak self] in self?.applyReleases(families) } }
         families.familyWork.set { wanted in Task { @MainActor in FamilyWalkTasks.wanted(wanted, session: session) } }
+        families.standing.listen { [weak self, weak vault] in Task { @MainActor [weak self] in if let self, let vault, self.vault === vault { self.familyStandings += 1 } } }
         vault.familyEnds.listen { [weak self, weak vault] in Task { @MainActor [weak self] in if let self, let vault, self.vault === vault { self.followEnds() } } }
         // Anything posted before the store listened (a background pass that ran first).
         applyReleases(families)
+        followEnds()
         if sharesEndingListener == nil {
             sharesEndingListener = NotificationCenter.default.addObserver(forName: FamilySharesEnding.notice, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in await self?.sayEnding() }

@@ -274,7 +274,7 @@ actor Asks {
 actor TextBench: SaveRunWriter {
     /* Never asked: nothing here streams. */
     func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
-                        attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                        attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) async throws -> Void,
                         onCompleting: @escaping @Sendable (String) async throws -> Void) async throws -> Opened {
         throw DriveAPIError.transport("Not streamed here.")
     }
@@ -329,7 +329,7 @@ actor TextBench: SaveRunWriter {
     }
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
                       signing: (metadata: Signing, version: Signing), attributes: [String: String], editSession: EditSessionSave?,
-                      onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                      onBegun: @escaping @Sendable (Vault.BegunIds) async throws -> Void,
                       onCompleting: @escaping @Sendable (String) async throws -> Void) async throws -> Opened {
         count += 1
         signed.append(signing)
@@ -342,7 +342,7 @@ actor TextBench: SaveRunWriter {
                 throw SaveStale(currentVersionId: list.last!.id)
             }
             let minted = "v\(count)"
-            try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(count)", nodeId: replacing.id, versionId: minted))
+            try await onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(count)", nodeId: replacing.id, versionId: minted))
             try await onCompleting("up-\(count)")
             // An amend replaces the session's version and keeps the earlier one; a plain save keeps what it displaces.
             if editSession?.amends != nil {
@@ -359,7 +359,7 @@ actor TextBench: SaveRunWriter {
             return file(replacing.id)
         }
         let id = "n\(count)"
-        try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(count)", nodeId: id, versionId: "v\(count)"))
+        try await onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(count)", nodeId: id, versionId: "v\(count)"))
         try await onCompleting("up-\(count)")
         names[id] = name
         versions[id] = [("v\(count)", bytes)]
@@ -575,10 +575,10 @@ actor TextBench: SaveRunWriter {
     }
 
     /*
-     * Access to the file can't be confirmed any more somewhere on a save's way: asked before the run starts, after it, before the bytes go
-     * and before the version is made. Fails if either ask is left out: a version made, or bytes sent, for a family that isn't accepted.
+     * Access to the file can't be confirmed any more somewhere on a save's way: asked before the run starts, after it, before the upload
+     * begins, once it has and before the version is made. Fails if either ask is left out: a version made, or bytes sent, for a family that isn't accepted.
      */
-    @Test(arguments: 0 ... 4) func aSaveWhoseAccessGoesOnTheWayMakesNothing(_ yes: Int) async throws {
+    @Test(arguments: 0 ... 5) func aSaveWhoseAccessGoesOnTheWayMakesNothing(_ yes: Int) async throws {
         for copy in [false, true] {
             let bench = TextBench()
             let file = await bench.add("notes.txt", "a")
@@ -593,10 +593,10 @@ actor TextBench: SaveRunWriter {
                 }
                 made = true
             } catch {}
-            #expect(made == (yes == 4))
-            #expect(await bench.signed.count == (yes < 3 ? 0 : 1), "bytes sent")
-            #expect(await bench.versions[file.id]?.count == (yes == 4 && !copy ? 2 : 1))
-            #expect(await bench.names.count == (yes == 4 && copy ? 2 : 1))
+            #expect(made == (yes == 5))
+            #expect(await bench.signed.count == (yes < 3 ? 0 : 1), "begun")
+            #expect(await bench.versions[file.id]?.count == (yes == 5 && !copy ? 2 : 1))
+            #expect(await bench.names.count == (yes == 5 && copy ? 2 : 1))
         }
     }
 

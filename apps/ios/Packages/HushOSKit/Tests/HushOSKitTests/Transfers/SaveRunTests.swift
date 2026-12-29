@@ -135,7 +135,7 @@ actor FakeWriter: SaveRunWriter {
     func set(landedAs: String?) { self.landedAs = landedAs }
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
                       signing: (metadata: Signing, version: Signing), attributes: [String: String], editSession: EditSessionSave?,
-                      onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                      onBegun: @escaping @Sendable (Vault.BegunIds) async throws -> Void,
                       onCompleting: @escaping @Sendable (String) async throws -> Void) async throws -> Opened {
         count += 1
         let n = count
@@ -147,7 +147,7 @@ actor FakeWriter: SaveRunWriter {
         open.insert("up-\(n)")
         await beginning?()
         do {
-            try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(n)", nodeId: nodeId, versionId: mintsVersions ? "ver-\(n)" : nil))
+            try await onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(n)", nodeId: nodeId, versionId: mintsVersions ? "ver-\(n)" : nil))
         } catch {
             // As the vault does: nothing is sent, the reservation goes.
             open.remove("up-\(n)")
@@ -184,7 +184,7 @@ actor FakeWriter: SaveRunWriter {
     var streamed: [Data] = []
     /* As the vault streams one: begun, read a chunk at a time, aborted if the stream fails, completed only once it all came. */
     func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
-                        attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                        attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) async throws -> Void,
                         onCompleting: @escaping @Sendable (String) async throws -> Void) async throws -> Opened {
         count += 1
         let n = count
@@ -194,7 +194,7 @@ actor FakeWriter: SaveRunWriter {
         open.insert("up-\(n)")
         var bytes = Data()
         do {
-            try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(n)", nodeId: nodeId))
+            try await onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(n)", nodeId: nodeId))
             while UInt64(bytes.count) < stream.size {
                 let at = UInt64(bytes.count)
                 bytes.append(try await stream.read(at: at, length: min(8 << 20, stream.size - at)))
@@ -2947,6 +2947,27 @@ extension OnFakeDrive {
             #expect(parts.value == 0)
             #expect(server.completed.isEmpty)
             #expect(server.aborted.count == 1)
+        }
+
+        /*
+         * Whoever saves may no longer once the server has given the upload its room. Fails if a byte of the file is sent, or if the room
+         * stays taken.
+         */
+        @Test func aSaveWhoseAccessGoesWhileItsRoomIsReservedSendsNothing() async throws {
+            let server = try FakeDrive()
+            let vault = try await vault(server)
+            let run = try await SaveRun.start(writer: vault, targets: [try await vault.resolve(server.root)], results: [], journal: journal())
+            let (may, parts, begun) = (Locked(true), Locked(0), Locked(0))
+            server.onPart = { _ in parts.value += 1 }
+            server.intercept = { method, path, _ in
+                if method == "POST", path.last == "uploads" { begun.value += 1; may.value = false }
+                return nil
+            }
+            run.hold(to: { may.value })
+            await #expect(throws: (any Error).self) { _ = try await run.file(Data("mine".utf8), name: "a.txt", mime: nil, sources: own) }
+            server.intercept = nil
+            #expect(begun.value == 1 && parts.value == 0)
+            #expect(server.completed.isEmpty && Set(server.aborted).count == 1)
         }
 
         /* The next free name comes from the server: a file another device just made, the catalogue not yet told, is taken. */

@@ -227,7 +227,9 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                 private val lane: com.hushos.app.data.editor.DraftLane,
                 private val refused: (com.hushos.app.data.drive.Shared.Session?) -> Unit = {}, private val resumed: Boolean = false,
                 /* Whether a save of the file may go, as the text editor's (TextEdit.saves). */
-                private val saves: (Opened) -> () -> Boolean = { { true } }) {
+                private val saves: (Opened) -> () -> Boolean = { { true } },
+                /* As the text editor's (TextEdit.ends). */
+                val ends: Long = com.hushos.app.data.families.FamilyEnds.count.value) {
     private val drafts = DraftStore.of(context)
     /* The drafts' generation as this editor opened: after a wipe since, nothing of it is kept. */
     private val asked = drafts.generation
@@ -279,13 +281,16 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     private var folderGone by mutableStateOf(false)
     /* Why the file can't be changed where it is, by what the server listed last; null `may` leaves it as it was (it can't be told now). */
     var unchangeable by mutableStateOf<String?>(null); private set
-    fun mayChange(may: Boolean?, why: String?, unsure: Boolean = false) {
+    fun mayChange(may: Boolean?, why: String?, unsure: Boolean = false, said: Boolean = unsure) {
         if (may != null) unchangeable = why.takeIf { !may }
         this.unsure = unsure
+        unsureSaid = said
     }
     /* Its family couldn't be checked, or was refused: Save is off and a notice says why, with Try again; the changes stay. */
     var unsure by mutableStateOf(false); private set
+    private var unsureSaid by mutableStateOf(false)
     val savable: Boolean get() = !unsure || toMine
+    val saysUnsure: Boolean get() = !savable && unsureSaid
     private var startedFrom: String? = item.node.currentVersion?.id
     private var saveSession = SaveSession()
     /* The row the bytes were read from: a new file is signed as it is. */
@@ -1225,7 +1230,7 @@ private fun Tools(edit: ImageEdit, wide: Boolean, checkAgain: () -> Unit) {
         val low = androidx.compose.ui.platform.LocalWindowInfo.current.containerDpSize.height < 480.dp
         Column {
             val said = edit.failure ?: edit.status ?: edit.unchangeable
-            if (!edit.savable) AccessUnsure(checkAgain)
+            if (edit.saysUnsure) AccessUnsure(checkAgain)
             else if (!low || said != null) Note(said ?: "", failed = edit.failure != null)
             Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
                 val marking = edit.marking

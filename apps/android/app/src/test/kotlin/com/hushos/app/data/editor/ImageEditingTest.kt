@@ -630,7 +630,7 @@ class ImageEditingTest {
      * A new file that landed stays, though access went just then. Fails if anything is made or deleted for a family that isn't accepted.
      */
     @Test fun anImageSaveWhoseAccessGoesOnTheWayMakesAndDeletesNothing() {
-        for (yes in 0..4) for (how in 0..2) {
+        for (yes in 0..5) for (how in 0..2) {
             val bench = Bench()
             val file = bench.add("photo.png", "original")
             val files = bench.versions.size
@@ -645,10 +645,10 @@ class ImageEditingTest {
                 }
             }
             val at = "$yes $how"
-            assertEquals(at, yes == 4, done.isSuccess)
-            if (how == 2 && yes == 4) assertEquals(Purged.SOME_LEFT, (done.getOrThrow() as ImageSaved).purged)
-            assertEquals(at, if (yes == 4 && how != 1) 2 else 1, bench.contents(file.id).size)
-            assertEquals(at, if (yes == 4 && how == 1) files + 1 else files, bench.versions.size)
+            assertEquals(at, yes == 5, done.isSuccess)
+            if (how == 2 && yes == 5) assertEquals(Purged.SOME_LEFT, (done.getOrThrow() as ImageSaved).purged)
+            assertEquals(at, if (yes == 5 && how != 1) 2 else 1, bench.contents(file.id).size)
+            assertEquals(at, if (yes == 5 && how == 1) files + 1 else files, bench.versions.size)
             assertTrue(at, bench.discarded.isEmpty())
         }
     }

@@ -176,18 +176,24 @@ extension DraftStore {
     private var owned: Bool
     /* The store's generation when this editor opened, as a text's (`DraftSession.generation`): it goes where the changes go. */
     public private(set) var generation: DraftGeneration?
+    /* As `DraftSession.ends`. */
+    public private(set) var ends: Int?
     /* `owned`: the editor opened with a draft. */
     public init(owned: Bool = false) { self.owned = owned }
 
     /* The editor is opening its file, nothing of it read yet. */
-    public func opened(_ store: DraftStore = .shared) {
+    public func opened(_ store: DraftStore = .shared, ends: FamilyEnds) {
         if generation == nil { generation = store.generation }
+        if self.ends == nil { self.ends = ends.count }
     }
+
+    /* As `DraftSession.resumed`. */
+    public func resumed(_ from: KeptEditor) { ends = min(ends ?? from.ends, from.ends) }
 
     /* The same editor's, for a picture it read: whether a draft gave it. */
     public func reading(owned: Bool) -> KeptPicture {
         let next = KeptPicture(owned: owned)
-        next.generation = generation
+        (next.generation, next.ends) = (generation, ends)
         return next
     }
 

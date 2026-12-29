@@ -559,7 +559,7 @@ struct FileViewer: View {
     /* What becomes of the editor that was open as the app locked, by what is known of its file now. */
     private var returning: EditAccess.Return {
         guard let at = store.resumeEditor, at.ref == current.ref else { return .wait }
-        return store.editAccess(file: current, grant: at.grant, unsaved: at.unsaved)
+        return store.editAccess(file: current, grant: at.grant, unsaved: at.unsaved, ends: at.ends)
             .returning(editable: at.image ? imageEditable : editable, fits: fits(image: at.image), unsaved: at.unsaved,
                        stored: at.image && version == nil, editTools: store.capabilities(of: current).editTools)
     }

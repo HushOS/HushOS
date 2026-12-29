@@ -520,11 +520,11 @@ public protocol SaveRunWriter: Sendable {
     func makeFolder(in folder: Opened, name: String, signing: Signing, minted: @escaping @Sendable (String) throws -> Void) async throws -> Opened
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
                       signing: (metadata: Signing, version: Signing), attributes: [String: String], editSession: EditSessionSave?,
-                      onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                      onBegun: @escaping @Sendable (Vault.BegunIds) async throws -> Void,
                       onCompleting: @escaping @Sendable (String) async throws -> Void) async throws -> Opened
     /* A new file streamed as it is made (Vault.uploadStreamed): read once, in order, never held whole. */
     func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
-                        attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                        attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) async throws -> Void,
                         onCompleting: @escaping @Sendable (String) async throws -> Void) async throws -> Opened
     /* `file` as the server lists its folder now (its keys after a key change), or nil when it is no longer there. */
     func fresh(_ file: Opened, in folder: Opened) async throws -> Opened?
@@ -1376,8 +1376,8 @@ final class RunState: @unchecked Sendable {
 
     /*
      * Whether whoever started the run is still there to take its results, and may still save them (an editor whose access
-     * can't be confirmed any more may not): asked right before each upload begins and before its completion is sent, so
-     * nothing lands once it says no; Android's SaveRun.holdTo. Set once, before the first upload.
+     * can't be confirmed any more may not): asked right before each upload begins, once its room is reserved and before its
+     * completion is sent, so no byte goes and nothing lands once it says no; Android's SaveRun.holdTo. Set once, before the first upload.
      */
     private var holds: @Sendable () async -> Bool = { true }
     func hold(to stillOn: @escaping @Sendable () async -> Bool) { lock.withLock { holds = stillOn } }
@@ -1841,7 +1841,12 @@ public actor SaveRun {
             let version = replacing != nil
             do {
                 // The begin's ids are on disk before a part is sent (a refused write aborts the upload there).
-                let onBegun: @Sendable (Vault.BegunIds) throws -> Void = { ids in begun.ids = ids; try state.begun(ids, in: folder.id, tracked: tracked, version: version) }
+                // And whether they may still go is asked once more: the write's turn and the reservation may have taken a while.
+                let onBegun: @Sendable (Vault.BegunIds) async throws -> Void = { ids in
+                    begun.ids = ids
+                    try state.begun(ids, in: folder.id, tracked: tracked, version: version)
+                    try await state.held()
+                }
                 let onCompleting: @Sendable (String) async throws -> Void = { try await state.held(); try state.completing($0) }
                 // Before any byte goes, each time: a key change waited out since may have taken a while.
                 try await state.held()
@@ -2093,7 +2098,7 @@ extension Vault: SaveRunWriter {
 
     public func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
                              signing: (metadata: Signing, version: Signing), attributes: [String: String], editSession: EditSessionSave? = nil,
-                             onBegun: @escaping @Sendable (BegunIds) throws -> Void,
+                             onBegun: @escaping @Sendable (BegunIds) async throws -> Void,
                              onCompleting: @escaping @Sendable (String) async throws -> Void) async throws -> Opened {
         try heldExactly(folder)
         if let replacing { try heldExactly(replacing) }
@@ -2104,7 +2109,7 @@ extension Vault: SaveRunWriter {
     }
 
     public func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
-                               attributes: [String: String], onBegun: @escaping @Sendable (BegunIds) throws -> Void,
+                               attributes: [String: String], onBegun: @escaping @Sendable (BegunIds) async throws -> Void,
                                onCompleting: @escaping @Sendable (String) async throws -> Void) async throws -> Opened {
         try heldExactly(folder)
         // The folder checked, passed through to the key wrap and the begin: never resolved again by its id.

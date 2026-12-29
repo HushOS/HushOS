@@ -208,7 +208,7 @@ struct ImageEditorScreen: View {
             }
             store.imageWork.release(key: item.ref)
             // Not open yet: the viewer presents it again, as after the lock.
-            if !ending { store.leftUnopened(target ?? item, resumed) }
+            if !ending { store.leftUnopened(resumed) }
             forget()
             store.holdForEditor(nil)
             store.editorClosed()
@@ -378,7 +378,6 @@ struct ImageEditorScreen: View {
                 if let line = closing ? EditorWords.finishing : failure ?? (saving ? EditorWords.saving : status) {
                     note(line, failed: !closing && failure != nil)
                 }
-                if let accessEnded { note(accessEnded) } else if access == .uncertain { AccessUnsureNote(file: item) }
                 Group {
                     if let crop { ImageCropStage(crop: crop, preview: preview, name: shown.name) } else {
                         ImageStage(marking: marking, preview: preview, previewed: previewed, layers: layers, name: shown.name, disabled: saving || frozen)
@@ -386,6 +385,10 @@ struct ImageEditorScreen: View {
                     }
                 }
                 .padding(Alpine.Space.s4)
+                // Over the picture's edge, not beside it: it comes by itself, and the picture never moves under a finger.
+                .overlay(alignment: .bottom) {
+                    if let accessEnded { note(accessEnded) } else if access == .uncertain { AccessUnsureNote(file: item) }
+                }
             }
         }
     }
@@ -550,7 +553,7 @@ struct ImageEditorScreen: View {
             }
         }
         guard let token = session.take(store.vault) else { return }
-        draft.opened()
+        draft.opened(ends: store.vault.familyEnds)
         let vault = token.owner
         let from = target ?? item
         // Changes the app lock put away come back with the picture they were made on: nothing is asked of the server for them.
@@ -560,6 +563,7 @@ struct ImageEditorScreen: View {
         }
         givenUp = false
         resumed = DriveStore.KeptEditor.take(&store.resumeEditor, for: item.ref, earlier: resumed)
+        if let resumed { draft.resumed(resumed) }
         let looked = await DraftLane.read { await vault.keptPicture(of: from) }
         guard session.live(token, current: store.vault) else { return }
         switch looked {
@@ -743,7 +747,7 @@ struct ImageEditorScreen: View {
         if ErrorWords.isCancellation(error) || error is CancellationError { return }
         if sessionRefused(error) { return }
         guard stillOn(token) else { return }
-        // While access can't be confirmed the notice under the bar says why nothing was saved.
+        // While access can't be confirmed the notice says why nothing was saved.
         failure = access == .uncertain ? nil : (error as? ToolFailed)?.message ?? EditorWords.saveFailure(error)
     }
 
@@ -971,7 +975,8 @@ struct ImageEditorScreen: View {
         let file = target ?? item
         // Back from a lock and still being read: as it was then.
         if let at = resumed ?? store.resumeEditor, at.image, at.ref == file.ref { store.keptAtLock = at; return true }
-        store.keptAtLock = .init(ref: file.ref, image: true, unsaved: edited, offered: false, grant: heldWork()?.grant ?? store.editGrant(for: file) ?? resumedGrant)
+        store.keptAtLock = .init(ref: file.ref, image: true, unsaved: edited, offered: false, grant: heldWork()?.grant ?? store.editGrant(for: file) ?? resumedGrant,
+                                 ends: draft.ends ?? store.vault.familyEnds.count)
         guard !busy else { return false }
         switch saveState.atLock(marking.edit) {
         case .stay: return false
@@ -1021,9 +1026,11 @@ struct ImageEditorScreen: View {
         let state = ImageEditorState(source: source, marks: marking.saved, saveState: saveState, target: target,
                                      startedFrom: startedFrom, saveSession: saveSession, destination: destination, read: read, photo: photo,
                                      status: status, askingLeave: confirmLeave, unsaved: edited, pictureFrom: pictureFrom, draft: draft, resumedGrant: resumedGrant)
-        let work = heldWork() ?? ImageEditorWork(file: item, box: held, grant: store.editGrant(for: item) ?? resumedGrant)
+        let work = heldWork() ?? ImageEditorWork(file: item, box: held, grant: store.editGrant(for: item) ?? resumedGrant, ends: draft.ends ?? 0)
         work.remember(state)
         store.imageWork.hold(work, key: item.ref, owner: store.vault)
+        // Its family may have ended while the picture was read, with nothing held here to close.
+        store.checkEditorWork()
     }
 
     /* Presented again after a rebuild: the same bytes and the edit as it was. */

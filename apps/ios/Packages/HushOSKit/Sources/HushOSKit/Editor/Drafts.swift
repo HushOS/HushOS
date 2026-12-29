@@ -568,13 +568,19 @@ extension TextEditing {
      * while the app was away), or the file's family ends, nothing this editor writes is kept. nil before that: nothing is either.
      */
     public private(set) var generation: DraftGeneration?
+    /* How many families had ended then (`FamilyEnds.count`): one of its file's since closes the editor. */
+    public private(set) var ends: Int?
 
     public init() {}
 
     /* The editor is opening its file, nothing of it read yet: the generation it writes under, from now on. */
-    public func opened(_ store: DraftStore = .shared) {
+    public func opened(_ store: DraftStore = .shared, ends: FamilyEnds) {
         if generation == nil { generation = store.generation }
+        if self.ends == nil { self.ends = ends.count }
     }
+
+    /* It goes on with an editor the app lock closed: what ended since that one opened counts for this one. */
+    public func resumed(_ from: KeptEditor) { ends = min(ends ?? from.ends, from.ends) }
 
     /* The person restored the stored draft: this session's to remove from here. */
     public func adopt() { owns = true }

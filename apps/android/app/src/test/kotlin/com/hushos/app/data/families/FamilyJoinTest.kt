@@ -196,6 +196,7 @@ class FamilyJoinTest {
      */
     @Test
     fun aForkMetWhileJoiningIsTheFamilysEnd() {
+        val since = FamilyEnds.count.value
         val phone = family.phone()
         assertTrue(phone.sync.joinStatus(family.groupId) is JoinOutcome.Joined)
         val store = com.hushos.app.data.editor.DraftStore.of(phone.vault.context)
@@ -209,7 +210,7 @@ class FamilyJoinTest {
         family.chain = listOf(family.r1, family.r2Other)
         assertTrue(phone.sync.joinStatus(family.groupId) is JoinOutcome.Fork)
         assertFalse(store.holds(place, key))
-        assertTrue(FamilyEnds.has(family.member.id, family.workspaceId))
+        assertTrue(FamilyEnds.ended(family.member.id, family.workspaceId, since))
     }
 
     /* One family per account: an invitation opened while in another family names it, and Join is off; the token goes only in a body. */

@@ -659,7 +659,7 @@ extension ImageSaveState {
     }
 
     /* As a text's save: a version, a new file, and Replace and delete, whose deletions stop too (the last ask is the first deletion's). */
-    @Test(arguments: 0 ... 4) func anImageSaveWhoseAccessGoesOnTheWayMakesAndDeletesNothing(_ yes: Int) async throws {
+    @Test(arguments: 0 ... 5) func anImageSaveWhoseAccessGoesOnTheWayMakesAndDeletesNothing(_ yes: Int) async throws {
         let edited = try ImageEditing.edit(try Self.photo(), operations: [.rotate(turns: 1)])
         for how in 0 ... 2 {
             let bench = TextBench()
@@ -671,11 +671,11 @@ extension ImageSaveState {
             default:
                 let done = try? await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: file, in: opened("f"),
                                                         startedFrom: from, start: start(bench), confirm: { true }, history: bench.history(file.id), stillOn: { await asks.next() })
-                #expect(done?.purge == (yes == 4 ? .notAll : nil))
+                #expect(done?.purge == (yes == 5 ? .notAll : nil))
             }
-            #expect(await bench.signed.count == (yes < 3 ? 0 : 1), "bytes sent")
-            #expect(await bench.versions[file.id]?.count == (yes == 4 && how != 1 ? 2 : 1))
-            #expect(await bench.names.count == (yes == 4 && how == 1 ? 2 : 1))
+            #expect(await bench.signed.count == (yes < 3 ? 0 : 1), "begun")
+            #expect(await bench.versions[file.id]?.count == (yes == 5 && how != 1 ? 2 : 1))
+            #expect(await bench.names.count == (yes == 5 && how == 1 ? 2 : 1))
             #expect(await bench.discards.isEmpty)
         }
     }

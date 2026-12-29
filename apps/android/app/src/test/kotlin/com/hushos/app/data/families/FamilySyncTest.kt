@@ -223,15 +223,17 @@ class FamilySyncTest {
         assertTrue(store.write(draft, inFamily, key))
         assertTrue(store.write(draft.copy(text = "own text"), own, key))
         val opened = store.generation
+        val since = FamilyEnds.count.value
         family.notMember = true
         assertEquals(FamilyState.Wiped, phone.sync.sync(family.summary))
         assertNull(store.read(inFamily, key).draft)
         assertEquals("own text", store.read(own, key).draft?.text)
-        assertTrue(FamilyEnds.has(user, family.workspaceId.uppercase()) && !FamilyEnds.has(user, own.workspaceId))
+        assertTrue(FamilyEnds.ended(user, family.workspaceId.uppercase(), since) && !FamilyEnds.ended(user, own.workspaceId, since))
         assertFalse(store.write(draft, inFamily, key, opened))
         family.notMember = false
         accepted(phone)
-        assertFalse(FamilyEnds.has(user, family.workspaceId))
+        // What was open before stays closed; what opens now isn't.
+        assertTrue(FamilyEnds.ended(user, family.workspaceId, since) && !FamilyEnds.ended(user, family.workspaceId, FamilyEnds.count.value))
         assertTrue(store.write(draft, inFamily, key))
     }
 
@@ -244,6 +246,9 @@ class FamilySyncTest {
             com.hushos.core.TextFormat(com.hushos.core.TextEncoding.UTF8, com.hushos.core.LineEnding.LF, false), System.currentTimeMillis().toULong()),
         "mine", null, null), kept, phone.vault.unlockAccount()))
     private fun held(phone: FamilyFixture.Phone) = DraftStore.of(phone.vault.context).holds(kept, phone.vault.unlockAccount())
+
+    /* HushOS starts again: what only the process held of an end that isn't finished is gone. */
+    private fun startAgain() = (FamilyRecords::class.java.getDeclaredField("LEFT").apply { isAccessible = true }.get(null) as MutableMap<*, *>).clear()
 
     /*
      * HushOS is stopped before one step of a family's end, and starts again over the same disk. Fails if the family's record goes before
@@ -258,17 +263,19 @@ class FamilySyncTest {
             val phone = family.phone()
             accepted(phone)
             keep(phone)
+            val since = FamilyEnds.count.value
             phone.sync.step = { if (it == at || at == "fork") throw Stopped() }
             if (at == "fork") family.chain = listOf(family.r1, family.r2, family.r3Fork, family.r4Fork) else family.notMember = true
             org.junit.Assert.assertThrows(at, Stopped::class.java) { phone.sync.sync(family.summary) }
             assertNotNull(at, phone.records.read(family.member.id, family.groupId))
             assertEquals(at, at in listOf("end", "drafts", "fork"), held(phone))
             phone.vault.close()
+            startAgain()
             val next = family.phone(phone.folder)
             val state = next.sync.sync(family.summary)
             assertTrue("$at: $state", if (at == "fork") state is FamilyState.Fork else state == FamilyState.Wiped)
             assertFalse(at, held(next))
-            assertTrue(at, FamilyEnds.has(family.member.id, family.workspaceId))
+            assertTrue(at, FamilyEnds.ended(family.member.id, family.workspaceId, since))
             assertEquals(at, at == "fork", next.records.read(family.member.id, family.groupId) != null)
         }
     }
@@ -288,6 +295,7 @@ class FamilySyncTest {
             first.vault.close()
             val phone = family.phone(first.folder)
             val steps = mutableListOf<String>()
+            val since = FamilyEnds.count.value
             phone.sync.step = { steps.add(it) }
             val record = first.folder.walkTopDown().single { it.isFile && it.extension == "json" }
             when (answer) {
@@ -302,7 +310,7 @@ class FamilySyncTest {
             val state = phone.sync.sync(family.summary)
             if ("record" !in answer) assertTrue("$answer: $state", state is FamilyState.Failed && !state.removal)
             assertEquals(answer, emptyList<String>(), steps)
-            assertFalse(answer, FamilyEnds.has(family.member.id, family.workspaceId))
+            assertFalse(answer, FamilyEnds.ended(family.member.id, family.workspaceId, since))
             assertTrue(answer, held(phone))
             server.dropReply = null
             server.extraRoutes = plain
@@ -334,6 +342,7 @@ class FamilySyncTest {
             if (!stopped) assertTrue(phone.sync.sync(family.summary).let { it is FamilyState.Failed && it.removal })
             family.notMember = false
             phone.vault.close()
+            startAgain()
             val next = family.phone(phone.folder)
             assertTrue(next.sync.sync(family.summary) is FamilyState.Failed)
             assertTrue(held(next))
@@ -359,6 +368,7 @@ class FamilySyncTest {
         assertThrows(Stopped::class.java) { phone.sync.sync(family.summary) }
         family.notMember = false
         phone.vault.close()
+        startAgain()
         val next = family.phone(phone.folder)
         val note = phone.folder.walkTopDown().single { it.isFile && it.extension == "end" }
         assertTrue(note.setReadable(false))
@@ -397,6 +407,85 @@ class FamilySyncTest {
             server.extraRoutes = inner
             assertTrue("$letIn: $state", if (letIn) state is FamilyState.Accepted && asks > 1 else state == FamilyState.Wiped)
             assertEquals(letIn, phone.records.read(family.member.id, family.groupId) != null)
+        }
+    }
+
+    private fun draftsFolder(phone: FamilyFixture.Phone) = java.io.File(phone.vault.context.noBackupFilesDir, DraftStore.DIR).listFiles()!!.single { it.isDirectory }
+
+    /*
+     * Another vault of the app's finds the family's end while this check waits for its answer, and can't delete what is unsaved, or is
+     * stopped before it did; the server says they are in it again. Fails if the family opens over what is left, or if the next check takes
+     * what was written since.
+     */
+    @Test
+    fun anEndLeftUnfinishedWhileACheckAsksIsFinishedFirst() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val inner = server.extraRoutes!!
+        for (stuck in listOf(true, false)) {
+            val phone = family.phone()
+            accepted(phone)
+            keep(phone)
+            val folder = draftsFolder(phone)
+            var asks = 0
+            server.extraRoutes = { method, segments, query, body ->
+                inner(method, segments, query, body).also {
+                    if (segments.lastOrNull() == "rosters" && ++asks == 1) {
+                        phone.records.putEnd(family.member.id, family.groupId, listOf(family.workspaceId))
+                        if (stuck) assertTrue(folder.setWritable(false))
+                    }
+                }
+            }
+            val state = phone.sync.sync(family.summary)
+            server.extraRoutes = inner
+            if (stuck) {
+                assertTrue("$state", state is FamilyState.Failed && held(phone))
+                assertTrue(folder.setWritable(true))
+                accepted(phone)
+            } else assertTrue("$state", state is FamilyState.Accepted)
+            assertFalse(held(phone))
+            keep(phone)
+            accepted(phone)
+            assertTrue(held(phone))
+            assertTrue(DraftStore.deleteAll(phone.vault.context.noBackupFilesDir))
+        }
+    }
+
+    /*
+     * The phone deletes nothing of what is unsaved and won't write that it is still to go either, and by the next check they were let in
+     * again. Fails if the family opens over it while HushOS still runs, if it is never noted once the phone writes again, or if it is
+     * remembered into the next session, which would lose what is written there.
+     */
+    @Test
+    fun anEndThePhoneCantNoteIsRememberedWhileHushOSRuns() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        for (signedOut in listOf(false, true)) {
+            val phone = family.phone()
+            accepted(phone)
+            keep(phone)
+            val folder = draftsFolder(phone)
+            fun noted() = phone.folder.walkTopDown().any { it.isFile && it.extension == "end" }
+            family.notMember = true
+            assertTrue(folder.setWritable(false) && phone.folder.setWritable(false))
+            assertTrue(phone.sync.sync(family.summary).let { it is FamilyState.Failed && it.removal })
+            assertTrue(phone.folder.setWritable(true))
+            assertFalse(noted())
+            family.notMember = false
+            phone.vault.close()
+            if (signedOut) {
+                // The records' folder as every sign-out leaves it, another than this phone's: only what the process held is asked for.
+                FamilyRecords.deleteAll(java.io.File(phone.folder, "none"))
+                assertTrue(folder.setWritable(true))
+            }
+            val next = family.phone(phone.folder)
+            if (!signedOut) {
+                assertTrue(next.sync.sync(family.summary) is FamilyState.Failed)
+                assertTrue(held(next) && noted())
+                assertTrue(folder.setWritable(true))
+            }
+            accepted(next)
+            assertEquals(signedOut, held(next))
+            assertFalse(noted())
+            assertTrue(DraftStore.deleteAll(next.vault.context.noBackupFilesDir))
         }
     }
 
@@ -1128,8 +1217,9 @@ class FamilySyncTest {
         val copy = File(FamilyCopies.folder(cache, family.workspaceId)!!, "${family.fileId}/v1/Recipes.txt")
         now.vault.download(family.fileId, copy)
         // The old session's late not-member, wiped by its own sync.
+        val since = FamilyEnds.count.value
         assertThrows(FamilyRecords.Unsaved::class.java) { old.sync.wipe(family.groupId) }
-        assertFalse("the new session's editors were told", FamilyEnds.has(family.member.id, family.workspaceId))
+        assertFalse("the new session's editors were told", FamilyEnds.ended(family.member.id, family.workspaceId, since))
         assertTrue("the old session's wipe deleted the new session's copy", copy.exists())
         assertNotNull("the old session's wipe deleted the new session's record", now.records.read(family.member.id, family.groupId))
         assertNotNull(now.vault.item(family.rootId))

@@ -648,14 +648,14 @@ class SharedTextEditTest {
      * for first: what is kept comes from the phone, so no answer of the server's holds it, and one read at once would be open already.
      */
     private fun editHeld(file: com.hushos.app.data.vault.Opened): () -> Unit {
-        val lane = DriveViewModel::class.java.getDeclaredField("draftLane").apply { isAccessible = true }.get(model) as com.hushos.app.data.editor.DraftLane
         val read = kotlinx.coroutines.CompletableDeferred<Unit>()
-        lane.turn(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)) { read.await() }
+        lane().turn(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)) { read.await() }
         model.editImage(file)
         assertEquals(com.hushos.app.ui.viewers.ImageEdit.Phase.Loading, model.imageEdit!!.phase)
         return { read.complete(Unit) }
     }
 
+    private fun lane() = DriveViewModel::class.java.getDeclaredField("draftLane").apply { isAccessible = true }.get(model) as com.hushos.app.data.editor.DraftLane
     private val drafts get() = com.hushos.app.data.editor.DraftStore.of(RuntimeEnvironment.getApplication())
     private fun vault() = DriveViewModel::class.java.getDeclaredField("vault").apply { isAccessible = true }.get(model) as com.hushos.app.data.vault.Vault
     private fun listed(file: String): com.hushos.app.data.vault.Opened {
@@ -757,20 +757,14 @@ class SharedTextEditTest {
         } finally { answer.countDown(); server.beforeAnswer = null; AppLock.forget() }
     }
 
-    /* A family these folders are of ended, as its sync acts on it whoever found it; and is over with again as the test ends. */
+    /* A family these folders are of ended, as its sync acts on it whoever found it. */
     private fun ended(workspaces: Set<String>) {
         val user = vault().api.session.userId
-        FamilyEnds.over(user, workspaces)
         assertTrue(vault().removeDrafts(drafts, workspaces))
         FamilyEnds.post(user, workspaces)
-        overAgain.add { FamilyEnds.over(user, workspaces) }
     }
-    private val overAgain = mutableListOf<() -> Unit>()
 
-    @After
-    fun overAgain() = overAgain.forEach { it() }
-
-    private fun hasEnded(file: com.hushos.app.data.vault.Opened) = FamilyEnds.has(vault().api.session.userId, file.node.workspaceId)
+    private fun hasEnded(file: com.hushos.app.data.vault.Opened, since: Long) = FamilyEnds.ended(vault().api.session.userId, file.node.workspaceId, since)
 
     /* The family Maya is in, accepted by another process of this phone when `before`: the model hasn't seen it, but its record is here. */
     private fun family(before: Boolean = false): FamilyFixture = FamilyFixture(server).also { family ->
@@ -798,8 +792,8 @@ class SharedTextEditTest {
     private fun awaits(file: com.hushos.app.data.vault.Opened): Any {
         keepPictureOf(file)
         val session = vault().api.session
-        val at = resume.type.declaredConstructors.first { it.parameterCount == 5 }.apply { isAccessible = true }
-            .newInstance("${session.userId.lowercase()} ${session.origin}", file.id, file.node.workspaceId, true, true)
+        val at = resume.type.declaredConstructors.first { it.parameterCount == 6 }.apply { isAccessible = true }
+            .newInstance("${session.userId.lowercase()} ${session.origin}", file.id, file.node.workspaceId, true, true, FamilyEnds.count.value)
         resume.set(model, at)
         return at
     }
@@ -811,6 +805,7 @@ class SharedTextEditTest {
      */
     @Test
     fun aFamilyThatCantBeCheckedKeepsWhatIsUnsaved() {
+        val since = FamilyEnds.count.value
         val family = family()
         model.refresh(family.rootId)
         eventually("the family's file is listed") { model.state.value.folders[family.rootId]?.isNotEmpty() == true }
@@ -834,7 +829,7 @@ class SharedTextEditTest {
                 }
             }
             val state = check(family)
-            assertTrue("$answer: $state", state is FamilyState.Failed && !state.removal && !hasEnded(file) && state.transient == (answer != "refused"))
+            assertTrue("$answer: $state", state is FamilyState.Failed && !state.removal && !hasEnded(file, since) && state.transient == (answer != "refused"))
             repeat(10) { main(); Thread.sleep(10) }
             assertTrue(answer, model.textEdit === editor && editor.buffer.endsWith(", and mine"))
             assertTrue(answer, resume.get(model) === at)
@@ -872,6 +867,32 @@ class SharedTextEditTest {
     }
 
     /*
+     * A family's text is open with the family's first check on its way, or failed. Fails if the line that access couldn't be checked shows
+     * while nothing has failed, if it never shows for a check that takes long, or if it waits though one has failed.
+     */
+    @Test
+    fun theLineThatNothingCanBeSavedWaitsForACheckToFail() {
+        val family = family(before = true)
+        val file = other().let { it.families.sync(family.summary); it.listChildren(family.rootId).single { row -> row.id == family.fileId } }
+        fun shown(): () -> Boolean {
+            var said = false
+            Robolectric.buildActivity(ComponentActivity::class.java).setup().get().setContent { said = com.hushos.app.ui.unsureSaid(model, file, true) }
+            repeat(5) { main() }
+            return { said }
+        }
+        val waits = shown()
+        assertFalse(waits())
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(com.hushos.app.ui.UNSURE_AFTER_MS - 1_000))
+        assertFalse(waits())
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(2_000))
+        // Drawn by the next frame.
+        eventually("it is never said") { waits() }
+        server.dropReply = { _, path -> path.endsWith("/rosters") }
+        assertTrue(check(family) is FamilyState.Failed)
+        assertTrue("a failed check waits too", shown()())
+    }
+
+    /*
      * Edit was tapped, or a picture is still being read, as a family is let go of on the screens without having ended. Fails if the picture
      * goes from the phone, or if an editor opens over a family that isn't accepted.
      */
@@ -881,10 +902,16 @@ class SharedTextEditTest {
         val file = listed(server.file(server.root, "boats.jpg", java.io.File("../../../e2e/fixtures/images/edit/details/camera.jpg").readBytes()))
         val workspaces = setOf(file.node.workspaceId)
         keepPictureOf(file)
+        // Still looking whether a picture is kept, however fast the phone is: one that has looked is an open editor, below.
+        val looks = kotlinx.coroutines.CompletableDeferred<Unit>()
+        lane().turn(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)) { looks.await() }
         model.startEditing(file)
+        assertEquals("open before it was looked", null, model.imageEdit)
         model.closeArchiveIn(workspaces, emptySet())
+        looks.complete(Unit)
         repeat(20) { main(); Thread.sleep(20) }
-        assertTrue(model.imageEdit == null && vault().holdsPicture(drafts, file))
+        assertEquals("an editor opened", null, model.imageEdit)
+        assertTrue("the picture is gone", vault().holdsPicture(drafts, file))
         val read = editHeld(file)
         model.closeArchiveIn(workspaces, emptySet())
         read()
@@ -900,12 +927,13 @@ class SharedTextEditTest {
         val family = family(before = first)
         val file = other().let { it.families.sync(family.summary); it.listChildren(family.rootId).single { row -> row.id == family.fileId } }
         awaits(file)
+        val since = FamilyEnds.count.value
         // As a check that failed for now, or a file that couldn't be found, leaves it: only what is kept says there was something.
         if (!named) resume.set(model, null)
         end(family)
         val state = check(family)
         assertTrue("$state", state is FamilyState.Fork || state is FamilyState.Failed && state.removal)
-        assertTrue(hasEnded(file) && !vault().holdsPicture(drafts, file))
+        assertTrue(hasEnded(file, since) && !vault().holdsPicture(drafts, file))
         eventually("it still comes back") { resume.get(model) == null }
     }
 
@@ -925,10 +953,10 @@ class SharedTextEditTest {
 
     /*
      * A job of the app's, with a vault of its own, finds that the family ended while its file is open in the text editor, with a write of
-     * it still to come. Fails if the editor stays until the screens check the family themselves, or if what was typed is kept once more.
+     * it still to come; and they may be let in again before the screens look. Fails if the editor stays until the screens check the family
+     * themselves, or for good; if what was typed is kept once more; or if one opened since is closed too.
      */
-    @Test
-    fun anEndAnotherVaultFindsClosesTheEditor() {
+    private fun endedElsewhere(letIn: Boolean) {
         val family = family()
         model.refresh(family.rootId)
         eventually("the family's file is listed") { model.state.value.folders[family.rootId]?.isNotEmpty() == true }
@@ -944,11 +972,27 @@ class SharedTextEditTest {
         family.notMember = true
         assertEquals(FamilyState.Wiped, other().families.sync(family.summary))
         assertFalse(vault().holdsDraft(drafts, file.node.workspaceId, file.id, picture = false))
+        if (letIn) {
+            family.notMember = false
+            assertTrue(other().families.sync(family.summary) is FamilyState.Accepted)
+        }
         editor.markEdited()
         eventually("the editor is still there") { model.textEdit == null }
         repeat(30) { main(); Thread.sleep(100) }
         assertFalse(vault().holdsDraft(drafts, file.node.workspaceId, file.id, picture = false))
+        if (!letIn) return
+        model.edit(file)
+        val again = model.textEdit!!
+        com.hushos.app.data.families.FamilyEnds.post(file.node.workspaceId, listOf(file.node.workspaceId))
+        repeat(10) { main(); Thread.sleep(20) }
+        assertTrue(model.textEdit === again)
     }
+
+    @Test
+    fun anEndAnotherVaultFindsClosesTheEditor() = endedElsewhere(letIn = false)
+
+    @Test
+    fun anEndBeforeBeingLetInAgainClosesTheEditor() = endedElsewhere(letIn = true)
 
     /*
      * The same at the first check after the lock, from the device's own record: the note of the removal, or the core, can't be written.
@@ -964,7 +1008,7 @@ class SharedTextEditTest {
 
     /*
      * A text's file can't be found after the lock. Fails if nothing says that what was typed is still here, or if that is said once it went
-     * with its family.
+     * with its family, or once the family ended with it still to be deleted, while the phone was asked whether it is here.
      */
     @Test
     fun aTextWhoseFileIsGoneIsSaidToBeKeptOnlyWhileItIs() {
@@ -973,8 +1017,9 @@ class SharedTextEditTest {
         val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
         try {
             assertTrue(AppLock.turnOn(app, com.hushos.app.data.drive.Shared.session(app)!!, name, key))
-            for (gone in listOf(false, true)) {
-                val file = listed(server.file(server.root, "t$gone.txt", "theirs".toByteArray()))
+            for (how in listOf("stays", "gone", "ends")) {
+                val gone = how == "gone"
+                val file = listed(server.file(server.root, "t$how.txt", "theirs".toByteArray()))
                 model.edit(file)
                 val editor = model.textEdit!!
                 eventually("the text is open") { editor.phase == TextEdit.Phase.Editing }
@@ -985,21 +1030,29 @@ class SharedTextEditTest {
                 freshMirror()
                 server.drop(file.id)
                 val answer = java.util.concurrent.CountDownLatch(1)
+                val looks = kotlinx.coroutines.CompletableDeferred<Unit>()
                 server.beforeAnswer = { _, _ -> answer.await(20, java.util.concurrent.TimeUnit.SECONDS) }
                 try {
                     assertTrue(AppLock.unlock(app, name, key))
                     eventually("open") { model.state.value.gate == Gate.SIGNED_IN }
+                    if (how == "ends") lane().turn(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)) { looks.await() }
                     assertTrue(vault().holdsDraft(drafts, file.node.workspaceId, file.id, picture = false))
                     assertTrue(resume.get(model) != null)
                     if (gone) vault().removeDrafts(drafts, listOf(file.node.workspaceId))
                 } finally { answer.countDown(); server.beforeAnswer = null }
                 eventually("it is still looked for") { resume.get(model) == null }
+                if (how == "ends") {
+                    main()
+                    FamilyEnds.post(vault().api.session.userId, listOf(file.node.workspaceId))
+                    repeat(5) { main(); Thread.sleep(20) }
+                    looks.complete(Unit)
+                }
                 repeat(20) { main(); Thread.sleep(20) }
                 val said = model.state.value.notice?.text.orEmpty()
-                assertEquals(said, !gone, "Your unsaved changes stay on this phone" in said)
+                assertEquals(said, how == "stays", "Your unsaved changes stay on this phone" in said)
                 assertEquals(null, model.textEdit)
                 // Its family ends with that still on the screen: it isn't so any more.
-                if (!gone) {
+                if (how == "stays") {
                     ended(setOf(file.node.workspaceId))
                     eventually("it is still said") { model.state.value.notice?.text.orEmpty().let { "Your unsaved changes stay" !in it } }
                 }

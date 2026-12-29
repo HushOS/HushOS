@@ -267,21 +267,22 @@ final class DriveStore {
         // A draft still offered is unsaved text too.
         // And one that came back after the app lock and is still being read.
         let comes = resumeEditor.map { $0.ref == work.target.ref && $0.unsaved } ?? false
-        return editAccess(file: work.target, grant: work.grant, unsaved: comes || work.state.map { $0.edited || $0.draft != nil } ?? false, saving: saving)
+        return editAccess(file: work.target, grant: work.grant, unsaved: comes || work.state.map { $0.edited || $0.draft != nil } ?? false, ends: work.ends, saving: saving)
     }
 
     /* The same for the image editor's held work. */
     func imageAccess(_ work: ImageEditorWork, saving: Bool = false) -> EditAccess {
-        editAccess(file: work.target, grant: work.grant, unsaved: work.state?.unsaved ?? false, saving: saving)
+        editAccess(file: work.target, grant: work.grant, unsaved: work.state?.unsaved ?? false, ends: work.ends, saving: saving)
     }
 
-    /* `saving`: a save that is on its way asks. */
-    func editAccess(file: Opened, grant: String?, unsaved: Bool, saving: Bool = false) -> EditAccess {
-        if isFamily(file), saving {
-            let area = familyArea(workspace: file.node.workspaceId)
-            return .familyWhileSaving(removed: familyEnded(file.ref), accepted: area != nil, write: area?.write)
+    /* `ends`: as the editor opened (`FamilyEnds.count`). `saving`: a save that is on its way asks. */
+    func editAccess(file: Opened, grant: String?, unsaved: Bool, ends: Int, saving: Bool = false) -> EditAccess {
+        if isFamily(file) {
+            let workspace = file.node.workspaceId
+            let (removed, stands) = (vault.familyEnded(workspace, since: ends), familyStands(workspace: workspace))
+            if saving { return .familyWhileSaving(removed: removed, accepted: stands, write: familyArea(workspace: workspace)?.write) }
+            return .family(removed: removed, write: stands ? familyWrite(workspace: workspace) : nil)
         }
-        if isFamily(file) { return .family(removed: familyEnded(file.ref), write: familyWrite(workspace: file.node.workspaceId)) }
         guard let own = myWorkspace else { return .uncertain }
         if own.lowercased() == file.node.workspaceId.lowercased() { return .allowed }
         let listing = sharesListed ? mounts.map { EditAccess.Grant(id: $0.share.id, role: $0.share.role, opened: $0.root != nil) } : nil
@@ -308,6 +309,11 @@ final class DriveStore {
         return nil
     }
 
+    /* Nothing said yet whether the open editor's file may be changed: its family's first check is still on its way. */
+    func accessAwaited(_ file: Opened) -> Bool {
+        isFamily(file) && familyAreaGroups[file.node.workspaceId.lowercased()].flatMap { familyStates[$0] } == nil
+    }
+
     /* Access to the open editor's file couldn't be confirmed: asked again (its family's check, or the shares' listing). */
     func recheckEditorAccess(_ file: Opened) async {
         if let family = family(of: file) { await refreshFamily(family) } else { await refreshMounts() }
@@ -322,7 +328,7 @@ final class DriveStore {
      * A family's removal, or a share that ended with nothing unsaved: the held work goes now, on screen or parked, and an
      * editor on screen ends. Checked against the editing target itself, whichever page a viewer shows.
      */
-    private func checkEditorWork() {
+    func checkEditorWork() {
         if let (image, presented) = imageWork.check(access: { [unowned self] _, work in imageAccess(work) }) {
             image.box.forget()
             if presented { imageEditorAccessEnded += 1 } else { editorClosed() }
@@ -354,24 +360,24 @@ final class DriveStore {
         work.state?.draft.drop { await vault.removePicture(of: file) }
     }
 
-    /* The image editor of `file` went before its picture was open. `taken`: what the lock left of it. */
-    func leftUnopened(_ file: Opened, _ taken: KeptEditor?) {
-        KeptEditor.left(&resumeEditor, taken, of: file.ref, ended: familyEnded)
+    /* The image editor went before its picture was open. `taken`: what the lock left of it. */
+    func leftUnopened(_ taken: KeptEditor?) {
+        KeptEditor.left(&resumeEditor, taken, ended: familyEnded)
     }
 
-    /* Its family ended (`FamilySync.end`), which alone takes unsaved changes: refused, or not checked for now, they stay and no save goes. */
-    func familyEnded(_ file: NodeRef) -> Bool { vault.familyEnds.has(file.workspaceId) }
+    /* Its file's family ended since it opened (`FamilySync.end`), which alone takes unsaved changes: refused, or not checked for now, they stay and no save goes. */
+    func familyEnded(_ editor: KeptEditor) -> Bool { vault.familyEnded(editor.ref.workspaceId, since: editor.ends) }
 
     /* A family ended, whoever found it: what was unsaved in its folders went with it (`FamilySync.end`), and here the editors go. */
     func followEnds() {
         KeptEditor.follow(&resumeEditor, ended: familyEnded)
         KeptEditor.follow(&keptAtLock, ended: familyEnded)
-        if let said = keptSaid, familyEnded(said) { NoticeCenter.shared.settled("unsaved \(said.nodeId)") }
+        if let said = keptSaid, familyEnded(said) { NoticeCenter.shared.settled("unsaved \(said.ref.nodeId)") }
         checkEditorWork()
     }
 
-    /* The file of the last editor said to have its unsaved changes here. */
-    @ObservationIgnored private var keptSaid: NodeRef?
+    /* The last editor said to have its unsaved changes here. */
+    @ObservationIgnored private var keptSaid: KeptEditor?
 
     /* An editor that doesn't open again now: `words` say that what it had unsaved comes back, while it is there and no longer; `otherwise`, that it isn't. */
     func sayKept(_ editor: KeptEditor, _ words: String, otherwise: String? = nil) {
@@ -380,8 +386,8 @@ final class DriveStore {
         Task {
             let here = await DraftLane.read { await vault.holdsDraft(at: editor.ref, picture: editor.image) }
             guard vault === self.vault else { return }
-            guard here, !familyEnded(editor.ref) else { return otherwise.map { notify($0) } ?? () }
-            keptSaid = editor.ref
+            guard here, !familyEnded(editor) else { return otherwise.map { notify($0) } ?? () }
+            keptSaid = editor
             NoticeCenter.shared.show(words, untilRead: true, trueUntil: TrueUntil("unsaved \(editor.ref.nodeId)"))
         }
     }
@@ -554,6 +560,8 @@ final class DriveStore {
     @ObservationIgnored var familyCheckedAt: [String: Date] = [:]
     /* The session's family sync this store listens to (attachFamilies): detached when the session ends or is replaced. */
     @ObservationIgnored weak var listenedFamilies: FamilySync?
+    /* Moves as the sync's own answer to which families stand does (`FamilyStanding`), whatever the screens show of them. */
+    var familyStandings = 0
     /* What this session's repairs of a folder's list of shares left off, told to the manager whose device did it (attachFamilies). */
     @ObservationIgnored var sharesEndingListener: NSObjectProtocol?
     /*

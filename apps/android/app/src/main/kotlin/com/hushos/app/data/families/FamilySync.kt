@@ -491,7 +491,6 @@ class FamilySync(
             return FamilyState.Waiting
         }
         return try {
-            finishEnd(groupId)
             vault.prepareLedger()
             var reset = false
             repeat(2) {
@@ -603,7 +602,6 @@ class FamilySync(
     private fun acceptedNow(groupId: String) {
         if (vault.closed) return
         vault.familyState.checkEnded(groupId, ok = true)
-        FamilyEnds.over(vault.api.session.userId, everyArea(groupId))
         val user = vault.api.session.userId
         if (groupId.lowercase() !in vault.familyState.leaving) KeptRemovals.clearLeaving(vault.context, user, groupId)
         val gone = unlisted.remove(groupId).orEmpty()
@@ -698,7 +696,8 @@ class FamilySync(
      * forked. The one place that acts on it, whoever found the end: what is unsaved in its folders goes, those only the device record
      * knows included, then the screens are told which folders they were (FamilyEnds). First of all that goes: a stop anywhere later
      * leaves the family's record, and the next check does the rest. False when something stayed, which is no finished end either: it is
-     * noted on the disk until then, and the next check finishes it before it asks the server anything (`finishEnd`).
+     * noted on the disk until then, or held by the process where the phone won't write that either, and the next check finishes it
+     * before it asks the server anything (`finishEnd`).
      * A member list that is refused is no end: the core's refusal doesn't say whether it is forged, older, or in a form this version
      * can't read. Nor is a check that only failed for now.
      */
@@ -706,6 +705,8 @@ class FamilySync(
         // Another session's phone now: what is unsaved, and the editors open, are none of this one's. Its own check finds the end.
         if (vault.closed) return false
         step?.invoke("end")
+        // With what an earlier one left.
+        val workspaces = (workspaces + runCatching { records.readEnd(userId, groupId) }.getOrNull().orEmpty()).distinctBy { it.lowercase() }
         if (workspaces.isNotEmpty()) runCatching { records.putEnd(userId, groupId, workspaces) }
         step?.invoke("drafts")
         // Still noted, the next check would take what is unsaved by then.
@@ -774,6 +775,8 @@ class FamilySync(
     internal fun accept(groupId: String): Acceptance {
         var overtaken = 0
         while (true) {
+            // Each time: the end that made this ask again may not be finished.
+            finishEnd(groupId)
             // Before anything is read or asked: an end another vault or job finds from here on is newer than what this check will hear.
             val drafts = DraftStore.of(vault.context)
             val asked = drafts.generation
