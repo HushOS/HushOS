@@ -1,0 +1,25 @@
+packages/db/test/helpers.ts
+  s_4677cab5ae2f49::t_6349a383b5c386 1,309-311,314,317-318,328,346
+packages/db/src/rotations.version2.test.ts
+  s_4677cab5ae2f49::t_a8f654b934651c 3,687,713-718,732,878,894-895,898
+apps/web/src/lib/families/upgrade.db.test.ts
+  s_4677cab5ae2f49::t_ccdf15f360702e 354,903
+packages/db/test/history-device.ts
+  s_4677cab5ae2f49::t_83aa6650f07c6f 3-8,22,256-259,292,423-426,435-438,440,452,460-479
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "92bab52afe9faeea30bd526a23ff9e8131d8e27b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
