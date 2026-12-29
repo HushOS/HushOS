@@ -1598,7 +1598,7 @@ What each Polar status means for a personal plan:
 #### The grace days
 
 - They stretch a period that ran out (a renewal that is late while Polar retries), not a payment that has lapsed.
-- Once they are over too, the plan gives nothing, whatever Polar calls it. It stays the current plan with Polar's status, and gives its storage again from the reconcile that sees a new period.
+- Once they are over too, the plan gives nothing, whatever Polar calls it. With no other live plan it stays the current one, with Polar's status, so choosing a plan switches it and never sells a second beside it. It gives its storage again from the reconcile that sees a new period.
 - Polar's Failed payments page says a renewal starts the next period before it charges (read 30 December 2026). So a `past_due` plan has its storage for the whole new period while Polar retries, and the grace days matter only where Polar renews late. Neither has been seen in the sandbox.
 - That matches the terms ("If payment still fails, the plan ends and your allowance returns to the free tier").
 - From the person's side, an `unpaid` plan has ended, though Polar may still take the payment.

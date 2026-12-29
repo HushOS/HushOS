@@ -359,9 +359,11 @@ export async function applyCustomerState(input: {
 }
 
 /*
- * The current subscription: the live one; failing that, one Polar still holds that
- * gives nothing (unpaid, incomplete, paused), so the page can say why; failing that,
- * the most recently updated.
+ * The current subscription: the live one, and of several one that gives storage now over one
+ * whose period and grace days are over, which is current only where nothing else is live, so
+ * that a checkout switches it and never sells a second plan beside it; failing that, one Polar
+ * still holds that gives nothing (unpaid, incomplete, paused), so the page can say why; failing
+ * that, the most recently updated.
  */
 export async function getBillingSummary(userId: string) {
     const [customer] = await db
@@ -375,6 +377,7 @@ export async function getBillingSummary(userId: string) {
         .orderBy(
             sql`${billingSubscriptions.endedAt} is not null`,
             notInArray(billingSubscriptions.status, [...LIVE_STATUSES]),
+            sql`not exists (select 1 from ${storageEntitlements} where ${storageEntitlements.sourceReference} = ${billingSubscriptions.id} and ${storageEntitlements.revokedAt} is null and ${storageEntitlements.expiresAt} > ${new Date().toISOString()}::timestamptz)`,
             sql`${billingSubscriptions.updatedAt} desc`,
         )
         .limit(1);

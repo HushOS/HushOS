@@ -581,6 +581,35 @@ describe('a personal plan Polar calls live whose period and grace days are over'
         },
     );
 
+    test.each([
+        [
+            'first',
+            (gone: billing.SubscriptionSnapshot, paid: billing.SubscriptionSnapshot) => [
+                gone,
+                paid,
+            ],
+        ],
+        [
+            'last',
+            (gone: billing.SubscriptionSnapshot, paid: billing.SubscriptionSnapshot) => [
+                paid,
+                gone,
+            ],
+        ],
+    ])(
+        'the plan that gives storage is the current one beside it (%s in the answer), and it is once nothing else is live',
+        async (_, answer) => {
+            const { userId } = await createTestAccount();
+            const paid = subscription({ id: 'sub_paid' });
+            const current = async () => (await billing.getBillingSummary(userId)).subscription?.id;
+            await apply(userId, answer(over(), paid));
+            expect(await current()).toBe('sub_paid');
+            // Still live at Polar, so a checkout must see it, over one that lapsed.
+            await apply(userId, answer(over(), { ...paid, status: 'unpaid' }));
+            expect(await current()).toBe('sub_1');
+        },
+    );
+
     test('space it gave ends with the state that says so, and paying brings it back at once', async () => {
         const { userId, workspaceId } = await createTestAccount();
         await apply(userId, [subscription()]);

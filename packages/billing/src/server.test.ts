@@ -1536,6 +1536,43 @@ describe('reconcileCustomer', () => {
         );
     });
 
+    test.each([
+        ['made first', ['sub_over', 'sub_paid']],
+        ['made last', ['sub_paid', 'sub_over']],
+    ])(
+        'a cancel ends the plan that gives storage, not one beside it whose period and grace days are over (%s)',
+        async (_, ids) => {
+            const { userId } = await createTestAccount();
+            for (const id of ids)
+                subscribe(userId, {
+                    id,
+                    ...(id === 'sub_over' && {
+                        current_period_end: new Date(Date.now() - 4 * DAY).toISOString(),
+                    }),
+                });
+            await billing.reconcileCustomer(userId);
+            await billing.cancelAtPeriodEnd(
+                { id: userId, name: 'Test', email: 'x@hushos.test' },
+                {},
+            );
+            expect(polar.subscriptions.get('sub_paid')?.cancel_at_period_end).toBe(true);
+            expect(polar.subscriptions.get('sub_over')?.cancel_at_period_end).toBe(false);
+        },
+    );
+
+    test('a plan whose period and grace days are over is switched by a checkout, never joined by a second', async () => {
+        const { userId } = await createTestAccount();
+        const sub = subscribe(userId, {
+            id: 'sub_over',
+            current_period_end: new Date(Date.now() - 4 * DAY).toISOString(),
+        });
+        await billing.reconcileCustomer(userId);
+        const checkouts = polar.checkouts.length;
+        await billing.startCheckout({ id: userId, name: 'Test', email: 'x@hushos.test' }, MAX);
+        expect(sub.product_id).toBe(MAX);
+        expect(polar.checkouts).toHaveLength(checkouts);
+    });
+
     test('revokes the allowance when the subscription has ended', async () => {
         const { userId } = await createTestAccount();
         const sub = subscribe(userId, { id: 'sub_c' });
