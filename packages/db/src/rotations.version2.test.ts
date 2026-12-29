@@ -4,11 +4,13 @@ import { checkedHistoryListV2, openHistoryEntry } from '@hushos/crypto/history';
 import { packRecordSignature, readRecordSignature } from '@hushos/crypto/record-signature';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { deletesAccount } from '../test/accounts';
 import {
     closeDatabase,
     createTestFamily,
     deleteTestAccount,
     holdOwnWorkspace,
+    insertLegacyShare,
     resetDatabase,
     setTestAdmin,
     unchecked,
@@ -44,13 +46,17 @@ import {
     wholeSignatures,
     writtenInVersion2,
 } from '../test/writing';
+import { cleanupExpired } from './auth';
 import { db } from './client';
+import { SHARE_ENVELOPE_BYTES } from './drive';
+import { formerWriters } from './former-writers';
 import { cleanupHalves } from './halves';
 import { pastPage, type RingInput } from './history';
 import { checkedList, RequestHalves, signingAccount } from './record-signatures';
 import { createReport } from './reports';
 import * as rotations from './rotations';
 import {
+    driveFormerSealers,
     driveNodes,
     driveOriginDrops,
     driveReportItems,
@@ -905,5 +911,60 @@ describe('the list that ends a past key', () => {
         const [after] = await entriesOf(start.id);
         expect([after!.listed, after!.signature]).toEqual([closed!.listed, closed!.signature]);
         expect(await reads(family, last.now, manager.userId)).toBeInstanceOf(Uint8Array);
+    });
+
+    test('and every record are told of with their signers’ keys once those are gone, and hold', async () => {
+        const start = await family.file(top);
+        await older(family, start, carol.userId);
+        for (const each of [manager, carol, dan]) await onSigningVersion3(each.userId);
+        await writtenInVersion2(start.id, { userId: carol.userId });
+        const run = await change(family, top, dan.userId);
+        const above = await run.send(top, area);
+        const once = await run.send(start, above.now, signs(family, start, dan.userId));
+        expect([once.status, await run.finish()]).toEqual(['ok', true]);
+        const gone = [carol.userId, dan.userId].sort();
+        for (const id of gone) expect(await deletesAccount(id)).toBe(true);
+        const ask = async (who = manager) => {
+            // Past the day in which the weekly job leaves them alone.
+            await db.update(driveFormerSealers).set({ createdAt: sql`now() - interval '8 days'` });
+            await stillWholeLater();
+            await cleanupExpired();
+            const people = await formerWriters({
+                userId: who.userId,
+                workspaceId: family.workspaceId,
+                nodeIds: [start.id],
+                versionIds: [],
+                pastKeys: true,
+            });
+            return people.map(({ id }) => id);
+        };
+        for (const record of await recordsOf(start))
+            expect(record).toMatchObject({ signer: dan.userId, writer: carol.userId });
+        expect(await ask()).toEqual(gone);
+
+        // Locked again by somebody else, only the list still names who did it before.
+        const next = await change(family, above.now, manager.userId);
+        const above2 = await next.send(above.now, area);
+        const last = await next.send(once.now, above2.now);
+        expect(last.status).toBe('ok');
+        expect(await ask()).toEqual(gone);
+        expect(await next.finish()).toBe(true);
+        for (const record of await recordsOf(start))
+            expect(record).toMatchObject({ signer: manager.userId, writer: carol.userId });
+        expect((await entriesOf(start.id))[0]!.signerId).toBe(dan.userId);
+        expect(await ask()).toEqual(gone);
+        // Somebody from outside is told of the list as well, and not by what is kept for the manager.
+        const editor = await account();
+        await insertLegacyShare({
+            workspaceId: family.workspaceId,
+            nodeId: start.id,
+            granterUserId: manager.userId,
+            granteeUserId: editor.userId,
+            role: 'editor',
+            keyEpoch: last.now.epoch,
+            shareEnvelope: randomBytes(SHARE_ENVELOPE_BYTES),
+        });
+        expect(await ask(editor)).toEqual(gone);
+        expect(await reads(family, last.now, dan.userId)).toBeInstanceOf(Uint8Array);
     });
 });

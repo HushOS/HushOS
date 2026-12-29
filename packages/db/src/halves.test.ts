@@ -44,6 +44,14 @@ test('every column with a record’s signature is one the clean-up reads', async
     expect(SIGNATURE_COLUMNS.filter(({ signer }) => !signer).map(nameOf)).toEqual([
         'drive_uploads.name_signature',
     ]);
+    // Each by the column that names them: who wrote it, or who locked it again.
+    for (const { signature, signer } of SIGNATURE_COLUMNS)
+        if (signer)
+            expect(signer.name).toBe(
+                signature.name === 'previous_rekey_signature'
+                    ? 'previous_rekeyer'
+                    : signature.name.replace(/(rekey_)?signature$/, 'signer'),
+            );
 });
 
 /* A drive on version 3 keys with a root; `folder` makes one in it and gives its signature's half. */
