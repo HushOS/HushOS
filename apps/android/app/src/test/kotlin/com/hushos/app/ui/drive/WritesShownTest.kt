@@ -95,8 +95,11 @@ class WritesShownTest {
         }
     }
 
-    private fun names(folder: String) = model.state.value.folders[folder].orEmpty().map { it.name }
-    private fun pending(folder: String) = model.state.value.pendingIn(folder).map { it.name }
+    // Of one state: a row may go from the one to the other between two reads of the model's.
+    private fun DriveState.names(folder: String) = folders[folder].orEmpty().map { it.name }
+    private fun DriveState.pending(folder: String) = pendingIn(folder).map { it.name }
+    private fun names(folder: String) = model.state.value.names(folder)
+    private fun pending(folder: String) = model.state.value.pending(folder)
     private fun marks() = ShadowLog.getLogsForTag("HushOS.write").map { it.msg.substringBefore(' ') }
 
     /*
@@ -190,7 +193,7 @@ class WritesShownTest {
             Thread.sleep(20)
         }
         val before = server.requests.size
-        eventually("Trips drawn with the file") { "Notes.txt" in names(trips) && pending(trips).isEmpty() }
+        eventually("Trips drawn with the file") { model.state.value.let { "Notes.txt" in it.names(trips) && it.pending(trips).isEmpty() } }
         repeat(25) { main(); Thread.sleep(20) }
         val pulls = server.requests.drop(before).count { it.startsWith("GET") && it.contains("/changes") }
         assertEquals("the feed pulled once, no folder refreshed by itself", 1, pulls)
@@ -257,7 +260,7 @@ class WritesShownTest {
             held.countDown()
             server.beforeAnswer = null
         }
-        eventually("Trips drawn with the file, its row gone") { "Notes.txt" in names(trips) && pending(trips).isEmpty() }
+        eventually("Trips drawn with the file, its row gone") { model.state.value.let { "Notes.txt" in it.names(trips) && it.pending(trips).isEmpty() } }
     }
 
     /*
@@ -296,7 +299,7 @@ class WritesShownTest {
         down.set(false)
         server.beforeAnswer = null
         model.refresh(trips)
-        eventually("Trips drawn with the file, its row gone") { "Notes.txt" in names(trips) && pending(trips).isEmpty() }
+        eventually("Trips drawn with the file, its row gone") { model.state.value.let { "Notes.txt" in it.names(trips) && it.pending(trips).isEmpty() } }
     }
 
     /*
@@ -449,8 +452,8 @@ class WritesShownTest {
         land(job)
         server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) throw java.io.IOException("dropped") }
         eventually("Trips shows the file, its row gone") {
-            assertEquals(listOf("Notes.txt"), pending(trips) + names(trips))
-            "Notes.txt" in names(trips) && model.state.value.adding.isEmpty()
+            assertEquals(listOf("Notes.txt"), model.state.value.let { it.pending(trips) + it.names(trips) })
+            model.state.value.let { "Notes.txt" in it.names(trips) && it.adding.isEmpty() }
         }
     }
 
@@ -498,13 +501,13 @@ class WritesShownTest {
         val held = CountDownLatch(1)
         server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) held.await(30, TimeUnit.SECONDS) }
         try {
-            eventually("drawn though first seen landed") { pending(trips) == listOf("Notes.txt") && model.state.value.adding.single().node != null }
+            eventually("drawn though first seen landed") { model.state.value.let { it.pending(trips) == listOf("Notes.txt") && it.adding.single().node != null } }
             assertEquals("the node it landed as", trips, server.node(model.state.value.adding.single().node!!).parentId)
         } finally {
             held.countDown()
             server.beforeAnswer = null
         }
-        eventually("Trips shows the file, its row gone") { "Notes.txt" in names(trips) && model.state.value.adding.isEmpty() }
+        eventually("Trips shows the file, its row gone") { model.state.value.let { "Notes.txt" in it.names(trips) && it.adding.isEmpty() } }
     }
 
     /*
@@ -520,7 +523,7 @@ class WritesShownTest {
         repeat(50) { main(); Thread.sleep(20) }
         assertEquals(listOf("Notes.txt"), pending(elsewhere))
         model.refresh(elsewhere)
-        eventually("Elsewhere shows the file, its row gone") { "Notes.txt" in names(elsewhere) && model.state.value.adding.isEmpty() }
+        eventually("Elsewhere shows the file, its row gone") { model.state.value.let { "Notes.txt" in it.names(elsewhere) && it.adding.isEmpty() } }
     }
 
     /*
@@ -535,7 +538,7 @@ class WritesShownTest {
         down.set(false)
         server.beforeAnswer = null
         model.viewModelScope.launch { model.liveSync() }
-        eventually("drawn by the sync, its row gone") { "Notes.txt" in names(trips) && model.state.value.adding.isEmpty() }
+        eventually("drawn by the sync, its row gone") { model.state.value.let { "Notes.txt" in it.names(trips) && it.adding.isEmpty() } }
     }
 
     /*
