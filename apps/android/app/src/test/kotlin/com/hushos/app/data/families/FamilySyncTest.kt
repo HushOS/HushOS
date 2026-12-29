@@ -29,6 +29,7 @@ import com.hushos.app.data.vault.isFamilyWorkspace
 import com.hushos.app.data.vault.openListed
 import com.hushos.app.data.vault.refuseFamilyWrite
 import com.hushos.app.data.vault.sweepFamilyCopies
+import com.hushos.core.base64urlEncode
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -608,6 +609,53 @@ class FamilySyncTest {
         assertEquals(listOf(family.fileId), phone.vault.list(family.rootId, family.workspaceId).unread.map { it.id })
         assertNull(phone.vault.item(family.workspaceId, family.fileId))
         assertNull(phone.vault.nodes.key(family.workspaceId, family.fileId))
+    }
+
+    /*
+     * Every row was dropped (a key change), and a family's file keeps its key until it is read again. Served in a later format, or
+     * damaged, it is not open here any more: its key goes too. A write that landed while it failed keeps what it brought. Fails if a key
+     * without a row stays to read an older copy by, or if what landed meanwhile goes with what was there before.
+     */
+    @Test
+    fun aKeyWithoutItsRowGoesWhereTheFileDoesntOpenNow() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val phone = family.phone()
+        accepted(phone)
+        val nodes = phone.vault.nodes
+        val served = phone.vault.api.children(family.rootId, family.workspaceId, null).children.single()
+        val damaged = com.hushos.app.data.drive.NodeView.from(JSONObject(served.rawJson).put("metadataEnvelope", base64urlEncode(ByteArray(96) { 7 })).put("metadataVersion", served.metadataVersion.toLong() + 1))
+        for (now in listOf(served.copy(envelopeSuite = 2), damaged)) {
+            phone.vault.openListed(served)
+            nodes.forgetRows()
+            assertNotNull(nodes.key(family.workspaceId, family.fileId))
+            assertThrows(Exception::class.java) { phone.vault.openListed(now) }
+            assertNull(nodes.key(family.workspaceId, family.fileId))
+            assertFalse(nodes.viaLedger(family.workspaceId, family.fileId))
+        }
+        val held = phone.vault.openListed(served)
+        val key = nodes.key(family.workspaceId, family.fileId)!!
+        val written = held.copy(node = held.node.copy(metadataVersion = damaged.metadataVersion + 1uL))
+        phone.vault.whileLedgerOpens = { nodes.put(written, key, viaLedger = true) }
+        assertThrows(Exception::class.java) { phone.vault.openListed(damaged) }
+        phone.vault.whileLedgerOpens = null
+        assertTrue(written === phone.vault.item(family.workspaceId, family.fileId))
+        assertNotNull(nodes.key(family.workspaceId, family.fileId))
+    }
+
+    /* A family's file is asked for with every row dropped. Fails if it is looked for in this account's own drive. */
+    @Test
+    fun aFileIsFetchedWhileNoRowOfItsFamilyIsHeld() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val inner = server.folder(family.rootId, "Inner")
+        val deep = server.file(inner, "Deep.txt", "deep".toByteArray())
+        val phone = family.phone()
+        accepted(phone)
+        phone.vault.listChildren(family.rootId, family.workspaceId)
+        phone.vault.listChildren(inner, family.workspaceId)
+        phone.vault.nodes.forgetRows()
+        val out = File.createTempFile("family", ".txt")
+        phone.vault.download(deep, out, workspaceId = family.workspaceId)
+        assertEquals("deep", out.readText())
     }
 
     /*

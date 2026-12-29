@@ -26,14 +26,21 @@ class NodeCache(private val ownWorkspace: () -> String?) {
         open()
         return put().also { if (over) { clear(); throw SessionEnded() } }
     }
-    private fun clear() { held.clear(); previous.clear(); gone.clear(); ledgerOpened.clear(); unread.clear() }
+    private fun clear() { held.clear(); previous.clear(); gone.clear(); unread.clear() }
     fun shut() { over = true; clear() }
 
     /*
      * What is held of one node in one workspace, its key, its row or both, and of the same id in another (`more`), which is rare:
      * a drive has tens of thousands of nodes, and a map or two for each would cost more than the rows. Never changed, only replaced.
+     * `ledger`: a family's area ledger opened it. A family folder's row and key are served only when they came this way: one a share
+     * mount (or anything else) put here is never answered for a family's item. It is part of the entry, so none is ever read or
+     * dropped with another's.
      */
-    private class Held(val workspaceId: String, val key: ByteArray?, val row: Opened?, val more: Held?)
+    internal class Held(val workspaceId: String, val key: ByteArray?, val row: Opened?, val ledger: Boolean, val more: Held?) {
+        fun with(key: ByteArray?, row: Opened?, ledger: Boolean) = Held(workspaceId, key, row, ledger, more)
+        /* The same key and row from the same place, whatever else goes by the id. */
+        fun isIt(other: Held?) = other != null && key === other.key && row === other.row && ledger == other.ledger
+    }
     /* By node id: an id-only lookup stays one map read. */
     private val held = ConcurrentHashMap<String, Held>()
 
@@ -44,8 +51,11 @@ class NodeCache(private val ownWorkspace: () -> String?) {
         return at
     }
 
+    /* What is held of this node in this workspace, as it is now: its key, its row and where they came from belong together. */
+    internal fun entry(workspaceId: String, nodeId: String): Held? { open(); return of(workspaceId, nodeId) }
+
     /* What is held of this node in this workspace as `now` makes it, in one step; nothing of it once it has neither key nor row. The row there was. */
-    private fun change(workspaceId: String, nodeId: String, now: (key: ByteArray?, row: Opened?) -> Pair<ByteArray?, Opened?>): Opened? {
+    private fun change(workspaceId: String, nodeId: String, now: (mine: Held) -> Held): Opened? {
         val ws = canonical(workspaceId)
         var was: Opened? = null
         held.compute(nodeId) { _, first ->
@@ -53,12 +63,12 @@ class NodeCache(private val ownWorkspace: () -> String?) {
             var others: Held? = null
             var at = first
             while (at != null) {
-                if (at.workspaceId == ws) mine = at else others = Held(at.workspaceId, at.key, at.row, others)
+                if (at.workspaceId == ws) mine = at else others = Held(at.workspaceId, at.key, at.row, at.ledger, others)
                 at = at.more
             }
             was = mine?.row
-            val (key, row) = now(mine?.key, mine?.row)
-            if (key == null && row == null) others else Held(ws, key, row, others)
+            val next = now(mine ?: Held(ws, null, null, false, null))
+            if (next.key == null && next.row == null) others else Held(ws, next.key, next.row, next.ledger, others)
         }
         return was
     }
@@ -74,12 +84,7 @@ class NodeCache(private val ownWorkspace: () -> String?) {
      * is another node. Not the rows dropped to be read again (`forget`, `forgetRows`): absence never means gone.
      */
     private val gone = ConcurrentHashMap<String, MutableSet<String>>()
-    /*
-     * The (workspace, node) entries a family's area ledger opened. A family folder's row and key are served only when they
-     * came this way: one a share mount (or anything else) put there is never answered for a family's item.
-     */
-    private val ledgerOpened: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private fun entry(workspaceId: String, nodeId: String) = canonical(workspaceId) + "|" + nodeId.lowercase()
+    private fun at(workspaceId: String, nodeId: String) = canonical(workspaceId) + "|" + nodeId.lowercase()
     /*
      * Rows served that didn't open here and stand in for none this device held (damaged, sealed by a changed client, a later
      * format), by workspace and node, until they open or go. They hold no key and no name, so nothing is read or written
@@ -93,10 +98,10 @@ class NodeCache(private val ownWorkspace: () -> String?) {
         if (ownWorkspace()?.let(::canonical) == canonical(workspaceId)) hear(id, was, now, gone)
     }
 
-    fun unread(workspaceId: String, nodeId: String): NodeView? { open(); return unread[entry(workspaceId, nodeId)] }
+    fun unread(workspaceId: String, nodeId: String): NodeView? { open(); return unread[at(workspaceId, nodeId)] }
 
     fun putUnread(node: NodeView) = kept {
-        unread[entry(node.workspaceId, node.id)] = node.light()
+        unread[at(node.workspaceId, node.id)] = node.light()
         gone[node.id]?.remove(canonical(node.workspaceId))
         tell(node.workspaceId, node.id, null, null)
     }
@@ -107,7 +112,7 @@ class NodeCache(private val ownWorkspace: () -> String?) {
     fun forgetUnread(workspaceId: String) { canonical(workspaceId).let { ws -> unread.keys.removeIf { it.startsWith("$ws|") } } }
 
     /* Whether the row and key held for this entry came through a family's area ledger. */
-    fun viaLedger(workspaceId: String, nodeId: String): Boolean { open(); return entry(workspaceId, nodeId) in ledgerOpened }
+    fun viaLedger(workspaceId: String, nodeId: String): Boolean { open(); return of(workspaceId, nodeId)?.ledger == true }
 
     fun key(workspaceId: String, nodeId: String): ByteArray? { open(); return of(workspaceId, nodeId)?.key }
     /* The node's key at `epoch`, when that is the one it had before the key change under way. */
@@ -115,11 +120,11 @@ class NodeCache(private val ownWorkspace: () -> String?) {
         previous(workspaceId, nodeId)?.takeIf { it.first == epoch }?.second
 
     /* The node's key from before the key change under way, and its epoch, whatever epoch is asked for (Vault.openAll). */
-    fun previous(workspaceId: String, nodeId: String): Pair<ULong, ByteArray>? { open(); return previous[entry(workspaceId, nodeId)] }
+    fun previous(workspaceId: String, nodeId: String): Pair<ULong, ByteArray>? { open(); return previous[at(workspaceId, nodeId)] }
 
     /* As the server serves it now: null once the key change is over. */
     fun keepPrevious(workspaceId: String, nodeId: String, key: Pair<ULong, ByteArray>?) = kept {
-        if (key == null) previous.remove(entry(workspaceId, nodeId)) else previous[entry(workspaceId, nodeId)] = key
+        if (key == null) previous.remove(at(workspaceId, nodeId)) else previous[at(workspaceId, nodeId)] = key
     }
 
     fun key(item: Opened): ByteArray? = key(item.node.workspaceId, item.id)
@@ -168,14 +173,12 @@ class NodeCache(private val ownWorkspace: () -> String?) {
 
     /* A key alone (a rotation's): never one the ledger opened, so the entry is no longer answered as the ledger's. */
     fun putKey(workspaceId: String, nodeId: String, key: ByteArray) = kept {
-        change(workspaceId, nodeId) { _, row -> key to row }
-        ledgerOpened.remove(entry(workspaceId, nodeId))
+        change(workspaceId, nodeId) { it.with(key, it.row, ledger = false) }
     }
 
     /* Drops a key this device held for no row before (a rotation's batch that never reached the server). */
     fun dropKey(workspaceId: String, nodeId: String) {
-        change(workspaceId, nodeId) { _, row -> null to row }
-        ledgerOpened.remove(entry(workspaceId, nodeId))
+        change(workspaceId, nodeId) { it.with(null, it.row, ledger = false) }
     }
 
     /*
@@ -183,37 +186,35 @@ class NodeCache(private val ownWorkspace: () -> String?) {
      * without a lock, and find the row from before or this one, never none.
      */
     fun put(row: Opened, key: ByteArray, viaLedger: Boolean = false) = kept {
-        if (!viaLedger) ledgerOpened.remove(entry(row.node.workspaceId, row.id))
-        val was = change(row.node.workspaceId, row.id) { _, _ -> key to row }
-        if (viaLedger) ledgerOpened.add(entry(row.node.workspaceId, row.id))
-        unread.remove(entry(row.node.workspaceId, row.id))
+        val was = change(row.node.workspaceId, row.id) { it.with(key, row, viaLedger) }
+        unread.remove(at(row.node.workspaceId, row.id))
         gone[row.id]?.remove(canonical(row.node.workspaceId))
         tell(row.node.workspaceId, row.id, was, row)
     }
 
     /* The same row held another way, its key and where it came from as they are; not once another took its place. */
-    fun replace(was: Opened, now: Opened) { kept { change(was.node.workspaceId, was.id) { key, row -> key to if (row === was) now else row } } }
+    fun replace(was: Opened, now: Opened) { kept { change(was.node.workspaceId, was.id) { if (it.row === was) it.with(it.key, now, it.ledger) else it } } }
 
     /* Drops the row to be read again (its key stays, for children still wrapped under it). */
     fun forget(workspaceId: String, nodeId: String) {
-        change(workspaceId, nodeId) { key, _ -> key to null }?.let { tell(workspaceId, nodeId, it, null) }
+        change(workspaceId, nodeId) { it.with(it.key, null, it.ledger) }?.let { tell(workspaceId, nodeId, it, null) }
     }
 
-    /* Drops `was`, which its newer copy didn't open in place of, and with `keyToo` its key; not once another row took its place. */
-    fun drop(was: Opened, keyToo: Boolean) {
-        val (ws, id) = was.node.workspaceId to was.id
+    /* Drops the row of `was`, which its newer copy didn't open in place of, and with `keyToo` its key; not once another entry took its place. */
+    internal fun drop(nodeId: String, was: Held, keyToo: Boolean) {
         var dropped = false
-        change(ws, id) { key, row -> dropped = row === was; if (dropped) key.takeUnless { keyToo } to null else key to row }
-        if (!dropped) return
-        if (keyToo) ledgerOpened.remove(entry(ws, id))
-        tell(ws, id, was, null)
+        change(was.workspaceId, nodeId) { now ->
+            dropped = was.isIt(now)
+            if (!dropped) now else if (keyToo) now.with(null, null, ledger = false) else now.with(now.key, null, now.ledger)
+        }
+        if (dropped) was.row?.let { tell(was.workspaceId, nodeId, it, null) }
     }
 
     /* Drops the row because the server said it is gone: `gone` answers for it until it comes back. */
     fun remove(workspaceId: String, nodeId: String) {
         gone.getOrPut(nodeId) { ConcurrentHashMap.newKeySet() }.add(canonical(workspaceId))
-        unread.remove(entry(workspaceId, nodeId))
-        tell(workspaceId, nodeId, change(workspaceId, nodeId) { key, _ -> key to null }, null, gone = true)
+        unread.remove(at(workspaceId, nodeId))
+        tell(workspaceId, nodeId, change(workspaceId, nodeId) { it.with(it.key, null, it.ledger) }, null, gone = true)
     }
 
     /* The server has it again, or still: no row of it is held, and it isn't gone. */
@@ -243,11 +244,10 @@ class NodeCache(private val ownWorkspace: () -> String?) {
         val gone = HashSet<String>()
         val ws = canonical(workspaceId)
         for (id in held.keys) if (of(ws, id) != null) {
-            change(ws, id) { _, _ -> null to null }
+            change(ws, id) { it.with(null, null, ledger = false) }
             gone.add(id)
         }
         val prefix = "$ws|"
-        ledgerOpened.removeIf { it.startsWith(prefix) }
         previous.keys.removeIf { it.startsWith(prefix) }
         forgetUnread(ws)
         return gone

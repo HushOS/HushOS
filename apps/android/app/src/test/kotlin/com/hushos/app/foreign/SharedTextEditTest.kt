@@ -422,30 +422,56 @@ class SharedTextEditTest {
         servesFiles()
         val file = server.file(server.root, "Notes.md", "mine".toByteArray(), mime = "text/markdown")
         shows(file)
-        fun saved(more: String) {
-            eventually("Edit is there") { editable() != null }
-            model.edit(editable()!!)
-            val editor = model.textEdit!!
-            eventually("the text is open") { editor.phase == TextEdit.Phase.Editing }
-            val before = editor.target.node.currentVersion!!.id
-            editor.buffer.append(more)
-            editor.markEdited()
-            editor.save()
-            eventually("it is saved") { !editor.saving && editor.target.node.currentVersion?.id != before }
-            eventually("and listed") { model.state.value.folders[server.root]?.single { it.id == file }?.node?.currentVersion?.id == editor.target.node.currentVersion?.id }
-        }
-        saved(", and more")
+        saved(file, server.root, ", and more")
         model.currentVault!!.nodes.forgetRows()
         model.closeEditor()
         assertTrue("the new text is asked for", model.state.value.reading!!.waiting)
         eventually("a text is there") { model.state.value.reading?.waiting != true }
         assertEquals("mine, and more", text(model.state.value.reading!!))
 
-        saved(" again")
+        saved(file, server.root, " again")
         model.currentVault!!.remove(server.workspace, file)
         model.closeEditor()
         assertEquals(null, model.state.value.reading)
         assertEquals("This file no longer exists.", model.state.value.notice?.text)
+    }
+
+    /*
+     * The same in a folder somebody shared, whose own row went too: it opens by the share alone. Fails if the file is looked for in this
+     * account's drive, where it isn't, or in a folder that isn't open again, and the reader closes though it is there.
+     */
+    @Test
+    fun theReaderReadsWhatWasSavedInAShareWhileNoRowIsHeld() {
+        servesFiles()
+        val s = server.folder(server.graceRoot, "S")
+        val file = server.file(s, "Theirs.md", "theirs".toByteArray(), mime = "text/markdown")
+        server.shareRole = "editor"
+        server.shareWithMe(s)
+        server.pinGrace()
+        model.refreshShares()
+        eventually("the share is mounted") { model.state.value.shares?.singleOrNull()?.root != null }
+        shows(file, s)
+        saved(file, s, ", and more")
+        model.currentVault!!.nodes.forgetRows()
+        model.closeEditor()
+        assertTrue("the new text is asked for", model.state.value.reading!!.waiting)
+        eventually("a text is there") { model.state.value.reading?.waiting != true }
+        assertEquals(null, model.state.value.notice?.text)
+        assertEquals("theirs, and more", text(model.state.value.reading!!))
+    }
+
+    /* `more` written at the end of the text in the reader and saved, and the folder listed with it since; the editor stays open. */
+    private fun saved(file: String, folder: String, more: String) {
+        eventually("Edit is there") { editable() != null }
+        model.edit(editable()!!)
+        val editor = model.textEdit!!
+        eventually("the text is open") { editor.phase == TextEdit.Phase.Editing }
+        val before = editor.target.node.currentVersion!!.id
+        editor.buffer.append(more)
+        editor.markEdited()
+        editor.save()
+        eventually("it is saved") { !editor.saving && editor.target.node.currentVersion?.id != before }
+        eventually("and listed") { model.state.value.folders[folder]?.single { it.id == file }?.node?.currentVersion?.id == editor.target.node.currentVersion?.id }
     }
 
     /* `text` saved over the file by another vault here (the upload worker's); this one's rows still name the version before it. */

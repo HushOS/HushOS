@@ -2901,7 +2901,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* A row by its workspace and id: never another workspace's row that has the same id (a personal file, a share). */
     fun item(workspaceId: String, id: String): Opened? =
-        nodes.row(workspaceId, id)?.takeIf { !isFamilyWorkspace(workspaceId) || nodes.viaLedger(workspaceId, id) }
+        nodes.entry(workspaceId, id)?.takeIf { it.ledger || !isFamilyWorkspace(workspaceId) }?.row
 
     /* The row while it is live: neither it nor a folder above it in the trash (NodeCache.live); in `workspaceId` when given. */
     fun liveItem(id: String, workspaceId: String? = null): Opened? =
@@ -2950,34 +2950,36 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * `replace` (a listing's own rows): a row of this drive or a share served differently from the one held, and not older,
      * is opened afresh and kept in its place once it opened; until then, and if it can't be opened, the held one stays.
-     * `afresh`: opened again even if it is served as the one held, which goes if it doesn't open now. A family's always goes then.
+     * `afresh`: opened again even if it is served as the one held, which goes if it doesn't open now. A family's always goes then,
+     * with its key, which may be here without a row (`forget`): only what was here before, never what landed meanwhile.
      * Whichever it is, the held one answers until the new one takes its place: a screen that asks meanwhile would take none for gone.
      */
     fun open(served: NodeView, replace: Boolean = false, afresh: Boolean = false): Opened {
         var node = served
         val family = isFamilyWorkspace(node.workspaceId)
-        var was: Opened? = null
+        val was = nodes.entry(node.workspaceId, node.id)
+        fun goes() { was?.let { nodes.drop(node.id, it, keyToo = family) } }
         try { checkSuite(node.envelopeSuite) } catch (later: Exception) {
-            if (afresh) nodes.row(node.workspaceId, node.id)?.takeUnless { node.olderThan(it.node) }?.let { nodes.drop(it, keyToo = family) }
+            if (afresh && was?.row?.node?.let(node::olderThan) != true) goes()
             throw later
         }
         // Before anything held is let go of for it; asked again where the ledger opens it.
         if (family) requireOpeningStands(node.workspaceId)
-        nodes.row(node.workspaceId, node.id)?.let { held ->
+        was?.row?.let { held ->
             // A family folder has no change feed here: a row served differently (another member's rename, a new version, a
             // walk's re-key) is opened again through the ledger, never answered from what this process opened before. An
             // older answer arriving after a newer one (listings out of order) keeps the newer row and key.
             // A family folder's row is answered from the cache only when its area ledger opened it: one a share mount
             // left there goes, and the ledger is asked.
-            val trusted = !family || nodes.viaLedger(node.workspaceId, node.id)
+            val trusted = !family || was.ledger
             if (trusted && (!afresh && sameRecords(held.node, node) || node.olderThan(held.node))) return held
             if (!family && !replace && !afresh) return held
             // Its envelopes, where only the mirror has them: what is held stays when they can't be read back (RowUnread).
             node = node.whole()
-            if (!trusted) nodes.drop(held, keyToo = true) else if (family || afresh) was = held
+            if (!trusted) goes()
         }
         node = node.whole()
-        return try { openWhole(node, family) } catch (error: Throwable) { was?.let { nodes.drop(it, keyToo = family) }; throw error }
+        return try { openWhole(node, family) } catch (error: Throwable) { if (family || afresh) goes(); throw error }
     }
 
     /* The rest of `open`, for a row with its envelopes in it: opened, and kept in place of what is held of it. */
@@ -3310,6 +3312,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /*
+     * The item of this id in `drive`, no row of it held here (a key change drops them all): looked for in that drive where it was last
+     * seen, by an id alone it would be asked of this account's own. A share's top comes with the share, which is opened again first.
+     */
+    private fun foundAgain(id: String, drive: String): Opened? {
+        if (drive.equals(ownWorkspaceId, ignoreCase = true)) resolve(id) else {
+            if (!isFamilyWorkspace(drive)) mountShares()
+            if (nodes.row(drive, id) == null) parents[id]?.let { list(it, drive, fresh = true) }
+        }
+        return nodes.row(drive, id) ?: if (nodes.unread(drive, id) != null) throw ItemUnreadable() else null
+    }
+
+    /*
      * The folder of this id in `drive`, whatever else here has it: the row held, else as the server gives the folder itself (the
      * one an item was last seen in says no drive).
      */
@@ -3355,7 +3369,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val beganCopies = HashMap(familyCopyEpochs)
         // The row of the workspace asked for, never another with the same id (resolve alone prefers this account's own).
         val item = if (workspaceId == null) resolve(id)
-            else nodes.row(workspaceId, id) ?: run { resolve(id); nodes.row(workspaceId, id) } ?: throw NotFound("This item no longer exists.")
+            else nodes.row(workspaceId, id) ?: foundAgain(id, workspaceId) ?: throw NotFound("This item no longer exists.")
         val ws = item.node.workspaceId.lowercase()
         val family = isFamilyWorkspace(ws) || familyEpochs.containsKey(ws)
         // A family's file downloads only under the key its area ledger opened, never one a share mount left in the cache.
@@ -3533,7 +3547,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 // delete it there (a family's file, for everyone in it).
                 if ((entry.ancestors + entry.node).any { !it.workspaceId.equals(ws, ignoreCase = true) }) continue
                 entry.ancestors.forEach { runCatching { open(it) } }
-                runCatching { open(entry.node, afresh = true) }.onSuccess { result.add(TrashItem(it, entry.parentTrashed, folderName(entry.node.parentId), foldersAbove(it))) }
+                // A newer row held here says it was put back: not in the Trash any more.
+                runCatching { open(entry.node, afresh = true) }
+                    .onSuccess { if (it.node.trashedAt != null) result.add(TrashItem(it, entry.parentTrashed, folderName(entry.node.parentId), foldersAbove(it))) }
                     .onFailure { unread.add(UnreadTrash(entry.node.id, entry.ancestors.map { above -> above.id }.toSet())) }
             }
             after = page.nextCursor
