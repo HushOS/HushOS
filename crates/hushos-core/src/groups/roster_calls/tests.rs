@@ -1147,6 +1147,67 @@ fn a_lock_another_account_or_a_commit_while_signing_keeps_nothing() {
     assert_eq!(replaced.unwrap(), RosterCall::SyncFirst);
 }
 
+/* `h` as it goes on while a call built on it is signed: one more list, and its key replaced alone. */
+fn moved_on(h: &History, signer: &Person, people: &[&Person]) -> [Arc<AcceptedRosters>; 2] {
+    let (mut later, mut replaced) = (h.clone(), h.clone());
+    later.roster_with(signer, h.statements.last().unwrap().members.clone(), None, Some(vec![]));
+    replaced.succession(signer);
+    [accepted_of(&later, people), accepted_of(&replaced, people)]
+}
+
+/* What `call` comes to when `happens` in the ledger right after it was signed. */
+fn meanwhile<T>(happens: impl Fn(&AreaLedger) + 'static, call: impl FnOnce() -> T) -> T {
+    AFTER_SIGNING.with(|cell| *cell.borrow_mut() = Some(Box::new(happens)));
+    let made = call();
+    AFTER_SIGNING.with(|cell| *cell.borrow_mut() = None);
+    made
+}
+
+#[test]
+fn owed_grants_are_not_given_back_once_the_list_or_the_key_moved_on_or_the_account_locked() {
+    let f = family();
+    let owed = OwedGrant {
+        workspace_id: AREA.into(),
+        user_id: f.p[1].user_id.clone(),
+        kem_public_key: f.p[1].keys.kem_public_key.clone().unwrap(),
+    };
+    let grants = |ledger: &AreaLedger| {
+        ledger.grants_body(f.me(), f.p[0].envelope.clone(), GROUP.into(), vec![owed.clone()])
+    };
+    for chain in moved_on(&f.h, &f.p[0], &f.people()) {
+        let ledger = f.ledger(false, true);
+        let made = meanwhile(move |at| at.commit(Arc::clone(&chain)).unwrap(), || grants(&ledger));
+        assert_eq!(made.unwrap(), GrantsCall::SyncFirst);
+    }
+    let ledger = f.ledger(false, true);
+    let locked = meanwhile(|at| at.clear(), || grants(&ledger));
+    assert_eq!(locked.unwrap_err().to_string(), NOT_THIS_ACCOUNT);
+}
+
+#[test]
+fn a_rebuilt_call_is_not_given_back_once_the_list_or_the_key_moved_on_or_the_account_locked() {
+    let f = family();
+    let rebuild = |happens: Box<dyn Fn(&AreaLedger)>| {
+        let ledger = f.ledger(true, true);
+        let call = staged(f.remove(&ledger, 2, rotations())).unwrap();
+        let again = || {
+            ledger.outbox_rebuild(
+                f.me(),
+                f.p[0].envelope.clone(),
+                GROUP.into(),
+                call.outbox_id.clone(),
+                call.entry.clone(),
+                vec![rotations().remove(0)],
+            )
+        };
+        meanwhile(happens, again).unwrap_err().to_string()
+    };
+    for chain in moved_on(&f.h, &f.p[0], &f.people()) {
+        assert_eq!(rebuild(Box::new(move |at| at.commit(Arc::clone(&chain)).unwrap())), NOT_FOLLOWING);
+    }
+    assert_eq!(rebuild(Box::new(|at| at.clear())), NOT_THIS_ACCOUNT);
+}
+
 #[test]
 fn the_seed_is_kept_for_the_key_the_family_is_under_whatever_roster_and_never_across_a_lock() {
     let set = |hook: LedgerHook| AFTER_OPENING.with(|cell| *cell.borrow_mut() = hook);

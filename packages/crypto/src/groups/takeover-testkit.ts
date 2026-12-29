@@ -40,6 +40,61 @@ type Doc = {
     calls: { name: string; body: Body }[];
 };
 
+/*
+ * `who`'s browser with a family's history committed, as `h` is when asked: `sync` reads it again, after
+ * a lock as after an unlock. `during` does something in it while the next call seals its first key.
+ */
+export async function browser(h: History, who: Person, people: Person[]) {
+    const servedNow = () => ({
+        rosters: h.rosters.map(wire),
+        firstKeys: h.keys[0]!.publicKey,
+        signerKeys: mlDsaKeysOf(...people),
+    });
+    let meanwhile: (() => unknown) | null = null;
+    const worker = createGroupSession({
+        unlocked: () => ({ userId: who.userId, root: ROOT.slice(), keyVersion: 1 }),
+        identity: () => ({ userId: who.userId, served: who.served, history: [] }),
+        hybridKeys: () => ({
+            signingKey: who.signer.signingKey.slice(),
+            mlDsaSecretKey: who.signer.mlDsaSecretKey.slice(),
+        }),
+        asListed: async (_chain: unknown, sign: (signer: ListedSigner) => unknown) => {
+            const happens = meanwhile;
+            meanwhile = null;
+            await happens?.();
+            return sign({ keys: who.signer, mlDsaPublicKey: who.mlDsaPublicKey });
+        },
+        granteeSecrets: () => who.secrets,
+        ledger: createAreaLedger(),
+    } as unknown as GroupHost);
+    let id = 0;
+    const call = <K extends keyof GroupResults>(operation: K, input: unknown) =>
+        worker.handle({ id: ++id, operation, input } as GroupMessage) as Promise<GroupResults[K]>;
+    const pin = await pinAfter([], await acceptedOf(h, people), CHECKED);
+    const sync = async () => {
+        worker.useSettings(who.userId, { groups: { [h.groupId]: pin }, contacts: {} } as never);
+        const accepted = await call('groupAccept', {
+            userId: who.userId,
+            groupId: h.groupId,
+            served: { ...servedNow(), successions: h.successions.map(wire) },
+            record: null,
+            checkedAt: CHECKED,
+        });
+        if (accepted.status !== 'accepted') throw new Error(accepted.status);
+    };
+    await sync();
+    return {
+        call,
+        servedNow,
+        sync,
+        forget: () => worker.forget(),
+        during: <T>(happens: () => unknown, made: () => Promise<T>) => {
+            meanwhile = happens;
+            return made();
+        },
+    };
+}
+
 /* The family, `before` it names person 2, and the call of their browser with its list committed. */
 export async function standIn(before: (h: History, one: Person) => unknown = () => {}) {
     const [one, two, three, four] = await Promise.all([1, 2, 3, 4].map((n) => person(n)));
@@ -54,55 +109,15 @@ export async function standIn(before: (h: History, one: Person) => unknown = () 
     await before(h, one!);
     h.policies = [{ name: 'standIn', value: two!.userId }];
     await h.roster(one!, all);
-    const servedNow = () => ({
-        rosters: h.rosters.map(wire),
-        firstKeys: h.keys[0]!.publicKey,
-        signerKeys: mlDsaKeysOf(one!, two!, three!, four!),
-    });
-    const served = servedNow();
-    /* What happens in their browser while the new key is sealed, once. */
-    let meanwhile: (() => unknown) | null = null;
-    const worker = createGroupSession({
-        unlocked: () => ({ userId: two!.userId, root: ROOT.slice(), keyVersion: 1 }),
-        identity: () => ({ userId: two!.userId, served: two!.served, history: [] }),
-        hybridKeys: () => ({
-            signingKey: two!.signer.signingKey.slice(),
-            mlDsaSecretKey: two!.signer.mlDsaSecretKey.slice(),
-        }),
-        asListed: async (_chain: unknown, sign: (signer: ListedSigner) => unknown) => {
-            const happens = meanwhile;
-            meanwhile = null;
-            await happens?.();
-            return sign({ keys: two!.signer, mlDsaPublicKey: two!.mlDsaPublicKey });
-        },
-        ledger: createAreaLedger(),
-    } as unknown as GroupHost);
-    let id = 0;
-    const call = <K extends keyof GroupResults>(operation: K, input: unknown) =>
-        worker.handle({ id: ++id, operation, input } as GroupMessage) as Promise<GroupResults[K]>;
-    const pin = await pinAfter([], await acceptedOf(h, [one!, two!, three!, four!]), CHECKED);
-    /* The family as it is now, committed there: after a lock as after an unlock. */
-    const sync = async () => {
-        worker.useSettings(two!.userId, { groups: { [h.groupId]: pin }, contacts: {} } as never);
-        const accepted = await call('groupAccept', {
-            userId: two!.userId,
-            groupId: h.groupId,
-            served: { ...servedNow(), successions: h.successions.map(wire) },
-            record: null,
-            checkedAt: CHECKED,
-        });
-        if (accepted.status !== 'accepted') throw new Error(accepted.status);
-    };
-    await sync();
+    const device = await browser(h, two!, [one!, two!, three!, four!]);
+    const { call, sync, forget } = device;
+    const served = device.servedNow();
     const kems = Object.fromEntries(
         [one!, three!].map((at) => [at.userId, at.served.kemPublicKey]),
     );
     const takeOver = (over: { kems?: Record<string, string>; left?: string[] } = {}) =>
         call('groupTakeover', { groupId: h.groupId, kems, ...over });
-    const takeOverWhile = (happens: () => unknown) => {
-        meanwhile = happens;
-        return takeOver();
-    };
+    const takeOverWhile = (happens: () => unknown) => device.during(happens, takeOver);
     return {
         groupId: h.groupId,
         served,
@@ -110,7 +125,7 @@ export async function standIn(before: (h: History, one: Person) => unknown = () 
         takeOver,
         takeOverWhile,
         sync,
-        forget: () => worker.forget(),
+        forget,
         nextList: () => h.roster(one!, all),
         nextKey: () => h.succession(one!),
         three: three!,

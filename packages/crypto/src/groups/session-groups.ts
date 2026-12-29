@@ -2152,6 +2152,23 @@ export function createGroupSession(host: GroupHost) {
         if (!chain) throw new CryptoError(NO_CHAIN);
         return chain;
     }
+    /*
+     * The last step of every call that signs or seals for a family: still the session it `began` in
+     * (`generation` as it was then), and the family's list and key still the ones it was built on.
+     * The key alone can be replaced and leave the list as it was. The twin of the core's
+     * call_still_holds.
+     */
+    function callStillHolds(began: number, builtOn: AcceptedRosters) {
+        if (generation !== began) throw new CryptoError(NOT_THIS_ACCOUNT);
+        const now = chains.get(builtOn.groupId);
+        return (
+            now?.rosterDigest === builtOn.rosterDigest &&
+            now.groupKeyVersion === builtOn.groupKeyVersion
+        );
+    }
+    function requireCallHolds(began: number, builtOn: AcceptedRosters) {
+        if (!callStillHolds(began, builtOn)) throw new CryptoError(NOT_FOLLOWING);
+    }
     function areasOf(groupId: string) {
         return opened.get(groupId) ?? new Map<string, { idSeed: string; version: number }>();
     }
@@ -3844,6 +3861,7 @@ export function createGroupSession(host: GroupHost) {
     }
 
     async function stage(input: GroupRequests['groupStage']): Promise<GroupResults['groupStage']> {
+        const began = generation;
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
         const groupId = chain.groupId;
@@ -4176,6 +4194,7 @@ export function createGroupSession(host: GroupHost) {
             } finally {
                 root.fill(0);
             }
+            requireCallHolds(began, chain);
             staged.set(outboxId, { groupId, op: op.kind, chain: stagedChain, secrets });
             kept = true;
             return {
@@ -4381,6 +4400,7 @@ export function createGroupSession(host: GroupHost) {
     async function restage(
         input: GroupRequests['groupRestage'],
     ): Promise<GroupResults['groupRestage']> {
+        const began = generation;
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
         const groupId = chain.groupId;
@@ -4455,6 +4475,7 @@ export function createGroupSession(host: GroupHost) {
                     ...(body.rotation ? { rotation: swap(body.rotation) } : {}),
                 };
             }
+            requireCallHolds(began, chain);
             dropStaged(record.outboxId);
             staged.set(record.outboxId, { groupId, op: record.op, chain: stagedChain, secrets });
             kept = true;
@@ -4473,6 +4494,7 @@ export function createGroupSession(host: GroupHost) {
     async function grantsOwed(
         input: GroupRequests['groupGrants'],
     ): Promise<GroupResults['groupGrants']> {
+        const began = generation;
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
         // Folder and person ids lowercase (the core's grants_body), each owed grant once.
@@ -4508,6 +4530,7 @@ export function createGroupSession(host: GroupHost) {
                 ),
             );
         }
+        requireCallHolds(began, chain);
         return { grants };
     }
 
@@ -4538,6 +4561,7 @@ export function createGroupSession(host: GroupHost) {
     async function largerKey(
         input: GroupRequests['groupLargerKey'],
     ): Promise<GroupResults['groupLargerKey']> {
+        const began = generation;
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
         const { groupId } = chain;
@@ -4594,6 +4618,8 @@ export function createGroupSession(host: GroupHost) {
             const seals: SealWire[] = [];
             for (const holder of holders)
                 seals.push(await sealTo(after, larger, after.groupKeyVersion, holder, kems));
+            // Another list or key meanwhile: nothing to replace here, the next check looks again.
+            if (!callStillHolds(began, chain)) return null;
             return { succession: wire(succession), seals };
         } finally {
             larger.fill(0);
@@ -4661,14 +4687,7 @@ export function createGroupSession(host: GroupHost) {
             for (const holder of after.roster.members)
                 if (activeWith(holder, 'members') && !left.has(holder.userId))
                     seals.push(await sealTo(after, seed, newVersion, holder, input.kems));
-            // Still the session it began in, and the list and the key it was made on.
-            if (generation !== began) throw new CryptoError(NOT_THIS_ACCOUNT);
-            const now = chains.get(groupId);
-            if (
-                now?.rosterDigest !== chain.rosterDigest ||
-                now.groupKeyVersion !== chain.groupKeyVersion
-            )
-                throw new CryptoError(NOT_FOLLOWING);
+            requireCallHolds(began, chain);
             return { takeover: wire(takeover), roster: wire(signed), seals };
         } finally {
             seed.fill(0);
