@@ -1882,6 +1882,8 @@ final class FamilyServer: @unchecked Sendable {
     var holds: (@Sendable (URLRequest) -> Bool)?
     /* The same, answered as things stand when it arrives and held on its way back: a slow reply, out of date when it lands. */
     var holdsReply: (@Sendable (URLRequest) -> Bool)?
+    /* A request whose answer has this status, and breaks off three seconds into its body. With a type, or the system would wait for more to tell it by. */
+    var breaksOff: (@Sendable (URLRequest) -> Int?)?
     let heldArrived = DispatchSemaphore(value: 0)
     let heldRelease = DispatchSemaphore(value: 0)
     /* Whether the held request came, waited for off the cooperative threads; false when it never does. */
@@ -2013,7 +2015,16 @@ final class FamilyServer: @unchecked Sendable {
         lock.withLock { self.chain = chain; self.ignoringAfter = ignoringAfter }
     }
 
-    func put(_ nodes: NodeView...) { lock.withLock { for node in nodes { tree[node.id] = node } } }
+    func put(_ nodes: NodeView...) {
+        lock.withLock {
+            for node in nodes {
+                tree[node.id] = node
+                if let version = node.currentVersion?.id { fileOf[version] = node.id }
+            }
+        }
+    }
+    /* The file of each version put here, those replaced since too. */
+    private var fileOf: [String: String] = [:]
 
     /*
      * Workspace documents (a family folder's tag list) by workspace and kind, as packages/db keeps them: a write
@@ -2588,7 +2599,9 @@ final class FamilyServer: @unchecked Sendable {
             return (200, ["urls": ids.map { ["versionId": $0, "url": "https://store.test/\($0)"] }])
         case ("GET", let rest) where rest.count == 3 && rest[0] == "versions" && rest[2] == "url":
             lock.withLock { () -> (@Sendable () -> Void)? in defer { onVersionURL = nil }; return onVersionURL }?()
-            return (200, ["url": "https://store.test/\(rest[1])", "urlExpiresAt": "2026-10-19T11:00:00.000Z"])
+            // With the file as it is now, as packages/drive's downloadUrl.
+            let node = lock.withLock { fileOf[rest[1]].flatMap { tree[$0] } }.flatMap { try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }
+            return (200, ["url": "https://store.test/\(rest[1])", "urlExpiresAt": "2026-10-19T11:00:00.000Z"].merging(node.map { ["node": $0] } ?? [:]) { $1 } as [String: Any])
         // A server from before past keys: a file with some is served by the tests that give it them.
         case ("GET", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "history",
              ("POST", let rest) where rest.count == 4 && rest[2] == "versions" && rest[3] == "restore":
@@ -2702,6 +2715,15 @@ final class FamilyServerProtocol: URLProtocol {
             body = data
         }
         let server = FamilyServer.current
+        if let status = server?.lock.withLock({ server?.breaksOff })?(request) {
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data("{".utf8))
+            Thread.detachNewThread {
+                Thread.sleep(forTimeInterval: 3)
+                self.client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            }
+            return
+        }
         if let server, let holds = server.lock.withLock({ server.holds }), holds(request) {
             server.lock.withLock { server.holds = nil }
             server.heldArrived.signal()

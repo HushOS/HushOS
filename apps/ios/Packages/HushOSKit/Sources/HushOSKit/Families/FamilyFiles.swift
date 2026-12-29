@@ -1135,6 +1135,7 @@ public actor FamilyFilesSource {
         let gate = vault.copyGate(familyWorkspace: ref.workspaceId)
         var made: URL?
         // Set while the file is the phone's own copy, opened without the server's word.
+        let whose: Set<StandingNoes.Whose> = [.families, .of(id: groupId), .of(id: ref.workspaceId)]
         var alone: KeptObject?
         do {
             let copied = try await serving(copy: nil, gate: gate) {
@@ -1148,6 +1149,7 @@ public actor FamilyFilesSource {
                 } catch where Offline.unanswered(error) {
                     // Between: the family, or the session, may have gone while nobody answered.
                     try admit()
+                    if let no = vault.api.standingNo(for: whose) { throw no }
                     guard let copy = await keptHere(ref, gate) else { throw error }
                     (asked, item, kept, alone) = (nil, copy.item, copy.object, copy.object)
                 }
@@ -1171,7 +1173,7 @@ public actor FamilyFilesSource {
             }
             // As at the end of `serving`, with nothing waited for since: removed, or the lock switched on, as the last of it was written.
             if let alone {
-                if let no = vault.api.standing.no(for: [.families, .of(id: groupId), .of(id: ref.workspaceId)]) { throw no }
+                if let no = vault.api.standingNo(for: whose) { throw no }
                 guard alone.stands else { throw Vault.unreached }
             }
             try allowed()

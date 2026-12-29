@@ -809,6 +809,32 @@ extension OnFakeDrive {
         #expect(try await here.vault.api.checkCopies(workspaceId: here.server.workspace, within: nil, [copy]) == [CopySaid(state: "there", placed: true)])
     }
 
+    /*
+     * Photo backup hears that a photo it sent was trashed, deleted or replaced, before the feed says so. Fails if a copy kept of it
+     * still opens in Files without a network, or stays shut once the feed was read to its end.
+     */
+    @Test(arguments: ["trashed", "gone", "replaced", "there"]) func whatIsSaidOfACopyIsKnownOfTheFile(state: String) async throws {
+        let home = AppGroup.temporary.appendingPathComponent("kept-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await Offline.$home.withValue(home) {
+            let here = try await Here()
+            _ = try KeptStore(userId: here.server.session.userId).makeKey(accountKey: here.accountKey, served: try settingsKeyCreate(userId: here.server.session.userId, accountKey: here.accountKey).envelope)
+            here.phone.take("1", "a|home", "7")
+            let copy = try await here.send(try here.goes(.send, try await here.look()))
+            _ = try await here.vault.sync()
+            let mirror = try #require(Mirror(url: here.file))
+            try #require(mirror.chain(here.server.workspace, copy.id) != nil)
+            here.said[copy.id] = (state, state != "gone")
+            _ = try await here.finder().find([Self.one], compareAll: false)
+            #expect(!here.asked.isEmpty)
+            #expect((mirror.chain(here.server.workspace, copy.id) != nil) == (state == "there"))
+            here.changed(copy.id)
+            _ = try await here.vault.sync()
+            #expect(mirror.chain(here.server.workspace, copy.id) != nil)
+        }
+    }
+
     /* A mark that an edit can keep: found when everything is read again. */
     @Test func aMonthsReadingFindsAnEditThatKeptItsMark() async throws {
         let here = try await Here()

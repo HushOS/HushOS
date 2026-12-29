@@ -137,6 +137,11 @@ extension OnFakeDrive {
             try store().record(Offline.Entry(id: file.node.id, name: "Kept.txt", versionId: place.versionId, size: nil, mime: nil, keptAt: "2026-12-22T10:00:00Z",
                                              workspaceId: workspace, folderId: nil, groupId: drive == .family ? family.groupId : nil), key)
         }
+        /* The file in the top folder, the same otherwise. */
+        func moved() throws -> NodeView {
+            try FamilyFixture.node(id: file.node.id, in: workspace, parent: top.id, parentKey: drive == .own ? family.personalRootKey : family.rootKey, key: key, kind: .file, name: "Kept.txt",
+                                   writer: drive == .own ? family.member : family.creator, parentKeyEpoch: top.keyEpoch).with(version: file.node.currentVersion!)
+        }
         /* "Remove download". */
         func unkeep() { do { try store().remove(place, try storeKey()) } catch { Issue.record(error) } }
 
@@ -703,16 +708,252 @@ extension OnFakeDrive {
     }
 
     /*
-     * A no is its session's. Fails if the same account, signed in anew, or another one is refused for it, if the session it was said to isn't, or if a session
-     * that was only taken for over stays refused here once it is let back in.
+     * Each read that all files of a drive wait for, asked as the app asks it, with one field of the answer missing, null or a word. Fails if
+     * an answer that the read itself takes for none ends a no, or if one that it takes as good doesn't.
+     */
+    @Test(arguments: ["workspace", "changes", "feed", "spaces", "groups", "family", "rosters", "identities"]) func onlyAnAnswerThatCouldBeReadEndsANo(route: String) async throws {
+        try await on(.family) { world in
+            let (api, workspace, family) = (world.elsewhere.api, world.family.personal, world.family.groupId)
+            let groups = GroupsAPI(drive: api)
+            let whose: Set<StandingNoes.Whose> = [.own, .families, .of(id: workspace), .of(id: family)]
+            let whole: String = switch route {
+            case "workspace": #"{"workspaceId":"\#(workspace)","changeSeq":1,"grant":null,"root":null}"#
+            case "changes", "feed": #"{"changes":[],"resync":false,"nextCursor":5,"hasMore":false}"#
+            case "family": #"{"members":[],"seats":null,"due":null,"head":null}"#
+            case "rosters": #"{"rosters":[],"successions":[],"firstKeys":{"ed25519PublicKey":"","mlDsaPublicKey":""},"signerKeys":{},"head":null,"next":null}"#
+            default: #"{"\#(route)":[]}"#
+            }
+            let ask: () async -> Bool = {
+                do {
+                    switch route {
+                    case "workspace": _ = try await api.workspace()
+                    case "changes": _ = try await api.changes(workspaceId: workspace, since: 0)
+                    // Which the core reads: as this app's own reader takes it.
+                    case "feed": _ = try JSONDecoder().decode(ChangeFeed.self, from: Data(try await api.changesBody(workspaceId: workspace, since: 0, limit: 100).utf8))
+                    case "spaces": _ = try await groups.spaces()
+                    case "groups": _ = try await groups.listGroups()
+                    case "family": _ = try await groups.group(family)
+                    case "rosters": _ = try await groups.rosters(family, after: 0)
+                    default: _ = try await groups.identities(family, after: nil)
+                    }
+                    return true
+                } catch { return false }
+            }
+            let path = route == "family" ? "/groups/\(family)" : route == "feed" ? "/changes" : "/\(route)"
+            let fields = try #require(try JSONSerialization.jsonObject(with: Data(whole.utf8)) as? [String: Any])
+            var (read, unread) = (0, 0)
+            var answers: [(what: String, body: [String: Any])] = [("whole", fields)]
+            for field in fields.keys.sorted() {
+                for (what, now) in [("missing", nil), ("null", NSNull()), ("a word", "unavailable")] as [(String, Any?)] {
+                    var answer = fields
+                    answer[field] = now
+                    answers.append(("\(field) \(what)", answer))
+                }
+            }
+            for (what, answer) in answers {
+                world.answers(to: path, 403, World.said("a-word-of-later"))
+                #expect(await ask() == false)
+                #expect(api.standingNo(for: whose) != nil)
+                world.answers(to: path, 200, try JSONSerialization.data(withJSONObject: answer))
+                let good = await ask()
+                if good { read += 1 } else { unread += 1 }
+                #expect((api.standingNo(for: whose) == nil) == good, "\(route), \(what)")
+            }
+            #expect(read > 0 && unread > 0)
+        }
+    }
+
+    /*
+     * How a 401 is heard while a file's address is asked for, and what follows. By the other location, unless it is `itsOwn` or a request
+     * of the account's. `stalled`, and those two: the body doesn't come. `unwritten` and after it: the disk is full.
+     */
+    enum After401: CaseIterable, Sendable {
+        case written, liftedElsewhere, stalled, itsOwn, ofTheAccount
+        case unwritten, checked, checkedBefore, goodAnswer, served
+
+        var stalls: Bool { [.stalled, .itsOwn, .ofTheAccount].contains(self) }
+        var isWritten: Bool { stalls || [.written, .liftedElsewhere].contains(self) }
+        var opens: Bool { [.liftedElsewhere, .checked, .goodAnswer].contains(self) }
+    }
+
+    /*
+     * The file's own request gets no answer. Fails if Files is told that HushOS can't be reached, and doesn't offer to sign in; if the copy
+     * opens because the 401 couldn't be written down, or was waited for to its end; or if it stays shut once the session's own check here,
+     * the app's, or a good answer, said that the session stands. A check asked before the 401 came doesn't say that, nor does the version's
+     * being served.
+     */
+    @Test(arguments: Drive.allCases, After401.allCases) func a401AsksForTheSignIn(drive: Drive, after: After401) async throws {
+        try await on(drive) { world in
+            let (api, session, person) = (world.elsewhere.api, world.elsewhere.api.session, world.family.member.userId)
+            // A folder can't be made in a file.
+            let (full, sessions) = (world.base.appendingPathComponent("full"), world.base.appendingPathComponent("sessions"))
+            try Data().write(to: full)
+            try await SessionVerdicts.$home.withValue(after.isWritten ? sessions : full.appendingPathComponent("sessions")) {
+                try await world.listed()
+                let (url, workspace) = ("/versions/\(world.place.versionId)/url", world.family.personal)
+                let isOver: @Sendable () async -> Void = {
+                    world.answers(to: "/changes", 401, World.said("signed-out"))
+                    await #expect(throws: DriveAPIError.self) { _ = try await api.changes(workspaceId: workspace, since: 0) }
+                }
+                let isGood: @Sendable (_ meanwhile: Bool) async throws -> Void = { meanwhile in
+                    world.answers(to: "/auth/session", 200, ["user": ["id": person, "name": "Maya", "email": "maya@example.com"]])
+                    if meanwhile { world.server.lock.withLock { world.server.holds = { $0.url?.path.hasSuffix("/auth/session") == true } } }
+                    async let check = Auth.checkSession(session)
+                    if meanwhile {
+                        #expect(await world.server.arrived())
+                        let said = world.server.lock.withLock { world.server.everything }
+                        await isOver()
+                        world.server.lock.withLock { world.server.everything = said }
+                        world.server.heldRelease.signal()
+                    }
+                    guard case .signedIn = try await check else { Issue.record("not signed in"); return }
+                }
+                // The fake server holds one request at a time.
+                let held = after != .checkedBefore && after != .itsOwn
+                if held {
+                    world.server.lock.withLock { world.server.holds = { $0.url?.path.hasSuffix(url) == true } }
+                } else if after == .itsOwn {
+                    world.server.lock.withLock { world.server.breaksOff = { $0.url?.path.hasSuffix(url) == true ? 401 : nil } }
+                } else {
+                    try await isGood(true)
+                    world.offline()
+                }
+                let opening = Task { try await world.opens(patience: after == .itsOwn ? .milliseconds(500) : .seconds(10)) }
+                if held {
+                    #expect(await world.server.arrived())
+                    if after.stalls {
+                        let route = after == .stalled ? "/changes" : "/api/account"
+                        world.server.lock.withLock { world.server.breaksOff = { $0.url?.path.hasSuffix(route) == true ? 401 : nil } }
+                        let asking = Task { if after == .stalled { _ = try await api.changes(workspaceId: workspace, since: 0) } else { _ = try await Auth.request(route, as: session) } }
+                        for _ in 1 ... 20 where !SessionVerdicts.isOut(session) { try await Task.sleep(for: .milliseconds(100)) }
+                        world.offline()
+                        world.server.heldRelease.signal()
+                        await #expect { try await opening.value } throws: { if case DriveAPIError.notAuthenticated(session: session.tag) = $0 { true } else { false } }
+                        await #expect(throws: (any Error).self) { try await asking.value }
+                        #expect(world.plain.isEmpty)
+                        return
+                    }
+                    await isOver()
+                    #expect(SessionVerdicts.isOut(session) == after.isWritten)
+                }
+                switch after {
+                case .written, .unwritten, .checkedBefore, .stalled, .itsOwn, .ofTheAccount: break
+                case .liftedElsewhere: try FileManager.default.removeItem(at: sessions)
+                case .checked: try await isGood(false)
+                case .goodAnswer:
+                    world.server.lock.withLock { world.server.everything = nil }
+                    _ = try await api.changes(workspaceId: workspace, since: 0)
+                case .served:
+                    // Another request's 426 is looked into.
+                    let look = Mutex(0)
+                    world.server.lock.withLock {
+                        world.server.everything = { _, path in
+                            if path.hasSuffix("/workspace") { look.withLock { $0 += 1 }; return (401, ["message": "No.", "code": "signed-out"]) }
+                            return path.hasSuffix("/restore") ? (426, ["message": "No.", "code": "unsupported"]) : nil
+                        }
+                    }
+                    await #expect(throws: DriveAPIError.self) { _ = try await api.performDataPublic(try api.mutationPublic("/versions/\(UUID().uuidString)/restore", body: ["workspaceId": workspace])) }
+                    #expect(look.withLock { $0 } == 1)
+                }
+                if held {
+                    world.offline()
+                    world.server.heldRelease.signal()
+                }
+                if after.opens {
+                    #expect(try await opening.value)
+                } else {
+                    await #expect { try await opening.value } throws: { if case DriveAPIError.notAuthenticated(session: session.tag) = $0 { true } else { false } }
+                    #expect(world.plain.isEmpty)
+                }
+            }
+        }
+    }
+
+    /*
+     * Another device replaces the file, moves it or trashes it after Files found it and before its address is asked for. The server gives
+     * the address all the same, with the file as it is by then. Fails if the version found is opened as the file, there or from the copy.
+     */
+    @Test(arguments: Drive.allCases, ["replaced", "moved", "trashed"]) func theAddressSaysWhatTheFileIsByNow(drive: Drive, what: String) async throws {
+        try await on(drive) { world in
+            try await world.listed()
+            let next = try Sealed(world.file.node, key: world.key, mark: 9)
+            let now: NodeView = switch what {
+            case "replaced": next.node
+            case "moved": try world.moved()
+            default: world.file.node.with(trashedAt: "2026-12-01T00:00:00.000Z")
+            }
+            world.server.lock.withLock {
+                world.server.onVersionURL = {
+                    world.server.put(now)
+                    world.server.lock.withLock { world.server.objects[next.node.currentVersion!.id] = next.object }
+                }
+            }
+            if what == "trashed" {
+                await #expect { try await world.open() } throws: { if case DriveAPIError.trashed = $0 { true } else { false } }
+                #expect(world.plain.isEmpty)
+            } else {
+                let copy = try await world.open()
+                #expect(try Data(contentsOf: copy.file) == (what == "replaced" ? next.bytes : world.file.bytes))
+                #expect(copy.item.node.currentVersion?.id == now.currentVersion?.id && copy.item.node.parentId == now.parentId)
+                #expect(world.stored == (what == "replaced" ? 1 : 0))
+            }
+        }
+    }
+
+    /*
+     * Two earlier versions are given back, and each is told that it needs a newer app. The first time nobody says whether the app is too old,
+     * the second time HushOS serves it. Fails if the files stay shut for the first, or if a 426 heard after HushOS was asked goes too.
+     */
+    @Test(arguments: [false, true]) func aServedVersionEndsEach426HeardByThen(another: Bool) async throws {
+        try await on(.own) { world in
+            try await world.listed()
+            let (api, workspace) = (world.elsewhere.api, world.family.personal)
+            let served = Mutex(false)
+            world.server.lock.withLock {
+                world.server.everything = { _, path in
+                    if path.hasSuffix("/workspace") { return served.withLock { $0 } ? (401, ["message": "No.", "code": "signed-out"]) : (0, [:]) }
+                    return path.hasSuffix("/restore") ? (426, ["message": "No.", "code": "unsupported"]) : nil
+                }
+            }
+            let restore: @Sendable () async -> Void = {
+                await #expect(throws: DriveAPIError.self) {
+                    _ = try await api.performDataPublic(try api.mutationPublic("/versions/\(UUID().uuidString)/restore", body: ["workspaceId": workspace]))
+                }
+            }
+            await restore()
+            #expect(api.standingNo(for: []) != nil)
+            served.withLock { $0 = true }
+            if another { world.server.lock.withLock { world.server.holds = { $0.url?.path.hasSuffix("/workspace") == true } } }
+            let second = Task { await restore() }
+            if another {
+                #expect(await world.server.arrived())
+                served.withLock { $0 = false }
+                await restore()
+                served.withLock { $0 = true }
+                world.server.heldRelease.signal()
+            }
+            await second.value
+            world.offline()
+            if another {
+                await #expect(throws: (any Error).self) { try await world.open() }
+                #expect(world.plain.isEmpty)
+            } else {
+                #expect(try await world.opens())
+            }
+        }
+    }
+
+    /*
+     * A no is its session's. Fails if the same account, signed in anew, or another one is refused for it, if the session it was said to
+     * isn't, or if a 401 that is on the disk is kept here too, where the app can't lift it.
      */
     @Test func aNoGoesWithItsSession() async throws {
         let origin = "https://\(UUID().uuidString).test"
         func session(_ token: String, _ user: String) -> StandingNoes { .of(SharedKeychain.Session(origin: origin, token: token, userId: user)) }
         let feed = URLRequest(url: try #require(URL(string: origin + "/api/drive/workspaces/DRIVE/changes")))
-        session("t", "u").heard(404, Data(#"{"message":"No.","code":"not-found"}"#.utf8), to: feed, asked: 0)
+        session("t", "u").heard(404, Data(#"{"message":"No.","code":"not-found"}"#.utf8), to: feed)
         #expect(session("t", "u").no(for: [.of(id: "DRIVE")]) != nil)
-        session("out", "u").heard(401, Data(#"{"message":"No.","code":"signed-out"}"#.utf8), to: feed, asked: 0)
+        session("out", "u").heard(401, Data(#"{"message":"No.","code":"signed-out"}"#.utf8), to: feed)
         #expect(session("out", "u").no(for: [.of(id: "drive")]) == nil)
         #expect(session("new", "u").no(for: [.of(id: "drive")]) == nil)
         #expect(session("t", "other").no(for: [.of(id: "drive")]) == nil)
@@ -730,6 +971,26 @@ extension OnFakeDrive {
             world.answers(to: route, 404, World.said("not-found"))
             await #expect(throws: (any Error).self) { _ = try await world.phone.vault.changes(since: 0) }
             #expect(mirror.chain(world.workspace, world.file.node.id) == nil)
+        }
+    }
+
+    /* The file is moved, or replaced, each time its address is asked for. Fails if Files is held up by it, or is given a version that isn't the file's any more. */
+    @Test(arguments: Drive.allCases, ["replaced", "moved"]) func aFileThatGoesOnChangingIsLookedUpOnce(drive: Drive, what: String) async throws {
+        try await on(drive) { world in
+            try await world.listed()
+            let (first, moved) = (world.file.node, try world.moved()), asked = Mutex<UInt8>(0)
+            let versions = try (1 ... 9).map { try Sealed(first, key: world.key, mark: UInt8($0)).node }
+            world.server.lock.withLock {
+                world.server.everything = { _, path in
+                    guard path.hasSuffix("/url") else { return nil }
+                    let time = asked.withLock { $0 += 1; return $0 }
+                    world.server.put(what == "moved" ? (time % 2 == 1 ? moved : first) : versions[min(Int(time), 9) - 1])
+                    return nil
+                }
+            }
+            if what == "moved" { #expect(try await world.opens()) } else { await #expect(throws: (any Error).self) { try await world.open() } }
+            #expect(asked.withLock { $0 } == 2)
+            #expect(world.plain == (what == "moved" ? ["content"] : []))
         }
     }
 

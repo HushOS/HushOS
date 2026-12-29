@@ -694,8 +694,11 @@ public actor PhotoFinder {
         for question in photoQuestions(files: all.map(\.id)) {
             try Task.checkCancellation()
             let asked = question.map { all[Int($0)] }
+            var here: [PhotoCopy: CopySaid] = [:]
             do {
-                for (copy, word) in zip(asked, try await vault.api.checkCopies(workspaceId: place.space, within: place.open ? place.folder : nil, asked)) { said[copy] = word }
+                for (copy, word) in zip(asked, try await vault.api.checkCopies(workspaceId: place.space, within: place.open ? place.folder : nil, asked)) { here[copy] = word }
+                said.merge(here) { $1 }
+                await vault.note(here, in: place.space)
             } catch where Self.unanswered(error) {
                 // Too many questions this minute, or a server that is down: the next look asks again.
                 break

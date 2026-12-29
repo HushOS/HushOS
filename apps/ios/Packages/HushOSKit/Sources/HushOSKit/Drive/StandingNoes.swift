@@ -4,12 +4,12 @@ import os
 /*
  * What HushOS last refused of what all files of a drive wait for, for as long as that is its last word on it: this version of the
  * app, the own drive, a family. One for each session, whichever of its vaults heard it: in the Files extension the own drive and
- * the families have one each. It is asked in one place, right before a copy this phone keeps is handed out because nobody answered
- * (`no(for:)`).
+ * the families have one each. It is asked when nobody answered for a file, and once more right before the copy this phone keeps is
+ * handed out for that (`DriveAPI.standingNo`).
  *
  * A no stands from the moment it comes. A good answer to the same question takes it off, asked after it came: another one says
- * nothing of it, as a family's own row says nothing of its member list. A 401 isn't kept here: `SessionVerdicts` has it, on the disk,
- * and every gate reads that.
+ * nothing of it, as a family's own row says nothing of its member list. A 401 is `SessionVerdicts`', on the disk, where another process
+ * may lift it too; it stands here only where it couldn't be written (`suspended`).
  */
 final class StandingNoes: @unchecked Sendable {
     /* `of`: a family, or the drive a feed is of, by its id in lowercase. */
@@ -18,24 +18,24 @@ final class StandingNoes: @unchecked Sendable {
         static func of(id: String) -> Whose { .of(id.lowercased()) }
     }
 
-    /* A question all files of a drive wait for, and what a good answer to it has. */
+    /* A question all files of a drive wait for. */
     private struct Question: Hashable {
         let whose: Whose, asked: String
-        var has = ""
 
-        init(whose: Whose, asked: String, has: String = "") { (self.whose, self.asked, self.has) = (whose, asked, has) }
+        static let version = Question(whose: .everyone, asked: "version")
+
+        init(whose: Whose, asked: String) { (self.whose, self.asked) = (whose, asked) }
 
         init?(_ request: URLRequest) {
             guard request.httpMethod ?? "GET" == "GET", let parts = request.url?.pathComponents.map({ $0.lowercased() }), let last = parts.last else { return nil }
             let before = parts.dropLast().last ?? ""
             switch last {
-            case "workspace": self.init(whose: .own, asked: last, has: "workspaceId")
-            case "changes": self.init(whose: .of(before), asked: last, has: "changes")
-            case "spaces", "groups": self.init(whose: .families, asked: last, has: last)
-            case "rosters", "identities": self.init(whose: .of(before), asked: last, has: last)
+            case "workspace": self.init(whose: .own, asked: last)
+            case "spaces", "groups": self.init(whose: .families, asked: last)
+            case "changes", "rosters", "identities": self.init(whose: .of(before), asked: last)
             default:
                 guard before == "groups" else { return nil }
-                self.init(whose: .of(last), asked: before, has: "members")
+                self.init(whose: .of(last), asked: before)
             }
         }
     }
@@ -54,38 +54,38 @@ final class StandingNoes: @unchecked Sendable {
         }
     }
 
-    /* Taken as a request goes: its answer takes off only what was heard by then. */
+    /* Taken before a request goes: its answer takes off only what was heard by then. */
     var now: UInt64 { lock.withLock { count } }
+    var any: Bool { lock.withLock { !noes.isEmpty } }
 
-    func heard(_ status: Int, _ body: Data, to request: URLRequest, asked: UInt64) {
-        let question = Question(request)
-        if (200 ..< 300).contains(status) {
-            // Read once more only where something stands: a page can be 5 MB.
-            guard let question, lock.withLock({ noes.values.contains { $0.at <= asked } }),
-                  let json = try? JSONSerialization.jsonObject(with: ItemsSaid.short(body)) as? [String: Any], json[question.has] is String || json[question.has] is [Any] else { return }
-            return takeOff(asked) { $0 == question || $0.whose == .everyone }
-        }
-        // In HushOS's own words, whatever its code: a proxy's page refuses nothing.
+    /* Said by whoever reads the answer to `request`, once it could be read: a page, or an answer that isn't whole, is none. */
+    func good(_ request: URLRequest, asked: UInt64) {
+        guard let question = Question(request) else { return }
+        takeOff(asked) { $0 == question || $0.whose == .everyone }
+    }
+
+    /* In HushOS's own words, whatever its code: a proxy's page refuses nothing. */
+    func heard(_ status: Int, _ body: Data, to request: URLRequest) {
         guard DriveAPI.isNo(status, body), status != 401, DriveAPI.ownCode(try? JSONSerialization.jsonObject(with: body) as? [String: Any]) != nil else { return }
         let tooOld = status == 426
-        // Also where it is only about that request, which is looked into (`lookedInto`).
-        if tooOld { stands(Self.everyone(request), DriveAPI.tooOld) }
+        // Also where it is only about that request, which is looked into (`served`).
+        if tooOld { stands(.version, DriveAPI.tooOld) }
         // Not as one of the item's own (404, 403), for which Files would take the file away.
-        if let question { stands(question, tooOld ? DriveAPI.tooOld : .server(DriveAPIError.own, DriveAPIError.noReply)) }
+        if let question = Question(request) { stands(question, tooOld ? DriveAPI.tooOld : .server(DriveAPIError.own, DriveAPIError.noReply)) }
     }
 
-    /* The server still serves this version: the 426 to `request`, heard by `asked`, was about that request alone. */
-    func lookedInto(_ request: URLRequest, asked: UInt64) {
-        let one = Self.everyone(request)
-        takeOff(asked) { $0 == one }
-    }
+    /* The server serves this version: each 426 heard by `asked` was about its own request. Of the session that says nothing. */
+    func served(asked: UInt64) { takeOff(asked) { $0 == .version } }
+
+    /* A 401 by its name in `SessionVerdicts`, which didn't take it: the disk is full. */
+    func suspended(_ name: String, _ session: SharedKeychain.Session) { stands(Question(whose: .everyone, asked: name), .notAuthenticated(session: session.tag)) }
+    var suspensions: [String] { lock.withLock { noes.keys.filter { $0.whose == .everyone && $0 != .version }.map(\.asked) } }
+    func lift(_ names: [String]) { takeOff(.max) { $0.whose == .everyone && names.contains($0.asked) } }
 
     /* The last one that stands for any of `whose`, or for everyone. */
     func no(for whose: Set<Whose>) -> DriveAPIError? {
         lock.withLock { noes.filter { $0.key.whose == .everyone || whose.contains($0.key.whose) }.max { $0.value.at < $1.value.at }?.value.no }
     }
-
-    private static func everyone(_ request: URLRequest) -> Question { Question(whose: .everyone, asked: "\(request.httpMethod ?? "GET") \(request.url?.path ?? "")") }
 
     private func stands(_ question: Question, _ no: DriveAPIError) {
         lock.withLock {
@@ -96,5 +96,12 @@ final class StandingNoes: @unchecked Sendable {
 
     private func takeOff(_ asked: UInt64, _ which: (Question) -> Bool) {
         lock.withLock { noes = noes.filter { $0.value.at > asked || !which($0.key) } }
+    }
+}
+
+extension DriveAPI {
+    /* What HushOS last refused for all files of `whose`, where that still stands, a session that is over or suspended included. */
+    func standingNo(for whose: Set<StandingNoes.Whose>) -> DriveAPIError? {
+        SessionVerdicts.isOut(session) ? .notAuthenticated(session: session.tag) : standing.no(for: whose)
     }
 }

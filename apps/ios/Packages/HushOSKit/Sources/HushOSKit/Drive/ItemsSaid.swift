@@ -32,8 +32,8 @@ struct ItemsSaid: Sendable, Equatable {
         }
     }
 
-    /* An item that a list of the server's doesn't have (`Vault.openListing`). */
-    init(gone id: String, in workspace: String) { workspaces = [workspace.lowercased(): Of(gone: [id.lowercased()])] }
+    /* Items that a list of the server's doesn't have (`Vault.openListing`), or items and versions it says are gone. */
+    init(gone ids: [String], in workspace: String) { workspaces = [workspace.lowercased(): Of(gone: Set(ids.map { $0.lowercased() }))] }
 
     /* What a request is about, and what a no to it says is gone. */
     struct Named: Sendable, Equatable {
@@ -155,7 +155,7 @@ final class ItemsEar: @unchecked Sendable {
 
     /* An item looked for in the server's own list of the folder it was last seen in, and not there. */
     func missing(_ id: String, in workspace: String) async throws {
-        if let ear = lock.withLock({ ear }) { try await tell(ear, ItemsSaid(gone: id, in: workspace)) }
+        if let ear = lock.withLock({ ear }) { try await tell(ear, ItemsSaid(gone: [id], in: workspace)) }
     }
 
     private func tell(_ ear: @Sendable (ItemsSaid) async throws -> Void, _ said: ItemsSaid) async throws {

@@ -33,14 +33,21 @@ public enum SessionVerdicts {
     /* The session route's answer. */
     public static func record(_ verdict: SessionVerdict, _ session: SharedKeychain.Session) { note(verdict.rawValue, session) }
 
-    /* Any other request's 401. */
-    public static func suspend(_ session: SharedKeychain.Session) { note("\(SessionVerdict.suspended.rawValue)-\(UUID().uuidString)", session) }
+    /* Any other request's 401. One the disk didn't take stands in this process (`StandingNoes`), until it is lifted here as any other, or by a good answer. */
+    public static func suspend(_ session: SharedKeychain.Session) {
+        let name = "\(SessionVerdict.suspended.rawValue)-\(UUID().uuidString)"
+        note(name, session)
+        if !notes(session).contains(name) { StandingNoes.of(session).suspended(name, session) }
+    }
 
     /* The 401s heard so far: what an answer asked for now can lift. One heard while it is on its way is newer than the answer. */
-    static func suspensions(_ session: SharedKeychain.Session) -> [String] { notes(session).filter { $0.hasPrefix(SessionVerdict.suspended.rawValue) } }
+    static func suspensions(_ session: SharedKeychain.Session) -> [String] {
+        notes(session).filter { $0.hasPrefix(SessionVerdict.suspended.rawValue) } + StandingNoes.of(session).suspensions
+    }
 
     static func lift(_ heard: [String], _ session: SharedKeychain.Session) {
         for name in heard { try? FileManager.default.removeItem(at: folder.appendingPathComponent("\(session.tag).\(name)")) }
+        StandingNoes.of(session).lift(heard)
     }
 
     public static func of(_ session: SharedKeychain.Session) -> SessionVerdict? {

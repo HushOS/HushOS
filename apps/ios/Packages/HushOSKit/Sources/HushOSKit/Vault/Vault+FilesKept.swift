@@ -91,6 +91,7 @@ extension Vault {
             (asked, item, rootId) = (found.asked, found.asked.item, found.rootId)
             kept = keptObject(item, found.asked.opened.content.plaintextSize, family: nil, gate)
         } catch where Offline.unanswered(error) {
+            if let no = api.standingNo(for: Set([.own] + (workspaceFromDevice().map { [.of(id: $0.workspaceId)] } ?? []))) { throw no }
             guard let copy = keptHere(id, gate) else { throw error }
             (asked, item, rootId, kept) = (nil, copy.item, copy.rootId, copy.object)
         }
@@ -119,7 +120,7 @@ extension Vault {
             // Signed out or another account in, by the app: this process hears of it here first.
             guard Auth.currentSession == session else { throw SessionOver() }
             if asked == nil {
-                if let no = api.standing.no(for: [.own, .of(id: item.node.workspaceId)]) { throw no }
+                if let no = api.standingNo(for: [.own, .of(id: item.node.workspaceId)]) { throw no }
                 guard let now = keptHere(id, gate), now.object.place == kept?.place else { throw Self.unreached }
                 // Renamed or moved by the app meanwhile: as it is now.
                 last = now.item
@@ -148,12 +149,26 @@ extension Vault {
         return (try await address(of: item), rootId)
     }
 
-    /* The server's word on the file's current version, which its address is. */
-    func address(of item: Opened) async throws -> FileAsked {
+    /*
+     * The server's word on the file's current version, which its address is. It gives that of an earlier one too, and of a file in the
+     * trash, with the file as it is now: replaced or moved since it was opened here, it is looked up where it is. Once: one that moves
+     * again is opened, and one replaced again is asked for later.
+     */
+    func address(of item: Opened, again: Bool = true) async throws -> FileAsked {
         try Task.checkCancellation()
         let opened = try openVersion(item)
         let family = isFamilyWorkspace(item.node.workspaceId)
         let url = try await api.versionURL(opened.versionId, workspaceId: item.node.workspaceId)
+        if let now = url.node, now.ref == item.ref {
+            guard now.trashedAt == nil else { throw DriveAPIError.trashed("This item is in the trash.") }
+            let replaced = now.currentVersion?.id.lowercased() != opened.versionId.lowercased()
+            if replaced || again && now.parentId?.lowercased() != item.node.parentId?.lowercased() {
+                guard again, let parent = now.parentId else { throw Self.askAgain }
+                _ = try await openListing(of: parent, in: item.node.workspaceId, for: item.id)
+                guard let found = self.opened[item.ref] else { throw Self.askAgain }
+                return try await address(of: found, again: false)
+            }
+        }
         return FileAsked(item: item, opened: opened, address: url.url, family: family)
     }
 
@@ -264,6 +279,13 @@ extension Vault {
         // Each of them tried, whatever becomes of another.
         let unnoted = said.workspaces.keys.filter { !noted(in: $0) }
         guard unnoted.isEmpty || !KeptStore.isBegun() else { throw Self.unreached }
+    }
+
+    /* The same of what photo backup hears of files it sent: the app may be told so before its feed is. */
+    func note(_ said: [PhotoCopy: CopySaid], in workspaceId: String) {
+        let gone = said.compactMap { copy, now in ["gone", "trashed"].contains(now.state) ? copy.id : now.state == "replaced" ? copy.versionId : nil }
+        guard !gone.isEmpty, KeptStore.isBegun() else { return }
+        try? note(ItemsSaid(gone: gone, in: workspaceId))
     }
 
     /* Whether what was said of a drive's items is in the mirror by now. */
