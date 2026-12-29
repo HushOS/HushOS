@@ -182,6 +182,15 @@ fn a_stand_in_with_newer_keys_signs_with_the_listed_ones_and_the_newer_go_into_t
 }
 
 #[test]
+fn the_identity_the_list_still_names_makes_no_take_over_once_there_is_a_newer_one() {
+    let m = stand_in(smaller(), &[2], upgrade);
+    let Given { kems, left, links, history } = m.given();
+    let earlier = m.f.p[1].envelope.clone();
+    let made = m.holding(2).takeover_body(m.me_at(2), earlier, GROUP.into(), 8, kems, left, links, history);
+    assert!(error(made).contains(OPEN_IDENTITY));
+}
+
+#[test]
 fn a_family_whose_key_is_larger_keeps_one_whatever_keys_the_stand_in_has() {
     let m = stand_in(History { larger_from: Some(1), ..smaller() }, &[], upgrade);
     let after = m.taken_over(&m.take_over(m.given()).unwrap());
@@ -189,17 +198,21 @@ fn a_family_whose_key_is_larger_keeps_one_whatever_keys_the_stand_in_has() {
 }
 
 #[test]
-fn nothing_is_given_back_once_the_family_s_list_moved_on_or_the_account_locked_while_it_was_made() {
+fn nothing_is_given_back_once_the_family_s_list_or_key_moved_on_or_the_account_locked_while_it_was_made() {
     let set = |hook: LedgerHook| AFTER_SIGNING.with(|cell| *cell.borrow_mut() = hook);
     let m = stand_in(smaller(), &[], upgrade);
     let mut later = m.f.h.clone();
     later.roster_with(&m.f.p[0], m.f.chain().roster.members.clone(), None, Some(vec![]));
-    let later = accepted_of(&later, &m.f.people());
-    set(Some(Box::new(move |ledger: &AreaLedger| ledger.commit(Arc::clone(&later)).unwrap())));
-    let moved_on = m.take_over(m.given());
+    // Its key replaced alone, and its list as it was.
+    let mut replaced = m.f.h.clone();
+    replaced.succession(&m.f.p[0]);
+    for moved_on in [later, replaced] {
+        let moved_on = accepted_of(&moved_on, &m.f.people());
+        set(Some(Box::new(move |ledger: &AreaLedger| ledger.commit(Arc::clone(&moved_on)).unwrap())));
+        assert!(error(m.take_over(m.given())).contains(NOT_FOLLOWING));
+    }
     set(Some(Box::new(|ledger: &AreaLedger| ledger.clear())));
     let locked = m.take_over(m.given());
     set(None);
-    assert!(error(moved_on).contains(NOT_FOLLOWING));
     assert!(locked.is_err());
 }

@@ -821,7 +821,7 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
     - Adds the succession when a holder loses `members`.
     - Accepts the staged chain (`stage_chain`). It is never committed, cached, a mark or returned.
     - `parts` seals and grants against it (live areas only, from `call_state`).
-- `call_still_holds` re-checks session and chain under the lock. `AFTER_SIGNING` is its test seam.
+- `call_still_holds` re-checks session and chain, its list and its key, under the lock. `AFTER_SIGNING` is its test seam.
 - Then the entry is sealed (store `outbox`), with the body as text and `previousRosterDigest`/`rosterDigest`.
 
 ### Admissions
@@ -844,7 +844,9 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
 - `takeover_body(me, identity, group, revision, kems, left, links, history)` is the worker's `groupTakeover` (docs/groups-design.md 3.7, "Making one"): the statement, the list and the seals as one JSON body. Not an outbox entry; nothing is kept.
     - `NOT_THE_STAND_IN` for anybody the committed list doesn't name.
     - `NOT_THE_LISTED_KEYS` when the entry names earlier keys that `links` don't lead from; `EARLIER_KEYS_NEEDED` when `history` lacks them.
-    - `KEYS_MISSING` for a manager without an ML-KEM key in `kems`; a key the entry doesn't name is refused by the seal.
+    - `OPEN_IDENTITY` for any identity but the present one, the one the list still names too: that one only signs, out of `history`.
+    - `KEYS_MISSING` for another manager without an ML-KEM key in `kems`; a key the entry doesn't name is refused by the seal.
+    - `NOT_FOLLOWING` when the family's list or its key was replaced while it was made.
 
 ### Members' new keys
 

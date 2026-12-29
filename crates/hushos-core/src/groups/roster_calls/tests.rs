@@ -1134,6 +1134,17 @@ fn a_lock_another_account_or_a_commit_while_signing_keeps_nothing() {
     let moved = f.admit(&ledger, 4, vec![]);
     set(None);
     assert_eq!(moved.unwrap(), RosterCall::SyncFirst);
+    // Only the family's key replaced meanwhile: the list made is signed with the one before it.
+    let ledger = f.ledger(true, true);
+    let ff = Arc::clone(&f);
+    set(Some(Box::new(move |ledger: &AreaLedger| {
+        let mut replaced = ff.h.clone();
+        replaced.succession(&ff.p[0]);
+        ledger.commit(accepted_of(&replaced, &ff.people())).unwrap();
+    })));
+    let replaced = f.admit(&ledger, 4, vec![]);
+    set(None);
+    assert_eq!(replaced.unwrap(), RosterCall::SyncFirst);
 }
 
 #[test]

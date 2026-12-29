@@ -54,11 +54,14 @@ export async function standIn(before: (h: History, one: Person) => unknown = () 
     await before(h, one!);
     h.policies = [{ name: 'standIn', value: two!.userId }];
     await h.roster(one!, all);
-    const served = {
+    const servedNow = () => ({
         rosters: h.rosters.map(wire),
         firstKeys: h.keys[0]!.publicKey,
         signerKeys: mlDsaKeysOf(one!, two!, three!, four!),
-    };
+    });
+    const served = servedNow();
+    /* What happens in their browser while the new key is sealed, once. */
+    let meanwhile: (() => unknown) | null = null;
     const worker = createGroupSession({
         unlocked: () => ({ userId: two!.userId, root: ROOT.slice(), keyVersion: 1 }),
         identity: () => ({ userId: two!.userId, served: two!.served, history: [] }),
@@ -66,29 +69,52 @@ export async function standIn(before: (h: History, one: Person) => unknown = () 
             signingKey: two!.signer.signingKey.slice(),
             mlDsaSecretKey: two!.signer.mlDsaSecretKey.slice(),
         }),
-        asListed: (_chain: unknown, sign: (signer: ListedSigner) => unknown) =>
-            sign({ keys: two!.signer, mlDsaPublicKey: two!.mlDsaPublicKey }),
+        asListed: async (_chain: unknown, sign: (signer: ListedSigner) => unknown) => {
+            const happens = meanwhile;
+            meanwhile = null;
+            await happens?.();
+            return sign({ keys: two!.signer, mlDsaPublicKey: two!.mlDsaPublicKey });
+        },
         ledger: createAreaLedger(),
     } as unknown as GroupHost);
     let id = 0;
     const call = <K extends keyof GroupResults>(operation: K, input: unknown) =>
         worker.handle({ id: ++id, operation, input } as GroupMessage) as Promise<GroupResults[K]>;
     const pin = await pinAfter([], await acceptedOf(h, [one!, two!, three!, four!]), CHECKED);
-    worker.useSettings(two!.userId, { groups: { [h.groupId]: pin }, contacts: {} } as never);
-    const accepted = await call('groupAccept', {
-        userId: two!.userId,
-        groupId: h.groupId,
-        served: { ...served, successions: h.successions.map(wire) },
-        record: null,
-        checkedAt: CHECKED,
-    });
-    if (accepted.status !== 'accepted') throw new Error(accepted.status);
+    /* The family as it is now, committed there: after a lock as after an unlock. */
+    const sync = async () => {
+        worker.useSettings(two!.userId, { groups: { [h.groupId]: pin }, contacts: {} } as never);
+        const accepted = await call('groupAccept', {
+            userId: two!.userId,
+            groupId: h.groupId,
+            served: { ...servedNow(), successions: h.successions.map(wire) },
+            record: null,
+            checkedAt: CHECKED,
+        });
+        if (accepted.status !== 'accepted') throw new Error(accepted.status);
+    };
+    await sync();
     const kems = Object.fromEntries(
         [one!, three!].map((at) => [at.userId, at.served.kemPublicKey]),
     );
     const takeOver = (over: { kems?: Record<string, string>; left?: string[] } = {}) =>
         call('groupTakeover', { groupId: h.groupId, kems, ...over });
-    return { groupId: h.groupId, served, kems, takeOver, three: three! };
+    const takeOverWhile = (happens: () => unknown) => {
+        meanwhile = happens;
+        return takeOver();
+    };
+    return {
+        groupId: h.groupId,
+        served,
+        kems,
+        takeOver,
+        takeOverWhile,
+        sync,
+        forget: () => worker.forget(),
+        nextList: () => h.roster(one!, all),
+        nextKey: () => h.succession(one!),
+        three: three!,
+    };
 }
 
 export async function fixture(): Promise<Doc> {

@@ -15,13 +15,14 @@ impl AreaLedger {
     /// sealed to everybody who manages the family on it, taken here as every
     /// member's app will take them, or nothing is given back.
     ///
-    /// `kems`: the ML-KEM keys of everybody who manages it, those their entries
-    /// name, an earlier identity's too. `left`: who has left though the list
-    /// still names them, whom the new key isn't sealed to. Where the list names
-    /// earlier keys of this account, both are signed with those: `links` lead
-    /// from them to its present ones, which go into its entry, and `history` has
-    /// the identity they are of. Nothing is kept of it: the call carries the new
-    /// key to this account too.
+    /// `identity` is the account's present one. `kems`: the ML-KEM keys of
+    /// everybody else who manages it, those their entries name, an earlier
+    /// identity's too; this account's own comes from `identity`. `left`: who has
+    /// left though the list still names them, whom the new key isn't sealed to.
+    /// Where the list names earlier keys of this account, both are signed with
+    /// those: `links` lead from them to its present ones, which go into its
+    /// entry, and `history` has the identity they are of. Nothing is kept of it:
+    /// the call carries the new key to this account too.
     ///
     /// ```
     /// use hushos_core::*;
@@ -53,6 +54,10 @@ impl AreaLedger {
         };
         let caller = self.caller(me, identity, &group_id, false)?.map_err(|_| input(NO_CHAIN))?;
         let Caller { me, keys, served, state, chain, .. } = caller;
+        // The new list and the new key go by the keys this account has now. Those the list still names only sign.
+        if !is_present(&me, &served) {
+            return Err(input(OPEN_IDENTITY));
+        }
         let me_id = me.user_id.to_lowercase();
         let last = &chain.roster;
         if stand_in_of(last) != Some(me_id.as_str()) {
@@ -105,7 +110,7 @@ impl AreaLedger {
                 hook(self)
             }
         });
-        if self.call_still_holds(&group_id, state.generation, &chain.roster_digest)?.is_none() {
+        if self.call_still_holds(&group_id, state.generation, &chain)?.is_none() {
             return Err(input(NOT_FOLLOWING));
         }
         let body = json!({

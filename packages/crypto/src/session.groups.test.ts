@@ -5258,6 +5258,40 @@ describe('one’s own identity', () => {
         ]);
     });
 
+    test('a take-over is of what was asked when it was called, whatever becomes of it while it is made', async () => {
+        const { alice, bob, marks, sync, takeOver } = await standIn();
+        const up = await upgraded(bob);
+        await sync(bob, marks.bob);
+        const asked = () => ({
+            kems: { [ALICE]: alice.served.kemPublicKey },
+            left: [] as string[],
+            links: [...up.links],
+            history: [up.old],
+        });
+        type Asked = ReturnType<typeof asked>;
+        const changes: Record<keyof Asked, (now: Asked) => unknown> = {
+            kems: (now) => (now.kems[ALICE] = up.served.kemPublicKey),
+            left: (now) => now.left.push(ALICE),
+            links: (now) => now.links.pop(),
+            history: (now) => now.history.pop(),
+        };
+        const real = crypto.subtle.digest.bind(crypto.subtle);
+        for (const [what, change] of Object.entries(changes)) {
+            const now = asked();
+            // The first hash is the first thing it waits for.
+            const hashing = vi.spyOn(crypto.subtle, 'digest').mockImplementation((name, data) => {
+                if (hashing.mock.calls.length === 1) change(now);
+                return real(name, data);
+            });
+            const made = await takeOver(now).finally(() => hashing.mockRestore());
+            expect(now, what).not.toEqual(asked());
+            expect(
+                made.seals.map((seal) => seal.holderUserId),
+                what,
+            ).toEqual([ALICE, BOB]);
+        }
+    });
+
     test('after an upgrade, one’s entry takes the new keys, signed with the old ones, and they sign what follows', async () => {
         const f = await family();
         const { alice, groupId, server } = f;

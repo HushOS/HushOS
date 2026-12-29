@@ -1827,11 +1827,11 @@ A list names the version of its key and not the key, so one list can be signed u
 
 What comes after a take-over is tied to its list or a later one. After a succession the next one may be tied to the same list, since the key between them may have signed none. The key of a take-over always signed list `n+1`, so a succession out of it that is tied to list `n` is ignored.
 
-**Making one** (`groupTakeover`, Rust `takeover_body`) gives the statement, the list and the new family key sealed to everybody who manages the family on that list, the stand-in included. Before anything is given back, it is taken on the device as every other member's app will take it.
+**Making one** (`groupTakeover`, Rust `takeover_body`) gives the statement, the list and the new family key sealed to everybody who manages the family on that list, the stand-in included. Before anything is given back, it is taken on the device as every other member's app will take it, and the list and the family key it was made on still have to be the ones the device holds.
 
-- Each seal goes only to the ML-KEM key that the holder's entry names. The app gives everybody's, an earlier identity's too. With one missing or another in its place, nothing is made.
+- Each seal goes only to the ML-KEM key that the holder's entry names. The app gives everybody else's, an earlier identity's too; the stand-in's own is taken from their open identity. With one missing or another in its place, nothing is made.
 - Whoever has left, though the list still names them, gets no seal. The app says who that is.
-- A stand-in whose entry names their earlier keys signs with those. Signed links have to lead from them to the present ones, which go into the entry.
+- It is made with the stand-in's present keys. One whose entry names their earlier keys signs with those. Signed links have to lead from them to the present ones, which go into the entry.
 - The new family key is an ML-DSA-87 one when the stand-in has version 3 keys, or when the family's was one already.
 - The app holds nothing back for later: the stand-in's own seal brings them the key once the call has landed.
 

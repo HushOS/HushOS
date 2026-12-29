@@ -822,7 +822,8 @@ export type GroupRequests = {
     groupLargerKey: { groupId: string; kems: Record<string, string> };
     /*
      * Taking the family over as the stand-in its list names (docs/groups-design.md 3.7). `kems`: the
-     * ML-KEM keys of everybody who manages it, those their entries name, an earlier identity's too.
+     * ML-KEM keys of everybody else who manages it, those their entries name, an earlier identity's
+     * too; this account's own is the open identity's, whatever is said here.
      * `left`: who has left though the list still names them, whom the new key isn't sealed to. Where
      * the list names earlier keys of this account, `links` lead from them to its present ones and
      * `history` has the identity they are of. Nothing is kept of it, as of groupLargerKey.
@@ -1783,6 +1784,7 @@ const ORGANIZER_FIRST = 'Make someone else the organizer first.';
 /* The core's NOT_MANAGER, NOT_CHECKED, UNCHANGED and SELF_TAKE. */
 const NOT_MANAGER = 'Only someone who manages the family can change its members.';
 const NOT_CHECKED = 'Check their words first.';
+const NOT_FOLLOWING = 'This change does not follow the family’s member list.';
 const NOT_THE_STAND_IN = 'You aren’t the stand-in for this family.';
 const NOT_THE_LISTED_KEYS = 'The family’s member list names other keys of yours.';
 const ADMIT_AS_MEMBER = 'Let them in first. Roles are given afterwards.';
@@ -2300,10 +2302,9 @@ export function createGroupSession(host: GroupHost) {
             me: { userId: me.userId, identities },
             cache: chain.cache,
         });
-        if (accepted.status !== 'accepted')
-            throw new CryptoError('This change does not follow the family’s member list.');
+        if (accepted.status !== 'accepted') throw new CryptoError(NOT_FOLLOWING);
         if (accepted.roster.rosterVersion !== chain.roster.rosterVersion + 1)
-            throw new CryptoError('This change does not follow the family’s member list.');
+            throw new CryptoError(NOT_FOLLOWING);
         if (succession && accepted.groupKeyVersion !== chain.groupKeyVersion + 1)
             throw new CryptoError('The family’s new key would not be taken.');
         if (accepted.successionDue)
@@ -4599,8 +4600,11 @@ export function createGroupSession(host: GroupHost) {
      * keys the list before names (signerFor); newer ones of this account go into its entry.
      */
     async function takeOver(
-        input: GroupRequests['groupTakeover'],
+        asked: GroupRequests['groupTakeover'],
     ): Promise<GroupResults['groupTakeover']> {
+        // What it was asked at the call, whatever becomes of the caller's lists while it waits.
+        const input = structuredClone(asked);
+        const began = generation;
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
         const { groupId, roster: last } = chain;
@@ -4648,6 +4652,14 @@ export function createGroupSession(host: GroupHost) {
             for (const holder of after.roster.members)
                 if (activeWith(holder, 'members') && !left.has(holder.userId))
                     seals.push(await sealTo(after, seed, newVersion, holder, input.kems));
+            // Still the session it began in, and the list and the key it was made on.
+            if (generation !== began) throw new CryptoError(NOT_THIS_ACCOUNT);
+            const now = chains.get(groupId);
+            if (
+                now?.rosterDigest !== chain.rosterDigest ||
+                now.groupKeyVersion !== chain.groupKeyVersion
+            )
+                throw new CryptoError(NOT_FOLLOWING);
             return { takeover: wire(takeover), roster: wire(signed), seals };
         } finally {
             seed.fill(0);
