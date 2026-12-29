@@ -200,12 +200,13 @@ test('what somebody wrote whose account is gone is checked by the keys the serve
         identities: [{ userId: GONE, identity: null, links: [] }],
         next: null,
     });
+    // Text as long as their keys are.
     const keys = {
         keyVersion: 2,
-        encryptionPublicKey: 'x',
-        signingPublicKey: 'ed',
-        mlDsaPublicKey: 'ml',
-        kemPublicKey: 'kem',
+        encryptionPublicKey: 'x'.repeat(43),
+        signingPublicKey: 'e'.repeat(43),
+        mlDsaPublicKey: 'm'.repeat(2603),
+        kemPublicKey: 'k'.repeat(1579),
     };
     const people = [{ id: GONE, identityVersion: 2, keysSignature: 'word', links: [], ...keys }];
     const writers = vi.spyOn(driveApi, 'writers').mockResolvedValue({ people } as never);
