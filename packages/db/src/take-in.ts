@@ -67,6 +67,7 @@ export async function listWaitingFiles(
             takenAt: driveSentFiles.takenAt,
             takenNodeId: driveSentFiles.nodeId,
             takenVersionId: driveSentFiles.versionId,
+            takenSeq: driveSentFiles.takenSeq,
             objectKey: driveObjects.objectKey,
             contentSuite: driveObjects.contentSuite,
             chunkSize: driveObjects.chunkSize,
@@ -189,6 +190,7 @@ type TakeIn = NewFile & {
  *
  * In a family's folder it goes where the link is; somewhere else is for the link's maker or a manager to
  * say. The row stays, `taken`, for a device that reads the file back, and else it goes with the publish.
+ * `takenSeq` is what that device then closes it with; null where nothing is kept to close.
  *
  * `audience`: who may open the folder, as the device saw it, since nobody is asked at that moment
  * (UploadBegin's).
@@ -202,7 +204,7 @@ export async function takeInSentFile(input: TakeIn) {
         const { groupId } = file;
         if (file.status === 'taken') {
             const held = input.mends && (await unchanged(tx, input, file));
-            if (!held) return takenBefore(tx, input);
+            if (!held) return takenBefore(tx, input, file.takenSeq);
             if (held.status !== 'ok') return held;
         } else if (
             groupId &&
@@ -230,7 +232,7 @@ export async function takeInSentFile(input: TakeIn) {
                 .update(driveSentFiles)
                 .set({ takenSeq: changeSeq, takenAt: sql`clock_timestamp()` })
                 .where(where);
-            return { status: 'ok' as const, node };
+            return { status: 'ok' as const, node, takenSeq: changeSeq };
         }
         const node = await publishNewFile(tx, input, signed, {
             objectId: file.objectId,
@@ -240,7 +242,8 @@ export async function takeInSentFile(input: TakeIn) {
             ...(groupId ? { forFamily: { cameAt: file.receivedAt! } } : {}),
         });
         if (!node) return { status: 'conflict' as const };
-        if (groupId && input.readBack)
+        const kept = !!groupId && !!input.readBack;
+        if (kept)
             await tx
                 .update(driveSentFiles)
                 .set({
@@ -252,7 +255,7 @@ export async function takeInSentFile(input: TakeIn) {
                 })
                 .where(where);
         else await tx.delete(driveSentFiles).where(where);
-        return { status: 'ok' as const, node };
+        return { status: 'ok' as const, node, takenSeq: kept ? changeSeq : null };
     });
 }
 
@@ -288,7 +291,11 @@ async function unchanged(
 }
 
 /* What became of one that no longer waits: the file that was made of it, by whoever did, or nothing to say. */
-async function takenBefore(tx: Tx, input: NewFile & { linkId: string }) {
+async function takenBefore(
+    tx: Tx,
+    input: NewFile & { linkId: string },
+    takenSeq: number | null = null,
+) {
     if (!(await holdsWorkspace(tx, input.userId, input.workspaceId)))
         return { status: 'gone' as const };
     const [version] = await tx
@@ -306,18 +313,21 @@ async function takenBefore(tx: Tx, input: NewFile & { linkId: string }) {
         );
     if (!version) return { status: 'gone' as const };
     const [node] = await selectNodes(tx, [version.nodeId]);
-    return { status: 'taken' as const, node: node! };
+    return { status: 'taken' as const, node: node!, takenSeq };
 }
+
+/* What a device read back: the drop, its object, and which sealing of the file made of it (`takenSeq`). */
+export type ReadBack = { linkId: string; id: string; objectId: string; takenSeq: number };
 
 /*
  * The files made of these were read back and open, so what was sent goes: any member's device may say so
  * who may take one in. The file has the bytes. How many there still were.
+ *
+ * Only what the device had before it: one sealed anew since is for whoever did that to read, and a sender may
+ * use a drop's id again once it is gone. Those stay, and that is no error. A file that was only renamed or
+ * moved meanwhile closes: `takenSeq` is of the taking in, not the file's own.
  */
-export async function closeTaken(
-    userId: string,
-    workspaceId: string,
-    files: readonly { linkId: string; id: string }[],
-) {
+export async function closeTaken(userId: string, workspaceId: string, files: readonly ReadBack[]) {
     if (!files.length) return 0;
     return db.transaction(async (tx) => {
         await lockWorkspace(tx, workspaceId, userId);
@@ -327,10 +337,15 @@ export async function closeTaken(
             .where(
                 and(
                     eq(driveSentFiles.workspaceId, workspaceId),
-                    eq(driveSentFiles.status, 'taken'),
+                    // One that waits has no `takenSeq` (the table's checks).
                     or(
-                        ...files.map(({ linkId, id }) =>
-                            and(eq(driveSentFiles.linkId, linkId), eq(driveSentFiles.id, id)),
+                        ...files.map(({ linkId, id, objectId, takenSeq }) =>
+                            and(
+                                eq(driveSentFiles.linkId, linkId),
+                                eq(driveSentFiles.id, id),
+                                eq(driveSentFiles.objectId, objectId),
+                                eq(driveSentFiles.takenSeq, takenSeq),
+                            ),
                         ),
                     ),
                 ),

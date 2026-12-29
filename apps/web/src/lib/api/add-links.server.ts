@@ -417,7 +417,12 @@ const routes = new Elysia()
                     body: t.Object({
                         workspaceId: uuidSchema,
                         files: t.Array(
-                            t.Object({ linkId: uuidSchema, id: uuidSchema }),
+                            t.Object({
+                                linkId: uuidSchema,
+                                id: uuidSchema,
+                                objectId: uuidSchema,
+                                takenSeq: t.Integer({ minimum: 0 }),
+                            }),
                             uploadBatchSize,
                         ),
                     }),

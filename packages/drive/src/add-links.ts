@@ -438,11 +438,11 @@ export async function reportAddPage(
     const found = await sentFilesRepository.visitedLink(visit);
     requireOpen(found.status);
     if (found.status !== 'ok') throw linkGone();
-    const { workspaceId, makerUserId } = found.link;
+    const { workspaceId, titleBy } = found.link;
     requireMadeFor(workspaceId, [{ kind: 'report', id: input.id, seed: input.reportIdSeed }]);
     await limitReports(actor);
-    // Nobody signed in, and a maker who is gone, are both null.
-    if (actor.userId !== null && actor.userId === makerUserId)
+    // Nobody signed in, and a title nobody is named for, are both null.
+    if (actor.userId !== null && actor.userId === titleBy)
         throw new DriveError('invalid', 'You cannot report your own link.', 409);
     const result = await reportsRepository.createPageReport(visit, {
         ...reportFiling(actor, input),

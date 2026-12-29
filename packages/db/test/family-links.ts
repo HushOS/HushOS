@@ -111,8 +111,15 @@ export function linksOf(f: Family) {
         const input = await asked(who, file);
         const result = await signed.takeIn({ ...input, readBack });
         if (result.status !== 'ok') throw new Error(result.status);
-        return { input, node: result.node };
+        return { input, node: result.node, read: readBack ? readOf(file, result) : null };
     }
+    /* What a device says once it has read back the file it was told of. */
+    const readOf = (file: BeginSentFile, told: { takenSeq: number | null }) => ({
+        linkId: file.visit.linkId,
+        id: file.id,
+        objectId: file.object.id,
+        takenSeq: told.takenSeq!,
+    });
     const seenBy = async (who: Who, id: string) =>
         (await listAddLinks(f.areaId, f.root.id, who.userId)).find((link) => link.id === id);
     /* Another member, whom no member list names: enough for what a folder's key and membership decide. */
@@ -164,6 +171,7 @@ export function linksOf(f: Family) {
         sent,
         asked,
         takenIn,
+        readOf,
         seenBy,
         joined,
         cameBack,

@@ -9,7 +9,7 @@ import { afterAll, beforeAll, expect, test } from 'vitest';
 /*
  * The migration locks three tables that requests go on using while a new version of the server is deployed, on a
  * database of its own, as edit-links.migration.test.ts has it: a request that is between two of them gets its
- * answer, and the migration ends. What was there before it stays as it was.
+ * answer, and the migration ends. What was there before it stays as it was, but for a family's live links.
  */
 
 const FAMILY = '20261229102310_add_links_family';
@@ -85,6 +85,7 @@ async function waits() {
     };
 }
 
+const READS_USER = 'select id from users limit 1';
 const WRITES_USER = 'update users set id = id where false';
 const WRITES_LINKS = 'update drive_add_links set id = id where false';
 const READS_LINKS = 'select id from drive_add_links limit 1';
@@ -94,6 +95,7 @@ test.each([
     ['one that is taken in: the file, then its link', WRITES_FILES, WRITES_LINKS],
     ['a list of links, then an account that changes', READS_LINKS, WRITES_USER],
     ['an account that is deleted: the person, then their links', WRITES_USER, WRITES_LINKS],
+    ['a person who is looked up, then their link', READS_USER, WRITES_LINKS],
 ])(
     'neither is ended for the other: %s',
     async (_, first, second) => {
@@ -129,17 +131,35 @@ async function rowsOfBefore() {
          values ($1, 'Maya', $2, $2, now())`,
         [maker, `${maker}@hushos.test`],
     );
-    const link = async (record: number, waiting: number) => {
+    const [own, family] = [randomUUID(), randomUUID()];
+    await request.query('insert into workspaces (id) values ($1)', [own]);
+    await request.query(
+        `insert into workspaces (id, owner_kind, group_id, area_kind, id_seed)
+         values ($1, 'group', $1, 'shared', $2)`,
+        [family, 'A'.repeat(22)],
+    );
+    const link = async (drive: string, record: number, waiting: number) => {
         const id = randomUUID();
         await request.query(
             `insert into drive_add_links (id, workspace_id, node_id, maker_user_id, generation, token_hash,
                  pass_hash, salt, box, title, maker_record, expires_at, waiting)
-             values ($1, $1, $1, $2, 3, $3, $3, $4, $5, $6, $7, now() + interval '1 day', $8)`,
-            [id, maker, ...[32, 16, 1704, 442, record].map((size) => randomBytes(size)), waiting],
+             values ($1, $9, $1, $2, 3, $3, $3, $4, $5, $6, $7, now() + interval '1 day', $8)`,
+            [
+                id,
+                maker,
+                ...[32, 16, 1704, 442, record].map((size) => randomBytes(size)),
+                waiting,
+                drive,
+            ],
         );
         return id;
     };
-    const [live, over, waited] = [await link(200, 0), await link(200, 0), await link(200, 2)];
+    const [live, over, waited] = [
+        await link(own, 200, 0),
+        await link(own, 200, 0),
+        await link(own, 200, 2),
+    ];
+    const [familys, familysWaited] = [await link(family, 200, 0), await link(family, 200, 2)];
     await request.query('update drive_add_links set revoked_at = now() where id = any($1)', [
         [over, waited],
     ]);
@@ -148,30 +168,49 @@ async function rowsOfBefore() {
         randomBytes(168),
         waited,
     ]);
-    return { maker, live, over, waited };
+    return { maker, live, over, waited, familys, familysWaited };
 }
 
-test('the links of before stay as they were, and go on without their maker’s account from then on', async () => {
-    const { maker, live, over, waited } = await rowsOfBefore();
-    const read = async () =>
-        (
-            await request.query<Record<string, unknown>>(
-                `select id, maker_user_id, maker_record, generation, waiting, token_hash,
-                        revoked_at is not null as ended
-                 from drive_add_links order by id`,
-            )
-        ).rows;
+test('the links of before stay as they were in My files, and end in a family’s folder, with what waits there', async () => {
+    const { maker, live, over, waited, familys, familysWaited } = await rowsOfBefore();
+    const read = async (more = '') =>
+        new Map(
+            (
+                await request.query<Record<string, unknown>>(
+                    `select id, maker_user_id, maker_record, generation, waiting, token_hash,
+                            revoked_at is not null as ended${more} from drive_add_links`,
+                )
+            ).rows.map((row) => [row.id, row]),
+        );
     const before = await read();
     await migrate(
         all.filter((migration) => (migration.name ?? '') <= FAMILY),
         scratch,
         { migrationsFolder },
     );
-    expect(await read()).toEqual(before);
+    const now = await read();
+    for (const id of [live, over, waited]) expect(now.get(id)).toEqual(before.get(id));
+    // No document has their entry, so nobody but their maker could ever open what they'd bring.
+    expect(now.get(familys)).toMatchObject({ ended: true, token_hash: null, maker_record: null });
+    // What waits is their maker's to take in as it was: under the record, of the password it is of.
+    expect(now.get(familysWaited)).toEqual({
+        ...before.get(familysWaited),
+        ended: true,
+        token_hash: null,
+    });
+    const titles = await read(', title_by');
+    expect(titles.get(live)).toMatchObject({ title_by: maker });
+    for (const id of [over, waited, familys, familysWaited])
+        expect(titles.get(id)).toMatchObject({ title_by: null });
+
     await request.query('delete from users where id = $1', [maker]);
-    const after = new Map((await read()).map((row) => [row.id, row]));
+    const after = await read(', title_by');
     for (const id of [live, over, waited])
-        expect(after.get(id)).toMatchObject({ maker_user_id: null, maker_record: null });
+        expect(after.get(id)).toMatchObject({
+            maker_user_id: null,
+            maker_record: null,
+            title_by: null,
+        });
     expect(after.get(live)).toMatchObject({ ended: false, generation: 3 });
     expect(after.get(waited)).toMatchObject({ ended: true, waiting: 2 });
 }, 120_000);

@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import { db } from './client';
 import type { Tx } from './drive';
 import { copyWhenRetired } from './retire-objects';
@@ -45,6 +45,25 @@ export async function endExpiredAddLinks() {
         .where(and(isNull(driveAddLinks.revokedAt), lte(driveAddLinks.expiresAt, new Date())))
         .returning({ id: driveAddLinks.id });
     return ended.length;
+}
+
+/*
+ * These links are shut until a manager has chosen, so what is on its way through them never lands, whatever
+ * is chosen and whenever. In the transaction that shuts them, under the drive's lock, as every write of an
+ * upload. The rows stay for the worker, which has their parts to close at the store (listUnfinishedSentFiles).
+ */
+export async function shutSentFiles(tx: Tx, linkIds: string[]) {
+    if (!linkIds.length) return;
+    await tx
+        .update(driveSentFiles)
+        .set({ shutAt: new Date() })
+        .where(
+            and(
+                inArray(driveSentFiles.linkId, linkIds),
+                inArray(driveSentFiles.status, ['open', 'completing']),
+                isNull(driveSentFiles.shutAt),
+            ),
+        );
 }
 
 /* Whether a folder has a live one, or one that ended and is kept for files that wait. */

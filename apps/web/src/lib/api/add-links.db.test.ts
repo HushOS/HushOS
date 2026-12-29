@@ -981,7 +981,8 @@ test('in a family’s folder a link goes with its document, and what it brings i
         expect(status, JSON.stringify(body)).toBe(200);
         return body.results[0];
     };
-    expect(await taking({})).toMatchObject({ status: 'taken', node: { id: asked.node.id } });
+    const first = await taking({});
+    expect(first).toMatchObject({ status: 'taken', node: { id: asked.node.id } });
     const { fileVersions, driveSentFiles } = edge.schema;
     const [version] = await edge.db.select().from(fileVersions);
     expect(b64(version!.keyId!)).toBe(keyId);
@@ -991,20 +992,36 @@ test('in a family’s folder a link goes with its document, and what it brings i
     await edge.db.update(driveSentFiles).set({ takenAt: new Date(Date.now() - 11 * 60_000) });
     const again = (await openedWith(member, made.link)).opened;
     expect(again).toMatchObject([
-        { file: { taken: { nodeId: asked.node.id, versionId: asked.versionId } } },
+        {
+            file: {
+                taken: {
+                    nodeId: asked.node.id,
+                    versionId: asked.versionId,
+                    takenSeq: first.takenSeq,
+                },
+            },
+        },
     ]);
     // It doesn't, say: sealed anew over the key that was read, under the ids it has.
     const anew = (await sealedFor(manager, opened[0], asked)).asked;
     const mends = asked.node.keyEnvelope;
-    expect(await taking({ ...anew, audience, mends })).toMatchObject({
+    const second = await taking({ ...anew, audience, mends });
+    expect(second).toMatchObject({
         status: 'taken',
         node: { keyEnvelope: anew.node.keyEnvelope },
     });
-    const files = [{ linkId: made.link.id, id: ctx.dropId }];
-    const close = async (who: Person) =>
-        (await who.call('POST', '/add-links/waiting/close', { workspaceId: f.areaId, files })).body;
-    expect(await close(member)).toEqual({ closed: 1 });
-    expect(await close(manager)).toEqual({ closed: 0 });
+    const { dropId: id, objectId } = ctx;
+    const close = async (who: Person, { takenSeq }: { takenSeq: number }) =>
+        (
+            await who.call('POST', '/add-links/waiting/close', {
+                workspaceId: f.areaId,
+                files: [{ linkId: made.link.id, id, objectId, takenSeq }],
+            })
+        ).body;
+    // The first device's word comes late: it is about a file that is sealed anew by now.
+    expect(await close(manager, first)).toEqual({ closed: 0 });
+    expect(await close(member, second)).toEqual({ closed: 1 });
+    expect(await close(manager, second)).toEqual({ closed: 0 });
 });
 
 test('a family’s manager answers for the link of a member who went, and its page says it is shut meanwhile', async () => {
@@ -1133,6 +1150,42 @@ test('links whose makers’ accounts are gone name nobody, and nobody as the sam
     expect(reported.status).toBe(200);
     const [report] = await edge.db.select().from(edge.schema.driveReports);
     expect(report).toMatchObject({ linkId: made[0]!.link.id, uploaderUserId: null });
+});
+
+test('a page whose title a manager changed is reported as that manager’s, by its maker too', async () => {
+    const { f, manager, member } = await relatives();
+    const made = await inFamily(member, { document: documentOver(0) });
+    const title = b64(randomBytes(442));
+    const changed = await manager.call('PATCH', `/add-links/${made.link.id}`, {
+        workspaceId: f.areaId,
+        generation: 1,
+        title,
+    });
+    expect(changed.status).toBe(200);
+    const operator = await helpers.createTestAccount();
+    await helpers.createTestIdentity(operator.userId);
+    await helpers.setTestAdmin(operator.userId);
+    const visitors = visitor(made.token);
+    const { pass } = await page(await visitors.open(), made.secret, null);
+    const { ticket } = (await visitors.visit(pass)).body;
+    const report = async (who: Person) => {
+        const { id, seed } = await newId('report', f.areaId);
+        const body = {
+            id,
+            reportIdSeed: seed,
+            ticket,
+            title,
+            category: 'malware',
+            reason: 'It asks for passports.',
+            reporterEmail: null,
+            keys: [{ operatorUserId: operator.userId, keyEnvelope: b64(randomBytes(1224)) }],
+        };
+        return visitors.report(body, who.cookie);
+    };
+    expect((await report(manager)).status).toBe(409);
+    expect((await report(member)).status).toBe(200);
+    const rows = await edge.db.select().from(edge.schema.driveReports);
+    expect(rows).toMatchObject([{ uploaderUserId: manager.userId }]);
 });
 
 test('a family’s document of links is written only in a family’s folder', async () => {

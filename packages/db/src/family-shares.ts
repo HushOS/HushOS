@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { parseRoster, rosterEntry, type Roster } from '@hushos/crypto/groups';
 import { maySharePolicy, policyOf } from '@hushos/crypto/policies';
 import {
@@ -8,7 +8,7 @@ import {
 } from '@hushos/crypto/family-shares';
 import { digest } from '@hushos/crypto/signatures';
 import { verifyIdentitySignature } from '@hushos/crypto/identity-signatures';
-import { endAddLinks } from './add-links-end';
+import { endAddLinks, shutSentFiles } from './add-links-end';
 import { db } from './client';
 import type { Tx } from './drive';
 import { isFrozen, uuids } from './kept';
@@ -409,35 +409,33 @@ export async function oweLinkChoices(
  * (docs/editable-links-design.md 19, "A link whose maker has gone"): each goes on when they left by
  * themself, and is shut when they were removed, until a manager keeps it, gives it a new address or turns it
  * off. A removal may bring those answers with it: `keep` and `stop` name links, and any it doesn't name are
- * shut. A name that isn't one of theirs, or has ended, says nothing.
+ * shut, with what is on its way through them. A name that isn't one of theirs, or has ended, says nothing.
  *
  * As with the other links, no later leaving takes back what a removal owes; nor does either take back
- * 'lost', which only a new address mends. `gone`: they had gone before their removal landed, since that
- * time, and only links still owed a choice are shut then. Of an account deleted then the rows name nobody,
- * so theirs are those without a name that have owed a choice since.
+ * 'lost', which only a new address mends.
+ *
+ * `when`: they go by themself, and their links are tied to that departure (`departed_user_id`) until the
+ * member list has it (settleDepartures); they are removed; or they had gone before their removal landed.
+ * Their links are then those tied to them, account or not, and only what nobody has answered yet is shut.
  */
 export async function oweAddLinkChoices(
     tx: Tx,
     groupId: string,
     userId: string,
     how: 'left' | 'removed',
+    when: 'going' | 'removal' | 'late-removal',
     { keep = [], stop = [] }: AddLinkAnswers = {},
-    gone: Date | null = null,
 ) {
     const areas = tx
         .select({ id: workspaces.id })
         .from(workspaces)
         .where(eq(workspaces.groupId, groupId));
+    const late = when === 'late-removal';
     const { choice, choiceSince: since } = driveAddLinks;
     const theirs = and(
         inArray(driveAddLinks.workspaceId, areas),
         isNull(driveAddLinks.revokedAt),
-        gone === null
-            ? eq(driveAddLinks.makerUserId, userId)
-            : or(
-                  eq(driveAddLinks.makerUserId, userId),
-                  and(isNull(driveAddLinks.makerUserId), gte(since, gone)),
-              ),
+        eq(late ? driveAddLinks.departedUserId : driveAddLinks.makerUserId, userId),
     )!;
     if (stop.length)
         await endAddLinks(tx, and(theirs, sql`${driveAddLinks.id} = any(${uuids(stop)})`)!);
@@ -452,9 +450,10 @@ export async function oweAddLinkChoices(
                     sql`${choice} is distinct from 'lost'`,
                 ),
             );
-    await tx
+    const owed = await tx
         .update(driveAddLinks)
         .set({
+            ...(when === 'going' ? { departedUserId: userId } : {}),
             choice:
                 how === 'removed'
                     ? sql`case ${choice} when 'lost' then 'lost' else 'removed' end`
@@ -464,9 +463,25 @@ export async function oweAddLinkChoices(
         .where(
             and(
                 theirs,
-                gone === null ? undefined : eq(choice, 'left'),
+                late ? eq(choice, 'left') : undefined,
                 sql`not (${driveAddLinks.id} = any(${uuids(keep)}))`,
             ),
+        )
+        .returning({ id: driveAddLinks.id, choice });
+    const shut = owed.filter((link) => link.choice !== 'left').map(({ id }) => id);
+    await shutSentFiles(tx, shut);
+}
+/* The member list has everybody who went: no link keeps whose going it was, as group_departures doesn't. */
+export async function settleDepartures(tx: Tx, groupId: string) {
+    const areas = tx
+        .select({ id: workspaces.id })
+        .from(workspaces)
+        .where(eq(workspaces.groupId, groupId));
+    await tx
+        .update(driveAddLinks)
+        .set({ departedUserId: null })
+        .where(
+            and(inArray(driveAddLinks.workspaceId, areas), isNotNull(driveAddLinks.departedUserId)),
         );
 }
 /* What a removal says of the links its person made for adding files, by their ids. */

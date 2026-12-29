@@ -330,7 +330,7 @@ export async function createReport(input: CreateReport) {
 /*
  * Reports the page of an "add files" link, by whoever is on a visit there. `title` is the sealed
  * title their page showed: the report keeps the server's own, and one that has changed since is
- * refused (`stale`), so the evidence is what they saw and what the maker had put there.
+ * refused (`stale`), so the evidence is what they saw and what was put there. The report is about whoever put it.
  */
 export async function createPageReport(visit: Visit, input: ReportFiling & { title: Buffer }) {
     return db.transaction(async (tx) => {
@@ -344,19 +344,17 @@ export async function createPageReport(visit: Visit, input: ReportFiling & { tit
         const samePage = and(isNull(driveReports.nodeId), eq(driveReports.linkId, link.id));
         const already = await openAlready(tx, input, samePage!);
         if (already) return { status: 'duplicate' as const, reportId: already };
-        // Nobody, once whoever made it has no account: the link can be ended, and no one suspended.
-        const [maker] = link.makerUserId
-            ? await tx
-                  .select({ email: users.email })
-                  .from(users)
-                  .where(eq(users.id, link.makerUserId))
+        // Not whoever made the link: a manager may have changed the title since. Nobody, where that isn't
+        // known or their account is gone: the link can be ended, and no one suspended.
+        const [by] = link.titleBy
+            ? await tx.select({ email: users.email }).from(users).where(eq(users.id, link.titleBy))
             : [];
         const report = await fileRow(tx, filing, {
             workspaceId: link.workspaceId,
             linkId: link.id,
             pageTitle: link.title,
-            uploaderUserId: link.makerUserId,
-            uploaderEmail: maker?.email ?? null,
+            uploaderUserId: link.titleBy,
+            uploaderEmail: by?.email ?? null,
             // There are no bytes to copy.
             evidenceStatus: 'skipped',
         });

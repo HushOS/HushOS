@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, lte, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, lte, ne, or, sql, type SQL } from 'drizzle-orm';
 import { addLinkOpen } from './add-links';
 import { dropSentFiles } from './add-links-end';
 import type { AddTicket } from './add-ticket';
@@ -76,6 +76,7 @@ const columns = {
     status: driveSentFiles.status,
     multipartId: driveSentFiles.multipartId,
     expiresAt: driveSentFiles.expiresAt,
+    shutAt: driveSentFiles.shutAt,
     objectId: driveSentFiles.objectId,
     objectKey: driveObjects.objectKey,
     chunkCount: driveObjects.chunkCount,
@@ -105,7 +106,8 @@ const ofVisit = (visit: Visit, id: string) =>
  * What a link has brought that is still here: sent and whole or on its way, or taken in and stored,
  * as an earlier version and in the Trash too, each once also where it was restored since: that version has the
  * same bytes. What a person made of it is theirs (file_versions, `writer_link`). `whole` leaves out what is on
- * its way. One taken in whose row is kept yet is counted as the file it is.
+ * its way. One taken in whose row is kept yet is counted as the file it is, and one that never lands
+ * (`shut_at`) not at all.
  */
 async function held(tx: Tx, linkId: string, visitId: string | null) {
     const unfinished = sql`${driveSentFiles.status} <> 'waiting'`;
@@ -121,7 +123,13 @@ async function held(tx: Tx, linkId: string, visitId: string | null) {
         })
         .from(driveSentFiles)
         .innerJoin(driveObjects, eq(driveObjects.id, driveSentFiles.objectId))
-        .where(and(eq(driveSentFiles.linkId, linkId), ne(driveSentFiles.status, 'taken')));
+        .where(
+            and(
+                eq(driveSentFiles.linkId, linkId),
+                ne(driveSentFiles.status, 'taken'),
+                isNull(driveSentFiles.shutAt),
+            ),
+        );
     const [taken] = await tx
         .select({ files, bytes })
         .from(driveObjects)
@@ -243,7 +251,7 @@ export async function startReceiving(visit: Visit, id: string) {
         const found = await visitedLocked(tx, visit);
         if (found.status !== 'ok') return found;
         const [row] = await read(tx, ofVisit(visit, id)).for('update', { of: driveSentFiles });
-        if (!row) return { status: 'not-found' as const };
+        if (!row || row.shutAt) return { status: 'not-found' as const };
         if (row.status === 'open') {
             if (row.expiresAt!.getTime() <= Date.now()) return { status: 'expired' as const };
             await tx
@@ -271,7 +279,8 @@ export async function wasTakenIn(visit: Visit, objectId: string) {
 /*
  * The last step, by the request or by the clean-up when that was cut off: whole at the store at the
  * size it was begun with, the file waits to be taken in. The link is asked all over again, by its id:
- * stopped, shut, under another password or with less space since, it takes nothing and the bytes go.
+ * stopped, shut, under another password or with less space since, it takes nothing and the bytes go. `shut`:
+ * so it was in between, and takes files again by now, but not this one.
  */
 export async function finishReceiving(at: SentFileRow, storedSize: bigint | null) {
     return db.transaction(async (tx) => {
@@ -290,6 +299,7 @@ export async function finishReceiving(at: SentFileRow, storedSize: bigint | null
         if (storedSize !== row.ciphertextSize) return refuse('size-mismatch');
         const found = await addLinkOpen(tx, eq(driveAddLinks.id, row.linkId));
         if (found.status !== 'ok') return refuse(found.status);
+        if (row.shutAt) return refuse('shut');
         const { link } = found;
         if (link.generation !== row.generation) return refuse('changed');
         if (link.spaceLimit !== null && (await held(tx, link.id, null)).bytes > link.spaceLimit) {
@@ -344,8 +354,8 @@ export async function cancelSentFile(visit: Visit, id: string) {
 }
 
 /*
- * What the clean-up looks at: uploads past their time, those of a link that ended or that a manager has
- * still to decide about (nothing of theirs can land), and any the store has been putting together for an
+ * What the clean-up looks at: uploads past their time, those of a link that ended or was shut while they were
+ * on their way (nothing of theirs can land), and any the store has been putting together for an
  * hour, whose request was cut off.
  */
 export async function listUnfinishedSentFiles(limit = 200) {
@@ -362,7 +372,7 @@ export async function listUnfinishedSentFiles(limit = 200) {
                     or(
                         lte(driveSentFiles.expiresAt, now),
                         sql`${driveAddLinks.revokedAt} is not null`,
-                        inArray(driveAddLinks.choice, ['removed', 'lost']),
+                        isNotNull(driveSentFiles.shutAt),
                     ),
                 ),
                 and(

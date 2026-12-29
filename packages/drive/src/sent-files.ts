@@ -110,13 +110,14 @@ export function requireOpen(status: string) {
 /*
  * One the visit began already, asked for again because the answer was lost: it goes on with that, whatever
  * room or tries are left, since it is counted. Another file under the same id is refused, and so is
- * the same one sealed another way: its parts wouldn't open under what is kept here.
+ * the same one sealed another way: its parts wouldn't open under what is kept here. And so is one whose link
+ * was shut meanwhile, which can't land any more: the page starts that file over.
  */
 async function goOn(
     row: sentFilesRepository.SentFileRow,
     asked: Pick<sentFilesRepository.BeginSentFile, 'id' | 'object' | 'keyEnvelope' | 'body'>,
 ) {
-    const { multipartId, expiresAt, status } = row;
+    const { multipartId, expiresAt, status, shutAt } = row;
     const { object } = asked;
     if (
         row.objectId !== object.id ||
@@ -126,6 +127,7 @@ async function goOn(
         !row.keyEnvelope.equals(asked.keyEnvelope) ||
         !row.body.equals(asked.body) ||
         status !== 'open' ||
+        shutAt ||
         !multipartId ||
         !expiresAt
     )
@@ -237,8 +239,9 @@ export async function sentFilePartUrls(
     const found = await sentFilesRepository.getSentFile(visit, input.id);
     requireOpen(found.status);
     if (found.status !== 'ok') throw noUpload();
-    const { multipartId, status, expiresAt, ...row } = found.row;
-    if (status !== 'open' || !multipartId || expiresAt!.getTime() <= Date.now()) throw noUpload();
+    const { multipartId, status, expiresAt, shutAt, ...row } = found.row;
+    if (status !== 'open' || shutAt || !multipartId || expiresAt!.getTime() <= Date.now())
+        throw noUpload();
     if (input.from < 1 || input.from > row.chunkCount)
         throw new DriveError('invalid', 'Invalid part range.');
     return partUrls(

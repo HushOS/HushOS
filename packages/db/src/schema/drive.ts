@@ -1061,6 +1061,11 @@ export const driveLinkGenerations = pgTable(
  * `choice` is what the family's managers have still to decide about it, since `choice_since`: its maker
  * 'left' by themself, and it goes on meanwhile; they were 'removed', and it takes nothing; or the folder's
  * document 'lost' it and its maker is gone, so what it would take could be opened by nobody.
+ *
+ * `departed_user_id` is whose going that is, for as long as group_departures has them and no longer: a
+ * removal that lands after they went finds their links by it, also once `maker_user_id` is empty. No foreign
+ * key, as there. `title_by` is whoever sealed the title there is, the one to ask about it, or null once their
+ * account is gone or nobody can say: somebody else sealed it anew and says it is the same.
  */
 export const driveAddLinks = pgTable(
     'drive_add_links',
@@ -1073,6 +1078,7 @@ export const driveAddLinks = pgTable(
             .notNull()
             .references(() => driveNodes.id, { onDelete: 'cascade' }),
         makerUserId: uuid('maker_user_id').references(() => users.id, { onDelete: 'set null' }),
+        titleBy: uuid('title_by').references(() => users.id, { onDelete: 'set null' }),
         generation: integer().notNull().default(1),
         tokenHash: bytea('token_hash').unique(),
         passHash: bytea('pass_hash'),
@@ -1094,6 +1100,7 @@ export const driveAddLinks = pgTable(
         filesToldAt: timestamp('files_told_at', { withTimezone: true }),
         choice: text().$type<AddLinkChoice>(),
         choiceSince: timestamp('choice_since', { withTimezone: true }),
+        departedUserId: uuid('departed_user_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         revokedAt: timestamp('revoked_at', { withTimezone: true }),
     },
@@ -1117,7 +1124,7 @@ export const driveAddLinks = pgTable(
         ),
         check(
             'drive_add_links_ended_empty',
-            sql`${table.revokedAt} is null or (num_nonnulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.expiresAt}, ${table.spaceLimit}, ${table.lastUsedAt}, ${table.filesToldAt}) = 0 and cardinality(${table.noticesTold}) = 0 and not ${table.hasPassword} and ${table.useCount} = 0 and ((${table.waiting} = 0 and ${table.makerRecord} is null and ${table.generation} = 1 and cardinality(${table.noticesDue}) = 0) or (${table.waiting} > 0 and (${table.makerRecord} is null) = (${table.makerUserId} is null) and octet_length(${table.makerRecord}) in (${bytes(SIZES.addFiles.makerRecordBefore)}, ${bytes(SIZES.addFiles.makerRecord)}))))`,
+            sql`${table.revokedAt} is null or (num_nonnulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.expiresAt}, ${table.spaceLimit}, ${table.lastUsedAt}, ${table.filesToldAt}, ${table.titleBy}, ${table.departedUserId}) = 0 and cardinality(${table.noticesTold}) = 0 and not ${table.hasPassword} and ${table.useCount} = 0 and ((${table.waiting} = 0 and ${table.makerRecord} is null and ${table.generation} = 1 and cardinality(${table.noticesDue}) = 0) or (${table.waiting} > 0 and (${table.makerRecord} is null) = (${table.makerUserId} is null) and octet_length(${table.makerRecord}) in (${bytes(SIZES.addFiles.makerRecordBefore)}, ${bytes(SIZES.addFiles.makerRecord)}))))`,
         ),
         check('drive_add_links_waiting', sql`${table.waiting} >= 0`),
         check(
@@ -1145,12 +1152,13 @@ export const driveAddLinks = pgTable(
  * add-files.ts): 340 bytes, then steps of 256 up to 4,180.
  *
  * `open`, then `completing` while the store puts it together, then `waiting`, with no time limit. One
- * that is refused, called off, taken in or deleted leaves no row.
+ * that is refused, called off, taken in or deleted leaves no row. `shut_at`: its link was shut meanwhile
+ * (shutSentFiles). It never lands, also if the link opens again, and stays until its parts are off the store.
  *
  * But for one taken into a family's folder by a device that will read the file back first: `taken`, with
  * which file it became, its version, its change number then, and when. Until somebody closes it, it can
- * be sealed anew if it opens for nobody. The bytes are the version's by then, counted there alone, and the
- * object goes when that does, and this row with it.
+ * be sealed anew if it opens for nobody. The bytes are the version's by then, counted there alone. This row
+ * goes when that version is purged, whether or not a copy of the file keeps the object.
  */
 export const driveSentFiles = pgTable(
     'drive_sent_files',
@@ -1179,6 +1187,7 @@ export const driveSentFiles = pgTable(
         // While it is uploaded; none once it waits.
         expiresAt: timestamp('expires_at', { withTimezone: true }),
         completingAt: timestamp('completing_at', { withTimezone: true }),
+        shutAt: timestamp('shut_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         receivedAt: timestamp('received_at', { withTimezone: true }),
         nodeId: uuid('node_id'),
@@ -1203,7 +1212,7 @@ export const driveSentFiles = pgTable(
         ),
         check(
             'drive_sent_files_status',
-            sql`(${table.status} in ('open', 'completing') and num_nulls(${table.multipartId}, ${table.expiresAt}) = 0 and ${table.receivedAt} is null and (${table.status} = 'completing') = (${table.completingAt} is not null)) or (${table.status} in ('waiting', 'taken') and num_nonnulls(${table.multipartId}, ${table.expiresAt}, ${table.completingAt}) = 0 and ${table.receivedAt} is not null)`,
+            sql`(${table.status} in ('open', 'completing') and num_nulls(${table.multipartId}, ${table.expiresAt}) = 0 and ${table.receivedAt} is null and (${table.status} = 'completing') = (${table.completingAt} is not null)) or (${table.status} in ('waiting', 'taken') and num_nonnulls(${table.multipartId}, ${table.expiresAt}, ${table.completingAt}, ${table.shutAt}) = 0 and ${table.receivedAt} is not null)`,
         ),
     ],
 );

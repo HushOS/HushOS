@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { deletesAccount } from '../test/accounts';
 import { documentVersion, linksDocument, linksOf } from '../test/family-links';
@@ -13,6 +13,8 @@ import {
     holdOwnWorkspace,
     insertLegacyShare,
     resetDatabase,
+    sentFileInput,
+    setTestAdmin,
 } from '../test/helpers';
 import { familyOf, type Family } from '../test/sharing-family';
 import * as signed from '../test/signed';
@@ -44,7 +46,8 @@ import {
     users,
     workspaces,
 } from './schema';
-import { listUnfinishedSentFiles, releaseSentFile } from './sent-files';
+import { createPageReport } from './reports';
+import { listUnfinishedSentFiles, releaseSentFile, startReceiving } from './sent-files';
 import {
     closeTaken,
     deleteWaitingFile,
@@ -100,6 +103,15 @@ const purge = async (who: Who, nodeId: string) => {
     await drive.trashNode({ workspaceId: f.areaId, nodeId, writer: f.creator.userId });
     return (await drive.purgeNode({ workspaceId: f.areaId, nodeId, writer: who.userId })).status;
 };
+/* A link of a member's whom no member list names (linksOf, joined), so that they can't make one themself. */
+async function madeAs(who: Who) {
+    const link = await to.made(f.creator);
+    await db
+        .update(driveAddLinks)
+        .set({ makerUserId: who.userId })
+        .where(eq(driveAddLinks.id, link.id));
+    return link;
+}
 /* Long enough ago that any device may see to it. */
 const later = () =>
     db
@@ -221,6 +233,68 @@ describe('a link whose maker goes', () => {
         expect(await space()).toEqual({ used: 0n, reserved: 0n });
     });
 
+    test('never takes in what was on its way when it was shut, though a manager keeps it right after', async () => {
+        const size = 1_048_576n;
+        const [link, kept] = [
+            await to.made(f.member, { spaceLimit: 2n * size }),
+            await to.made(f.member),
+        ];
+        const [first, second] = [
+            await to.sending(link, { size }),
+            await to.sending(link, { size }),
+        ];
+        const others = [await to.sending(kept), await to.sending(kept)];
+        // Of each two, one the store is at work on, and one whose parts still come.
+        const parts = [second.input.id, others[1]!.input.id];
+        await db
+            .update(driveSentFiles)
+            .set({ status: 'open', completingAt: null })
+            .where(inArray(driveSentFiles.id, parts));
+        await removed({ keep: [kept.id] });
+        expect((await keep(f.creator, link.id)).status).toBe('ok');
+
+        expect(await startReceiving(second.input.visit, second.input.id)).toEqual({
+            status: 'not-found',
+        });
+        // It is the worker's to let go of, and to close at the store.
+        const [open, ...more] = await listUnfinishedSentFiles(10);
+        expect([open?.objectId, more]).toEqual([second.input.object.id, []]);
+        expect(await first.finish()).toEqual({ status: 'shut' });
+        // Nor do they take up any of the link's room until then.
+        for (const _ of [1, 2]) await to.sent(link, { size });
+        await expect(to.sent(link, { size: 1n })).rejects.toThrow('full');
+
+        // Kept in the removal itself, the other was never shut.
+        for (const { input } of others)
+            expect((await startReceiving(input.visit, input.id)).status).toBe('ok');
+        for (const { finish } of others) expect(await finish()).toEqual({ status: 'received' });
+    });
+
+    test('nor what was on its way when somebody paused left, or when its entry was found lost', async () => {
+        const link = await to.made(f.member);
+        const first = await to.sending(link);
+        await left();
+        await db.update(driveAddLinks).set({ choice: null, choiceSince: null });
+        // They left by themself, so it goes on.
+        expect(await first.finish()).toEqual({ status: 'received' });
+        const second = await to.sending(link);
+        await loseAddLink({
+            workspaceId: f.areaId,
+            linkId: link.id,
+            userId: f.creator.userId,
+            documentVersion: await documentVersion(f.areaId),
+        });
+        const paused = await to.joined();
+        await to.newKeys();
+        const theirs = await madeAs(paused);
+        const third = await to.sending(theirs);
+        await to.paused(paused);
+        await left(paused);
+        await db.update(driveAddLinks).set({ choice: null, choiceSince: null });
+        for (const { finish } of [second, third])
+            expect(await finish()).toEqual({ status: 'shut' });
+    });
+
     test('is answered for in the removal itself: named to be kept it is never shut, to be stopped it ends', async () => {
         const [kept, stopped, unnamed, others] = [
             await to.made(f.member),
@@ -259,22 +333,56 @@ describe('a link whose maker goes', () => {
         expect([await opens(link), await opens(kept)]).toEqual(['held', 'ok']);
     });
 
-    test('is shut by a removal that lands after the account was deleted, and one kept before it is not', async () => {
-        const [link, kept] = [await to.made(f.member), await to.made(f.member)];
-        // Somebody else's, whose account went before.
-        const earlier = await to.joined();
-        const old = await to.made(f.creator);
-        await db
-            .update(driveAddLinks)
-            .set({ makerUserId: earlier.userId, choice: 'left', choiceSince: new Date() })
-            .where(eq(driveAddLinks.id, old.id));
-        await db.delete(users).where(eq(users.id, earlier.userId));
+    test.each([
+        ['is there still', false],
+        ['was deleted too', true],
+    ])(
+        'is shut by a removal that lands after its maker left, whose account %s, and no other’s is',
+        async (_, deleted) => {
+            const second = await to.joined();
+            const [link, kept, stopped] = [
+                await to.made(f.member),
+                await to.made(f.member),
+                await to.made(f.member),
+            ];
+            const theirs = await madeAs(second);
+            if (deleted) expect(await deletesAccount(f.member.userId)).toBe(true);
+            else await left();
+            for (const { id } of [kept, stopped])
+                expect((await keep(f.creator, id)).status).toBe('ok');
+            // Another goes by themself after that, account and all, before any member list says so.
+            expect(await deletesAccount(second.userId)).toBe(true);
+            const result = await f.next([...everyone], {
+                left: 'removed',
+                addLinks: { stop: [stopped.id, theirs.id] },
+                alsoLeft: [second.userId],
+            });
+            expect(result.status).toBe('ok');
+            expect(await choice(link.id)).toBe('removed');
+            expect(await choice(kept.id)).toBeNull();
+            expect(await choice(theirs.id)).toBe('left');
+            expect([await opens(kept), await opens(stopped), await opens(theirs)]).toEqual([
+                'ok',
+                'gone',
+                'ok',
+            ]);
+        },
+    );
+
+    test('says whose going it was only until the member list has it, or it ends', async () => {
+        const [link, over] = [await to.made(f.member), await to.made(f.member)];
+        await to.sent(over);
+        const whose = async (id: string) => (await to.row(id)).departedUserId;
+        expect(await whose(link.id)).toBeNull();
         expect(await deletesAccount(f.member.userId)).toBe(true);
-        expect((await keep(f.creator, kept.id)).status).toBe('ok');
-        await removed();
-        expect(await choice(link.id)).toBe('removed');
-        expect(await choice(kept.id)).toBeNull();
-        expect(await choice(old.id)).toBe('left');
+        expect([await whose(link.id), await whose(over.id)]).toEqual([
+            f.member.userId,
+            f.member.userId,
+        ]);
+        await stopAddLink(f.areaId, over.id, f.creator.userId);
+        expect(await whose(over.id)).toBeNull();
+        await f.next([...everyone], { left: true });
+        expect([await whose(link.id), await choice(link.id)]).toEqual([null, 'left']);
     });
 
     test('is shut by leaving while paused, as by a removal', async () => {
@@ -319,6 +427,23 @@ describe('a link whose maker goes', () => {
         await db.delete(groupHolds);
         expect((await keep(second, link.id)).status).toBe('ok');
     });
+
+    test.each([
+        ['there', false],
+        ['gone already', true],
+    ])(
+        'is turned off, and not kept, by a removal of somebody %s that a paused manager sends',
+        async (_, before) => {
+            const [kept, stopped] = [await to.made(f.member), await to.made(f.member)];
+            if (before) await left();
+            const second = await to.joined(['members']);
+            await to.paused(f.creator, second);
+            await removed({ keep: [kept.id], stop: [stopped.id] });
+            expect([await opens(kept), await opens(stopped)]).toEqual(['held', 'gone']);
+            expect(await choice(kept.id)).toBe('removed');
+            expect((await keep(second, kept.id)).status).toBe('ok');
+        },
+    );
 
     test('once its entry is lost it takes nothing until it has a new address, and can’t be kept', async () => {
         const link = await to.made(f.member);
@@ -384,11 +509,7 @@ describe('a link whose maker goes', () => {
 
     test('says of no one that they made two whose makers have both gone', async () => {
         const second = await to.joined();
-        const [one, two] = [await to.made(f.member), await to.made(f.creator)];
-        await db
-            .update(driveAddLinks)
-            .set({ makerUserId: second.userId })
-            .where(eq(driveAddLinks.id, two.id));
+        const [one, two] = [await to.made(f.member), await madeAs(second)];
         await db.delete(users).where(eq(users.id, second.userId));
         await left();
         expect(await choice(one.id)).toBe('left');
@@ -464,6 +585,66 @@ describe('changing one somebody else made', () => {
         expect(await update(f.creator, link.id, { seal: addLinkSeal() })).toEqual(owed);
         expect((await update(f.creator, link.id, { spaceLimit: null })).status).toBe('ok');
         expect(await stopAddLink(f.areaId, link.id, f.creator.userId)).toBe('ok');
+    });
+});
+
+describe('a report of its page', () => {
+    test('is about whoever put the title there, and about nobody where that can’t be told', async () => {
+        const operatorUserId = (await createTestAccount()).userId;
+        await createTestIdentity(operatorUserId);
+        await setTestAdmin(operatorUserId);
+        const link = await to.made(f.member);
+        const about = async () => {
+            const { title, generation } = await to.row(link.id);
+            const { visit } = sentFileInput(link, { generation });
+            const result = await createPageReport(visit, {
+                id: randomUUID(),
+                title: title!,
+                category: 'malware',
+                reason: 'It asks for passports.',
+                reporterUserId: null,
+                reporterEmail: null,
+                reporterAddressHash: randomBytes(32),
+                keys: [{ operatorUserId, keyEnvelope: randomBytes(1224) }],
+            });
+            if (result.status !== 'ok') throw new Error(result.status);
+            return [result.report.uploaderUserId, result.report.uploaderEmail];
+        };
+        const change = async (
+            who: Who,
+            { titleWas, title, seal }: { titleWas?: true; title?: Buffer; seal?: true },
+        ) => {
+            const row = await to.row(link.id);
+            const sealed = addLinkSeal();
+            const own = who.userId === f.member.userId;
+            const result = await updateAddLink({
+                workspaceId: f.areaId,
+                linkId: link.id,
+                userId: who.userId,
+                generation: row.generation,
+                spaceLimit: null,
+                title,
+                titleWas: titleWas && row.title!,
+                seal: seal && { ...sealed, makerRecord: own ? sealed.makerRecord : null },
+            });
+            expect(result.status).toBe('ok');
+        };
+        const [maker, manager] = [f.member, f.creator].map((who) => [who.userId, who.email]);
+        expect(await about()).toEqual(maker);
+        // The space alone is no title.
+        await change(f.creator, {});
+        expect(await about()).toEqual(maker);
+        await change(f.creator, { title: randomBytes(442) });
+        expect(await about()).toEqual(manager);
+        await change(f.creator, { seal: true, titleWas: true });
+        expect(await about()).toEqual(manager);
+        // The maker says it is the manager's title still, which nobody here can check.
+        await change(f.member, { seal: true, titleWas: true });
+        expect(await about()).toEqual([null, null]);
+        await change(f.member, { seal: true });
+        expect(await about()).toEqual(maker);
+        expect(await deletesAccount(f.member.userId)).toBe(true);
+        expect(await about()).toEqual([null, null]);
     });
 });
 
@@ -570,7 +751,7 @@ describe('the document that goes with one', () => {
         ];
         await to.sent(waiting);
         const file = await to.sent(taken);
-        await to.takenIn(f.creator, file, true);
+        const { read } = await to.takenIn(f.creator, file, true);
         for (const { id } of [waiting, taken, over])
             await stopAddLink(f.areaId, id, f.creator.userId);
         const needed = async () => {
@@ -578,7 +759,7 @@ describe('the document that goes with one', () => {
             return [links.map(({ id }) => id), ended.map(({ id }) => id).sort()];
         };
         expect(await needed()).toEqual([[live.id], [waiting.id, taken.id].sort()]);
-        await closeTaken(f.creator.userId, f.areaId, [at(file)]);
+        await closeTaken(f.creator.userId, f.areaId, [read!]);
         expect(await needed()).toEqual([[live.id], [waiting.id]]);
     });
 });
@@ -646,7 +827,7 @@ describe('what was sent to a family', () => {
     test('is out of reach of whoever left, and of somebody the folder is only shared with', async () => {
         const link = await to.made(f.member);
         const [one, two] = [await to.sent(link), await to.sent(link)];
-        const { input } = await to.takenIn(f.creator, two, true);
+        const { input, read } = await to.takenIn(f.creator, two, true);
         await outsideEditor();
         await removed();
         await later();
@@ -660,7 +841,7 @@ describe('what was sent to a family', () => {
                 else expect(answer).toBeInstanceOf(drive.AccessEndedError);
             }
             for (const act of [
-                () => closeTaken(who.userId, f.areaId, [at(two)]),
+                () => closeTaken(who.userId, f.areaId, [read!]),
                 () => deleteWaitingFile(who.userId, at(one)),
             ]) {
                 const answer = await act().catch((error: unknown) => error);
@@ -674,13 +855,13 @@ describe('what was sent to a family', () => {
     test('is listed to a member who is paused, who takes in, closes and deletes none', async () => {
         const link = await to.made(f.creator);
         const [one, two] = [await to.sent(link), await to.sent(link)];
-        await to.takenIn(f.creator, two, true);
+        const { read } = await to.takenIn(f.creator, two, true);
         await to.paused(f.member);
         expect(await waits(f.member)).toEqual([one.id]);
         const asked = await to.asked(f.member, one);
         for (const act of [
             () => signed.takeIn(asked),
-            () => closeTaken(f.member.userId, f.areaId, [at(two)]),
+            () => closeTaken(f.member.userId, f.areaId, [read!]),
             () => deleteWaitingFile(f.member.userId, at(one)),
         ])
             await expect(act()).rejects.toThrow(drive.AccessEndedError);
@@ -754,7 +935,7 @@ describe('a file that was taken in and is read back', () => {
     async function open(who: Who = f.member) {
         const link = await to.made(f.creator);
         const file = await to.sent(link);
-        const { input, node } = await to.takenIn(who, file, true);
+        const { input, node, read } = await to.takenIn(who, file, true);
         const mending = async (by: Who, over: Buffer = input.node.envelopes.keyEnvelope) => {
             const anew = await to.asked(by, file);
             return {
@@ -765,13 +946,13 @@ describe('a file that was taken in and is read back', () => {
                 version: { ...input.version, contentKeyEnvelope: randomBytes(84) },
             };
         };
-        return { link, file, input, node, mending };
+        return { link, file, input, node, read: read!, mending };
     }
     const nodeRow = async (id: string) =>
         (await db.select().from(driveNodes).where(eq(driveNodes.id, id)))[0]!;
 
     test('is charged once and waits no more, while what was sent stays until any member closes it', async () => {
-        const { link, file } = await open();
+        const { link, file, read } = await open();
         const size = file.object.ciphertextSize;
         expect(await sentRows()).toEqual([file.id]);
         expect((await to.row(link.id)).waiting).toBe(0);
@@ -786,10 +967,14 @@ describe('a file that was taken in and is read back', () => {
         await later();
         expect(await waits(f.creator, false)).toEqual([]);
         const [row] = (await listWaitingFiles(f.creator.userId, null, true)).rows;
-        expect(row).toMatchObject({ id: file.id, takenAt: expect.any(Date) });
+        expect(row).toMatchObject({
+            id: file.id,
+            takenAt: expect.any(Date),
+            takenSeq: read.takenSeq,
+        });
         const other = await to.joined();
-        expect(await closeTaken(other.userId, f.areaId, [at(file), at(file)])).toBe(1);
-        expect(await closeTaken(other.userId, f.areaId, [at(file)])).toBe(0);
+        expect(await closeTaken(other.userId, f.areaId, [read, read])).toBe(1);
+        expect(await closeTaken(other.userId, f.areaId, [read])).toBe(0);
         expect(await sentRows()).toEqual([]);
         expect(await db.$count(driveObjects)).toBe(1);
         expect(await space()).toEqual({ used: size, reserved: 0n });
@@ -818,7 +1003,8 @@ describe('a file that was taken in and is read back', () => {
     test('closes only what was taken in, and only that', async () => {
         const link = await to.made(f.creator);
         const file = await to.sent(link);
-        expect(await closeTaken(f.creator.userId, f.areaId, [at(file)])).toBe(0);
+        const read = to.readOf(file, { takenSeq: 0 });
+        expect(await closeTaken(f.creator.userId, f.areaId, [read])).toBe(0);
         expect(await deleteWaitingFile(f.creator.userId, at(file))).toBe('deleted');
         const { file: taken } = await open();
         // Its file has the bytes: there is nothing of it to delete here.
@@ -828,7 +1014,9 @@ describe('a file that was taken in and is read back', () => {
 
     test('keeps no row for an app that doesn’t read back, nor in My files', async () => {
         const file = await to.sent(await to.made(f.creator));
-        await to.takenIn(f.member, file);
+        // So there is nothing it could close, and it isn't told of any.
+        const taken = await signed.takeIn(await to.asked(f.member, file));
+        expect(taken).toMatchObject({ status: 'ok', takenSeq: null });
         expect(await sentRows()).toEqual([]);
     });
 
@@ -860,11 +1048,91 @@ describe('a file that was taken in and is read back', () => {
         });
         expect(await space()).toEqual({ used: file.object.ciphertextSize, reserved: 0n });
         // Read back once more, by whoever sees it does open.
-        expect((await signed.takeIn(await mending(other, row.keyEnvelope!))).status).toBe('ok');
-        expect(await closeTaken(other.userId, f.areaId, [at(file)])).toBe(1);
+        const again = await signed.takeIn(await mending(other, row.keyEnvelope!));
+        if (again.status !== 'ok') throw new Error(again.status);
+        const read = to.readOf(file, again);
+        expect(await closeTaken(other.userId, f.areaId, [read])).toBe(1);
         const last = await mending(other, (await nodeRow(node.id)).keyEnvelope!);
         expect((await signed.takeIn(last)).status).toBe('taken');
         expect((await nodeRow(node.id)).keyEnvelope).not.toEqual(last.node.envelopes.keyEnvelope);
+    });
+
+    test('isn’t closed by whoever read it before it was sealed anew, and is by whoever was told of that', async () => {
+        const { file, input, read, mending } = await open();
+        const anew = await signed.takeIn(await mending(f.creator));
+        if (anew.status !== 'ok') throw new Error(anew.status);
+        // The first device's answer comes only now.
+        expect(await closeTaken(f.member.userId, f.areaId, [read])).toBe(0);
+        expect(await sentRows()).toEqual([file.id]);
+        // Asked again, it is told of the file as it is, and what to close that with.
+        const told = await signed.takeIn({ ...input, readBack: true });
+        expect(told).toMatchObject({ status: 'taken', takenSeq: anew.takenSeq });
+        const now = to.readOf(file, anew);
+        expect(await closeTaken(f.member.userId, f.areaId, [now])).toBe(1);
+        expect(await signed.takeIn(input)).toMatchObject({ status: 'taken', takenSeq: null });
+    });
+
+    test('isn’t closed by an answer about an earlier drop of the same id', async () => {
+        const { file, read } = await open();
+        expect(await closeTaken(f.member.userId, f.areaId, [read])).toBe(1);
+        // Its sender chose the id, and may again.
+        const on = {
+            id: file.visit.linkId,
+            workspaceId: f.areaId,
+            tokenHash: file.visit.tokenHash,
+        };
+        const next = await to.sent(on, { id: file.id });
+        const { read: second } = await to.takenIn(f.creator, next, true);
+        for (const late of [read, { ...second!, objectId: read.objectId }])
+            expect(await closeTaken(f.member.userId, f.areaId, [late])).toBe(0);
+        expect(await sentRows()).toEqual([next.id]);
+    });
+
+    test('is closed all the same by whoever read it before it was renamed', async () => {
+        const { node, read } = await open();
+        await signed.renameNode(
+            {
+                workspaceId: f.areaId,
+                nodeId: node.id,
+                userId: f.creator.userId,
+                metadataVersion: 1,
+                keyEpoch: node.keyEpoch,
+                metadataEnvelope: randomBytes(100),
+            },
+            { name: 'saved' },
+        );
+        expect((await nodeRow(node.id)).changeSeq).not.toBe(read.takenSeq);
+        expect(await closeTaken(f.member.userId, f.areaId, [read])).toBe(1);
+    });
+
+    test('goes with the file once that is deleted for good, though a copy keeps the bytes', async () => {
+        const { link, node, file } = await open();
+        const range = (await drive.allocateKeyEpochs(f.areaId, 1))!;
+        const copying = {
+            workspaceId: f.areaId,
+            userId: f.creator.userId,
+            sourceNodeId: node.id,
+            sourceVersionId: node.currentVersionId!,
+            node: {
+                id: randomUUID(),
+                parentId: f.root.id,
+                envelopes: {
+                    keyEpoch: range.from,
+                    parentKeyEpoch: f.root.keyEpoch,
+                    keyEnvelope: randomBytes(72),
+                    metadataEnvelope: randomBytes(100),
+                },
+            },
+            version: { id: randomUUID(), contentKeyEnvelope: randomBytes(84) },
+        };
+        expect((await signed.copyFile(copying, signed.SAVED)).status).toBe('ok');
+        expect(await sentRows()).toEqual([file.id]);
+        await stopAddLink(f.areaId, link.id, f.creator.userId);
+        expect(await purge(f.creator, node.id)).toBe('ok');
+        expect(await db.$count(driveObjects)).toBe(1);
+        expect(await sentRows()).toEqual([]);
+        // So the folder's document needs nothing for it any more.
+        expect((await listDriveAddLinks(f.areaId, f.creator.userId)).ended).toEqual([]);
     });
 
     test('needs a key epoch of its own and the folder it is in', async () => {

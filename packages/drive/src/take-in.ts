@@ -1,5 +1,5 @@
 import { takeInRepository, type RequestHalves } from '@hushos/db';
-import type { SignatureHalves, TakeInInput, WaitingFilesView } from './api';
+import type { ClosedInput, SignatureHalves, TakeInInput, WaitingFilesView } from './api';
 import { DOWNLOAD_URL_TTL_SECONDS } from './protocol';
 import {
     audienceChanged,
@@ -80,8 +80,14 @@ export async function waitingFiles(
             contentNonce: b64(row.contentNonce),
             ciphertextSize: row.ciphertextSize.toString(),
             receivedAt: row.receivedAt.toISOString(),
-            ...(row.takenNodeId && row.takenVersionId
-                ? { taken: { nodeId: row.takenNodeId, versionId: row.takenVersionId } }
+            ...(row.takenNodeId && row.takenVersionId && row.takenSeq !== null
+                ? {
+                      taken: {
+                          nodeId: row.takenNodeId,
+                          versionId: row.takenVersionId,
+                          takenSeq: row.takenSeq,
+                      },
+                  }
                 : {}),
             url: await store.presignGet(row.objectKey, DOWNLOAD_URL_TTL_SECONDS),
             urlExpiresAt,
@@ -150,7 +156,12 @@ async function takeInOne(
     switch (result.status) {
         case 'ok':
         case 'taken':
-            return { id, status: 'taken' as const, node: nodeView(result.node) };
+            return {
+                id,
+                status: 'taken' as const,
+                node: nodeView(result.node),
+                ...(result.takenSeq === null ? {} : { takenSeq: result.takenSeq }),
+            };
         case 'gone':
             return { id, status: 'gone' as const };
         case 'forbidden':
@@ -184,12 +195,8 @@ async function takeInOne(
     }
 }
 
-/* These were read back and open: what was sent of them goes. One that has gone already is no matter. */
-export async function closeTaken(
-    userId: string,
-    workspaceId: string,
-    files: { linkId: string; id: string }[],
-) {
+/* These were read back and open: what was sent of them goes. One that has gone, or isn't what was read, is no matter. */
+export async function closeTaken(userId: string, workspaceId: string, files: ClosedInput[]) {
     await requireMember(userId, workspaceId);
     return { closed: await takeInRepository.closeTaken(userId, workspaceId, files) };
 }

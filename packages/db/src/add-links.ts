@@ -14,7 +14,7 @@ import {
     type PutDocument,
     type Tx,
 } from './drive';
-import { endAddLinks } from './add-links-end';
+import { endAddLinks, shutSentFiles } from './add-links-end';
 import { owedKeys } from './edit-links';
 import { familySharing, inFamily, isManager, mayEnd } from './family-shares';
 import { inFrozen } from './kept';
@@ -176,7 +176,7 @@ export async function createAddLink(input: CreateAddLink) {
         if (put && put.status !== 'ok') return { status: 'refused-document' as const, put };
         const [link] = await tx
             .insert(driveAddLinks)
-            .values(made)
+            .values({ ...made, titleBy: input.makerUserId })
             .onConflictDoNothing()
             .returning({ ...listed, ...makers });
         if (!link) return { status: 'conflict' as const };
@@ -323,6 +323,9 @@ export async function listAddLinksByMaker(userId: string) {
  *
  * The maker sends their record with a new password. Nobody else can seal one: the maker's stays as it was,
  * with the generation it is of, good for putting the link's entry back into the document and nothing else.
+ *
+ * Whoever sends a title is who it is by from then on. `titleWas` says that a new password's title is the one
+ * there was, which the server can't check: of somebody else's it then names nobody.
  */
 export async function updateAddLink(input: {
     userId: string;
@@ -347,6 +350,7 @@ export async function updateAddLink(input: {
                 recordGeneration: driveAddLinks.recordGeneration,
                 spaceLimit: driveAddLinks.spaceLimit,
                 title: driveAddLinks.title,
+                titleBy: driveAddLinks.titleBy,
             })
             .from(driveAddLinks)
             .where(
@@ -368,9 +372,12 @@ export async function updateAddLink(input: {
         if (input.seal && (makerRecord !== null) !== own) return { status: 'record' as const };
         if (input.seal && (await owedKeys(tx, input.workspaceId)))
             return { status: 'folder-owed-keys' as const };
+        const anew = input.title !== undefined || (input.seal && !input.titleWas);
+        const resealed = input.seal && link.titleBy !== input.userId;
         const [row] = await tx
             .update(driveAddLinks)
             .set({
+                ...(anew ? { titleBy: input.userId } : resealed ? { titleBy: null } : {}),
                 ...(input.title ? { title: input.title } : {}),
                 ...(input.seal ? { ...seal, generation: link.generation + 1 } : {}),
                 ...(makerRecord ? { makerRecord, recordGeneration: null } : {}),
@@ -484,6 +491,7 @@ export async function loseAddLink(input: {
             );
         if ((document?.version ?? 0) !== input.documentVersion) return { status: 'stale' as const };
         const choiceSince = choice === 'lost' ? sql`${driveAddLinks.choiceSince}` : nextChoice;
+        await shutSentFiles(tx, [input.linkId]);
         return choose(tx, input, { choice: 'lost', choiceSince });
     });
 }
@@ -526,6 +534,7 @@ export async function addLinkOpen(tx: Tx, which: SQL) {
                 workspaceId: driveAddLinks.workspaceId,
                 nodeId: driveAddLinks.nodeId,
                 makerUserId: driveAddLinks.makerUserId,
+                titleBy: driveAddLinks.titleBy,
                 generation: driveAddLinks.generation,
                 hasPassword: driveAddLinks.hasPassword,
                 spaceLimit: driveAddLinks.spaceLimit,

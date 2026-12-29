@@ -38,6 +38,7 @@ import { unheldWorkspaceCondition } from './reports';
 import {
     endDisallowedShares,
     oweAddLinkChoices,
+    settleDepartures,
     oweLinkChoices,
     type AddLinkAnswers,
 } from './family-shares';
@@ -1282,7 +1283,14 @@ async function revokeAccess(
             );
         await oweLinkChoices(tx, groupId, owes);
         // Of those that let people add files, only what they made; what was sent stays for the family.
-        await oweAddLinkChoices(tx, groupId, userId, owes, addLinks);
+        await oweAddLinkChoices(
+            tx,
+            groupId,
+            userId,
+            owes,
+            how === 'left' ? 'going' : 'removal',
+            addLinks,
+        );
     }
     if (reached.size > 0)
         await tx
@@ -1706,10 +1714,12 @@ export async function appendChain(input: {
                      * someone the server no longer seals to).
                      */
                     if (dropsHolder && !succession) invalid('succession-required');
-                    if (departed.size > 0)
+                    if (departed.size > 0) {
                         await tx
                             .delete(groupDepartures)
                             .where(eq(groupDepartures.groupId, groupId));
+                        await settleDepartures(tx, groupId);
+                    }
                     head = { ...head, rosterVersion: roster.version, rosterDigest: rosterDigest! };
                     successionDue = dropsHolder;
                 }
@@ -1885,6 +1895,11 @@ async function applyRoster(
                       .for('update', { of: groupMemberships })
               ).map((row) => [row.userId, row]),
     );
+    // A manager who is paused may remove somebody and turn links off, but keeps none open (keepAddLink). Asked
+    // before the removal, which may end the pause with whoever placed it.
+    const said = route.kind === 'remove' ? route.addLinks : undefined;
+    const answers =
+        said?.keep && (await liveHold(tx, groupId, uploader)) ? { stop: said.stop } : said;
     const now = new Date();
     let dropsHolder = false;
     for (const change of changes) {
@@ -1920,22 +1935,13 @@ async function applyRoster(
                 dropsHolder ||= heldBefore;
                 // Of the family's links it is the removal it was meant to be.
                 await oweLinkChoices(tx, groupId, 'removed', { leftOnly: true });
-                const [departure] = await tx
-                    .select({ at: groupDepartures.departedAt })
-                    .from(groupDepartures)
-                    .where(
-                        and(
-                            eq(groupDepartures.groupId, groupId),
-                            eq(groupDepartures.userId, change.userId),
-                        ),
-                    );
                 await oweAddLinkChoices(
                     tx,
                     groupId,
                     change.userId,
                     'removed',
-                    route.addLinks,
-                    departure!.at,
+                    'late-removal',
+                    answers,
                 );
                 continue;
             }
@@ -1945,7 +1951,7 @@ async function applyRoster(
                 .update(groupMemberships)
                 .set({ state: 'removed', leftAt: now, updatedAt: now })
                 .where(where);
-            await revokeAccess(tx, groupId, change.userId, 'removed', route.addLinks);
+            await revokeAccess(tx, groupId, change.userId, 'removed', answers);
         } else if (change.status === 'active') {
             if (member?.state !== 'active') membersChanged('entry-not-member');
             if (!sameRoles(member!.roles, change.roles)) {

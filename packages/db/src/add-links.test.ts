@@ -106,6 +106,7 @@ describe('making one', () => {
                 workspaceId: owner.workspaceId,
                 nodeId: inbox.id,
                 makerUserId: owner.userId,
+                titleBy: owner.userId,
                 spaceLimit: link.spaceLimit,
                 generation: 1,
                 hasPassword: true,

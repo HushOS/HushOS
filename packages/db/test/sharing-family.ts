@@ -209,7 +209,8 @@ export async function familyOf(
     /*
      * The next roster: these policies, the same members; `expectedRevision` to force a stale one,
      * `left` to mark the plain member as gone, which the first one after they went has to, or 'removed'
-     * to remove them, with what the manager said of their links for adding files.
+     * to remove them, with what the manager said of their links for adding files. `alsoLeft`: others who
+     * went since, which it has to say too.
      */
     const next = async (
         policies: RosterPolicy[],
@@ -217,6 +218,7 @@ export async function familyOf(
             expectedRevision?: number;
             left?: true | 'removed';
             addLinks?: AddLinkAnswers;
+            alsoLeft?: string[];
         } = {},
     ) => {
         const version = head.rosterVersion + 1;
@@ -233,7 +235,9 @@ export async function familyOf(
             roster: parsed(
                 statement,
                 version,
-                options.left ? [{ userId: member.userId, status: 'left', roles: [] }] : [],
+                [...(options.left ? [member.userId] : []), ...(options.alsoLeft ?? [])].map(
+                    (userId) => ({ userId, status: 'left' as const, roles: [] }),
+                ),
             ),
             cache: {},
         });

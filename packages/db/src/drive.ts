@@ -110,6 +110,7 @@ import {
     driveObjects,
     driveRotations,
     driveShareEvents,
+    driveSentFiles,
     driveShares,
     driveSweeps,
     driveUploads,
@@ -5385,6 +5386,9 @@ const purgedVersion = (at: Date) => ({
  * database refuses an earlier version that is kept without one of these, or against what it promises
  * (file_versions_retained), and with it the whole transaction. `replaced`, the rule of a file that keeps one
  * earlier version, is none of them.
+ *
+ * What came through a link and hasn't been read back goes with the version that was made of it (take-in.ts),
+ * also where a copy of the file keeps the object: there is nothing left to seal anew.
  */
 export async function purgeVersions(
     tx: Tx,
@@ -5400,8 +5404,24 @@ export async function purgeVersions(
         .update(fileVersions)
         .set(purgedVersion(new Date()))
         .where(and(eq(fileVersions.nodeId, nodeId), eq(fileVersions.status, 'ready'), only))
-        .returning({ id: fileVersions.id, objectId: fileVersions.objectId });
+        .returning({
+            id: fileVersions.id,
+            objectId: fileVersions.objectId,
+            writerLink: fileVersions.writerLink,
+        });
     if (!gone.length) return 0;
+    const brought = gone.filter((version) => version.writerLink !== null);
+    if (brought.length)
+        await tx.delete(driveSentFiles).where(
+            and(
+                inArray(driveSentFiles.linkId, [...new Set(brought.map((at) => at.writerLink!))]),
+                eq(driveSentFiles.status, 'taken'),
+                inArray(
+                    driveSentFiles.versionId,
+                    brought.map((version) => version.id),
+                ),
+            ),
+        );
     if (only) {
         await dropReplaced(
             tx,

@@ -1280,7 +1280,9 @@ export const waitingFilesResponse = t.Object({
             contentNonce: t.String(),
             ciphertextSize: t.String(),
             receivedAt: t.String(),
-            taken: t.Optional(t.Object({ nodeId: t.String(), versionId: t.String() })),
+            taken: t.Optional(
+                t.Object({ nodeId: t.String(), versionId: t.String(), takenSeq: t.Integer() }),
+            ),
             url: t.String(),
             urlExpiresAt: t.String(),
         }),
@@ -1291,7 +1293,12 @@ export const waitingFilesResponse = t.Object({
 export const takenInResponse = t.Object({
     results: t.Array(
         t.Union([
-            t.Object({ id: t.String(), status: t.Literal('taken'), node }),
+            t.Object({
+                id: t.String(),
+                status: t.Literal('taken'),
+                node,
+                takenSeq: t.Optional(t.Integer()),
+            }),
             t.Object({ id: t.String(), status: t.Literal('gone') }),
             uploadRefused,
         ]),

@@ -590,7 +590,7 @@ test('is deleted however it is named: every key that leaves a row behind can los
         nodeId: familyRoot,
         makerUserId: leaver.userId,
     });
-    await db.insert(driveAddLinks).values(adding);
+    await db.insert(driveAddLinks).values({ ...adding, titleBy: leaver.userId });
 
     // The family: they invited, joined, admitted and held people back, and once paid.
     const invitation = {

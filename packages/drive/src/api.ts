@@ -1331,7 +1331,7 @@ export type WaitingFileView = {
     ciphertextSize: string;
     receivedAt: string;
     /* It was taken in as this file a while ago, and nobody has said since that the file opens. */
-    taken?: { nodeId: string; versionId: string };
+    taken?: { nodeId: string; versionId: string; takenSeq: number };
     /* The object itself, for a while: its last chunk proves the sizes the drop gives. */
     url: string;
     urlExpiresAt: string;
@@ -1356,12 +1356,19 @@ export type TakeInInput = {
 };
 /*
  * What became of one, `id` the drop's, in the order asked: a file (another device's, maybe), nothing
- * (`gone`: it was deleted), or refused, and it waits on.
+ * (`gone`: it was deleted), or refused, and it waits on. `takenSeq` only with `readBack` in a family's folder,
+ * and until somebody has closed it: what this device then closes it with.
  */
 export type TakenInView =
-    | { id: string; status: 'taken'; node: NodeView }
+    | { id: string; status: 'taken'; node: NodeView; takenSeq?: number }
     | { id: string; status: 'gone' }
     | UploadRefusedView;
+/*
+ * One that a device read back and that opens, as it was given to that device: `takenSeq` from the answer to
+ * taking it in, or from the list. One sealed anew since, or another under the same `id`, stays, and nothing says
+ * so but the number that closed.
+ */
+export type ClosedInput = { linkId: string; id: string; objectId: string; takenSeq: number };
 
 /* What its token opens, for anyone: sealed, but for whether there is a password. */
 export type OpenAddLinkView = {
