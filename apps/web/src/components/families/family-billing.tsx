@@ -74,6 +74,7 @@ import {
 } from '@/lib/families/family-billing';
 import { formatMoney, formatQuota, formatSpace } from '@/lib/platform/format';
 import { authError } from '@/lib/platform/form';
+import { unreadable } from '@/lib/platform/no-answer';
 import { usePageRestored } from '@/lib/platform/page-restore';
 import {
     familyPairs,
@@ -239,7 +240,7 @@ export function FamilyStorage({ userId, groupId }: { userId: string; groupId: st
 export function useFamilyPlanGate(userId: string, groupId: string, enabled = true) {
     const summary = useQuery({ ...familyBillingQueryOptions(userId, groupId), enabled });
     // An unreadable summary leaves the server to refuse; a loading one hides the actions.
-    if (summary.isError) return { waiting: false, summary: undefined };
+    if (unreadable(summary)) return { waiting: false, summary: undefined };
     return { waiting: needsPlan(summary.data), summary: summary.data };
 }
 

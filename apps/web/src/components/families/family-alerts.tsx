@@ -53,6 +53,15 @@ export function CheckingLine({ family }: { family: string }) {
     );
 }
 
+/* An answer said this person isn't in the family. What this device kept of it may still be going. */
+export function NotInFamily({ family }: { family: string }) {
+    return (
+        <Alert variant="warning">
+            <AlertTitle>You’re not in {family} any more</AlertTitle>
+        </Alert>
+    );
+}
+
 /*
  * The hard warning (docs/optional-verification.md 6.11): an inline alert in
  * the warning role, never destructive and never a toast. Both sides' digests

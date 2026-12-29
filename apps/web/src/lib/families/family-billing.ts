@@ -15,6 +15,7 @@ import {
 import { queryOptions } from '@tanstack/react-query';
 import { groupBillingApi } from '@/lib/billing/billing-api';
 import { familyKeys } from '@/lib/families/families-shell';
+import { goesWhenRefused } from '@/lib/platform/no-answer';
 
 /*
  * What a family's Billing section shows and offers (docs/groups-design.md
@@ -37,7 +38,7 @@ export const familyBillingQueryOptions = (userId: string, groupId: string) =>
         queryFn: () => groupBillingApi.summary(groupId),
         staleTime: 15_000,
         refetchOnWindowFocus: true,
-        retry: 1,
+        ...goesWhenRefused,
     });
 
 export type PlanState =

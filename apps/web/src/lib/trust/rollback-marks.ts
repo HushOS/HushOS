@@ -7,6 +7,7 @@ import {
     rollbackMarksSlot,
     type RollbackMarks,
 } from '@hushos/crypto/rollback-marks';
+import { markOfThisDevice } from '@/lib/platform/no-answer';
 
 /*
  * Rollback marks, kept in this browser's storage, sealed. The rules a
@@ -233,7 +234,12 @@ export function createRollbackMarks(options: {
             const kept = key ?? record?.key ?? null;
             if (!record || result.changed || !sameKey(kept, record.key)) {
                 const next: MarksRecord = { marks: result.envelope, key: kept };
-                storage.setItem(MARKS_PREFIX + slot, JSON.stringify(next));
+                try {
+                    storage.setItem(MARKS_PREFIX + slot, JSON.stringify(next));
+                } catch (error) {
+                    // This browser's storage (full): it says nothing of what was being read.
+                    throw markOfThisDevice(error);
+                }
             }
             return result.marks;
         });

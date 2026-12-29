@@ -8,7 +8,8 @@ import {
     familiesQueryOptions,
     useFamilySync,
 } from '@/lib/families/families';
-import { areaClient, openArea, pruneAreas } from '@/lib/families/spaces';
+import { followFamily, openArea } from '@/lib/families/spaces';
+import { goesWhenRefused, unreadable } from '@/lib/platform/no-answer';
 
 /*
  * Every place with a tag list of its own that this person can open here: My files, and each of
@@ -72,6 +73,7 @@ export function useTagPlaces(userId: string, only?: string): TagPlaces {
     const sync = useFamilySync(userId, family?.id ?? '', family, { index: only === undefined });
     const result = family ? sync.data?.result : undefined;
     const unchecked = sync.data?.fromPass === true;
+    const familyId = family?.id;
     const areas = useMemo(
         () =>
             result?.status === 'accepted'
@@ -108,16 +110,9 @@ export function useTagPlaces(userId: string, only?: string): TagPlaces {
     // As the family's own pages do: each folder's client follows the latest sync, and one the
     // server stopped listing (or a family gone from this device) goes, never read as My files.
     useEffect(() => {
-        // The app-wide pass told them of its own answer.
-        if (!family || !result || unchecked) return;
-        if (result.status === 'wiped') pruneAreas(family.id, []);
-        if (result.status !== 'accepted') return;
-        for (const state of result.areas) areaClient(userId, family.id, state);
-        pruneAreas(
-            family.id,
-            result.areas.map((state) => state.workspaceId),
-        );
-    }, [family, result, unchecked, userId]);
+        // What another check found, its own page's follow.
+        if (familyId && result && !unchecked) followFamily(userId, familyId);
+    }, [familyId, result, unchecked, userId]);
 
     const shown = only === undefined ? areas : areas.filter((state) => state.workspaceId === only);
     // Opened as a family folder's page opens it (the same query), catalogue and all.
@@ -126,6 +121,7 @@ export function useTagPlaces(userId: string, only?: string): TagPlaces {
             queryKey: [...driveKeys.all, 'space', state.workspaceId, 'open'],
             queryFn: () => openArea(userId, family!.id, state),
             staleTime: Infinity,
+            ...goesWhenRefused,
             retry: false,
         })),
     });
@@ -148,7 +144,7 @@ export function useTagPlaces(userId: string, only?: string): TagPlaces {
                 });
                 return Date.now();
             },
-            enabled: opened[index]?.isSuccess === true,
+            enabled: opened[index]?.data !== undefined,
             staleTime: 0,
             refetchOnMount: 'always' as const,
             refetchInterval: CATCH_UP_MS,
@@ -164,8 +160,8 @@ export function useTagPlaces(userId: string, only?: string): TagPlaces {
             family: family!.name,
             label: `${family!.name} › ${state.name ?? 'Family folder'}`,
             writable: !unchecked && state.write === 'writable',
-            ready: opened[index]?.isSuccess === true,
-            error: opened[index]?.error ?? null,
+            ready: opened[index]?.data !== undefined,
+            error: opened[index] && unreadable(opened[index]) ? opened[index].error : null,
         })),
     ];
     const checking =
@@ -173,9 +169,10 @@ export function useTagPlaces(userId: string, only?: string): TagPlaces {
         (groups && families.isPending) ||
         (family !== undefined && sync.isPending);
     // A lookup that failed is said, never read as "no family folders": Tags would list My files
-    // alone, and a family tag's page would say its folder is gone.
-    const error =
-        capabilities.error ?? (groups ? families.error : null) ?? (family ? sync.error : null);
+    // alone, and a family tag's page would say its folder is gone. One that only got no answer
+    // leaves the folders found before.
+    const failed = [capabilities, ...(groups ? [families] : [])].find(unreadable);
+    const error = failed?.error ?? (family && !result ? sync.error : null);
     const retry = () => {
         if (capabilities.isError) void capabilities.refetch();
         if (families.isError) void families.refetch();

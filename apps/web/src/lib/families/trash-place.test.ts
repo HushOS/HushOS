@@ -10,15 +10,12 @@ import { FOLDER_GONE } from '@/lib/drive/space-registry';
 const world = vi.hoisted(() => ({
     trash: {} as Record<string, unknown[]>,
     opened: [] as string[],
-    gone: false,
     onList: (_workspaceId: string) => {},
 }));
 vi.mock('@/lib/drive/drive', () => ({
     driveKeys: { trash: ['drive', 'trash'] },
-    refuseChange: () => (world.gone ? 'GONE' : null),
     beginTrash: () => ({}),
 }));
-vi.mock('@/lib/drive/space-registry', () => ({ FOLDER_GONE: 'GONE' }));
 vi.mock('@/lib/families/spaces', () => ({
     openArea: async (_user: string, _group: string, state: { workspaceId: string }) => {
         world.opened.push(state.workspaceId);
@@ -34,6 +31,7 @@ vi.mock('@/lib/families/spaces', () => ({
     useFamilySpace: () => null,
 }));
 const { familyTrash } = await import('./trash-place');
+const { familySynced } = await import('./families-keys');
 
 const area = (workspaceId: string, over: Record<string, unknown> = {}) => ({
     workspaceId,
@@ -43,8 +41,10 @@ const area = (workspaceId: string, over: Record<string, unknown> = {}) => ({
     view: { root: { id: `root-${workspaceId}` } },
     ...over,
 });
-const trash = (...areas: ReturnType<typeof area>[]) =>
-    familyTrash({ userId: 'me', groupId: 'group', areas } as never);
+const trash = (...areas: ReturnType<typeof area>[]) => {
+    familySynced('group', { status: 'accepted', areas } as never);
+    return familyTrash({ userId: 'me', groupId: 'group', areas } as never);
+};
 const item = (id: string, workspaceId: string, trashedAt: unknown) =>
     ({ node: { id, workspaceId, trashedAt } }) as TrashItem;
 const ids = (items: TrashItem[]) => items.map((at) => at.node.id);
@@ -52,7 +52,6 @@ const ids = (items: TrashItem[]) => items.map((at) => at.node.id);
 beforeEach(() => {
     world.trash = {};
     world.opened = [];
-    world.gone = false;
     world.onList = () => {};
 });
 
@@ -84,11 +83,10 @@ describe('reading the family folders’ Trash', () => {
 
     test('a family left while it is read: no rows, and no folder opened after it', async () => {
         world.trash = { a: [item('a1', 'a', '2026-12-01T00:00:00Z')] };
-        world.onList = () => (world.gone = true);
+        world.onList = () => familySynced('group', { status: 'wiped' });
         await expect(trash(area('a'), area('b')).query.queryFn()).rejects.toThrow(FOLDER_GONE);
         expect(world.opened).toEqual(['a']);
         // The last folder's answer arriving late is dropped too.
-        world.gone = false;
         await expect(trash(area('a')).query.queryFn()).rejects.toThrow(FOLDER_GONE);
     });
 });

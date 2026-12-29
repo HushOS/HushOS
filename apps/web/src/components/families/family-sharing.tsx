@@ -30,6 +30,7 @@ import { NOT_UNLISTED } from '@/lib/families/family-share-words';
 import { groupsApi } from '@/lib/groups/api';
 import { errorCopy } from '@/lib/groups/copy';
 import { stageChange } from '@/lib/groups/outbox';
+import { goesWhenRefused, unreadable } from '@/lib/platform/no-answer';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -252,6 +253,7 @@ function SharedOutside({ userId, groupId }: { userId: string; groupId: string })
             ];
         },
         staleTime: 15_000,
+        ...goesWhenRefused,
     });
     const [ending, setEnding] = useState<Grant | null>(null);
     const [busy, setBusy] = useState(false);
@@ -295,7 +297,7 @@ function SharedOutside({ userId, groupId }: { userId: string; groupId: string })
             : `${grant.to} can’t open “${nameOf(grant)}” any more. Copies they saved stay with them.`;
     return (
         <SettingsGroup title="Shared outside the family">
-            {listed.isError ? (
+            {unreadable(listed) ? (
                 <p className="py-3 text-sm text-muted-foreground">Couldn’t load what’s shared.</p>
             ) : listed.data?.length === 0 ? (
                 <p className="py-3 text-sm text-muted-foreground" data-family-shares="none">
