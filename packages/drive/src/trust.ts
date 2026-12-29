@@ -14,6 +14,7 @@ import {
 } from '@hushos/crypto/pins';
 import type { Integrity, SignatureForm } from '@hushos/crypto/signatures';
 import type { NodeView, ServedIdentity, Signer, VersionView } from './api';
+import { isLongerText } from './named-records';
 
 /*
  * What a person trusts, as the Drive client needs it: who may have written a
@@ -25,12 +26,12 @@ import type { NodeView, ServedIdentity, Signer, VersionView } from './api';
 export type { Integrity, SignatureForm };
 /*
  * A record's verdict wherever it is read: a personal one, or inside a
- * family's folders one of the two only a member list gives (design 2.8):
+ * family's folders one of those only a member list gives (design 2.8):
  * `key-conflict`, the writer's keys are not the ones this person checked and
  * no signed chain joins them, worse than Unverified; `former-member`, a valid
  * signature by someone the member list marks as having left, drawn as
- * Unverified. `newer-app`: signed in a way that came after this app, so
- * nobody is blamed and it reads as a check that could not run.
+ * Unverified; `untold`, by somebody whose account is gone and whose keys can't be told. `newer-app`: signed in a
+ * way that came after this app, so nobody is blamed and it reads as a check that could not run.
  */
 export type RecordIntegrity = GroupIntegrity | 'newer-app';
 
@@ -66,6 +67,31 @@ export function signatureFormFor(
     if (prior === 'saved-from-link') return 'saved';
     return 'resealed';
 }
+
+/* A record as its row has it, with the one it keeps where a key change sealed it again. */
+type SignedRow = {
+    signature?: string | null;
+    rekey?: { signature: string; origin: { signature: string | null } } | null;
+};
+/*
+ * The same for what a person asks for: a rename, a copy, an earlier version put back. Refused where the record is
+ * signed in version 2, or after it, and can't be checked now: re-sealed, it would keep the mark for good. A key change
+ * never comes here, for it ends somebody's access and no record may hold it up.
+ */
+export function formToSignAgain(
+    prior: RecordIntegrity | null | undefined,
+    { signature, rekey }: SignedRow,
+): SignatureForm {
+    const longer = (rekey ? [rekey.signature, rekey.origin.signature] : [signature]).some(
+        isLongerText,
+    );
+    const untold = prior === 'unchecked' || prior === 'newer-app' || prior === 'untold';
+    if (longer && untold) throw new Error(RECORD_UNSURE);
+    return signatureFormFor(prior);
+}
+export const nameRow = (
+    node: Pick<NodeView, 'metadataSignature' | 'metadataRekey'>,
+): SignedRow => ({ signature: node.metadataSignature, rekey: node.metadataRekey });
 
 /* Said when something would be written from a row whose check has not run yet: never a guess at its verdict. */
 export const STILL_CHECKING = 'HushOS is still checking who made this. Try again soon.';
@@ -629,6 +655,7 @@ export function sortIssues(issues: IntegrityIssue[]): IntegrityIssue[] {
         'retired-key': 2,
         'former-member': 3,
         'unknown-signer': 4,
+        untold: 4,
         unsigned: 5,
         resealed: 6,
         unchecked: 7,

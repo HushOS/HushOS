@@ -1913,6 +1913,11 @@ export interface DriveApi {
         nodeId: string,
         options?: { frozen?: boolean; repair?: boolean },
     ): Promise<{ rotation: RotationView }>;
+    /* Whom these records name, up to MAX_WRITER_RECORDS of both kinds together. */
+    writers(
+        workspaceId: string,
+        records: { nodeIds: string[]; versionIds: string[] },
+    ): Promise<RecordWriters>;
     /* A family folder's items whose share or link ended and that still need new keys. */
     rekeysDue(workspaceId: string): Promise<{ nodes: { nodeId: string }[] }>;
     /* Every live share (to whom) and link (its end date) in a workspace, by item. */
