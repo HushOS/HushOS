@@ -1,351 +1,319 @@
 {
-  "type": "diff",
-  "version": "10",
-  "dialect": "postgres",
-  "id": "46d49a5a-fa71-4884-bd86-2dcc0363382f",
-  "prevIds": ["0cdc0562-b6dd-4216-a1ea-bcd377f39e47"],
-  "footprints": [
-    {
-      "statementType": "add_column",
-      "statementTarget": [
-        "column",
-        "public",
-        "drive_report_items",
-        "metadata_origin_envelope"
-      ],
-      "writes": [
-        "s|col|public.drive_report_items.metadata_origin_envelope",
-        "n|col|public.drive_report_items.metadata_origin_envelope",
-        "e|col|public.drive_report_items.metadata_origin_envelope"
-      ],
-      "reads": [
-        "n|tbl|public.drive_report_items",
-        "n|sch|public"
-      ]
-    },
-    {
-      "statementType": "add_column",
-      "statementTarget": [
-        "column",
-        "public",
-        "drive_report_items",
-        "metadata_origin_key_envelope"
-      ],
-      "writes": [
-        "s|col|public.drive_report_items.metadata_origin_key_envelope",
-        "n|col|public.drive_report_items.metadata_origin_key_envelope",
-        "e|col|public.drive_report_items.metadata_origin_key_envelope"
-      ],
-      "reads": [
-        "n|tbl|public.drive_report_items",
-        "n|sch|public"
-      ]
-    },
-    {
-      "statementType": "add_column",
-      "statementTarget": [
-        "column",
-        "public",
-        "drive_report_items",
-        "metadata_origin_signature"
-      ],
-      "writes": [
-        "s|col|public.drive_report_items.metadata_origin_signature",
-        "n|col|public.drive_report_items.metadata_origin_signature",
-        "e|col|public.drive_report_items.metadata_origin_signature"
-      ],
-      "reads": [
-        "n|tbl|public.drive_report_items",
-        "n|sch|public"
-      ]
-    },
-    {
-      "statementType": "add_column",
-      "statementTarget": [
-        "column",
-        "public",
-        "drive_report_items",
-        "metadata_rekey_signature"
-      ],
-      "writes": [
-        "s|col|public.drive_report_items.metadata_rekey_signature",
-        "n|col|public.drive_report_items.metadata_rekey_signature",
-        "e|col|public.drive_report_items.metadata_rekey_signature"
-      ],
-      "reads": [
-        "n|tbl|public.drive_report_items",
-        "n|sch|public"
-      ]
-    },
-    {
-      "statementType": "add_column",
-      "statementTarget": [
-        "column",
-        "public",
-        "drive_report_items",
-        "version_origin_envelope"
-      ],
-      "writes": [
-        "s|col|public.drive_report_items.version_origin_envelope",
-        "n|col|public.drive_report_items.version_origin_envelope",
-        "e|col|public.drive_report_items.version_origin_envelope"
-      ],
-      "reads": [
-        "n|tbl|public.drive_report_items",
-        "n|sch|public"
-      ]
-    },
-    {
-      "statementType": "add_column",
-      "statementTarget": [
-        "column",
-        "public",
-        "drive_report_items",
-        "version_origin_key_envelope"
-      ],
-      "writes": [
-        "s|col|public.drive_report_items.version_origin_key_envelope",
-        "n|col|public.drive_report_items.version_origin_key_envelope",
-        "e|col|public.drive_report_items.version_origin_key_envelope"
-      ],
-      "reads": [
-        "n|tbl|public.drive_report_items",
-        "n|sch|public"
-      ]
-    },
-    {
-      "statementType": "add_column",
-      "statementTarget": [
-        "column",
-        "public",
-        "drive_report_items",
-        "version_origin_signature"
-      ],
-      "writes": [
-        "s|col|public.drive_report_items.version_origin_signature",
-        "n|col|public.drive_report_items.version_origin_signature",
-        "e|col|public.drive_report_items.version_origin_signature"
-      ],
-      "reads": [
-        "n|tbl|public.drive_report_items",
-        "n|sch|public"
-      ]
-    },
-    {
-      "statementType": "add_column",
-      "statementTarget": [
-        "column",
-        "public",
-        "drive_report_items",
-        "version_rekey_signature"
-      ],
-      "writes": [
-        "s|col|public.drive_report_items.version_rekey_signature",
-        "n|col|public.drive_report_items.version_rekey_signature",
-        "e|col|public.drive_report_items.version_rekey_signature"
-      ],
-      "reads": [
-        "n|tbl|public.drive_report_items",
-        "n|sch|public"
-      ]
-    },
-    {
-      "statementType": "add_check",
-      "statementTarget": [
-        "table",
-        "public",
-        "drive_report_items"
-      ],
-      "writes": [
-        "s|ck|public.drive_report_items.drive_report_items_metadata_origin_valid",
-        "n|ck|public.drive_report_items.drive_report_items_metadata_origin_valid",
-        "e|ck|public.drive_report_items.drive_report_items_metadata_origin_valid",
-        "n|con|public.drive_report_items.drive_report_items_metadata_origin_valid"
-      ],
-      "reads": [
-        "n|tbl|public.drive_report_items",
-        "n|sch|public",
-        "n|col|public.drive_report_items.metadata_origin_envelope",
-        "n|col|public.drive_report_items.metadata_origin_key_envelope",
-        "n|col|public.drive_report_items.metadata_origin_signature",
-        "n|col|public.drive_report_items.metadata_rekey_signature",
-        "n|col|public.drive_report_items.metadata_envelope",
-        "n|col|public.drive_report_items.metadata_origin_signer"
-      ]
-    },
-    {
-      "statementType": "add_check",
-      "statementTarget": [
-        "table",
-        "public",
-        "drive_report_items"
-      ],
-      "writes": [
-        "s|ck|public.drive_report_items.drive_report_items_version_origin_valid",
-        "n|ck|public.drive_report_items.drive_report_items_version_origin_valid",
-        "e|ck|public.drive_report_items.drive_report_items_version_origin_valid",
-        "n|con|public.drive_report_items.drive_report_items_version_origin_valid"
-      ],
-      "reads": [
-        "n|tbl|public.drive_report_items",
-        "n|sch|public",
-        "n|col|public.drive_report_items.version_origin_envelope",
-        "n|col|public.drive_report_items.version_origin_key_envelope",
-        "n|col|public.drive_report_items.version_origin_signature",
-        "n|col|public.drive_report_items.version_rekey_signature",
-        "n|col|public.drive_report_items.content_key_envelope",
-        "n|col|public.drive_report_items.version_origin_signer"
-      ]
-    }
-  ],
-  "deltas": [
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "drive_report_items",
-        "name": "metadata_origin_envelope",
-        "type": "bytea",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "drive_report_items",
-        "name": "metadata_origin_key_envelope",
-        "type": "bytea",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "drive_report_items",
-        "name": "metadata_origin_signature",
-        "type": "bytea",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "drive_report_items",
-        "name": "metadata_rekey_signature",
-        "type": "bytea",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "drive_report_items",
-        "name": "version_origin_envelope",
-        "type": "bytea",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "drive_report_items",
-        "name": "version_origin_key_envelope",
-        "type": "bytea",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "drive_report_items",
-        "name": "version_origin_signature",
-        "type": "bytea",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "drive_report_items",
-        "name": "version_rekey_signature",
-        "type": "bytea",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "drive_report_items",
-        "name": "drive_report_items_metadata_origin_valid",
-        "value": "(\"metadata_origin_envelope\" is null and \"metadata_origin_key_envelope\" is null and \"metadata_origin_signature\" is null and \"metadata_rekey_signature\" is null) or (\"metadata_envelope\" is not null and \"metadata_origin_envelope\" is not null and \"metadata_origin_key_envelope\" is not null and \"metadata_origin_signature\" is not null and \"metadata_rekey_signature\" is not null and octet_length(\"metadata_origin_envelope\") between 42 and 4136 and octet_length(\"metadata_origin_key_envelope\") = 72 and (octet_length(\"metadata_origin_signature\") = 64 or octet_length(\"metadata_origin_signature\") = 76 and get_byte(\"metadata_origin_signature\", 0) = 2 and get_byte(\"metadata_origin_signature\", 1) in (1, 2, 3) and get_byte(\"metadata_origin_signature\", 2) = 1 or (octet_length(\"metadata_origin_signature\") = 92 and get_byte(\"metadata_origin_signature\", 0) = 2 and get_byte(\"metadata_origin_signature\", 1) in (1) and get_byte(\"metadata_origin_signature\", 2) = 2)) and (\"metadata_origin_signer\" is null) = (octet_length(\"metadata_origin_signature\") = 92 and get_byte(\"metadata_origin_signature\", 0) = 2 and get_byte(\"metadata_origin_signature\", 1) in (1) and get_byte(\"metadata_origin_signature\", 2) = 2) and (octet_length(\"metadata_rekey_signature\") = 64 or octet_length(\"metadata_rekey_signature\") = 76 and get_byte(\"metadata_rekey_signature\", 0) = 2 and get_byte(\"metadata_rekey_signature\", 1) in (4) and get_byte(\"metadata_rekey_signature\", 2) = 1))",
-        "entityType": "checks"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "drive_report_items",
-        "name": "drive_report_items_version_origin_valid",
-        "value": "(\"version_origin_envelope\" is null and \"version_origin_key_envelope\" is null and \"version_origin_signature\" is null and \"version_rekey_signature\" is null) or (\"content_key_envelope\" is not null and \"version_origin_envelope\" is not null and \"version_origin_key_envelope\" is not null and \"version_origin_signature\" is not null and \"version_rekey_signature\" is not null and octet_length(\"version_origin_envelope\") in (72, 84) and octet_length(\"version_origin_key_envelope\") = 72 and (octet_length(\"version_origin_signature\") = 64 or octet_length(\"version_origin_signature\") = 76 and get_byte(\"version_origin_signature\", 0) = 2 and get_byte(\"version_origin_signature\", 1) in (1, 2, 3) and get_byte(\"version_origin_signature\", 2) = 1 or (octet_length(\"version_origin_signature\") = 92 and get_byte(\"version_origin_signature\", 0) = 2 and get_byte(\"version_origin_signature\", 1) in (1) and get_byte(\"version_origin_signature\", 2) = 2)) and (\"version_origin_signer\" is null) = (octet_length(\"version_origin_signature\") = 92 and get_byte(\"version_origin_signature\", 0) = 2 and get_byte(\"version_origin_signature\", 1) in (1) and get_byte(\"version_origin_signature\", 2) = 2) and (octet_length(\"version_rekey_signature\") = 64 or octet_length(\"version_rekey_signature\") = 76 and get_byte(\"version_rekey_signature\", 0) = 2 and get_byte(\"version_rekey_signature\", 1) in (4) and get_byte(\"version_rekey_signature\", 2) = 1))",
-        "entityType": "checks"
-      }
-    }
-  ]
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "46d49a5a-fa71-4884-bd86-2dcc0363382f",
+    "prevIds": ["0cdc0562-b6dd-4216-a1ea-bcd377f39e47"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": [
+                "column",
+                "public",
+                "drive_report_items",
+                "metadata_origin_envelope"
+            ],
+            "writes": [
+                "s|col|public.drive_report_items.metadata_origin_envelope",
+                "n|col|public.drive_report_items.metadata_origin_envelope",
+                "e|col|public.drive_report_items.metadata_origin_envelope"
+            ],
+            "reads": ["n|tbl|public.drive_report_items", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": [
+                "column",
+                "public",
+                "drive_report_items",
+                "metadata_origin_key_envelope"
+            ],
+            "writes": [
+                "s|col|public.drive_report_items.metadata_origin_key_envelope",
+                "n|col|public.drive_report_items.metadata_origin_key_envelope",
+                "e|col|public.drive_report_items.metadata_origin_key_envelope"
+            ],
+            "reads": ["n|tbl|public.drive_report_items", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": [
+                "column",
+                "public",
+                "drive_report_items",
+                "metadata_origin_signature"
+            ],
+            "writes": [
+                "s|col|public.drive_report_items.metadata_origin_signature",
+                "n|col|public.drive_report_items.metadata_origin_signature",
+                "e|col|public.drive_report_items.metadata_origin_signature"
+            ],
+            "reads": ["n|tbl|public.drive_report_items", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": [
+                "column",
+                "public",
+                "drive_report_items",
+                "metadata_rekey_signature"
+            ],
+            "writes": [
+                "s|col|public.drive_report_items.metadata_rekey_signature",
+                "n|col|public.drive_report_items.metadata_rekey_signature",
+                "e|col|public.drive_report_items.metadata_rekey_signature"
+            ],
+            "reads": ["n|tbl|public.drive_report_items", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": [
+                "column",
+                "public",
+                "drive_report_items",
+                "version_origin_envelope"
+            ],
+            "writes": [
+                "s|col|public.drive_report_items.version_origin_envelope",
+                "n|col|public.drive_report_items.version_origin_envelope",
+                "e|col|public.drive_report_items.version_origin_envelope"
+            ],
+            "reads": ["n|tbl|public.drive_report_items", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": [
+                "column",
+                "public",
+                "drive_report_items",
+                "version_origin_key_envelope"
+            ],
+            "writes": [
+                "s|col|public.drive_report_items.version_origin_key_envelope",
+                "n|col|public.drive_report_items.version_origin_key_envelope",
+                "e|col|public.drive_report_items.version_origin_key_envelope"
+            ],
+            "reads": ["n|tbl|public.drive_report_items", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": [
+                "column",
+                "public",
+                "drive_report_items",
+                "version_origin_signature"
+            ],
+            "writes": [
+                "s|col|public.drive_report_items.version_origin_signature",
+                "n|col|public.drive_report_items.version_origin_signature",
+                "e|col|public.drive_report_items.version_origin_signature"
+            ],
+            "reads": ["n|tbl|public.drive_report_items", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": [
+                "column",
+                "public",
+                "drive_report_items",
+                "version_rekey_signature"
+            ],
+            "writes": [
+                "s|col|public.drive_report_items.version_rekey_signature",
+                "n|col|public.drive_report_items.version_rekey_signature",
+                "e|col|public.drive_report_items.version_rekey_signature"
+            ],
+            "reads": ["n|tbl|public.drive_report_items", "n|sch|public"]
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "drive_report_items"],
+            "writes": [
+                "s|ck|public.drive_report_items.drive_report_items_metadata_origin_valid",
+                "n|ck|public.drive_report_items.drive_report_items_metadata_origin_valid",
+                "e|ck|public.drive_report_items.drive_report_items_metadata_origin_valid",
+                "n|con|public.drive_report_items.drive_report_items_metadata_origin_valid"
+            ],
+            "reads": [
+                "n|tbl|public.drive_report_items",
+                "n|sch|public",
+                "n|col|public.drive_report_items.metadata_origin_envelope",
+                "n|col|public.drive_report_items.metadata_origin_key_envelope",
+                "n|col|public.drive_report_items.metadata_origin_signature",
+                "n|col|public.drive_report_items.metadata_rekey_signature",
+                "n|col|public.drive_report_items.metadata_envelope",
+                "n|col|public.drive_report_items.metadata_origin_signer"
+            ]
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "drive_report_items"],
+            "writes": [
+                "s|ck|public.drive_report_items.drive_report_items_version_origin_valid",
+                "n|ck|public.drive_report_items.drive_report_items_version_origin_valid",
+                "e|ck|public.drive_report_items.drive_report_items_version_origin_valid",
+                "n|con|public.drive_report_items.drive_report_items_version_origin_valid"
+            ],
+            "reads": [
+                "n|tbl|public.drive_report_items",
+                "n|sch|public",
+                "n|col|public.drive_report_items.version_origin_envelope",
+                "n|col|public.drive_report_items.version_origin_key_envelope",
+                "n|col|public.drive_report_items.version_origin_signature",
+                "n|col|public.drive_report_items.version_rekey_signature",
+                "n|col|public.drive_report_items.content_key_envelope",
+                "n|col|public.drive_report_items.version_origin_signer"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "metadata_origin_envelope",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "metadata_origin_key_envelope",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "metadata_origin_signature",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "metadata_rekey_signature",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "version_origin_envelope",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "version_origin_key_envelope",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "version_origin_signature",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "version_rekey_signature",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "drive_report_items_metadata_origin_valid",
+                "value": "(\"metadata_origin_envelope\" is null and \"metadata_origin_key_envelope\" is null and \"metadata_origin_signature\" is null and \"metadata_rekey_signature\" is null) or (\"metadata_envelope\" is not null and \"metadata_origin_envelope\" is not null and \"metadata_origin_key_envelope\" is not null and \"metadata_origin_signature\" is not null and \"metadata_rekey_signature\" is not null and octet_length(\"metadata_origin_envelope\") between 42 and 4136 and octet_length(\"metadata_origin_key_envelope\") = 72 and (octet_length(\"metadata_origin_signature\") = 64 or octet_length(\"metadata_origin_signature\") = 76 and get_byte(\"metadata_origin_signature\", 0) = 2 and get_byte(\"metadata_origin_signature\", 1) in (1, 2, 3) and get_byte(\"metadata_origin_signature\", 2) = 1 or (octet_length(\"metadata_origin_signature\") = 92 and get_byte(\"metadata_origin_signature\", 0) = 2 and get_byte(\"metadata_origin_signature\", 1) in (1) and get_byte(\"metadata_origin_signature\", 2) = 2)) and (\"metadata_origin_signer\" is null) = (octet_length(\"metadata_origin_signature\") = 92 and get_byte(\"metadata_origin_signature\", 0) = 2 and get_byte(\"metadata_origin_signature\", 1) in (1) and get_byte(\"metadata_origin_signature\", 2) = 2) and (octet_length(\"metadata_rekey_signature\") = 64 or octet_length(\"metadata_rekey_signature\") = 76 and get_byte(\"metadata_rekey_signature\", 0) = 2 and get_byte(\"metadata_rekey_signature\", 1) in (4) and get_byte(\"metadata_rekey_signature\", 2) = 1))",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "drive_report_items_version_origin_valid",
+                "value": "(\"version_origin_envelope\" is null and \"version_origin_key_envelope\" is null and \"version_origin_signature\" is null and \"version_rekey_signature\" is null) or (\"content_key_envelope\" is not null and \"version_origin_envelope\" is not null and \"version_origin_key_envelope\" is not null and \"version_origin_signature\" is not null and \"version_rekey_signature\" is not null and octet_length(\"version_origin_envelope\") in (72, 84) and octet_length(\"version_origin_key_envelope\") = 72 and (octet_length(\"version_origin_signature\") = 64 or octet_length(\"version_origin_signature\") = 76 and get_byte(\"version_origin_signature\", 0) = 2 and get_byte(\"version_origin_signature\", 1) in (1, 2, 3) and get_byte(\"version_origin_signature\", 2) = 1 or (octet_length(\"version_origin_signature\") = 92 and get_byte(\"version_origin_signature\", 0) = 2 and get_byte(\"version_origin_signature\", 1) in (1) and get_byte(\"version_origin_signature\", 2) = 2)) and (\"version_origin_signer\" is null) = (octet_length(\"version_origin_signature\") = 92 and get_byte(\"version_origin_signature\", 0) = 2 and get_byte(\"version_origin_signature\", 1) in (1) and get_byte(\"version_origin_signature\", 2) = 2) and (octet_length(\"version_rekey_signature\") = 64 or octet_length(\"version_rekey_signature\") = 76 and get_byte(\"version_rekey_signature\", 0) = 2 and get_byte(\"version_rekey_signature\", 1) in (4) and get_byte(\"version_rekey_signature\", 2) = 1))",
+                "entityType": "checks"
+            }
+        }
+    ]
 }
