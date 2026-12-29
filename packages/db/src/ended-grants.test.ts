@@ -362,6 +362,9 @@ test('the migration empties what ended before it and leaves the rest', async () 
         ...statementsOf(/_statements_v2$/).filter((statement) =>
             statement.startsWith('ALTER TABLE "drive_former_sealers"'),
         ),
+        ...statementsOf(/_former_writers$/).filter((statement) =>
+            statement.startsWith('CREATE TRIGGER "drive_former_sealers_'),
+        ),
     ];
     const ended = { ...(await grantsOn(await folder())), edit: null };
     const live = { ...(await grantsOn(await folder())), edit: null };

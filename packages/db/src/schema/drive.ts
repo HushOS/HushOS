@@ -63,7 +63,7 @@ export const driveNodes = pgTable(
         // Who wrote the metadata envelope, and their Ed25519 signature over it (see
         // docs/integrity-design.md). The server checked it on write; readers check again.
         // Null on nodes written before signatures. No foreign key: in a family's folder the id outlives
-        // the account, elsewhere it goes with it (the triggers in the migration 20261228210738_former_writers).
+        // the account, elsewhere it goes with it (the triggers in the migration 20261228230500_former_writers).
         metadataSignerId: uuid('metadata_signer'),
         metadataSignature: recordSignature('metadata_signature'),
         /*
@@ -797,7 +797,8 @@ export const driveShares = pgTable(
  * `signed`: records may name them that take these keys to check (docs/identity-v3-design.md 4). In version 2,
  * for a member list has the digest of their ML-DSA-87 key and not the key; and in a family's folder in
  * version 1, where they had replaced the key it is signed with. The present pair is in the columns, those
- * before it in `links`. The weekly job clears it once no record does (cleanupHalves).
+ * before it in `links`. The weekly job clears it once no record does (cleanupHalves), and nothing else can: two
+ * triggers in the migration 20261228230500_former_writers set it wherever there are links, and keep it.
  */
 export const driveFormerSealers = pgTable(
     'drive_former_sealers',

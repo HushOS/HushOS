@@ -17,6 +17,7 @@ import {
     insertLegacyShare,
     lockObserver,
     onVersion3,
+    replacedVersion2,
     replacedVersion3,
     resetDatabase,
     sentFileInput,
@@ -565,6 +566,17 @@ describe('a share outlives the account of whoever made or last sealed it', () =>
             await auth.cleanupExpired();
             expect(await kept()).toEqual([]);
         }
+    });
+
+    test('the keys of who had replaced theirs outlast the share, for what they signed before', async () => {
+        const f = await shared();
+        await replacedVersion2(f.member.userId);
+        expect(await deletesAccount(f.member.userId)).toBe(true);
+        expect(await live(f)).toMatchObject({ shares: [f.shareId] });
+        await drive.revokeShare(f.areaId, f.shareId, f.creator.userId);
+        await auth.cleanupExpired();
+        // Whether a record needs them the weekly job finds out (former-writers.test.ts).
+        expect(await kept()).toMatchObject([{ userId: f.member.userId, signed: true }]);
     });
 
     test('sealed anew by a server from before the column, it names them no more after the cleanup', async () => {

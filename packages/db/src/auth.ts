@@ -34,7 +34,6 @@ import {
     driveFormerSealers,
     driveLinks,
     driveShares,
-    groupMemberships,
     driveUploads,
     folderRegistrations,
     notificationRegistrations,
@@ -1009,8 +1008,8 @@ export async function cleanupExpired(options: { batchSize?: number; signal?: Abo
                 sql`update ${driveLinks} set note_envelope = null where ${driveLinks.granterUserId} is null and ${driveLinks.noteEnvelope} is not null and ${driveLinks.id} in (select ${driveLinks.id} from ${driveLinks} where ${driveLinks.granterUserId} is null and ${driveLinks.noteEnvelope} is not null limit ${batch})`,
             ),
         ),
-        // Kept keys no live share opens under any more (it ended, or was sealed anew) and no record in
-        // version 2 is said to name (`signed`, which the weekly job clears: halves.ts).
+        // Kept keys no live share opens under any more (it ended, or was sealed anew) and no record is said
+        // to need (`signed`, which the weekly job clears: halves.ts).
         formerSealers: await repeat(() =>
             db.execute(
                 sql`delete from ${driveFormerSealers} where ${driveFormerSealers.userId} in (select ${driveFormerSealers.userId} from ${driveFormerSealers} where not ${driveFormerSealers.signed} and not exists (select 1 from ${driveShares} where ${openedByFormer}) limit ${batch})`,
@@ -1334,7 +1333,7 @@ async function forgetInviter(tx: Tx, userId: string) {
  * clears them by itself. An editing session goes whole, as the table asks: it was this account's
  * alone, so no later save can amend what it saved.
  * Who signed a file or folder and wrote its versions is no work of this: as the account's row goes, the
- * database empties that outside families' folders and keeps it inside them (20261228210738_former_writers).
+ * database empties that outside families' folders and keeps it inside them (20261228230500_former_writers).
  */
 async function forgetUploader(tx: Tx, userId: string) {
     await tx.update(driveUploads).set({ begunBy: null }).where(eq(driveUploads.begunBy, userId));
@@ -1351,11 +1350,12 @@ async function forgetUploader(tx: Tx, userId: string) {
  * stay beside it (driveFormerSealers) until the key change this departure owes seals it anew. Of a link
  * only its maker's private note goes, which nobody else can open. My files went with their workspace.
  *
- * The same keys stay for what they signed (docs/identity-v3-design.md 4): of an account that has or had version 3 keys,
- * whose signatures have a half that is checked with them, and of one that replaced its keys and could write in a
- * family's folder, which goes on naming it. Whether anything does takes reading all of them, which the weekly job
- * does (cleanupHalves): where nothing does, the keys go with it. The account's row is locked, so whatever it was
- * still writing is there by now, or finds no account.
+ * The same keys stay for what they signed (docs/identity-v3-design.md 4): here of an account that has or had version 3
+ * keys, whose signatures have a half that is checked with them. Of one that replaced keys of version 2 the database keeps
+ * them, whichever release deletes it (20261228230500_former_writers): the row that says so itself (`signed`) where there
+ * is one for a share, or one of its own. Whether a record needs any takes reading all of them, which the weekly job does
+ * (cleanupHalves): where none does, the keys go with it. The account's row is locked, so whatever it was still writing is
+ * there by now, or finds no account.
  */
 async function keepSealer(tx: Tx, userId: string) {
     await tx
@@ -1372,18 +1372,16 @@ async function keepSealer(tx: Tx, userId: string) {
         .from(accountIdentities)
         .where(eq(accountIdentities.userId, userId));
     const { mlDsaPublicKey, kemPublicKey, keysSignature } = identity ?? {};
-    // Keys of version 1 seal no share that opens now, and nobody with them can be in a family.
+    // Keys of version 1 seal no share that opens now.
     if (!identity || !mlDsaPublicKey || !kemPublicKey || !keysSignature) return;
     const links = await tx
         .select(linkFields)
         .from(accountIdentityHistory)
         .where(eq(accountIdentityHistory.userId, userId))
         .orderBy(asc(accountIdentityHistory.keyVersion));
-    const signed =
-        [mlDsaPublicKey, ...links.map((link) => link.oldMlDsaPublicKey)].some(
-            (key) => key?.length === SIZES.mlDsa[87].publicKey,
-        ) ||
-        (links.length > 0 && (await wroteForFamily(tx, userId)));
+    const signed = [mlDsaPublicKey, ...links.map((link) => link.oldMlDsaPublicKey)].some(
+        (key) => key?.length === SIZES.mlDsa[87].publicKey,
+    );
     if (!sealed.length && !signed) return;
     await tx.insert(driveFormerSealers).values({
         userId,
@@ -1397,15 +1395,6 @@ async function keepSealer(tx: Tx, userId: string) {
         links: links.flatMap(encodeLink),
         signed,
     });
-}
-
-/* Whether an account may have written in a family's folder: it was in a family, or was shared something of one's. */
-async function wroteForFamily(tx: Tx, userId: string) {
-    const { rows } = await tx.execute<{ wrote: boolean }>(sql`
-        select exists (select 1 from ${groupMemberships} where ${groupMemberships.userId} = ${userId})
-            or exists (select 1 from ${driveShares} join ${workspaces} on ${workspaces.id} = ${driveShares.workspaceId}
-                       where ${driveShares.granteeUserId} = ${userId} and ${workspaces.ownerKind} = 'group') as wrote`);
-    return rows[0]!.wrote;
 }
 
 /* A live share that opens under the kept keys of somebody who deleted their account. */

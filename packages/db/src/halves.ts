@@ -175,22 +175,27 @@ export async function cleanupHalves(on: Tx | typeof db = db) {
     // The row itself goes with the next clean-up of accounts, unless a share still opens under those keys. Not in the
     // first day: a write that was under way as the account went may name it only after this has looked.
     const keys = former
-        ? count(
-              await on
-                  .update(driveFormerSealers)
-                  .set({ signed: false })
-                  .where(
-                      and(
-                          eq(driveFormerSealers.signed, true),
-                          sql`${driveFormerSealers.createdAt} < now() - interval '1 day'`,
-                          sql`not exists (select 1 from (${everywhere(
-                              ({ signature, signer }) =>
-                                  signer &&
-                                  sql`select ${signer} as id from ${getColumnTable(signature)} where ${takesKeptKeys(signature)} and ${isNotNull(signer)}`,
-                          )}) as named where named.id = ${driveFormerSealers.userId})`,
+        ? await on.transaction(async (tx) => {
+              // The database lets nobody clear it who doesn't say this: a release from before counted fewer records
+              // (the migration 20261228230500_former_writers).
+              await tx.execute(sql`select set_config('drive.counts_every_signature', 'yes', true)`);
+              return count(
+                  await tx
+                      .update(driveFormerSealers)
+                      .set({ signed: false })
+                      .where(
+                          and(
+                              eq(driveFormerSealers.signed, true),
+                              sql`${driveFormerSealers.createdAt} < now() - interval '1 day'`,
+                              sql`not exists (select 1 from (${everywhere(
+                                  ({ signature, signer }) =>
+                                      signer &&
+                                      sql`select ${signer} as id from ${getColumnTable(signature)} where ${takesKeptKeys(signature)} and ${isNotNull(signer)}`,
+                              )}) as named where named.id = ${driveFormerSealers.userId})`,
+                          ),
                       ),
-                  ),
-          )
+              );
+          })
         : 0;
     return { halves, batches, keys };
 }

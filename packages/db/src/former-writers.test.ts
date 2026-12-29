@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { encodeLink } from '@hushos/crypto/identity-v3';
 import { SIZES } from '@hushos/crypto/sizes';
 import { and, eq, isNotNull, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
@@ -22,12 +23,15 @@ import * as auth from './auth';
 import { db } from './client';
 import * as drive from './drive';
 import { cleanupHalves } from './halves';
+import { listKept, listReplaced } from './kept-repair';
 import * as rotations from './rotations';
 import {
     accountIdentities,
+    accountIdentityHistory,
     driveFormerSealers,
     driveHistoryKeys,
     driveNodes,
+    driveShares,
     fileVersions,
 } from './schema';
 import { metadataStatement, verifySignature, versionStatement } from './signatures';
@@ -104,12 +108,13 @@ const shareWith = (where: Drive, item: Item, guest: Account, role: 'viewer' | 'e
         keyEpoch: item.epoch,
         shareEnvelope: randomBytes(drive.SHARE_ENVELOPE_BYTES),
     });
-/* A past key of the file, whose list `by` signed. */
-const closedKey = (where: Drive, item: Item, by: Account) =>
-    db.insert(driveHistoryKeys).values({
+/* A past key of the file, whose list `by` signed; `under`: the version that is under it. */
+async function closedKey(where: Drive, item: Item, by: Account, under?: string) {
+    const keyId = randomBytes(16);
+    await db.insert(driveHistoryKeys).values({
         workspaceId: where.workspaceId,
         nodeId: item.id,
-        keyId: randomBytes(16),
+        keyId,
         keyEpoch: item.epoch,
         keyEnvelope: randomBytes(SIZES.historyEntry),
         listed: randomBytes(32),
@@ -117,8 +122,15 @@ const closedKey = (where: Drive, item: Item, by: Account) =>
         signerKeyVersion: 1,
         signature: unchecked(signerFor(by.userId).sign(randomBytes(8))),
     });
-/* A device of `by` giving the item new keys, with every version it has. */
-async function newKeys(where: Drive, item: Item, by: Account) {
+    if (under)
+        await db
+            .update(fileVersions)
+            .set({ keyId, keyEpoch: item.epoch })
+            .where(eq(fileVersions.id, under));
+    return keyId;
+}
+/* A device of `by` giving the item new keys, with every version it has; `finish`: and ending the change. */
+async function newKeys(where: Drive, item: Item, by: Account, finish = true) {
     const started = await rotations.startRotation({
         workspaceId: where.workspaceId,
         nodeId: item.id,
@@ -154,7 +166,7 @@ async function newKeys(where: Drive, item: Item, by: Account) {
         ],
     });
     if (done?.status !== 'ok') throw new Error(done?.status);
-    if (!(await rotations.finishRotation(run))) throw new Error('not finished');
+    if (finish && !(await rotations.finishRotation(run))) throw new Error('not finished');
 }
 const goes = async (who: Account) => expect(await deletesAccount(who.userId)).toBe(true);
 
@@ -379,15 +391,129 @@ describe('the keys they had', () => {
         expect(await weeklyJob()).toEqual([guest.userId]);
     });
 
-    test('aren’t kept of somebody in no family, nor of one who never replaced theirs', async () => {
-        const alone = await account();
-        await shareWith(own, tops.get(own)!, alone, 'editor');
-        await write(own, alone);
-        await change(alone);
-        await goes(alone);
+    test('stay of a guest whose folder was deleted for good, for the file somebody had moved out of it', async () => {
+        const guest = await account();
+        const lent = await shared.folder(tops.get(shared)!);
+        await shareWith(shared, lent, guest, 'editor');
+        const doc = await shared.file(lent, 'file', guest.userId);
+        expect((await shared.move(doc, tops.get(shared)!, maya.userId)).status).toBe('ok');
+        const at = { workspaceId: shared.workspaceId, nodeId: lent.id };
+        await drive.trashNode(at);
+        await drive.purgeNode(at);
+        await db
+            .update(driveNodes)
+            .set({ purgedAt: sql`now() - interval '91 days'` })
+            .where(eq(driveNodes.id, lent.id));
+        expect(await drive.deleteExpiredTombstones(90)).toBe(1);
+        // Nothing says any more that they could ever write here, but the file.
+        expect(await db.$count(driveShares, eq(driveShares.granteeUserId, guest.userId))).toBe(0);
+        await change(guest);
+        await goes(guest);
+        expect(await weeklyJob()).toEqual([guest.userId]);
+    });
+
+    test('are the same whichever release deletes the account, links as the server hands them out', async () => {
+        await change(ben);
+        await db
+            .update(accountIdentityHistory)
+            .set({ successionConsent: randomBytes(SIZES.identity[2].successionConsent) });
+        await change(ben);
+        const [identity] = await db
+            .select()
+            .from(accountIdentities)
+            .where(eq(accountIdentities.userId, ben.userId));
+        const history = await db
+            .select()
+            .from(accountIdentityHistory)
+            .orderBy(accountIdentityHistory.keyVersion);
+        // The row and nothing else, as a server from before this leaves it to the database.
+        await deleteTestAccount(ben.userId);
+        const [row] = await db.select().from(driveFormerSealers);
+        expect(row).toEqual({
+            userId: ben.userId,
+            version: 2,
+            keyVersion: 3,
+            encryptionPublicKey: identity!.encryptionPublicKey,
+            signingPublicKey: identity!.signingPublicKey,
+            mlDsaPublicKey: identity!.mlDsaPublicKey,
+            kemPublicKey: identity!.kemPublicKey,
+            keysSignature: identity!.keysSignature,
+            links: history.flatMap((link) =>
+                encodeLink({
+                    oldKeyVersion: link.keyVersion,
+                    newKeyVersion: link.replacedByKeyVersion,
+                    oldEncryptionPublicKey: link.encryptionPublicKey,
+                    oldSigningPublicKey: link.signingPublicKey,
+                    oldMlDsaPublicKey: link.mlDsaPublicKey,
+                    newEncryptionPublicKey: link.newEncryptionPublicKey,
+                    newSigningPublicKey: link.newSigningPublicKey,
+                    newMlDsaPublicKey: link.newMlDsaPublicKey,
+                    newKemPublicKey: link.newKemPublicKey,
+                    signature: link.successionSignature,
+                    consent: link.successionConsent,
+                }),
+            ),
+            signed: true,
+            createdAt: expect.any(Date),
+        });
+        expect(row!.links).toHaveLength(2);
+    });
+
+    test('aren’t kept of somebody who never replaced theirs', async () => {
         await write(shared, ben);
         await goes(ben);
         expect(await kept()).toEqual([]);
+    });
+
+    /* The clean-ups of the release before this, as that one sends them: its job counts records in version 2 alone. */
+    async function previousReleasesJob() {
+        await db.update(driveFormerSealers).set({ createdAt: sql`now() - interval '25 hours'` });
+        const named = [
+            ['drive_nodes', 'metadata_origin_signature', 'metadata_origin_signer'],
+            ['drive_nodes', 'prev_metadata_signature', 'prev_metadata_signer'],
+            ['drive_nodes', 'prev_metadata_rekey_signature', 'prev_metadata_signer'],
+            ['drive_nodes', 'prev_metadata_origin_signature', 'prev_metadata_origin_signer'],
+            ['file_versions', 'origin_signature', 'origin_signer'],
+            ['drive_history_keys', 'signature', 'signer'],
+            ['drive_history_keys', 'prev_signature', 'prev_signer'],
+            ['drive_origin_drops', 'origin_signature', 'origin_signer'],
+            ['drive_origin_drops', 'previous_rekey_signature', 'previous_rekeyer'],
+            ['drive_kept_names', 'metadata_signature', 'metadata_signer'],
+            ['drive_kept_names', 'metadata_rekey_signature', 'metadata_signer'],
+            ['drive_kept_names', 'metadata_origin_signature', 'metadata_origin_signer'],
+            ['drive_replaced_parts', 'signature', 'signer'],
+            ['drive_replaced_parts', 'rekey_signature', 'signer'],
+            ['drive_replaced_parts', 'origin_signature', 'origin_signer'],
+            ['drive_report_items', 'metadata_signature', 'metadata_signer'],
+            ['drive_report_items', 'version_signature', 'version_signer'],
+        ]
+            .map(
+                ([table, signature, signer]) =>
+                    `select "${table}"."${signer}" as id from "${table}" where octet_length("${table}"."${signature}") >= 76 and ("${table}"."${signer}" is not null)`,
+            )
+            .join(' union all ');
+        await db.execute(
+            sql.raw(
+                `update "drive_former_sealers" set "signed" = false where (("drive_former_sealers"."signed" = true) and (not exists (select 1 from (${named}) as named where named.id = "drive_former_sealers"."user_id")))`,
+            ),
+        );
+        await db.execute(
+            sql.raw(
+                `delete from "drive_former_sealers" where "drive_former_sealers"."user_id" in (select "drive_former_sealers"."user_id" from "drive_former_sealers" where not "drive_former_sealers"."signed" and not exists (select 1 from "drive_shares" where ("drive_shares"."former_sealer_id" = "drive_former_sealers"."user_id" and "drive_shares"."granter_user_id" is null and "drive_shares"."revoked_at" is null)) limit 500)`,
+            ),
+        );
+        return kept();
+    }
+
+    test('aren’t let go by the release before this, whose worker runs beside it or again after it', async () => {
+        await write(shared, ben);
+        await change(ben);
+        await goes(ben);
+        expect(await previousReleasesJob()).toEqual([ben.userId]);
+        // Nor where nothing needs them: that one can't tell. The next job of this one does.
+        await db.delete(driveNodes).where(eq(driveNodes.metadataSignerId, ben.userId));
+        expect(await previousReleasesJob()).toEqual([ben.userId]);
+        expect(await weeklyJob()).toEqual([]);
     });
 });
 
@@ -407,6 +533,12 @@ describe('asking for the keys of those who are gone', () => {
         });
     const people = async (...asked: Parameters<typeof ask>) =>
         (await ask(...asked)).map(({ id }) => id);
+    /* Two who are in no family. */
+    let dora: Account;
+    let editor: Account;
+    beforeEach(async () => {
+        [dora, editor] = [await account(), await account()];
+    });
     /* Whoever leaves with the keys that are kept: replaced once by hand, or grown to version 3's. */
     async function leaves(who: Account, how = replacedVersion2) {
         await how(who.userId);
@@ -492,7 +624,7 @@ describe('asking for the keys of those who are gone', () => {
             .update(driveNodes)
             .set({ metadataSignerId: maya.userId })
             .where(eq(driveNodes.id, doc.id));
-        await closedKey(shared, doc, ben);
+        await closedKey(shared, doc, ben, first!.id);
         const guest = await account();
         await shareWith(shared, doc, guest, 'viewer');
         await leaves(ben);
@@ -500,10 +632,136 @@ describe('asking for the keys of those who are gone', () => {
         expect([await people(guest, past), await people(guest, file)]).toEqual([[], []]);
         // Without past keys the list of versions is served whole to them as well.
         expect(await people(guest, past, shared, false)).toEqual([ben.userId]);
+        expect(await people(guest, file, shared, false)).toEqual([ben.userId]);
         expect([await people(cleo, past), await people(cleo, file)]).toEqual([
             [ben.userId],
             [ben.userId],
         ]);
+    });
+
+    test.each([
+        ['the family', () => cleo, true],
+        ['an editor from outside', () => editor, false],
+    ] as const)(
+        'names who signed the lists of a file’s past keys to %s as far as it is served them',
+        async (_, who, member) => {
+            const doc = await write(shared, maya);
+            const [version] = await versionsOf(doc);
+            await saveOver(shared, doc, maya);
+            await shareWith(shared, doc, editor, 'editor');
+            await closedKey(shared, doc, ben, version!.id);
+            // No version is under this one: only a key change still carries it.
+            await closedKey(shared, doc, dora);
+            for (const each of [ben, dora]) await leaves(each);
+            const history = await drive.listHistory({
+                workspaceId: shared.workspaceId,
+                nodeId: doc.id,
+                userId: who().userId,
+                after: null,
+                pastKeys: true,
+            });
+            expect(history!.pastKeys.map(({ signerId }) => signerId)).toEqual([ben.userId]);
+            expect(await people(who(), { nodeIds: [doc.id] })).toEqual(
+                (member ? [ben.userId, dora.userId] : [ben.userId]).sort(),
+            );
+        },
+    );
+
+    test('names who signed the list a key change replaced, while it runs', async () => {
+        const doc = await write(shared, maya);
+        const keyId = await closedKey(shared, doc, maya);
+        await db
+            .update(driveHistoryKeys)
+            .set({
+                prevListed: randomBytes(32),
+                prevSignerId: ben.userId,
+                prevSignerKeyVersion: 1,
+                prevSignature: unchecked(signerFor(ben.userId).sign(randomBytes(8))),
+            })
+            .where(eq(driveHistoryKeys.keyId, keyId));
+        await leaves(ben);
+        expect(await people(cleo, { nodeIds: [doc.id] })).toEqual([ben.userId]);
+    });
+
+    /* The item's present records without who wrote them before the key change: what stands beside them says it alone. */
+    async function withoutOrigins(item: Item, by: Account) {
+        const signature = () => unchecked(signerFor(by.userId).sign(randomBytes(8)));
+        await db
+            .update(driveNodes)
+            .set({
+                metadataSignature: signature(),
+                metadataOriginEnvelope: null,
+                metadataOriginKeyEnvelope: null,
+                metadataOriginSignerId: null,
+                metadataOriginSignature: null,
+                metadataRekeySignature: null,
+            })
+            .where(eq(driveNodes.id, item.id));
+        await db
+            .update(fileVersions)
+            .set({
+                signature: signature(),
+                originEnvelope: null,
+                originKeyEnvelope: null,
+                originSignerId: null,
+                originSignature: null,
+                rekeySignature: null,
+            })
+            .where(eq(fileVersions.nodeId, item.id));
+    }
+
+    test('names who signed what a key change replaced: to a member while it runs, to who manages the family until it is compared', async () => {
+        const doc = await write(shared, ben);
+        await newKeys(shared, doc, cleo, false);
+        await shareWith(shared, doc, editor, 'editor');
+        await withoutOrigins(doc, cleo);
+        await leaves(ben);
+        const asked = { nodeIds: [doc.id] };
+        expect(await drive.authorize(editor.userId, shared.workspaceId, doc.id)).toMatchObject({
+            role: 'editor',
+        });
+        const each = async () => [
+            await people(maya, asked),
+            await people(cleo, asked),
+            await people(editor, asked),
+        ];
+        expect(await each()).toEqual([[ben.userId], [ben.userId], []]);
+        const run = (await rotations.getRotation(shared.workspaceId, doc.id))!;
+        expect(
+            await rotations.finishRotation({
+                workspaceId: shared.workspaceId,
+                rootId: doc.id,
+                targetEpoch: run.targetEpoch,
+            }),
+        ).toBe(true);
+        expect(await each()).toEqual([[ben.userId], [], []]);
+        const page = { workspaceId: shared.workspaceId, userId: maya.userId };
+        const replaced = await listReplaced(page);
+        if (replaced.status !== 'ok') throw new Error(replaced.status);
+        expect(
+            replaced.items.flatMap((item) => item.replaced.parts.map((part) => part.signer)),
+        ).toEqual([ben.userId, ben.userId]);
+    });
+
+    test('names who wrote a name somebody replaced since, to who manages the family alone', async () => {
+        const doc = await write(shared, maya);
+        expect((await shared.rename(doc, ben.userId, 'his')).status).toBe('ok');
+        expect((await shared.rename(doc, cleo.userId, 'hers')).status).toBe('ok');
+        await leaves(ben);
+        const asked = { nodeIds: [doc.id] };
+        expect([await people(maya, asked), await people(cleo, asked)]).toEqual([[ben.userId], []]);
+        const page = await listKept({ workspaceId: shared.workspaceId, userId: maya.userId });
+        if (page.status !== 'ok') throw new Error(page.status);
+        expect(
+            page.items.flatMap((item) => item.names.map((name) => name.metadata_signer)),
+        ).toContain(ben.userId);
+    });
+
+    test('says nothing of a file whose upload never ended', async () => {
+        const begun = await shared.upload({ into: tops.get(shared)! }, ben.userId);
+        await leaves(ben);
+        expect((await rowOf(begun.item.id)).metadataSignerId).toBe(ben.userId);
+        expect(await people(cleo, { nodeIds: [begun.item.id] })).toEqual([]);
     });
 });
 

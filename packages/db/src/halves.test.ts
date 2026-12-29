@@ -277,7 +277,7 @@ describe('the keys of a deleted account', () => {
         expect(await db.$count(driveFormerSealers)).toBe(0);
     });
 
-    test('of one that never had version 3 keys, and was in no family, go at once', async () => {
+    test('of one that never had version 3 keys, nor replaced those they had, go at once', async () => {
         expect(await (await leaving(2)).remove()).toBe(true);
         expect(await db.$count(driveFormerSealers)).toBe(0);
     });

@@ -9,10 +9,10 @@ import { afterAll, beforeAll, expect, test } from 'vitest';
 /*
  * What the migration makes of files as the version before it left them, on a database of its own: a version's writer
  * who is gone already is forgotten, but not in a family's folder; and from then on an account that goes is too. And it
- * locks three tables that requests go on using while a new version of the server is deployed.
+ * locks four tables that requests go on using while a new version of the server is deployed.
  */
 
-const HERE = '20261228210738_former_writers';
+const HERE = '20261228230500_former_writers';
 const migrationsFolder = fileURLToPath(new URL('../drizzle', import.meta.url));
 const all = readMigrationFiles({ migrationsFolder });
 
@@ -122,16 +122,17 @@ test.each([
     ['a write that names its writer: the item, then the person', 'drive_nodes', 'users'],
     ['a version: its row, then the person', 'file_versions', 'users'],
     ['a history: the item, then its versions', 'drive_nodes', 'file_versions'],
+    ['the weekly job: the keys kept, then who is named', 'drive_former_sealers', 'drive_nodes'],
 ])(
     'neither the migration nor a request is ended for the other: %s',
     async (_, first, second) => {
         const { run, waiting } = await deploying();
         await request.query('begin');
-        await request.query(`select id from ${first} limit 1`);
+        await request.query(`select 1 from ${first} limit 1`);
         const ending = run().catch((error: unknown) => String(error));
         await waiting();
         const answered = await request
-            .query(`select id from ${second} limit 1`)
+            .query(`select 1 from ${second} limit 1`)
             .then(() => 'answered')
             .catch((error: unknown) => String(error));
         await request.query('rollback');
@@ -140,7 +141,7 @@ test.each([
     60_000,
 );
 
-test('somebody whose account goes while the migration waits for its locks is forgotten too', async () => {
+test('somebody whose account goes while the migration waits for its locks is forgotten too, also with a first version sent just then', async () => {
     const [leaves, stays, own] = [await account(), await account(), randomUUID()];
     await client.query('insert into workspaces (id) values ($1)', [own]);
     const [his, hers] = [await written(own, leaves), await written(own, stays)];
@@ -155,6 +156,10 @@ test('somebody whose account goes while the migration waits for its locks is for
         his,
     ]);
     expect(rows).toEqual([{ written_by: leaves }]);
+    // And one of whom there was nothing yet as it began.
+    const late = await account();
+    await written(own, late);
+    await client.query('delete from users where id = $1', [late]);
     await request.query('rollback');
     expect(await ending).toEqual([hers]);
     await client.query('delete from drive_nodes');
@@ -203,12 +208,27 @@ test('who is gone already is forgotten outside families’ folders, and who goes
             ]),
         );
     }
+    // Kept for a share so far: one who had replaced their keys, one who hadn't.
+    for (const links of ['[{"newKeyVersion": 2}]', '[]'])
+        await client.query(
+            `insert into drive_former_sealers (user_id, version, key_version, encryption_public_key, signing_public_key,
+                ml_dsa_public_key, kem_public_key, keys_signature, links)
+             values (gen_random_uuid(), 2, 1, $1, $1, '', '', '', $2)`,
+            [randomBytes(32), links],
+        );
     const before = await state();
     expect(before['own, gone']).toEqual([null, null, 'gone']);
 
     await migrate(all, scratch, { migrationsFolder });
 
     expect(await state()).toEqual({ ...before, 'own, gone': [null, null, null] });
+    const { rows: kept } = await client.query(
+        'select jsonb_array_length(links) as links, signed from drive_former_sealers order by links',
+    );
+    expect(kept).toEqual([
+        { links: 0, signed: false },
+        { links: 1, signed: true },
+    ]);
     // As a server of the previous release deletes an account: the row, and nothing said of what it wrote.
     await client.query('delete from users where id = $1', [ben]);
     expect(await state()).toEqual({

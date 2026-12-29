@@ -89,7 +89,6 @@ import {
     driveAddLinks,
     driveKeptNames,
     driveFormerSealers,
-    driveHistoryKeys,
     driveLinks,
     driveNodes,
     driveObjectDeletions,
@@ -4915,6 +4914,13 @@ export async function listVersions(workspaceId: string, nodeId: string, asking?:
     });
 }
 
+/*
+ * Whether somebody with this access to a file is told of its earlier versions: where the server keeps past keys, not who
+ * may only view it.
+ */
+const seesEarlier = (access: Access | null, pastKeys: boolean) =>
+    !pastKeys || (access !== null && atLeast(access.role, 'editor'));
+
 /* How many versions a page of a file's history has. */
 export const HISTORY_PAGE = 50;
 /*
@@ -4947,7 +4953,7 @@ export async function listHistory(input: {
         const access = await accessFor(tx, userId, chain);
         if (!holder && !access) return null;
         const writes = holder || (access !== null && atLeast(access.role, 'editor'));
-        const whole = writes || !pastKeys;
+        const whole = holder || seesEarlier(access, pastKeys);
         const cursor = sql`select l.ready_at, l.id from file_versions l where l.id = ${after} and l.node_id = ${nodeId}`;
         const rows = await tx
             .select({
@@ -6682,10 +6688,11 @@ async function accessByNode(tx: Tx, userId: string, rows: readonly { nodeId: str
 }
 
 /*
- * The kept keys of whoever deleted their account and is named by these records: who wrote an item's name or a
- * version, and who locked it again since. Of a file also who signed the lists of its past keys, for whoever is
- * served those (listHistory). A record the caller can't open is left out, and somebody who has an account, alike;
- * so is an earlier version, where someone who may only view the file is told of the present one alone (`pastKeys`).
+ * The kept keys of whoever deleted their account and is named by these records, which are those the caller is served:
+ * who wrote an item's name or a version, and who locked it again since; of a file also who signed the lists of its past
+ * keys (listHistory). Of an item, too, whoever is named by what stands in for it: for a member, its records of before a
+ * key change that runs (rotations.ts, workNodes); for who holds the drive, what moves, renames and key changes replaced
+ * (listKept, listReplaced, lookAt). A record the caller can't open is left out, and somebody who has an account, alike.
  */
 export async function formerWriters(input: {
     userId: string;
@@ -6703,7 +6710,14 @@ export async function formerWriters(input: {
                 writerId: driveNodes.metadataOriginSignerId,
             })
             .from(driveNodes)
-            .where(and(inArray(driveNodes.id, nodeIds), eq(driveNodes.workspaceId, workspaceId)));
+            .where(
+                and(
+                    inArray(driveNodes.id, nodeIds),
+                    eq(driveNodes.workspaceId, workspaceId),
+                    // Nobody has been shown a file whose upload isn't finished (listChildren).
+                    isNotNull(driveNodes.changeSeq),
+                ),
+            );
         const versions = await tx
             .select({
                 nodeId: fileVersions.nodeId,
@@ -6720,26 +6734,41 @@ export async function formerWriters(input: {
                 ),
             );
         const access = await accessByNode(tx, userId, [...nodes, ...versions]);
-        const writes = (nodeId: string) => {
-            const role = access.get(nodeId)?.role;
-            return role !== undefined && atLeast(role, 'editor');
-        };
-        const lists = await tx
-            .selectDistinct({ signerId: driveHistoryKeys.signerId })
-            .from(driveHistoryKeys)
-            .where(
-                inArray(
-                    driveHistoryKeys.nodeId,
-                    nodeIds.filter((id) => writes(id)),
-                ),
-            );
         const opened = [
             ...nodes,
-            ...versions.filter((row) => !row.supersededAt || !pastKeys || writes(row.nodeId)),
+            ...versions.filter(
+                (row) => !row.supersededAt || seesEarlier(access.get(row.nodeId) ?? null, pastKeys),
+            ),
         ].filter(({ nodeId }) => access.get(nodeId));
+        const items = (may: (access: Access) => boolean) =>
+            uuids(
+                nodes.flatMap(({ nodeId }) => {
+                    const theirs = access.get(nodeId);
+                    return theirs && may(theirs) ? [nodeId] : [];
+                }),
+            );
+        const own = items((theirs) => theirs.role === 'owner');
+        const held = (await isHolder(tx, workspaceId, userId)) ? own : uuids([]);
+        const { rows: beside } = await tx.execute<{ id: string }>(sql`
+            select signer as id from drive_history_keys k
+            where k.node_id = any(${items(() => true)}) and exists (
+                select 1 from file_versions v
+                where v.node_id = k.node_id and v.key_id = k.key_id and v.status = 'ready'
+                  and (v.superseded_at is null
+                       or v.node_id = any(${items((theirs) => seesEarlier(theirs, pastKeys))})))
+            union
+            select unnest(array[signer, prev_signer]) from drive_history_keys where node_id = any(${own})
+            union
+            select unnest(array[prev_metadata_signer, prev_metadata_origin_signer]) from drive_nodes
+            where id = any(${own}) and prev_metadata_key_epoch = prev_key_epoch
+            union
+            select unnest(array[metadata_signer, metadata_origin_signer]) from drive_kept_names
+            where node_id = any(${held})
+            union
+            select unnest(array[signer, origin_signer]) from drive_replaced_parts where node_id = any(${held})`);
         const named = [
             ...opened.flatMap(({ signerId, writerId }) => [signerId, writerId]),
-            ...lists.map(({ signerId }) => signerId),
+            ...beside.map(({ id }) => id),
         ].filter((id) => id !== null);
         // Only of an account that is gone are any kept.
         return tx
