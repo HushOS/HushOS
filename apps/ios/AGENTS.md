@@ -147,7 +147,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - Covered: the sealed kept files (`kept`), and decrypted files (`offline`, the queue's `transfers`, Save to HushOS's `share-staging`).
 - Covered: anything naming what is in the drive.
     - `state/`: the kept-file lists, the last folder, recent searches and the last email.
-    - `local/`: `files-parents.json`, `account-owner`, `files-domain-owner.json`, `mirror*.sqlite*`, the families' records in `groups/`, the sealed rollback marks in `marks/` and the editor's sealed drafts in `drafts/`.
+    - `local/`: `files-parents.json`, `account-owner`, `files-domain-owner.json`, `mirror*.sqlite*`, the families' records in `groups/`, the sealed rollback marks in `marks/`, the editor's sealed drafts in `drafts/` and `previews-begun/`.
 - Lists the app and its extensions share go in `state/` as JSON through `Unbacked.read`/`write`. Never in the app group's `UserDefaults` or the app's own: those are plists a backup takes.
 - Only folders carry the mark. An atomic write replaces a file and drops its mark, and SQLite makes its side files when it likes.
     - So no loose file at the top of the group: put it in `local/`. An older version's loose files are moved there once by `apply()`.
@@ -415,6 +415,17 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - An upload's part is sealed by the core's `ChunkSealer` in the same pieces, into a file of its own (`Vault.sealPart`), and sent from it. A part the network drops is that file again: never sealed a second time from its source, which may have changed, for two plaintexts would share a nonce.
     - Small pictures are fetched in `Turns`, two at a time across the locations; their addresses are asked for before, together.
     - `LargeDownloadTests` and `LargeSaveTests` measure the footprint of a whole download and a whole save, each in a process of its own (Mac only).
+    - The small picture of a file being saved goes through `PreviewsAtSave`: one at a time, however many Files saves at once, at most 30 seconds, and only what there is room for. A save never waits for one longer, nor fails over one.
+        - `PictureTurn` is the one guard for whoever has a room, Files and the share sheet: an answer by the deadline, whatever is under way (the wait, the mark, the drawing), and a turn that is over only when the drawing is. While one is overdue the next files go without.
+        - `PictureHeader` tells what a file is from its own structure, a few bytes at a time and with a bound on every length and count, before ImageIO sees it: ImageIO loads all that lies beside a picture only to say how large it is, and 64 KB of packed words are 64 MB. It knows JPEG, PNG, HEIF, GIF (its first picture alone) and WebP. Any other kind (AVIF, TIFF, BMP, a raw), a moving PNG or WebP, a file put together another way and one with more than 1 MB beside its picture get none in an extension.
+        - `PreviewPlan` counts a picture as decoded whole unless it was measured to go piece by piece: a JPEG that isn't progressive, a PNG of 8 or 16 bits without a palette or passes, a HEIC in tiles of 8 bits. Of a progressive JPEG it keeps an eighth. A kind added starts as whole, with its figure measured. A HEIC of more than 8 bits takes over 80 MB at any size. The room is what iOS says is left (`os_proc_available_memory`), less 3 MB for the save; in the simulator, which says nothing, 8 MB, for the extension takes 8 to 10 MB doing nothing. What needs more goes up without a picture, and every list shows its kind; a HEIC gives the small one its camera put in, if there is room for that.
+        - Of a HEIC with several pictures the one its index names is drawn, in the app too. In an extension only if ImageIO counts them as `PictureHeader` does: otherwise it could draw one nobody planned.
+        - A video is opened only with 8 MB of room. It is counted as decoded by the hardware only if the hardware takes this very track (the Mac it was tried on has a decoder for H.264, and refuses it one of 8K). Hardware that is busy at that moment is accepted: the process may end over it, and the mark makes the next try go without a picture.
+        - A mark in `local/previews-begun` (a digest of the item's id, out of backups, gone at sign-out) stands while one is made. Where it still stands at the next try, the process was ended over it: that save goes without. Without it the system would ask for the same save again and again.
+        - Not `QLThumbnailGenerator`, which draws outside the process in 2 MB: it keeps each picture, not encrypted, in a cache of the system's that a sign-out can't empty (`com.apple.QuickLook.thumbnailcache/thumbnails.data`; both `generateBestRepresentation` and `saveBestRepresentation`, looked for pixel by pixel in the simulator, iOS 27).
+        - A picture can't be added to a version later: it is the end of the stored object. It would take a new version of the file.
+    - The share sheet (about 120 MB, 33 MB of them taken before it saves anything) makes its pictures by the same plan, with 60 MB of room. The app has no limit, and `room` stays nil there, as on a Mac.
+    - `PreviewMemoryTests` holds each kind, and files made to take much (`MadePictures`), to its plan, twenty saves at once, and a folder of 300 pictures being shown.
 - Family folders: see [Kept files of a family](docs/families.md#kept-files-of-a-family).
 - Kept things are found, replaced and removed by family, workspace and node (`Offline.KeptID`), never by node id alone.
     - What is still readable of this account's own and a share's shares one layout, `offline/<node>`, by node id; a place two entries claim has no file.
@@ -1198,7 +1209,7 @@ A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`;
 ## Files app (File Provider)
 
 - `FileProviderExtension` is replicated (`NSFileProviderReplicatedExtension`).
-    - Writes: folders, renames, moves, trash, uploads with thumbnails (`Thumbnails`: a picture, or a video's frame a second in, at most 30 seconds). Made before anything is looked up, through `FilesGate.open(making:)`, which keeps the request with its account.
+    - Writes: folders, renames, moves, trash, uploads with thumbnails (`PreviewsAtSave` over `Thumbnails`: a picture, or a video's frame a second in, at most 30 seconds). Made before anything is looked up, through `FilesGate.open(making:)`, which keeps the request with its account.
     - Thumbnails, and the change feed as sync anchor.
 - `FileProviderUIController` shows the OPAQUE sign-in inside Files when the session is gone.
 - `documentStorageURL` asserts in a replicated extension. Decrypt into the temp directory and let Files move the file.

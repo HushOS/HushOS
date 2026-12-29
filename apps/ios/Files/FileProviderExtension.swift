@@ -409,7 +409,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 // The picture first, as a video's can take half a minute: what is in the folder is asked after it.
                 let mime = itemTemplate.contentType?.preferredMIMEType
                 let (vault, thumbnail) = try await self.gate.open {
-                    if let url, !isFolder { await Thumbnails.make(for: url, name: itemTemplate.filename, mime: mime) } else { nil }
+                    if let url, !isFolder { await PreviewsAtSave.shared.make(for: url, name: itemTemplate.filename, mime: mime, item: itemTemplate.itemIdentifier.rawValue) } else { nil }
                 }
                 admitted = vault
                 #if os(macOS)
@@ -432,6 +432,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                         progress.completedUnitCount = Int64(fraction * 100)
                     }
                     let made = try await vault.addFromDisk(key, contents, name: itemTemplate.filename, in: parentId, mayExist: mayExist)
+                    PreviewsAtSave.shared.saved(key)
                     created = made.file
                     fetch = !made.current
                 } else if mayExist {
@@ -492,7 +493,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 // First, as in `createItem`.
                 let mime = item.contentType?.preferredMIMEType
                 let (vault, thumbnail) = try await self.gate.open {
-                    if let newContents, changedFields.contains(.contents) { await Thumbnails.make(for: newContents, name: item.filename, mime: mime) } else { nil }
+                    if let newContents, changedFields.contains(.contents) { await PreviewsAtSave.shared.make(for: newContents, name: item.filename, mime: mime, item: item.itemIdentifier.rawValue) } else { nil }
                 }
                 admitted = vault
                 let top = try await vault.rootId()
@@ -517,6 +518,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     let base = version.contentVersion == NSFileProviderItemVersion.beforeFirstSyncComponent ? nil : String(data: version.contentVersion, encoding: .utf8)
                     do {
                         let save = try await vault.saveFromDisk(nodeId, contents, base: base, name: item.filename, in: parentId)
+                        PreviewsAtSave.shared.saved(item.itemIdentifier.rawValue)
                         told(item, nil, vault)
                         switch save {
                         case .savedAnew(let file, let current):
@@ -543,6 +545,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     } catch is UploadLanded {
                         // The new version is on the server; only its row couldn't be looked up here. Answered as done, never an
                         // error, so the same contents aren't sent again as another version. What is there now is fetched.
+                        PreviewsAtSave.shared.saved(item.itemIdentifier.rawValue)
                         completionHandler(FileProviderItem(try await vault.resolve(nodeId), rootId: top), pending, true, nil)
                     }
                     return
