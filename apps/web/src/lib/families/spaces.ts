@@ -324,6 +324,13 @@ export function followFamily(userId: string, groupId: string) {
     pruneAreas(groupId, folders);
 }
 
+/* The same for whoever opens it: its key opened here too, and its top folder is there, as search asks. */
+function openableNow(userId: string, groupId: string, workspaceId: string) {
+    const state = folderNow(userId, groupId, workspaceId);
+    if (!state.opened || !state.view.root) throw new Error(FAMILY_NOT_ACCEPTED);
+    return state;
+}
+
 /*
  * Opens a family folder's client (the workspace view, the identity), then, in
  * the background, what an open Drive keeps going: the catalogue from its own
@@ -335,10 +342,10 @@ export async function openArea(
     groupId: string,
     { workspaceId }: Pick<AreaState, 'workspaceId'>,
 ) {
-    const client = areaClient(userId, groupId, folderNow(userId, groupId, workspaceId));
+    const client = areaClient(userId, groupId, openableNow(userId, groupId, workspaceId));
     const opened = await client.open(userId);
-    // The family may have ended while it opened.
-    folderNow(userId, groupId, workspaceId);
+    // The family may have ended while it opened, or a newer check found its key no longer opens.
+    openableNow(userId, groupId, workspaceId);
     void client
         .buildCatalogue(workspaceId)
         .then(() => {

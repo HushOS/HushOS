@@ -8,6 +8,7 @@ import {
     type Accepted,
     familiesStanding,
     familiesSyncAllKey,
+    familyClosed,
     familySynced,
     onFamilySynced,
     sessionNow,
@@ -365,7 +366,11 @@ export function useFamilySync(
         refetchOnWindowFocus: true,
         // From `pollWhileWalking`, twice as long for each doubling of the time the walk has run,
         // up to 10 min, as the last sync worked it out: the same answer at every render.
-        refetchInterval: ({ state }) => (state.status === 'error' ? AGAIN_MS : nextCheck.current),
+        // One without an answer is made again, until any check here has closed the family.
+        refetchInterval: ({ state }) => {
+            if (state.status !== 'error') return nextCheck.current;
+            return familyClosed(groupId) ? false : AGAIN_MS;
+        },
         retry: false,
     });
 

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import type { FamilySpace } from '@/lib/families/spaces';
 
@@ -67,4 +67,10 @@ test('the page’s own check brings what this person may do', () => {
     const space = spaceUnder({ data, isPlaceholderData: false });
     expect(space).toMatchObject({ unchecked: false, manager: true, mayShare: true });
     expect(followed).toEqual(['g1']);
+});
+
+/* Told as the end is heard, before anything here is cleared; the family's own page says it the same way. */
+test('a family that is over says only that this person isn’t in it', () => {
+    spaceUnder({ data: { result: { status: 'wiped' }, notices: [] } });
+    expect(screen.getByRole('alert').textContent).toBe('You’re not in Berg any more');
 });

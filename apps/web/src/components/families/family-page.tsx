@@ -18,6 +18,7 @@ import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import {
     CheckingLine,
     ForkAlert,
+    NotInFamily,
     NoticeList,
     useFamilyNotices,
 } from '@/components/families/family-alerts';
@@ -355,14 +356,7 @@ export function FamilyPage({
                             </AlertAction>
                         </Alert>
                     )}
-                    {result?.status === 'wiped' && (
-                        <Alert variant="warning">
-                            <AlertTitle>You’re not in {family} any more</AlertTitle>
-                            <AlertDescription>
-                                What this device kept of it is cleared.
-                            </AlertDescription>
-                        </Alert>
-                    )}
+                    {result?.status === 'wiped' && <NotInFamily family={family} />}
                     {ownWrong && (
                         <Alert variant="warning" data-own-entry="wrong">
                             <AlertTitle>{family} has your account wrong on this device</AlertTitle>

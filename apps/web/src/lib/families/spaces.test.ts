@@ -241,6 +241,28 @@ test('a family that ends while its folder opens has nothing of it built after th
     expect(built).not.toHaveBeenCalled();
 });
 
+test.each<[string, Partial<AreaState>]>([
+    ['its key no longer opens', { opened: null }],
+    ['its top folder isn’t there', { view: { ...state.view, root: null } }],
+])(
+    'a folder still in the family isn’t opened once a newer check finds that %s',
+    async (_, found) => {
+        const finds = (area: AreaState) =>
+            familySynced(GROUP, { status: 'accepted', areas: [area] } as never);
+        finds(state);
+        const open = vi.spyOn(client, 'open').mockImplementation((async () => {
+            finds({ ...state, ...found });
+        }) as never);
+        const built = vi.spyOn(client, 'buildCatalogue').mockResolvedValue(undefined);
+        await expect(openArea(USER, GROUP, state)).rejects.toThrow(FAMILY_NOT_ACCEPTED);
+        expect(open).toHaveBeenCalledTimes(1);
+        // Asked again, its client isn't even tried: it may still hold what it opened before.
+        await expect(openArea(USER, GROUP, state)).rejects.toThrow(FAMILY_NOT_ACCEPTED);
+        expect(open).toHaveBeenCalledTimes(1);
+        expect(built).not.toHaveBeenCalled();
+    },
+);
+
 test('folders waiting to be opened for search: one deleted meanwhile isn’t, and the rest are', async () => {
     vi.spyOn(authClient.store, 'getState').mockReturnValue({ unlockedUserId: USER } as never);
     const phase = vi.spyOn(driveClient, 'catalogueState', 'get');

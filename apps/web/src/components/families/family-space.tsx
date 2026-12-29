@@ -4,7 +4,7 @@ import { RotateCcwIcon, UsersIcon } from 'lucide-react';
 import { useCallback, useEffect, useMemo, type ReactNode } from 'react';
 import { EmptyState, SkeletonRows, useSince } from '@/components/drive/file-list';
 import { useDrive } from '@/components/drive/drive-shell';
-import { CheckingLine, ForkAlert } from '@/components/families/family-alerts';
+import { CheckingLine, ForkAlert, NotInFamily } from '@/components/families/family-alerts';
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -242,10 +242,7 @@ export function FamilySpaceView({
     if (result?.status === 'wiped')
         return (
             <div className="px-5 sm:px-8">
-                <Alert variant="warning">
-                    <AlertTitle>You’re not in {family} any more</AlertTitle>
-                    <AlertDescription>What this device kept of it is cleared.</AlertDescription>
-                </Alert>
+                <NotInFamily family={family} />
             </div>
         );
     if (result?.status === 'fork')

@@ -350,6 +350,7 @@ describe('a check without an answer', () => {
         const page = await checked();
         for (const answer of ['accepts', 'forked', 'refused'] as const) {
             vi.useFakeTimers({ shouldAdvanceTime: true });
+            await check(page, 'accepts');
             await check(page, 'silent');
             const before = f.server.checks;
             f.server.answer = answer;
@@ -358,6 +359,24 @@ describe('a check without an answer', () => {
             await act(() => vi.advanceTimersByTimeAsync(5 * 60_000));
             expect(f.server.checks, answer).toBe(before + 1);
             vi.useRealTimers();
+        }
+    });
+
+    test('isn’t made again once another check here has closed the family', async () => {
+        for (const answer of ['removed', 'forked', 'refused'] as const) {
+            const page = open();
+            await check(page, 'accepts');
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            await check(page, 'silent');
+            f.server.answer = answer;
+            await act(() => f.change());
+            await settled();
+            expect(familyClosed(GROUP)).toBe(true);
+            const { checks } = f.server;
+            await act(() => vi.advanceTimersByTimeAsync(5 * 60_000));
+            expect(f.server.checks, answer).toBe(checks);
+            vi.useRealTimers();
+            page.unmount();
         }
     });
 
