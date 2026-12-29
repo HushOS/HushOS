@@ -1,0 +1,56 @@
+packages/db/src/former-writers.migration.test.ts
+  s_4677cab5ae2f49::t_f69e6fa9d65caa 12,15
+  s_4677cab5ae2f49::t_fe402edb0fe84a 125,131,135,144,159-162,211-218,225-231
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_e52e4b981e139e 2701,2704-2708
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_8ff809cc7738e3 66,800-801
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_9aafcb007efc2c 1011-1012,1336,1353-1358,1375,1382-1384
+packages/db/src/ended-grants.test.ts
+  s_4677cab5ae2f49::t_8c3f092f3a155b 365-367
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_2fc7901e9541e4 14
+packages/db/src/family-shares.test.ts
+  s_4677cab5ae2f49::t_64c41e1a54ce41 20,571-581
+packages/db/src/halves.test.ts
+  s_4677cab5ae2f49::t_0c628853d91d0a 280
+packages/db/src/former-writers.test.ts
+  s_c421cc8db7f996::t_8d5d568c8a421f 2,26,30,34,111-114,117,125-133,169,394-462,467-517,536-541,627,635,641-765
+packages/db/src/halves.ts
+  s_4677cab5ae2f49::t_c7877a0221f84e 178-195,197-198
+apps/web/src/content/legal/privacy.mdx
+  s_4677cab5ae2f49::t_4a7300c36a28d7 145,147
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_b8046891f6b0e0 375,377
+packages/db/drizzle/20261228230500_former_writers/snapshot.json
+  s_4677cab5ae2f49::t_2cb28e96461df5 5-6
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_6560fcbce63d7c 4917-4923,4956,6691-6695,6713-6720,6739-6741,6743-6768,6771
+packages/db/drizzle/20261228230500_former_writers/migration.sql
+  s_4677cab5ae2f49::t_c340bda3203edc 4-6,9-11,13-16,18-19,27,41-43,90-142
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "31bce084228e36a08f60b6e3208865a22e2e8413",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c421cc8db7f996": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ab85758ad72fdcdee",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
