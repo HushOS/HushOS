@@ -1008,17 +1008,20 @@ class SharedTextEditTest {
 
     /*
      * A text's file can't be found after the lock. Fails if nothing says that what was typed is still here, or if that is said once it went
-     * with its family, or once the family ended with it still to be deleted, while the phone was asked whether it is here.
+     * with its family, once the family ended with it still to be deleted, or over another session's drive, while the phone was asked
+     * whether it is here.
      */
     @Test
     fun aTextWhoseFileIsGoneIsSaidToBeKeptOnlyWhileItIs() {
         val app = RuntimeEnvironment.getApplication()
         val key = com.hushos.core.randomBytes(32u)
         val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val drive = DriveViewModel::class.java.getDeclaredField("vault").apply { isAccessible = true }
         try {
             assertTrue(AppLock.turnOn(app, com.hushos.app.data.drive.Shared.session(app)!!, name, key))
-            for (how in listOf("stays", "gone", "ends")) {
+            for (how in listOf("stays", "gone", "ends", "other")) {
                 val gone = how == "gone"
+                val held = how == "ends" || how == "other"
                 val file = listed(server.file(server.root, "t$how.txt", "theirs".toByteArray()))
                 model.edit(file)
                 val editor = model.textEdit!!
@@ -1035,15 +1038,16 @@ class SharedTextEditTest {
                 try {
                     assertTrue(AppLock.unlock(app, name, key))
                     eventually("open") { model.state.value.gate == Gate.SIGNED_IN }
-                    if (how == "ends") lane().turn(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)) { looks.await() }
+                    if (held) lane().turn(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)) { looks.await() }
                     assertTrue(vault().holdsDraft(drafts, file.node.workspaceId, file.id, picture = false))
                     assertTrue(resume.get(model) != null)
                     if (gone) vault().removeDrafts(drafts, listOf(file.node.workspaceId))
                 } finally { answer.countDown(); server.beforeAnswer = null }
                 eventually("it is still looked for") { resume.get(model) == null }
-                if (how == "ends") {
+                val before = vault()
+                if (held) {
                     main()
-                    FamilyEnds.post(vault().api.session.userId, listOf(file.node.workspaceId))
+                    if (how == "ends") FamilyEnds.post(before.api.session.userId, listOf(file.node.workspaceId)) else drive.set(model, null)
                     repeat(5) { main(); Thread.sleep(20) }
                     looks.complete(Unit)
                 }
@@ -1051,6 +1055,7 @@ class SharedTextEditTest {
                 val said = model.state.value.notice?.text.orEmpty()
                 assertEquals(said, how == "stays", "Your unsaved changes stay on this phone" in said)
                 assertEquals(null, model.textEdit)
+                drive.set(model, before)
                 // Its family ends with that still on the screen: it isn't so any more.
                 if (how == "stays") {
                     ended(setOf(file.node.workspaceId))

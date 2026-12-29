@@ -3042,6 +3042,12 @@ class SaveResultTest {
         val begun = java.util.concurrent.atomic.AtomicInteger()
         val run = SaveRun.start(VaultSaveWriter(vault) { StorageAllowance(1L shl 40, 0L, 1L shl 40) }, listOf(vault.resolve(server.root)), emptyList(),
             SaveRunJournal(Files.createTempDirectory("save-runs").resolve(SaveRunJournal.FILE).toFile(), SaveRunJournal.Epoch()), pause = {})
+        // The clean-up's look: nothing was made.
+        server.extraRoutes = { method, segments, _, body ->
+            if (method == "POST" && segments.lastOrNull() == "trash-batch") body.getJSONArray("nodeIds").let { ids ->
+                200 to JSONObject().put("results", org.json.JSONArray((0 until ids.length()).map { JSONObject().put("id", ids.getString(it)).put("status", "refused").put("reason", "not-found") }))
+            } else null
+        }
         run.holdTo { begun.get() == 0 }
         server.beforeAnswer = { method, path ->
             if (method == "PUT" && path.startsWith("/store/")) parts.incrementAndGet()
