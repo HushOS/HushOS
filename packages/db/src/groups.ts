@@ -83,6 +83,7 @@ import {
     groupMemberships,
     groupBillingCustomers,
     groupBillingSubscriptions,
+    driveVersionSettings,
     groupCheckouts,
     groupRosters,
     groupStorage,
@@ -4056,6 +4057,8 @@ export async function purgeDissolvedFamilies(days: number, limit = 50) {
             await tx.delete(groups).where(eq(groups.id, id));
             // Its open checkout claim, if any (no foreign key: a billing record's table).
             await tx.delete(groupCheckouts).where(eq(groupCheckouts.groupId, id));
+            // And how long its folders kept their earlier versions (schema/storage.ts).
+            await tx.delete(driveVersionSettings).where(eq(driveVersionSettings.groupId, id));
             counts.families++;
         });
     return counts;

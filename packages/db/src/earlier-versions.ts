@@ -308,6 +308,9 @@ export function settingNow({ keep, before, changedAt }: Setting, now: number) {
         ? longer(keep, before)
         : keep;
 }
+/* When a shorter time that was chosen begins to count. Null where what was chosen counts already. */
+export const settingChangesAt = (setting: Setting, now: number) =>
+    settingNow(setting, now) === setting.keep ? null : setting.changedAt! + DAY_MS;
 
 /* A drive as its time is worked out from it. Times in milliseconds. */
 export type DrivePlan = Setting & {
@@ -332,17 +335,24 @@ export type DrivePlan = Setting & {
     monthly: boolean;
 };
 /*
- * How long a drive keeps its monthly versions, null where that isn't known, and since when it has no plan. Without
- * one they stay for another 30 days, from the day it ended or the day that was first seen, whichever is later.
+ * Until when a drive without a plan goes on as it was with the one it had: another 30 days, from the day that ended or
+ * the day it was first seen, whichever is later. Null where there is a plan, or none was ever seen gone.
  */
+export const letGoAt = (drive: DrivePlan) =>
+    !drive.known || drive.live || drive.goneAt === null
+        ? null
+        : Math.max(drive.goneAt, drive.endedAt ?? 0) + EVERY_VERSION_DAYS * DAY_MS;
+
+/* How long a drive keeps its monthly versions, null where that isn't known, and since when it has no plan. */
 export function timeOf(drive: DrivePlan): { keep: VersionTime | null; goneAt: number | null } {
     if (!drive.known) return { keep: null, goneAt: drive.goneAt };
-    if (drive.live) return { keep: settingNow(drive, drive.now), goneAt: null };
+    const chosen = settingNow(drive, drive.now);
+    if (drive.live) return { keep: chosen, goneAt: null };
+    const until = letGoAt(drive);
+    if (until !== null)
+        return { keep: drive.now < until ? chosen : '30 days', goneAt: drive.goneAt };
     const had = drive.endedAt !== null || drive.monthly;
-    const goneAt = drive.goneAt ?? (had ? drive.now : null);
-    if (goneAt === null) return { keep: '30 days', goneAt };
-    const until = Math.max(goneAt, drive.endedAt ?? 0) + EVERY_VERSION_DAYS * DAY_MS;
-    return { keep: drive.now < until ? settingNow(drive, drive.now) : '30 days', goneAt };
+    return had ? { keep: chosen, goneAt: drive.now } : { keep: '30 days', goneAt: null };
 }
 
 /*
@@ -562,7 +572,7 @@ export async function driveTime(tx: Tx, workspaceId: string) {
 
 /*
  * The time chosen for a drive's monthly versions, for all of a family's folders at once where it is one of them.
- * Whoever may choose is asked by the caller. Null where the drive is nobody's.
+ * Whoever may choose is asked by the caller (version-time.ts). Null where the drive is nobody's.
  */
 export async function setVersionTime(tx: Tx, workspaceId: string, keep: VersionTime) {
     const setting = await settingOf(tx, workspaceId);

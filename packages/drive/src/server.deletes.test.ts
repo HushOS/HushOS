@@ -81,7 +81,7 @@ test('`remaining` is 0 once none is left outside the Trash, where the released p
     const other = await folder.file(top, 'other');
     await (await folder.upload({ onto: other }, ben.userId)).finish();
     await server.trashNode(maya.userId, ws(), other.id);
-    const step = () => server.discardSupersededVersions(maya.userId, ws(), 1);
+    const step = () => server.discardSupersededVersions(maya.userId, ws(), { batch: 1 });
     expect(await step()).toEqual({ purged: 1, remaining: 0, removable: 1 });
     expect(await step()).toEqual({ purged: 1, remaining: 0, removable: 0 });
 });

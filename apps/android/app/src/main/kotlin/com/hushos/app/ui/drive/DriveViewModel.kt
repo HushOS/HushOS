@@ -5043,12 +5043,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * The editor closed over the reader: what the file holds now takes the place of the text from before, as on the iPhone. The old
      * text isn't shown meanwhile, and where the new one can't be, the reader closes. `looks`: how many versions may be read for it, where yet
      * another comes before one is here. The upload worker's saves count too, which this vault's rows may not have yet (SavedHere).
+     * `last`: what the editor opened and what it saved to. The file is asked for by them where no row of it is held (a key change drops
+     * them until they are read again), which is never nothing to do; one the server said is gone closes the reader.
      */
-    private fun readEdited(looks: Int = 2) {
+    private fun readEdited(last: List<Opened>, looks: Int = 2) {
         val open = state.value.reading?.takeIf { it.marked == null && !it.older } ?: return
         fun current(row: Opened, version: String?) = row.node.currentVersion?.id == version && !com.hushos.app.data.vault.SavedHere.maybeBehind(row.node)
-        val row = itemIn(open.workspace ?: return, open.node ?: return) ?: return run { if (open.waiting) { closeReading(); notify(com.hushos.app.data.vault.VersionWords.CHANGED) } }
-        if (!open.waiting && current(row, open.file.version)) return
+        val (drive, id) = (open.workspace ?: return) to (open.node ?: return)
+        val held = itemIn(drive, id)
+        if (held == null && removed(drive, id)) return run { closeReading(); notify("This file no longer exists.") }
+        val row = held ?: last.firstOrNull { it.id == id && it.node.workspaceId.equals(drive, ignoreCase = true) }
+            ?: return run { closeReading(); notify(com.hushos.app.data.vault.VersionWords.CHANGED) }
+        if (held != null && !open.waiting && current(held, open.file.version)) return
         val waiting = open.copy(waiting = true)
         _state.update { it.copy(reading = waiting) }
         viewModelScope.launch {
@@ -5057,7 +5063,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val copy = fetchAgain(open, row, overtaken = { overtaken = true; looks > 1 }) { unfit = true }
             if (state.value.reading != waiting || closeRenamed(open, copy?.row ?: row)) return@launch
             if (copy != null && current(newest(copy.row), copy.file.version)) return@launch read(copy.uri, copy.file, copy.row.node.workspaceId, again = true)
-            if ((copy != null || overtaken) && looks > 1) return@launch readEdited(looks - 1)
+            if ((copy != null || overtaken) && looks > 1) return@launch readEdited(listOf(copy?.row ?: row), looks - 1)
             closeReading()
             // Why a copy didn't come was said as it failed.
             if (copy != null || unfit) notify(com.hushos.app.data.vault.VersionWords.CHANGED)
@@ -5514,7 +5520,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         imageEdit = null
         _state.update { it.copy(editingImage = null) }
         // It may have been open over the reader, on a text in the picture's place.
-        if (open != null && !gone) readEdited()
+        if (open != null && !gone) readEdited(listOf(open.target, open.item))
     }
 
     /*
@@ -6073,10 +6079,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* The person closed the editor (Discard, nothing to keep, saved), or (`gone`) the file's family cleared out. */
     fun closeEditor(gone: Boolean = false) {
+        val last = textEdit?.let { listOf(it.target, it.item) }
         textEdit?.closed(gone)
         textEdit = null
         _state.update { it.copy(editing = null) }
-        if (!gone) readEdited()
+        if (!gone) last?.let { readEdited(it) }
     }
 
     /* Every path that ends a session ends the editor open in it: its text emptied, no save landing on screen. */

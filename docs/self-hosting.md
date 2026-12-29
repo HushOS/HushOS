@@ -1821,6 +1821,7 @@ A file has one earlier version, for 30 days. With `DRIVE_KEEP_VERSIONS_ENABLED=t
 - **It needs `DRIVE_PAST_KEYS_ENABLED=true`.** The server doesn't start with this one alone. Read [Earlier versions in a key change](#earlier-versions-in-a-key-change) first.
 - **Only the web container is told.** The worker goes by what each file says of itself, and by what the web container wrote down.
 - **They use only space that nothing else needs.** An upload is checked against the files alone, and the worker then deletes the versions replaced longest ago until the drive is back within its space. What is protected stays, so a drive can hold up to twice its space for a while. Plan your disks for that. At twice its space an upload waits (503, "Making room. Try again in a few minutes.") and protected versions go as well. So the worker has to run: the job is `drive.make-room`, every minute.
+- **How long the monthly ones stay** is chosen for each drive: 30 days, a year or ten. In a family any manager chooses for all of its folders. No screen offers it yet.
 - **`A drive’s storage was counted wrongly and is set right.`** in a log is an error in HushOS, not in your setup. No version was deleted by the wrong number. Please report it.
 - **What there is at most:** 1,000 earlier versions of a file. On a server with billing, 30 days is all without a plan, and with one a file's earlier versions take a tenth of the drive's space or 50 GB, whichever is less. A server without billing goes by the rules of a plan: a year, a tenth and 50 GB. The newest earlier version always stays, and so do those that are protected, such as one that somebody else saved over, for 30 days.
 - **An app that doesn't say which key a new version is under** is refused (426, "Update HushOS to save this."). Every app from 2.0.0 on says so.
@@ -2752,6 +2753,13 @@ To roll back to the previous release:
 - Adds the table `drive_room`, four columns to `workspace_storage`, one to `drive_object_deletions`, and a trigger on `drive_nodes` that counts what a drive's files take without their earlier versions. Two more reasons are added to the trigger on `file_versions`.
 - Only the `workspace_storage` rows of people who left a family are rewritten. `workspace_storage` and `drive_object_deletions` are locked, reads included, and writes of `workspaces` and `drive_nodes` wait, until the migration commits. An autovacuum of one of them is ended for it. It takes the locks together or not at all and tries again for 30 seconds. Not had in time, the migration fails with nothing applied. Run it again.
 - The worker then counts each drive once, in the background. Until you turn on [`DRIVE_KEEP_VERSIONS_ENABLED`](#keeping-more-earlier-versions) nothing goes by it.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+
+#### Choosing how long versions are kept (`20261229183316_versions_setting`)
+
+- Adds the table `drive_rounds`, where the worker notes which drive a clean-up got to, and drops the foreign key from `drive_version_settings` to `groups`. The worker deletes a family's row there when it deletes the family for good.
+- Rewrites the `workspace_storage` rows of people who left a family through a container of the previous release while [the last migration](#earlier-versions-make-room-20261229120624_versions_space) was rolled out, if there are any.
+- `groups` and `drive_version_settings` are locked, reads included, and writes of `workspace_storage` wait, until the migration commits: milliseconds. It takes the three locks together or not at all and tries again for 30 seconds. Where something still reads or writes `groups`, requests that need that table wait behind each try, up to five seconds. Not had in time, the migration fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 
 #### Links for adding files end once (`20261229040710_add_links_pin`)

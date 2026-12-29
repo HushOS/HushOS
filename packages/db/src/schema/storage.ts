@@ -1,7 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { bigint, check, index, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import { users } from './auth';
-import { groups } from './groups';
 import { workspaces } from './workspaces';
 
 export const personalWorkspaces = pgTable('personal_workspaces', {
@@ -98,9 +97,8 @@ export const driveVersionSettings = pgTable(
         workspaceId: uuid('workspace_id')
             .unique()
             .references(() => workspaces.id, { onDelete: 'cascade' }),
-        groupId: uuid('group_id')
-            .unique()
-            .references(() => groups.id, { onDelete: 'cascade' }),
+        // No foreign key, as in driveRoom below. The family's purge deletes the row.
+        groupId: uuid('group_id').unique(),
         keep: text({ enum: VERSION_TIMES }).notNull().default('1 year'),
         // What held until the last change: for a day after it the longer of the two does.
         before: text({ enum: VERSION_TIMES }),
@@ -115,6 +113,15 @@ export const driveVersionSettings = pgTable(
         ),
     ],
 );
+
+/*
+ * How far a round over all drives has come that takes the worker more than one run (rounds.ts): the last drive that
+ * had its turn. No row: it begins at the first.
+ */
+export const driveRounds = pgTable('drive_rounds', {
+    name: text().primaryKey(),
+    after: uuid().notNull(),
+});
 
 /*
  * Room to be made: earlier versions that have to go because an upload was let in beside them, or waits for them

@@ -20,6 +20,7 @@ import { driveApi } from '@/lib/api/drive.server';
 import { addLinksApi } from '@/lib/api/add-links.server';
 import { editLinksApi } from '@/lib/api/edit-links.server';
 import { restoreVersionsApi } from '@/lib/api/restore-versions.server';
+import { versionTimeApi } from '@/lib/api/version-time.server';
 import { adminApi } from '@/lib/api/admin.server';
 import { groupsApi } from '@/lib/api/groups.server';
 import { notificationsApi } from '@/lib/api/notifications.server';
@@ -55,6 +56,7 @@ export const apiApp = new Elysia({ prefix: '/api' })
     .use(addLinksApi)
     .use(editLinksApi)
     .use(restoreVersionsApi)
+    .use(versionTimeApi)
     .use(adminApi)
     .use(groupsApi)
     .use(notificationsApi)

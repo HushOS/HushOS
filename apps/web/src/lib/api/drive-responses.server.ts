@@ -829,6 +829,7 @@ export const capabilitiesResponse = t.Object({
     addLinks: t.Optional(t.Literal(true)),
     editLinks: t.Optional(t.Literal(true)),
     photos: t.Optional(t.Literal(true)),
+    keepVersions: t.Optional(t.Literal(true)),
 });
 
 /* POST /drive/workspaces/:id/epochs: the epochs reserved, both ends included. */
@@ -1366,6 +1367,22 @@ export const storageResponse = t.Object({
     supersededBytes: t.String(),
     supersededVersions: t.Integer(),
     removableBytes: t.String(),
+    // To the microsecond, as the database has it: a Date would lose what comes after the milliseconds.
+    removableUpTo: t.Nullable(t.String()),
+});
+
+/* GET and PUT /drive/workspaces/:id/version-time: how long earlier versions are kept there. */
+export const versionTimeSchema = t.Union([
+    t.Literal('30 days'),
+    t.Literal('1 year'),
+    t.Literal('10 years'),
+]);
+export const versionTimeResponse = t.Object({
+    chosen: versionTimeSchema,
+    now: t.Nullable(versionTimeSchema),
+    changesAt: t.Nullable(t.String()),
+    goesAt: t.Nullable(t.String()),
+    mayChoose: t.Boolean(),
 });
 
 /*
