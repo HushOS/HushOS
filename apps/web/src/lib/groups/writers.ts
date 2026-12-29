@@ -1,5 +1,5 @@
-import type { GroupWriter } from '@hushos/crypto';
-import { pinTrust } from '@hushos/crypto/pins';
+import type { DriveSigners, GroupWriter } from '@hushos/crypto';
+import { allOnlyVersion2, pinTrust } from '@hushos/crypto/pins';
 import { signersFromPins, type Pin } from '@hushos/drive/trust';
 import type { MemberIdentity } from './api';
 import type { GroupContext } from './context';
@@ -40,11 +40,15 @@ function answersFor({ identity, links }: MemberIdentity) {
  * and nothing is signed by such a check: a key a member has replaced reads as
  * theirs still. The same goes while any member's entry is not an answer
  * (`answersFor`), and that member did not load.
+ *
+ * `noted`: this person's own signers (trustedSigners), for the keys this device's guard notes as never
+ * having signed version 1: the same key reads the same in My files and in a family.
  */
 export async function groupWriters(
     ctx: GroupContext,
     groupId: string,
     contacts: Record<string, Pin>,
+    noted: DriveSigners,
 ): Promise<{ writers: GroupWriter[]; loaded: boolean }> {
     const page = await fetchIdentities(ctx, groupId).catch(() => null);
     const identities = [...(page ?? [])].filter(([, member]) => answersFor(member));
@@ -54,11 +58,20 @@ export async function groupWriters(
     // Two pins of one person in different case: the one from this person's own words check wins.
     const pins = pinsById(contacts);
     const chosen = Object.fromEntries([...pins.values()].map((pin) => [pin.userId, pin]));
+    const guarded = new Map(
+        Object.entries(noted).map(([id, signer]) => [id.toLowerCase(), signer.onlyVersion2]),
+    );
     const personal = new Map(
-        Object.entries(await signersFromPins(chosen)).map(([id, signer]) => [
-            id.toLowerCase(),
-            signer,
-        ]),
+        Object.entries(await signersFromPins(chosen)).map(([id, signer]) => {
+            const onlyVersion2 = allOnlyVersion2(
+                signer.onlyVersion2,
+                guarded.get(id.toLowerCase()),
+            );
+            return [
+                id.toLowerCase(),
+                { ...signer, ...(onlyVersion2.length ? { onlyVersion2 } : {}) },
+            ];
+        }),
     );
     const out = new Map<string, GroupWriter>();
     const pinOf = async (userId: string): Promise<GroupWriter['pinned']> => {
@@ -92,6 +105,7 @@ export async function groupWriters(
                       signingPublicKey: member.identity.signingPublicKey,
                       mlDsaPublicKey: member.identity.mlDsaPublicKey,
                       kemPublicKey: member.identity.kemPublicKey,
+                      keysSignature: member.identity.keysSignature,
                   }
                 : null,
             links: member.identity ? member.links : null,

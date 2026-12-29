@@ -140,7 +140,10 @@ async function judgesFor(userId: string, groupId: string, sure = false) {
     const held = writers.get(groupId);
     const keptFor = held?.unloaded ? (sure ? 0 : UNLOADED_FOR_MS) : WRITERS_FOR_MS;
     if (held && held.contacts === contacts && Date.now() - held.at < keptFor) return held.judges;
-    const judges = groupWriters(familyContext(userId), groupId, contacts);
+    // A guard that can't be read notes nothing, and what a member wrote reads as it would without a note.
+    const judges = trustedSigners(userId)
+        .catch(() => ({}))
+        .then((noted) => groupWriters(familyContext(userId), groupId, contacts, noted));
     const kept = { contacts, at: Date.now(), unloaded: false, judges };
     writers.set(groupId, kept);
     judges.then(

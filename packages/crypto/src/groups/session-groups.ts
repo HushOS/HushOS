@@ -365,10 +365,15 @@ export type ServedChain = {
 export type GroupWriter = {
     userId: string;
     pinned: WriterPin | null;
-    served: ServedKeys | null;
+    served: (ServedKeys & { keysSignature?: string }) | null;
     links: MemberLink[] | null;
     gone?: boolean;
-    personal: { current: string; retired: string[]; seen?: boolean } | null;
+    personal: {
+        current: string;
+        retired: string[];
+        seen?: boolean;
+        onlyVersion2?: string[];
+    } | null;
 };
 /* driveRotateNodes in a group's area: whose roster judges each record before it is signed again. */
 export type GroupRotationTrust = {

@@ -48,8 +48,15 @@ import { type PinnedKeys, type ServedKeys } from '../account/identity';
 import { linkEnds, verifyServedIdentity, type MemberLink } from '../account/identity-v3';
 import { copyOf, decode, encode } from '../primitives/keys';
 import { SPLIT_CHAIN } from '../protocol';
-import { checkGroupPin, checkTime, pinTrust, type GroupPin, type PinHistory } from '../trust/pins';
-import { successionPath } from './succession-path';
+import {
+    checkGroupPin,
+    checkTime,
+    onlyVersion2Keys,
+    pinTrust,
+    type GroupPin,
+    type PinHistory,
+} from '../trust/pins';
+import { remembered, replacementsOf, successionPath } from './succession-path';
 import {
     decodeKemPublicKey,
     decodeMlDsaPublicKey,
@@ -2398,6 +2405,40 @@ async function retiredBefore(from: PinnedKeys, chain: MemberLink[], pinned: Pinn
 }
 
 /*
+ * The Ed25519 keys a member's own signatures show never signed version 1 (onlyVersion2Keys): by the links that
+ * replaced version 3 keys, each by itself, and by the keys statement of the served identity. Never by the list: the
+ * key version of an entry is a manager's claim. Without the links or the statement nothing is shown.
+ */
+async function provenOnlyVersion2(
+    userId: string,
+    { current, retired }: TrustedSigner,
+    served: (ServedKeys & { keysSignature?: string }) | null,
+    links: readonly MemberLink[],
+    verified: Map<string, boolean>,
+) {
+    const theirs = [current, ...retired].map((key) => encode(key));
+    const replacements = await replacementsOf(userId, theirs, links, verified);
+    const proven = replacements.flatMap(({ old, next }) => onlyVersion2Keys([old, next]));
+    const { keysSignature } = served ?? {};
+    if (served && keysSignature && onlyVersion2Keys([served]).length) {
+        const { keyVersion, encryptionPublicKey, signingPublicKey, mlDsaPublicKey, kemPublicKey } =
+            served;
+        const keys = {
+            keyVersion,
+            encryptionPublicKey,
+            signingPublicKey,
+            mlDsaPublicKey,
+            kemPublicKey,
+            keysSignature,
+        };
+        const holds = () => verifyServedIdentity(userId, keys);
+        if (await remembered(verified, ['keys', userId, ...Object.values(keys)], holds))
+            proven.push(signingPublicKey);
+    }
+    return proven.map((key) => decode(key, 32));
+}
+
+/*
  * A reader's pin of a writer, as group verdicts take it: its keys and its
  * origin together, so a caller cannot pass the keys and drop the origin.
  * `trustedVia` is the group the pin was trusted through ("Trust as Acme
@@ -2417,8 +2458,13 @@ export async function groupWriterTrust(input: {
     writerUserId: string;
     /* The reader's verified version 3 pin of the writer, with where it came from; null for none. */
     pinned: WriterPin | null;
-    /* The writer's identity as served and all their succession links; null when they did not load. */
-    served: ServedKeys | null;
+    /* Those of the writer's keys the reader has noted as never having signed version 1 (trust/pins.ts). */
+    onlyVersion2?: readonly Uint8Array[];
+    /*
+     * The writer's identity as served and all their succession links; null when they did not load. Its keys
+     * statement, where it comes with one, proves which key version it is.
+     */
+    served: (ServedKeys & { keysSignature?: string }) | null;
     links: MemberLink[] | null;
     /*
      * The server answered and has no identity for the writer: their account is gone, and no later
@@ -2438,6 +2484,7 @@ export async function groupWriterTrust(input: {
     if (input.reading.status === 'unavailable') return { trust: 'unchecked' };
     if (input.reading.status === 'fork') return { trust: 'outside' };
     const { chain } = input.reading;
+    const noted = (input.onlyVersion2 ?? []).map(copyOf);
     requireAccepted(chain);
     if (chain.groupId !== input.groupId) return { trust: 'unchecked' };
     const entry = rosterEntry(chain.roster, input.writerUserId);
@@ -2519,9 +2566,16 @@ export async function groupWriterTrust(input: {
     }
     const current = decode(lagging ? served!.signingPublicKey : entry.signingPublicKey, 32);
     // An upgrade keeps the Ed25519 key (docs/identity-v3-design.md 1): the key in use is never a replaced one.
-    const signer: TrustedSigner = {
+    const known = {
         current,
         retired: retired.filter((key) => encode(key) !== encode(current)),
+    };
+    const signer: TrustedSigner = {
+        ...known,
+        onlyVersion2: [
+            ...noted,
+            ...(await provenOnlyVersion2(entry.userId, known, served, links ?? [], verified)),
+        ],
     };
     // A former member still holds their keys, and a signature has no trustworthy date. Marked
     // before any personal pin is consulted: inside the group's areas, leaving is what matters.
@@ -2567,7 +2621,7 @@ export async function groupWriterTrust(input: {
  * what the server says of them. `keys` are all they have had along their verified chain: nobody signs a list again
  * because its signer has new keys or has left, and the file's entry names the very list. Null for somebody who was
  * never on the member list. `unchecked` when that, or their keys, can't be told now: nothing may be decided from it.
- * Every key counts for a version 1 list, one that never signed version 1 too: `trust.signer` doesn't say which those are.
+ * Under a key that never signed version 1 (`trust.signer`'s `onlyVersion2`) no version 1 list holds.
  */
 export function pastKeySigner(
     reading: GroupReading,

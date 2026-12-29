@@ -65,6 +65,7 @@ export function recordVerdicts(input: VerdictInput) {
                 workspaceId,
                 writerUserId: userId,
                 pinned: writer?.pinned ?? null,
+                onlyVersion2: trusted.get(userId)?.onlyVersion2,
                 served: writer?.served ?? null,
                 links: writer?.links ?? null,
                 gone: writer?.gone,

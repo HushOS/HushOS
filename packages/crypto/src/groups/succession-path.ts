@@ -79,6 +79,29 @@ async function mlDsaHash(publicKey: string) {
     }
 }
 
+/*
+ * What `check` says of `said`, kept in `verified` by the SHA-256 of `said`: the most recently used last, and the
+ * oldest go once the map is full.
+ */
+export async function remembered(
+    verified: Map<string, boolean>,
+    said: unknown[],
+    check: () => Promise<boolean>,
+) {
+    const bytes = new TextEncoder().encode(JSON.stringify(said));
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    const key = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    let held = verified.get(key);
+    if (held === undefined) held = await check();
+    else verified.delete(key);
+    verified.set(key, held);
+    for (const oldest of verified.keys()) {
+        if (verified.size <= MAX_VERIFIED_LINKS) break;
+        verified.delete(oldest);
+    }
+    return held;
+}
+
 /* Whether a link's new keys are `keys` (X25519, Ed25519 and the ML-DSA key's digest). */
 async function leadsTo({ next }: Step, keys: PinnedKeys) {
     return (
@@ -157,6 +180,43 @@ function stepOf(link: MemberLink): Step | null {
     return plain && { link: plain, ...linkEnds(plain) };
 }
 
+const linkHolds = (
+    userId: string,
+    link: MemberLink,
+    consent: boolean,
+    verified: Map<string, boolean>,
+) =>
+    remembered(verified, [userId, consent, ...Object.values(link)], () =>
+        consent && link.kind === 'succession'
+            ? verifySuccessionConsent(userId, link)
+            : verifyLink(userId, link, linkEnds(link).old),
+    );
+
+/*
+ * The replacements of version 3 keys among `links` that lead from or to one of these Ed25519 keys and hold, wherever
+ * they are on the way: both identities signed each, so what it says of either is its owner's own word.
+ */
+export async function replacementsOf(
+    userId: string,
+    keys: readonly string[],
+    links: readonly MemberLink[],
+    verified: Map<string, boolean>,
+) {
+    const steps = links
+        .map(stepOf)
+        .filter(
+            (step): step is Step =>
+                step?.link.kind === 'replacement' &&
+                (keys.includes(step.old.signingPublicKey) ||
+                    keys.includes(step.next.signingPublicKey)),
+        )
+        .slice(0, MAX_SUCCESSION_LINKS);
+    const held = [];
+    for (const step of steps)
+        if (await linkHolds(userId, step.link, false, verified)) held.push(step);
+    return held;
+}
+
 export async function successionPath(
     userId: string,
     start: PinnedKeys,
@@ -175,32 +235,8 @@ export async function successionPath(
     const holds = async (index: number, consent: boolean) => {
         const step = steps[index];
         if (!step) return false;
-        const { link, old } = step;
-        const key = Array.from(
-            new Uint8Array(
-                await crypto.subtle.digest(
-                    'SHA-256',
-                    new TextEncoder().encode(
-                        JSON.stringify([userId, consent, ...Object.values(link)]),
-                    ),
-                ),
-            ),
-            (byte) => byte.toString(16).padStart(2, '0'),
-        ).join('');
-        let held = verified.get(key);
-        if (held === undefined) {
-            held =
-                consent && link.kind === 'succession'
-                    ? await verifySuccessionConsent(userId, link)
-                    : await verifyLink(userId, link, old);
-        } else verified.delete(key);
-        // Most recently used last; the oldest go once the map is full.
-        verified.set(key, held);
-        for (const oldest of verified.keys()) {
-            if (verified.size <= MAX_VERIFIED_LINKS) break;
-            verified.delete(oldest);
-        }
-        return held;
+        const { link } = step;
+        return linkHolds(userId, link, consent, verified);
     };
     const keysOf = ({ next }: Step) =>
         JSON.stringify([
