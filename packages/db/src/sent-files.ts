@@ -1,4 +1,4 @@
-import { and, asc, eq, lte, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, lte, ne, or, sql, type SQL } from 'drizzle-orm';
 import { addLinkOpen } from './add-links';
 import { dropSentFiles } from './add-links-end';
 import type { AddTicket } from './add-ticket';
@@ -100,8 +100,9 @@ const ofVisit = (visit: Visit, id: string) =>
 
 /*
  * What a link has brought that is still here: sent and whole or on its way, or taken in and stored,
- * as an earlier version and in the Trash too. What a person made of it since is theirs (file_versions,
- * `writer_link`). `whole` leaves out what is on its way.
+ * as an earlier version and in the Trash too, each once also where it was restored since: that version has the
+ * same bytes. What a person made of it is theirs (file_versions, `writer_link`). `whole` leaves out what is on
+ * its way.
  */
 async function held(tx: Tx, linkId: string, visitId: string | null) {
     const unfinished = sql`${driveSentFiles.status} <> 'waiting'`;
@@ -120,9 +121,18 @@ async function held(tx: Tx, linkId: string, visitId: string | null) {
         .where(eq(driveSentFiles.linkId, linkId));
     const [taken] = await tx
         .select({ files, bytes })
-        .from(fileVersions)
-        .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
-        .where(and(eq(fileVersions.writerLink, linkId), ne(fileVersions.status, 'purged')));
+        .from(driveObjects)
+        .where(
+            inArray(
+                driveObjects.id,
+                tx
+                    .select({ id: fileVersions.objectId })
+                    .from(fileVersions)
+                    .where(
+                        and(eq(fileVersions.writerLink, linkId), ne(fileVersions.status, 'purged')),
+                    ),
+            ),
+        );
     return {
         ...sent!,
         files: sent!.files + taken!.files,

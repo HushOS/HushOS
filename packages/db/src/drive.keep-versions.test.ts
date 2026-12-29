@@ -36,13 +36,14 @@ import {
 } from '../test/keep-versions';
 import { account, driveOf, holdKey, type Account, type Item } from '../test/kept-device';
 import * as signed from '../test/signed';
-import { createAddLink } from './add-links';
+import { createAddLink, listAddLinks } from './add-links';
 import { clearEarlierVersions, removeEmptied } from './clear-versions';
 import { db } from './client';
 import * as drive from './drive';
 import { MAX_EARLIER_VERSIONS } from './earlier-versions';
 import { driveNodes, driveReplacedParts, fileVersions } from './schema';
 import * as sent from './sent-files';
+import { listUndo } from './undo-link';
 
 /*
  * A file that keeps more than one earlier version (docs/version-history-design.md 1): what a save, a restore and a
@@ -534,14 +535,14 @@ test('a key change is told to read again when a version it lists has gone since,
 });
 
 /* A file that somebody sent through a link, taken in by the link's maker. */
-async function takenIn() {
+async function takenIn(over: Parameters<typeof addLinkInput>[1] = {}) {
     const maker = await account();
     await holdOwnWorkspace(maker);
     const own = driveOf(maker.workspaceId, maker.userId);
     const at = { workspaceId: own.workspaceId };
     const root = await own.root();
     const inbox = await own.folder(root);
-    const link = addLinkInput({ ...at, nodeId: inbox.id, makerUserId: maker.userId });
+    const link = addLinkInput({ ...at, nodeId: inbox.id, makerUserId: maker.userId }, over);
     expect((await createAddLink(link)).status).toBe('ok');
     const drop = sentFileInput(link);
     const object = { ...drop.object, contentSuite: 2 };
@@ -583,7 +584,7 @@ async function takenIn() {
     });
     expect(taken.status).toBe('ok');
     expect(await versionRow(first)).toMatchObject({ keyId: null, retained: true });
-    return { own, root, inbox, item, first, record, context };
+    return { own, root, inbox, link, item, first, record, context };
 }
 
 test('a file taken in from a link names no key: saved over and after a key change its first version is there, opens, and is guarded', async () => {
@@ -617,7 +618,7 @@ test.each([
     async (_, before) => {
         const { own, root, inbox, item, first } = await takenIn();
         const plain = await own.file(inbox);
-    await saveOver(own, item);
+        await saveOver(own, item);
         await drive.discardVersion(own.workspaceId, first, own.owner);
         await setVersion(first, { purgedAt: ago('91 days') });
         if (before)
@@ -635,3 +636,21 @@ test.each([
         expect((await run.send(item, above.now, { forms: { name: 'saved' } })).status).toBe('ok');
     },
 );
+
+test('what a link brought counts once however often it was restored: in its limit, its list and its undo', async () => {
+    const { own, inbox, link, item, first } = await takenIn({ spaceLimit: 2n * SIZE });
+    await saveOver(own, item);
+    // As restoreAsNew leaves them: the link's bytes again, in a version of its own.
+    await manyMore(first, 3, () => ({ restoredFrom: first, restoredBy: own.owner }));
+    const [listed] = await listAddLinks(own.workspaceId, inbox.id, own.owner);
+    expect(listed!.maker).toMatchObject({ files: 1, bytes: String(SIZE) });
+    // One more of that size is what its limit has room for.
+    const more = sentFileInput(link);
+    expect(await sent.beginSentFile(more)).toEqual({ status: 'ok' });
+    expect(await sent.beginSentFile(sentFileInput(link))).toEqual({ status: 'full' });
+    const started = await sent.startReceiving(more.visit, more.id);
+    if (started.status !== 'ok') throw new Error(started.status);
+    expect(await sent.finishReceiving(started.row, SIZE)).toEqual({ status: 'received' });
+    const [undo] = await listUndo(own.workspaceId, inbox.id, own.owner);
+    expect(undo).toMatchObject({ files: 0, changed: 1, waiting: 1 });
+});
