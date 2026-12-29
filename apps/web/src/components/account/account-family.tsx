@@ -40,12 +40,16 @@ export function AccountFamily({ userId }: { userId: string }) {
                         </span>
                     ) : (
                         <span className="text-[15px] font-normal text-muted-foreground">
-                            {families.isPending ? 'Checking' : 'Not in a family'}
+                            {families.isPending
+                                ? 'Checking'
+                                : families.data
+                                  ? 'Not in a family'
+                                  : 'Couldn’t be loaded'}
                         </span>
                     )
                 }
                 action={
-                    families.isSuccess && (
+                    !families.isPending && (
                         <Link
                             to="/app/family"
                             aria-label={yours ? `Open ${yours.name}` : 'Open Family'}

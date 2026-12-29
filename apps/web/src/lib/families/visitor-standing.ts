@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { sessionQueryOptions } from '@/lib/auth/session';
 import { familiesQueryOptions } from '@/lib/families/families-shell';
 import { familyStanding } from '@/lib/families/family-signup';
+import { unreadable } from '@/lib/platform/no-answer';
 
 /*
  * Where a visitor of the site stands with families, for the buttons on Pricing and the family
@@ -21,8 +22,8 @@ export function useVisitorStanding(hasSession: boolean): VisitorStanding | null 
     const userId = session.data?.id;
     const families = useQuery({ ...familiesQueryOptions(userId ?? ''), enabled: Boolean(userId) });
     if (!hasSession || (session.isSuccess && !session.data)) return { kind: 'signed-out' };
-    if (session.isError || families.isError) return { kind: 'unknown' };
-    if (!userId || families.isPending) return null;
+    if (session.isError || unreadable(families)) return { kind: 'unknown' };
+    if (!userId || !families.data) return null;
     const standing = familyStanding(families.data);
     if (standing.kind === 'in') return { kind: 'in', name: standing.family.name };
     if (standing.kind === 'waiting')

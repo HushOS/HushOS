@@ -26,6 +26,7 @@ import {
     useFamilySpace,
 } from '@/lib/families/spaces';
 import { errorCopy } from '@/lib/groups/copy';
+import { goesWhenRefused, neverAnswered, unreadable } from '@/lib/platform/no-answer';
 
 export const Route = createFileRoute('/_authenticated/app/_drive/family/folders/$folderId')({
     head: () => ({ meta: [{ title: 'Family folder · HushOS' }] }),
@@ -48,10 +49,10 @@ function FamilyFolderRoute() {
     const device = useDeviceFamily(userId);
     // The folders this device kept show before the server says which family that is, or while it
     // can't be asked.
-    const drawn = families.data ? null : device;
+    const drawn = neverAnswered(families) ? device : null;
     if (families.isPending && !drawn)
         return <FolderPage folderId={folderId} area={areaBeingFound()} />;
-    if (families.isError && !drawn)
+    if (unreadable(families) && !drawn)
         return (
             <EmptyState
                 icon={UsersIcon}
@@ -125,6 +126,7 @@ function FamilyFolderPage() {
                 : undefined),
         enabled: space.device === null,
         staleTime: Infinity,
+        ...goesWhenRefused,
         retry: false,
     });
     const state = space.areas.find((area) => area.workspaceId === located.data);
@@ -135,6 +137,7 @@ function FamilyFolderPage() {
         placeholderData: () => state && openedArea(space.userId, groupId, state),
         enabled: state !== undefined && state.opened !== null,
         staleTime: Infinity,
+        ...goesWhenRefused,
         retry: false,
     });
     useAreaFeed(opened.data ?? null, state?.workspaceId ?? '', space.recheck);
@@ -167,7 +170,9 @@ function FamilyFolderPage() {
                 </Button>
             </EmptyState>
         );
-    const error = located.error ?? opened.error;
+    // What was found and opened stays when asking again gets no answer.
+    const failed = [located, opened].find(unreadable);
+    const error = failed?.error;
     if (!waiting && (error || !state))
         return (
             <EmptyState
@@ -176,10 +181,7 @@ function FamilyFolderPage() {
                 body={error ? driveError(error) : 'It may have been deleted.'}
             >
                 {error ? (
-                    <Button
-                        variant="outline"
-                        onClick={() => void (located.error ? located.refetch() : opened.refetch())}
-                    >
+                    <Button variant="outline" onClick={() => void failed?.refetch()}>
                         <RotateCcwIcon />
                         Try again
                     </Button>

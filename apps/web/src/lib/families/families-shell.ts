@@ -2,6 +2,7 @@ import { queryOptions, useQuery } from '@tanstack/react-query';
 import { useFamilyWork } from '@/lib/families/family-work-state';
 import { driveApi } from '@/lib/drive/drive-api';
 import { groupsApi } from '@/lib/groups/api';
+import { goesWhenRefused } from '@/lib/platform/no-answer';
 
 /*
  * What the drive shell needs of families: whether the server serves them and
@@ -32,7 +33,7 @@ export const capabilitiesQueryOptions = queryOptions({
     queryKey: familyKeys.capabilities,
     queryFn: () => driveApi.capabilities(),
     staleTime: 5 * 60_000,
-    retry: 1,
+    ...goesWhenRefused,
 });
 
 /* True only when the server says so: the families UI stays hidden otherwise. */
@@ -48,7 +49,7 @@ export const familiesQueryOptions = (userId: string) =>
         queryFn: async () => (await groupsApi.listGroups()).groups,
         staleTime: 15_000,
         refetchOnWindowFocus: true,
-        retry: 1,
+        ...goesWhenRefused,
     });
 
 /* Route 3: the family, its members (names from the server, with their address), seats and what is due. */
@@ -58,7 +59,7 @@ export const familyQueryOptions = (userId: string, groupId: string) =>
         queryFn: () => groupsApi.group(groupId),
         staleTime: 10_000,
         refetchOnWindowFocus: true,
-        retry: 1,
+        ...goesWhenRefused,
     });
 
 /* Route 16: who accepted and waits to be let in, with the identity their words are read from. */

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { capabilitiesQueryOptions, familyKeys } from '@/lib/families/families-shell';
 import { driveApi, visitorCapabilities } from '@/lib/drive/drive-api';
+import { goesWhenRefused } from '@/lib/platform/no-answer';
 
 /* Whether this server shows Photos (PHOTOS_ENABLED); undefined until it has said. */
 export function usePhotosOffered() {
@@ -14,7 +15,7 @@ export function usePhotosInViewer(visiting: boolean) {
         queryKey: visiting ? [...familyKeys.capabilities, 'visitor'] : familyKeys.capabilities,
         queryFn: visiting ? visitorCapabilities : () => driveApi.capabilities(),
         staleTime: 5 * 60_000,
-        retry: 1,
+        ...goesWhenRefused,
         select: (c) => c.photos === true,
     });
     return data === true;
