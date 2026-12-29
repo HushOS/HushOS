@@ -122,8 +122,7 @@ private fun Vault.oneAtATime(rows: List<NodeView>, replace: Boolean, forget: Boo
     synchronized(this) {
         val newer = if (forget) nodes.row(row.workspaceId, row.id)?.takeIf { row.olderThan(it.node) } else null
         newer ?: run {
-            if (forget) forget(row.workspaceId, row.id)
-            runCatching { open(row, replace) }.onFailure { nodes.putUnread(row) }.getOrNull()
+            runCatching { open(row, replace, afresh = forget) }.onFailure { nodes.putUnread(row) }.getOrNull()
         }
     }
 }
@@ -175,17 +174,19 @@ private fun Vault.plan(rows: List<NodeView>, replace: Boolean, forget: Boolean, 
     return Plan(plans, OpenBatch(workspaceKeyBytes(), held, batchRows, PreviousKeys.Kept, parallelism.toUInt()))
 }
 
-/* What the batch opened, kept as `open` keeps a row of this account's own drive, in order. */
+/*
+ * What the batch opened, kept as `open` keeps a row of this account's own drive, in order. With `forget`, what is held of a row goes
+ * only once it is known not to open: until its new copy takes its place it answers, as in `open`.
+ */
 private fun Vault.file(rows: List<NodeView>, plan: Plan, outcomes: List<BatchOutcome>, forget: Boolean): List<Opened?> =
     rows.zip(plan.rows).map { (row, step) ->
-        if (forget && step !is RowPlan.Held) forget(row.workspaceId, row.id)
         when (step) {
             is RowPlan.Held -> step.row
-            RowPlan.Refused -> null.also { nodes.putUnread(row) }
-            is RowPlan.Batch -> when (val outcome = outcomes[step.index]) {
-                is BatchOutcome.Failed -> null.also { nodes.putUnread(row) }
-                is BatchOutcome.Opened -> keepOpened(row, outcome) ?: null.also { nodes.putUnread(row) }
-            }
+            RowPlan.Refused -> null
+            is RowPlan.Batch -> (outcomes[step.index] as? BatchOutcome.Opened)?.let { keepOpened(row, it) }
+        } ?: null.also {
+            if (forget) forget(row.workspaceId, row.id)
+            nodes.putUnread(row)
         }
     }
 

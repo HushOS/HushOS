@@ -166,6 +166,29 @@ class DeviceFirstTest {
     }
 
     /*
+     * A file is put back while the server's list of the Trash is being read, and its folder is listed since. Fails if the older answer
+     * puts it in the Trash again, to be counted and deleted.
+     */
+    @Test
+    fun aFilePutBackWhileTheTrashIsReadIsNotInIt() {
+        val (first, second) = List(2) { server.file(server.root, "$it.txt", "$it".toByteArray()) }
+        val vault = vault()
+        vault.listChildren(server.root)
+        server.trash(first)
+        server.trash(second)
+        vault.beforeKept = {
+            vault.beforeKept = null
+            server.putBack(second)
+            vault.list(server.root, fresh = true)
+        }
+        val list = vault.ownTrash()
+        assertNull("the list was read before", vault.beforeKept)
+        assertEquals(listOf(first), list.rows.map { it.item.id })
+        assertEquals(0, list.unread.size)
+        assertEquals(null, vault.item(second)!!.node.trashedAt)
+    }
+
+    /*
      * The server emptied the Trash, and the feed that says so hasn't come: a pull asked for before the emptying ends after it.
      * Fails if what went is listed again, to be restored or counted.
      */
