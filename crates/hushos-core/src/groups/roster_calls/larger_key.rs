@@ -291,7 +291,7 @@ impl AreaLedger {
         for (holder, kem) in holders {
             seals.push(key_seal_wire(&after, &larger, holder, kem, &me_id, &keys)?);
         }
-        if self.call_still_holds(&group_id, state.generation, &chain.roster_digest)?.is_none() {
+        if self.call_still_holds(&group_id, state.generation, &chain)?.is_none() {
             return Ok(None);
         }
         let body = json!({

@@ -3370,7 +3370,9 @@ impl AreaLedger {
 
     /*
      * A roster call's last step, under the lock: still the session it began
-     * in, and the family's committed chain still the one it was built on.
+     * in, and the family's committed chain still the one it was built on, by
+     * its list and its key: a succession alone replaces the key and leaves
+     * the list as it was.
      * Returns the device store key to seal its outbox entry under (the key
      * held now, a master-key rotation meanwhile included), or none when the
      * chain moved on (another acceptance committed while it was signed).
@@ -3379,7 +3381,7 @@ impl AreaLedger {
         &self,
         group_id: &str,
         generation: u64,
-        chain_digest: &str,
+        built_on: &AcceptedRosters,
     ) -> CoreResult<Option<(String, Zeroizing<[u8; 32]>)>> {
         let state = self.lock();
         let (Some((user_id, _)), Some(store_key)) = (state.account.clone(), state.store_key.clone()) else {
@@ -3388,7 +3390,10 @@ impl AreaLedger {
         if state.generation != generation {
             return Err(refused(NOT_THIS_ACCOUNT));
         }
-        if state.chains.get(group_id).is_none_or(|chain| chain.roster_digest != chain_digest) {
+        if state.chains.get(group_id).is_none_or(|chain| {
+            chain.roster_digest != built_on.roster_digest
+                || chain.group_key_version != built_on.group_key_version
+        }) {
             return Ok(None);
         }
         Ok(Some((user_id, store_key)))
