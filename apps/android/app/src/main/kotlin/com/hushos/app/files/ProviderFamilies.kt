@@ -21,7 +21,6 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NobodyAnswered
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Silence
-import com.hushos.app.data.drive.noAnswer
 import com.hushos.app.data.drive.keepKey
 import com.hushos.app.data.drive.keptCopy
 import com.hushos.app.data.drive.Offline
@@ -167,9 +166,10 @@ class ProviderFamilies internal constructor(
             throw error
         } catch (error: Exception) {
             // No answer: the roots it had stay, read only until a sync accepts them again, and never a folder revoked since
-            // it was accepted.
-            val kept = before.orEmpty().mapNotNull { unrevoked(it)?.readOnly() }
-            snapshot = Snapshot(kept, clock(), signal, failed = true, unheard = if (noAnswer(error)) null else emptySet())
+            // it was accepted. Refused, none is shown until a list comes again, as after a family's own check.
+            val silent = FamilySync.transient(error)
+            val kept = if (silent) before.orEmpty().mapNotNull { unrevoked(it)?.readOnly() } else emptyList()
+            snapshot = Snapshot(kept, clock(), signal, failed = true, unheard = if (silent) null else emptySet())
             tell(before, kept)
             return kept
         }
@@ -186,7 +186,7 @@ class ProviderFamilies internal constructor(
                 // until a sync accepts the family again.
                 is FamilyState.Failed -> {
                     if (state.removal) wiped.add(summary.id.lowercase())
-                    if (state.unanswered) { failed = true; unheard.add(summary.id.lowercase()); kept[summary.id.lowercase()]?.let(::unrevoked)?.readOnly() } else null
+                    if (state.transient) { failed = true; unheard.add(summary.id.lowercase()); kept[summary.id.lowercase()]?.let(::unrevoked)?.readOnly() } else null
                 }
                 FamilyState.Wiped -> { wiped.add(summary.id.lowercase()); null }
                 else -> null

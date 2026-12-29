@@ -34,10 +34,12 @@ object AppUpdate {
     /*
      * The server's own 426 to one request. It may be about that request alone (restoring a version sealed with an old key, say),
      * so the server is asked whether it still serves this version at all. Blocks; `guard` may cut the question off, and so does
-     * the end of the session whose `calls` heard it, which then says nothing.
+     * the end of the session whose `calls` heard it, which then says nothing. Whether it does; null where that can't be told.
      */
-    fun heard(origin: String, code: String?, calls: SessionCalls = SessionCalls(), guard: Guard = { _, request -> request() }) {
-        if (!owed(origin) && refuses(426, code) && serves(origin, calls, guard) == false && !calls.over) keep { it + (origin to CLIENT_HEADER) }
+    fun heard(origin: String, code: String?, calls: SessionCalls = SessionCalls(), guard: Guard = { _, request -> request() }): Boolean? {
+        if (!refuses(426, code)) return null
+        if (owed(origin)) return false
+        return serves(origin, calls, guard).also { if (it == false && !calls.over) keep { it + (origin to CLIENT_HEADER) } }
     }
 
     /* While an update is owed, whether that still holds: asked at a start and when the app comes to the front. Blocks. */

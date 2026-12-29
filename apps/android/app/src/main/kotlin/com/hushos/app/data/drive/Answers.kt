@@ -27,8 +27,9 @@ fun noAnswer(error: Throwable?): Boolean = when (error) {
     is Unreachable, is AuthUnreachable, is NobodyAnswered -> true
     is ApiError -> error.silent
     is NotFound -> error.silent
-    is GroupsApiError -> error.status == 0 || busy(error.status)
-    is AuthFailure -> busy(error.status)
+    is GroupsApiError -> error.status == 0 || busy(error.status) || (error.status in 400..499 && error.code == null)
+    // The account's settings and its own identities are read by the sign-in's routes, whose refusals have words, not always a code.
+    is AuthFailure -> busy(error.status) || (error.status in 400..499 && error.silent)
     is FamilyFailure -> error.unanswered
     else -> false
 }

@@ -1522,7 +1522,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             val state = states[groupId]
             val areas = when {
                 state is FamilyState.Accepted -> state.view.areas
-                state is FamilyState.Failed && state.unanswered -> view.areas
+                state is FamilyState.Failed && state.transient -> view.areas
                 else -> continue
             }
             for (area in areas) if (area.openable) put(area.workspaceId, groupId)
@@ -2148,7 +2148,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /* Whether a family folder may be listed in this family state: accepted, or no answer (what was opened stays). Never refused. */
     private fun admits(state: FamilyState?): Boolean =
-        state == null || state is FamilyState.Accepted || (state is FamilyState.Failed && state.unanswered)
+        state == null || state is FamilyState.Accepted || (state is FamilyState.Failed && state.transient)
 
     private suspend fun show(state: FamilyState, summary: GroupSummary, s: FamilySession, revision: Long? = null): Boolean {
         if (!gate.current(s) || !later(summary.id, state, revision)) return false
@@ -2183,7 +2183,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 sayEnding()
             }
             // No answer: what this phone opened before stays on screen, read only.
-            state is FamilyState.Failed && state.unanswered -> {}
+            state is FamilyState.Failed && state.transient -> {}
             else -> {
                 val roots = (previous as? FamilyState.Accepted)?.view?.areas?.mapNotNull { it.root?.id }.orEmpty()
                 clear(summary.id, roots, s, details = state == FamilyState.Wiped, problem = if (state == FamilyState.Wiped) FamilyProblem.Removed else FamilyProblem.Words(FamilyWords.OPEN_AGAIN))

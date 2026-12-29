@@ -8,6 +8,7 @@ import com.hushos.app.data.drive.KeptRemovals
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.StandingNoes
 import com.hushos.app.data.drive.copyKept
 import com.hushos.app.data.drive.inPlace
 import com.hushos.app.data.drive.kept
@@ -23,10 +24,11 @@ import java.util.UUID
 
 /*
  * What another app may be handed of the copies on this phone while the server doesn't answer (`noAnswer`): a file kept here, or one
- * read by an app before and still in the cache, by one rule. It goes by what the server said last, all of it on disk, so a start
- * without a network judges the same (apps/android/docs/families.md, "Families in the Files app"):
+ * read by an app before and still in the cache, by one rule. It goes by what the server said last. All but the refusals of the second
+ * rule is on the disk, so a start without a network judges the same (apps/android/docs/families.md, "Families in the Files app"):
  *
  * - App lock is off, and the session is the one signed in, which the server hasn't ended;
+ * - no refusal of this version of the app, of the drive or of the family stands, as far as this process heard (`StandingNoes`);
  * - the feed was read to its end, and of a family folder by a check that accepted the family; nothing the server said since
  *   (`ItemsSaid`) puts the file, or a folder above it, in the Trash, elsewhere unknown, gone or out of this person's reach;
  * - the family still has the folder by this phone's record of it, with no end, removal or refusal of it left to finish;
@@ -78,7 +80,8 @@ internal object WithoutAnswer {
 
     /*
      * `copy` as a file another app can read, judged once more when that is there: making one takes a while. Null where the rule
-     * no longer holds, or for another version by now.
+     * no longer holds, or for another version by now. Last, right before it is handed over: a no to all files of the drive or
+     * family that HushOS hasn't taken back (`StandingNoes`).
      */
     fun file(vault: Vault, copy: Copy): File? {
         val kept = if (copy.cached != null) null else copy.entry?.let { Offline.kept(vault.context, it) } ?: return null
@@ -94,7 +97,8 @@ internal object WithoutAnswer {
             } finally { incoming.delete() }
         }
         val now = copy(vault, copy.workspaceId, copy.id, copy.groupId) ?: return null
-        return file.takeIf { now.version == copy.version && now.epoch == copy.epoch && it.isFile }
+        val whose = setOf(copy.workspaceId.lowercase()) + if (copy.groupId == null) setOf(StandingNoes.OWN) else setOf(StandingNoes.FAMILIES, copy.groupId.lowercase())
+        return file.takeIf { now.version == copy.version && now.epoch == copy.epoch && it.isFile && !StandingNoes.of(vault.api.session).stands(whose) }
     }
 
     /* Whether any copy of the file is here, whatever its version: where one is, the server is asked first. */

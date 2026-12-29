@@ -421,6 +421,7 @@ class ProviderFamiliesTest {
         com.hushos.app.data.drive.KeptRemovals.clear()
         com.hushos.app.data.drive.KeptLists.clear()
         com.hushos.app.data.drive.Silence.over()
+        com.hushos.app.data.drive.StandingNoes.clear()
         return provider()
     }
     private fun offline() { server.beforeAnswer = { _, _ -> throw java.io.IOException("offline") } }
@@ -433,13 +434,15 @@ class ProviderFamiliesTest {
     fun aFamilyFileHereOpensOnNoAnswerAlone() {
         for (kept in both) {
             fileHere(kept)
-            for (route in listOf("groups", "/children", "/url")) {
+            // The list of families, this one, its folder, the version.
+            val one = "groups/${family.groupId}"
+            for (route in listOf("groups", one, "/children", "/url")) {
                 fun says(status: Int, code: String): HushOSDocumentsProvider {
                     online()
-                    return restart().also { server.falseReply = { _, path -> if (route in path && (route == "groups" || path.endsWith(route))) status to words(code) else null } }
+                    return restart().also { server.falseReply = { _, path -> if (path.contains(route, ignoreCase = true) && (route == "groups" || route == one || path.endsWith(route))) status to words(code) else null } }
                 }
                 for (status in listOf(408, 429, 500, 503)) assertEquals("$route $status, kept $kept", "marker-family", read(says(status, "busy"), file))
-                for ((status, code) in if (route == "groups") listOf(501 to "unsupported") else listOf(403 to "forbidden", 404 to "not-found", 423 to "locked", 426 to "upgrade", 501 to "unsupported", 418 to "new-to-this-app"))
+                for ((status, code) in if (route == "groups") listOf(501 to "unsupported") else if (route == one) emptyList() else listOf(403 to "forbidden", 404 to "not-found", 423 to "locked", 426 to "upgrade", 501 to "unsupported", 418 to "new-to-this-app"))
                     shut("$route $status", says(status, code))
                 online()
                 assertEquals("asked again after $route, kept $kept", "marker-family", read(restart(), file))
@@ -463,8 +466,16 @@ class ProviderFamiliesTest {
                 shut("offline after $route $status, in the next process", restart())
                 online()
                 assertEquals("kept $kept", "marker-family", read(restart(), file))
+                // The file given again says nothing of the folders above it: the app reads the folder's changes first.
                 offline()
-                assertEquals("offline once it was given again, kept $kept", "marker-family", read(restart(), file))
+                shut("offline, before the app looked", restart())
+                online()
+                val phone = family.phone(File(app.noBackupFilesDir, com.hushos.app.data.families.FamilyRecords.FOLDER))
+                assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+                phone.vault.indexAreas(mapOf(family.workspaceId to family.groupId))
+                if (!kept) assertEquals("marker-family", read(restart(), file))
+                offline()
+                assertEquals("offline once the app looked, kept $kept", "marker-family", read(restart(), file))
                 online()
             }
         }
@@ -511,6 +522,46 @@ class ProviderFamiliesTest {
         }
     }
 
+    /* The app was refused the list of its families, or this one's: a copy doesn't open where nobody answers since, until that is answered. */
+    @Test
+    fun aNoToAllFamilyFilesStandsUntilItsAnswer() {
+        val api = com.hushos.app.data.families.GroupsApi(Shared.session(app)!!)
+        for (kept in both) for (ask in listOf<() -> Unit>({ api.listGroups() }, { api.identities(family.groupId, null) })) {
+            val provider = fileHere(kept)
+            server.falseReply = { _, path -> if ("groups" in path) 423 to words("locked") else null }
+            assertTrue(runCatching(ask).isFailure)
+            offline()
+            shut("refused", provider)
+            online()
+            api.group(family.groupId)
+            offline()
+            shut("refused, and another question answered", provider)
+            online()
+            ask()
+            offline()
+            assertEquals("answered, kept $kept", "marker-family", read(provider, file))
+            online()
+        }
+    }
+
+    /* The server won't take a family's change from this version of the app: no copy opens where nobody answers since, until it answers a question of all files. */
+    @Test
+    fun aFamilyChangeRefusedAsTooOldShutsItsCopies() {
+        val api = com.hushos.app.data.families.GroupsApi(Shared.session(app)!!)
+        for (kept in both) {
+            val provider = fileHere(kept)
+            server.falseReply = { method, path -> if (method == "POST" && "groups" in path) 426 to words("unsupported") else null }
+            assertEquals(426, api.sendCall(family.groupId, com.hushos.core.ChainRoute.Rosters, "{}").status)
+            offline()
+            shut("too old", provider)
+            online()
+            api.listGroups()
+            offline()
+            assertEquals("answered, kept $kept", "marker-family", read(provider, file))
+            online()
+        }
+    }
+
     /* An end of the family this phone hasn't finished, or a folder it no longer has by this phone's own record: nothing opens without an answer. */
     @Test
     fun whatIsLeftToFinishOfAFamilyShutsItsCopies() {
@@ -531,6 +582,15 @@ class ProviderFamiliesTest {
             owed.add(family.workspaceId.lowercase())
             shut("a refusal not written down", provider)
             owed.clear()
+            // Nor its rows, by this process's families alone.
+            val rows = familiesOf(provider).vault.rowsOwed
+            rows.add(family.workspaceId.lowercase())
+            shut("rows still to go", provider)
+            rows.clear()
+            // A removal whose files are still being taken away.
+            val note = com.hushos.app.data.drive.KeptRemovals.note(app, user, Reservations.generation, family.groupId, family.workspaceId, null, tell = false)!!
+            shut("a removal under way", provider)
+            com.hushos.app.data.drive.KeptRemovals.drop(app, note)
             assertEquals("kept $kept", "marker-family", read(provider, file))
             val record = records.read(user, family.groupId)!!
             records.put(user, family.groupId, record.copy(areas = emptyList()))

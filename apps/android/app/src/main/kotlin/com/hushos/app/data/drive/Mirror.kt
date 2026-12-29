@@ -424,6 +424,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             store.refusedHere = false
             store.unsaid.clear()
             store.sessionsOut.clear()
+            StandingNoes.clear()
             store.writableDatabase.leaveNothing()
             return
         }

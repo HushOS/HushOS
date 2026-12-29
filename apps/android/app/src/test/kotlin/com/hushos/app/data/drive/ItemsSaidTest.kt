@@ -106,6 +106,8 @@ class ItemsSaidTest {
             "a move of it, where only the other folder is in the Trash" to { refused("/nodes/$notes/move", 409, words("parent-trashed"), "POST", JSONObject().put("workspaceId", ws).put("parentId", other)) },
             "another version of it" to { refused("/versions/$other/url?workspaceId=$ws", 404, words("not-found")) },
             "a page of something in between" to { refused(url, 404, null) },
+            "a request this server doesn't know" to { refused(url, 404, words("unknown-route")) },
+            "a refusal without a code" to { refused(url, 410, JSONObject().put("message", "Gone.")) },
             "no words" to { refused(url, 404, JSONObject().put("code", "not-found")) },
             "a rename it may not do" to { refused("/nodes/$notes/metadata", 403, words("forbidden"), "POST", JSONObject().put("workspaceId", ws)) },
             "its last version, which is still the one" to {
@@ -125,31 +127,29 @@ class ItemsSaidTest {
         // Given up: that says nothing of the file.
         refused("/uploads/$upload", 404, words("not-found"), "DELETE")
         stands("an upload given up")
+        // A part of it, or its number not known: the upload's alone.
+        refused("/uploads/$upload/parts", 404, words("not-found"), "POST", JSONObject())
+        stands("an upload that isn't there")
         refused("/uploads/$upload/complete", 409, words("trashed"), "POST", JSONObject())
         shut("the file is in the Trash")
     }
 
+    /* An answer that has the file says nothing of the folders above it, and one can be on its way since before the refusal: only the feed read since ends one. */
     @Test
-    fun onlyWhatWasAskedSinceEndsARefusal() {
+    fun onlyTheFeedReadSinceEndsARefusal() {
         val url = "/versions/$version/url?workspaceId=$ws"
-        fun row() = JSONObject().put("url", "x").put("node", server.node(notes).json()).put("version", JSONObject().put("id", version))
-        val before = Asked(url)
-        refused(url, 403, words("forbidden"))
-        // Asked before the refusal, answered after it.
-        phone.said.heard(before, row())
-        shut("an answer from before took a refusal back")
-        // A refusal that carries the file's row is no word that it may be read.
-        refused(url, 403, words("forbidden", JSONObject().put("node", server.node(notes).json())))
-        shut("a refusal took a refusal back")
-        phone.said.heard(Asked(url), row())
-        stands("the server gave it again")
-        // And a feed that was asked for before one says nothing of it.
-        val began = ItemsSaid.now()
-        refused(url, 403, words("forbidden"))
-        phone.said.settle(ws, phone.said.cursor(ws)!!, began)
-        shut("a feed from before took a refusal back")
-        phone.said.settle(ws, phone.said.cursor(ws)!!, ItemsSaid.now())
-        stands("the feed was read since")
+        val row = JSONObject().put("url", "x").put("node", server.node(notes).json()).put("version", JSONObject().put("id", version))
+        val change = JSONObject().put("workspaceId", ws)
+        for (say in listOf({ refused(url, 403, words("forbidden")) }, { refused("/nodes/$notes/metadata", 409, words("trashed"), "POST", change) })) {
+            val began = ItemsSaid.now()
+            say()
+            phone.said.heard(Asked(url), row)
+            shut("the file's own row took a refusal back")
+            phone.said.settle(ws, phone.said.cursor(ws)!!, began)
+            shut("a feed from before took a refusal back")
+            phone.said.settle(ws, phone.said.cursor(ws)!!, ItemsSaid.now())
+            stands("the feed was read since")
+        }
     }
 
     /* The next process reads the same notes: a refusal, a newer row, an ended session. */
@@ -200,6 +200,13 @@ class ItemsSaidTest {
         val late = server.node(notes).json().put("changeSeq", 1).put("trashedAt", "2026-10-30T00:00:00Z")
         phone.said.heard(Asked("/nodes/$notes/metadata", "POST", JSONObject().put("workspaceId", ws)), JSONObject().put("node", late))
         stands("an older row counted")
+        // Nor does a note the feed has gone past, before that was read to its end.
+        server.trash(notes)
+        hear(notes)
+        shut("it is in the Trash")
+        server.putBack(notes)
+        phone.api.changes(ws, phone.said.cursor(ws)!!.toInt(), mirrored = true).let { phone.mirror.apply(ws, it.changes, it.nextCursor) }
+        stands("the feed's row is the newer one")
     }
 
     @Test
@@ -240,10 +247,21 @@ class ItemsSaidTest {
     @Test
     fun aBatchIsHeardItemByItem() {
         val batch = Asked("/workspaces/$ws/nodes/trash", "POST", JSONObject())
-        phone.said.heard(batch, there = emptyList(), gone = listOf(notes))
+        phone.said.heard(batch, gone = listOf(notes))
         shut("it was put in the Trash")
-        phone.said.heard(Asked("/workspaces/$ws/nodes/restore", "POST", JSONObject()), there = listOf(notes), gone = emptyList())
-        stands("it was put back")
+        readFeed()
+        stands("the feed was read since")
+    }
+
+    /* An answer that has only part of a newer row: something changed, and where the file stands isn't known. */
+    @Test
+    fun aRowInPartShuts() {
+        server.newVersion(notes, "2".toByteArray())
+        val row = server.node(notes).json().apply { remove("trashedAt") }
+        phone.said.heard(Asked("/nodes/$notes/metadata", "POST", JSONObject().put("workspaceId", ws)), JSONObject().put("node", row))
+        shut("a row without its place")
+        readFeed()
+        stands("the feed was read since")
     }
 
     /* The feed wasn't read whole: nothing is known of where a file stands. */
@@ -294,7 +312,7 @@ class ItemsSaidTest {
         for (status in listOf(408, 429, 500, 502, 503, 504)) assertTrue("$status", noAnswer(said(status, words("busy"))))
         // A page of something in between, whatever its number.
         for (status in listOf(403, 404, 410, 451)) assertTrue("$status without words", noAnswer(said(status, JSONObject())))
-        for ((status, code) in listOf(400 to null, 401 to null, 403 to "forbidden", 404 to "not-found", 404 to null, 409 to "trashed", 410 to "gone", 418 to "new-to-this-app", 423 to "locked", 426 to "upgrade", 501 to "unsupported"))
+        for ((status, code) in listOf(400 to null, 401 to null, 403 to "forbidden", 404 to "not-found", 409 to "trashed", 410 to "gone", 418 to "new-to-this-app", 423 to "locked", 426 to "upgrade", 501 to "unsupported"))
             assertTrue("$status is an answer", !noAnswer(said(status, words(code))))
         server.beforeAnswer = { _, _ -> throw java.io.IOException("offline") }
         assertTrue(noAnswer(assertThrows(Exception::class.java) { phone.api.versionUrl(version, ws) }))

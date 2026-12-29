@@ -34,7 +34,8 @@ data class SessionUser(val id: String, val name: String, val email: String, val 
 }
 
 /* `status` is the HTTP status when the server refused, 0 otherwise: 409 on settings means another device saved first. */
-open class AuthFailure(message: String, val status: Int = 0) : Exception(message)
+/* `silent`: no words of the server's, so from something in front of it. */
+open class AuthFailure(message: String, val status: Int = 0, val silent: Boolean = false) : Exception(message)
 
 /* An answer other than 200 to the session check: not about the session (see sessionCheck), handled as being offline. */
 class SessionUnavailable(val status: Int) : java.io.IOException("HushOS answered $status while checking the session.")
@@ -1112,7 +1113,7 @@ object Auth {
         // A server error without the step's code (a 503 from something in the way): the change may have gone through.
         if (whole && read is com.hushos.core.StepReply.Lost && reply.status >= 500) throw LostReply(lost)
         if (reply.status == 401) throw NotAuthenticated()
-        throw AuthFailure(Problems.signIn(reply.status, reply.body.optString("message")), reply.status)
+        throw AuthFailure(Problems.signIn(reply.status, reply.body.optString("message")), reply.status, silent = reply.body.opt("message") !is String)
     }
 
     /* Thrown as the step's own refusal: when the server named one of its codes. The address's own 429 and anything else stay the route's error. */

@@ -15,6 +15,7 @@ import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Silence
+import com.hushos.app.data.drive.StandingNoes
 import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.drive.keepReadable
 import com.hushos.app.data.freshMirror
@@ -22,10 +23,13 @@ import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.WriteBacks
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.files.HushOSDocumentsProvider
+import com.hushos.app.files.WithoutAnswer
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -63,6 +67,7 @@ class FilesKeptTest {
         KeptRemovals.clear()
         KeptLists.clear()
         Silence.over()
+        StandingNoes.clear()
         FamilyFixture.signIn(server, "files-kept-test")
         assertTrue(AccountStore.of(app).adopt(Shared.session(app)!!.userId))
         folder = server.folder(server.root, "Trips")
@@ -82,6 +87,7 @@ class FilesKeptTest {
         KeptRemovals.clear()
         KeptLists.clear()
         Silence.over()
+        StandingNoes.clear()
         Reservations.forgetHeld()
         File(app.cacheDir, "files").deleteRecursively()
         server.close()
@@ -108,6 +114,7 @@ class FilesKeptTest {
         KeptRemovals.clear()
         KeptLists.clear()
         Silence.over()
+        StandingNoes.clear()
         provider = provider()
     }
 
@@ -202,6 +209,75 @@ class FilesKeptTest {
         shut("deleted, offline", kept)
     }
 
+    /*
+     * The app was refused what all files of the drive wait for: a copy doesn't open where nobody answers since, until that very
+     * question has its answer. In the next process it isn't known any more.
+     */
+    @Test
+    fun aNoToAllFilesStandsUntilItsAnswer() {
+        val phone = vault()
+        val feed: () -> Unit = { phone.api.changesBody(server.workspace, 0, 500) }
+        val drive: () -> Unit = { phone.api.workspaceJson() }
+        for ((route, ask) in listOf("/changes" to feed, "drive/workspace" to drive)) for ((status, code) in listOf(423 to "locked", 501 to "unsupported", 426 to "unsupported")) {
+            fun refuse() {
+                server.falseReply = { _, path -> if (path.endsWith(route)) status to words(code) else null }
+                assertTrue(runCatching(ask).isFailure)
+                server.falseReply = null
+            }
+            refuse()
+            offline()
+            for ((id, _) in both) shut("$route $status", id)
+            online()
+            phone.api.versionUrl(version(kept), server.workspace)
+            offline()
+            for ((id, _) in both) shut("$route $status, and another question answered", id)
+            online()
+            ask()
+            offline()
+            for ((id, text) in both) assertEquals("$route answered", text, open(id))
+            online()
+            refuse()
+            offline()
+            restart()
+            for ((id, text) in both) assertEquals("$route $status, in the next process", text, open(id))
+            online()
+        }
+    }
+
+    /* A 426 to one thing shuts every copy at once, for as long as the server hasn't said that it serves this version. */
+    @Test
+    fun aRefusedVersionOfTheAppShutsEveryCopy() {
+        val phone = vault()
+        fun refuse() {
+            server.falseReply = { _, path -> if (path.endsWith("/url")) 426 to words("unsupported") else null }
+            assertThrows(Exception::class.java) { phone.api.versionUrl(java.util.UUID.randomUUID().toString(), server.workspace) }
+            server.falseReply = null
+        }
+        server.beforeAnswer = { _, path -> if (path.endsWith("/workspace")) throw java.io.IOException("no answer") }
+        refuse()
+        offline()
+        for ((id, _) in both) shut("not looked into", id)
+        online()
+        refuse()
+        offline()
+        for ((id, text) in both) assertEquals("the server serves this version", text, open(id))
+        online()
+    }
+
+    /* Refused while the copy was being got ready: it isn't handed over. */
+    @Test
+    fun aCopyReadyByThenIsJudgedAgain() {
+        val phone = vault()
+        for ((id, _) in both) {
+            val ready = WithoutAnswer.copy(phone, server.workspace, id, null)!!
+            assertNotNull(WithoutAnswer.file(phone, ready))
+            server.falseReply = { _, path -> if (path.endsWith("/url")) 403 to words("forbidden") else null }
+            assertThrows(Exception::class.java) { phone.api.versionUrl(version(id), server.workspace) }
+            server.falseReply = null
+            assertNull(id, WithoutAnswer.file(phone, ready))
+        }
+    }
+
     /* What the app itself was told is known to Files, in the next process too: a folder listed without the file, and the feed that has it elsewhere. */
     @Test
     fun whatTheAppWasToldCountsInFiles() {
@@ -271,7 +347,7 @@ class FilesKeptTest {
     fun aFileThatIsntHereIsWaitedFor() {
         val other = server.file(folder, "Other.txt", "other".toByteArray())
         provider.answerWaitMs = 50
-        server.beforeAnswer = { _, path -> if (path.endsWith("/url")) Thread.sleep(700) }
+        server.beforeAnswer = { _, path -> if ("/store/" !in path) Thread.sleep(300) }
         assertEquals("other", open(other))
         assertEquals("one that is here opens by what the phone was told", "kept", open(kept))
         online()
@@ -281,7 +357,10 @@ class FilesKeptTest {
     @Test
     fun withAppLockOnNoCopyOpens() {
         try {
+            val phone = vault()
+            for ((id, _) in both) assertNotNull(WithoutAnswer.copy(phone, server.workspace, id, null))
             assertTrue(lock())
+            for ((id, _) in both) assertNull("the rule itself, whoever asks", WithoutAnswer.copy(phone, server.workspace, id, null))
             val before = server.requests.size
             for ((id, _) in both) shut("locked", id)
             assertEquals("asked the server", before, server.requests.size)
@@ -313,7 +392,10 @@ class FilesKeptTest {
         online()
         assertEquals("kept", open(kept))
         // Signed out here, there is no account at all.
+        val phone = vault()
+        assertNotNull(WithoutAnswer.copy(phone, server.workspace, kept, null))
         Shared.clearSession(app)
+        assertNull(WithoutAnswer.copy(phone, server.workspace, kept, null))
         assertThrows(android.app.AuthenticationRequiredException::class.java) { open(kept) }
     }
 
@@ -339,6 +421,9 @@ class FilesKeptTest {
         WriteBacks.save(app, Reservations.generation, target, File(app.cacheDir, "edit").apply { writeText("saved here") })
         assertEquals("saved here", open(kept))
         offline()
+        assertEquals("saved here", open(kept))
+        // Right after another file got no answer too, when a copy opens without asking.
+        assertEquals("read", open(read))
         assertEquals("saved here", open(kept))
         online()
     }

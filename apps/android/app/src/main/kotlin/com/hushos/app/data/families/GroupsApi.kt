@@ -67,8 +67,10 @@ class GroupsApiError(
                 val name = f.optString("name").ifEmpty { null }
                 if (id != null && name != null) Invitation.Family(id, name) else null
             }
-            return GroupsApiError(status, body?.optString("code")?.ifEmpty { null }, body?.optString("message")?.ifEmpty { null } ?: "Please try again.",
-                family, data?.optString("reason")?.ifEmpty { null }, data?.optBoolean("invitee") == true, FamilyLapsedPlan.listIn(data), outdated = status == 426 && read)
+            // Its code comes with its words: one alone is somebody else's.
+            val code = body?.optString("code")?.ifEmpty { null }?.takeIf { body.opt("message") is String }
+            return GroupsApiError(status, code, body?.optString("message")?.ifEmpty { null } ?: "Please try again.",
+                family, data?.optString("reason")?.ifEmpty { null }, data?.optBoolean("invitee") == true, FamilyLapsedPlan.listIn(data), outdated = status == 426 && read && code != null)
         }
     }
 }
@@ -378,6 +380,8 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
     private fun call(path: String, method: String = "GET", body: JSONObject? = null): JSONObject {
         val status: Int
         val text: String
+        val asked = com.hushos.app.data.drive.Asked(path, method)
+        val standing = com.hushos.app.data.drive.StandingNoes.of(session)
         try {
             val connection = calls.begun(URL(session.origin + "/api" + path).openConnection() as HttpURLConnection)
             connection.requestMethod = method
@@ -402,10 +406,16 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
         if (status == 401) throw signedOut()
         val answer = if (text.isEmpty() && status in 200..299) JSONObject() else runCatching { JSONObject(text) }.getOrNull()
         // A page in the server's place (a Wi-Fi sign-in) says nothing.
-        if (answer == null && !com.hushos.app.data.drive.busy(status)) throw GroupsApiError(0, null, GroupsApiError.NO_ANSWER)
+        if (answer == null && status in 200..299) throw GroupsApiError(0, null, GroupsApiError.NO_ANSWER)
         if (status !in 200..299) throw GroupsApiError.refusal(status, text, read = method == "GET")
-            .also { if (!com.hushos.app.data.drive.busy(status)) said(false); if (it.outdated) com.hushos.app.data.platform.AppUpdate.heard(session.origin, it.code, calls) }
+            .also {
+                if (!com.hushos.app.data.drive.noAnswer(it)) said(false)
+                standing.refused(asked, status, answer)
+                val since = com.hushos.app.data.drive.ItemsSaid.now()
+                if (it.outdated && com.hushos.app.data.platform.AppUpdate.heard(session.origin, it.code, calls) == true) standing.served(asked, since)
+            }
         said(true)
+        standing.answered(asked) { has -> answer!!.opt(has).let { it is JSONArray || it is String } }
         return answer!!
     }
 
@@ -595,6 +605,7 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
         }
         if (status == 401) throw signedOut()
         val json = runCatching { JSONObject(text) }.getOrNull()
+        if (status !in 200..299) com.hushos.app.data.drive.StandingNoes.of(session).refused(com.hushos.app.data.drive.Asked(path, method), status, json)
         // A page in the server's place (a Wi-Fi sign-in) says nothing landed: the same call goes again.
         if (json == null && status in 200..299) return CallAnswer(0, null, null, GroupsApiError.NO_ANSWER)
         return CallAnswer(status, json?.optString("code")?.ifEmpty { null }, json?.optJSONObject("data"), json?.optString("message")?.ifEmpty { null })

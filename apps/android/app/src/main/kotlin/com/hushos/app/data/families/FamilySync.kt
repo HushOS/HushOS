@@ -203,12 +203,11 @@ sealed interface FamilyState {
     /*
      * Couldn't check, in FamilyWords' words. `transient`: the failure was the network's or the server's for now (no answer,
      * 408, 429, 5xx), so a retry may pass. `removal`: the server said this account is not in the family, but this phone
-     * couldn't let go of it yet (its guard not stored or read); the family is refused meanwhile. `unanswered`: the server said
-     * nothing of the family (`noAnswer`), a busy one included, so whatever was accepted stands.
+     * couldn't let go of it yet (its guard not stored or read); the family is refused meanwhile.
      */
-    data class Failed(val words: String, val transient: Boolean = false, val removal: Boolean = false, val unanswered: Boolean = words == FamilyWords.NO_ANSWER) : FamilyState {
+    data class Failed(val words: String, val transient: Boolean = false, val removal: Boolean = false) : FamilyState {
         companion object {
-            fun of(error: Throwable): Failed = FamilyWords.error(error).let { Failed(it, transient = FamilySync.transient(error), unanswered = it == FamilyWords.NO_ANSWER || noAnswer(error)) }
+            fun of(error: Throwable) = Failed(FamilyWords.error(error), transient = FamilySync.transient(error))
         }
     }
 }
@@ -343,7 +342,7 @@ class FamilySync(
     /* Whether a sync's state let go of what was open of the family (refuse or wipe ran): everything but accepted and no answer. */
     private fun letGo(state: FamilyState): Boolean = when (state) {
         is FamilyState.Accepted -> false
-        is FamilyState.Failed -> !state.unanswered
+        is FamilyState.Failed -> !state.transient
         else -> true
     }
 
@@ -538,7 +537,7 @@ class FamilySync(
 
     /* Refused (a rollback, a race that kept losing, keys that didn't check): nothing of the family stays open. No answer, a busy server's included, leaves it as it was. */
     private fun forgetUnlessUnanswered(groupId: String, error: Throwable) {
-        if (!unanswered(error) && !noAnswer(error)) refuse(groupId)
+        if (!transient(error)) refuse(groupId)
     }
 
     /*
@@ -1265,12 +1264,12 @@ class FamilySync(
             else -> FamilyWords.OPEN_AGAIN
         }
 
-        /* The network's or the server's for now (no answer, a timeout, throttling, a server error): a retry may pass. */
-        fun transient(error: Throwable): Boolean = unanswered(error) || (error is FamilyFailure && error.unanswered) ||
-            (error is GroupsApiError && (error.status == 408 || error.status == 429 || error.status >= 500)) ||
-            (error is ApiError && (error.status == 408 || error.status == 429 || error.status >= 500)) ||
-            // This account's own identities are read by the sign-in's routes.
-            (error is com.hushos.app.data.account.AuthFailure && (error.status == 408 || error.status == 429 || error.status >= 500))
+        /*
+         * No answer, by one list for all that asks about a family: no connection, none in time, or a server that can't for now
+         * (`noAnswer`). Nothing is known then that wasn't, so what is open stays, and a retry may pass. Anything else the server
+         * said is its answer, one this app doesn't know included.
+         */
+        fun transient(error: Throwable): Boolean = unanswered(error) || noAnswer(error)
 
         /* A request that got no answer: nothing was refused, so nothing is taken away. */
         fun unanswered(error: Throwable): Boolean = when (error) {

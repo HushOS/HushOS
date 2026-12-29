@@ -23,8 +23,8 @@ internal class Asked(path: String, val method: String = "GET", body: JSONObject?
     val folders: List<String> = (listOf(body?.text("parentId"), node?.text("parentId")) + body?.optJSONArray("folders").objectsIn().map { it.text("parentId") }).filterNotNull().distinct()
     /* The version it says it takes the place of: a refusal that names that very one tells nothing new. */
     val follows: String? = node?.text("expectedVersionId")
-    /* The upload it goes on with, known by its number alone; not one it gives up, whose refusal is about the upload. */
-    val upload: String? = route.getOrNull(1)?.takeIf { route[0] == "uploads" && route.getOrNull(2) in listOf("parts", "complete") }
+    /* The upload it finishes, known by its number alone. Its other requests are refused for the upload alone. */
+    val upload: String? = route.getOrNull(1)?.takeIf { route[0] == "uploads" && route.getOrNull(2) == "complete" }
     val begins: Boolean get() = method == "POST" && route == listOf("uploads")
 
     /* What its answer holds of files isn't how they are now: an earlier state the server kept. Or it is the feed, which goes into the mirror itself. */
@@ -32,9 +32,9 @@ internal class Asked(path: String, val method: String = "GET", body: JSONObject?
 
     /* What a refusal says is not there for this person, of what `about` names: this request, or the one that began its upload. */
     fun gone(status: Int, said: JSONObject?, about: Asked = this): List<String> {
-        // Its own words alone: a page of something in between says nothing of an item.
+        // Its own words and code alone: a page of something in between says nothing of an item.
         if (said?.opt("message") !is String) return emptyList()
-        val code = said.text("code")
+        val code = said.text("code") ?: return emptyList()
         val now = said.optJSONObject("data")?.text("currentVersionId")
         return when {
             status == 404 && code == "not-found" -> about.items + about.folders
@@ -57,8 +57,9 @@ private fun JSONArray?.objectsIn(): List<JSONObject> = if (this == null) emptyLi
  * file kept on this phone is judged by the last word there was, in the next process too. In the mirror's own file, written and
  * emptied under the same rules; ids alone, nothing that is sealed.
  *
- * A row stands until the feed was read past it. A refusal stands until an answer to something asked after it shows the item, or
- * the feed was read to its end since. `keeps`: whether anything on this phone could be opened by it.
+ * A row stands until the feed was read past it. A refusal stands until the feed was read to its end since, and no answer ends it:
+ * a row says nothing of the folders above it, and a version's address is given of a file in the Trash too. `keeps`: whether
+ * anything on this phone could be opened by it.
  */
 internal class ItemsSaid(private val mirror: Mirror, private val session: String = "", private val keeps: () -> Boolean = { true }) {
     companion object {
@@ -72,6 +73,8 @@ internal class ItemsSaid(private val mirror: Mirror, private val session: String
         private val RUN = UUID.randomUUID().toString()
         private val count = AtomicLong()
         fun now(): Long = count.incrementAndGet()
+        /* A session by what isn't its token. */
+        fun tag(session: String): String = java.security.MessageDigest.getInstance("SHA-256").digest(session.toByteArray()).joinToString("") { "%02x".format(it) }
 
         /* What the uploads under way are of, by their number: what goes on with one names nothing else. */
         private val uploads = object : LinkedHashMap<String, Asked>() {
@@ -91,33 +94,31 @@ internal class ItemsSaid(private val mirror: Mirror, private val session: String
         if (asked.begins) said.optJSONObject("upload")?.text("id")?.let { synchronized(uploads) { uploads[it] = asked } }
         if (asked.past) return
         val rows = ArrayList<Row>().also { find(said, it, 0) }
-        // An address is given for a version alone, and with it the server's word that this person may have it.
-        val shown = asked.items.takeIf { asked.method == "GET" && asked.route.lastOrNull() == "url" }.orEmpty()
         val gone = if (asked.method == "DELETE" && asked.route.firstOrNull() == "nodes" && asked.route.size == 2) asked.items else emptyList()
-        for ((workspace, of) in rows.groupBy { it.workspace }) if (workspace != asked.workspace) note(workspace, of, asked.since)
-        asked.workspace?.let { workspace -> note(workspace, rows.filter { it.workspace == workspace }, asked.since, shown, gone) }
+        for ((workspace, of) in rows.groupBy { it.workspace }) if (workspace != asked.workspace) note(workspace, of)
+        asked.workspace?.let { workspace -> note(workspace, rows.filter { it.workspace == workspace }, gone) }
     }
 
     /* A page of the feed that isn't read into the mirror: its rows, and what it says is deleted. */
     fun heardPage(asked: Asked, page: ChangeFeed) {
         val workspace = asked.workspace ?: return
-        note(workspace, page.changes.mapNotNull { it.node?.let(::row) }.filter { it.workspace == workspace }, asked.since,
+        note(workspace, page.changes.mapNotNull { it.node?.let(::row) }.filter { it.workspace == workspace },
             gone = page.changes.filter { it.kind == "tombstone" }.mapNotNull { it.nodeId })
     }
 
-    /* A refusal: what it is about is not there for this person. The rows it carries are newer ones, and no word that they may be read. */
+    /* A refusal: what it is about is not there for this person. The rows it carries are heard too. */
     fun refused(asked: Asked, status: Int, said: JSONObject?) {
         if (status == 401) return session(accepted = false)
         val about = asked.upload?.let { synchronized(uploads) { uploads[it] } } ?: asked
         val workspace = asked.workspace ?: about.workspace ?: return
         val rows = ArrayList<Row>().also { found -> said?.let { find(it, found, 0) } }.filter { it.workspace == workspace }
-        note(workspace, rows, since = null, gone = asked.gone(status, said, about))
+        note(workspace, rows, asked.gone(status, said, about))
     }
 
-    /* An answer that says it item by item: which are there, and which are not. */
-    fun heard(asked: Asked, there: Collection<String>, gone: Collection<String>) {
+    /* An answer that says it item by item: these are not there. */
+    fun heard(asked: Asked, gone: Collection<String>) {
         session(accepted = true)
-        asked.workspace?.let { note(it, emptyList(), asked.since, there, gone) }
+        asked.workspace?.let { note(it, emptyList(), gone) }
     }
 
     private fun row(node: NodeView) = Row(node.id, node.workspaceId.lowercase(), node.changeSeq?.toLong() ?: -1, node.parentId, node.currentVersion?.id, node.trashedAt != null, whole = true)
@@ -139,29 +140,25 @@ internal class ItemsSaid(private val mirror: Mirror, private val session: String
     }
 
     /*
-     * Noted, all of it or none. `since`: when what shows `rows` and `shown` was asked for, which ends the refusals heard before then;
-     * null for what ends none. Nothing is kept of a drive or folder the mirror holds nothing of: no copy opens by it.
+     * Noted, all of it or none. Nothing is kept of a drive or folder the mirror holds nothing of: no copy opens by it.
      *
      * Where the disk doesn't take it, no copy of that drive or folder opens without the server until its feed was read to the end
      * (`Mirror.unsaid`), and an app that asked through Files isn't given the answer either: the next process wouldn't know of it.
      */
-    private fun note(workspace: String, rows: List<Row>, since: Long?, shown: Collection<String> = emptyList(), gone: Collection<String> = emptyList()) {
-        if (rows.isEmpty() && shown.isEmpty() && gone.isEmpty()) return
+    private fun note(workspace: String, rows: List<Row>, gone: Collection<String> = emptyList()) {
+        if (rows.isEmpty() && gone.isEmpty()) return
         val at = now()
         try {
             beforeNote?.invoke()
             val cursor = cursor(workspace) ?: return
             val newer = rows.filter { it.seq > cursor }
-            val ends = since != null && refusals(workspace)
-            if (newer.isEmpty() && gone.isEmpty() && !ends) return
+            if (newer.isEmpty() && gone.isEmpty()) return
             mirror.write { db ->
                 for (row in newer) {
                     db.execSQL("INSERT OR IGNORE INTO $TABLE (workspace_id, id) VALUES (?, ?)", arrayOf(workspace, row.id.lowercase()))
                     db.execSQL("UPDATE $TABLE SET seq = ?, parent = ?, version = ?, trashed = ?, whole = ? WHERE workspace_id = ? AND id = ? AND (seq IS NULL OR seq < ?)",
                         arrayOf<Any?>(row.seq, row.parent, row.version, if (row.trashed) 1 else 0, if (row.whole) 1 else 0, workspace, row.id.lowercase(), row.seq))
                 }
-                if (ends) for (id in rows.map { it.id } + shown) db.execSQL(
-                    "UPDATE $TABLE SET refused_run = NULL, refused_at = NULL WHERE workspace_id = ? AND id = ? AND (refused_run <> ? OR refused_at < ?)", arrayOf<Any?>(workspace, id.lowercase(), RUN, since))
                 for (id in gone) {
                     db.execSQL("INSERT OR IGNORE INTO $TABLE (workspace_id, id) VALUES (?, ?)", arrayOf(workspace, id.lowercase()))
                     db.execSQL("UPDATE $TABLE SET refused_run = ?, refused_at = ? WHERE workspace_id = ? AND id = ?", arrayOf<Any?>(RUN, at, workspace, id.lowercase()))
@@ -191,7 +188,7 @@ internal class ItemsSaid(private val mirror: Mirror, private val session: String
     fun listed(workspaceId: String, folder: String, shown: Set<String>, before: Long?, here: Collection<String>) {
         if (before == null || here.isEmpty()) return
         val workspace = workspaceId.lowercase()
-        note(workspace, emptyList(), since = null, gone = try { missing(workspace, folder, shown, before, here) } catch (error: android.database.SQLException) { return unsaid(workspace, now(), error) })
+        note(workspace, emptyList(), gone = try { missing(workspace, folder, shown, before, here) } catch (error: android.database.SQLException) { return unsaid(workspace, now(), error) })
     }
 
     /* The newest change this phone has heard of in a drive or family folder (`listed`); null where the mirror holds nothing of it. */
@@ -225,9 +222,6 @@ internal class ItemsSaid(private val mirror: Mirror, private val session: String
         mirror.unsaid.computeIfPresent(workspace) { _, at -> at.takeIf { it >= since } }
     }
 
-    private fun refusals(workspace: String): Boolean =
-        mirror.readableDatabase.rawQuery("SELECT 1 FROM $TABLE WHERE workspace_id = ? AND refused_run IS NOT NULL LIMIT 1", arrayOf(workspace)).use { it.moveToFirst() }
-
     /* How far the feed of a drive or a family folder was read; null where the mirror holds nothing of it. */
     fun cursor(workspaceId: String): Long? {
         val workspace = workspaceId.lowercase()
@@ -239,7 +233,7 @@ internal class ItemsSaid(private val mirror: Mirror, private val session: String
 
     // The session
 
-    private val outKey = "session-out:" + java.security.MessageDigest.getInstance("SHA-256").digest(session.toByteArray()).joinToString("") { "%02x".format(it) }
+    private val outKey = "session-out:" + tag(session)
 
     /* The server ended this session, or took it again. Kept, so the next process without a network opens nothing by it either. */
     fun session(accepted: Boolean) {
