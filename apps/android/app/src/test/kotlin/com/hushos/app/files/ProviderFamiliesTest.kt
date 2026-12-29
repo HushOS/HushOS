@@ -764,6 +764,20 @@ class ProviderFamiliesTest {
         val families = ProviderFamilies(vault, FamilySync(vault, sweeps = false, tellsFiles = false)) { now }
         val top = FamilyDoc.Node(family.groupId, family.workspaceId, family.rootId)
         assertTrue(families.load().single().folders.single().writable)
+        fun answering(route: (String) -> Boolean, status: Int) {
+            server.falseReply = { _, path -> if (route(path)) status to org.json.JSONObject().put("code", "unsupported").put("message", "Not now.") else null }
+            now += 6 * 60_000L
+        }
+        // A busy server says as little as none; what the server refuses, the list or the family, Files doesn't show.
+        for (route in listOf({ path: String -> path == "groups" }, { path: String -> path.startsWith("groups/") && path.endsWith("/rosters") })) {
+            answering(route, 503)
+            assertTrue(families.load().single().unanswered)
+            answering(route, 501)
+            assertEquals(emptyList<FamilyRoot>(), families.load())
+            server.falseReply = null
+            now += 6 * 60_000L
+            assertTrue(families.load().single().folders.single().writable)
+        }
         // Route 5 drops every request: no answer.
         server.beforeAnswer = { _, path -> if (path.startsWith("groups/") && path.endsWith("/rosters")) throw java.io.IOException("dropped") }
         now += 6 * 60_000L

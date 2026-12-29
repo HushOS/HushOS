@@ -348,6 +348,8 @@ class FakeDrive : AutoCloseable {
     @Volatile var dropReply: ((method: String, path: String) -> Boolean)? = null
     /* As `dropReply`, but the app gets this answer in place of the server's. */
     @Volatile var falseReply: ((method: String, path: String) -> Pair<Int, JSONObject>?)? = null
+    /* As `falseReply`, with a web page: something in front of the server (a proxy, a hotel's sign-in). */
+    @Volatile var pageReply: ((method: String, path: String) -> Int?)? = null
     private val workers = java.util.concurrent.Executors.newCachedThreadPool()
 
     val origin: String get() = "http://127.0.0.1:${server.address.port}"
@@ -873,6 +875,7 @@ class FakeDrive : AutoCloseable {
             val reply = route(method, path.removePrefix("/api"), query, body, exchange.requestHeaders.getFirst(LINK_TOKEN_HEADER))
             if (dropReply?.invoke(method, path.removePrefix("/api/")) == true) { exchange.close(); return }
             falseReply?.invoke(method, path.removePrefix("/api/"))?.let { return send(exchange, it.first, it.second) }
+            pageReply?.invoke(method, path.removePrefix("/api/"))?.let { return sendBytes(exchange, it, "text/html", "<html>Sign in to the Wi-Fi</html>".toByteArray()) }
             if (reply == null) {
                 unknown.add("$method $path")
                 send(exchange, 404, JSONObject().put("message", "No such route here: $method $path"))
@@ -887,9 +890,12 @@ class FakeDrive : AutoCloseable {
     }
 
     private fun send(exchange: HttpExchange, status: Int, body: JSONObject, headers: Map<String, String> = emptyMap()) {
-        val bytes = body.toString().toByteArray()
-        exchange.responseHeaders.add("Content-Type", "application/json")
         for ((k, v) in headers) exchange.responseHeaders.add(k, v)
+        sendBytes(exchange, status, "application/json", body.toString().toByteArray())
+    }
+
+    private fun sendBytes(exchange: HttpExchange, status: Int, type: String, bytes: ByteArray) {
+        exchange.responseHeaders.add("Content-Type", type)
         exchange.sendResponseHeaders(status, bytes.size.toLong())
         exchange.responseBody.use { it.write(bytes) }
     }

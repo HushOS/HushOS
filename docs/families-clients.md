@@ -10,7 +10,11 @@ A change to a rule here changes it on every client, in the same pull request. Th
 
 ## Answers from the server
 
-- No answer (status 0), 408, 429 and 5xx say nothing about the family. Nothing is wiped, deleted or let go of on them, and what was open stays open.
+- No answer is: no connection, a timeout, 408, 429 and any 5xx but 501. It says nothing about the family. Nothing is wiped, deleted or let go of on it, and what was open stays open.
+    - A page of something in front of the server (a proxy, a hotel's sign-in) is no answer either: a 200 that isn't JSON, or a refusal without HushOS's own code and words.
+    - One function on each client decides it, by the kind of failure and never by the words shown: `noAnswer` on the web, `FamilySync.transient` on the phones.
+- Anything else the server says is its answer, one the client doesn't know included: a refusal, a list that can't be read, a 501, a 426. It closes the family's page, folders and open files at once, and deletes nothing: unsaved work and kept copies stay sealed until the family is accepted again. A 426 says to update HushOS.
+- The families' list (route 2) goes by the same rule on the phones. Refused, it closes every family open there, in the refusal's words; the phone goes on asking, and the next list has each family checked, which opens it again. A 404 without a code means that the server has no families only where the session never heard of one.
 - Only a 404 `not-member` wipes a family.
 - A 401 is the lost session, wherever it comes.
 - Every group request carries `HushOS-Group-Write: 3`. The server refuses an admission whose signed invitation gives roles from an older client with 426 `unsupported`, said as "Update HushOS to do this." and never sent again.

@@ -15,6 +15,7 @@ import com.hushos.app.data.families.newKeysDue
 import com.hushos.app.data.families.removeMember
 import com.hushos.app.data.families.runDue
 import com.hushos.app.data.families.largerKeyDue
+import com.hushos.app.data.families.FamilyListFailure
 import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.families.FamilyVerdict
@@ -1453,12 +1454,12 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /*
      * Whether an editor may save `item` now, asked on the main thread and answered on any: its family's last acceptance still holds
-     * (`FamilySync.stands`), or it is no family's. Without it no save goes, and the changes stay.
+     * (`FamilySync.saves`), or it is no family's. Without it no save goes, and the changes stay.
      */
     fun saves(item: Opened): () -> Boolean {
         val vault = model.currentVault
         val groupId = groupOf(item) ?: return { true }
-        return { vault?.families?.stands(groupId) == true }
+        return { vault?.families?.saves(groupId) == true }
     }
 
     /* The same for the screens, drawn again with the family's state. */
@@ -1522,7 +1523,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             val state = states[groupId]
             val areas = when {
                 state is FamilyState.Accepted -> state.view.areas
-                state is FamilyState.Failed && state.words == FamilyWords.NO_ANSWER -> view.areas
+                state is FamilyState.Failed && state.transient -> view.areas
                 else -> continue
             }
             for (area in areas) if (area.openable) put(area.workspaceId, groupId)
@@ -1892,7 +1893,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         if (listing?.let { it.asked - since < 0 || it.unsettled } != false) listFamilies(s)
         // One this phone knows that the server neither lists nor says is over may hold it.
         if (!gate.current(s) || listing?.let { it.asked - since >= 0 && !it.unsettled } != true) return FamilyWords.NO_ANSWER
-        if (served == false) return null
+        // Not served any more: one that was open may hold it all the same.
+        if (served == false) return states.values.filter { it != FamilyState.Wiped }.firstNotNullOfOrNull(FamilySync::checkProblem)
         for (summary in list.orEmpty()) {
             if (summary.state != "active") continue
             syncDone[summary.id]?.join()
@@ -1992,8 +1994,12 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             error.rethrowIfCancelled()
             when {
                 error is NotAuthenticated -> model.lostSession()
-                error is GroupsApiError && (error.status == 404 || error.status == 501) -> { list = null; served = false; listing = Listing(asked, unsettled = false) }
-                // No answer: what was shown stays; the live sync asks again.
+                else -> {
+                    val met = FamilyListFailure(error, served, states)
+                    if (met.unserved) { list = null; served = false; listing = Listing(asked, unsettled = false) }
+                    // Refused, they close; no answer, and what was shown stays. The live sync asks again.
+                    for ((groupId, state) in met.closed) close(groupId, state, s)
+                }
             }
         }
         return result.getOrNull()?.listed
@@ -2001,7 +2007,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /* Every minute or so while the app is on screen (the live sync's tick): a removal elsewhere reaches an open app. */
     suspend fun tick() {
-        if (ticks++ % 6 == 0 && served != false) refreshFamilies(maxAgeMs = FAMILY_TICK_AGE_MS)
+        if (ticks++ % 6 == 0 && FamilyListFailure.asksAgain(served, states)) refreshFamilies(maxAgeMs = FAMILY_TICK_AGE_MS)
     }
 
     /* One family checked again. Skipped while a join screen is open for it, unless the join screen asks. */
@@ -2016,7 +2022,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             val revised = (gate.run(s) { s.owner.families.syncRevised(summary) } ?: return).getOrElse { error ->
                 error.rethrowIfCancelled()
                 if (error is NotAuthenticated) { model.lostSession(); return }
-                FamilySync.Revised(FamilyState.Failed(FamilyWords.error(error)), 0L)
+                FamilySync.Revised(FamilyState.Failed.of(error), 0L)
             }
             asked[summary.id] = began
             show(revised.state, summary, s, revised.revision.takeIf { it > 0L })
@@ -2147,13 +2153,13 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     }
 
     /* Whether a family folder may be listed in this family state: accepted, or no answer (what was opened stays). Never refused. */
-    private fun admits(state: FamilyState?): Boolean =
-        state == null || state is FamilyState.Accepted || (state is FamilyState.Failed && state.words == FamilyWords.NO_ANSWER)
+    private fun admits(state: FamilyState?): Boolean = state?.letsGo != true
 
     private suspend fun show(state: FamilyState, summary: GroupSummary, s: FamilySession, revision: Long? = null): Boolean {
         if (!gate.current(s) || !later(summary.id, state, revision)) return false
         val sync = s.owner.families
         val previous = states[summary.id]
+        if (previous?.staysClosed(state) == true) { refreshed[summary.id] = (refreshed[summary.id] ?: 0) + 1; return false }
         states[summary.id] = state
         checkedAt[summary.id] = now()
         refreshed[summary.id] = (refreshed[summary.id] ?: 0) + 1
@@ -2183,10 +2189,15 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 sayEnding()
             }
             // No answer: what this phone opened before stays on screen, read only.
-            state is FamilyState.Failed && state.words == FamilyWords.NO_ANSWER -> {}
+            state is FamilyState.Failed && state.transient -> {}
             else -> {
                 val roots = (previous as? FamilyState.Accepted)?.view?.areas?.mapNotNull { it.root?.id }.orEmpty()
-                clear(summary.id, roots, s, details = state == FamilyState.Wiped, problem = if (state == FamilyState.Wiped) FamilyProblem.Removed else FamilyProblem.Words(FamilyWords.OPEN_AGAIN))
+                clear(summary.id, roots, s, details = state == FamilyState.Wiped, problem = when {
+                    state == FamilyState.Wiped -> FamilyProblem.Removed
+                    // An app too old for the server says so in each folder's place: opening the family again wouldn't help.
+                    state is FamilyState.Failed && state.outdated -> FamilyProblem.Words(state.words)
+                    else -> FamilyProblem.Words(FamilyWords.OPEN_AGAIN)
+                })
                 if (state == FamilyState.Wiped) model.familyEnded(summary.id)
             }
         }
@@ -2329,6 +2340,11 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
      */
     private fun unlistedFailed(groupId: String, state: FamilyState, s: FamilySession, revision: Long) {
         if (!later(groupId, state, revision)) return
+        close(groupId, state, s)
+    }
+
+    /* A family closed for what its list said: nothing of it is open here, and nothing of it goes from this phone. */
+    private fun close(groupId: String, state: FamilyState, s: FamilySession) {
         val roots = ((states[groupId] as? FamilyState.Accepted)?.view ?: shown[groupId])?.areas?.mapNotNull { it.root?.id }.orEmpty()
         states[groupId] = state
         checkedAt[groupId] = now()
@@ -2447,8 +2463,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             model.updateState { it.copy(loading = it.loading - id) }
             when {
                 error is NotAuthenticated -> model.lostSession()
-                // No answer: the folder's own Try again, as any folder's.
-                FamilySync.unanswered(error) -> model.updateState { it.copy(unreachable = true, failedFolders = if (it.folders.containsKey(id)) it.failedFolders else it.failedFolders + id) }
+                // No answer: rows on screen stay, and without any it is the folder's own Try again, as any folder's.
+                FamilySync.transient(error) -> model.updateState { it.copy(unreachable = it.unreachable || FamilySync.unanswered(error), failedFolders = if (it.folders.containsKey(id)) it.failedFolders else it.failedFolders + id) }
                 // A family folder's refusal is said in the families' words, never as an empty folder.
                 else -> { model.updateState { it.without(mapOf(id to since)) }; problems[id] = FamilyProblem.Words(FamilyWords.error(error)) }
             }
@@ -2458,7 +2474,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* Try again on a family folder that couldn't be opened: the family checked again, then the folder, in one session. */
     fun reopen(folderId: String) = model.familyScope.launch {
         val s = begin() ?: return@launch
-        groupOfFolder(folderId)?.let { groupId -> list?.firstOrNull { it.id == groupId }?.let { refreshFamily(it, session = s) } }
+        // The list was refused: only another opens it.
+        groupOfFolder(folderId)?.let { groupId -> list?.firstOrNull { it.id == groupId } }?.let { refreshFamily(it, session = s) } ?: refreshFamilies(force = true, session = s)
         refreshFolder(folderId, s)
     }
 

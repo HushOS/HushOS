@@ -917,6 +917,8 @@ class SharedTextEditTest {
      */
     @Test
     fun theLineThatNothingCanBeSavedWaitsForACheckToFail() {
+        // The app's start lists the families after the drive is open: with this one there already, its check would be the first here.
+        eventually("the start listed the families") { model.families.served != null }
         val family = family(before = true)
         val file = other().let { it.families.sync(family.summary); it.listChildren(family.rootId).single { row -> row.id == family.fileId } }
         fun shown(): () -> Boolean {

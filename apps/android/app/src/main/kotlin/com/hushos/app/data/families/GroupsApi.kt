@@ -42,6 +42,8 @@ class GroupsApiError(
     val plans: List<FamilyLapsedPlan> = emptyList(),
     /* The app is below the server's minimum. Only a read is refused with 426 for that alone; a write's names what that write needs. */
     val outdated: Boolean = false,
+    /* No answer, but something came: a page of something in between (a Wi-Fi sign-in). */
+    val page: Boolean = false,
 ) : Exception(message) {
     val isNotMember: Boolean get() = status == 404 && code == "not-member"
 
@@ -49,10 +51,11 @@ class GroupsApiError(
     val words: String get() = when {
         status == 0 -> NO_ANSWER
         outdated -> com.hushos.app.data.platform.Problems.UPDATE
+        // Before the code: a server without families, or without this part of them, needs its own update, not this app's.
+        status == 501 -> "Families aren’t available on this server."
         code == "not-member" -> "You’re not in this family any more."
         code == "rate-limited" -> "Too many tries. Try again later."
         code == "unsupported" -> "Update HushOS to do this."
-        status == 501 -> "Families aren’t available on this server."
         else -> "Something went wrong. Try again in a moment."
     }
 
@@ -67,8 +70,10 @@ class GroupsApiError(
                 val name = f.optString("name").ifEmpty { null }
                 if (id != null && name != null) Invitation.Family(id, name) else null
             }
-            return GroupsApiError(status, body?.optString("code")?.ifEmpty { null }, body?.optString("message")?.ifEmpty { null } ?: "Please try again.",
-                family, data?.optString("reason")?.ifEmpty { null }, data?.optBoolean("invitee") == true, FamilyLapsedPlan.listIn(data), outdated = status == 426 && read)
+            // Its code comes with its words: one alone is somebody else's.
+            val code = body?.optString("code")?.ifEmpty { null }?.takeIf { body.opt("message") is String }
+            return GroupsApiError(status, code, body?.optString("message")?.ifEmpty { null } ?: "Please try again.",
+                family, data?.optString("reason")?.ifEmpty { null }, data?.optBoolean("invitee") == true, FamilyLapsedPlan.listIn(data), outdated = status == 426 && read && code != null)
         }
     }
 }
@@ -390,7 +395,10 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
         if (status == 401) throw NotAuthenticated()
         if (status !in 200..299) throw GroupsApiError.refusal(status, text, read = method == "GET")
             .also { if (it.outdated) com.hushos.app.data.platform.AppUpdate.heard(session.origin, it.code, calls) }
-        return if (text.isEmpty()) JSONObject() else JSONObject(text)
+        // What it reads comes as JSON: a page in its place (a Wi-Fi sign-in), or nothing, is no answer. JSON that doesn't read is one.
+        return try { if (text.isEmpty() && method != "GET") JSONObject() else JSONObject(text) } catch (page: org.json.JSONException) {
+            throw if (method == "GET") GroupsApiError(0, null, GroupsApiError.NO_ANSWER, page = true) else page
+        }
     }
 
     /*

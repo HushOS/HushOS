@@ -21,7 +21,12 @@ import java.net.URLEncoder
 
 class NotAuthenticated : Exception("Sign in to HushOS to see your files.")
 /* `data`: the structured part of the server's refusal (its `data`), e.g. a completion's `conflicted` and `currentVersionId`. */
+/* A server that is there and can't answer for now: busy, or something of its own failed. A 501 is its answer. */
+internal fun busy(status: Int): Boolean = status == 408 || status == 429 || (status >= 500 && status != 501)
+
 open class ApiError(val status: Int, message: String, val code: String? = null, val data: JSONObject? = null) : Exception(message) {
+    /* Of something in front of the server (a proxy's page, a hotel's sign-in page): neither its words nor its code. No answer. */
+    internal var silent = false
     /* This server's own word, with its code, that something isn't this account's, or that it has no such route. The same status from anything in front of it isn't. */
     val notServed: Boolean get() = (status == 403 && code == "forbidden") || (status == 501 && code == "unsupported")
 
@@ -48,6 +53,8 @@ class KeyChangeConflict(conflict: ApiError) : ApiError(conflict.status, conflict
  * without the route) says nothing of the item asked for.
  */
 open class NotFound(message: String, val said: Boolean = false) : Exception(message) {
+    /* As `ApiError.silent`. */
+    internal var silent = false
     /* True as the server's own answer; any other 404 is none, and throws as one that didn't come. What is kept goes only on this. */
     fun answered(): Boolean = said || throw Unreachable()
 }
@@ -500,11 +507,13 @@ class DriveApi(val session: Shared.Session) : RootApi {
             // Drive route it doesn't define, or an older one's 404 that isn't the route's own "no such version".
             if ((connection.url.path.contains("/beneath/") || connection.url.path.contains("/while-only/")) && (status == 501 || (status == 404 && code != "not-found"))) throw HeldDeleteUnsupported()
             if (status == 404 && code == "ended") throw AlreadyEnded(message.orEmpty())
-            if (status == 404) throw NotFound(if (message.isNullOrEmpty()) "This item no longer exists." else message, said = code == "not-found" && body?.opt("message") is String)
+            // A 501 is an answer, whoever words it: this server doesn't do what was asked.
+            val silent = busy(status) || (status != 501 && code == null && body?.opt("message") !is String)
+            if (status == 404) throw NotFound(if (message.isNullOrEmpty()) "This item no longer exists." else message, said = code == "not-found" && body?.opt("message") is String).also { it.silent = silent }
             if (code == "bad-signature") onBadSignature()
             // A guarded request's is asked about after it, under a guard of its own (versionUrl).
             if (status == 426 && call == null) com.hushos.app.data.platform.AppUpdate.heard(origin, code, calls)
-            throw ApiError(status, if (message.isNullOrEmpty()) "Request failed" else message, code, body?.optJSONObject("data"))
+            throw ApiError(status, if (message.isNullOrEmpty()) "Request failed" else message, code, body?.optJSONObject("data")).also { it.silent = silent }
         }
         return text
     }

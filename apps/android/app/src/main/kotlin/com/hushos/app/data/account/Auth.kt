@@ -34,7 +34,8 @@ data class SessionUser(val id: String, val name: String, val email: String, val 
 }
 
 /* `status` is the HTTP status when the server refused, 0 otherwise: 409 on settings means another device saved first. */
-open class AuthFailure(message: String, val status: Int = 0) : Exception(message)
+/* `silent`: no words of the server's, so from something in front of it. */
+open class AuthFailure(message: String, val status: Int = 0, val silent: Boolean = false) : Exception(message)
 
 /* An answer other than 200 to the session check: not about the session (see sessionCheck), handled as being offline. */
 class SessionUnavailable(val status: Int) : java.io.IOException("HushOS answered $status while checking the session.")
@@ -43,7 +44,8 @@ class SessionUnavailable(val status: Int) : java.io.IOException("HushOS answered
 class NoRecoveryKey : AuthFailure("This account has no recovery key.")
 
 /* An account call that couldn't reach the server: offline, told apart by its type (Problems.offline), never by its words. */
-class AuthUnreachable : AuthFailure(Auth.UNREACHABLE)
+/* `page`: something came, but no answer of the server's (a Wi-Fi sign-in). */
+class AuthUnreachable(val page: Boolean = false) : AuthFailure(Auth.UNREACHABLE)
 
 /* The password did not open what the server holds for the account: told apart by its type where that decides something (a reset's proof). */
 class WrongPassword : AuthFailure(Auth.MISMATCH)
@@ -1112,7 +1114,7 @@ object Auth {
         // A server error without the step's code (a 503 from something in the way): the change may have gone through.
         if (whole && read is com.hushos.core.StepReply.Lost && reply.status >= 500) throw LostReply(lost)
         if (reply.status == 401) throw NotAuthenticated()
-        throw AuthFailure(Problems.signIn(reply.status, reply.body.optString("message")), reply.status)
+        throw AuthFailure(Problems.signIn(reply.status, reply.body.optString("message")), reply.status, silent = reply.body.opt("message") !is String)
     }
 
     /* Thrown as the step's own refusal: when the server named one of its codes. The address's own 429 and anything else stay the route's error. */
@@ -1244,6 +1246,8 @@ object Auth {
     data class StoredSettings(val envelope: com.hushos.core.SettingsEnvelope?, val key: com.hushos.core.SettingsKeyEnvelope?, val sequence: ULong = envelope?.settingsVersion ?: 0uL)
 
     fun settings(context: Context, `as`: Shared.Session? = null): StoredSettings = call(context, "/api/auth/settings", `as` = `as`).let { body ->
+        // An account without any says so. Nothing at all is a page of something in between (a Wi-Fi sign-in), never older settings.
+        if (body.length() == 0) throw AuthUnreachable(page = true)
         val envelope = body.optJSONObject("settings")?.let(::settingsEnvelope)
         StoredSettings(envelope,
             body.optJSONObject("settingsKey")?.let { com.hushos.core.SettingsKeyEnvelope(it.getString("nonce"), it.getString("ciphertext")) },

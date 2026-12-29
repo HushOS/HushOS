@@ -281,14 +281,17 @@ class FamilySyncTest {
     }
 
     /*
-     * The first check after the lock fails for now, the member list is refused, which may be this version's fault or the server's, or this
-     * phone's own record can't be read. Fails if a check that settled nothing so much as asks for somebody's work to be deleted.
+     * A check gets no answer, the member list or this version is refused, or this phone's own record can't be read. Fails if a check
+     * that settled nothing so much as asks for somebody's work to be deleted, if one without an answer closes what an earlier one
+     * accepted, if a refusal leaves it open, or if an editor saves on after a server that couldn't answer.
      */
     @Test
     fun aCheckThatSettledNothingNeverReachesWhatIsUnsaved() {
         family.storePin(family.pin(listOf(family.r1, family.r2)))
         val plain = server.extraRoutes!!
-        for (answer in listOf("429", "503", "no answer", "refused", "unreadable record", "broken record")) {
+        val quiet = setOf("408", "429", "500", "502", "503", "504", "no answer", "a page", "a proxy's 404", "a proxy's 426", "a code alone")
+        fun coded(code: String) = org.json.JSONObject().put("code", code).put("message", "Not now.")
+        for (answer in quiet + listOf("refused", "426", "501", "unknown code", "unreadable record", "broken record")) {
             val first = family.phone()
             accepted(first)
             keep(first)
@@ -298,7 +301,15 @@ class FamilySyncTest {
             val since = FamilyEnds.count.value
             phone.sync.step = { steps.add(it) }
             val record = first.folder.walkTopDown().single { it.isFile && it.extension == "json" }
+            fun reply(status: Int, body: org.json.JSONObject) { server.falseReply = { _, path -> if (path.endsWith("/rosters")) status to body else null } }
+            accepted(phone)
+            steps.clear()
             when (answer) {
+                "a page" -> server.pageReply = { _, path -> if (path.endsWith("/rosters")) 200 else null }
+                "a proxy's 404", "a proxy's 426" -> server.pageReply = { _, path -> if (path.endsWith("/rosters")) answer.takeLast(3).toInt() else null }
+                "a code alone" -> reply(403, org.json.JSONObject().put("code", "blocked"))
+                "426", "501" -> reply(answer.toInt(), coded("unsupported"))
+                "unknown code" -> reply(403, coded("not-today"))
                 "no answer" -> server.dropReply = { _, path -> path.endsWith("/rosters") }
                 "refused" -> { family.chain = listOf(family.r1, family.r3); family.ignoringAfter = true }
                 "unreadable record" -> record.writeText(org.json.JSONObject(record.readText()).put("envelope", "AAAA").toString())
@@ -308,16 +319,49 @@ class FamilySyncTest {
                 }
             }
             val state = phone.sync.sync(family.summary)
-            if ("record" !in answer) assertTrue("$answer: $state", state is FamilyState.Failed && !state.removal)
+            if ("record" !in answer) {
+                assertTrue("$answer: $state", state is FamilyState.Failed && !state.removal && state.transient == (answer in quiet) && state.outdated == (answer == "426"))
+                assertEquals("$answer: $state", answer in quiet, phone.sync.stands(family.groupId))
+                assertEquals(answer, answer in quiet, !state.letsGo)
+                assertEquals(answer, answer == "no answer", phone.sync.saves(family.groupId))
+            }
+            if (answer == "501") assertEquals("Families aren’t available on this server.", FamilySync.checkProblem(state))
+            if (answer == "426") assertEquals(com.hushos.app.data.platform.Problems.UPDATE, FamilySync.checkProblem(state))
             assertEquals(answer, emptyList<String>(), steps)
             assertFalse(answer, FamilyEnds.ended(family.member.id, family.workspaceId, since))
             assertTrue(answer, held(phone))
             server.dropReply = null
+            server.falseReply = null
+            server.pageReply = null
             server.extraRoutes = plain
             family.chain = listOf(family.r1, family.r2)
             family.ignoringAfter = false
             accepted(phone)
-            assertTrue(answer, held(phone))
+            assertTrue(answer, held(phone) && phone.sync.saves(family.groupId))
+        }
+    }
+
+    /*
+     * The account's settings, which a check reads the family's mark from, get no answer: that says as little as a member list that
+     * didn't come. Fails if a busy server there, or a page in its place, closes a family, or if a refusal there leaves it open.
+     */
+    @Test
+    fun settingsWithoutAnAnswerDecideNothing() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val phone = family.phone()
+        for ((answer, quiet) in listOf("503" to true, "429" to true, "page 200" to true, "page 403" to true, "403" to false)) {
+            accepted(phone)
+            // Read afresh, not from the copy one read serves for a while (Vault.settingsToLook).
+            phone.vault.memory.generation.incrementAndGet()
+            val status = answer.takeLast(3).toInt()
+            if (answer.startsWith("page")) server.pageReply = { method, path -> if (method == "GET" && path == "auth/settings") status else null }
+            else server.falseReply = { method, path -> if (method == "GET" && path == "auth/settings") status to org.json.JSONObject().put("message", "Not now.") else null }
+            val state = phone.sync.sync(family.summary)
+            assertTrue("$answer: $state", state is FamilyState.Failed && state.transient == quiet)
+            assertEquals(answer, quiet, phone.sync.stands(family.groupId))
+            server.falseReply = null
+            server.pageReply = null
+            phone.vault.memory.generation.incrementAndGet()
         }
     }
 
@@ -1323,7 +1367,7 @@ class FamilySyncTest {
         // The next sync, past the window one settings read serves (Vault.settingsToLook), reads them afresh.
         now += Vault.SETTINGS_REUSE_MS
         val state = phone.sync.sync(family.summary)
-        assertTrue("$state", state is FamilyState.Failed && state.words != FamilyWords.NO_ANSWER)
+        assertTrue("$state", state is FamilyState.Failed && !state.transient)
         assertThrows("the refused family's folder was listed again", Exception::class.java) { phone.vault.listChildren(family.rootId) }
         assertNull(phone.vault.item(family.fileId))
     }
