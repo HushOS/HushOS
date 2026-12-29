@@ -204,3 +204,26 @@ export const shareGrantee = once(async (): Promise<GranteeSecrets> => {
 });
 /* crates/hushos-core/fixtures/settings-area-cases.json: Core 6's settings and family folder cases. */
 export const settingsAreaCases = () => read('crates/hushos-core/fixtures/settings-area-cases.json');
+/* crates/hushos-core/fixtures/stand-in-cases.json: a stand-in and their take-over (docs/groups-design.md 3.7). */
+export const standInCases = () => read('crates/hushos-core/fixtures/stand-in-cases.json');
+/* Its take-overs as the `accept` target's documents, what is served beside each chain last. */
+export const takeoverInputs = () => {
+    const { takeovers, rosters, successions, firstKeys, mlDsaKeys } = standInCases();
+    return (takeovers as Json[]).map((given) => ({
+        anchor: given.pin ? null : 'created',
+        cache: null,
+        firstKeys,
+        joinMark: null,
+        me: { userId: 'ffffffff-ffff-4fff-8fff-ffffffffffff', identities: [] },
+        mlDsaKeys,
+        next: null,
+        pairMarks: [],
+        pins: given.pin ? [given.pin] : [],
+        record: null,
+        root: null,
+        rosters: [...given.rosters, ...(given.also?.rosters ?? [])].map((at) => rosters[at]),
+        successions: [...given.successions, ...(given.also?.successions ?? [])].map(
+            (at) => successions[at],
+        ),
+    }));
+};

@@ -554,6 +554,8 @@ export function createSender(options: SenderOptions) {
                 moved(part, 0);
                 // Almost always an address that ran out: another, and once more.
                 if (result.status === 403) urls.delete(part);
+                // The store has closed this upload: it ran out, or its link was shut for a while.
+                else if (result.status === 404) throw new Stop({ to: 'start-over' });
                 else if (!result.retryable) throw new Error(DID_NOT_SEND);
                 if (nobodyAnswered(result.status) && (await outlasted(signal))) tries = 0;
                 else if (++spent >= MAX_TRIES) throw new Error(DID_NOT_SEND);

@@ -112,7 +112,7 @@ describe('new files', () => {
         const file = await d.waiting(emptied);
         for (const { id } of [on, emptied])
             expect(await links.stopAddLink(d.owner.workspaceId, id, userId)).toBe('ok');
-        expect(await removed(file)).toBe(true);
+        expect(await removed(file)).toBe('deleted');
         expect((await recordedNow()).map(({ kind, id }) => [kind, id])).toEqual([
             ['link-files', expect.any(String)],
         ]);
@@ -135,7 +135,7 @@ describe('the storage', () => {
         await d.takenIn(files.shift()!);
         files.push(await d.waiting(on, 25n * GB));
         expect(await said()).toEqual(['link-half']);
-        for (const file of files) expect(await removed(file)).toBe(true);
+        for (const file of files) expect(await removed(file)).toBe('deleted');
         await d.waiting(on, 30n * GB);
         expect(await said()).toEqual([]);
     });

@@ -24,6 +24,11 @@ export type RowVerdict = Integrity | 'newer-app';
  */
 export const isLonger = (signature: Uint8Array) => signature.length > SIZES.writerSignature[1];
 
+/* The lattice half that goes with the 64 bytes of an Ed25519 one; null where it isn't here. */
+export type ProofOf = (signature: Uint8Array) => BatchProof | null;
+/* The Ed25519 half of a row's signature, whichever version it is in: what the lattice half is asked for by. */
+export const edHalf = (signature: Uint8Array) => signature.slice(-SIZES.ed25519.signature);
+
 /*
  * Who wrote a row signed in version 2, by both halves. `known`: what this person trusts for the account the row
  * names, null for nobody they know. `writer` null: they know the account, and its pair of keys isn't here.

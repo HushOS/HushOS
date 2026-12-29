@@ -16,6 +16,7 @@ import {
     type SQL,
 } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import { keepFamilySpace } from './earlier-versions';
 import { dropSentFiles, endAddLinks } from './add-links-end';
 import { retireWorkspaceObjects } from './retire-objects';
 import { db } from './client';
@@ -35,7 +36,13 @@ import { admissionFits, lockPool } from './pool';
 import { pgCode } from './readiness';
 import type { RequestHalves } from './record-signatures';
 import { unheldWorkspaceCondition } from './reports';
-import { endDisallowedShares, oweLinkChoices } from './family-shares';
+import {
+    endDisallowedShares,
+    oweAddLinkChoices,
+    settleDepartures,
+    oweLinkChoices,
+    type AddLinkAnswers,
+} from './family-shares';
 import {
     rootWorkIn,
     rotateNodeIn,
@@ -268,8 +275,8 @@ export type ChainRoute =
     | { kind: 'admit'; userId: string; seatLimitDefault: number }
     /* PATCH member: the target's roles, and only theirs. */
     | { kind: 'member'; userId: string }
-    /* Remove: the active target is marked left. */
-    | { kind: 'remove'; userId: string }
+    /* Remove: the active target is marked left, and what becomes of their links for adding files. */
+    | { kind: 'remove'; userId: string; addLinks?: AddLinkAnswers }
     /* A new area, listed at version 1 on the roster. */
     | { kind: 'area'; area: AreaInput }
     /* An area's key rotation, listed on the roster at the next version. */
@@ -1193,11 +1200,18 @@ async function lockAreas(tx: Tx, groupId: string) {
  * area); every share and link they granted there (a link they kept would
  * otherwise outlive them, re-sealed by every rotation); and every share
  * granted to them there (they leave the group's files, not just its keys).
- * Shares other members made to people outside the group stay. Every area
+ * Shares other members made to people outside the group stay, and so do their
+ * links that let people add files, which a manager then decides about. Every area
  * they could reach (by a grant, a self-grant or a share to them) is marked
  * due for rotation.
  */
-async function revokeAccess(tx: Tx, groupId: string, userId: string, how: 'left' | 'removed') {
+async function revokeAccess(
+    tx: Tx,
+    groupId: string,
+    userId: string,
+    how: 'left' | 'removed',
+    addLinks?: AddLinkAnswers,
+) {
     // Somebody who leaves while a manager has them paused counts as removed: nothing they know of the
     // family's links goes on for it. Asked before the pause goes with their membership.
     const owes = how === 'removed' || (await liveHold(tx, groupId, userId)) ? 'removed' : 'left';
@@ -1268,15 +1282,16 @@ async function revokeAccess(tx: Tx, groupId: string, userId: string, how: 'left'
                     isNull(driveLinks.record),
                 ),
             );
-        // One that lets people add files doesn't outlive them: they know its address, and only
-        // their devices could take in what it brought: that goes too (docs/editable-links-design.md 11).
-        const theirs = and(
-            inArray(driveAddLinks.workspaceId, areaIds),
-            eq(driveAddLinks.makerUserId, userId),
-        )!;
-        await dropSentFiles(tx, theirs);
-        await endAddLinks(tx, theirs);
         await oweLinkChoices(tx, groupId, owes);
+        // Of those that let people add files, only what they made; what was sent stays for the family.
+        await oweAddLinkChoices(
+            tx,
+            groupId,
+            userId,
+            owes,
+            how === 'left' ? 'going' : 'removal',
+            addLinks,
+        );
     }
     if (reached.size > 0)
         await tx
@@ -1700,10 +1715,12 @@ export async function appendChain(input: {
                      * someone the server no longer seals to).
                      */
                     if (dropsHolder && !succession) invalid('succession-required');
-                    if (departed.size > 0)
+                    if (departed.size > 0) {
                         await tx
                             .delete(groupDepartures)
                             .where(eq(groupDepartures.groupId, groupId));
+                        await settleDepartures(tx, groupId);
+                    }
                     head = { ...head, rosterVersion: roster.version, rosterDigest: rosterDigest! };
                     successionDue = dropsHolder;
                 }
@@ -1879,6 +1896,11 @@ async function applyRoster(
                       .for('update', { of: groupMemberships })
               ).map((row) => [row.userId, row]),
     );
+    // A manager who is paused may remove somebody and turn links off, but keeps none open (keepAddLink). Asked
+    // before the removal, which may end the pause with whoever placed it.
+    const said = route.kind === 'remove' ? route.addLinks : undefined;
+    const answers =
+        said?.keep && (await liveHold(tx, groupId, uploader)) ? { stop: said.stop } : said;
     const now = new Date();
     let dropsHolder = false;
     for (const change of changes) {
@@ -1914,6 +1936,14 @@ async function applyRoster(
                 dropsHolder ||= heldBefore;
                 // Of the family's links it is the removal it was meant to be.
                 await oweLinkChoices(tx, groupId, 'removed', { leftOnly: true });
+                await oweAddLinkChoices(
+                    tx,
+                    groupId,
+                    change.userId,
+                    'removed',
+                    'late-removal',
+                    answers,
+                );
                 continue;
             }
             if (member?.state !== 'active') membersChanged('remove-target');
@@ -1922,7 +1952,8 @@ async function applyRoster(
                 .update(groupMemberships)
                 .set({ state: 'removed', leftAt: now, updatedAt: now })
                 .where(where);
-            await revokeAccess(tx, groupId, change.userId, 'removed');
+            await keepFamilySpace(tx, groupId, change.userId);
+            await revokeAccess(tx, groupId, change.userId, 'removed', answers);
         } else if (change.status === 'active') {
             if (member?.state !== 'active') membersChanged('entry-not-member');
             if (!sameRoles(member!.roles, change.roles)) {
@@ -2140,9 +2171,15 @@ async function payerHold(tx: Tx, groupId: string, userId: string) {
  * areas): the `billing` holder or the last `members` holder may not go while
  * others remain; the last active member dissolves the group; anyone else loses
  * their access at once and is recorded as due to be marked left. Someone
- * accepted but not admitted simply withdraws.
+ * accepted but not admitted simply withdraws. `withDrive`: their own drive goes too, by the
+ * caller's hand, who has yet to lock it: nothing is written to it.
  */
-async function depart(tx: Tx, groupId: string, userId: string): Promise<LeaveResult> {
+async function depart(
+    tx: Tx,
+    groupId: string,
+    userId: string,
+    { withDrive = false } = {},
+): Promise<LeaveResult> {
     const [membership] = await tx
         .select()
         .from(groupMemberships)
@@ -2166,6 +2203,7 @@ async function depart(tx: Tx, groupId: string, userId: string): Promise<LeaveRes
     if (others.length === 0) {
         if (await billedPlan(tx, groupId)) return { status: 'billed' };
         await leave();
+        if (!withDrive) await keepFamilySpace(tx, groupId, userId);
         await revokeAccess(tx, groupId, userId, 'left');
         await tx
             .update(groups)
@@ -2181,6 +2219,7 @@ async function depart(tx: Tx, groupId: string, userId: string): Promise<LeaveRes
     const blocked = blocker(membership.roles, others);
     if (blocked) return { status: blocked };
     await leave();
+    if (!withDrive) await keepFamilySpace(tx, groupId, userId);
     await revokeAccess(tx, groupId, userId, 'left');
     await tx
         .insert(groupDepartures)
@@ -2365,7 +2404,7 @@ export async function departAllForDeletion(
          * pool, against the order uploads take them. Nothing is mis-charged without it: an
          * upload of theirs racing the deletion is deleted with the workspace.
          */
-        const result = await depart(tx, groupId, userId);
+        const result = await depart(tx, groupId, userId, { withDrive: true });
         if (
             result.status === 'organizer' ||
             result.status === 'last-holder' ||

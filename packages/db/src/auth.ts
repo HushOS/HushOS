@@ -29,6 +29,7 @@ import { isUpgradeLink } from './upgraded';
 import { departAllForDeletion } from './groups';
 import { uuids } from './kept';
 import { ownStorage, poolName, storageFigures } from './pool';
+import { besideVersions } from './version-space';
 import { pgCode } from './readiness';
 import { retireWorkspaceObjects } from './retire-objects';
 import {
@@ -1159,6 +1160,11 @@ export async function getStorageAllowance(userId: string) {
     if (!personal) return null;
     const figures = await storageFigures(db, personal.workspaceId, { lock: false });
     if (!figures) return null;
+    // As an upload is checked: with earlier versions out of its way, where they make room for it.
+    const beside = await besideVersions(db, personal.workspaceId, figures);
+    const [free, shownFree] = beside
+        ? [beside.free, beside.shown?.free]
+        : [figures.free, figures.shown?.free];
     const name = figures.pool ? await poolName(db, figures.pool.groupId) : null;
     const own = figures.pool ? await ownStorage(db, personal.workspaceId) : null;
     // A pool's exact figures never leave here (they would give away another member's usage):
@@ -1174,7 +1180,7 @@ export async function getStorageAllowance(userId: string) {
             quotaBytes: figures.allowance.toString(),
             usedBytes: figures.shown.used.toString(),
             reservedBytes: '0',
-            availableBytes: (figures.shown.free > 0n ? figures.shown.free : 0n).toString(),
+            availableBytes: (shownFree && shownFree > 0n ? shownFree : 0n).toString(),
             pool: { groupId: figures.pool.groupId, name },
             // What the person's own files may still take, as an upload begin checks it (poolFigures'
             // `free`: the others' parts in whole GiB, their own to the byte). A refused upload's 402
@@ -1182,7 +1188,7 @@ export async function getStorageAllowance(userId: string) {
             own: {
                 usedBytes: own.used.toString(),
                 allowanceBytes: own.allowance.toString(),
-                freeBytes: (figures.free > 0n ? figures.free : 0n).toString(),
+                freeBytes: (free > 0n ? free : 0n).toString(),
             },
         };
     }
@@ -1191,7 +1197,7 @@ export async function getStorageAllowance(userId: string) {
         quotaBytes: figures.allowance.toString(),
         usedBytes: figures.used.toString(),
         reservedBytes: figures.reserved.toString(),
-        availableBytes: (figures.free > 0n ? figures.free : 0n).toString(),
+        availableBytes: (free > 0n ? free : 0n).toString(),
         pool: null,
         own: null,
     };

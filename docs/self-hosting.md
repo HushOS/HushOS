@@ -1812,12 +1812,14 @@ When someone loses access to a folder, the folder and all in it get new keys. As
 
 A file has one earlier version, for 30 days. With `DRIVE_KEEP_VERSIONS_ENABLED=true` it keeps every version of the last 30 days, and then the last one of each month for a year.
 
-**Leave it off for now.** No screen shows more than one earlier version yet, and all of them count towards the space a person has: files that change often can fill a drive, and uploads are refused then.
+**Leave it off for now.** No screen shows more than one earlier version yet, and joining a family or changing to a smaller plan still counts all of them.
 
 **Once you have turned it on, go forward, not back:** leave it on, and don't go back to a release that doesn't have it.
 
 - **It needs `DRIVE_PAST_KEYS_ENABLED=true`.** The server doesn't start with this one alone. Read [Earlier versions in a key change](#earlier-versions-in-a-key-change) first.
-- **Only the web container is told.** The worker goes by what each file says of itself.
+- **Only the web container is told.** The worker goes by what each file says of itself, and by what the web container wrote down.
+- **They use only space that nothing else needs.** An upload is checked against the files alone, and the worker then deletes the versions replaced longest ago until the drive is back within its space. What is protected stays, so a drive can hold up to twice its space for a while. Plan your disks for that. At twice its space an upload waits (503, "Making room. Try again in a few minutes.") and protected versions go as well. So the worker has to run: the job is `drive.make-room`, every minute.
+- **`A drive’s storage was counted wrongly and is set right.`** in a log is an error in HushOS, not in your setup. No version was deleted by the wrong number. Please report it.
 - **What there is at most:** 1,000 earlier versions of a file. On a server with billing, 30 days is all without a plan, and with one a file's earlier versions take a tenth of the drive's space or 50 GB, whichever is less. A server without billing goes by the rules of a plan: a year, a tenth and 50 GB. The newest earlier version always stays, and so do those that are protected, such as one that somebody else saved over, for 30 days.
 - **An app that doesn't say which key a new version is under** is refused (426, "Update HushOS to save this."). Every app from 2.0.0 on says so.
 - **If it is turned off again,** files that kept more versions go on doing so. Every other file has one earlier version again.
@@ -1995,6 +1997,7 @@ Servers that run families refuse family changes from web tabs that follow older 
 - The web sends the rules it follows as a number in the `HushOS-Group-Write` header. It is bumped only when they change (`GROUP_WRITE_PROTOCOL` in `packages/groups/src/protocol.ts`).
 - So an upgrade that leaves them alone refuses no open tab, whatever the release version says.
 - A tab that sends no number counts as old. Phones aren't asked for it.
+- Once a stand-in has taken over a family, a tab from before 2.0.0 isn't sent its member lists either, since it can't read them. It gets the same answer. Phones that old are held back by `DRIVE_CLIENT_MINIMUMS`.
 - The number is built in and needs nothing set. Raise `GROUP_WRITE_CLIENT_MINIMUMS` to hold back particular client versions as well.
 
 ### One family per account
@@ -2720,10 +2723,26 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### A family's links for adding files go on without their maker (`20261229102310_add_links_family`)
+
+- With `DRIVE_ADD_LINKS_ENABLED=true`, such a link can't be made in a family's folder for now: the server asks for something no app sends yet, and says "Update HushOS to make this link." In My files nothing changes. The setting stays off unless you turn it on; leave it unset.
+- Ends the live links for adding files in families' folders, once, since nobody but whoever made one could open what it brings. There is none unless the setting was on. What was sent and waits stays, and whoever made the link takes it in as before. In My files the links stay as they are. Have the setting off while containers of the previous release still run: a link one of them makes in a family's folder in between isn't provided for.
+- From then on, when somebody leaves a family, their links for adding files stay, and so does what was sent through them. When they are removed, their links take nothing more until a manager has decided. Until now both went with them.
+- Adds five columns to `drive_sent_files` and five to `drive_add_links`, and lets `drive_add_links.maker_user_id` be empty: a trigger clears the maker's record as the account goes. `title_by`, who sealed the link's title, is filled for live links; the others are empty for every row. The foreign key to `users` and the checks of both tables are replaced.
+- It locks `users`, `drive_add_links` and `drive_sent_files` together, reads included, until it commits: milliseconds, with a row for each such link and each file on its way in to go through. It tries for them for 30 seconds. Where something still reads or writes `users`, requests that need that table wait behind each try, up to five seconds. An autovacuum of one of them is ended and starts again later. Not had by then, it fails with nothing applied. Run it again.
+- Rolling back: the schema can stay. The previous release can't list the links of a folder where the maker of one has deleted their account, and answers with an error there. There is none unless the setting was on.
+
 #### Keeping more earlier versions (`20261229101652_keep_versions`)
 
 - Adds nine columns and five indexes to `file_versions`, a trigger that refuses to have a kept version deleted without a reason, and the table `drive_version_settings`. Nothing uses them until you turn on [`DRIVE_KEEP_VERSIONS_ENABLED`](#keeping-more-earlier-versions), which is off.
 - No row is rewritten. `file_versions` is locked, reads included, and writes of `workspaces` and `groups` wait, until the migration commits: under a second with 1.3 million versions. It takes the three locks together or not at all and tries again for 30 seconds. Not had in time, the migration fails with nothing applied. Run it again.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+
+#### Earlier versions make room (`20261229120624_versions_space`)
+
+- Adds the table `drive_room`, four columns to `workspace_storage`, one to `drive_object_deletions`, and a trigger on `drive_nodes` that counts what a drive's files take without their earlier versions. Two more reasons are added to the trigger on `file_versions`.
+- Only the `workspace_storage` rows of people who left a family are rewritten. `workspace_storage` and `drive_object_deletions` are locked, reads included, and writes of `workspaces` and `drive_nodes` wait, until the migration commits. An autovacuum of one of them is ended for it. It takes the locks together or not at all and tries again for 30 seconds. Not had in time, the migration fails with nothing applied. Run it again.
+- The worker then counts each drive once, in the background. Until you turn on [`DRIVE_KEEP_VERSIONS_ENABLED`](#keeping-more-earlier-versions) nothing goes by it.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 
 #### Links for adding files end once (`20261229040710_add_links_pin`)

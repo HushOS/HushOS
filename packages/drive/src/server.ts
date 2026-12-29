@@ -94,6 +94,7 @@ import {
     DOCUMENT_KINDS,
     WORKSPACE_DOCUMENT_BYTES,
     WORKSPACE_DOCUMENT_KINDS,
+    FAMILY_DOCUMENT_KINDS,
     PERSONAL_DOCUMENT_KINDS,
     MAX_COPIES_CHECK,
     COPIES_CHECKS_PER_MINUTE,
@@ -113,9 +114,9 @@ import {
 
 export class DriveError extends Error {
     constructor(
-        readonly code: DriveErrorCode,
+        readonly code: DriveErrorCode | 'unavailable',
         message: string,
-        readonly status: 400 | 402 | 403 | 404 | 409 | 410 | 413 | 426 | 429 = 400,
+        readonly status: 400 | 402 | 403 | 404 | 409 | 410 | 413 | 423 | 426 | 429 | 503 = 400,
         readonly data?: unknown,
     ) {
         super(message);
@@ -371,7 +372,7 @@ export function decodeEnvelope(value: string, exact?: number, max?: number) {
         throw new DriveError('invalid', 'Invalid envelope.');
     return bytes;
 }
-const keyEnvelope = (value: string) => decodeEnvelope(value, KEY_ENVELOPE_BYTES);
+export const keyEnvelope = (value: string) => decodeEnvelope(value, KEY_ENVELOPE_BYTES);
 /*
  * An account's signature over a record, in version 1 or 2 (@hushos/crypto/record-signature); the repository
  * checks it against the writer's keys, and that it is of the version those keys sign.
@@ -662,6 +663,8 @@ export const frozen = () =>
 export const notFound = () => new DriveError('not-found', 'This item no longer exists.', 404);
 export const rotating = () =>
     new DriveError('rotating', 'This folder is being updated. Try again in a moment.', 409);
+export const folderOwedKeys = () =>
+    new DriveError('folder-owed-keys', 'This folder is being updated. Try again in a moment.', 409);
 /* Sharing is not offered in family folders (docs/groups-design.md 3.4); the repository refuses it. */
 export const familySharing = () =>
     new DriveError(
@@ -1324,12 +1327,23 @@ export async function purgeNode(userId: string, workspaceId: string, nodeId: str
  * there is no room, so a refusal does not tell them how full the owner's
  * drive is.
  */
-async function overQuota(userId: string, workspaceId: string, free: bigint, message: string) {
+async function overQuota(userId: string, workspaceId: string, free: bigint) {
     const data = (await driveRepository.isMember(userId, workspaceId))
         ? { freeBytes: free.toString() }
         : undefined;
-    return new DriveError('over-quota', message, 402, data);
+    return new DriveError('over-quota', NOT_ENOUGH, 402, data);
 }
+// Clients read "Not enough storage" in this sentence (Android): keep it.
+const NOT_ENOUGH = 'Not enough storage. Free some up or upgrade your plan.';
+
+/*
+ * The drive holds twice its space for now, most of it earlier versions, and the worker is clearing them. Every app
+ * asks again by itself after a 503, and after as long as it is told to wait.
+ */
+const makingRoom = () =>
+    new DriveError('unavailable', 'Making room. Try again in a few minutes.', 503, {
+        retryInSeconds: 60,
+    });
 
 export const unavailable = () =>
     new DriveError('conflict', 'This file’s data couldn’t be found on the server.', 409);
@@ -1340,11 +1354,12 @@ export const unavailable = () =>
  * whole and on its own. What is taken in from a link (take-in.ts) isn't asked: that is one version of a new file.
  */
 type NamesKey = { keyId?: string };
+export const givenKeyName = (input: NamesKey) => (input.keyId ? keyName(input.keyId) : null);
 const namedKey = (input: NamesKey) => {
-    if (input.keyId) return keyName(input.keyId);
-    if (versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED)
+    const name = givenKeyName(input);
+    if (!name && versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED)
         throw new DriveError('unsupported', 'Update HushOS to save this.', 426);
-    return null;
+    return name;
 };
 
 export type CopyInput = NamesKey &
@@ -1401,13 +1416,9 @@ export async function copyNode(
         case 'invalid':
             throw new DriveError('invalid', 'The envelope does not match how this file is stored.');
         case 'over-quota':
-            throw await overQuota(
-                userId,
-                workspaceId,
-                result.free,
-                // Clients read "Not enough storage" in this sentence (Android): keep it.
-                'Not enough storage. Free some up or upgrade your plan.',
-            );
+            throw await overQuota(userId, workspaceId, result.free);
+        case 'making-room':
+            throw makingRoom();
         case 'not-found':
             throw notFound();
         case 'trashed':
@@ -1516,6 +1527,7 @@ const restoreVersionRefusals = {
         new DriveError('invalid', 'The envelope does not match how this file is stored.'),
     'bad-signature': () => badSignature(),
     conflict: () => new DriveError('conflict', 'This version already exists.', 409),
+    'over-quota': () => new DriveError('over-quota', NOT_ENOUGH, 402),
 };
 type Restored = Awaited<ReturnType<typeof restoreRepository.restoreAsNew>>;
 /*
@@ -1611,6 +1623,8 @@ export async function restoreVersion(userId: string, workspaceId: string, versio
             throw trashed();
         case 'not-superseded':
             throw new DriveError('conflict', 'This is already the current version.', 409);
+        case 'over-quota':
+            throw new DriveError('over-quota', NOT_ENOUGH, 402);
         case 'outdated':
             throw new DriveError('unsupported', 'Update HushOS to restore this version.', 426);
         case 'unavailable':
@@ -2041,12 +2055,18 @@ function documentKind(kind: string) {
 const unknownDocumentKind = () =>
     new DriveError('invalid', 'This server does not keep that kind of document.');
 /*
- * A kind any workspace may hold: one a shipped client writes (DOCUMENT_KINDS). A family folder's key
- * change carries only these; a personal drive takes PERSONAL_DOCUMENT_KINDS too.
+ * A kind some workspace may hold: one a shipped client writes (DOCUMENT_KINDS), in a personal drive
+ * PERSONAL_DOCUMENT_KINDS too, and in a family's folder FAMILY_DOCUMENT_KINDS, while this server has what
+ * they are for.
  */
 function writableDocumentKind(kind: string) {
-    if (!DOCUMENT_KINDS.includes(documentKind(kind))) throw unknownDocumentKind();
-    return kind;
+    const familyOnly = FAMILY_DOCUMENT_KINDS.includes(documentKind(kind));
+    const personalOnly = PERSONAL_DOCUMENT_KINDS.includes(kind);
+    const kept = familyOnly
+        ? storageEnv.DRIVE_ADD_LINKS_ENABLED
+        : personalOnly || DOCUMENT_KINDS.includes(kind);
+    if (!kept) throw unknownDocumentKind();
+    return { kind, familyOnly, personalOnly };
 }
 export async function workspaceDocument(userId: string, workspaceId: string, kind: string) {
     await requireMember(userId, workspaceId);
@@ -2061,11 +2081,9 @@ export async function putWorkspaceDocument(
     input: { version: number; envelope: string; keyVersion?: number },
 ) {
     await requireMember(userId, workspaceId);
-    const personalOnly = PERSONAL_DOCUMENT_KINDS.includes(kind);
     const result = await driveRepository.putWorkspaceDocument({
         workspaceId,
-        kind: personalOnly ? kind : writableDocumentKind(kind),
-        personalOnly,
+        ...writableDocumentKind(kind),
         version: input.version,
         envelope: documentEnvelope(input.envelope),
         writer: userId,
@@ -2082,7 +2100,7 @@ export function documentRefused(
         { status: 'ok' }
     >,
 ) {
-    if (result.status === 'personal-only') return unknownDocumentKind();
+    if (result.status === 'not-kept-here') return unknownDocumentKind();
     if (result.status === 'key-changed')
         return new DriveError(
             'key-changed',
@@ -2430,13 +2448,9 @@ async function reserveUpload(input: driveRepository.UploadBegin) {
     if (result.status !== 'ok') {
         switch (result.status) {
             case 'over-quota':
-                throw await overQuota(
-                    userId,
-                    workspaceId,
-                    result.free,
-                    // Clients read "Not enough storage" in this sentence (Android): keep it.
-                    'Not enough storage. Free some up or upgrade your plan.',
-                );
+                throw await overQuota(userId, workspaceId, result.free);
+            case 'making-room':
+                throw makingRoom();
             case 'not-found':
                 throw notFound();
             case 'forbidden':
@@ -4632,7 +4646,8 @@ function rekeyInput(rekey: RekeyWire | null | undefined) {
  * A workspace document sealed again under a group area's new key, decoded as
  * a document write decodes it (a kind the server keeps, and its envelope
  * padded and within the document cap): what a roster's area rotation carries
- * per document.
+ * per document. Every kind a family's folder may hold, whatever this server has
+ * switched off since: one it holds and a key change couldn't bring would stop it.
  */
 export function rotatedDocumentInput(document: {
     kind: string;
@@ -4641,8 +4656,10 @@ export function rotatedDocumentInput(document: {
 }) {
     if (!Number.isSafeInteger(document.version) || document.version < 1)
         throw new DriveError('invalid', 'Invalid document version.');
+    if (![...DOCUMENT_KINDS, ...FAMILY_DOCUMENT_KINDS].includes(documentKind(document.kind)))
+        throw unknownDocumentKind();
     return {
-        kind: writableDocumentKind(document.kind),
+        kind: document.kind,
         version: document.version,
         envelope: documentEnvelope(document.envelope),
     };

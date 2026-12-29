@@ -17,6 +17,7 @@ import { endedRows } from '@/components/drive/sharing/add-link-words';
 import * as addFiles from '../../../../../packages/crypto/src/drive/add-files';
 import type { driveRepository, openAddTicket } from '@hushos/db';
 import type * as dbHelpers from '../../../../../packages/db/test/helpers';
+import type * as familyFixture from '../../../../../packages/db/test/sharing-family';
 import type * as signedWrites from '../../../../../packages/db/test/signed';
 import { loadEdge, type Edge, type Reply } from '@/test/auth-edge.server';
 
@@ -51,6 +52,7 @@ let drive: typeof driveRepository;
 let openTicket: typeof openAddTicket;
 let helpers: typeof dbHelpers;
 let signed: typeof signedWrites;
+let families: typeof familyFixture;
 
 beforeAll(async () => {
     edge = await loadEdge({ NOTIFICATIONS_ENABLED: 'true', PUSH_RELAY_URL: RELAY });
@@ -58,6 +60,7 @@ beforeAll(async () => {
     ({ driveRepository: drive, openAddTicket: openTicket } = await import('@hushos/db'));
     helpers = await import('../../../../../packages/db/test/helpers');
     signed = await import('../../../../../packages/db/test/signed');
+    families = await import('../../../../../packages/db/test/sharing-family');
 });
 beforeEach(async () => {
     await edge.resetDatabase();
@@ -95,10 +98,14 @@ async function someone() {
         },
     });
     if (root.status !== 'created') throw new Error(root.status);
-    const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: object) =>
-        edge.call(method, path, body, { cookie, api: '/api/drive', headers });
+    const call = (
+        method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
+        path: string,
+        body?: object,
+    ) => edge.call(method, path, body, { cookie, api: '/api/drive', headers });
     return {
         userId: who.userId,
+        email: who.email,
         workspaceId,
         folder: root.root.id,
         folderKeyEpoch: root.root.keyEpoch,
@@ -145,7 +152,7 @@ async function sealed(
         },
     };
 }
-async function madeBy(who: Person, over: object = {}) {
+async function madeBy(who: Person, over: object = {}, password: string | null = PASSWORD) {
     const { id, seed: linkIdSeed } = await newId('link', who.workspaceId);
     const link = {
         ...addFiles.generateAddFilesSeed(),
@@ -154,7 +161,7 @@ async function madeBy(who: Person, over: object = {}) {
         pin: await addFiles.addFilesPin(id, null),
     };
     const settingsKey = new Uint8Array(randomBytes(32));
-    const { secret, fields } = await sealed(who, link, settingsKey, 1, PASSWORD, 'Holiday photos');
+    const { secret, fields } = await sealed(who, link, settingsKey, 1, password, 'Holiday photos');
     const reply = await who.call('POST', `/nodes/${who.folder}/add-links`, {
         workspaceId: who.workspaceId,
         linkId: id,
@@ -165,7 +172,7 @@ async function madeBy(who: Person, over: object = {}) {
         expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
         ...over,
     });
-    return { link, settingsKey, secret, token: b64(link.token), reply };
+    return { link, settingsKey, secret, password, token: b64(link.token), reply };
 }
 
 /* A stranger's page: no session, the token in its header. */
@@ -293,11 +300,11 @@ test('a stranger reports the page with its title as the server has it, and nothi
 /* A file of 1 MB sent through the link by a stranger who has the password. */
 async function sentThrough(
     who: Person,
-    { link, secret, token }: Awaited<ReturnType<typeof madeBy>>,
+    { link, secret, token, password }: Awaited<ReturnType<typeof madeBy>>,
     dropId = randomUUID(),
 ) {
     const visitors = visitor(token);
-    const opened = await page(await visitors.open(), secret, PASSWORD);
+    const opened = await page(await visitors.open(), secret, password);
     const { ticket } = (await visitors.visit(opened.pass)).body;
     const object = await newId('object', who.workspaceId);
     const ctx = {
@@ -382,11 +389,18 @@ async function openedBy(who: Person, settingsKey: Uint8Array) {
 }
 
 /* One of them as its maker's device asks for it: sealed anew under a key of the folder, and signed. */
-async function sealedFor(who: Person, { file, record, details }: any) {
-    const [node, version] = [
-        await newId('node', who.workspaceId),
-        await newId('version', who.workspaceId),
-    ];
+async function sealedFor(
+    who: Person,
+    { file, record, details }: any,
+    /* The file it already is, whose ids it keeps. */
+    as?: { node: { id: string; idSeed: string }; versionId: string; versionIdSeed: string },
+) {
+    const [node, version] = as
+        ? [
+              { id: as.node.id, seed: as.node.idSeed },
+              { id: as.versionId, seed: as.versionIdSeed },
+          ]
+        : [await newId('node', who.workspaceId), await newId('version', who.workspaceId)];
     const { workspaceId } = who;
     const at = { workspaceId, nodeId: node.id };
     const keyEpoch = (await drive.allocateKeyEpochs(workspaceId, 1))!.from;
@@ -843,6 +857,10 @@ test('it has an end date, a year away at most, when it is made and whenever that
         });
         expect(changed.status, `changed: ${expiresAt}`).toBe(status);
     }
+    const nothing = { workspaceId: who.workspaceId, generation: 1 };
+    expect((await who.call('PATCH', `/add-links/${link.id}`, nothing)).body).toMatchObject({
+        code: 'invalid',
+    });
 });
 
 test('it takes 100 MB of space or more, or no limit', async () => {
@@ -876,4 +894,316 @@ test('one address, and one link, can only be asked for so much a minute', async 
     expect(await ask(second.token, 1)).toEqual([429]);
     edge.state.address = '203.0.113.3';
     expect(await ask(second.token, 1)).toEqual([200]);
+});
+
+/* A manager, a plain member and somebody outside, the first two in one family's folder. */
+async function relatives() {
+    const [manager, member, outsider] = [await someone(), await someone(), await someone()];
+    const f = await families.familyOf('everyone', { people: [manager, member, outsider] });
+    const there = {
+        workspaceId: f.areaId,
+        folder: f.root.id,
+        folderKeyEpoch: f.root.keyEpoch,
+        folderKey: generateKey(),
+    };
+    return { f, manager: { ...manager, ...there }, member: { ...member, ...there }, outsider };
+}
+const documentOver = (over: number) => ({
+    over,
+    envelope: b64(randomBytes(1064)),
+    workspaceKeyVersion: 1,
+});
+/* What waits for a member, whoever's link brought it, opened with what the folder's document would hold. */
+async function openedWith(who: Person, link: { id: string; seed: Uint8Array }) {
+    const { status, body } = await who.call('GET', '/add-links/waiting?everyone=1');
+    expect(status).toBe(200);
+    const keys = await addFiles.addFilesKeys(link.seed, link.id);
+    const opened = await Promise.all(
+        body.files.map(async (file: any) => ({
+            file,
+            ...(await addFiles.openDrop(
+                { keyEnvelope: bytes(file.keyEnvelope), bodyEnvelope: bytes(file.body) },
+                keys,
+                {
+                    workspaceId: who.workspaceId,
+                    linkId: link.id,
+                    dropId: file.id,
+                    objectId: file.objectId,
+                },
+            )),
+        })),
+    );
+    return { links: body.links, opened };
+}
+
+/* Without a password: stretching one takes seconds, and nothing here is about it. */
+const inFamily = (who: Person, over: object = {}) => madeBy(who, over, null);
+
+test('in a family’s folder a link goes with its document, and what it brings is any member’s to take in', async () => {
+    const { f, manager, member } = await relatives();
+    const bare = await inFamily(member);
+    expect(bare.reply).toMatchObject({
+        status: 409,
+        body: { code: 'unsupported', message: 'Update HushOS to make this link.' },
+    });
+    const document = documentOver(0);
+    const made = await inFamily(member, { document });
+    expect(made.reply).toMatchObject({
+        status: 200,
+        body: { document: { version: 1, envelope: document.envelope } },
+    });
+    // Another device's, from before that one: it is told what there is now.
+    expect((await inFamily(manager, { document: documentOver(0) })).reply).toMatchObject({
+        status: 409,
+        body: { code: 'stale', data: { document: { version: 1 } } },
+    });
+    const { ctx, details } = await sentThrough(member, made);
+    expect((await manager.call('GET', '/add-links/waiting')).body).toMatchObject({ files: [] });
+    const { links, opened } = await openedWith(manager, made.link);
+    expect(links).toEqual([
+        {
+            id: made.link.id,
+            workspaceId: f.areaId,
+            nodeId: f.root.id,
+            madeById: member.userId,
+            ended: false,
+            path: [f.root.id],
+            trashed: [],
+        },
+    ]);
+    expect(opened).toMatchObject([{ details, file: { id: ctx.dropId } }]);
+
+    const audience = b64(drive.audienceDigest([`family:${f.groupId}`]));
+    const keyId = b64(randomBytes(16));
+    const { asked } = await sealedFor(manager, opened[0]);
+    const taking = async (file: object) => {
+        const { status, body } = await manager.call('POST', '/add-links/waiting/take-in', {
+            workspaceId: f.areaId,
+            readBack: true,
+            files: [{ ...asked, audience, keyId, ...file }],
+        });
+        expect(status, JSON.stringify(body)).toBe(200);
+        return body.results[0];
+    };
+    const first = await taking({});
+    expect(first).toMatchObject({ status: 'taken', node: { id: asked.node.id } });
+    const { fileVersions, driveSentFiles } = edge.schema;
+    const [version] = await edge.db.select().from(fileVersions);
+    expect(b64(version!.keyId!)).toBe(keyId);
+
+    // Nobody has said that it opens: after a while each member's device is given it again.
+    expect((await openedWith(member, made.link)).opened).toEqual([]);
+    await edge.db.update(driveSentFiles).set({ takenAt: new Date(Date.now() - 11 * 60_000) });
+    const again = (await openedWith(member, made.link)).opened;
+    expect(again).toMatchObject([
+        {
+            file: {
+                taken: {
+                    nodeId: asked.node.id,
+                    versionId: asked.versionId,
+                    takenSeq: first.takenSeq,
+                },
+            },
+        },
+    ]);
+    // It doesn't, say: sealed anew over the key that was read, under the ids it has.
+    const anew = (await sealedFor(manager, opened[0], asked)).asked;
+    const mends = asked.node.keyEnvelope;
+    const second = await taking({ ...anew, audience, mends });
+    expect(second).toMatchObject({
+        status: 'taken',
+        node: { keyEnvelope: anew.node.keyEnvelope },
+    });
+    const { dropId: id, objectId } = ctx;
+    const close = async (who: Person, { takenSeq }: { takenSeq: number }) =>
+        (
+            await who.call('POST', '/add-links/waiting/close', {
+                workspaceId: f.areaId,
+                files: [{ linkId: made.link.id, id, objectId, takenSeq }],
+            })
+        ).body;
+    // The first device's word comes late: it is about a file that is sealed anew by now.
+    expect(await close(manager, first)).toEqual({ closed: 0 });
+    expect(await close(member, second)).toEqual({ closed: 1 });
+    expect(await close(manager, second)).toEqual({ closed: 0 });
+});
+
+test('a family’s manager answers for the link of a member who went, and its page says it is shut meanwhile', async () => {
+    const { f, manager, member, outsider } = await relatives();
+    const [one, two] = [
+        await inFamily(member, { document: documentOver(0) }),
+        await inFamily(member, { document: documentOver(1) }),
+    ];
+    // The manager's new password, without a record: the maker is told which one theirs is of.
+    const { makerRecord: _, ...seal } = (
+        await sealed(manager, two.link, two.settingsKey, 2, 'another password', 'Photos')
+    ).fields;
+    const changed = await manager.call('PATCH', `/add-links/${two.link.id}`, {
+        workspaceId: f.areaId,
+        generation: 1,
+        seal,
+    });
+    expect(changed).toMatchObject({
+        status: 200,
+        body: { link: { maker: null, manage: { generation: 2, title: seal.title } } },
+    });
+    const list = `/nodes/${f.root.id}/add-links?workspaceId=${f.areaId}`;
+    expect((await member.call('GET', list)).body.links[1].maker).toMatchObject({
+        generation: 2,
+        recordGeneration: 1,
+    });
+
+    const seen = await page(await visitor(one.token).open(), one.secret, one.password);
+    const { ticket } = (await visitor(one.token).visit(seen.pass)).body;
+    await f.next([{ name: 'sharing', value: 'everyone' }], { left: 'removed' });
+    const shut = {
+        status: 423,
+        body: { code: 'held', message: 'This link isn’t taking files right now.' },
+    };
+    expect(await visitor(one.token).open()).toMatchObject(shut);
+    expect(await visitor(one.token).visit(seen.pass)).toMatchObject(shut);
+    expect(
+        await visitor(one.token).send('POST', `/${randomUUID()}/parts`, {
+            ticket,
+            from: 1,
+            count: 1,
+        }),
+    ).toMatchObject(shut);
+
+    const all = `/workspaces/${f.areaId}/add-links`;
+    const listed = async (who: Person = manager) => (await who.call('GET', all)).body;
+    const { links, ended } = await listed();
+    expect(ended).toEqual([]);
+    expect(links).toMatchObject([
+        { id: one.link.id, choice: { after: 'removed' }, maker: null, manage: { generation: 1 } },
+        { id: two.link.id, choice: { after: 'removed' } },
+    ]);
+    for (const who of [member, outsider]) expect((await who.call('GET', all)).status).toBe(404);
+    const keep = (who: Person, since: string) =>
+        who.call('POST', `/add-links/${one.link.id}/keep`, { workspaceId: f.areaId, since });
+    expect((await keep(manager, '2026-12-01T00:00:00.000Z')).status).toBe(409);
+    expect((await keep(member, links[0].choice.since)).status).toBe(404);
+    const kept = await keep(manager, links[0].choice.since);
+    expect(kept.status).toBe(200);
+    expect(kept.body.link).not.toHaveProperty('choice');
+    expect((await visitor(one.token).open()).status).toBe(200);
+
+    // The second's entry isn't in the document the manager's device read.
+    const lost = (documentVersion: number) =>
+        manager.call('POST', `/add-links/${two.link.id}/lost`, {
+            workspaceId: f.areaId,
+            documentVersion,
+        });
+    expect((await lost(1)).status).toBe(409);
+    expect((await lost(2)).body).toMatchObject({ link: { choice: { after: 'lost' } } });
+    const replace = () => inFamily(manager, { document: documentOver(2), replaces: two.link.id });
+    expect((await replace()).reply).toMatchObject({
+        status: 409,
+        body: {
+            code: 'folder-owed-keys',
+            message: 'This folder is being updated. Try again in a moment.',
+        },
+    });
+    // The new keys that the removal made due.
+    await edge.db.execute(`update workspaces set rotation_due_at = null where id = '${f.areaId}'`);
+    const replaced = await replace();
+    expect(replaced.reply.status).toBe(200);
+    expect((await listed()).links.map(({ id }: any) => id)).toEqual([
+        one.link.id,
+        replaced.link.id,
+    ]);
+});
+
+test('links whose makers’ accounts are gone name nobody, and nobody as the same person', async () => {
+    const { f, manager, member } = await relatives();
+    const made = [
+        await inFamily(member, { document: documentOver(0) }),
+        await inFamily(member, { document: documentOver(1) }),
+    ];
+    await sentThrough(member, made[0]!);
+    await edge.db.execute(`delete from users where id = '${member.userId}'`);
+    const { links } = (await manager.call('GET', `/workspaces/${f.areaId}/add-links`)).body;
+    const makers = links.map(({ madeById }: any) => madeById);
+    const { opened, links: waiting } = await openedWith(manager, made[0]!.link);
+    expect(opened).toHaveLength(1);
+    expect(waiting[0].madeById).toBe(makers[0]);
+    expect(new Set(makers).size).toBe(2);
+    const people = (await edge.db.select().from(edge.schema.users)).map(({ id }) => id);
+    for (const id of [...makers, ...makers.map(() => member.userId)])
+        expect(people).not.toContain(id);
+    expect(makers).not.toContain(member.userId);
+
+    // Its page is still there to be reported, by somebody who isn't signed in as well.
+    const operator = await helpers.createTestAccount();
+    await helpers.createTestIdentity(operator.userId);
+    await helpers.setTestAdmin(operator.userId);
+    const opens = await visitor(made[0]!.token).open();
+    const seen = await page(opens, made[0]!.secret, null);
+    const { ticket } = (await visitor(made[0]!.token).visit(seen.pass)).body;
+    const { id, seed } = await newId('report', f.areaId);
+    const reported = await visitor(made[0]!.token).report({
+        id,
+        reportIdSeed: seed,
+        ticket,
+        title: opens.body.link.title,
+        category: 'malware',
+        reason: 'It asks for passports.',
+        reporterEmail: null,
+        keys: [{ operatorUserId: operator.userId, keyEnvelope: b64(randomBytes(1224)) }],
+    });
+    expect(reported.status).toBe(200);
+    const [report] = await edge.db.select().from(edge.schema.driveReports);
+    expect(report).toMatchObject({ linkId: made[0]!.link.id, uploaderUserId: null });
+});
+
+test('a page whose title a manager changed is reported as that manager’s, by its maker too', async () => {
+    const { f, manager, member } = await relatives();
+    const made = await inFamily(member, { document: documentOver(0) });
+    const title = b64(randomBytes(442));
+    const changed = await manager.call('PATCH', `/add-links/${made.link.id}`, {
+        workspaceId: f.areaId,
+        generation: 1,
+        title,
+    });
+    expect(changed.status).toBe(200);
+    const operator = await helpers.createTestAccount();
+    await helpers.createTestIdentity(operator.userId);
+    await helpers.setTestAdmin(operator.userId);
+    const visitors = visitor(made.token);
+    const { pass } = await page(await visitors.open(), made.secret, null);
+    const { ticket } = (await visitors.visit(pass)).body;
+    const report = async (who: Person) => {
+        const { id, seed } = await newId('report', f.areaId);
+        const body = {
+            id,
+            reportIdSeed: seed,
+            ticket,
+            title,
+            category: 'malware',
+            reason: 'It asks for passports.',
+            reporterEmail: null,
+            keys: [{ operatorUserId: operator.userId, keyEnvelope: b64(randomBytes(1224)) }],
+        };
+        return visitors.report(body, who.cookie);
+    };
+    expect((await report(manager)).status).toBe(409);
+    expect((await report(member)).status).toBe(200);
+    const rows = await edge.db.select().from(edge.schema.driveReports);
+    expect(rows).toMatchObject([{ uploaderUserId: manager.userId }]);
+});
+
+test('a family’s document of links is written only in a family’s folder', async () => {
+    const { f, manager } = await relatives();
+    const own = await someone();
+    const put = (who: Person, workspaceId: string) =>
+        who.call('PUT', `/workspaces/${workspaceId}/documents/add-links`, {
+            version: 0,
+            envelope: b64(randomBytes(1064)),
+            keyVersion: 1,
+        });
+    expect((await put(own, own.workspaceId)).status).toBe(400);
+    expect(await put(manager, f.areaId)).toMatchObject({
+        status: 200,
+        body: { document: { kind: 'add-links', version: 1 } },
+    });
 });

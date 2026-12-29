@@ -24,8 +24,8 @@ import { objectKey, primaryStore } from './storage';
  * 7). Whoever sends has no account. They show the link's token and the ticket of their visit
  * (add-links.ts), and both are asked again in the transaction that acts (@hushos/db, sent-files.ts).
  *
- * What is sent makes no item in the drive: it waits, sealed, until one of the maker's devices takes
- * it in.
+ * What is sent makes no item in the drive: it waits, sealed, until a device of whoever holds the drive
+ * takes it in (take-in.ts).
  */
 
 const HOUR = 60 * 60_000;
@@ -40,6 +40,9 @@ export const FAILED_PER_ADDRESS = 120;
 
 export const linkChanged = () =>
     new DriveError('forbidden', 'This link’s password has changed. Open the link again.', 403);
+/* A status of its own: a page takes 403 for another password, and begins anew on 409. */
+export const linkHeld = () =>
+    new DriveError('held', 'This link isn’t taking files right now.', 423);
 const noRoom = () => new DriveError('over-quota', 'There’s no more room here.', 402);
 const idTaken = () => new DriveError('conflict', 'An upload with this id already exists.', 409);
 const noUpload = () => new DriveError('not-found', 'This upload no longer exists.', 404);
@@ -100,19 +103,21 @@ async function countStart({ visitId, linkId }: { visitId: string; linkId: string
 /* What stops a visit, whatever it asks. */
 export function requireOpen(status: string) {
     if (status === 'gone') throw linkGone();
+    if (status === 'held') throw linkHeld();
     if (status === 'changed') throw linkChanged();
 }
 
 /*
  * One the visit began already, asked for again because the answer was lost: it goes on with that, whatever
  * room or tries are left, since it is counted. Another file under the same id is refused, and so is
- * the same one sealed another way: its parts wouldn't open under what is kept here.
+ * the same one sealed another way: its parts wouldn't open under what is kept here. And so is one whose link
+ * was shut meanwhile, which can't land any more: the page starts that file over.
  */
 async function goOn(
     row: sentFilesRepository.SentFileRow,
     asked: Pick<sentFilesRepository.BeginSentFile, 'id' | 'object' | 'keyEnvelope' | 'body'>,
 ) {
-    const { multipartId, expiresAt, status } = row;
+    const { multipartId, expiresAt, status, shutAt } = row;
     const { object } = asked;
     if (
         row.objectId !== object.id ||
@@ -122,6 +127,7 @@ async function goOn(
         !row.keyEnvelope.equals(asked.keyEnvelope) ||
         !row.body.equals(asked.body) ||
         status !== 'open' ||
+        shutAt ||
         !multipartId ||
         !expiresAt
     )
@@ -233,8 +239,9 @@ export async function sentFilePartUrls(
     const found = await sentFilesRepository.getSentFile(visit, input.id);
     requireOpen(found.status);
     if (found.status !== 'ok') throw noUpload();
-    const { multipartId, status, expiresAt, ...row } = found.row;
-    if (status !== 'open' || !multipartId || expiresAt!.getTime() <= Date.now()) throw noUpload();
+    const { multipartId, status, expiresAt, shutAt, ...row } = found.row;
+    if (status !== 'open' || shutAt || !multipartId || expiresAt!.getTime() <= Date.now())
+        throw noUpload();
     if (input.from < 1 || input.from > row.chunkCount)
         throw new DriveError('invalid', 'Invalid part range.');
     return partUrls(
@@ -245,7 +252,7 @@ export async function sentFilePartUrls(
 }
 
 /*
- * All its parts are there: the store puts them together, and it waits for the maker. The link is
+ * All its parts are there: the store puts them together, and it waits to be taken in. The link is
  * asked before that and after, so nothing lands through one that stopped meanwhile.
  */
 export async function completeSentFile(
@@ -261,7 +268,7 @@ export async function completeSentFile(
     const visit = await visiting(token, address, input.ticket);
     const started = await sentFilesRepository.startReceiving(visit, input.id);
     requireOpen(started.status);
-    // Asked again, the answer lost, after the maker's device took it in: received, or it is sent twice.
+    // Asked again, the answer lost, after a device took it in: received, or it is sent twice.
     if (
         started.status === 'not-found' &&
         (await sentFilesRepository.wasTakenIn(visit, input.objectId))
@@ -269,7 +276,7 @@ export async function completeSentFile(
         return { received: true };
     if (started.status !== 'ok') throw noUpload();
     const { row } = started;
-    if (row.status === 'waiting') return { received: true };
+    if (row.status === 'waiting' || row.status === 'taken') return { received: true };
     if (
         input.parts.length !== row.chunkCount ||
         new Set(input.parts.map((part) => part.partNumber)).size !== row.chunkCount

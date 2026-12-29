@@ -2,11 +2,12 @@ import type { CryptoResults } from '@hushos/crypto';
 import { createDeviceReader } from '@hushos/drive/device-reader';
 import { deviceSession, holdSession } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
-import { dropDeviceSpace, keepDeviceSpace, onSpacesClosed } from '@/lib/drive/drive';
+import { dropDeviceSpace, keepDeviceSpace } from '@/lib/drive/drive';
 import { FAMILY_BEING_CHECKED } from '@/lib/drive/space-registry';
-import { familyJudged, forgetJudged, onFamilySynced } from '@/lib/families/families-keys';
+import { familyJudged, onFamilySynced } from '@/lib/families/families-keys';
 import { deviceFamily, showDeviceFamily } from '@/lib/families/device-family-state';
 import { groupContext } from '@/lib/groups/client';
+import { closesFamily } from '@/lib/groups/refused';
 import type { GroupContext } from '@/lib/groups/context';
 import { drawable } from '@/lib/groups/kept-state';
 import { confirmedRows } from '@/lib/groups/store';
@@ -101,12 +102,11 @@ function close(rpc: Rpc, groupId: string, workspaceId?: string) {
     void (async () => rpc('groupCloseDevice', { groupId, workspaceId }))().catch(() => {});
 }
 
-onSpacesClosed(forgetJudged);
 onFamilySynced((groupId, result) => {
     const shown = deviceFamily();
     if (!shown || shown.groupId !== groupId) return;
     // No answer: nothing is known to have changed.
-    if (result.status === 'failed' && !result.refused) return;
+    if (result.status === 'failed' && !closesFamily(result)) return;
     for (const { workspaceId } of shown.folders)
         if (
             result.status !== 'accepted' ||

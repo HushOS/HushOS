@@ -1,19 +1,25 @@
 import {
     groupIntegrityOf,
     groupRekeyedIntegrityOf,
+    groupVersionTwoIntegrity,
     groupWriterTrust,
     pastKeySigner,
     type GroupIntegrity,
     type GroupReading,
     type GroupWriterTrust,
+    type Vouched,
 } from './group-trust';
+import { groupKeptIntegrity, isKeptInVersion2, type NamedPerson } from './kept-records';
+import { edHalf, isLonger, type ProofOf } from '../drive/row-verdict';
+import type { SignedRecord } from '../drive/signed-records';
+import { keysOfPin, type PersonKeys } from '../trust/writer-keys';
 import { listSignerOf, type ListSigner } from '../drive/history';
+import { CryptoError } from '../primitives/errors';
 import { decode } from '../primitives/keys';
 import type { GroupWriter, RecordJudge } from './session-groups';
 import {
     integrityOf,
     resealForm,
-    type Integrity,
     type RekeyedRecord,
     type StatementForms,
     type TrustedSigner,
@@ -42,6 +48,10 @@ export type VerdictInput = {
     areas: Record<string, number>;
     /* The session's succession-link verifications (groupWriterTrust's `verified`). */
     verified?: Map<string, boolean>;
+    /* This account's identities, for its own version 2 records. */
+    own?: PersonKeys;
+    /* The lattice halves at hand. None is at hand by itself: a version 2 record is unchecked without. */
+    proofOf?: ProofOf;
 };
 
 /*
@@ -50,7 +60,8 @@ export type VerdictInput = {
  * roster does not speak. A check that throws is `unchecked`.
  */
 export function recordVerdicts(input: VerdictInput) {
-    const { groupId, workspaceId, reading, writers, trusted, areas, verified } = input;
+    const { groupId, workspaceId, reading, writers, trusted, areas, verified, own } = input;
+    const { proofOf = () => null } = input;
     const me = input.me.toLowerCase();
     const byId = new Map(writers.map((writer) => [writer.userId.toLowerCase(), writer]));
     const trust = new Map<string, Promise<GroupWriterTrust | null>>();
@@ -65,6 +76,7 @@ export function recordVerdicts(input: VerdictInput) {
                 workspaceId,
                 writerUserId: userId,
                 pinned: writer?.pinned ?? null,
+                onlyVersion2: trusted.get(userId)?.onlyVersion2,
                 served: writer?.served ?? null,
                 links: writer?.links ?? null,
                 gone: writer?.gone,
@@ -86,6 +98,35 @@ export function recordVerdicts(input: VerdictInput) {
             personal: trusted.get(id) ?? null,
         };
     };
+    /* This account as itself, anybody else by this person's own pin of them; null for nobody pinned. */
+    const ownWordFor = async (id: string): Promise<Vouched | null> => {
+        const signer = trusted.get(id);
+        if (!signer) return null;
+        if (id === me) return { signer, keys: own ?? null };
+        const writer = byId.get(id);
+        const pin = writer?.personal?.pin;
+        const served = {
+            mlDsaPublicKey: writer?.served?.mlDsaPublicKey ?? null,
+            links: writer?.links ?? [],
+        };
+        return { signer, keys: pin ? await keysOfPin(id, pin, served) : null };
+    };
+    /*
+     * Whoever a version 2 signature names, as the family has them, or, outside its word, as this person does. The
+     * latter checks links again: only where it counts, and once for all of somebody's records.
+     */
+    const pinnedKeys = new Map<string, Promise<Vouched | null>>();
+    const named = async (userId: string | null): Promise<NamedPerson> => {
+        const id = userId?.toLowerCase() ?? null;
+        const { trust } = await rekeyedTrustOf(id);
+        if (!id || trust.trust !== 'outside') return { trust, personal: null };
+        let personal = pinnedKeys.get(id);
+        if (!personal) {
+            personal = ownWordFor(id);
+            pinnedKeys.set(id, personal);
+        }
+        return { trust, personal: await personal };
+    };
     /*
      * A re-keyed record's verdicts (design 2.8): its origin's, as its writer's
      * trust says, and the re-keyer's, as theirs does. `nodeKey` is the node's
@@ -97,6 +138,16 @@ export function recordVerdicts(input: VerdictInput) {
         rekeyer: string | null,
     ) => {
         try {
+            if (isKeptInVersion2(record)) {
+                const [origin, by] = [await named(record.origin.signerId), await named(rekeyer)];
+                return await groupKeptIntegrity(
+                    record,
+                    nodeKey,
+                    rekeyer?.toLowerCase() ?? null,
+                    { origin, rekeyer: by },
+                    proofOf,
+                );
+            }
             const origin = await rekeyedTrustOf(record.origin.signerId);
             const by = await rekeyedTrustOf(rekeyer);
             return await groupRekeyedIntegrityOf(record, nodeKey, {
@@ -113,10 +164,12 @@ export function recordVerdicts(input: VerdictInput) {
             };
         }
     };
+    /* `record`: what a version 2 signature is over; without it one is unchecked. */
     const check = async (
         statements: () => Promise<StatementForms>,
         signer: string | null,
         signature: string | null,
+        record?: () => SignedRecord,
     ): Promise<{ integrity: GroupIntegrity; via: string | null }> => {
         let bytes: Uint8Array | null = null;
         if (signature)
@@ -130,6 +183,23 @@ export function recordVerdicts(input: VerdictInput) {
         if (!bytes) return { integrity: 'unsigned', via: null };
         try {
             const id = signer?.toLowerCase() ?? null;
+            if (isLonger(bytes)) {
+                if (!record) return { integrity: 'unchecked', via: null };
+                let signed: SignedRecord;
+                try {
+                    signed = record();
+                } catch (error) {
+                    // One that can't be read can't be what was signed, as in version 1.
+                    if (!(error instanceof CryptoError)) throw error;
+                    return { integrity: 'bad-signature', via: null };
+                }
+                const { trust: writerTrust, personal } = await named(id);
+                return await groupVersionTwoIntegrity(
+                    { signed, signerId: id, signature: bytes, proof: proofOf(edHalf(bytes)) },
+                    writerTrust,
+                    personal,
+                );
+            }
             if (!id || id === me)
                 return {
                     integrity: await integrityOf(statements, bytes, id ? trusted.get(id) : null),
@@ -171,12 +241,14 @@ export function judgeWith(verdict: RecordVerdicts): RecordJudge {
             );
             // Bytes that do not bind to the writer's record (a broken wrap, the wrong epoch,
             // a key this device does not hold): the copy is re-sealed, never vouched for.
-            if (checked.bound !== true) return 'resealed';
+            // One in a form that came after this app is refused below: what it is can't be told.
             integrity = checked.origin.integrity;
+            if (checked.bound !== true && integrity !== 'newer-app') return 'resealed';
         } else
             integrity = (await verdict(record.statements, record.signer, record.signature))
                 .integrity;
         if (integrity === 'key-conflict' || integrity === 'former-member') return 'resealed';
-        return resealForm(integrity as Integrity);
+        // In a form that came after this app: nobody can say what it is, so it isn't signed again.
+        return resealForm(integrity === 'newer-app' ? 'unchecked' : integrity);
     };
 }

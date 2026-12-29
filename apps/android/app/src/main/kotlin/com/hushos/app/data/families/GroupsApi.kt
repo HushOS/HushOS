@@ -349,10 +349,10 @@ class SpaceArea(
 /*
  * The family-write number every group request carries (the web's `HushOS-Group-Write`): 3 says this app admits a newcomer
  * with the roles their signed invitation gives. The server refuses such an admission from an older one (426 `unsupported`,
- * said as "Update HushOS to do this.").
+ * said as "Update HushOS to do this."). 4 knows a stand-in and reads a take-over (docs/groups-design.md 3.7).
  */
 internal const val GROUP_WRITE_HEADER = "HushOS-Group-Write"
-internal const val GROUP_WRITE = "3"
+internal const val GROUP_WRITE = "4"
 
 class GroupsApi(private val session: Shared.Session, private val calls: com.hushos.app.data.drive.SessionCalls = com.hushos.app.data.drive.SessionCalls()) {
     private val cookie = (if (session.origin.startsWith("https:")) "__Host-hushos-session" else "hushos-session") + "=" + session.token

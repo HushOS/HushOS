@@ -186,13 +186,14 @@ export function driveOf(workspaceId: string, owner: string) {
     /* Begins an upload of a new file, or of a new version of `onto`, and returns how to finish it. */
     async function upload(
         input:
-            | { into: Item; name?: string; moveOf?: drive.MoveOf }
+            | { into: Item; name?: string; moveOf?: drive.MoveOf; size?: bigint }
             /* `keyId`: the key the app names for it. */
             | {
                   onto: Item;
                   keyId?: Buffer;
                   /* A save in an editing session, and the session's own version it takes the place of. */
                   editSession?: { id: string; amends: string | null };
+                  size?: bigint;
               },
         by = owner,
     ) {
@@ -202,7 +203,7 @@ export function driveOf(workspaceId: string, owner: string) {
             : { id: randomUUID(), key: generateKey(), epoch: await nextEpoch() };
         const objectId = randomUUID();
         const versionId = randomUUID();
-        const size = 1_048_576n;
+        const size = input.size ?? 1_048_576n;
         const begun = await signed.beginUpload({
             workspaceId,
             userId: by,

@@ -23,6 +23,7 @@ pub const TARGETS: &[&str] = &[
     "canonical",
     "roster",
     "group_succession",
+    "group_takeover",
     "roster_build",
     "statements",
     "identity",
@@ -57,6 +58,7 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "canonical" => canonical(data),
         "roster" => roster(data),
         "group_succession" => group_succession(data),
+        "group_takeover" => group_takeover(data),
         "roster_build" => with_json(data, roster_build),
         "statements" => with_json(data, statements),
         "identity" => with_json(data, identity),
@@ -168,6 +170,21 @@ pub fn group_succession(data: &[u8]) -> Value {
             ok(shape::succession_json(&parsed))
         }
         Err(_) => refused(),
+    }
+}
+
+/* A succession's fields under a name of its own: what reads as one never reads as the other. */
+pub fn group_takeover(data: &[u8]) -> Value {
+    match fuzzing::parse_takeover(data) {
+        Some(parsed) => {
+            assert!(parse_statement(data).is_some(), "a take-over keeps the statement grammar");
+            let again = fuzzing::takeover_statement(&parsed).expect("a parsed take-over encodes");
+            assert_eq!(again, data, "a take-over re-encodes to its own bytes");
+            assert_eq!(parsed.new_version, parsed.old_version + 1, "a take-over steps one key version");
+            assert!(group_succession_parse(data.to_vec()).is_err(), "a take-over never reads as a succession");
+            ok(shape::succession_json(&parsed))
+        }
+        None => refused(),
     }
 }
 
@@ -1698,7 +1715,7 @@ pub fn link_writer(value: &Value) -> Option<Value> {
                 word.clone(),
                 public(fixture).unwrap(),
                 shape::bytes(said, "signature").unwrap(),
-                Some(TrustedWriter { current, retired: vec![], seen: false }),
+                Some(TrustedWriter { current, retired: vec![], seen: false, only_version2: vec![] }),
             );
             if vouched.is_some() {
                 let is = |served: &str, key: &str| {
@@ -2024,6 +2041,7 @@ fn mixed_record(value: &Value) -> Option<Value> {
             current: keys(of.get("current")?)?,
             retired: of.get("retired")?.as_array()?.iter().map(keys).collect::<Option<_>>()?,
             seen: of.get("seen")?.as_bool()?,
+            only_version2: vec![],
         }))
     };
     let trust = match value.get("trust")? {

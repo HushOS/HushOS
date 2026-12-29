@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import type { Settings, SettingsEnvelope } from '@hushos/crypto';
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { closesFamily, failedSync } from '@/lib/groups/refused';
 import { account } from '@/lib/groups/worker-testkit';
 
 /*
@@ -67,7 +68,8 @@ const {
     trustedSigners,
 } = await import('./contacts');
 const { retryChecks } = await import('./integrity');
-const { identitySeen, MARKS_UNREADABLE, rememberSettingsSeen } = await import('./rollback-marks');
+const { identitySeen, MARKS_UNREADABLE, MARKS_UNSAVED, rememberSettingsSeen } =
+    await import('./rollback-marks');
 
 /* This account, its worker, and the server's settings row with its compare-and-set. */
 async function world() {
@@ -167,6 +169,38 @@ describe('one read for the readers that only look', () => {
         ]);
         expect(fetches()).toBe(1);
         expect(all.map(named)).toEqual([['first'], ['first'], ['first']]);
+    });
+});
+
+describe('a family check whose settings read fails', () => {
+    const closes = () =>
+        readSettingsForFamilies(USER, { fresh: true }).then(
+            () => null,
+            (error: unknown) => closesFamily(failedSync(error)),
+        );
+
+    test('leaves the family where only this browser had no room to note it, and is tried again', async () => {
+        const w = await world();
+        await readSettingsForFamilies(USER);
+        await w.elsewhere(withName('second'));
+        const full = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+            throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+        });
+        await expect(readSettingsForFamilies(USER, { fresh: true })).rejects.toThrow(MARKS_UNSAVED);
+        expect(await closes()).toBe(false);
+        full.mockRestore();
+        expect(named(await readSettingsForFamilies(USER))).toEqual(['second']);
+    });
+
+    test('closes it for older settings than were seen here, and for a note that doesn’t open', async () => {
+        const w = await world();
+        const older = { ...w.server };
+        await w.elsewhere(withName('second'));
+        await readSettingsForFamilies(USER);
+        Object.assign(w.server, older);
+        expect(await closes()).toBe(true);
+        for (const slot of kept.keys()) kept.set(slot, 'damaged');
+        expect(await closes()).toBe(true);
     });
 });
 

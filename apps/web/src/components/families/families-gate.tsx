@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { useDrive } from '@/components/drive/drive-shell';
 import { useDeviceFamily } from '@/lib/families/device-family-state';
 import { capabilitiesQueryOptions, familiesQueryOptions } from '@/lib/families/families-shell';
+import { neverAnswered, unreadable } from '@/lib/platform/no-answer';
 
 /*
  * Every families page: shown only when the server says it serves families
@@ -19,9 +20,9 @@ export function FamiliesGate({ children }: { children: ReactNode }) {
     const drawn = useDeviceFamily(userId) !== null;
     // Asked by the pages inside; a server that lists the account's families serves them.
     const listed = useQuery({ ...familiesQueryOptions(userId), enabled: false }).data;
-    if ((drawn || listed) && !capabilities.data) return children;
+    if ((drawn || listed) && neverAnswered(capabilities)) return children;
     if (capabilities.isPending) return <SkeletonRows rows={3} />;
-    if (capabilities.isError)
+    if (unreadable(capabilities))
         return (
             <EmptyState
                 icon={UsersIcon}

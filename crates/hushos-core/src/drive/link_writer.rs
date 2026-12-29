@@ -357,7 +357,7 @@ pub fn link_trust(link: Option<VouchedLink>, place: LinkRecordPlace) -> Option<T
             .zip(last_key_epoch)
             .is_some_and(|(item, last)| item.held_by_epoch < item.key_epoch && item.held_by_epoch <= last),
     };
-    counts.then(|| TrustedWriter { current: link.keys, retired: vec![], seen: false })
+    counts.then(|| TrustedWriter { current: link.keys, retired: vec![], seen: false, only_version2: vec![] })
 }
 
 /// What a device that gives an item new keys signs over a record a link wrote, by what both halves of the link's
@@ -671,7 +671,7 @@ mod tests {
             signing_public_key: decode("k", &keys.signing_public_key, None).unwrap(),
             ml_dsa_public_key: decode("k", keys.ml_dsa_public_key.as_ref().unwrap(), None).unwrap(),
         };
-        (keys, TrustedWriter { current, retired: vec![], seen: false })
+        (keys, TrustedWriter { current, retired: vec![], seen: false, only_version2: vec![] })
     }
     fn word() -> LinkWord {
         LinkWord {

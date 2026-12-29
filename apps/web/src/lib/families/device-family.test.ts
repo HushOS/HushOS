@@ -82,7 +82,7 @@ vi.mock('@/lib/account/device-session', async (actual) => ({
 
 const { drawFromDevice } = await import('./device-family');
 const { deviceFamily, showDeviceFamily } = await import('./device-family-state');
-const { familySynced, forgetJudged } = await import('./families-keys');
+const { familySynced, forgetWords } = await import('./families-keys');
 const { clientFor, closeSpaces } = await import('@/lib/drive/drive');
 
 const top = (workspaceId: string) =>
@@ -90,10 +90,11 @@ const top = (workspaceId: string) =>
 const drawn = () => deviceFamily()?.folders.map(({ workspaceId }) => workspaceId) ?? [];
 const accepted = (areas: { workspaceId: string; opened: object | null }[]) =>
     ({ status: 'accepted', areas, notices: [] }) as unknown as SyncResult;
+const OFFLINE = { status: 'failed', error: 'offline', unanswered: true } as const;
 
 beforeEach(() => {
     closeSpaces();
-    forgetJudged();
+    forgetWords();
     showDeviceFamily(null);
     at.rows = { photos: [top('photos')], papers: [top('papers')] };
     at.session = true;
@@ -136,7 +137,7 @@ describe('a family drawn from the device', () => {
      * closes on the device may not be written yet. A lock starts over.
      */
     test.each([
-        ['refused it', { status: 'failed', error: 'not signed', refused: true, notices: [] }],
+        ['refused it', { status: 'failed', error: 'not signed' }],
         ['accepted it', accepted([])],
     ])(
         'is not drawn once its check has %s, until the account is unlocked anew',
@@ -145,29 +146,26 @@ describe('a family drawn from the device', () => {
             await drawFromDevice('u1');
             expect(deviceFamily()).toBeNull();
             expect(at.calls).not.toContain('groupOpenDevice');
+            // As a lock does both.
             closeSpaces();
+            forgetWords();
             await drawFromDevice('u1');
             expect(drawn()).toEqual(['photos', 'papers']);
         },
     );
 
     test('is drawn after a check that got no answer', async () => {
-        familySynced(GROUP, { status: 'failed', error: 'offline', notices: [] } as never);
+        familySynced(GROUP, OFFLINE);
         await drawFromDevice('u1');
         expect(drawn()).toEqual(['photos', 'papers']);
     });
 
-    test('stays under a check that got no answer, and goes with one that is refused', async () => {
+    test('stays under a check that got no answer, and goes with a refusal', async () => {
         await drawFromDevice('u1');
-        familySynced(GROUP, { status: 'failed', error: 'offline', notices: [] } as never);
-        familySynced(null, { status: 'failed', error: 'offline', notices: [] } as never);
+        familySynced(GROUP, OFFLINE);
+        familySynced(null, OFFLINE);
         expect(drawn()).toEqual(['photos', 'papers']);
-        familySynced(GROUP, {
-            status: 'failed',
-            error: 'not signed',
-            refused: true,
-            notices: [],
-        } as never);
+        familySynced(GROUP, { status: 'failed', error: 'not signed' });
         expect(deviceFamily()).toBeNull();
         await vi.waitFor(() =>
             expect(at.calls).toEqual(

@@ -117,6 +117,16 @@ export function rowWriter(kept: RecordSignature, signerId: string | null): Write
     return signerId ? { kind: 'account', userId: signerId, keyVersion: kept.version } : null;
 }
 
+/* The key version a row's signature names; null for one in version 1, which names none, and one that can't be read. */
+export function namedVersion(signature: Uint8Array) {
+    try {
+        const by = readRecordSignature(signature);
+        return by.is === 'v2' ? by.version : null;
+    } catch {
+        return null;
+    }
+}
+
 /* Under which the lattice half of a record is kept and asked for: its Ed25519 half's digest. */
 export async function halfId(signature: Uint8Array) {
     if (signature.length !== SIZES.ed25519.signature) throw new CryptoError('Invalid signature.');

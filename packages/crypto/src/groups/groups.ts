@@ -805,6 +805,29 @@ const SUCCESSION_DOMAIN = 'hushos/group/key-succession';
  * From 65 to 65 it stays version 1, and nothing leads back from 87 to 65.
  */
 export function groupSuccessionStatement(succession: GroupKeySuccession) {
+    return keyChangeStatement(SUCCESSION_DOMAIN, succession);
+}
+
+/*
+ * A stand-in's take-over (docs/groups-design.md 3.7): the fields of a succession, in the same two
+ * versions, under a name of its own, so neither passes for the other.
+ * ["hushos/group/key-takeover",1,groupId,oldVersion,newVersion,
+ *  oldEd25519PublicKey,oldMlDsaPublicKey,newEd25519PublicKey,newMlDsaPublicKey,
+ *  lastRosterVersion,lastRosterDigest,signerUserId]
+ * Its group signature is the new key's: the stand-in never held the old one.
+ */
+const TAKEOVER_DOMAIN = 'hushos/group/key-takeover';
+
+export function groupTakeoverStatement(takeover: GroupKeySuccession) {
+    return keyChangeStatement(TAKEOVER_DOMAIN, takeover);
+}
+
+type KeyChangeDomain = typeof SUCCESSION_DOMAIN | typeof TAKEOVER_DOMAIN;
+const NOUNS: Record<KeyChangeDomain, string> = {
+    [SUCCESSION_DOMAIN]: 'group key succession',
+    [TAKEOVER_DOMAIN]: 'take-over',
+};
+function keyChangeStatement(domain: KeyChangeDomain, succession: GroupKeySuccession) {
     const oldVersion = integer(succession.oldVersion, 'group key version');
     if (integer(succession.newVersion, 'group key version') !== oldVersion + 1)
         throw new CryptoError('Invalid group key version.');
@@ -820,7 +843,7 @@ export function groupSuccessionStatement(succession: GroupKeySuccession) {
         throw new CryptoError('A group key is never replaced by a smaller one.');
     const larger = newSet === 'ml-dsa-87';
     return encodeStatement([
-        SUCCESSION_DOMAIN,
+        domain,
         larger ? 2 : 1,
         uuid(succession.groupId, 'group id'),
         oldVersion,
@@ -838,10 +861,28 @@ export function groupSuccessionStatement(succession: GroupKeySuccession) {
 
 /* The succession a statement's bytes hold, refused unless the bytes are its canonical encoding. */
 export function parseGroupSuccession(statement: Uint8Array): GroupKeySuccession {
-    const parts = parseStatement(statement, 'group key succession');
+    return parseKeyChange(SUCCESSION_DOMAIN, statement);
+}
+/* The take-over a statement's bytes hold, by the same rule. */
+export function parseGroupTakeover(statement: Uint8Array): GroupKeySuccession {
+    return parseKeyChange(TAKEOVER_DOMAIN, statement);
+}
+/* What stands among the served successions: one of either name. */
+export function parseSuccessionOrTakeover(
+    statement: Uint8Array,
+): GroupKeySuccession & { takeover: boolean } {
+    const takeover = parseStatement(statement, 'group key succession')[0] === TAKEOVER_DOMAIN;
+    return {
+        ...parseKeyChange(takeover ? TAKEOVER_DOMAIN : SUCCESSION_DOMAIN, statement),
+        takeover,
+    };
+}
+function parseKeyChange(domain: KeyChangeDomain, statement: Uint8Array): GroupKeySuccession {
+    const noun = NOUNS[domain];
+    const parts = parseStatement(statement, noun);
     const version = parts[1];
-    if (parts[0] !== SUCCESSION_DOMAIN || parts.length !== (version === 2 ? 14 : 12))
-        throw new CryptoError('Invalid group key succession.');
+    if (parts[0] !== domain || parts.length !== (version === 2 ? 14 : 12))
+        throw new CryptoError(`Invalid ${noun}.`);
     // The sets a version 2 statement names are held to the keys by the encoding below, as its version is.
     if (version === 2) parts.splice(5, 2);
     const succession = {
@@ -856,7 +897,7 @@ export function parseGroupSuccession(statement: Uint8Array): GroupKeySuccession 
         lastRosterDigest: parts[10],
         signerUserId: parts[11],
     } as GroupKeySuccession;
-    requireCanonical(statement, groupSuccessionStatement(succession), 'group key succession');
+    requireCanonical(statement, keyChangeStatement(domain, succession), noun);
     return succession;
 }
 
@@ -882,6 +923,45 @@ export async function signGroupSuccession(
         signature: await signGroup(statement, oldKey),
         signerSignature: await signIdentity(statement, signer),
     };
+}
+
+/*
+ * Signs a take-over: the group signature with the new key (which must be the
+ * statement's), and the stand-in's hybrid identity signature.
+ */
+export async function signGroupTakeover(
+    takeover: GroupKeySuccession,
+    newKey: GroupKeyPair,
+    signer: HybridSigningKey,
+): Promise<SignedGroupStatement> {
+    const statement = groupTakeoverStatement(takeover);
+    if (
+        !sameGroupKey(newKey.publicKey, {
+            ed25519PublicKey: takeover.newEd25519PublicKey,
+            mlDsaPublicKey: takeover.newMlDsaPublicKey,
+        })
+    )
+        throw new CryptoError('This is not the group key taking over.');
+    const [key, own] = [
+        {
+            publicKey: newKey.publicKey,
+            signingKey: copyOf(newKey.signingKey),
+            mlDsaSecretKey: copyOf(newKey.mlDsaSecretKey),
+        },
+        { signingKey: copyOf(signer.signingKey), mlDsaSecretKey: copyOf(signer.mlDsaSecretKey) },
+    ];
+    try {
+        return {
+            statement,
+            signature: await signGroup(statement, key),
+            signerSignature: await signIdentity(statement, own),
+        };
+    } finally {
+        for (const secret of [key, own]) {
+            secret.signingKey.fill(0);
+            secret.mlDsaSecretKey.fill(0);
+        }
+    }
 }
 
 /* Seals (2.3, 2.6; guardian seals, 2.9, are not in milestone 1) ------------ */

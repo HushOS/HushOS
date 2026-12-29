@@ -15,7 +15,6 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { formatQuota, formatSpace, storageQueryOptions } from '@/lib/billing/queries';
 import { afterMembershipChange, familyContext } from '@/lib/families/families';
-import { familySynced } from '@/lib/families/families-keys';
 import {
     familyBillingQueryOptions,
     lapsedEndsWords,
@@ -87,7 +86,6 @@ export function LeaveDialog({
             const { wiped } = await leaveFamily(familyContext(userId), groupId, {
                 endsLapsed: asked?.ids ?? planShown?.ids ?? [],
             });
-            familySynced(groupId, { status: 'wiped' });
             cue('close');
             // The leave landed either way; a wipe that failed is said, not hidden behind it.
             if (wiped)

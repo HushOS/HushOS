@@ -50,6 +50,12 @@ fn trusted(cases: &Value, of: &Value) -> Option<TrustedWriter> {
         current: keys(cases, &of["current"]),
         retired: of["retired"].as_array().unwrap().iter().map(|name| keys(cases, name)).collect(),
         seen: of["seen"].as_bool().unwrap(),
+        only_version2: of["onlyVersion2"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| keys(cases, name).signing_public_key)
+            .collect(),
     })
 }
 fn record(of: &Value) -> SignedRecord {

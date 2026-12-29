@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import type { NodeView } from '@hushos/drive/api';
 import { createIndexedDbMirror } from '@hushos/drive/client';
 import { afterEach, expect, test, vi } from 'vitest';
+import { FAMILY_NOT_ACCEPTED } from '@/lib/drive/space-registry';
 import type { AreaState } from '@/lib/groups/sync';
 import { AREA, AREA_2, GROUP, USER, harness } from '@/lib/groups/test-harness';
 
@@ -19,6 +20,7 @@ vi.mock('@/lib/groups/client', () => ({
 const { driveApi } = await import('@/lib/drive/drive-api');
 const { AREA_MIRROR_PREFIX } = await import('@/lib/groups/store');
 const { areaOf, pruneAreas } = await import('./spaces');
+const { familySynced } = await import('./families-keys');
 ctx.current = harness().ctx;
 
 const FOLDER = 'd1d1d1d1-0000-4000-8000-000000000001';
@@ -55,6 +57,7 @@ test('the family folder whose copy on this device holds it, with no listing aske
     const open = vi.spyOn(driveApi, 'workspace').mockRejectedValue(new Error('asked'));
     const list = vi.spyOn(driveApi, 'children').mockRejectedValue(new Error('asked'));
     const states = [state(AREA, true), state(AREA_2, true)];
+    familySynced(GROUP, { status: 'accepted', areas: states } as never);
     expect(await areaOf(USER, GROUP, states, FOLDER, () => {})).toBe(AREA_2);
     expect(open).not.toHaveBeenCalled();
     expect(list).not.toHaveBeenCalled();
@@ -62,5 +65,17 @@ test('the family folder whose copy on this device holds it, with no listing aske
 
 test('never a copy of a folder whose key the family’s check did not open', async () => {
     await kept(AREA_2);
-    expect(await areaOf(USER, GROUP, [state(AREA_2, false)], FOLDER, () => {})).toBeNull();
+    const states = [state(AREA_2, false)];
+    familySynced(GROUP, { status: 'accepted', areas: states } as never);
+    expect(await areaOf(USER, GROUP, states, FOLDER, () => {})).toBeNull();
+});
+
+test('nor of a family closed since the page drew its folders', async () => {
+    await kept(AREA_2);
+    const states = [state(AREA_2, true)];
+    familySynced(GROUP, { status: 'accepted', areas: states } as never);
+    familySynced(GROUP, { status: 'failed', error: 'not signed' });
+    await expect(areaOf(USER, GROUP, states, FOLDER, () => {})).rejects.toThrow(
+        FAMILY_NOT_ACCEPTED,
+    );
 });
