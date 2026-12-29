@@ -4,7 +4,17 @@ import { readOutboxEntry } from '@hushos/crypto';
 import { guardAgrees } from '@hushos/crypto/first-seen';
 import { keyDigest } from '@hushos/crypto/fingerprint';
 import { followIdentityLinks, verifyServedContact } from '@hushos/crypto/identity-v3';
-import { keyCommitment, keysAt, pinKeysOfServed, pinTrust, pinVerified } from '@hushos/crypto/pins';
+import {
+    keyCommitment,
+    keysAt,
+    nextGuardEntry,
+    onlyVersion2Keys,
+    pinKeysOfServed,
+    pinTrust,
+    pinVerified,
+    withOnlyVersion2,
+} from '@hushos/crypto/pins';
+import { integrityOf, metadataStatements } from '@hushos/crypto/signatures';
 import { comparePin } from './trust';
 
 /*
@@ -73,6 +83,34 @@ describe('the shared pin cases', () => {
         if (c.keysSignatureOf)
             identity.keysSignature = people.identities[c.keysSignatureOf].keysSignature;
         expect(await verifyServedContact(people.userId, identity, c.identityVersion)).toBe(c.holds);
+    });
+
+    test.each(named(cases.onlyVersion2))('keys that never signed version 1: %s', (_, c: Json) => {
+        expect(onlyVersion2Keys(c.identities)).toEqual(c.expected);
+    });
+
+    test.each(named(cases.notes))('noted in a pin: %s', (_, c: Json) => {
+        expect(withOnlyVersion2(c.held, c.more)).toEqual(c.expected);
+    });
+
+    test.each(named(cases.guardNotes))('noted in a guard: %s', async (_, c: Json) => {
+        const { onlyVersion2 } = await nextGuardEntry(c.previous, c.pin);
+        expect(onlyVersion2 ?? null).toEqual(c.expected);
+    });
+
+    test.each(named(cases.versionOne.cases))('a version 1 name under: %s', async (_, c: Json) => {
+        const { statement, envelope, signature } = cases.versionOne;
+        const bytes = (text: string) => new Uint8Array(Buffer.from(text, 'base64url'));
+        const said = await integrityOf(
+            () => metadataStatements(statement, bytes(envelope)),
+            bytes(signature),
+            {
+                current: bytes(c.current),
+                retired: c.retired.map(bytes),
+                onlyVersion2: c.onlyVersion2?.map(bytes),
+            },
+        );
+        expect(said).toBe(c.expected);
     });
 
     test.each(named(cases.admissions))('kept admission: %s', (_, c: Json) => {

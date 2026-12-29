@@ -51,6 +51,7 @@ import { objectKey, primaryStore } from './storage';
 import { groupsEnv } from '@hushos/env/groups';
 import { identityV3 } from '@hushos/env/identity-v3';
 import { storageEnv } from '@hushos/env/storage';
+import { versionsEnv } from '@hushos/env/versions';
 import {
     ANCESTOR_WALK_CAP,
     CHUNK_SIZE,
@@ -1333,9 +1334,18 @@ async function overQuota(userId: string, workspaceId: string, free: bigint, mess
 export const unavailable = () =>
     new DriveError('conflict', 'This file’s data couldn’t be found on the server.', 409);
 
-/* The name of the file's key a new version's record is under (@hushos/crypto/history), from an app that gives it. */
+/*
+ * The name of the file's key a new version's record is under (@hushos/crypto/history), from an app that gives it.
+ * Once files keep more versions every save says so: each that doesn't has to be named by the next key change,
+ * whole and on its own. What is taken in from a link (take-in.ts) isn't asked: that is one version of a new file.
+ */
 type NamesKey = { keyId?: string };
-const namedKey = (input: NamesKey) => (input.keyId ? keyName(input.keyId) : null);
+const namedKey = (input: NamesKey) => {
+    if (input.keyId) return keyName(input.keyId);
+    if (versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED)
+        throw new DriveError('unsupported', 'Update HushOS to save this.', 426);
+    return null;
+};
 
 export type CopyInput = NamesKey &
     WithHalves & {

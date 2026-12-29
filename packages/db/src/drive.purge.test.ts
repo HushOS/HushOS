@@ -14,6 +14,7 @@ import { driveOf } from '../test/kept-device';
 import * as signed from '../test/signed';
 import { getOverview } from './admin';
 import { db } from './client';
+import { clearEarlierVersions } from './clear-versions';
 import * as drive from './drive';
 import { retireWorkspaceObjects } from './retire-objects';
 import {
@@ -23,6 +24,9 @@ import {
     fileVersions,
     workspaceStorage,
 } from './schema';
+
+/* The worker's clean-up of earlier versions, with all the time it needs: how many went. */
+const cleared = async () => (await clearEarlierVersions(60_000)).purged;
 
 /*
  * Purge and the worker's sweeps: what deletes must release, what it must never
@@ -411,7 +415,7 @@ describe('the sweeps', () => {
             .update(fileVersions)
             .set({ supersededAt: sql`now() - interval '40 days'` })
             .where(eq(fileVersions.nodeId, first.node.id));
-        expect(await drive.purgeExpiredSupersededVersions(30)).toBe(1);
+        expect(await cleared()).toBe(1);
         expect(await storage()).toEqual({ used: size, reserved: 0n });
         const [current] = await db
             .select({ status: fileVersions.status })

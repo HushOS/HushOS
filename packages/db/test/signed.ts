@@ -260,10 +260,11 @@ export function takeIn(
         objectId: string;
         node: { id: string; parentId: string; envelopes: Unsigned };
         version: { id: string; contentKeyEnvelope: Buffer };
+        contentSuite?: number;
     },
     forms: Forms = {},
 ) {
-    const { objectId, node, version, ...rest } = input;
+    const { objectId, contentSuite = 3, node, version, ...rest } = input;
     const { userId, workspaceId } = input;
     return takeInSentFile({
         ...rest,
@@ -288,7 +289,7 @@ export function takeIn(
                     nodeId: node.id,
                     versionId: version.id,
                     objectId,
-                    contentSuite: 3,
+                    contentSuite,
                     contentKeyEnvelope: version.contentKeyEnvelope,
                 },
                 forms.version ?? 'saved',

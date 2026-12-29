@@ -51,7 +51,7 @@ import {
     type RosterMember,
     type SignedGroupStatement,
 } from './groups';
-import type { ListSigner } from '../drive/history';
+import { listSignerOf, type ListSigner } from '../drive/history';
 import { type PinnedKeys, type ServedKeys } from '../account/identity';
 import { linkEnds, verifyServedIdentity, type MemberLink } from '../account/identity-v3';
 import { copyOf, decode, encode } from '../primitives/keys';
@@ -2713,6 +2713,7 @@ export async function groupWriterTrust(input: {
  * what the server says of them. `keys` are all they have had along their verified chain: nobody signs a list again
  * because its signer has new keys or has left, and the file's entry names the very list. Null for somebody who was
  * never on the member list. `unchecked` when that, or their keys, can't be told now: nothing may be decided from it.
+ * Every key counts for a version 1 list, one that never signed version 1 too: `trust.signer` doesn't say which those are.
  */
 export function pastKeySigner(
     reading: GroupReading,
@@ -2722,8 +2723,7 @@ export function pastKeySigner(
     if (reading.status !== 'accepted') return 'unchecked';
     if (!rosterEntry(reading.chain.roster, userId)) return null;
     if (trust.trust !== 'roster' && trust.trust !== 'former-member') return 'unchecked';
-    const { current, retired } = trust.signer;
-    return { keys: [current, ...retired], linksLoaded: trust.linksLoaded };
+    return listSignerOf(trust.signer, trust.linksLoaded);
 }
 
 /* A record's verdict inside a group's areas, beyond the personal ones: a key conflict, or a former member's. */

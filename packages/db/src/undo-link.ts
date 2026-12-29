@@ -21,7 +21,7 @@ import { driveAddLinks, driveNodes, driveSentFiles } from './schema';
  */
 const brought = (linkIds: string[]) => sql`
     with recursive brought as (
-        select v.writer_link as link, n.id, n.parent_id,
+        select distinct v.writer_link as link, n.id, n.parent_id,
                n.others_seq is null and not exists (
                    select 1 from drive_uploads u
                    where u.node_id = n.id and u.status in ('open', 'completing', 'conflicted')

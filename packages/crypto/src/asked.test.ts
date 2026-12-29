@@ -46,7 +46,8 @@ import {
     listedVersion,
     signHistoryList,
 } from './drive/history';
-import { halfId } from './drive/record-signature';
+import { halfId, packRecordSignature } from './drive/record-signature';
+import { versionTwoIntegrity } from './drive/row-verdict';
 import {
     keptIntegrity,
     mixedIntegrity,
@@ -102,6 +103,7 @@ import {
 } from './primitives/signature-batch';
 import {
     digest,
+    integrityOf,
     rekeyerIntegrityOf,
     signHybrid,
     signStatement,
@@ -110,6 +112,9 @@ import {
     withSigningKeys,
 } from './primitives/signatures';
 import { signHybridV3, verifyHybridV3 } from './primitives/signatures-v3';
+import { createIdentityV3, publicIdentityV3, replaceIdentityV3 } from './account/identity-v3';
+import { nextGuardEntry, pinKeysOfServed } from './trust/pins';
+import { pairsOf } from './trust/writer-keys';
 
 /*
  * What an async function was asked is what it was handed when it was called. Whoever calls may use its
@@ -296,14 +301,14 @@ const listWith = async (entries: Awaited<ReturnType<typeof onList>>[]) =>
     writeFamilyShares({ ...writer(), current: null, entries });
 
 /* One of the shared cases with every half there and good. */
-const record = () => {
+const record = (name = 'a file, both halves good') => {
     const {
         signed,
         as,
         signature,
         proof,
         trusted: by,
-    } = cases.records.find((one) => one.name === 'a file, both halves good')!;
+    } = cases.records.find((one) => one.name === name)!;
     return [recordOf(signed), asOf(as), bytes(signature), proofOf(proof), trusted(by)] as const;
 };
 const kept = (name: string) => keptOf(cases.kept.find((one) => one.name === name)!);
@@ -318,6 +323,29 @@ const TABLE: Record<string, Record<string, Asked>> = {
             const { signer, keys } = signers[0]!;
             const signature = await signStatement(message, signer.signingKey);
             await ask(verifyStatement, [message, signature, keys.signingPublicKey]);
+        },
+        integrityOf: async () => {
+            const { signer, keys } = signers[0]!;
+            const signature = await signStatement(message, signer.signingKey);
+            const said = message.slice();
+            const forms = async () => ({ ordinary: said, saved: said, resealed: said });
+            const by = { current: random(32), retired: [keys.signingPublicKey] };
+            await ask(
+                (given: Uint8Array, known: typeof by) => integrityOf(forms, given, known),
+                [signature, by],
+                (verdict) => verdict === 'retired-key',
+            );
+            // The keys that never signed version 1 by themselves: changed, they would let this one hold.
+            await ask(
+                (onlyVersion2: Uint8Array[]) =>
+                    integrityOf(forms, signature, {
+                        current: keys.signingPublicKey,
+                        retired: [],
+                        onlyVersion2,
+                    }),
+                [[keys.signingPublicKey.slice()]],
+                (verdict) => verdict === 'bad-signature',
+            );
         },
         rekeyerIntegrityOf: async () => {
             const { signer, keys } = signers[0]!;
@@ -380,6 +408,62 @@ const TABLE: Record<string, Record<string, Asked>> = {
     },
     'drive/record-signature': {
         halfId: () => ask(halfId, [new Uint8Array(64).fill(7)], encode),
+    },
+    'drive/row-verdict': {
+        versionTwoIntegrity: () => {
+            const [signed, { form, writer: by }, signature, proof, trusted] =
+                record('both halves good');
+            if (by.kind !== 'account' || form === 'rekeyed') throw new Error('Not this case.');
+            const packed = packRecordSignature({
+                form,
+                writer: by.kind,
+                version: by.keyVersion,
+                linkId: null,
+                originVersion: null,
+                held: false,
+                signature: signature!,
+            });
+            return ask(
+                versionTwoIntegrity,
+                [{ signed, signerId: by.userId, signature: packed, proof }, { writer: trusted }],
+                (verdict) => verdict === 'verified',
+            );
+        },
+    },
+    'trust/pins': {
+        nextGuardEntry: async () => {
+            const [root, userId] = [random(32), uuid(6)];
+            const old = await createIdentityV3(root, userId);
+            const { identity } = await replaceIdentityV3(root, userId, old);
+            const pinOf = async (keys: ReturnType<typeof publicIdentityV3>) => ({
+                ...(await pinKeysOfServed(keys, 'verified')),
+                onlyVersion2: [keys.signingPublicKey],
+            });
+            const before = await nextGuardEntry(null, await pinOf(publicIdentityV3(old)));
+            const earlier = { ...before, previousSigningKeys: [encode(random(32))] };
+            await ask(nextGuardEntry, [earlier, await pinOf(publicIdentityV3(identity))]);
+        },
+    },
+    'trust/writer-keys': {
+        pairsOf: async () => {
+            const [root, userId] = [random(32), uuid(6)];
+            const old = await createIdentityV3(root, userId);
+            const { identity, link: next } = await replaceIdentityV3(root, userId, old);
+            const now = publicIdentityV3(identity);
+            await ask(
+                pairsOf,
+                [
+                    userId,
+                    { ...(await pinKeysOfServed(now, 'verified')), replacedKeys: [] },
+                    {
+                        id: userId,
+                        mlDsaPublicKey: now.mlDsaPublicKey,
+                        links: [{ kind: 'replacement', ...next }],
+                    },
+                ],
+                ({ current, retired }) => current && retired.length === 1,
+            );
+        },
     },
     'drive/signed-records': {
         recordStatement: async () => {
@@ -842,13 +926,13 @@ const OWED: Record<string, string> = {
     'primitives/signatures-v3':
         'keysStatementV3 replacementStatement signUpgrade upgradeStatement verifyUpgradeSignature',
     'primitives/signatures':
-        'carryOrigin integrityOf keysStatement metadataRekeyedStatement metadataResealedStatement metadataSavedStatement metadataStatement metadataStatementAs metadataStatements openOriginAs rekeyedChecks rekeyedIntegrityOf shareStatement successionConsentStatement successionStatement versionRekeyedStatement versionResealedStatement versionSavedStatement versionStatement versionStatementAs versionStatements',
+        'carryOrigin keysStatement metadataRekeyedStatement metadataResealedStatement metadataSavedStatement metadataStatement metadataStatementAs metadataStatements openOriginAs rekeyedChecks rekeyedIntegrityOf shareStatement successionConsentStatement successionStatement versionRekeyedStatement versionResealedStatement versionSavedStatement versionStatement versionStatementAs versionStatements',
     'trust/contact-guard': 'guardRowId openGuardRow sealGuardRow',
     'trust/contacts':
         'createSettingsKey hkdf openSettings openSettingsKey rewrapSettingsKey sealSettings',
     'trust/first-seen': 'firstSeenOfLegacy guardAgrees',
     'trust/pins':
-        'entryCommitment keyCommitment nextGuardEntry pinKeysOfServed pinTrust pinVerified servedKeyDigest',
+        'entryCommitment keyCommitment pinKeysOfServed pinTrust pinVerified servedKeyDigest',
     'trust/record-acceptance': 'acceptFromRecord',
     'trust/rollback-marks':
         'openRollbackMarks rollbackMarksSlot sealRollbackMarks updateRollbackMarks',

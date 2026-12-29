@@ -23,6 +23,7 @@ import {
 import * as signed from '../test/signed';
 import * as auth from './auth';
 import { db } from './client';
+import { clearEarlierVersions } from './clear-versions';
 import * as drive from './drive';
 import { listRekeysDue, rekeyDue } from './family-shares';
 import * as groups from './groups';
@@ -42,6 +43,9 @@ import {
     users,
     workspaces,
 } from './schema';
+
+/* The worker's clean-up of earlier versions, with all the time it needs: how many went. */
+const cleared = async () => (await clearEarlierVersions(60_000)).purged;
 
 /*
  * What a member's batch of a key change replaces in a family folder (kept.ts, keepReplaced): kept until
@@ -908,13 +912,13 @@ describe('until it is compared', () => {
         await run.finish();
         await db.execute(sql`update file_versions set superseded_at = now() - interval '40 days'
                              where superseded_at is not null`);
-        expect(await drive.purgeExpiredSupersededVersions(30)).toBe(0);
-        // And holds up none of the others, however few are done at a time.
+        expect(await cleared()).toBe(0);
+        // And holds up none of the others.
         const other = await family.file(root.now, 'Other');
         await (await family.upload({ onto: other }, manager.userId)).finish();
         await db.execute(sql`update file_versions set superseded_at = now() - interval '35 days'
                              where node_id = ${other.id} and superseded_at is not null`);
-        expect(await drive.purgeExpiredSupersededVersions(30, 1)).toBe(1);
+        expect(await cleared()).toBe(1);
         // Asked for by a person: that version's record goes, the others stay.
         expect(
             (await drive.discardSupersededVersions(family.workspaceId, manager.userId)).purged,
@@ -998,7 +1002,7 @@ describe('a clean-up under way', () => {
         await (await family.upload({ onto: file }, manager.userId)).finish();
         await db.execute(sql`update file_versions set superseded_at = now() - interval '40 days'
                              where superseded_at is not null`);
-        expect(await meanwhile(file, () => drive.purgeExpiredSupersededVersions(30))).toBe(0);
+        expect(await meanwhile(file, cleared)).toBe(0);
     });
 });
 
