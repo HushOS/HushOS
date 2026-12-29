@@ -43,12 +43,22 @@ extension Offline {
 /*
  * What `ask` answers, or that nobody did once `limit` is over: it is cancelled then, and what it still says is for nobody.
  * Without a limit, and once the server said no to what `ask` needs (`DriveAPI.noes`), it takes as long as it takes: a no may
- * still be made sense of by then, or be on its way out of `ask`.
+ * still be made sense of by then, or be on its way out of `ask`. A no to all files of `whose` that came meanwhile
+ * (`NoesToAll`), whoever heard it, is the answer where nobody gave another.
  */
-func answered<T: Sendable>(within limit: Duration?, _ api: DriveAPI, _ ask: @escaping @Sendable () async throws -> T) async throws -> T {
-    guard let limit else { return try await ask() }
+func answered<T: Sendable>(within limit: Duration?, _ api: DriveAPI, for whose: Set<String>, _ ask: @escaping @Sendable () async throws -> T) async throws -> T {
+    let before = api.noesToAll.now
+    do {
+        guard let limit else { return try await ask() }
+        return try await answered(within: limit, api, for: whose, since: before, ask)
+    } catch where Offline.unanswered(error) {
+        throw try await api.noesToAll.settled(since: before, for: whose) ?? error
+    }
+}
+
+private func answered<T: Sendable>(within limit: Duration, _ api: DriveAPI, for whose: Set<String>, since before: UInt64, _ ask: @escaping @Sendable () async throws -> T) async throws -> T {
     let (answers, first) = AsyncThrowingStream.makeStream(of: T.self)
-    let noes = Vault.Counter(), before = api.noesToAll.now
+    let noes = Vault.Counter()
     let asking = Task {
         do {
             first.yield(try await DriveAPI.$noes.withValue(noes) { try await ask() })
@@ -57,7 +67,7 @@ func answered<T: Sendable>(within limit: Duration?, _ api: DriveAPI, _ ask: @esc
     }
     let clock = Task {
         try await Task.sleep(for: limit)
-        guard noes.now == 0, api.noesToAll.now == before, !api.looksIntoTooOld else { return }
+        guard noes.now == 0, api.noesToAll.since(before, for: whose) == nil else { return }
         first.finish(throwing: DriveAPIError.transport(DriveAPIError.noReply))
     }
     defer {
@@ -86,7 +96,8 @@ extension Vault {
         let here = keptHere(id, gate) != nil
         let asked: FileAsked?, item: Opened, rootId: String, kept: KeptObject?
         do {
-            let found = try await answered(within: here ? patience : nil, api) { try await self.ask(id, apart: here) }
+            let whose = Set([NoesToAll.own, workspaceFromDevice()?.workspaceId.lowercased()].compactMap(\.self))
+            let found = try await answered(within: here ? patience : nil, api, for: whose) { try await self.ask(id, apart: here) }
             (asked, item, rootId) = (found.asked, found.asked.item, found.rootId)
             kept = keptObject(item, found.asked.opened.content.plaintextSize, family: nil, gate)
         } catch where Offline.unanswered(error) {

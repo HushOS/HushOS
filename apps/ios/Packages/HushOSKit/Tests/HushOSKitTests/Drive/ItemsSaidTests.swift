@@ -84,14 +84,15 @@ import Testing
 
     /*
      * An upload is refused at its end, by a request that names only the upload. Fails if what its beginning named isn't what is gone, if
-     * a request that is about the upload alone shuts the folder, or if one that is over is remembered, which adds up in an extension that goes on.
+     * a request that is about the upload alone shuts the folder, if one that is over is remembered, which adds up in an extension that goes on, or if a
+     * page in the server's place (a Wi-Fi sign-in) is taken for its end: it is asked again, and refused then.
      */
     @Test func anUploadRefusedAtItsEndIsOfWhatItBeganWith() async throws {
         let ear = ItemsEar(), heard = Mutex<[Set<String>]>([])
         ear.set { said in heard.withLock { $0.append(Set(said.workspaces.values.flatMap(\.gone))) } }
         func begin() async throws { try await ear.heard(request("/uploads", "POST", Self.made), 200, Data(#"{"upload":{"id":"U"},"parts":[]}"#.utf8)) }
-        func asked(_ path: String, _ status: Int, _ code: String) async throws -> [Set<String>] {
-            try await ear.heard(request(path, "POST", #"{"workspaceId":"DRIVE"}"#), status, Data(#"{"message":"No.","code":"\#(code)"}"#.utf8))
+        func asked(_ path: String, _ status: Int, _ code: String, _ body: String? = nil) async throws -> [Set<String>] {
+            try await ear.heard(request(path, "POST", #"{"workspaceId":"DRIVE"}"#), status, Data((body ?? #"{"message":"No.","code":"\#(code)"}"#).utf8))
             return heard.withLock { said in defer { said = [] }; return said }
         }
         try await begin()
@@ -101,9 +102,13 @@ import Testing
         for _ in 1 ... 2 { #expect(try await asked("/uploads/U/complete", 409, "parent-trashed") == [["p"]]) }
         #expect(try await asked("/uploads/U/complete", 404, "not-found") == [["p"]])
         #expect(try await asked("/uploads/U/complete", 409, "parent-trashed") == [])
-        for last in ["complete", "abort"] {
+        for (last, over) in [("complete", #"{"status":"completed","node":null}"#), ("abort", #"{"aborted":true}"#)] {
             try await begin()
-            #expect(try await asked("/uploads/U/\(last)", 200, "") == [])
+            for (status, page) in [(200, "<html>Sign in to the Wi-Fi</html>"), (200, "{}"), (404, "{}"), (404, #"{"message":"Not Found"}"#)] {
+                _ = try await asked("/uploads/U/\(last)", status, "", page)
+                #expect(try await asked("/uploads/U/complete", 409, "parent-trashed") == [["p"]], "\(last): \(status) \(page)")
+            }
+            #expect(try await asked("/uploads/U/\(last)", 200, "", over) == [])
             #expect(try await asked("/uploads/U/complete", 409, "parent-trashed") == [])
         }
     }

@@ -143,14 +143,12 @@ public final class DriveAPI: Sendable {
     let ear = ItemsEar()
     /*
      * Counts the noes: a no that came is an answer, however long what is made of it takes (`answered(within:)`). One about an item
-     * counts for the file it was asked for, in whichever task (`noes`). One about none, as to the drive itself, a session or an app
-     * too old, is every file's that is being asked for, also where another began the request they wait for (`noesToAll`).
+     * counts for the file it was asked for, in whichever task (`noes`). One about the drive itself, a session or an app too old is
+     * every file's of it that is being asked for, also where another began the request they wait for (`noesToAll`).
      */
     @TaskLocal static var noes: Vault.Counter?
-    let noesToAll = Vault.Counter()
-    /* How often the server's 426 was looked into, and how often that was done with: one that is under way is a no too. */
-    private let (looks, looked) = (Vault.Counter(), Vault.Counter())
-    var looksIntoTooOld: Bool { looks.now != looked.now }
+    let noesToAll = NoesToAll()
+    static let tooOld = DriveAPIError.server(426, AppUpdate.words)
 
     /*
      * A request that got no answer: the network's (`transport`, the offline line, retried by the
@@ -290,13 +288,16 @@ public final class DriveAPI: Sendable {
         }
     }
 
+    /* The code of a refusal of this server's, which come with one and with words, all of them. Nil for a page or a proxy's. */
+    static func ownCode(_ body: [String: Any]?) -> String? { body?["message"] is String ? body?["code"] as? String : nil }
+
     /*
      * Whether a 403, 404 or 410 is this server's own answer about what was asked for (its error, with its code), not a page from
      * something in front of it: a hotel's sign-in page, a proxy, a server without the route. That one says 501 `unsupported`.
      */
     private static func isOwnRefusal(_ status: Int, _ body: [String: Any]?) -> Bool {
         if status == 403, held(code: body?["code"] as? String, message: body?["message"] as? String) { return true }
-        guard let code = body?["code"] as? String, body?["message"] is String else { return false }
+        guard let code = ownCode(body) else { return false }
         if status == 501 { return code == "unsupported" }
         return code == "not-found" || (code == "forbidden" && status != 404)
     }
@@ -307,7 +308,7 @@ public final class DriveAPI: Sendable {
      */
     private static func isItsOwn(_ status: Int, _ body: [String: Any]?) -> Bool {
         if [403, 404, 410, 501].contains(status) { return isOwnRefusal(status, body) }
-        return (400 ..< 500).contains(status) && body?["message"] is String && (body?["code"] as? String).map(refusals.contains) == true
+        return (400 ..< 500).contains(status) && ownCode(body).map(refusals.contains) == true
     }
     private static let refusals: Set = [
         "conflict", "stale", "parent-trashed", "trashed", "over-quota", "too-large", "unsupported", "invalid", "expired", "rotating",
@@ -316,12 +317,13 @@ public final class DriveAPI: Sendable {
 
     /* A 426's body: whether the app is too old for the server altogether (AppUpdate). Over with the session, which then says nothing. */
     func heardTooOld(_ body: Data) async {
-        _ = looks.next()
-        defer { _ = looked.next() }
-        await AppUpdate.heard(body, session.origin) { request in
-            // A pass of photo backup that may not work any more leaves the question to whoever asks next.
-            try BackupTurn.current?.mayWork()
-            return try await answer(request)
+        await noesToAll.lookedInto {
+            let all = await AppUpdate.heard(body, session.origin) { request in
+                // A pass of photo backup that may not work any more leaves the question to whoever asks next.
+                try BackupTurn.current?.mayWork()
+                return try await answer(request)
+            }
+            return all ? Self.tooOld : nil
         }
     }
 
@@ -339,7 +341,8 @@ public final class DriveAPI: Sendable {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         SessionVerdicts.heard(status, session)
         if Self.isNo(status, data) {
-            _ = ([401, 426].contains(status) || ItemsSaid.Named(request).isOfNoItem ? noesToAll : Self.noes)?.next()
+            _ = Self.noes?.next()
+            noToAll(request, status, data)
         }
         try await ear.heard(request, status, data)
         return (status, data)
@@ -349,6 +352,26 @@ public final class DriveAPI: Sendable {
     private static func isNo(_ status: Int, _ body: Data) -> Bool {
         if (200 ..< 300).contains(status) || [0, 408, 429].contains(status) || status >= 500 && status != 501 { return false }
         return status == 401 || status == 426 || (try? JSONSerialization.jsonObject(with: body)) != nil
+    }
+
+    /*
+     * A no to more than who asked: any 401, and of the reads that all files of a drive wait for (the drive, its feed, the families)
+     * one in this server's own words, whatever the code. Whether a write's 426 is about more than that write is looked into.
+     */
+    private func noToAll(_ request: URLRequest, _ status: Int, _ data: Data) {
+        if status == 401 { return noesToAll.heard(.notAuthenticated(session: session.tag), for: NoesToAll.everyone) }
+        guard request.httpMethod ?? "GET" == "GET", let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any], Self.ownCode(body) != nil else { return }
+        if status == 426 { return noesToAll.heard(Self.tooOld, for: NoesToAll.everyone) }
+        let parts = (request.url?.pathComponents ?? []).map { $0.lowercased() }
+        let whose: String? = switch parts.last {
+        case "workspace": NoesToAll.own
+        case "spaces", "groups": NoesToAll.families
+        case "changes": Self.workspace(of: request)?.lowercased()
+        case "rosters", "identities": parts.dropLast().last
+        default: parts.dropLast().last == "groups" ? parts.last : nil
+        }
+        // Not as one of the item's own (404, 403), for which Files would take the file away.
+        if let whose { noesToAll.heard(.server(DriveAPIError.own, body["message"] as? String ?? DriveAPIError.noReply), for: whose) }
     }
 
     /* `perform` without the decoding: the body as it came, once the status said it is an answer. */

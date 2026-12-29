@@ -45,20 +45,17 @@ struct ItemsSaid: Sendable, Equatable {
         var follows: String?
         /* Nothing is changed by it. */
         let reads: Bool
-        /* An upload is of an item too, which only its beginning names (`ItemsEar`). */
-        let isOfNoItem: Bool
 
         init(_ request: URLRequest) {
             let parts = request.url?.pathComponents ?? []
             reads = request.httpMethod ?? "GET" == "GET"
             items = Set(zip(parts, parts.dropFirst()).filter { ["nodes", "versions"].contains($0.0) }.map { $0.1.lowercased() })
-            let json = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            guard let body = request.httpBody, let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return }
             let node = json["node"] as? [String: Any]
             func named(_ key: String, in some: [[String: Any]?]) -> [String] { some.compactMap { ($0?[key] as? String)?.lowercased() } }
             items.formUnion(named("nodeId", in: [json]) + (node?["existing"] as? Bool == true ? named("id", in: [node]) : []))
             folders = Set(named("parentId", in: [json, node] + (json["folders"] as? [[String: Any]] ?? [])))
             follows = named("expectedVersionId", in: [node]).first
-            isOfNoItem = items.isEmpty && folders.isEmpty && !parts.contains("uploads")
         }
 
         /*
@@ -141,12 +138,17 @@ final class ItemsEar: @unchecked Sendable {
         // Its other requests are refused for the upload alone.
         let upload = zip(parts, parts.dropFirst()).first { $0.0 == "uploads" }?.1
         let named = parts.last == "complete" ? upload.flatMap { id in lock.withLock { uploads[id] } } : nil
-        // Finished, let go of, or not there: nothing more is asked of it.
-        if let upload, let last = parts.last, ["complete", "abort"].contains(last), status == 404 || (200 ..< 300).contains(status) {
-            lock.withLock { uploads[upload] = nil }
-        }
+        if let upload, let last = parts.last, Self.isOver(last, status, body) { lock.withLock { uploads[upload] = nil } }
         try await tell(ear, ItemsSaid(status, body, to: request, about: named))
     }
+
+    /* Whether the server says that an upload is finished, let go of or not there, so that nothing more is asked of it. A page in its place says nothing, and it is asked again. */
+    private static func isOver(_ last: String, _ status: Int, _ body: Data) -> Bool {
+        guard ["complete", "abort"].contains(last), let said = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return false }
+        if status == 404 { return DriveAPI.ownCode(said) == "not-found" }
+        return (200 ..< 300).contains(status) && (last == "abort" ? said["aborted"] as? Bool == true : said["status"] as? String == "completed")
+    }
+
     private struct Begun: Decodable {
         struct Upload: Decodable { let id: String }
         let upload: Upload
