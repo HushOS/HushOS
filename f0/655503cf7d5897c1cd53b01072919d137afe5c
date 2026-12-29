@@ -1,0 +1,19 @@
+packages/crypto/src/groups/family-v3.test.ts
+  s_ce22981c87a41b::t_4ca5b773291114 582-597,659-661,826-830,915-918
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f0655503cf7d5897c1cd53b01072919d137afe5c",
+  "prompts": {},
+  "sessions": {
+    "s_ce22981c87a41b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a5e69205a57e6a945",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
