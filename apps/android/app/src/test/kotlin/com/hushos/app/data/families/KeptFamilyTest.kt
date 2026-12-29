@@ -14,6 +14,7 @@ import com.hushos.app.data.renamedBy
 import com.hushos.app.data.vault.KeptLooks
 import com.hushos.app.data.vault.RestoredItem
 import com.hushos.app.data.vault.checkKept
+import com.hushos.app.data.vault.forgetWorkspaces
 import com.hushos.app.data.vault.heardKept
 import com.hushos.app.data.vault.keptToCheck
 import com.hushos.app.data.vault.opensNowhere
@@ -23,10 +24,17 @@ import com.hushos.core.base64urlDecode
 import com.hushos.core.linkSecretOpen
 import com.hushos.core.randomBytes
 import org.json.JSONObject
+import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.vault.outsideWrite
 import com.hushos.core.nodeWrap
+import com.hushos.core.NodeMetadata
+import com.hushos.core.MetadataContext
+import com.hushos.core.metadataSeal
 import com.hushos.core.base64urlEncode
 import com.hushos.core.NodeKeyContext
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -244,6 +252,93 @@ class KeptFamilyTest {
         look()
         assertTrue(shelf.isEmpty)
     }
+
+    /*
+     * While a file's right key goes back, the folder is let go of and opened again, and another device gives the file new keys,
+     * which this phone reads. Fails if the name's turn after that drops the file's new key, for a folder that isn't the
+     * repair's any more: the file would stay in sight, and nothing could change it.
+     */
+    @Test
+    fun aRepairTakesNoKeyReadSinceItsFolderWasLetGoOf() {
+        val open = { for (folder in listOf(family.rootId, sub)) phone.vault.listChildren(folder, family.workspaceId) }
+        open()
+        val other = randomBytes(32u)
+        server.movedBy(dave, deep, sub, Wrapped.Swapped(other))
+        server.renamedBy(dave, deep, "Theirs.txt", other)
+        var (back, again) = false to false
+        server.dropReply = { _, path -> false.also { if (path.endsWith("/parent")) back = true } }
+        // Once the key is back and its answer read. Outside the write, as another thread's: nothing of it belongs to the repair.
+        phone.vault.afterFamilyOpen = {
+            if (back && !again) {
+                again = true
+                outsideWrite {
+                    server.renamedBy(dave, deep, "Later.txt")
+                    server.rekeyedBy(dave, deep)
+                    phone.vault.forgetWorkspaces(listOf(family.workspaceId))
+                    accepted()
+                    open()
+                }
+            }
+        }
+        look()
+        assertTrue("no key was put back: not the case tested", again)
+        assertEquals("Later.txt", phone.vault.item(family.workspaceId, deep)?.name)
+        assertArrayEquals(server.keyOf(deep), phone.vault.areaLedger.nodeKey(family.workspaceId, deep)?.key)
+        assertEquals("Later.txt", server.record(deep).name)
+    }
+
+    /*
+     * A file's right key and its name go back, and the server answers one of the two with a file of another family, under a key
+     * that isn't that file's. Fails if the answer is taken for the file asked about: the other one would be out of sight, or its
+     * key gone, and nothing could change it.
+     */
+    private fun anAnswerNamingAnotherItem(write: String) {
+        val mine = server.extraRoutes!!
+        val other = FamilyFixture(server)
+        val theirs = server.extraRoutes!!
+        // Both families on one server: each answers for its own ids, and the account's spaces list both.
+        server.extraRoutes = { method, path, query, body ->
+            val own = mine(method, path, query, body)
+            if (path.joinToString("/") != "drive/spaces") own ?: theirs(method, path, query, body)
+            else own.also { it!!.second.getJSONArray("spaces").put(theirs(method, path, query, body)!!.second.getJSONArray("spaces").getJSONObject(1)) }
+        }
+        other.storePin(other.pin(listOf(other.r1, other.r2)))
+        phone = family.phone()
+        accepted()
+        assertTrue(phone.sync.sync(other.summary) is FamilyState.Accepted)
+        phone.vault.listChildren(sub, family.workspaceId)
+        phone.vault.listChildren(other.rootId, other.workspaceId)
+        val (asked, its) = phone.vault.nodes.row(family.workspaceId, deep)!!.node to phone.vault.nodes.row(other.workspaceId, other.fileId)!!.node
+        fun key() = phone.vault.areaLedger.nodeKey(other.workspaceId, other.fileId)?.key
+        assertArrayEquals(server.keyOf(other.fileId), key())
+        val key = randomBytes(32u)
+        val wrapped = nodeWrap(NodeKeyContext(other.workspaceId, other.fileId, other.rootId, its.parentKeyEpoch, its.keyEpoch), server.keyOf(other.rootId), key)
+        val name = metadataSeal(MetadataContext(other.workspaceId, other.fileId, its.metadataVersion), key, NodeMetadata("Theirs.txt", null, null, null, emptyMap()))
+        server.movedBy(dave, deep, sub, Wrapped.Swapped(key))
+        server.renamedBy(dave, deep, "Theirs.txt", key)
+        fun answer() = server.node(other.fileId).json().put("keyEnvelope", base64urlEncode(wrapped)).put("metadataEnvelope", base64urlEncode(name))
+        var answered = false
+        server.falseReply = { _, path ->
+            if (!path.endsWith("/$deep/$write")) null else {
+                answered = true
+                200 to JSONObject().put("node", answer())
+            }
+        }
+        look()
+        server.falseReply = null
+        assertTrue("nothing went back by $write: not the case tested", answered)
+        assertTrue("the other file's row went ($write)", phone.vault.nodes.viaLedger(other.workspaceId, other.fileId))
+        assertArrayEquals(server.keyOf(other.fileId), key())
+        // Nor where the ledger lets go of a key, whoever asks it to.
+        assertThrows(ApiError::class.java) { phone.vault.openByLedger(NodeView.from(answer()), afreshFor = asked) }
+        assertArrayEquals(server.keyOf(other.fileId), key())
+    }
+
+    @Test
+    fun aMoveAnsweredWithAnotherItemTouchesNothingOfIt() = anAnswerNamingAnotherItem("parent")
+
+    @Test
+    fun aRenameAnsweredWithAnotherItemTouchesNothingOfIt() = anAnswerNamingAnotherItem("metadata")
 
     /* The folder's own feed says something is kept, as its index reads it. */
     @Test

@@ -25,6 +25,8 @@ import {
     pastCases,
     replacedCases,
     ledgerScenarios,
+    addLinksCases,
+    dropDetailsCases,
     photoCases,
     photoIndexCases,
     repository,
@@ -1051,6 +1053,10 @@ export function documents(target: Target): Uint8Array[] {
                 [1, 5, 0, 7, 2, 1, 0, 2, 9, 0],
                 [0, 0, 0, 0],
             ].map((data) => new Uint8Array(data));
+        case 'add_links_document':
+            return addLinksCases().map(({ text }: Json) => new TextEncoder().encode(text));
+        case 'drop_details':
+            return dropDetailsCases().map(({ json }: Json) => new TextEncoder().encode(json));
         case 'photo_index': {
             const entries = photoIndexCases().entries.map(({ hex }: Json) => hex) as string[];
             /* A head that says how many photos follow, them, and as many zeros as asked for. */

@@ -292,6 +292,25 @@ pub mod fuzzing {
         crate::drive::photo::seal_body(body, content_key, ctx, &[0; 24]).ok()
     }
 
+    /// What a family folder keeps of its links, read and written again ("later" for a newer app's), or none.
+    pub fn add_links_document(text: &str) -> Option<Value> {
+        use crate::drive::add_links_document::{read_add_links, write_add_links, ReadAddLinks};
+        match read_add_links(text) {
+            ReadAddLinks::Unreadable => None,
+            ReadAddLinks::Later => Some("later".into()),
+            ReadAddLinks::Here(links) => {
+                let written = write_add_links(&links);
+                assert_eq!(read_add_links(&written), ReadAddLinks::Here(links), "written, it reads the same");
+                Some(written.as_str().into())
+            }
+        }
+    }
+
+    /// What a sender's device said of a file, as opened, or none.
+    pub fn drop_details(bytes: &[u8]) -> Option<crate::DropDetails> {
+        crate::drive::add_files::read_details(bytes)
+    }
+
     /// A `photo` value's body, or none when it doesn't open or is a later app's.
     pub fn photo_open_body(value: &str, content_key: &[u8], ctx: &crate::PhotoContext) -> Option<Vec<u8>> {
         crate::drive::photo::body_of(value, content_key, ctx)

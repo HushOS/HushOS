@@ -46,6 +46,7 @@ import com.hushos.app.ui.drive.DriveViewModel.Outgoing
 import com.hushos.app.ui.drive.DriveViewModel.Pick
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -637,6 +638,180 @@ class PickedNamesTest {
             assertTrue(com.hushos.app.data.account.AppLock.unlock(app, lock, key))
             eventually("went on") { idle.phase == SaveViewModel.Phase.READY && idle.folder != null }
         } finally { com.hushos.app.data.account.AppLock.forget(); sheets.forEach { it.viewModelScope.cancel() } }
+    }
+
+    /*
+     * `names`, One.txt alone if none, shared to a sheet while App lock is on, in `body`. What a lock closes on another thread is closed where `body` runs
+     * `closing`, so it comes as late as a slow phone would have it; `unlock` is the phone's check, passed.
+     */
+    private inner class SharedUnderLock(val sheet: SaveViewModel, val closing: ArrayList<() -> Unit>, val unlock: () -> Unit) {
+        fun lock() = com.hushos.app.data.account.AppLock.lock(app)
+        fun close() { closing.toList().forEach { it() }; closing.clear() }
+        /* What the sheet shows of the drive. */
+        val shown get() = listOfNotNull(sheet.folder?.name, sheet.root?.name) + sheet.families.map { it.name }
+        fun opened() = eventually("opened") { sheet.folder != null && sheet.canSave }
+        /* Whatever the sheet had under way has ended; its look at the lock goes on for ever. */
+        fun settled() = eventually("nothing under way") { sheet.viewModelScope.coroutineContext.job.children.count() == 1 }
+        fun saved() = sheet.phase == SaveViewModel.Phase.DONE || sheet.phase == SaveViewModel.Phase.ASK
+    }
+    private fun sharedUnderLock(vararg names: String = arrayOf("One.txt"), body: SharedUnderLock.() -> Unit) {
+        val lock = com.hushos.app.data.account.AppLock
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val key = com.hushos.core.randomBytes(32u)
+        val aside = lock.aside
+        val closing = ArrayList<() -> Unit>()
+        // What asks the server from here on is the sheet.
+        model.viewModelScope.cancel()
+        assertTrue(lock.turnOn(app, Shared.session(app)!!, name, key))
+        lock.aside = { closing += it }
+        val sheet = SaveViewModel(app)
+        try {
+            sheet.start(android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, ArrayList(names.map { picked(it) })))
+            SharedUnderLock(sheet, closing) { assertTrue(lock.unlock(app, name, key)) }.body()
+        } finally {
+            server.beforeAnswer = null
+            lock.aside = aside
+            closing.forEach { it() }
+            lock.forget()
+            sheet.viewModelScope.cancel()
+        }
+    }
+
+    /*
+     * Save is pressed right after the app locked, its drive not closed yet. Fails if the file is queued, if the sheet still shows a
+     * folder, or if what was shared isn't there to be saved after the unlock.
+     */
+    @Test
+    fun aSaveAfterTheLockIsRefusedAndGoesOnAfterTheUnlock() = sharedUnderLock {
+        opened()
+        lock()
+        assertEquals("before anything else runs", SaveViewModel.Phase.LOCKED to emptyList<String>(), sheet.phase to shown)
+        sheet.save()
+        settled()
+        assertEquals(SaveViewModel.Phase.LOCKED to emptyList<String>(), sheet.phase to queued())
+        assertEquals("mine", sheet.items.single().copy!!.readText())
+        close()
+        unlock()
+        opened()
+        sheet.save()
+        eventually("saved") { saved() }
+        assertEquals(listOf("One.txt"), queued())
+    }
+
+    /* The press right as the time runs out, which nobody looked at yet. Fails if only a lock somebody else made counts. */
+    @Test
+    fun aSaveWhoseTimeRanOutIsRefused() = sharedUnderLock {
+        opened()
+        val lock = com.hushos.app.data.account.AppLock
+        val clock = lock.clock
+        var now = 1_000L
+        lock.clock = { now }
+        try {
+            assertTrue("it has some time left", lock.left(app)!! > 0)
+            now += 3_600_000L
+            sheet.save()
+            assertEquals(SaveViewModel.Phase.LOCKED, sheet.phase)
+            settled()
+            assertEquals(emptyList<String>(), queued())
+        } finally {
+            lock.clock = clock
+            // It is back, for the tests after this one too.
+            unlock()
+        }
+    }
+
+    /*
+     * Save is pressed, and the app locks and closes the drive before the file is handed over. Fails if the file isn't queued, or if
+     * the sheet, done, comes back: locked, or open again after the unlock.
+     */
+    @Test
+    fun aSaveBeforeTheLockIsQueued() = sharedUnderLock {
+        opened()
+        sheet.save()
+        assertEquals(SaveViewModel.Phase.SAVING, sheet.phase)
+        lock()
+        close()
+        eventually("saved") { saved() }
+        assertEquals(listOf("One.txt"), queued())
+        val done = sheet.phase
+        unlock()
+        settled()
+        assertEquals(done, sheet.phase)
+        assertEquals(listOf("One.txt"), queued())
+    }
+
+    /*
+     * Two files of one name: the first is queued, and as the app locks the disk refuses the second, which goes on after the unlock.
+     * Fails if it is queued under the first one's name, which the folder doesn't show yet.
+     */
+    @Test
+    fun aSecondFileOfOneNameKeepsItsOwnOverALock() = sharedUnderLock("One.txt", "One.txt") {
+        opened()
+        settled()
+        val refused = java.util.concurrent.atomic.AtomicBoolean()
+        // The sheet notes each file as the queue has it, before it hands over the next.
+        val watch = androidx.compose.runtime.snapshots.Snapshot.registerGlobalWriteObserver {
+            if (!refused.get() && queued().size == 1 && refused.compareAndSet(false, true)) { queue.setWritable(false); lock() }
+        }
+        try {
+            sheet.save()
+            settled()
+        } finally {
+            watch.dispose()
+            queue.setWritable(true)
+        }
+        assertEquals(SaveViewModel.Phase.LOCKED to listOf("One.txt"), sheet.phase to queued())
+        close()
+        unlock()
+        eventually("saved") { saved() }
+        assertEquals(listOf("One (2).txt", "One.txt"), queued())
+    }
+
+    /* The app locks right before the folder that was found is shown. Fails if a locked phone has it, for however short. */
+    @Test
+    fun aFolderFoundBeforeTheLockIsNotShownAfterIt() = aFolderFoundBefore { lock() }
+
+    /* The same by another thread, of which the sheet hears only behind the folder. */
+    @Test
+    fun aFolderFoundBeforeAnotherThreadLocksIsNotShown() = aFolderFoundBefore { Thread { lock() }.apply { start(); join() } }
+
+    private fun aFolderFoundBefore(locks: SharedUnderLock.() -> Unit) = sharedUnderLock {
+        // One step of the main thread at a time, so that it stops with the folder still to come.
+        val main = shadowOf(Looper.getMainLooper())
+        val until = System.currentTimeMillis() + 20_000
+        while (sheet.root == null && System.currentTimeMillis() < until) if (main.isIdle) Thread.sleep(5) else main.runOneTask()
+        assertEquals("the folder is still to come", listOf("Files"), shown)
+        // Its answer waits for the main thread.
+        while (main.isIdle && System.currentTimeMillis() < until) Thread.sleep(5)
+        locks()
+        repeat(200) {
+            assertNull(sheet.folder)
+            if (!main.isIdle) main.runOneTask()
+            Thread.sleep(2)
+        }
+        assertEquals(SaveViewModel.Phase.LOCKED to emptyList<String>(), sheet.phase to shown)
+    }
+
+    /*
+     * Opened after an unlock, the sheet still asks for the families as the app locks again. Fails if it only hears of that lock once
+     * they answered: the folder shows until then.
+     */
+    @Test
+    fun aSecondLockIsSeenWhileTheFamiliesAreAskedFor() = sharedUnderLock {
+        opened()
+        lock()
+        close()
+        eventually("locked") { sheet.phase == SaveViewModel.Phase.LOCKED }
+        val (asked, go) = CountDownLatch(1) to CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path.startsWith("groups")) { asked.countDown(); go.await(60, TimeUnit.SECONDS) } }
+        try {
+            unlock()
+            eventually("open, its families asked for") { sheet.folder != null && asked.count == 0L }
+            lock()
+            eventually("locked again") { sheet.phase == SaveViewModel.Phase.LOCKED }
+            assertEquals("before they answered", 1L, go.count)
+            assertEquals(emptyList<String>(), shown)
+        } finally { go.countDown() }
     }
 
     /*

@@ -1980,6 +1980,53 @@ fn a_rotation_carries_every_document_the_web_reads_as_written() {
     assert_eq!(documents, vec![("tags".to_string(), 4, ODD.to_string())]);
 }
 
+/* What opens a folder's links goes on as it is; what opens for nobody must not keep a member in. */
+#[test]
+fn a_removal_carries_the_folder_s_links_and_is_not_stopped_by_junk_in_their_place() {
+    const LINKS: &str = r#"{"format":2,"links":"a newer app’s"}"#;
+    let f = family();
+    let ledger = f.ledger(true, true);
+    let mut all = rotations();
+    all[0].documents = vec![document(AREA, "add-links", 3, &AREA_KEY, LINKS)];
+    all[1].documents = vec![ServedDocument { kind: "add-links".into(), version: 8, envelope: vec![7; 300] }];
+    let call = staged(f.remove(&ledger, 2, all)).unwrap();
+    assert_eq!(call.replaced, vec![ReplacedDocument { workspace_id: third(), kind: "add-links".into() }]);
+    // What opened counts as read here, whatever comes of the removal; junk says nothing of how new the list is.
+    assert_eq!((ledger.links_seen(AREA, 0), ledger.links_seen(&third(), 0)), (3, 0));
+    let body = body_of(&call);
+    let grants = open_grants(&f, &after_body(&f, &body), &body["grants"]);
+    for (area, version, text) in [(AREA.to_string(), 4, LINKS), (third(), 9, r#"{"format":1,"links":{}}"#)] {
+        let key = &grants.iter().find(|(_, ws, _, _)| *ws == area).unwrap().3;
+        let wires = body["rotations"].as_array().unwrap();
+        let wire = wires.iter().find(|wire| wire["workspaceId"] == json!(area)).unwrap();
+        let (_, _, _, documents) = opened_rotation(wire, key);
+        assert_eq!(documents, vec![("add-links".to_string(), version, text.to_string())]);
+    }
+}
+
+/* Sealed again as the next version, an older list would pass for the newest, with links that were taken out. */
+#[test]
+fn a_removal_carries_no_list_of_links_older_than_the_one_read_here() {
+    const LINKS: &str = r#"{"format":1,"links":{},"of":"before"}"#;
+    let f = family();
+    for (seen, goes_on) in [(3, LINKS), (4, r#"{"format":1,"links":{}}"#)] {
+        let ledger = f.ledger(true, true);
+        ledger.links_seen(AREA, seen);
+        let mut all = rotations();
+        all[0].documents = vec![document(AREA, "add-links", 3, &AREA_KEY, LINKS)];
+        let call = staged(f.remove(&ledger, 2, all)).unwrap();
+        let emptied = call.replaced.iter().any(|one| one.workspace_id == AREA);
+        assert_eq!(emptied, goes_on != LINKS, "{seen}");
+        let body = body_of(&call);
+        let grants = open_grants(&f, &after_body(&f, &body), &body["grants"]);
+        let key = &grants.iter().find(|(_, ws, _, _)| *ws == AREA).unwrap().3;
+        let wires = body["rotations"].as_array().unwrap();
+        let wire = wires.iter().find(|wire| wire["workspaceId"] == json!(AREA)).unwrap();
+        let (_, _, _, documents) = opened_rotation(wire, key);
+        assert_eq!(documents, vec![("add-links".to_string(), 4, goes_on.to_string())], "{seen}");
+    }
+}
+
 #[test]
 fn a_removal_that_leaves_a_live_folder_unrotated_is_refused_before_anything_is_signed() {
     let f = family();

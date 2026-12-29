@@ -23,6 +23,8 @@ import { decode, encode } from './keys';
 export type IdKind = 'node' | 'version' | 'object' | 'link' | 'report';
 /* Kept apart from IdKind, which Drive's code (and the server's twin) take as exactly its five. */
 export type GroupIdKind = 'group' | 'workspace';
+/* An id with the seed that derives it: whoever makes an item sends both. */
+export type NewId = { id: string; seed: string };
 export const ID_SEED_BYTES = 16;
 const KINDS: readonly (IdKind | GroupIdKind)[] = [
     'node',
@@ -64,7 +66,7 @@ export async function deriveId(kind: IdKind | GroupIdKind, scopeId: string, seed
 }
 
 /* A fresh id for `kind` in `scopeId`: a random seed (send it beside the id) and the id it derives. */
-export async function newId(kind: IdKind | GroupIdKind, scopeId: string) {
+export async function newId(kind: IdKind | GroupIdKind, scopeId: string): Promise<NewId> {
     const seed = encode(crypto.getRandomValues(new Uint8Array(ID_SEED_BYTES)));
     return { id: await deriveId(kind, scopeId, seed), seed };
 }

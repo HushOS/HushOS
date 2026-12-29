@@ -18,7 +18,14 @@ fn text(bytes: &[u8]) -> String {
     base64url_encode(bytes.to_vec())
 }
 
-fn sent(public_keys: &[u8], at: u32, size: u64, thumbnail_bytes: u32, details: DropDetails) -> Value {
+fn sent(
+    seed: &[u8],
+    public_keys: &[u8],
+    at: u32,
+    size: u64,
+    thumbnail_bytes: u32,
+    details: DropDetails,
+) -> Value {
     let (drop_id, object_id) = (
         format!("5D1E0000-0000-4000-8000-0000000001{at:02}"),
         format!("5D1E0000-0000-4000-8000-0000000002{at:02}"),
@@ -31,6 +38,9 @@ fn sent(public_keys: &[u8], at: u32, size: u64, thumbnail_bytes: u32, details: D
     };
     let key = random_bytes(32).unwrap();
     let content = ContentKey { key: key.clone().into(), plaintext_size: size, thumbnail_bytes };
+    let link = AddFilesContext { workspace_id: WORKSPACE.into(), link_id: LINK.into() };
+    let [node, version] = sent_file_ids(seed, &link, &object_id).unwrap();
+    let id = |made: &NewId| json!({ "id": made.id, "seed": made.seed });
     let sealed = drop_seal(ctx, public_keys.to_vec(), content, details.clone()).unwrap();
     json!({
         "context": { "workspaceId": WORKSPACE, "linkId": LINK, "dropId": drop_id, "objectId": object_id },
@@ -40,6 +50,8 @@ fn sent(public_keys: &[u8], at: u32, size: u64, thumbnail_bytes: u32, details: D
         "details": {
             "name": details.name, "mime": details.mime, "modified": details.modified, "from": details.from,
         },
+        "node": id(&node),
+        "version": id(&version),
         "keyEnvelope": text(&sealed.key_envelope),
         "bodyEnvelope": text(&sealed.body_envelope),
     })
@@ -58,7 +70,13 @@ fn main() {
         generation: 3,
     };
     let public_keys = add_files_keys(seed.clone(), LINK.into()).unwrap().public_keys;
-    let secret = add_files_secret(ctx.clone(), blind.clone(), public_keys.clone()).unwrap();
+    let family = FamilyKey {
+        group_id: "5D1E0000-0000-4000-8000-00000000000D".into(),
+        group_key_version: 7,
+        group_key_digest: text(&random(32)),
+    };
+    let pin = add_files_pin(LINK.into(), Some(family.clone())).unwrap();
+    let secret = add_files_secret(ctx.clone(), blind.clone(), pin.clone(), public_keys.clone()).unwrap();
     let password = "Steuer für Jose\u{301}";
     let from_password = link_password_key(Some(password.into()), salt.clone()).unwrap();
     let link_key = link_key(&secret, &from_password).unwrap().to_vec();
@@ -69,10 +87,17 @@ fn main() {
         blind: blind.clone().into(),
         token: token.clone().into(),
         from_password: from_password.clone().into(),
+        pin: pin.clone(),
     };
     let said = |name: &str| Some(name.to_string());
     let fixture = json!({
         "maker": { "userId": USER, "workspaceId": WORKSPACE, "nodeId": NODE, "linkId": LINK, "generation": 3 },
+        "family": {
+            "groupId": family.group_id,
+            "groupKeyVersion": family.group_key_version,
+            "groupKeyDigest": family.group_key_digest,
+        },
+        "pin": text(&pin),
         "settingsKey": text(&settings_key),
         "seed": text(&seed),
         "blind": text(&blind),
@@ -84,19 +109,19 @@ fn main() {
         "secret": text(&secret),
         "linkKey": text(&link_key),
         "pass": text(&add_files_pass(link_key.clone(), LINK.into()).unwrap()),
-        "box": text(&add_files_box_seal(ctx.clone(), link_key.clone(), blind.clone(), public_keys.clone()).unwrap()),
+        "box": text(&add_files_box_seal(ctx.clone(), link_key.clone(), blind.clone(), pin.clone(), public_keys.clone()).unwrap()),
         "title": title,
         "titleEnvelope": text(&seal_title(title)),
         "noTitleEnvelope": text(&seal_title("")),
         "makerRecord": text(&maker_record_seal(maker, settings_key.clone(), record).unwrap()),
         "drops": [
-            sent(&public_keys, 1, 5_000_000_000, 1234, DropDetails {
+            sent(&seed, &public_keys, 1, 5_000_000_000, 1234, DropDetails {
                 name: said("Quittung “März” 📁.pdf"),
                 mime: said("application/pdf"),
                 modified: said("2026-12-01T09:00:00.000Z"),
                 from: said("José"),
             }),
-            sent(&public_keys, 2, 0, 0, DropDetails {
+            sent(&seed, &public_keys, 2, 0, 0, DropDetails {
                 name: Some("a".repeat(255)), mime: None, modified: None, from: None,
             }),
         ],

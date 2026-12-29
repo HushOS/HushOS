@@ -2,12 +2,14 @@ import { writeFile } from 'node:fs/promises';
 import {
     addFilesKeys,
     addFilesPass,
+    addFilesPin,
     addFilesSecret,
     generateAddFilesSeed,
     sealAddFilesBox,
     sealDrop,
     sealLinkTitle,
     sealMakerRecord,
+    sentFileIds,
 } from '../src/drive/add-files';
 import type { AddFilesFixture } from '../src/drive/add-files-testkit';
 import { generateLinkSalt, linkKeyFrom, passwordKey } from '../src/drive/links';
@@ -28,7 +30,9 @@ const { workspaceId, linkId } = maker;
 const [settingsKey, token, salt] = [random(32), random(32), generateLinkSalt()];
 const { seed, blind } = generateAddFilesSeed();
 const { publicKeys } = await addFilesKeys(seed, linkId);
-const secret = await addFilesSecret(blind, publicKeys, maker);
+const family = { groupId: id(), groupKeyVersion: 7, groupKeyDigest: encode(random(32)) };
+const pin = await addFilesPin(linkId, family);
+const secret = await addFilesSecret({ blind, pin }, publicKeys, maker);
 const password = 'Steuer für Jose\u0301';
 const fromPassword = await passwordKey(password, salt);
 const linkKey = await linkKeyFrom(secret, fromPassword);
@@ -58,6 +62,7 @@ for (const [plaintextSize, thumbnailBytes, details] of [
         plaintextSize,
         thumbnailBytes,
         details,
+        ...(await sentFileIds(seed, context)),
         keyEnvelope: encode(drop.keyEnvelope),
         bodyEnvelope: encode(drop.bodyEnvelope),
     });
@@ -65,6 +70,8 @@ for (const [plaintextSize, thumbnailBytes, details] of [
 
 const fixture: AddFilesFixture = {
     maker,
+    family,
+    pin: encode(pin),
     settingsKey: encode(settingsKey),
     seed: encode(seed),
     blind: encode(blind),
@@ -76,12 +83,12 @@ const fixture: AddFilesFixture = {
     secret: encode(secret),
     linkKey: encode(linkKey),
     pass: encode(await addFilesPass(linkKey, linkId)),
-    box: encode(await sealAddFilesBox(blind, publicKeys, linkKey, maker)),
+    box: encode(await sealAddFilesBox({ blind, pin }, publicKeys, linkKey, maker)),
     title,
     titleEnvelope: encode(await sealLinkTitle(title, linkKey, maker)),
     noTitleEnvelope: encode(await sealLinkTitle('', linkKey, maker)),
     makerRecord: encode(
-        await sealMakerRecord({ seed, blind, token, fromPassword }, settingsKey, maker),
+        await sealMakerRecord({ seed, blind, token, fromPassword, pin }, settingsKey, maker),
     ),
     drops,
 };

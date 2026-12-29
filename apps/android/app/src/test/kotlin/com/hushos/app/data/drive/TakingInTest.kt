@@ -8,6 +8,7 @@ import com.hushos.app.data.vault.TakenIn
 import com.hushos.app.data.vault.WaitingFile
 import com.hushos.core.ContentKey
 import com.hushos.core.DropDetails
+import com.hushos.core.NewId
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -73,7 +74,7 @@ class TakingInTest {
         override suspend fun landed(folder: NodeView) {}
     }
 
-    private fun said(name: String?) = WaitingFile.Opened.Said(DropDetails(name, null, null, "Erik"), ContentKey(ByteArray(32), 1uL, 0u))
+    private fun said(name: String?) = WaitingFile.Opened.Said(DropDetails(name, null, null, "Erik"), ContentKey(ByteArray(32), 1uL, 0u), NewId("", ""), NewId("", ""))
     private fun file(id: String, opened: WaitingFile.Opened = said("$id.pdf"), workspace: String = mine) =
         WaitingFile(WaitingPage.File(id, link, id, "", "", 2u, 1uL, "", "17", "https://example.com/$id"), workspace, opened)
     private fun person(name: String, noted: Boolean = true) = BackupOpener("person:$name", email = "$name@example.com", served = true, noted = noted)

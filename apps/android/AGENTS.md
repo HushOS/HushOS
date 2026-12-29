@@ -959,6 +959,14 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
     - A sign-in the app makes by itself (after a password change, a rotation's probe and step, once its words are saved) belongs to the session the change was asked under (`SignInBy.change`, never a default). It asks before each request, not only before it stores: the finish ends the session this device has at the server, which may be a newer one.
     - A rotation's words still show if the person signed out meanwhile (`HeldWords.left`): they are the account's now. Saving them leads to sign-in, never back in.
 
+### Save to HushOS and the app lock
+
+- What counts is the press (`SaveViewModel.save`): it asks `AppLock.isLocked`, never whether the drive is closed. A lock on the main thread drops the key at once and closes the drive later, on another thread.
+- Everything the sheet shows of the drive goes in `lockUp`, on the lock's first word (`AppLock.state`).
+- A Save pressed before the lock is kept: your own folder's goes to the queue as it would offline (`SaveTargets.save`), a family folder's goes on by itself after the unlock (`pressed`), since a family is never queued unchecked. It goes on for the session it was pressed in alone, and into its own folder, whatever was last added to.
+- Whether a lock stopped it is read from the lock and the drive the press used, never from the error: a request the lock cuts off looks like a lost connection.
+- Tests hold back what the lock closes (`AppLock.aside`) to get the late order on purpose (`PickedNamesTest`).
+
 ### Upload reservations ledger
 
 - Every server upload reservation is on one ledger with one rule (`Reservations`, `upload-reservations.tsv`).
