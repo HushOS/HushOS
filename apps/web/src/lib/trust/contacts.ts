@@ -10,11 +10,13 @@ import {
     contactRemoved,
     keyCommitment,
     nextGuardEntry,
+    onlyVersion2Keys,
     pinTrust,
     servedKeyDigest,
     settingsThatFit,
     settingsWithoutContact,
     settingsWithPin,
+    withOnlyVersion2,
     withoutRemoval,
     withReplacedKeys,
     type GuardEntry,
@@ -29,6 +31,7 @@ import {
     granterKeysOf,
     identityOf,
     keysPassedThrough,
+    onlyVersion2Along,
     pinAfterSuccession,
     pinOfServed,
     signersFromPins,
@@ -112,10 +115,10 @@ let inUse: { userId: string; key: string } | undefined;
 let settingsKeyOpened: { userId: string; promise: Promise<void> } | undefined;
 let consentBackfilled: { userId: string; promise: Promise<{ stored: number }> } | undefined;
 /*
- * By account and contact, the settings an upgrade was found not to fit: until they change, another
- * look at one of the many items shared with her would read them and fail to save them again.
+ * By account and contact, the settings an upgrade, or the note of a key (withNotes), was found not to fit: until
+ * they change, another look at one of the many items shared with her would read them and fail to save them again.
  */
-const upgradesWithoutRoom = new Map<string, number>();
+const withoutRoom = new Map<string, number>();
 /*
  * The upgrade links asked for on their own (`withUpgrade`), by account, contact and served key version. That there
  * was none counts for a moment only: a link can come after the keys, and a key change asks once an item.
@@ -129,7 +132,7 @@ authClient.store.subscribe((state, previous) => {
         inUse = undefined;
         settingsKeyOpened = undefined;
         consentBackfilled = undefined;
-        upgradesWithoutRoom.clear();
+        withoutRoom.clear();
         upgradesAsked.clear();
         // The worker forgot the settings it opened: they are fetched and opened again.
         forgetSettingsRead();
@@ -1374,7 +1377,22 @@ async function stand(
     }
     const comparison = await comparePin(pin, served);
     if (comparison === 'same') {
-        if (act && (entry === null || (trust === 'verified' && !entry.verified)))
+        // Never over an act whose save may still land (`kept`): the next look notes it.
+        if (act && !kept)
+            ({ pin, entry } = await withNotes(
+                userId,
+                contactId,
+                pin,
+                entry,
+                served,
+                loaded.version,
+            ));
+        if (
+            act &&
+            (entry === null ||
+                (trust === 'verified' && !entry.verified) ||
+                notesLeft(entry, pin.onlyVersion2))
+        )
             entry = await rememberKeys(userId, contactId, entry, pin, kept);
         return { kind: 'ok', pin, entry, followed: false };
     }
@@ -1384,6 +1402,7 @@ async function stand(
     const from = pin;
     const at = new Date();
     const passed = await keysPassedThrough(from, chain.links);
+    const noted = await onlyVersion2Along(from, chain.links);
     const after = (current: Pin) =>
         pinAfterSuccession(
             current,
@@ -1395,10 +1414,11 @@ async function stand(
             at,
             passed,
             chain.replaced,
+            noted,
         );
     const next = await after(from);
     const looked = `${userId} ${contactId}`;
-    const noRoom = !chain.replaced && upgradesWithoutRoom.get(looked) === loaded.version;
+    const noRoom = !chain.replaced && withoutRoom.get(looked) === loaded.version;
     if (!act || noRoom) return { kind: 'ok', pin: next, entry, followed: true };
     try {
         ({ pin, entry } = await commitTrust(
@@ -1411,7 +1431,7 @@ async function stand(
                 const current = pinOf(settings.contacts, contactId)?.pin ?? null;
                 // Another device followed it first: its pin is kept as it is, a check included.
                 if (current !== null && (await sameKeys(current, next)))
-                    return withoutRemoval(settings, contactId);
+                    return keptPin(settings, current, next);
                 // Only from the keys the chain was checked from, by every key.
                 if (current === null || !(await sameKeys(current, from)))
                     throw new TrustMovedError();
@@ -1425,10 +1445,58 @@ async function stand(
         // every time. A replacement isn't, and one was never followed without being saved.
         if (chain.replaced || !(error instanceof Error) || error.message !== CONTACTS_FULL)
             throw error;
-        upgradesWithoutRoom.set(looked, loaded.version);
+        withoutRoom.set(looked, loaded.version);
         return { kind: 'ok', pin: next, entry, followed: true };
     }
     return { kind: 'ok', pin, entry, followed: true };
+}
+
+/* Whether any of these keys isn't noted there yet (withOnlyVersion2), and there is room to. */
+const notesLeft = (held: { onlyVersion2?: string[] }, more: unknown) =>
+    withOnlyVersion2(held.onlyVersion2, more).length > withOnlyVersion2(held.onlyVersion2).length;
+
+/*
+ * A pin of the served keys that doesn't say yet that they never signed version 1 (onlyVersion2Keys), with that
+ * noted: one an older app made. Only once their keys statement holds: a pin's digests don't cover the key version,
+ * and a server could call an upgraded key somebody's first. Nobody waits for it and nothing fails for it: a note
+ * that can't be saved now is missing, which reads as before, and the next look tries again. In full settings it
+ * is tried once until they change (`at`), and this device's guard alone keeps it.
+ */
+async function withNotes(
+    userId: string,
+    contactId: string,
+    pin: Pin,
+    entry: GuardEntry | null,
+    served: Served,
+    at: number,
+): Promise<{ pin: Pin; entry: GuardEntry | null }> {
+    const keys = onlyVersion2Keys([served]);
+    const looked = `${userId} ${contactId}`;
+    if (!notesLeft(pin, keys) || withoutRoom.get(looked) === at) return { pin, entry };
+    try {
+        if (!(await keysHold(contactId, served))) return { pin, entry };
+        return await commitTrust(
+            boundQueryClient,
+            userId,
+            contactId,
+            entry,
+            pin,
+            async (settings) => {
+                const current = pinOf(settings.contacts, contactId)?.pin ?? null;
+                if (current === null || !(await sameKeys(current, pin)))
+                    throw new TrustMovedError();
+                const onlyVersion2 = withOnlyVersion2(current.onlyVersion2, keys);
+                return settingsWithPin(settings, { ...current, onlyVersion2 });
+            },
+        );
+    } catch (error) {
+        if (!(error instanceof Error) || error.message !== CONTACTS_FULL) return { pin, entry };
+        withoutRoom.set(looked, at);
+        return {
+            pin: { ...pin, onlyVersion2: withOnlyVersion2(pin.onlyVersion2, keys) },
+            entry,
+        };
+    }
 }
 
 /*
@@ -1657,14 +1725,37 @@ async function addDecided(
     return { outcome: 'added', pin };
 }
 
-/* `pin` for its person, under the served id: a pin stored under the id in other letters goes. */
+/*
+ * `pin` for its person, under the served id: a pin stored under the id in other letters goes. What another device
+ * noted of their keys meanwhile stays, joined with what `pin` notes (withOnlyVersion2). Where there is no room for
+ * a new note, the pin goes without it: nobody is refused for one.
+ */
 function withPinOnce(settings: LoadedSettings['settings'], pin: Pin) {
-    const next = settingsWithPin(settings, pin);
+    const held = withOnlyVersion2(pinOf(settings.contacts, pin.userId)?.pin.onlyVersion2);
+    const noting = (onlyVersion2: string[]) => {
+        const noted = { ...pin, onlyVersion2 };
+        if (!onlyVersion2.length) delete (noted as Partial<Pin>).onlyVersion2;
+        return settingsWithPin(settings, noted);
+    };
+    const joined = withOnlyVersion2(held, pin.onlyVersion2);
+    let next;
+    try {
+        next = noting(joined);
+    } catch (error) {
+        if (joined.length === held.length) throw error;
+        next = noting(held);
+    }
     for (const key of Object.keys(next.contacts))
         if (key !== pin.userId && key.toLowerCase() === pin.userId.toLowerCase())
             delete next.contacts[key];
     return next;
 }
+
+/* `current` kept as another device saved it, but for the notes `target` adds to it. */
+const keptPin = (settings: LoadedSettings['settings'], current: Pin, target: Pin) =>
+    notesLeft(current, target.onlyVersion2)
+        ? withPinOnce(settings, { ...current, onlyVersion2: target.onlyVersion2 })
+        : withoutRemoval(settings, target.userId);
 
 /*
  * Another device moved this person's pin between the read an act was decided
@@ -1721,7 +1812,7 @@ async function withPinIf(
         (await sameKeys(current, target)) &&
         (!verify || ((await pinTrust(current)) === 'verified' && !familysWord(current)))
     )
-        return withoutRemoval(settings, target.userId);
+        return keptPin(settings, current, target);
     if (await sameKeys(current, expected)) return withPinOnce(settings, target);
     throw new TrustMovedError();
 }
@@ -1735,7 +1826,7 @@ async function withPinIf(
  */
 function acceptedPin(
     before: Pin | null,
-    base: (KeysHeld & Pick<Pin, 'previousSigningKeys'>) | null,
+    base: (KeysHeld & Pick<Pin, 'previousSigningKeys' | 'onlyVersion2'>) | null,
     contact: ContactIdentity,
     keys: Awaited<ReturnType<typeof pinOfServed>>,
 ): Pin {
@@ -1748,6 +1839,7 @@ function acceptedPin(
     const previous: string[] = [];
     for (const key of [...(base?.previousSigningKeys ?? []), base?.signingPublicKey])
         if (key && key !== keys.signingPublicKey && !previous.includes(key)) previous.push(key);
+    const onlyVersion2 = withOnlyVersion2(base?.onlyVersion2, keys.onlyVersion2);
     return {
         ...kept,
         userId: contact.userId,
@@ -1760,6 +1852,7 @@ function acceptedPin(
         ...(base
             ? { replacedKeys: withReplacedKeys(before?.replacedKeys, ...identityOf(base)) }
             : {}),
+        ...(onlyVersion2.length ? { onlyVersion2 } : {}),
         resealShares: true,
     } as Pin;
 }
@@ -1831,7 +1924,7 @@ export async function pinContact(queryClient: QueryClient, userId: string, looku
             (base.encryptionPublicKey !== contact.encryptionPublicKey ||
                 base.signingPublicKey !== contact.signingPublicKey);
         let target: Pin;
-        if (moved) target = { ...acceptedPin(before, base, contact, keys), ...keys };
+        if (moved) target = acceptedPin(before, base, contact, keys);
         else {
             // Fields this version does not know are kept, and so are the keys a followed succession
             // left behind; the pin is the reader's own now, not a family's word.
@@ -2301,7 +2394,12 @@ export async function trustedSigners(userId: string) {
             const effective: Record<string, Pin> = {};
             for (const [key, pin] of Object.entries(contacts)) {
                 const entry = entries.get(pin.userId.toLowerCase()) ?? null;
-                if ((await agreement(entry, pin)) !== 'changed') effective[key] = pin;
+                if ((await agreement(entry, pin)) !== 'changed')
+                    // What this device noted holds beside a copy of the settings without it.
+                    effective[key] = {
+                        ...pin,
+                        onlyVersion2: withOnlyVersion2(pin.onlyVersion2, entry?.onlyVersion2),
+                    };
                 else if (entry)
                     effective[key] = {
                         userId: pin.userId,
@@ -2315,6 +2413,7 @@ export async function trustedSigners(userId: string) {
                         kemPublicKeyHash: entry.kemPublicKeyHash,
                         fingerprint: '',
                         previousSigningKeys: entry.previousSigningKeys,
+                        onlyVersion2: entry.onlyVersion2,
                     };
             }
             // Worked out before it is judged, and handed out with nothing left to wait for.

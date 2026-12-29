@@ -5,7 +5,7 @@ import { MAX_SUCCESSION_LINKS } from '../groups/succession-path';
 import { digestHex } from '../primitives/fingerprint';
 import { isMlDsa87PublicKey } from '../primitives/identity-signatures';
 import { decode } from '../primitives/keys';
-import { keysAt, servedKeyDigest, type ReplacedKeys } from './pins';
+import { keysAt, onlyVersion2Keys, servedKeyDigest, type ReplacedKeys } from './pins';
 
 /*
  * The pairs of keys a contact signs version 2 statements with (docs/identity-v3-design.md 4). A pin holds an
@@ -121,25 +121,9 @@ async function upgradeOf(userId: string, pin: SignerPin, steps: readonly Step[])
     return found;
 }
 
-/*
- * The Ed25519 keys among `pairs` that never signed version 1: somebody's first keys, made for a version 3 identity,
- * and those made to replace a version 3 identity's. An upgrade keeps the Ed25519 key it had, and is always a later
- * version, so such a key may have signed version 1 before it.
- */
-export function onlyVersion2({ current, retired }: SignerPairs) {
-    const all = [...retired, ...(current ? [current] : [])];
-    return all
-        .filter(
-            ({ keyVersion, signingPublicKey }) =>
-                keyVersion === 1 ||
-                all.some(
-                    (before) =>
-                        before.keyVersion === keyVersion - 1 &&
-                        before.signingPublicKey !== signingPublicKey,
-                ),
-        )
-        .map(({ signingPublicKey }) => signingPublicKey);
-}
+/* The Ed25519 keys among `pairs` that never signed version 1 (onlyVersion2Keys). */
+export const onlyVersion2 = ({ current, retired }: SignerPairs) =>
+    onlyVersion2Keys([...retired, ...(current ? [current] : [])]);
 
 /* The pairs as a version 2 signature is checked with; null while the present one isn't known. */
 export function writerOf(

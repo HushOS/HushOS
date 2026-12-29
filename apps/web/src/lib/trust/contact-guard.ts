@@ -3,6 +3,7 @@ import {
     checkGroupPin,
     mergePin,
     pinAhead,
+    withOnlyVersion2,
     type GroupPin,
     type PinHistory,
 } from '@hushos/crypto/pins';
@@ -169,7 +170,8 @@ export function checkGuardEntry(value: unknown): GuardEntry {
         !text(entry.kemPublicKeyHash) ||
         !Array.isArray(entry.previousSigningKeys) ||
         !entry.previousSigningKeys.every(text) ||
-        typeof entry.verified !== 'boolean'
+        typeof entry.verified !== 'boolean' ||
+        !(entry.onlyVersion2 === undefined || Array.isArray(entry.onlyVersion2))
     )
         throw new Error('A contact guard entry is corrupt.');
     return {
@@ -181,6 +183,7 @@ export function checkGuardEntry(value: unknown): GuardEntry {
         kemPublicKeyHash: entry.kemPublicKeyHash,
         previousSigningKeys: [...entry.previousSigningKeys],
         verified: entry.verified,
+        ...(entry.onlyVersion2 ? { onlyVersion2: withOnlyVersion2(entry.onlyVersion2) } : {}),
     };
 }
 

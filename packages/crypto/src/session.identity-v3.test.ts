@@ -398,8 +398,28 @@ describe('names signed in either version', () => {
         expect((await asked([cut])).nodes[0]!.metadata).toBe('bad-signature');
         // It knows no pairs, so it answers nothing about version 2.
         await expect(asked([await inTwo(him, him.now)])).rejects.toThrow(/version 2/);
-        // Until the server has said so, it reads as it always did.
+        // Until somebody has said so, it reads as it always did.
         expect(await read(call, old, signers)).toBe('verified');
+        // The pin says so by itself, and then nobody is asked, here or in a helper.
+        const noted = {
+            [OWNER]: { ...signers[OWNER]!, onlyVersion2: [him.now.signingPublicKey] },
+        };
+        expect(await read(call, old, noted)).toBe('bad-signature');
+        const alone = await call('driveOwnSigner', { workspaceId: WS, signers: noted });
+        const { nodes } = (await helper.handle({
+            id: 2,
+            operation: 'driveVerifyAs',
+            input: { workspaceId: WS, signers: noted, self: alone, nodes: [old] },
+        })) as CryptoResults['driveVerifyAs'];
+        expect(nodes[0]!.metadata).toBe('bad-signature');
+        // What the server's keys show is added to what the pin notes, and takes nothing away.
+        const former = await createIdentityV3(him.root, OWNER);
+        const keys = { ...signers[OWNER]!, retired: [former.signingPublicKey] };
+        const both = { [OWNER]: { ...keys, onlyVersion2: [former.signingPublicKey] } };
+        const byFormer = await inOne(him, former);
+        expect(await read(call, byFormer, { [OWNER]: keys }, writers)).toBe('retired-key');
+        expect(await read(call, byFormer, both, writers)).toBe('bad-signature');
+        expect(await read(call, old, both, writers)).toBe('bad-signature');
     });
 
     test('one a later app signed is said to be that, whoever it names', async () => {

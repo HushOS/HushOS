@@ -1,6 +1,7 @@
-import { createHash } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { fingerprint } from '../src/primitives/fingerprint';
+import { metadataStatement } from '../src/primitives/signatures';
 import { keyCommitment, pinKeysOfServed } from '../src/trust/pins';
 
 /*
@@ -8,7 +9,8 @@ import { keyCommitment, pinKeysOfServed } from '../src/trust/pins';
  * docs/optional-verification.md 2 (first-seen pins, key commitments, a pin
  * compared with served keys, the guard's rule without a chain, a kept
  * admission told by its keys, whose keys an old key version was, which links can
- * be read, which served identities hold, and how the 0.10.0 apps read a
+ * be read, which served identities hold, which keys never signed version 1 and
+ * what a pin and a guard note of them, and how the 0.10.0 apps read a
  * first-seen pin),
  * as cases both twins must decide alike: packages/drive/src/pin-cases.test.ts
  * and crates/hushos-core/tests/pin_cases.rs. Every expected outcome is stated
@@ -548,6 +550,182 @@ const servedIdentities = [
     },
 ];
 
+/*
+ * The Ed25519 keys among somebody's identities that never signed version 1 (`onlyVersion2`): their first ones, made
+ * for version 3, and those made to replace a version 3 identity's. Each identity by its version and one fill byte.
+ */
+const key = (fill: number) => b64(32, fill);
+const on3 = (keyVersion: number, ed: number) => ({
+    keyVersion,
+    signingPublicKey: key(ed),
+    mlDsaPublicKey: b64(2592, ed),
+});
+const on2 = (keyVersion: number, ed: number) => ({
+    ...on3(keyVersion, ed),
+    mlDsaPublicKey: b64(1952, ed),
+});
+const onlyVersion2 = [
+    { name: 'began on version 3', identities: [on3(1, 1)], expected: [key(1)] },
+    { name: 'began on version 2', identities: [on2(1, 1)], expected: [] },
+    {
+        name: 'upgraded, which keeps the Ed25519 key',
+        identities: [on2(1, 1), on3(2, 1)],
+        expected: [],
+    },
+    {
+        name: 'on version 3, and what was before isn’t known',
+        identities: [on3(2, 1)],
+        expected: [],
+    },
+    {
+        name: 'upgraded, then replaced',
+        identities: [on2(1, 1), on3(2, 1), on3(3, 2)],
+        expected: [key(2)],
+    },
+    {
+        name: 'began on version 3 and replaced twice',
+        identities: [on3(1, 1), on3(2, 2), on3(3, 3)],
+        expected: [key(1), key(2), key(3)],
+    },
+    {
+        name: 'replaced on version 2, then upgraded',
+        identities: [on2(1, 1), on2(2, 2), on3(3, 2)],
+        expected: [],
+    },
+    {
+        name: 'upgraded, and the same key once more after it',
+        identities: [on2(1, 1), on3(2, 1), on3(3, 1)],
+        expected: [],
+    },
+    {
+        name: 'one between them isn’t known',
+        identities: [on3(2, 1), on3(4, 3)],
+        expected: [],
+    },
+    {
+        name: 'without an ML-DSA key',
+        identities: [{ ...on3(1, 1), mlDsaPublicKey: null }],
+        expected: [],
+    },
+    {
+        name: 'with a padded ML-DSA key',
+        identities: [{ ...on3(1, 1), mlDsaPublicKey: padded(b64(2592, 2)) }],
+        expected: [],
+    },
+];
+/* What a pin notes of them (`notes`): `more` joined to what it holds. Never fewer, and at most 64. */
+const many = (length: number) => Array.from({ length }, (_, at) => key(at + 1));
+const notes = [
+    { name: 'none', held: null, more: null, expected: [] },
+    { name: 'a first one', held: null, more: [key(1)], expected: [key(1)] },
+    {
+        name: 'what two devices noted, each once',
+        held: [key(2), key(1)],
+        more: [key(1), key(3)],
+        expected: [key(2), key(1), key(3)],
+    },
+    { name: 'nothing new takes none away', held: [key(1)], more: [], expected: [key(1)] },
+    {
+        name: 'what is no key is left out',
+        held: ['', padded(key(2)), spareBits(key(3)), 7, null, key(1)],
+        more: null,
+        expected: [key(1)],
+    },
+    { name: 'something that is no list', held: 'odd', more: [key(1)], expected: [key(1)] },
+    {
+        name: 'one more than there is room for',
+        held: many(64),
+        more: [key(99)],
+        expected: many(64),
+    },
+    {
+        name: 'the last one there is room for',
+        held: many(63),
+        more: [key(99), key(98)],
+        expected: [...many(63), key(99)],
+    },
+];
+/* What this device's guard notes after it acted on a pin (`guardNotes`, the entry's `onlyVersion2`; null for none). */
+const guardNotes = [
+    { name: 'none', previous: null, pin: seen1, expected: null },
+    {
+        name: 'the pin’s',
+        previous: null,
+        pin: { ...seen1, onlyVersion2: [key(2)] },
+        expected: [key(2)],
+    },
+    {
+        name: 'its own, from a pin that lost them',
+        previous: { ...guard, onlyVersion2: [key(2)] },
+        pin: seen1,
+        expected: [key(2)],
+    },
+    {
+        name: 'both, over other keys',
+        previous: { ...guard, onlyVersion2: [key(2)] },
+        pin: { ...(await pin(K2, 'seen', 2)), onlyVersion2: [key(10)] },
+        expected: [key(2), key(10)],
+    },
+];
+/* A name signed in version 1, and what it reads as under keys noted and not (`versionOne`). */
+const seed = (fill: number) =>
+    createPrivateKey({
+        key: Buffer.concat([
+            Buffer.from('302e020100300506032b657004220420', 'hex'),
+            Buffer.from(new Uint8Array(32).fill(fill)),
+        ]),
+        format: 'der',
+        type: 'pkcs8',
+    });
+const publicOf = (fill: number) =>
+    createPublicKey(seed(fill))
+        .export({ format: 'der', type: 'spki' })
+        .subarray(-32)
+        .toString('base64url');
+const statement = {
+    workspaceId: GROUP,
+    nodeId: ADMIN,
+    kind: 'file' as const,
+    metadataVersion: 1,
+};
+const envelope = new Uint8Array(80).fill(5);
+const signedName = await metadataStatement(statement, envelope);
+const versionOne = {
+    statement,
+    envelope: Buffer.from(envelope).toString('base64url'),
+    signature: sign(null, signedName, seed(21)).toString('base64url'),
+    cases: [
+        { name: 'their key', current: publicOf(21), retired: [], expected: 'verified' },
+        {
+            name: 'their key, noted',
+            current: publicOf(21),
+            retired: [],
+            onlyVersion2: [publicOf(21)],
+            expected: 'bad-signature',
+        },
+        {
+            name: 'an earlier key of theirs',
+            current: publicOf(22),
+            retired: [publicOf(21)],
+            expected: 'retired-key',
+        },
+        {
+            name: 'an earlier key of theirs, noted',
+            current: publicOf(22),
+            retired: [publicOf(21)],
+            onlyVersion2: [publicOf(21)],
+            expected: 'bad-signature',
+        },
+        {
+            name: 'their key, another one noted',
+            current: publicOf(21),
+            retired: [publicOf(22)],
+            onlyVersion2: [publicOf(22)],
+            expected: 'verified',
+        },
+    ],
+};
+
 const { fingerprint: _print, ...unprinted } = seen1;
 const readers = {
     shapes: {
@@ -604,7 +782,7 @@ await writeFile(
     fixture,
     `${JSON.stringify(
         {
-            about: 'First-seen pins (docs/optional-verification.md 2): pinTrust/pin_trust and keyCommitment/key_commitment (`trust`), comparePin/compare_pin (`comparisons`), pinOfServed/pin_of_served (`servedPins`), guardAgrees/guard_agrees without a chain (`guards`), a kept admission read by readOutboxEntry/outbox_entry_read with the admin’s pin by its key commitment (`admissions`), whose keys a key version was (`versions`, keysAt/contact_keys_at), which links can be read (`links`, followIdentityLinks/identity_links_read) and which served identities hold (`servedIdentities`, verifyServedContact/served_identity_verify), both over the identities of web-identity-v3.json, and the 0.10.0 apps’ pin readers (`readers`). Written by packages/crypto/scripts/pin-cases.ts, outcomes stated by hand; read by packages/drive/src/pin-cases.test.ts and crates/hushos-core/tests/pin_cases.rs.',
+            about: 'First-seen pins (docs/optional-verification.md 2): pinTrust/pin_trust and keyCommitment/key_commitment (`trust`), comparePin/compare_pin (`comparisons`), pinOfServed/pin_of_served (`servedPins`), guardAgrees/guard_agrees without a chain (`guards`), a kept admission read by readOutboxEntry/outbox_entry_read with the admin’s pin by its key commitment (`admissions`), whose keys a key version was (`versions`, keysAt/contact_keys_at), which links can be read (`links`, followIdentityLinks/identity_links_read) and which served identities hold (`servedIdentities`, verifyServedContact/served_identity_verify), both over the identities of web-identity-v3.json, which signing keys never signed version 1 (`onlyVersion2`, onlyVersion2Keys), what a pin and a guard entry note of them (`notes`, withOnlyVersion2, and `guardNotes`, nextGuardEntry) and what a version 1 name reads as under them (`versionOne`, integrityOf), and the 0.10.0 apps’ pin readers (`readers`). Written by packages/crypto/scripts/pin-cases.ts, outcomes stated by hand; read by packages/drive/src/pin-cases.test.ts and crates/hushos-core/tests/pin_cases.rs.',
             groupId: GROUP,
             trust,
             comparisons,
@@ -614,6 +792,10 @@ await writeFile(
             versions,
             links,
             servedIdentities,
+            onlyVersion2,
+            notes,
+            guardNotes,
+            versionOne,
             readers,
         },
         null,

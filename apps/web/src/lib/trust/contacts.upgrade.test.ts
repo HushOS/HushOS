@@ -20,7 +20,7 @@ import {
     type IdentityEnvelopeV3,
     type MemberLink,
 } from '@hushos/crypto/identity-v3';
-import { CONTACTS_FULL, pinTrust } from '@hushos/crypto/pins';
+import { CONTACTS_FULL, pinKeysOfServed, pinTrust, SETTINGS_MAX_BYTES } from '@hushos/crypto/pins';
 import { signUpgrade, upgradeStatement } from '@hushos/crypto/signatures-v3';
 import {
     GranteeRefusedError,
@@ -86,6 +86,7 @@ vi.mock('@/lib/trust/own-identity', () => ({
 const {
     AccountChangedError,
     addContact,
+    continueWith,
     GranterWaitingError,
     lookupContact,
     pinContact,
@@ -447,6 +448,208 @@ describe('a contact who upgraded', () => {
         expect(await trustGrantee(ME, MAYA, contact)).toEqual(keysOf(contact));
         expect(await pinTrust(await w.pin())).toBe('seen');
         expect(await w.pin()).toMatchObject({ resealShares: true, keyVersion: 2 });
+    });
+});
+
+/*
+ * A signing key that never signed version 1 is noted with the pin (docs/identity-v3-design.md 2 and 4), so that a
+ * record in the old form isn't theirs on any screen. Only ever for keys that were checked, and never taken back.
+ */
+describe('a contact who began on version 3', () => {
+    async function began() {
+        const root = crypto.getRandomValues(new Uint8Array(32));
+        let identity = await createIdentityV3(root, MAYA);
+        return {
+            served: () => asContact(publicIdentityV3(identity), 3),
+            replace: async () => {
+                const next = await replaceIdentityV3(root, MAYA, identity);
+                identity = next.identity;
+                return { ...next.link, kind: 'replacement' } as MemberLink;
+            },
+        };
+    }
+    /* A pin as an app that knows no such note makes it, come with the settings. */
+    const olderPin = async (contact: Served, trust: 'verified' | 'seen' = 'verified') => ({
+        userId: MAYA,
+        email: MAYA_EMAIL,
+        name: contact.name,
+        pinnedAt: new Date(0).toISOString(),
+        ...(await pinKeysOfServed(contact, trust)),
+    });
+    const signers = async () => (await trustedSigners(ME))[MAYA]!;
+
+    test('is noted as such when added, stays so when checked, and nobody who upgraded is', async () => {
+        const { serve, pin } = await world();
+        const contact = (await began()).served();
+        serve(contact);
+        await addContact(query, ME, MAYA_EMAIL);
+        expect((await pin()).onlyVersion2).toEqual([contact.signingPublicKey]);
+        await pinContact(query, ME, await lookupContact(query, ME, MAYA_EMAIL));
+        expect(await pinTrust(await pin())).toBe('verified');
+        expect((await pin()).onlyVersion2).toEqual([contact.signingPublicKey]);
+        expect((await signers()).onlyVersion2).toEqual([contact.signingPublicKey]);
+
+        const other = await known();
+        const upgraded = await other.her.upgrade();
+        other.serve(upgraded.contact);
+        await trustGrantee(ME, MAYA, upgraded.contact);
+        expect((await other.pin()).keyVersion).toBe(2);
+        expect((await other.pin()).onlyVersion2).toBeUndefined();
+        expect((await signers()).onlyVersion2).toBeUndefined();
+    });
+
+    test('has the keys that replace hers noted beside them, and so has somebody who upgraded first', async () => {
+        const { serve, pin } = await world();
+        const her = await began();
+        const first = her.served();
+        serve(first);
+        await addContact(query, ME, MAYA_EMAIL);
+        const link = await her.replace();
+        const next = her.served();
+        serve(next, [link]);
+        await trustGrantee(ME, MAYA, next, { follow: true });
+        expect((await pin()).onlyVersion2).toEqual([first.signingPublicKey, next.signingPublicKey]);
+
+        const other = await known();
+        const upgraded = await other.her.upgrade();
+        const last = await other.her.replaceAfter(upgraded.identity);
+        other.serve(last.contact, [upgraded.link, last.link]);
+        await trustGrantee(ME, MAYA, last.contact, { follow: true });
+        // Never the key she signed version 1 with.
+        expect((await other.pin()).onlyVersion2).toEqual([last.contact.signingPublicKey]);
+    });
+
+    test('is noted at the next look at a pin an older app made, if her keys statement says so', async () => {
+        const { serve, stored, replace, pin, server } = await world();
+        const contact = (await began()).served();
+        await replace({ ...(await stored()), contacts: { [MAYA]: await olderPin(contact) } });
+        const unproven = { ...contact, keysSignature: contact.keysSignature!.replace(/^../, 'AA') };
+        serve(unproven);
+        await trustGrantee(ME, MAYA, unproven);
+        expect((await pin()).onlyVersion2).toBeUndefined();
+        // Nor is anybody kept waiting by a note that can't be saved.
+        serve(contact);
+        server.full = true;
+        expect(await trustGrantee(ME, MAYA, contact)).toEqual(keysOf(contact));
+        // Another device made room.
+        server.full = false;
+        await replace(await stored());
+        await trustGrantee(ME, MAYA, contact);
+        expect((await pin()).onlyVersion2).toEqual([contact.signingPublicKey]);
+        expect(await pinTrust(await pin())).toBe('verified');
+        const { version } = server;
+        await trustGrantee(ME, MAYA, contact);
+        expect(server.version).toBe(version);
+    });
+
+    test('isn’t made of somebody who upgraded by a server that calls her key version 1', async () => {
+        const { serve, stored, replace, pin } = await world();
+        const { contact } = await (await herDevice()).upgrade();
+        await replace({ ...(await stored()), contacts: { [MAYA]: await olderPin(contact) } });
+        const lie = { ...contact, keyVersion: 1 };
+        serve(lie);
+        await trustGrantee(ME, MAYA, lie);
+        expect((await pin()).onlyVersion2).toBeUndefined();
+    });
+
+    test('is trusted all the same when the save of the note fails', async () => {
+        const { serve, stored, replace, pin } = await world();
+        const contact = (await began()).served();
+        await replace({ ...(await stored()), contacts: { [MAYA]: await olderPin(contact) } });
+        serve(contact);
+        const save = auth.saveSettings.getMockImplementation()!;
+        auth.saveSettings.mockRejectedValue(new TypeError('Failed to fetch'));
+        expect(await trustGrantee(ME, MAYA, contact)).toEqual(keysOf(contact));
+        expect(auth.saveSettings).toHaveBeenCalled();
+        // The next look tries again.
+        auth.saveSettings.mockImplementation(save);
+        await trustGrantee(ME, MAYA, contact);
+        expect((await pin()).onlyVersion2).toEqual([contact.signingPublicKey]);
+    });
+
+    test('has both notes where another device saved her pin before They match', async () => {
+        const { serve, stored, replace, pin } = await world();
+        const contact = (await began()).served();
+        serve(contact);
+        const noted = (await began()).served().signingPublicKey;
+        const lookup = await lookupContact(query, ME, MAYA_EMAIL);
+        // Added there, with a note of another key of hers: the check writes over it.
+        const seen = { ...(await olderPin(contact, 'seen')), onlyVersion2: [noted] };
+        await replace({ ...(await stored()), contacts: { [MAYA]: seen } });
+        await pinContact(query, ME, lookup);
+        expect(await pinTrust(await pin())).toBe('verified');
+        expect((await pin()).onlyVersion2).toEqual([noted, contact.signingPublicKey]);
+        // Checked there by an older app: that pin is kept, and gets the note.
+        const checked = { ...(await olderPin(contact)), verifiedThere: true };
+        await replace({ ...(await stored()), contacts: { [MAYA]: checked } });
+        await pinContact(query, ME, lookup);
+        expect(await pin()).toMatchObject({
+            verifiedThere: true,
+            onlyVersion2: [contact.signingPublicKey],
+        });
+    });
+
+    test('takes what this device noted along when Continue accepts other keys', async () => {
+        const { serve, stored, replace, pin } = await world();
+        const her = await began();
+        const first = her.served();
+        serve(first);
+        await addContact(query, ME, MAYA_EMAIL);
+        // Another's keys in the settings, so only this device knows hers; then new ones with no link.
+        const stranger = (await began()).served();
+        await replace({ ...(await stored()), contacts: { [MAYA]: await olderPin(stranger) } });
+        await her.replace();
+        const next = her.served();
+        serve(next);
+        await continueWith(query, ME, { contactId: MAYA, name: next.name, email: MAYA_EMAIL });
+        expect(await pin()).toMatchObject({
+            signingPublicKey: next.signingPublicKey,
+            onlyVersion2: [first.signingPublicKey],
+        });
+    });
+
+    test('stays noted on this device whatever becomes of the settings', async () => {
+        const { serve, stored, replace } = await world();
+        const contact = (await began()).served();
+        serve(contact);
+        await addContact(query, ME, MAYA_EMAIL);
+        const held = await stored();
+        await replace({ ...held, contacts: { [MAYA]: await olderPin(contact) } });
+        expect(await signers()).toMatchObject({
+            current: contact.signingPublicKey,
+            onlyVersion2: [contact.signingPublicKey],
+        });
+        // Another's keys written in her place: this device goes by the ones it holds.
+        const stranger = (await began()).served();
+        await replace({ ...held, contacts: { [MAYA]: await olderPin(stranger) } });
+        expect(await signers()).toMatchObject({
+            current: contact.signingPublicKey,
+            onlyVersion2: [contact.signingPublicKey],
+        });
+    });
+
+    test('is added all the same where there is room for her and not for the note', async () => {
+        const { serve, stored, replace, pin } = await world();
+        const contact = (await began()).served();
+        serve(contact);
+        const { fingerprint: _, ...rest } = await olderPin(contact);
+        const fresh = { ...rest, fingerprint: '', firstSeen: 'added' };
+        const settings = { ...(await stored()), contacts: { [MAYA]: fresh }, note: '' };
+        const room = SETTINGS_MAX_BYTES - new TextEncoder().encode(JSON.stringify(settings)).length;
+        await replace({ ...settings, contacts: {}, note: 'x'.repeat(room - 20) });
+        await addContact(query, ME, MAYA_EMAIL);
+        expect(await pinTrust(await pin())).toBe('seen');
+        expect((await pin()).onlyVersion2).toBeUndefined();
+        // This device keeps the note by itself, and doesn't try to save it again for every item looked at.
+        await trustGrantee(ME, MAYA, contact);
+        expect((await signers()).onlyVersion2).toEqual([contact.signingPublicKey]);
+        auth.rpc.mockClear();
+        for (let item = 0; item < 3; item++) await trustGrantee(ME, MAYA, contact);
+        expect(auth.rpc.mock.calls.filter(([name]) => name === 'identityVerifyKeys')).toEqual([]);
+        // Another device made room.
+        await replace({ ...(await stored()), note: '' });
+        await trustGrantee(ME, MAYA, contact);
+        expect((await pin()).onlyVersion2).toEqual([contact.signingPublicKey]);
     });
 });
 

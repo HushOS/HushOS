@@ -1126,6 +1126,8 @@ export type DriveSigners = Record<
         current: string;
         retired: string[];
         seen?: boolean;
+        /* Those of their keys noted as never having signed version 1 (withOnlyVersion2 in trust/pins.ts). */
+        onlyVersion2?: string[];
         /* What the pin says of the keys, for what they sign in version 2 (trust/writer-keys.ts). */
         pin?: SignerPin;
     }
@@ -1796,6 +1798,7 @@ export function createCryptoSession() {
                     current: decode(keys.current, 32),
                     retired: keys.retired.map((key) => decode(key, 32)),
                     ...(keys.seen === true ? { seen: true } : {}),
+                    onlyVersion2: (keys.onlyVersion2 ?? []).map((key) => decode(key, 32)),
                 });
             } catch {
                 throw new CryptoError(
@@ -1810,7 +1813,11 @@ export function createCryptoSession() {
             });
             for (const [userId, keys] of Object.entries(own.onlyVersion2 ?? {})) {
                 const known = trusted.get(userId.toLowerCase());
-                if (known) known.onlyVersion2 = keys.map((key) => decode(key, 32));
+                if (known)
+                    known.onlyVersion2 = [
+                        ...(known.onlyVersion2 ?? []),
+                        ...keys.map((key) => decode(key, 32)),
+                    ];
             }
         } catch {
             throw new CryptoError(

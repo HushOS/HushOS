@@ -126,10 +126,15 @@ Today's rules would still bother people, and four things have to be fixed in the
 - **A pin from before ML-DSA** must follow the link too (`firstSeenOfLegacy`; `followIdentityLinks` leaves it alone). Such a person has a new X25519 key now, and the code before this called that "changed". It holds the link's old keys against the pin, then follows it to a first-seen pin, never to Verified.
 - **Serve the link beside the identity.** Asking for it separately tells the server whom a device has pinned.
 
-What a pin gains by it is two fields, which every app since 1.12 keeps when it saves a pin and none of them reads:
+What a pin gains by it is three fields, which every app since 1.12 keeps when it saves a pin:
 
 - **`keysUpgradedAt`**, the day it followed an upgrade. It has a field of its own because `keysReplacedAt` is what makes People say somebody replaced their keys.
 - **`replacedKeys`**, each identity the pin has moved on from: its key version, its Ed25519 key and the digest of its ML-DSA key. `previousSigningKeys` can't say this. It has no versions, and an upgrade changes the version and the ML-DSA key and not the Ed25519 one.
+- **`onlyVersion2`**, those of the person's Ed25519 keys that never signed a version 1 statement (section 4): their first key, if their first identity was on version 3, and every key that replaced a version 3 identity's. A key an upgrade kept is never one of them.
+    - **It is noted** when a pin is made, when it follows somebody to new keys, and when an app sees a pinned person's keys and finds the note missing. Always from keys that were checked: they are the pin's, and their keys statement holds, which signs the key version. A digest doesn't cover the version, so without the statement a server could call an upgraded key somebody's first.
+    - **It is only ever added to.** It says something of a key that stays true whatever the pin moves on to, so what two devices noted is joined. At most 64 keys a person. One past that isn't noted.
+    - **The device's guard holds it as well,** so it also counts for a pin the guard overrules, and where the settings have lost it.
+    - **A missing note never accuses anybody,** and no contact is refused for want of room for one: such a signature reads as it would without this field.
 
 Contacts may be so full that a followed upgrade can't be saved. Then it is used and not saved, and the link is checked again each time. Saving is tried again once the settings have changed.
 
@@ -372,6 +377,8 @@ sha256(["hushos/drive/listed", 2, versionId, objectId, contentSuite, sha256(cont
 - **Version 2 says hybrid.** A record with version 2 and one half is not valid. An app can't be talked into the older form: once a record is version 2, or its file is suite 4, version 1 is refused for it.
 - **Who writes in the new form:** every account on version 3, always, and nobody else. There is no other switch, and no server can keep somebody on the older form once they have upgraded.
 - **An account that began on version 3 never signed anything as version 1.** Its first identity says so, and its keys are pinned with it. So a version 1 record under its name isn't valid, from the first day. Only accounts from before the start have old signatures at all.
+    - **It goes by the key, not by the account.** The pin names the keys (`onlyVersion2`, section 2), and in a version 1 record nothing counts under them, whether they are the present ones or replaced. So the rule is the same on every screen, and no server is asked. It holds for the keys that replaced a version 3 identity's too, also where the account began on version 2.
+    - **What may be said of it in public:** "If the first keys HushOS saved for a contact were already version 3, a file signed the old way under those keys isn't accepted as theirs."
 - **For the PR that reads suite 4 to settle:** whether a device refuses a version 1 change to an item it already has, by a writer it knows to be on version 3. An honest one is an upload begun before the upgrade, and nothing else.
 - **All three kinds are leaves of the same tree.** A key change of 200 files with history is 600 records and 3 lattice signatures.
 

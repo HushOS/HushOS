@@ -3,9 +3,11 @@ import type { ContactPin } from '@hushos/crypto/contacts';
 import { linkEnds } from '@hushos/crypto/identity-links';
 import type { MemberLink } from '@hushos/crypto/identity-v3';
 import {
+    onlyVersion2Keys,
     pinKeysOfServed,
     pinTrust,
     servedKeyDigest,
+    withOnlyVersion2,
     withReplacedKeys,
     type ReplacedKeys,
 } from '@hushos/crypto/pins';
@@ -182,13 +184,16 @@ export function sentThrough(
  * `keysUpgradedAt` is when it followed the contact's own upgrade to larger keys
  * (docs/identity-v3-design.md 2). That is no replacement: nobody is told, and
  * only the contact's details say it. `replacedKeys` notes each identity it moved
- * on from, by key version (keysAt).
+ * on from, by key version (keysAt). `onlyVersion2` names those of their Ed25519
+ * keys that never signed version 1 (onlyVersion2Keys), and is only ever added to:
+ * such a record isn't theirs, on every screen and with nobody asked.
  */
 export type Pin = ContactPin & {
     previousSigningKeys?: string[];
     keysReplacedAt?: string | null;
     keysUpgradedAt?: string | null;
     replacedKeys?: ReplacedKeys[];
+    onlyVersion2?: string[];
     replacementSeen?: string | null;
     resealShares?: boolean;
     /*
@@ -227,10 +232,12 @@ export async function signersFromPins(contacts: Record<string, Pin>): Promise<Dr
     for (const pin of Object.values(contacts)) {
         const trust = await pinTrust(pin);
         if (trust !== 'verified' && trust !== 'seen') continue;
+        const onlyVersion2 = withOnlyVersion2(pin.onlyVersion2);
         signers[pin.userId] = {
             current: pin.signingPublicKey,
             retired: [...(pin.previousSigningKeys ?? [])],
             ...(trust === 'seen' ? { seen: true } : {}),
+            ...(onlyVersion2.length ? { onlyVersion2 } : {}),
             pin: {
                 keyVersion: pin.keyVersion ?? null,
                 encryptionPublicKey: pin.encryptionPublicKey,
@@ -298,14 +305,20 @@ function digestOf(publicKey: string) {
  * digests of the ML-DSA and ML-KEM keys, and the fingerprint. `verified`, as
  * comparing words writes it, holds the version 3 fingerprint over all four
  * (docs/identity-pq-design.md 2); `seen`, a first-seen pin, holds `""`
- * (docs/optional-verification.md 2.2). Only call it with an identity whose
- * keys statement holds.
+ * (docs/optional-verification.md 2.2). It notes the signing key where they
+ * began on version 3 with it. Only call it with an identity whose keys
+ * statement holds, and over a pin with notes of its own join them
+ * (withOnlyVersion2).
  */
 export async function pinOfServed(
     served: ServedKeys & { mlDsaPublicKey: string; kemPublicKey: string },
     form: 'verified' | 'seen' = 'verified',
 ) {
-    return pinKeysOfServed(served, form);
+    const onlyVersion2 = onlyVersion2Keys([served]);
+    return {
+        ...(await pinKeysOfServed(served, form)),
+        ...(onlyVersion2.length ? { onlyVersion2 } : {}),
+    };
 }
 
 /*
@@ -335,6 +348,17 @@ export async function keysPassedThrough(
     return passed.slice(start);
 }
 
+/*
+ * Those of their signing keys that a chain that held shows never signed version 1 (onlyVersion2Keys), the last
+ * one's among them. It starts where keysPassedThrough does.
+ */
+export async function onlyVersion2Along(pin: Pin, links: readonly MemberLink[]) {
+    const { length } = await keysPassedThrough(pin, links);
+    if (!length) return [];
+    const chain = links.slice(-length).map(linkEnds);
+    return onlyVersion2Keys([...chain.map(({ old }) => old), chain.at(-1)!.next]);
+}
+
 /* The identity a pin or a guard entry holds, as replacedKeys notes it; none without its version or ML-DSA key. */
 export function identityOf(held: {
     keyVersion?: number | null;
@@ -360,7 +384,8 @@ export function identityOf(held: {
  *
  * `replaced`, as the core says of the chain: whether they replaced their keys
  * somewhere on it. An upgrade alone is noted for their details and told to
- * nobody, and its Ed25519 key is the one they keep.
+ * nobody, and its Ed25519 key is the one they keep. `noted`, from
+ * onlyVersion2Along, joins what the pin notes already.
  */
 export async function pinAfterSuccession(
     pin: Pin,
@@ -368,6 +393,7 @@ export async function pinAfterSuccession(
     now: Date,
     passed: readonly ReplacedKeys[],
     replaced: boolean,
+    noted: readonly string[] = [],
 ): Promise<Pin> {
     const previous = (pin.previousSigningKeys ?? []).filter(
         (key) => key !== served.signingPublicKey,
@@ -377,11 +403,13 @@ export async function pinAfterSuccession(
     const trust = await pinTrust(pin);
     if (trust !== 'verified' && trust !== 'seen')
         throw new Error('Only a verified or first-seen pin follows a succession.');
+    const onlyVersion2 = withOnlyVersion2(pin.onlyVersion2, noted);
     return {
         ...pin,
         ...(await pinOfServed(served, trust === 'verified' ? 'verified' : 'seen')),
         previousSigningKeys: previous,
         replacedKeys: withReplacedKeys(pin.replacedKeys, ...identityOf(pin), ...passed),
+        ...(onlyVersion2.length ? { onlyVersion2 } : {}),
         [replaced ? 'keysReplacedAt' : 'keysUpgradedAt']: now.toISOString(),
         resealShares: true,
     };

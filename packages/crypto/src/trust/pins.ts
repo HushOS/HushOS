@@ -9,6 +9,7 @@ import {
     keyDigest,
     publicKeyBytes,
 } from '../primitives/fingerprint';
+import { SIZES } from '../primitives/sizes';
 import type { Settings } from './contacts';
 
 /*
@@ -141,6 +142,64 @@ export function withReplacedKeys(
 }
 
 /*
+ * The Ed25519 keys among these identities of one person that never signed version 1 (docs/identity-v3-design.md 4):
+ * their first keys, made for a version 3 identity, and those made to replace a version 3 identity's. An upgrade keeps
+ * the Ed25519 key it had, and is always a later version, so such a key may have signed version 1 before it. Only for
+ * identities whose keys statement holds, or that a followed chain passed through: a server could claim the rest.
+ */
+export function onlyVersion2Keys(
+    identities: readonly {
+        keyVersion: number;
+        signingPublicKey: string;
+        mlDsaPublicKey?: string | null;
+    }[],
+) {
+    const larger = identities.filter(({ mlDsaPublicKey }) => {
+        try {
+            const key = canonicalBytes(mlDsaPublicKey as string);
+            return key.length === SIZES.mlDsa[87].publicKey;
+        } catch {
+            return false;
+        }
+    });
+    return larger
+        .filter(
+            ({ keyVersion, signingPublicKey }) =>
+                keyVersion === 1 ||
+                larger.some(
+                    (before) =>
+                        before.keyVersion === keyVersion - 1 &&
+                        before.signingPublicKey !== signingPublicKey,
+                ),
+        )
+        .map(({ signingPublicKey }) => signingPublicKey);
+}
+
+/*
+ * How many such keys are noted for one person, as many as a chain has links. One past it isn't noted, and what is
+ * signed under it in version 1 reads as it does for a key nobody noted. No note is ever dropped for a newer one.
+ */
+export const ONLY_VERSION_2_MAX = 64;
+/*
+ * The keys noted for a person with `more` after them, each once: only ever added to, so what two devices noted is
+ * joined. It is true of a key for good, whoever has it noted and whatever the pin moves on to. The settings may hold
+ * anything here: what is no key is left out.
+ */
+export function withOnlyVersion2(held: unknown, more: unknown = []): string[] {
+    const all: string[] = [];
+    for (const key of [held, more].flatMap((list) => (Array.isArray(list) ? list : []))) {
+        if (all.length === ONLY_VERSION_2_MAX) break;
+        try {
+            canonicalKey(key);
+        } catch {
+            continue;
+        }
+        if (!all.includes(key)) all.push(key);
+    }
+    return all;
+}
+
+/*
  * The keys somebody signed with under exactly `keyVersion`, as this pin knows
  * them, the ML-DSA key by its SHA-256 in base64url; null when the pin doesn't
  * know. That is no verdict on anything signed under that version: it may be
@@ -267,7 +326,8 @@ export async function servedKeyDigest(value: unknown) {
  * on none (the Rust core refuses the same encodings).
  */
 function canonicalKey(value: string) {
-    if (!/^[A-Za-z0-9_-]{43}$/.test(value)) throw new Error('Invalid key.');
+    if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value))
+        throw new Error('Invalid key.');
     const bytes = publicKeyBytes(value);
     // The last character carries 2 spare bits, which must be zero in the canonical form.
     if (!/[AEIMQUYcgkosw048]$/.test(value) || bytes.length !== 32) throw new Error('Invalid key.');
@@ -610,6 +670,8 @@ export type GuardEntry = {
     kemPublicKeyHash: string;
     previousSigningKeys: string[];
     verified: boolean;
+    /* The keys noted as never having signed version 1 (withOnlyVersion2), for a pin the guard overrules too. */
+    onlyVersion2?: string[];
 };
 
 /*
@@ -617,12 +679,13 @@ export type GuardEntry = {
  * opening, Continue, a check, a followed succession): the pin's keys at the
  * next revision. A signing key the guard held before and the pin does not is
  * kept as replaced; `verified` says whether this device saw these very keys
- * verified, through this pin or before. Refused for a pin that is neither
- * verified nor first-seen, so a guard never holds keys that match nothing.
+ * verified, through this pin or before; the notes of both are joined. Refused
+ * for a pin that is neither verified nor first-seen, so a guard never holds
+ * keys that match nothing.
  */
 export async function nextGuardEntry(
     previous: GuardEntry | null,
-    pin: PinKeys,
+    pin: PinKeys & { onlyVersion2?: string[] },
 ): Promise<GuardEntry> {
     const trust = await pinTrust(pin);
     if (trust !== 'verified' && trust !== 'seen')
@@ -636,6 +699,7 @@ export async function nextGuardEntry(
         !replaced.includes(previous.signingPublicKey)
     )
         replaced.push(previous.signingPublicKey);
+    const onlyVersion2 = withOnlyVersion2(previous?.onlyVersion2, pin.onlyVersion2);
     return {
         revision: (previous?.revision ?? 0) + 1,
         keyVersion: pin.keyVersion ?? null,
@@ -645,5 +709,6 @@ export async function nextGuardEntry(
         kemPublicKeyHash: pin.kemPublicKeyHash!,
         previousSigningKeys: replaced.filter((key) => key !== pin.signingPublicKey),
         verified: trust === 'verified' || (same && previous?.verified === true),
+        ...(onlyVersion2.length ? { onlyVersion2 } : {}),
     };
 }
