@@ -480,9 +480,9 @@ export async function updateAffiliate(
             merged.percentOff !== row.percentOff ||
             merged.duration !== row.duration ||
             durationMonths !== row.durationMonths;
-        // The whole term set, as the provider is then sent it. Written first: the tree's rules and
-        // the database's own speak before anything changes at Polar, and Polar's no undoes it.
-        const saved = await growthRepository.updateAffiliate(
+        // The whole term set, as the provider is sent it once the tree's rules and the database's
+        // own have let it through; Polar's no undoes it.
+        return growthRepository.updateAffiliate(
             id,
             {
                 name,
@@ -496,16 +496,17 @@ export async function updateAffiliate(
             },
             tx,
             by,
+            async () => {
+                if (termsChanged && row.providerDiscountId)
+                    await updateProviderDiscount(row.providerDiscountId, {
+                        name: `${name} (${code})`,
+                        code,
+                        percentOff: merged.percentOff,
+                        duration: merged.duration,
+                        durationMonths,
+                    });
+            },
         );
-        if (termsChanged && row.providerDiscountId)
-            await updateProviderDiscount(row.providerDiscountId, {
-                name: `${name} (${code})`,
-                code,
-                percentOff: merged.percentOff,
-                duration: merged.duration,
-                durationMonths,
-            });
-        return saved;
     });
     return view(row);
 }
@@ -529,7 +530,7 @@ function ruleWords({ rule, above }: growthRepository.AffiliateRuleError) {
                 ? `${above.name} gets ${above.commissionBps / 100}%, and nobody below can get more. Raise the rate of ${above.name} first.`
                 : 'Nobody can get more than the affiliate above them.';
         case 'already-in-tree':
-            return 'That account already has a place above or below this affiliate.';
+            return 'That account already has a place in this tree.';
         case 'too-deep':
             return 'Affiliates go three levels deep at most.';
         case 'last-level':

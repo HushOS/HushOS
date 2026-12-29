@@ -202,6 +202,7 @@ const polar = {
     beforeDiscountCreate: null as (() => Promise<void>) | null,
     /* Runs once as Polar takes the next discount deletion: an order landing mid-removal. */
     beforeDiscountDelete: null as (() => Promise<void>) | null,
+    beforeDiscountUpdate: null as (() => Promise<void>) | null,
     /* Runs once just after the next subscription read: a change landing behind it. */
     afterGet: null as (() => void | Promise<void>) | null,
     /*
@@ -780,6 +781,10 @@ const fakeClient = {
         // A code another discount already has is refused, as Polar does.
         async update(id: string, body: { code?: string } & Record<string, unknown>) {
             polar.calls.push(`discounts.update:${id}`);
+            const hook = polar.beforeDiscountUpdate;
+            polar.beforeDiscountUpdate = null;
+            // Asked under the affiliate's lock, in its transaction.
+            if (hook) await elsewhere(hook);
             const discount = polar.discounts.find((d) => d.id === id);
             if (!discount) throw new PolarClientError(404, { error: 'ResourceNotFound' });
             if (body.code && polar.discounts.some((d) => d !== discount && d.code === body.code))
@@ -1259,6 +1264,7 @@ beforeEach(async () => {
     polar.beforeCut = null;
     polar.beforeDiscountCreate = null;
     polar.beforeDiscountDelete = null;
+    polar.beforeDiscountUpdate = null;
     polar.ordersFail = false;
     polar.beforeProductChange = null;
     polar.ignoresMoves = false;
@@ -3346,7 +3352,7 @@ describe('affiliates', () => {
             growth.updateAffiliate(seller.id, { code: 'mine', userEmail: 'owner@hushos.test' }),
         ).rejects.toMatchObject({
             status: 409,
-            message: 'That account already has a place above or below this affiliate.',
+            message: 'That account already has a place in this tree.',
         });
         // Without a term in it, the same words.
         await expect(
@@ -3376,60 +3382,114 @@ describe('affiliates', () => {
         expect(await growth.getOfferLanding('seller', '192.0.2.1')).toBeNull();
     });
 
-    test('an order paid while a removal waits on Polar is never deleted with it: it is logged to pay by hand', async () => {
+    test.each(['at the top', 'below somebody'])(
+        'an order paid while the removal of its affiliate %s waits on Polar is never deleted with it: it is logged to pay by hand',
+        async (where) => {
+            const top = await creator();
+            const below = where === 'below somebody';
+            const affiliate = below ? await broughtInBy(top.id) : top;
+            const fan = await createTestAccount();
+            const observer = lockObserver();
+            const error = vi.spyOn(log, 'error').mockImplementation(() => {});
+            let delivered: Promise<unknown> = Promise.resolve();
+            // The removal has found nothing owed; Polar delivers an order.paid while it deletes the discount.
+            polar.beforeDiscountDelete = async () => {
+                const paid = await signedWebhook({
+                    type: 'order.paid',
+                    // Before the removal, so its affiliate is found in the record of them.
+                    timestamp: new Date().toISOString(),
+                    data: {
+                        id: 'order_late',
+                        discount_id: affiliate.providerDiscountId,
+                        net_amount: 1000,
+                        currency: 'usd',
+                        billing_reason: 'subscription_create',
+                        customer: { id: 'cus_fan', external_id: fan.userId },
+                    },
+                });
+                delivered = billing.handleWebhook(paid).catch((error: unknown) => error);
+                // Its earning must wait for the removal: seen blocked on the affiliate's row.
+                const until = Date.now() + DEADLINE;
+                while (!(await observer.waitingOn('affiliate_earnings'))) {
+                    if (Date.now() > until)
+                        throw new Error('The earning was never held back by the removal.');
+                    await new Promise((resolve) => setTimeout(resolve, 20));
+                }
+            };
+            try {
+                await growth.deleteAffiliate(affiliate.id);
+                const response = await delivered;
+                // Nothing is recorded for an affiliate that is gone, and nothing loops: the
+                // delivery is taken, and what would have been owed is left for the operator.
+                expect(response).toBeInstanceOf(Response);
+                expect((response as Response).status).toBe(200);
+                expect(error).toHaveBeenCalledWith({
+                    message: below
+                        ? 'Commission not recorded: its affiliate was removed while the order was paid, and nobody above them got theirs either. Pay it by hand if it is owed'
+                        : 'Commission not recorded: its affiliate was removed while the order was paid. Pay it by hand if it is owed',
+                    billing: {
+                        order: 'order_late',
+                        discount: affiliate.providerDiscountId,
+                        affiliate: affiliate.id,
+                        code: affiliate.code,
+                        amount: below ? 150 : 200,
+                        currency: 'usd',
+                        ...(below ? { above: [{ affiliate: top.id, amount: 50 }] } : {}),
+                    },
+                });
+            } finally {
+                error.mockRestore();
+                await observer.end();
+            }
+            const [earnings] = (await rawSql(`select count(*)::int as n from affiliate_earnings`))
+                .rows as { n: number }[];
+            expect(earnings!.n).toBe(0);
+        },
+        60_000,
+    );
+
+    test('an order paid while an edit waits on Polar isn’t held up, and pays the old rate whenever it is delivered', async () => {
         const affiliate = await creator();
-        const fan = await createTestAccount();
-        const observer = lockObserver();
-        const error = vi.spyOn(log, 'error').mockImplementation(() => {});
-        let delivered: Promise<unknown> = Promise.resolve();
-        // The removal has found nothing owed; Polar delivers an order.paid while it deletes the discount.
-        polar.beforeDiscountDelete = async () => {
-            const paid = await signedWebhook({
+        const paid = async (id: string, at: Date) => {
+            const delivery = await signedWebhook({
                 type: 'order.paid',
+                timestamp: at.toISOString(),
                 data: {
-                    id: 'order_late',
+                    id,
                     discount_id: 'disc_creator25',
                     net_amount: 1000,
                     currency: 'usd',
-                    billing_reason: 'subscription_create',
-                    customer: { id: 'cus_fan', external_id: fan.userId },
+                    billing_reason: 'subscription_cycle',
+                    customer: { id: 'cus_fan', external_id: null },
                 },
             });
-            delivered = billing.handleWebhook(paid).catch((error: unknown) => error);
-            // Its earning must wait for the removal: seen blocked on the affiliate's row.
-            const until = Date.now() + DEADLINE;
-            while (!(await observer.waitingOn('affiliate_earnings'))) {
-                if (Date.now() > until)
-                    throw new Error('The earning was never held back by the removal.');
-                await new Promise((resolve) => setTimeout(resolve, 20));
-            }
+            expect((await billing.handleWebhook(delivery)).status).toBe(200);
         };
-        try {
-            await growth.deleteAffiliate(affiliate.id);
-            const response = await delivered;
-            // Nothing is recorded for an affiliate that is gone, and nothing loops: the
-            // delivery is taken, and what would have been owed is left for the operator.
-            expect(response).toBeInstanceOf(Response);
-            expect((response as Response).status).toBe(200);
-            expect(error).toHaveBeenCalledWith({
-                message:
-                    'Commission not recorded: its affiliate was removed while the order was paid. Pay it by hand if it is owed',
-                billing: {
-                    order: 'order_late',
-                    discount: 'disc_creator25',
-                    affiliate: affiliate.id,
-                    code: 'CREATOR25',
-                    amount: 200,
-                    currency: 'usd',
-                },
-            });
-        } finally {
-            error.mockRestore();
-            await observer.end();
-        }
-        const [earnings] = (await rawSql(`select count(*)::int as n from affiliate_earnings`))
-            .rows as { n: number }[];
-        expect(earnings!.n).toBe(0);
+        let meanwhile = new Date();
+        let work: Promise<void> = Promise.resolve();
+        let went: unknown;
+        polar.beforeDiscountUpdate = async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            meanwhile = new Date();
+            work = paid('order_during', meanwhile);
+            went = await within(work);
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        };
+        // The code changes too, which nothing recorded for the affiliate waits for.
+        await growth.updateAffiliate(affiliate.id, { code: 'creator30', commissionBps: 1000 });
+        await work;
+        expect(went).toBe('done');
+        await paid('order_told_later', meanwhile);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        await paid('order_after', new Date());
+        const { rows } = await rawSql(
+            `select order_id, commission_amount from affiliate_earnings order by commission_amount desc, order_id`,
+        );
+        expect(rows.map((row) => [row.order_id, row.commission_amount])).toEqual([
+            ['order_during', 200],
+            ['order_told_later', 200],
+            ['order_after', 100],
+        ]);
     }, 60_000);
 
     test('an order whose account is deleted while its earning waits is recorded with no account, for the live affiliate', async () => {
@@ -3633,6 +3693,28 @@ describe('affiliates', () => {
             [2000, paidAt],
         ]);
         expect(refundsMade()).toEqual([]);
+    });
+
+    test('a delivery made again fills in when a held-back order was paid, and never changes it', async () => {
+        const { userId } = await createTestAccount();
+        const subscription = subscribe(userId, { id: 'sub_lapsed' });
+        await billing.reconcileCustomer(userId);
+        subscription.status = 'unpaid';
+        await billing.reconcileCustomer(userId);
+        polar.revokeTimesOut = true;
+        await billing
+            .startCheckout({ id: userId, name: 'Fan', email: 'x@hushos.test' }, MAX)
+            .catch(() => {});
+        subscription.status = 'active';
+        addPaidOrder(subscription, 'order_a');
+        const told = async (timestamp?: string) => {
+            await deliverPaid(userId, subscription, 'order_a', timestamp);
+            return (await billingRepository.getPlanRefund('order_a'))?.orderPaidAt;
+        };
+        expect(await told()).toBeNull();
+        const first = new Date('2026-12-01T10:00:00Z');
+        expect(await told(first.toISOString())).toEqual(first);
+        expect(await told('2026-12-02T10:00:00Z')).toEqual(first);
     });
 
     /* A kept payment noted on a lapsed ending, then its owner joins a family (the review's probe). */

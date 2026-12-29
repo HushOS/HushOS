@@ -722,8 +722,9 @@ async function recordAffiliateEarning(
         // and attributions with it. What was owed is logged for the operator to pay by hand.
         if (!(error instanceof growthRepository.AffiliateGoneError)) throw error;
         log.error({
-            message:
-                'Commission not recorded: its affiliate was removed while the order was paid. Pay it by hand if it is owed',
+            message: error.above.length
+                ? 'Commission not recorded: its affiliate was removed while the order was paid, and nobody above them got theirs either. Pay it by hand if it is owed'
+                : 'Commission not recorded: its affiliate was removed while the order was paid. Pay it by hand if it is owed',
             billing: {
                 order: order.id,
                 discount: order.discount_id ?? null,
@@ -731,6 +732,7 @@ async function recordAffiliateEarning(
                 code: affiliate.code,
                 amount: growthRepository.commissionFor(order.net_amount, affiliate.commissionBps),
                 currency: order.currency,
+                ...(error.above.length ? { above: error.above } : {}),
             },
         });
     }

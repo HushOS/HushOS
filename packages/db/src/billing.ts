@@ -2587,6 +2587,12 @@ async function notePaidOnLapsedIn(
         .select()
         .from(personalPlanRefunds)
         .where(eq(personalPlanRefunds.orderId, input.orderId));
+    // A delivery made again may say when it was paid where the first one didn't.
+    if (row && !row.orderPaidAt && input.orderPaidAt)
+        await tx
+            .update(personalPlanRefunds)
+            .set({ orderPaidAt: input.orderPaidAt })
+            .where(eq(personalPlanRefunds.orderId, input.orderId));
     const reclaim =
         options.unwanted &&
         row?.status === 'none' &&
@@ -2599,7 +2605,6 @@ async function notePaidOnLapsedIn(
                 status: 'requested',
                 refundKey: input.refundKey,
                 rewardsPending: false,
-                ...(input.orderPaidAt ? { orderPaidAt: input.orderPaidAt } : {}),
                 updatedAt: new Date(),
             })
             .where(eq(personalPlanRefunds.orderId, input.orderId));

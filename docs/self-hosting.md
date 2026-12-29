@@ -840,6 +840,7 @@ If an affiliate is removed while one of their orders is being paid, that order's
 
 - The web server logs an error, `Commission not recorded: its affiliate was removed while the order was paid`.
 - The log names the order, discount, affiliate, code, amount and currency, under `billing` in its console output (JSON in production).
+- Where the affiliate had others above them, `above` names each of those with their part: they got nothing for the order either.
 - Pay that commission by hand.
 
 ### Codes made at Polar
