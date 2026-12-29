@@ -46,6 +46,7 @@ import com.hushos.app.ui.drive.DriveViewModel.Outgoing
 import com.hushos.app.ui.drive.DriveViewModel.Pick
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -649,6 +650,8 @@ class PickedNamesTest {
         /* What the sheet shows of the drive. */
         val shown get() = listOfNotNull(sheet.folder?.name, sheet.root?.name) + sheet.families.map { it.name }
         fun opened() = eventually("opened") { sheet.folder != null && sheet.canSave }
+        /* Whatever the sheet had under way has ended; its look at the lock goes on for ever. */
+        fun settled() = eventually("nothing under way") { sheet.viewModelScope.coroutineContext.job.children.count() == 1 }
         fun saved() = sheet.phase == SaveViewModel.Phase.DONE || sheet.phase == SaveViewModel.Phase.ASK
     }
     private fun sharedUnderLock(body: SharedUnderLock.() -> Unit) {
@@ -684,7 +687,7 @@ class PickedNamesTest {
         lock()
         assertEquals("before anything else runs", SaveViewModel.Phase.LOCKED to emptyList<String>(), sheet.phase to shown)
         sheet.save()
-        repeat(25) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(20) }
+        settled()
         assertEquals(SaveViewModel.Phase.LOCKED to emptyList<String>(), sheet.phase to queued())
         assertEquals("mine", sheet.items.single().copy!!.readText())
         close()
@@ -708,7 +711,7 @@ class PickedNamesTest {
             now += 3_600_000L
             sheet.save()
             assertEquals(SaveViewModel.Phase.LOCKED, sheet.phase)
-            repeat(25) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(20) }
+            settled()
             assertEquals(emptyList<String>(), queued())
         } finally {
             lock.clock = clock
@@ -732,7 +735,8 @@ class PickedNamesTest {
         assertEquals(listOf("One.txt"), queued())
         val done = sheet.phase
         unlock()
-        repeat(10) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(20); assertEquals(done, sheet.phase) }
+        settled()
+        assertEquals(done, sheet.phase)
         assertEquals(listOf("One.txt"), queued())
     }
 

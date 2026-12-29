@@ -230,8 +230,9 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
         phase = Phase.LOCKED
     }
 
-    /* The folder of a Save that was pressed before the lock and couldn't be handed over any more: it goes on after the unlock. */
-    private var pressed: Places.Folder? = null
+    /* A Save that was pressed before the lock and couldn't be handed over any more: it goes on after the unlock, for that session alone. */
+    private class Pressed(val folder: Places.Folder, val session: Shared.Session)
+    private var pressed: Pressed? = null
 
     /* The app's own check, asked for in the sheet. */
     suspend fun unlock(): LockKeyRead {
@@ -257,17 +258,21 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
 
     /*
      * The folder last added to, if it's still there; otherwise Files. A family folder's only once its family is checked
-     * again here (SaveTargets.open); otherwise Files. Then the families are listed for the picker.
+     * again here (SaveTargets.open); otherwise Files. Then the families are listed for the picker. A Save still waiting
+     * goes on instead, into its own folder: nothing else is looked for first, and its own check decides.
      */
     private suspend fun chooseFolder(look: Int) {
+        val waits = pressed
         val last = Places.last(context)
         val result = withContext(Dispatchers.IO) {
             // attempt, not runCatching: the block suspends (withContext), and a cancelled screen is not "no folder".
             com.hushos.app.data.transfers.attempt {
-                val vault = vault?.takeUnless { it.closed } ?: Vault.fromShared(context)?.also { runCatching { it.buildCatalogue() }; vault = it } ?: throw IllegalStateException("Signed out")
+                val vault = vault?.takeUnless { it.closed } ?: Vault.fromShared(context)?.also { runCatching { it.buildCatalogue() }; vault = it } ?: throw com.hushos.app.data.transfers.SaveTargets.SessionEnded()
+                if (waits != null && !com.hushos.app.data.account.Auth.stillSignedIn(vault.api.session, waits.session)) throw com.hushos.app.data.transfers.SaveTargets.SessionEnded()
                 val saving = targets?.takeIf { it.stands() } ?: com.hushos.app.data.transfers.SaveTargets(vault, vault.jobFamilies) { Shared.session(context) }.also { targets = it }
-                val top = Places.Folder(vault.rootId, "Files")
+                val top = try { Places.Folder(vault.rootId, "Files") } catch (error: Exception) { if (waits != null) return@attempt waits.folder else throw error }
                 withContext(Dispatchers.Main) { if (look == looks && !shut) root = top }
+                if (waits != null) return@attempt waits.folder
                 if (last?.family != null) {
                     // Checked as a save is: a family that's gone, refused or can't be checked now is never the place offered.
                     if (runCatching { saving.open(last) }.isSuccess) return@attempt last
@@ -282,14 +287,12 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
         // Locked by another thread, the sheet hears of it only after this.
         if (shut) return lockUp()
         result.onSuccess {
-            val again = pressed
-            folder = again ?: it
+            folder = it
             problem = null
-            if (again != null) hand(again)
+            if (waits != null) hand(it)
         }.onFailure { error ->
             // Locked meanwhile: not a phone that is offline.
             if (error is AppLocked || over(error)) return ended()
-            pressed = null
             // Offline: your own last folder is used as it was (the queue waits for a connection); a family's never unchecked.
             if (last != null && last.family == null) folder = last else problem = Problems.of(error).alone
         }
@@ -351,8 +354,9 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             saved.exceptionOrNull()?.let { error ->
+                // Locked meanwhile, whatever the error says: a request the lock cut off looks like a lost connection. The Save waits.
                 // Signed out or another account mid-sheet: nothing was queued, and nothing is offered.
-                if (error is AppLocked || over(error)) { pressed = target; ended(); return@launch }
+                if (shut || from.locked || over(error)) { pressed = Pressed(target, from.api.session); ended(); return@launch }
                 // A family that's gone or refused: nothing queued, said in its words, and it isn't offered again.
                 if (error is com.hushos.app.data.families.FamilyFailure && error.message == com.hushos.app.data.families.FamilyWords.NOT_IN_FAMILY) {
                     families.removeAll { it.groupId.equals(target.groupId, ignoreCase = true) }

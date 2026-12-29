@@ -963,7 +963,8 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
 
 - What counts is the press (`SaveViewModel.save`): it asks `AppLock.isLocked`, never whether the drive is closed. A lock on the main thread drops the key at once and closes the drive later, on another thread.
 - Everything the sheet shows of the drive goes in `lockUp`, on the lock's first word (`AppLock.state`).
-- A Save pressed before the lock is kept: your own folder's goes to the queue as it would offline (`SaveTargets.save`), a family folder's goes on by itself after the unlock (`pressed`), since a family is never queued unchecked.
+- A Save pressed before the lock is kept: your own folder's goes to the queue as it would offline (`SaveTargets.save`), a family folder's goes on by itself after the unlock (`pressed`), since a family is never queued unchecked. It goes on for the session it was pressed in alone, and into its own folder, whatever was last added to.
+- Whether a lock stopped it is read from the lock and the drive the press used, never from the error: a request the lock cuts off looks like a lost connection.
 - Tests hold back what the lock closes (`AppLock.aside`) to get the late order on purpose (`PickedNamesTest`).
 
 ### Upload reservations ledger
