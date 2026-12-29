@@ -93,6 +93,10 @@ export type ListActionsOptions = {
     along?: (nodes: DriveNode[]) => DriveNode[];
     /* The list's selection, cleared as a tool starts on it. */
     clear?: () => void;
+    /* What Move to Trash is called in this list. */
+    trashLabel?: string;
+    /* Whether this person may share what is in its family folder, where the list knows. */
+    mayShare?: boolean;
     /*
      * Rows trashed from the list, and put back by Undo: the list changes as each lands, ahead of
      * the catalogue, until the refresh after the batch has the catalogue say so itself.
@@ -120,6 +124,8 @@ export function useListActions({
     inherited = () => false,
     along = (nodes) => nodes,
     clear = () => {},
+    trashLabel,
+    mayShare,
     optimistic,
     received,
 }: ListActionsOptions) {
@@ -163,7 +169,14 @@ export function useListActions({
     /* Where an item is: its family folder's, this account's own, or someone's share. */
     const placeOf = (node: DriveNode): FolderPlace =>
         listedPlaceOf(
-            { workspaceId, family: familyAccessOf, editor: received?.editor ?? (() => false) },
+            {
+                workspaceId,
+                family: (item) => {
+                    const access = familyAccessOf(item);
+                    return access && mayShare !== undefined ? { ...access, mayShare } : access;
+                },
+                editor: received?.editor ?? (() => false),
+            },
             node,
         );
     const capsOf = (nodes: DriveNode[]): ListCapabilities =>
@@ -340,6 +353,7 @@ export function useListActions({
             onSaveCopy: may.saveCopy ? (nodes) => void saveToMine(nodes) : null,
             onReport: may.report || mayReport(targets) ? setReporting : null,
             onTrash: may.trash ? (nodes) => void trash(nodes) : null,
+            trashLabel,
             // A result is a new file beside the items: only where their folder takes one.
             onImagesPdf: may.tools
                 ? (nodes) => void imagesInto(nodes, setPdfFor, MIXED_FOLDERS)
@@ -365,6 +379,7 @@ export function useListActions({
             onRename: may.onRename,
             onTags: may.onTags ? () => setTagging(selection) : null,
             onTrash: may.onTrash ? () => void trash(selection) : null,
+            trashLabel,
             onVersions: may.onVersions,
             onSaveCopy: may.onSaveCopy,
             onReport: may.onReport,

@@ -197,11 +197,20 @@ public final class DriveAPI: Sendable {
     }
 
     /*
-     * Every Drive write, right before it is sent: the vault's final gate (a family folder proven, or a
+     * Every request, right before it is sent. Last whether the pass of photo backup it is for may still work: the gate before it
+     * may have taken a while (`BackupTurn.mayWork`).
+     */
+    private func gate(_ request: URLRequest) async throws {
+        try await mayWrite(request)
+        try BackupTurn.current?.mayWork()
+    }
+
+    /*
+     * Every Drive write: the vault's final gate (a family folder proven, or a
      * guard owed, since the write decided how to write). An abort, a look or a question about copies (photo
      * backup) writes nothing, and goes; the group routes are the families' own.
      */
-    private func gate(_ request: URLRequest) async throws {
+    private func mayWrite(_ request: URLRequest) async throws {
         try sessionStands()
         guard let method = request.httpMethod, method != "GET", let url = request.url, url.path.contains("/api/drive/"),
               !["abort", "look", "reports"].contains(url.lastPathComponent), !url.path.hasSuffix("/copies/check"), let workspaceId = Self.workspace(of: request) else { return }
@@ -292,7 +301,13 @@ public final class DriveAPI: Sendable {
     ]
 
     /* A 426's body: whether the app is too old for the server altogether (AppUpdate). Over with the session, which then says nothing. */
-    func heardTooOld(_ body: Data) async { await AppUpdate.heard(body, session.origin, asking: answer) }
+    func heardTooOld(_ body: Data) async {
+        await AppUpdate.heard(body, session.origin) { request in
+            // A pass of photo backup that may not work any more leaves the question to whoever asks next.
+            try BackupTurn.current?.mayWork()
+            return try await answer(request)
+        }
+    }
 
     /* `perform` without the decoding: the body as it came, once the status said it is an answer. */
     private func performData(_ request: URLRequest, kept: Dispatch? = nil, certain: Bool = false, sent: Dispatch? = nil) async throws -> Data {
@@ -502,6 +517,7 @@ public final class DriveAPI: Sendable {
 
     private func load(_ url: URL, _ range: ByteRange, take: (@Sendable (Data) throws -> Void)?) async throws -> Data {
         try calls.standing()
+        try BackupTurn.current?.mayWork()
         var request = URLRequest(url: url)
         request.setValue("bytes=\(range.start)-\(range.end)", forHTTPHeaderField: "Range")
         request.timeoutInterval = 120

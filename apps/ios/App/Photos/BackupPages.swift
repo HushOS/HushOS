@@ -10,8 +10,6 @@ import SwiftUI
  */
 enum PhotoBackup {
     static let open = false
-    @MainActor private static var run: Task<Void, Never>?
-    @MainActor private static weak var drive: Vault?
     @MainActor private static let library = PhoneLibrary()
 
     @MainActor static func desk(_ vault: Vault) -> BackupDesk {
@@ -21,25 +19,46 @@ enum PhotoBackup {
         }
     }
 
-    /* Passes until one leaves nothing to do for now. `asked`: by the person, so a low battery doesn't hold it up. One at a time. */
-    @MainActor static func go(_ vault: Vault, asked: Bool = false) {
-        guard open else { return }
-        let before = run
-        // One of a drive that is closed since (the app was locked, or somebody else signed in) gets nowhere.
-        if asked || drive !== vault { before?.cancel() } else if before != nil { return }
-        drive = vault
-        run = Task {
-            await before?.value
-            defer { if !Task.isCancelled { run = nil } }
-            let desk = desk(vault)
-            for wait in [5, 30, 120, 600] {
-                guard !Task.isCancelled else { return }
-                // What fails is what the next one tries again: only the session's end stops them, and by itself.
-                if let more = try? await desk.pass(asked: asked), !more { return }
-                try? await Task.sleep(for: .seconds(wait))
-            }
+    /* When a pass begins, and how long it works, is decided there; here it only hears what happens. */
+    @MainActor private static let passes = BackupPasses<Vault>(open: open, stands: {
+        try AppLock.shared.requireOpen()
+        // Not served any more, it would be refused all the same: until the update, or the server's other word.
+        if AppUpdate.owed($0.api.session.origin) { throw DriveAPIError.server(426, AppUpdate.words) }
+    }, time: OffScreen()) { vault, turn in try await desk(vault).pass(turn) }
+
+    private final class OffScreen: BackupTime {
+        var away: Bool { UIApplication.shared.applicationState == .background }
+        // On the screen it is a number without an end.
+        var left: Duration { .seconds(min(UIApplication.shared.backgroundTimeRemaining, 3600)) }
+        func hold(_ over: @escaping @MainActor () -> Void) -> (@MainActor () -> Void)? {
+            let time = BackgroundTime("photo backup", over: over)
+            guard time.isHeld else { return nil }
+            return { time.end() }
         }
     }
+
+    /* As the app starts, before iOS says anything of what it sent. */
+    @MainActor static func start() {
+        guard open else { return }
+        PhotoCarrier.shared.whenHeard = { until in
+            // Before a drive is opened, too.
+            await passes.sent({ (try? AppLock.shared.requireOpen()) == nil ? nil : Vault.fromKeychain() }, within: .seconds(until.timeIntervalSinceNow))
+        }
+        library.whenChanged { Task { @MainActor in passes.photosChanged() } }
+        ThisPhone.follow { passes.phone(is: $0, charging: $1) }
+        AppLock.shared.onChange { now in Task { @MainActor in if [.off, .open].contains(now) { passes.look() } else { passes.stop() } } }
+        func hear(_ name: Notification.Name, _ then: @escaping @MainActor () -> Void) {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in MainActor.assumeIsolated(then) }
+        }
+        hear(UIApplication.willEnterForegroundNotification) { passes.look() }
+        hear(AppUpdate.changed) { passes.look() }
+        hear(UIApplication.didEnterBackgroundNotification) { Task { await passes.left() } }
+    }
+
+    /* The drive on screen, nil once it is closed. */
+    @MainActor static func use(_ vault: Vault?) { passes.use(vault) }
+    /* Something was chosen or answered. `asked`: by the person, so a low battery doesn't hold it up. */
+    @MainActor static func go(asked: Bool = false) { if asked { passes.ask() } else { passes.changed() } }
 }
 
 @MainActor @Observable
@@ -156,7 +175,7 @@ final class BackupModel {
     /* `anew`: the person said yes to a new record. */
     func turnOn(today: Bool, anew: Bool = false) {
         guard let to = goal else { return }
-        act({ [self] in if !self.anew { choosing = false; PhotoBackup.go(vault) } }) { [self] in
+        act({ [self] in if !self.anew { choosing = false; PhotoBackup.go() } }) { [self] in
             var now = to
             if anew {
                 if let said = Self.words(try await desk.startAgain()) { return said }
@@ -187,21 +206,21 @@ final class BackupModel {
 
     // MARK: While it is on
 
-    func turnOff() { act({ [self] in PhotoBackup.go(vault, asked: true) }) { [self] in try await desk.turnOff(); return nil } }
+    func turnOff() { act({ [self] in PhotoBackup.go(asked: true) }) { [self] in try await desk.turnOff(); return nil } }
     func change(_ to: @escaping @Sendable (inout BackupChoice) -> Void) {
         if view == nil {
             to(&draft.choice)
             measure()
-        } else { act({ [self] in PhotoBackup.go(vault) }) { [self] in try await desk.change(to); return nil } }
+        } else { act({ [self] in PhotoBackup.go() }) { [self] in try await desk.change(to); return nil } }
     }
     func answer() {
         guard case .question(let question) = view?.asks else { return }
-        act({ [self] in PhotoBackup.go(vault) }) { [self] in Self.words(try await desk.answer(question)) }
+        act({ [self] in PhotoBackup.go() }) { [self] in Self.words(try await desk.answer(question)) }
     }
-    func again() { act({ [self] in PhotoBackup.go(vault) }) { [self] in Self.words(try await desk.startAgain()) } }
+    func again() { act({ [self] in PhotoBackup.go() }) { [self] in Self.words(try await desk.startAgain()) } }
     func anyway(_ which: BackupWait) {
         guard let found = view?.found, let place = view?.place else { return }
-        act({ [self] in PhotoBackup.go(vault, asked: true) }) { [self] in
+        act({ [self] in PhotoBackup.go(asked: true) }) { [self] in
             switch which {
             case .maybe: try await vault.backUpAnyway(found.asked, to: place)
             case .placeInVideo: try await vault.backUpAnyway(found.placeInVideo, to: place)
@@ -214,14 +233,14 @@ final class BackupModel {
     func older(all: Bool) {
         guard let place = view?.place else { return }
         putAway = true
-        act({ [self] in PhotoBackup.go(vault, asked: all) }) { [self] in try await desk.older(all: all, at: place); return nil }
+        act({ [self] in PhotoBackup.go(asked: all) }) { [self] in try await desk.older(all: all, at: place); return nil }
     }
-    func once() { PhotoBackup.go(vault, asked: true) }
+    func once() { PhotoBackup.go(asked: true) }
     /* `elsewhere`: it lies in a folder that is in the Trash itself. */
     func putBack(_ elsewhere: @escaping () -> Void) {
         guard let place = view?.place else { return }
         act { [self] in
-            if try await desk.putBack(place) { PhotoBackup.go(vault) } else { elsewhere() }
+            if try await desk.putBack(place) { PhotoBackup.go() } else { elsewhere() }
             return nil
         }
     }
@@ -292,7 +311,7 @@ final class BackupModel {
     func move(_ to: BackupGoal, _ done: @escaping () -> Void) {
         guard let choice = view?.choice, let place = to.place else { return }
         putAway = false
-        act({ [self] in done(); PhotoBackup.go(vault) }) { [self] in Self.words(try await desk.choose(choice, at: place, answering: to.question, fromToday: false)) }
+        act({ [self] in done(); PhotoBackup.go() }) { [self] in Self.words(try await desk.choose(choice, at: place, answering: to.question, fromToday: false)) }
     }
 
     // MARK: Words

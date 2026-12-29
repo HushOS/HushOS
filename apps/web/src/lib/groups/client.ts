@@ -1,5 +1,6 @@
 import { toast } from '@/components/ui/toast';
 import { deviceSession } from '@/lib/account/device-session';
+import { draftEnds } from '@/lib/editor/draft-ends';
 import { authClient } from '@/lib/auth/auth-client';
 import {
     compareAndSetSettings,
@@ -69,11 +70,18 @@ export function groupContext(userId: string): GroupContext {
         now: () => new Date(),
         identities: () => servedIdentities(authClient),
         openIdentity: () => openIdentity(userId, true),
-        // Loaded with the first wipe only: it brings the uploads and the editor's drafts with it.
+        // Loaded with the first wipe only: it brings the uploads with it.
         forgetFolders: async (workspaceIds) =>
             (await import('./forget-folders')).forgetFolders(userId, workspaceIds),
         forgetCopies,
         mirrored: areaMirrors,
+        drafts: {
+            read: () => draftEnds().read(userId),
+            hold: (...held) => draftEnds().hold(userId, ...held),
+            holds: () => draftEnds().holds(userId),
+            letGo: (groupId) => draftEnds().letGo(userId, groupId),
+            end: (workspaceIds, stay) => draftEnds().end(userId, workspaceIds, stay),
+        },
         get rotations() {
             return rotations;
         },

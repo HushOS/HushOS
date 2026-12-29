@@ -1,3 +1,4 @@
+import { isAlbum } from '@hushos/drive/album';
 import type { DriveNode } from '@hushos/drive/client';
 import type { QueryClient } from '@tanstack/react-query';
 import { askCollision, type CollisionDecision } from '@/lib/drive/transfers/collisions';
@@ -7,14 +8,23 @@ import {
     folderQueryOptions,
     inShare,
     invalidateFolders,
+    listFolderNow,
     nextName,
+    refusedNow,
     refuseWrite,
+    spaceEntries,
     waitsForKeyChange,
 } from '@/lib/drive/drive';
 import { freeNames } from '@/lib/drive/free-name';
+import { readBeside } from '@/lib/drive/listing-cache';
+import { passing } from '@hushos/drive/api';
 import { nameKey } from '@hushos/drive/protocol';
-import { deviceSession } from '@/lib/account/device-session';
+import { authClient } from '@/lib/auth/auth-client';
+import { deviceSession, sessionNow } from '@/lib/account/device-session';
+import { holdPageWhile } from '@/lib/platform/leave-guard';
 import type { Dropped } from '@/lib/drive/transfers/dropped-files';
+import { addOnceReady, folderNow, NotYet, type HeldPlace } from '@/lib/drive/transfers/held-files';
+import { sayWaiting } from '@/lib/drive/wait-notice';
 import { sharedFolderNow, transfers } from '@/lib/drive/transfers/transfers';
 import { markUpload } from '@/lib/drive/transfers/upload-marks';
 import { makeSharedFolders } from '@/lib/drive/shared-folder';
@@ -30,13 +40,15 @@ export type QueuedFile = { file: File; name: string };
  * only a missing one is made (empty ones too, when the drop says so). A file whose
  * name already exists in its destination, at any depth, waits for the person to
  * choose: replace (that file's next version), keep both under another name, or
- * skip. Files with free names start at once.
+ * skip. Files with free names start at once. `still` is asked right before they do, and throws where they may
+ * not after all.
  */
 export async function enqueueDropped(
     queryClient: QueryClient,
     folder: DriveNode,
     dropped: Dropped,
     knownChildren: DriveNode[],
+    still?: () => Promise<void>,
 ) {
     markUpload('upload:picked');
     // Names as the platform gives them may hold a lone surrogate (a Windows file's): each one
@@ -58,16 +70,21 @@ export async function enqueueDropped(
     // What each destination already holds: a folder made by this drop is empty, and any other is
     // listed once when first needed, by the server now: a folder of the dropped name on screen may
     // have moved since, to somewhere shared with other people, and its files would follow it there.
-    // With no folder to find, the top folder's is known.
-    const listings = new Map<string, DriveNode[]>(needsFolders ? [] : [[folder.id, knownChildren]]);
+    // With no folder to find, the top folder's is known; an album's names are read afresh all the same,
+    // since nobody is asked about one that is taken.
+    const listings = new Map<string, DriveNode[]>(
+        needsFolders || isAlbum(folder) ? [] : [[folder.id, knownChildren]],
+    );
     const madeHere = new Set<string>();
     const childrenOf = async (parent: DriveNode) => {
         if (madeHere.has(parent.id)) return [];
         let children = listings.get(parent.id);
         if (!children) {
-            const listing = await queryClient.fetchQuery({
-                ...folderQueryOptions(parent.id, parent.workspaceId),
-                staleTime: 0,
+            const ask = () => listFolderNow(parent.id, parent.workspaceId);
+            const listing = await ask().catch((error: unknown) => {
+                // Asked once more where it had no answer, as every listing is.
+                if (!passing(error)) throw error;
+                return ask();
             });
             if (
                 listing.folder.id !== parent.id ||
@@ -143,7 +160,9 @@ export async function enqueueDropped(
         const parent = parents.get(entry.path.join('/')) ?? folder;
         const input = { file: entry.file, parent, handle: entry.handle, name: entry.name };
         const replaces = existing.get(parent.id)?.get(nameKey(entry.name));
-        if (replaces) {
+        // Into an album a photo only ever goes as a new file, wherever it is added from: the one of its
+        // name may be open to people the album isn't, and phones count from IMG_0001 again and again.
+        if (replaces && !isAlbum(parent)) {
             collisions.push({ input, replaces });
             continue;
         }
@@ -159,6 +178,7 @@ export async function enqueueDropped(
         transfers.enqueue(inputs, from);
         for (const { file, name } of inputs) queued.push({ file, name });
     };
+    await still?.();
     enqueue(free);
     // A file in someone else's drive may be this person's only to view, in a folder they may add to.
     const viewOnly = new Set<DriveNode>();
@@ -210,6 +230,59 @@ export async function enqueueDropped(
         enqueue([{ ...input, name }]);
     }
     return queued;
+}
+
+/*
+ * The same for files given to a folder whose page still waits for it (held-files.ts): into that
+ * folder, once a check made now says they may go there. Until they are in the queue, or let go of,
+ * leaving the page asks first: nothing else has them.
+ */
+export function enqueueOnceReady(
+    queryClient: QueryClient,
+    place: HeldPlace,
+    gathered: Promise<Dropped>,
+) {
+    const holds = sessionNow();
+    const release = holdPageWhile(holds);
+    return addOnceReady(gathered, {
+        holds,
+        // A sign-out heard from another tab shuts the session before anything here locks.
+        onSession: (listener) => {
+            const stops = [
+                authClient.store.subscribe(listener),
+                deviceSession.onSignedOut(listener),
+            ];
+            return () => stops.forEach((stop) => stop());
+        },
+        // The words of every other write that waits for its place to catch up.
+        say: () => sayWaiting(''),
+        look: (wanted) =>
+            folderNow(
+                place,
+                {
+                    spaceOf: (folderId) =>
+                        spaceEntries().find(({ client }) => client.knows(folderId))?.workspaceId ??
+                        null,
+                    refusedNow,
+                    list: async (folderId, workspaceId) => {
+                        if (!clientFor(workspaceId).drawnWorkspace) throw new NotYet();
+                        return listFolderNow(folderId, workspaceId);
+                    },
+                    inShare,
+                    sharedNow: async ({ workspaceId, id }) => {
+                        const at = { workspaceId, folderId: id };
+                        return readBeside(id, async () => {
+                            return (await sharedFolderNow(at, { fresh: true })).listing;
+                        });
+                    },
+                    refuseWrite,
+                    waitsForKeyChange,
+                },
+                wanted,
+            ),
+        add: ({ folder, children }, dropped) =>
+            enqueueDropped(queryClient, folder, dropped, children),
+    }).finally(release);
 }
 
 /* A refusal that is not only a key change on its way (which the queue waits out) stops the drop. */

@@ -8,7 +8,7 @@ import {
     sign,
 } from 'node:crypto';
 import { and, eq, notInArray, sql } from 'drizzle-orm';
-import { Pool } from 'pg';
+import { Client, Pool } from 'pg';
 import { SIZES } from '@hushos/crypto/sizes';
 import type { AddLinkSeal, CreateAddLink } from '../src/add-links';
 import { db } from '../src/client';
@@ -32,6 +32,7 @@ import {
     workspaces,
 } from '../src/schema';
 import type { GroupRole } from '../src/schema';
+import type { KeptSignature } from '../src/schema/signatures';
 
 /*
  * Empties every application table between tests; migrations and pg-boss are left alone. DELETE,
@@ -722,4 +723,43 @@ export async function heldByAddLink(id: string) {
     return Object.keys(says).filter((name) =>
         Array.isArray(says[name]) ? says[name].length : says[name],
     );
+}
+
+/* A signature stored as it is, past the check that every write goes through (KeptSignature). */
+export const unchecked = (signature: Buffer) => signature as KeptSignature;
+
+/* What the database answers each statement `work` sends it. */
+export async function reading(
+    each: (answer: { rows: Record<string, any>[] }) => void,
+    work: () => Promise<unknown>,
+) {
+    const query = Object.getOwnPropertyDescriptor(Client.prototype, 'query')!;
+    const original = query.value as (this: Client, ...args: unknown[]) => unknown;
+    const value = function (this: Client, ...args: unknown[]) {
+        // The pool gives a callback, a transaction awaits.
+        const then = args.at(-1);
+        if (typeof then === 'function')
+            args[args.length - 1] = (error: unknown, result?: { rows: Record<string, any>[] }) => {
+                if (result) each(result);
+                then(error, result);
+            };
+        const answer = original.apply(this, args);
+        if (!(answer instanceof Promise)) return answer;
+        return answer.then((result) => {
+            each(result);
+            return result;
+        });
+    };
+    Object.defineProperty(Client.prototype, 'query', { ...query, value });
+    try {
+        await work();
+    } finally {
+        Object.defineProperty(Client.prototype, 'query', query);
+    }
+}
+/* How many statements `work` sends the database. */
+export async function statements(work: () => Promise<unknown>) {
+    let sent = 0;
+    await reading(() => sent++, work);
+    return sent;
 }

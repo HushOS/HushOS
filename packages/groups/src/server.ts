@@ -44,6 +44,7 @@ import { authRepository, familySharesRepository, groupsRepository, madeFor } fro
 import {
     nodeEnvelopesInput,
     nodeView,
+    requestHalves,
     rotatedDocumentInput,
     rotatedNodeInput,
     rotationWorkView,
@@ -1579,6 +1580,7 @@ function areaInput(area: AreaWire, limit?: number): groupsRepository.AreaInput {
                 metadataEnvelope: area.root.metadataEnvelope,
                 metadataSignature: area.root.metadataSignature,
             }),
+            halves: requestHalves(area.halves),
         },
     };
 }

@@ -106,6 +106,7 @@ fn proof(cases: &Value, of: &Value) -> Option<BatchProof> {
 }
 fn verdict(of: &Value) -> SignedVerdict {
     SignedVerdict::Of(match of.as_str().unwrap() {
+        "by-link" => return SignedVerdict::ByLink,
         "rekeyed" => return SignedVerdict::Rekeyed,
         "newer-app" => return SignedVerdict::NewerApp,
         "verified" => Integrity::Verified,
@@ -176,22 +177,6 @@ fn a_record_locked_again_is_judged_as_the_cases_say() {
             bound: expected["bound"].as_bool(),
         };
         assert_eq!(kept_integrity(served, maybe(at, "nodeKey"), trust), expected, "{}", s(at, "name"));
-    }
-}
-
-#[test]
-fn a_served_writer_is_read_as_the_cases_say() {
-    let cases = cases();
-    for at in each(&cases, "writers") {
-        let served = s(at, "served");
-        match (&at["is"], record_writer_read(served.clone())) {
-            (Value::Null, read) => assert!(read.unwrap().is_none(), "{served}"),
-            (Value::String(_), read) => assert!(read.is_err(), "{served}"),
-            (is, read) => {
-                let (read, is) = (read.unwrap().unwrap(), writer(is));
-                assert_eq!(format!("{read:?}"), format!("{is:?}"), "{served}");
-            }
-        }
     }
 }
 

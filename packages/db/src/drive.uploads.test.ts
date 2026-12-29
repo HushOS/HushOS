@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
+    behindRow,
     closeDatabase,
     createTestAccount,
     createTestIdentity,
@@ -148,6 +149,307 @@ beforeEach(async () => {
     rootEpoch = created.root.keyEpoch;
 });
 afterAll(closeDatabase);
+
+/* The answer to a begin was lost and the app asks again, word for word (packages/drive's transfers). */
+describe('begun again', () => {
+    type Begin = Parameters<typeof signed.beginUpload>[0];
+    /* A begin as an app sends it: of a new file in the root, or of a new version of `file`. */
+    async function asked(file?: { nodeId: string; versionId: string }): Promise<Begin> {
+        const objectId = randomUUID();
+        const [row] = file
+            ? await db.select().from(driveNodes).where(eq(driveNodes.id, file.nodeId))
+            : [];
+        return {
+            workspaceId: account.workspaceId,
+            userId: account.userId,
+            node: file
+                ? {
+                      existing: true,
+                      id: file.nodeId,
+                      keyEpoch: row!.keyEpoch,
+                      expectedVersionId: file.versionId,
+                      expectedParentId: rootId,
+                      editSession: { id: randomUUID(), amends: null },
+                  }
+                : {
+                      existing: false,
+                      id: randomUUID(),
+                      parentId: rootId,
+                      envelopes: {
+                          keyEpoch: await epoch(),
+                          parentKeyEpoch: rootEpoch,
+                          keyEnvelope: keyEnvelope(),
+                          metadataEnvelope: metadataEnvelope(),
+                      },
+                  },
+            version: {
+                id: randomUUID(),
+                contentKeyEnvelope: keyEnvelope(),
+                keyId: randomBytes(16),
+            },
+            object: {
+                id: objectId,
+                objectKey: `ws/${account.workspaceId}/${objectId}`,
+                contentSuite: 3,
+                chunkSize: Number(8n * MiB),
+                chunkCount: 2,
+                contentNonce: randomBytes(16),
+                ciphertextSize: 9n * MiB,
+            },
+            multipartId: `mp-${objectId}`,
+            expiresAt: new Date(Date.now() + 24 * 3600 * 1000),
+        };
+    }
+    async function file() {
+        const made = await begin(1n * MiB);
+        if (made.result.status !== 'ok') throw new Error(made.result.status);
+        const { uploadId } = made.result;
+        expect((await publish(uploadId, made.ciphertext)).status).toBe('published');
+        const upload = await drive.getUpload(account.workspaceId, uploadId);
+        return { nodeId: upload!.nodeId, versionId: upload!.versionId };
+    }
+    const secondMultipart = (input: Begin) => ({ ...input, multipartId: `${input.multipartId}-2` });
+
+    test.each(['a new file', 'a new version'])(
+        '%s: one upload, reserved once, keeping the first one’s place at the store',
+        async (what) => {
+            const input = await asked(what === 'a new version' ? await file() : undefined);
+            const { used } = await storage();
+            const first = await signed.beginUpload(input);
+            expect(first).toMatchObject({ status: 'ok', again: false });
+            const again = await signed.beginUpload(secondMultipart(input));
+            expect(again).toEqual({ ...first, again: true });
+            expect(await storage()).toEqual({ used, reserved: 9n * MiB });
+            const { uploadId } = first as { uploadId: string };
+            expect((await drive.getUpload(account.workspaceId, uploadId))!.multipartId).toBe(
+                input.multipartId,
+            );
+            expect((await publish(uploadId, 9n * MiB)).status).toBe('published');
+            expect(await storage()).toEqual({ used: used + 9n * MiB, reserved: 0n });
+        },
+    );
+
+    test('at the same moment as the first: still one', async () => {
+        const input = await asked();
+        const observer = lockObserver();
+        try {
+            await observer.query('begin');
+            await observer.query('select 1 from workspaces where id = $1 for update', [
+                account.workspaceId,
+            ]);
+            const both = [signed.beginUpload(input), signed.beginUpload(secondMultipart(input))];
+            await vi.waitFor(async () => {
+                const { rows } = await db.execute<{ waiting: number }>(
+                    sql`select count(*)::int as waiting from pg_stat_activity
+                        where datname = current_database() and wait_event_type = 'Lock'`,
+                );
+                expect(rows[0]!.waiting).toBe(2);
+            }, 5_000);
+            await observer.query('commit');
+            const answers = await Promise.all(both);
+            expect(answers.map((one) => one.status)).toEqual(['ok', 'ok']);
+            const ids = answers.map((one) => 'uploadId' in one && one.uploadId);
+            expect(ids[0]).toBe(ids[1]);
+            expect(answers.filter((one) => 'again' in one && one.again)).toHaveLength(1);
+        } finally {
+            await observer.end();
+        }
+        expect(await storage()).toEqual({ used: 0n, reserved: 9n * MiB });
+        expect(await db.select().from(driveUploads)).toHaveLength(1);
+    });
+
+    /* One thing said otherwise, each under ids already taken. */
+    const other = <T extends object>(of: T, change: Partial<T>): T => ({ ...of, ...change });
+    type NewNode = Extract<Begin['node'], { existing: false }>;
+    type OldNode = Extract<Begin['node'], { existing: true }>;
+    const sealed = (change: Partial<NewNode['envelopes']>) => (input: Begin) => {
+        const node = input.node as NewNode;
+        return other(input, { node: { ...node, envelopes: other(node.envelopes, change) } });
+    };
+    const told = (change: Partial<OldNode>) => (input: Begin) =>
+        other(input, { node: other(input.node as OldNode, change) });
+    const stored = (change: Partial<Begin['object']>) => (input: Begin) =>
+        other(input, { object: other(input.object, change) });
+    const version = (change: Partial<Begin['version']>) => (input: Begin) =>
+        other(input, { version: other(input.version, change) });
+
+    test.each([
+        ['size', stored({ ciphertextSize: 8n * MiB })],
+        ['chunk count', stored({ chunkCount: 3 })],
+        ['chunk size', stored({ chunkSize: Number(4n * MiB) })],
+        ['nonce', stored({ contentNonce: randomBytes(16) })],
+        ['suite', stored({ contentSuite: 2 })],
+        ['object', stored({ id: randomUUID() })],
+        ['place at the store', stored({ objectKey: `ws/elsewhere/${randomUUID()}` })],
+        ['content key', version({ contentKeyEnvelope: keyEnvelope() })],
+        ['name of the key', version({ keyId: randomBytes(16) })],
+        ['file key', sealed({ keyEnvelope: keyEnvelope() })],
+        ['name', sealed({ metadataEnvelope: metadataEnvelope() })],
+        ['item', (input: Begin) => other(input, { node: other(input.node, { id: randomUUID() }) })],
+    ])('with another %s it is refused, and reserves nothing more', async (_what, change) => {
+        const input = await asked();
+        expect((await signed.beginUpload(input)).status).toBe('ok');
+        expect((await signed.beginUpload(change(input))).status).toBe('conflict');
+        expect(await storage()).toEqual({ used: 0n, reserved: 9n * MiB });
+    });
+
+    test('into another folder, or under another epoch, it is refused', async () => {
+        const input = await asked();
+        expect((await signed.beginUpload(input)).status).toBe('ok');
+        const folder = randomUUID();
+        const parentKeyEpoch = await epoch();
+        await signed.createFolders({
+            workspaceId: account.workspaceId,
+            userId: account.userId,
+            folders: [
+                {
+                    id: folder,
+                    parentId: rootId,
+                    envelopes: {
+                        keyEpoch: parentKeyEpoch,
+                        parentKeyEpoch: rootEpoch,
+                        keyEnvelope: keyEnvelope(),
+                        metadataEnvelope: metadataEnvelope(),
+                    },
+                },
+            ],
+        });
+        const node = input.node as NewNode;
+        const elsewhere = {
+            ...input,
+            node: { ...node, parentId: folder, envelopes: { ...node.envelopes, parentKeyEpoch } },
+        };
+        expect((await signed.beginUpload(elsewhere)).status).toBe('conflict');
+        const later = sealed({ keyEpoch: node.envelopes.keyEpoch + 1 })(input);
+        expect(await signed.beginUpload(later)).toEqual({ status: 'conflict' });
+        expect((await storage()).reserved).toBe(9n * MiB);
+    });
+
+    test.each([
+        ['editing session', told({ editSession: { id: randomUUID(), amends: null } })],
+        ['no session', told({ editSession: null })],
+        ['no folder named', told({ expectedParentId: undefined })],
+    ])('a new version with another %s is refused', async (_what, change) => {
+        const input = await asked(await file());
+        const { used } = await storage();
+        expect((await signed.beginUpload(input)).status).toBe('ok');
+        expect((await signed.beginUpload(change(input))).status).toBe('conflict');
+        expect(await storage()).toEqual({ used, reserved: 9n * MiB });
+    });
+
+    test('with who may open the folder said otherwise, it is refused', async () => {
+        const digest = drive.audienceDigest((await drive.audienceOf(account.workspaceId, rootId))!);
+        const input = await asked();
+        expect((await signed.beginUpload({ ...input, audience: digest })).status).toBe('ok');
+        expect(await signed.beginUpload({ ...input, audience: digest })).toMatchObject({
+            again: true,
+        });
+        expect((await signed.beginUpload(input)).status).toBe('conflict');
+    });
+
+    /* An object id is used once: what is deleted at the stores by it would be the new file's bytes. */
+    test.each([
+        ['waits to be deleted', {}],
+        ['is deleted', { primaryDeletedAt: new Date(), doneAt: new Date() }],
+    ])('under the id of an object that %s, nothing is begun or reserved', async (_how, done) => {
+        const first = await asked();
+        const begun = await signed.beginUpload(first);
+        if (begun.status !== 'ok') throw new Error(begun.status);
+        await drive.abortUpload(account.workspaceId, begun.uploadId);
+        await db
+            .update(driveObjectDeletions)
+            .set({ published: false, ...done })
+            .where(eq(driveObjectDeletions.objectId, first.object.id));
+        // Everything else is new: only the object's id is one that was used.
+        const fresh = await asked();
+        const reused = { ...fresh, object: { ...fresh.object, id: first.object.id } };
+        expect(await signed.beginUpload(reused)).toEqual({ status: 'conflict' });
+        expect(await storage()).toEqual({ used: 0n, reserved: 0n });
+        expect(await db.select().from(driveObjects)).toHaveLength(0);
+        expect((await signed.beginUpload(fresh)).status).toBe('ok');
+    });
+
+    test('under the id of an object being let go of at that moment, neither', async () => {
+        const input = await asked();
+        const { id, objectKey, contentNonce, ...framing } = input.object;
+        await db.insert(driveObjects).values({
+            id,
+            objectKey,
+            contentNonce,
+            ...framing,
+            workspaceId: account.workspaceId,
+            plaintextSize: null,
+            status: 'pending',
+        });
+        const answer = await behindRow(
+            { text: 'delete from drive_objects where id = $1', values: [id] },
+            () => signed.beginUpload(input),
+            (held) =>
+                held.query(
+                    `insert into drive_object_deletions (object_id, workspace_id, object_key, published, replicated)
+                     values ($1, $2, $3, false, false)`,
+                    [id, account.workspaceId, objectKey],
+                ),
+        );
+        expect(answer).toEqual({ status: 'conflict' });
+        expect(await storage()).toEqual({ used: 0n, reserved: 0n });
+    });
+
+    test('by somebody else it is refused', async () => {
+        const other = await createTestAccount();
+        await createTestIdentity(other.userId);
+        await db.insert(workspaceKeys).values({
+            workspaceId: account.workspaceId,
+            userId: other.userId,
+            keyVersion: 1,
+            wrappingSalt: randomBytes(32),
+            wrappingNonce: randomBytes(24),
+            encryptedKey: randomBytes(48),
+        });
+        const input = await asked();
+        expect((await signed.beginUpload(input)).status).toBe('ok');
+        const theirs = await signed.beginUpload({ ...input, userId: other.userId });
+        expect(theirs.status).not.toBe('ok');
+        // Nor with the very bytes the first one signed, over a file that is there already.
+        const over = await asked(await file());
+        expect((await signed.beginUpload(over)).status).toBe('ok');
+        const [made] = await db
+            .select({ signature: fileVersions.signature })
+            .from(fileVersions)
+            .where(eq(fileVersions.id, over.version.id));
+        const replayed = {
+            ...over,
+            version: { ...over.version, signature: made!.signature },
+        } as drive.UploadBegin;
+        expect(await drive.beginUpload(replayed)).toMatchObject({ status: 'ok', again: true });
+        expect((await drive.beginUpload({ ...replayed, userId: other.userId })).status).not.toBe(
+            'ok',
+        );
+        await deleteTestAccount(other.userId);
+    });
+
+    test.each([
+        ['cancelled', (id: string) => drive.abortUpload(account.workspaceId, id)],
+        [
+            'expired',
+            (id: string) =>
+                db
+                    .update(driveUploads)
+                    .set({ expiresAt: new Date(Date.now() - 1000) })
+                    .where(eq(driveUploads.id, id)),
+        ],
+        ['finishing', (id: string) => drive.startCompleting(account.workspaceId, id)],
+        ['finished', (id: string) => publish(id, 9n * MiB)],
+    ])('%s since, it is not begun again', async (_how, end) => {
+        const input = await asked();
+        const first = await signed.beginUpload(input);
+        if (first.status !== 'ok') throw new Error(first.status);
+        await end(first.uploadId);
+        const before = await storage();
+        expect((await signed.beginUpload(input)).status).toBe('conflict');
+        expect(await storage()).toEqual(before);
+    });
+});
 
 describe('begin', () => {
     test('reserves the ciphertext size and refuses what the allowance cannot hold', async () => {

@@ -7,6 +7,7 @@ import type * as dbHelpers from '../../../../../packages/db/test/helpers';
 import type * as historyDevice from '../../../../../packages/db/test/history-device';
 import type * as dbSignatures from '../../../../../packages/db/src/signatures';
 import type * as keptDevice from '../../../../../packages/db/test/kept-device';
+import type * as driveFixtures from '../../../../../packages/drive/test/fixtures';
 import { HUSHOS_VERSION } from '@/lib/platform/version';
 import { loadApiModule } from '@/test/api-app';
 import { loadEdge, type Edge } from '@/test/auth-edge.server';
@@ -20,6 +21,7 @@ let helpers: typeof dbHelpers;
 let device: typeof historyDevice;
 let drives: typeof keptDevice;
 let signatures: typeof dbSignatures;
+let fixtures: typeof driveFixtures;
 
 beforeAll(async () => {
     vi.stubEnv('DRIVE_PAST_KEYS_ENABLED', 'true');
@@ -29,6 +31,7 @@ beforeAll(async () => {
     device = await import('../../../../../packages/db/test/history-device');
     drives = await import('../../../../../packages/db/test/kept-device');
     signatures = await import('../../../../../packages/db/src/signatures');
+    fixtures = await import('../../../../../packages/drive/test/fixtures');
 });
 beforeEach(() => edge.resetDatabase());
 afterAll(async () => {
@@ -79,6 +82,7 @@ async function drive<T>(
         own: ReturnType<typeof keptDevice.driveOf>,
         folder: keptDevice.Item,
         userId: string,
+        root: keptDevice.Item,
     ) => Promise<T>,
 ) {
     const { personalWorkspaces } = edge.schema;
@@ -92,7 +96,7 @@ async function drive<T>(
     const own = drives.driveOf(workspaceId, who.userId);
     const root = await own.root();
     const folder = await own.folder(root);
-    const filled = await fill(own, folder, who.userId);
+    const filled = await fill(own, folder, who.userId, root);
     const as = {
         cookie,
         api: '/api/drive',
@@ -151,9 +155,8 @@ test('somebody who may only read is told of every version while past keys are of
     const { item, past } = filled;
     const reader = await edge.account();
     const cookie = (await edge.signIn(reader)).session!;
-    const { share } = await import('../../../../../packages/drive/test/fixtures');
     const node = { id: item.id, keyEpoch: item.epoch };
-    await share({ ...who, workspaceId }, node, { ...reader, workspaceId }, 'viewer');
+    await fixtures.share({ ...who, workspaceId }, node, { ...reader, workspaceId }, 'viewer');
 
     const path = `/nodes/${item.id}/history?workspaceId=${workspaceId}`;
     const as = {
@@ -166,10 +169,12 @@ test('somebody who may only read is told of every version while past keys are of
         body.versions.some((version: any) => version.id === past.id),
         body.versions.length,
         body.whole,
+        body.versionChanges !== null,
     ];
-    expect(said(await edge.call('GET', path, undefined, as))).toEqual([200, false, 1, false]);
+    const present = [200, false, 1, false, false];
+    expect(said(await edge.call('GET', path, undefined, as))).toEqual(present);
     await switchedOff(cookie, async (ask) => {
-        expect(said(await ask(path))).toEqual([200, true, 2, true]);
+        expect(said(await ask(path))).toEqual([200, true, 2, true, true]);
     });
 });
 
@@ -380,4 +385,85 @@ describe('one that knows them', () => {
         const [kept] = (await device.versionsOf(item.id)).filter((each) => each.id === version);
         expect(kept!.keyId).not.toBeNull();
     });
+});
+
+test('a file’s whole history goes in one request, all of it or nothing, and only under the version that was looked at', async () => {
+    const { call, workspaceId, filled, who } = await drive(async (its, into, by) => {
+        const item = await its.file(into);
+        for (let i = 0; i < 3; i++) await device.older(its, item, by);
+        return { item };
+    });
+    const { item } = filled;
+    const versions = async () =>
+        (await device.versionsOf(item.id)).filter((version) => version.status === 'ready');
+    const current = (await drives.rowOf(item.id)).currentVersionId!;
+    const all = (under: string) => `/nodes/${item.id}/history/beneath/${under}`;
+    const [earlier] = (await versions()).filter((version) => version.id !== current);
+    const { body: shown } = await call(
+        'GET',
+        `/nodes/${item.id}/history?workspaceId=${workspaceId}`,
+    );
+    const { versionChanges } = shown;
+    const asked = { workspaceId, versionChanges };
+    for (const [under, body] of [
+        [earlier!.id, asked],
+        [current, { workspaceId, versionChanges: versionChanges - 1 }],
+    ] as const)
+        expect(await call('DELETE', all(under), body)).toMatchObject({
+            status: 409,
+            body: { code: 'stale', data: { currentVersionId: current } },
+        });
+    // An app that doesn't say what it looked at deletes nothing.
+    for (const none of [{}, { versionChanges: null }, { versionChanges: versionChanges + 0.5 }])
+        expect((await call('DELETE', all(current), { workspaceId, ...none })).status).toBe(400);
+    expect(await versions()).toHaveLength(4);
+
+    // Somebody it is shared with to edit wrote none of it.
+    const editor = await edge.account();
+    const cookie = (await edge.signIn(editor)).session!;
+    const node = { id: item.id, keyEpoch: item.epoch };
+    await fixtures.share({ ...who, workspaceId }, node, { ...editor, workspaceId }, 'editor');
+    const theirs = await edge.call('DELETE', all(current), asked, {
+        cookie,
+        api: '/api/drive',
+        headers: { 'hushos-client': `web/${HUSHOS_VERSION}` },
+    });
+    expect(theirs).toMatchObject({
+        status: 403,
+        body: {
+            code: 'forbidden',
+            message: 'Only the owner can delete versions other people saved.',
+        },
+    });
+    expect(await versions()).toHaveLength(4);
+
+    const done = await call('DELETE', all(current), asked);
+    expect(done).toMatchObject({ status: 200, body: { discarded: 3 } });
+    expect((await versions()).map((version) => version.id)).toEqual([current]);
+});
+
+test('a list of a past key comes once to an app that asks for that, and on every page to one that doesn’t', async () => {
+    const { call, workspaceId, filled } = await drive(async (its, into, by, above) => {
+        const item = await its.file(into);
+        // Fifty to a page.
+        for (let i = 0; i < 52; i++) await device.older(its, item, by);
+        const run = await device.change(its, into);
+        await run.send(item, (await run.send(into, above)).now);
+        await run.finish();
+        return { item };
+    });
+    const ask = async (more: string) => {
+        const path = `/nodes/${filled.item.id}/history?workspaceId=${workspaceId}${more}`;
+        const { status, body } = await call('GET', path);
+        expect(status).toBe(200);
+        return body;
+    };
+    const lengths = (page: any) =>
+        page.pastKeys.map(({ listed }: any) => listed && raw(listed).length);
+    const first = await ask('&lists=once');
+    expect(lengths(first)).toEqual([52 * 32]);
+    const after = `&after=${first.nextCursor}`;
+    const [once, whole] = [await ask(`${after}&lists=once`), await ask(after)];
+    expect(lengths(whole)).toEqual([52 * 32]);
+    expect(once).toEqual({ ...whole, pastKeys: [{ ...whole.pastKeys[0], listed: null }] });
 });

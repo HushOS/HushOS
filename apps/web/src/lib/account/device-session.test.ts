@@ -5,6 +5,7 @@ import type { DeviceKeyStore } from '@hushos/auth/device-storage';
 import type { DriveNode } from '@hushos/drive/client';
 import { createMemoryJournal } from '@hushos/drive/journal';
 import { createTransferManager, SignedOutError, type MemoryFile } from '@hushos/drive/transfers';
+import { createReach } from '@hushos/drive/reach';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('@/lib/auth/auth-client', () => ({ authClient: { store: { subscribe: () => () => {} } } }));
@@ -80,6 +81,7 @@ describe('queueing uploads around a sign-out', () => {
         const journal = createMemoryJournal();
         // The engine never gets far enough to need the worker or the server here.
         const manager = createTransferManager({
+            reach: createReach({ ask: async () => true }),
             rpc: (() => new Promise(() => {})) as never,
             api: {} as never,
             journal,

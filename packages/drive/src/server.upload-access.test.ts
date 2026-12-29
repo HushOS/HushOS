@@ -11,6 +11,7 @@ import {
     resetDatabase,
 } from '../../db/test/helpers';
 import * as signed from '../../db/test/signed';
+import { onSigningVersion3 } from '../../db/test/writing';
 import { file, folder, member, root, share, uploadInput, type Account } from '../test/fixtures';
 import { expireUploads } from './jobs';
 import * as server from './server';
@@ -29,21 +30,27 @@ const store = vi.hoisted(() => ({
     meanwhile: async () => {},
     opening: async () => {},
     dropped: [] as string[],
+    opened: 0,
+    /* The uploads at the store let go of, by the store's own id. */
+    let: [] as string[],
 }));
 vi.mock('./storage', () => ({
     objectKey: (workspaceId: string, objectId: string) => `ws/${workspaceId}/${objectId}`,
     primaryStore: () => ({
         createMultipart: async (key: string) => {
             await store.opening();
-            return `multipart-${key}`;
+            return `multipart-${key}-${++store.opened}`;
         },
-        abortMultipart: async (key: string) => void store.dropped.push(key),
+        abortMultipart: async (key: string, id: string) => {
+            store.dropped.push(key);
+            store.let.push(id);
+        },
         completeMultipart: async () => {
             await store.meanwhile();
             return { size: 1024 * 1024 };
         },
-        presignPart: async (key: string, _id: string, part: number) =>
-            `https://store.test/${key}?part=${part}`,
+        presignPart: async (key: string, id: string, part: number) =>
+            `https://store.test/${key}?upload=${id}&part=${part}`,
     }),
 }));
 
@@ -57,6 +64,8 @@ beforeEach(async () => {
     store.meanwhile = async () => {};
     store.opening = async () => {};
     store.dropped.length = 0;
+    store.let.length = 0;
+    store.opened = 0;
     owner = await member();
     guest = await createTestAccount();
     await createTestIdentity(guest.userId);
@@ -131,6 +140,87 @@ describe('beginning', () => {
         },
     );
 
+    test('asked again, its answer lost: the same upload, and only what was opened for the asking is let go of', async () => {
+        const input = await uploadInput(guest, owner, project);
+        const ask = () => server.beginUpload(guest.userId, owner.workspaceId, input);
+        const first = await ask();
+        const again = await ask();
+        expect(again.upload).toEqual(first.upload);
+        expect(store.let).toEqual([expect.stringMatching(/-2$/)]);
+        // Its parts go to the upload that stayed.
+        for (const { url } of again.parts) expect(url).toMatch(/-1&part=/);
+        expect(await storage()).toEqual(RESERVED);
+        expect(await complete(again.upload.id)).toMatchObject({ status: 'completed' });
+        expect(await storage()).toEqual({ used: MiB, reserved: 0n });
+
+        // Over by now, it is refused as an id that is taken.
+        await expect(ask()).rejects.toMatchObject({ code: 'conflict', status: 409 });
+        expect(await files()).toBe(1);
+    });
+
+    /* The transaction that writes the upload, with `then` in the place of the database's answer to its commit. */
+    function atCommit(then: () => never) {
+        const real = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>;
+        return vi.spyOn(db, 'transaction').mockImplementation((async (...args: unknown[]) => {
+            const result = await real(...args);
+            if (typeof result === 'object' && result && 'uploadId' in result) then();
+            return result;
+        }) as never);
+    }
+
+    test('that fails before anything was written: what was opened at the store is let go of', async () => {
+        // The guest's account moved to larger keys on another device, after this one signed.
+        const input = await uploadInput(guest, owner, project);
+        await onSigningVersion3(guest.userId);
+        const ask = server.beginUpload(guest.userId, owner.workspaceId, input);
+        await expect(ask).rejects.toBeInstanceOf(driveRepository.UpgradedIdentityError);
+        expect(store.let).toEqual([expect.stringMatching(/-1$/)]);
+
+        // A database that goes away halfway through.
+        store.opening = async () => {
+            vi.spyOn(db, 'transaction').mockRejectedValueOnce(new Error('Connection terminated'));
+        };
+        await expect(begun(owner)).rejects.toThrow('Connection terminated');
+        vi.restoreAllMocks();
+        expect(store.let).toEqual([expect.any(String), expect.stringMatching(/-2$/)]);
+        expect(await storage()).toEqual(NOTHING);
+    });
+
+    test('whose commit went through with its answer lost: the upload stays open, and goes on when asked again', async () => {
+        const input = await uploadInput(guest, owner, project);
+        const ask = () => server.beginUpload(guest.userId, owner.workspaceId, input);
+        const lost = atCommit(() => {
+            throw new Error('Connection terminated');
+        });
+        await expect(ask()).rejects.toThrow('Connection terminated');
+        lost.mockRestore();
+        expect(store.let).toEqual([]);
+        const again = await ask();
+        // On the first upload at the store, which has to be there still.
+        for (const { url } of again.parts) expect(url).toMatch(/-1&part=/);
+        expect(await complete(again.upload.id)).toMatchObject({ status: 'completed' });
+    });
+
+    test('asked again, and that answer lost as well: what was opened for the asking is still let go of', async () => {
+        const input = await uploadInput(guest, owner, project);
+        const ask = () => server.beginUpload(guest.userId, owner.workspaceId, input);
+        await ask();
+        const lost = atCommit(() => {
+            throw new Error('Connection terminated');
+        });
+        await expect(ask()).rejects.toThrow('Connection terminated');
+        lost.mockRestore();
+        expect(store.let).toEqual([expect.stringMatching(/-2$/)]);
+    });
+
+    test('asked again by someone whose access ended since: refused', async () => {
+        const input = await uploadInput(guest, owner, project);
+        const ask = () => server.beginUpload(guest.userId, owner.workspaceId, input);
+        await ask();
+        await ended();
+        await expect(ask()).rejects.toMatchObject({ code: 'not-found' });
+    });
+
     test('a family member a manager paused meanwhile: the same, as a pause', async () => {
         const { groupId, areaIds } = await createTestFamily({ organizerId: owner.userId });
         const area = { ...owner, workspaceId: areaIds[0]! };
@@ -199,6 +289,16 @@ describe('completing', () => {
             complete(uploadId, { ...(await nameOf(uploadId)), changeSeq: 1 }),
         ).rejects.toMatchObject({ code: 'invalid' });
         expect(await files()).toBe(0);
+    });
+
+    test('completed twice at the same moment: one file, published by one of them, counted once', async () => {
+        const uploadId = await begun();
+        const answers = await Promise.all([complete(uploadId), complete(uploadId)]);
+        expect(answers.map((answer) => answer.status)).toEqual(['completed', 'completed']);
+        expect(answers.filter((answer) => answer.published)).toHaveLength(1);
+        expect(answers[0]!.node!.id).toBe(answers[1]!.node!.id);
+        expect(await files()).toBe(1);
+        expect(await storage()).toEqual({ used: MiB, reserved: 0n });
     });
 
     test('completed again, the file changed by someone else since: the answer says this request didn’t publish it', async () => {

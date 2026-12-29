@@ -55,7 +55,7 @@ async function folder(parent: { id: string; keyEpoch: number }) {
     if (created.status !== 'created') throw new Error(created.status);
     return created.nodes[0]!;
 }
-/* The owner's version and the guest's, as the pair says. */
+/* The owner's version and the guest's, as the pair says. What the owner writes comes before it: signed.ts signs in version 1. */
 async function on(pair: Pair) {
     if (pair[0] === '3') await onVersion3(owner.userId);
     if (pair[2] === '3') await onVersion3(guest.userId);
@@ -103,8 +103,8 @@ afterAll(closeDatabase);
 
 describe('the form of a share', () => {
     test.each(PAIRS)('%s: made and sealed again in its own length only', async (pair) => {
-        await on(pair);
         const node = await folder(root);
+        await on(pair);
         const others = PAIRS.filter((other) => other !== pair);
         for (const other of others)
             expect(await share(node, randomBytes(LENGTHS[other]))).toEqual({ status: 'stale' });
@@ -262,8 +262,8 @@ describe('a key change', () => {
     ] as const)(
         'of a family, a %s share stays sealed to the keys its record names once they upgrade',
         async (form, now, larger) => {
-            if (form === '3-2') await on('3-2');
             const node = await folder(root);
+            if (form === '3-2') await on('3-2');
             const made = await shared(node, LENGTHS[form]);
             const keys = await recorded(made, node);
             const { ws, send } = await started(node);
@@ -323,8 +323,8 @@ describe('a key change', () => {
     });
 
     test('keeps the envelope it replaced open in the larger form too', async () => {
-        await on('3-3');
         const node = await folder(root);
+        await on('3-3');
         const made = await shared(node, LENGTHS['3-3']);
         const { ws, send } = await started(node);
         expect(await send([{ id: made.id, shareEnvelope: randomBytes(LENGTHS['3-3']) }])).toBe(

@@ -152,7 +152,7 @@ vi.mock('@/components/drive/dialogs/create-folder-dialog', () => ({
 }));
 vi.mock('@/components/drive/upload-controls', () => ({
     UploadInputs: () => null,
-    useDropZone: () => false,
+    useDropZone: () => null,
     usePasteUpload: () => {},
 }));
 vi.mock('@/components/drive/tags/tag-stamp', () => ({ TagStamps: () => null }));

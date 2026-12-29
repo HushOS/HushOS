@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { CREATED_METADATA_VERSION, madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import pg from 'pg';
-import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
     addLinkInput,
     closeDatabase,
@@ -11,6 +11,7 @@ import {
     createTestIdentity,
     resetDatabase,
     sentFileInput,
+    statements,
 } from '../test/helpers';
 import * as signed from '../test/signed';
 import { createAddLink, stopAddLink } from './add-links';
@@ -224,16 +225,6 @@ async function holdingLock(workspaceId = owner.workspaceId) {
         release();
         await done;
     };
-}
-/* How many statements `work` sends the database. */
-async function statements(work: () => Promise<unknown>) {
-    const sent = vi.spyOn(pg.Client.prototype, 'query');
-    try {
-        await work();
-        return sent.mock.calls.length;
-    } finally {
-        sent.mockRestore();
-    }
 }
 const within = <T>(pending: Promise<T>, ms: number) =>
     Promise.race([

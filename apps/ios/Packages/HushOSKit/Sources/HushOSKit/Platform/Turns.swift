@@ -13,9 +13,12 @@ public actor Turns {
     var waitingCount: Int { waiting.count }
     var freeCount: Int { free }
 
-    /* `body` in its turn. Cancelled while it waits, it never runs, and nobody's turn is lost. */
-    public nonisolated func run<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
-        try await take()
+    /*
+     * `body` in its turn. Cancelled while it waits, it never runs, and nobody's turn is lost. `unless`: asked before it would wait,
+     * and then it goes away instead.
+     */
+    public nonisolated func run<T: Sendable>(unless: @Sendable () -> Bool = { false }, _ body: @Sendable () async throws -> T) async throws -> T {
+        try await take(unless)
         do {
             // Cancelled just as its turn came.
             try Task.checkCancellation()
@@ -28,9 +31,17 @@ public actor Turns {
         }
     }
 
-    private func take() async throws {
+    /* Whoever waits now goes away without a turn. Not by a task called off meanwhile: others wait by then, for something else. */
+    func sendAway() {
+        guard !Task.isCancelled else { return }
+        for one in waiting { one.go.resume(throwing: CancellationError()) }
+        waiting = []
+    }
+
+    private func take(_ unless: @Sendable () -> Bool) async throws {
         try Task.checkCancellation()
         if free > 0 { free -= 1; return }
+        guard !unless() else { throw CancellationError() }
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (go: CheckedContinuation<Void, Error>) in

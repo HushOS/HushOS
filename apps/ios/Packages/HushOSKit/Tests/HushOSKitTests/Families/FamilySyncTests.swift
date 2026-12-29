@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import HushOSCore
 import os
+import Synchronization
 import Testing
 @testable import HushOSKit
 
@@ -100,6 +101,48 @@ extension OnFakeDrive {
                 _ = try await phone.vault.upload(fileURL: source, name: "note.txt", mime: "text/plain", in: family.rootId, replacing: nil)
             }
             #expect(server.writes.isEmpty)
+        }
+
+        /*
+         * Photo backup is stopped as its look at the family waits for other work on it, and then in the middle of one. Fails if the
+         * server is asked anything more for a pass that is over, or if a check that it began fails with it: that is what the screens
+         * and the Files app hear of the family.
+         */
+        @Test func aStoppedPassLeavesTheFamilyAsItIs() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            let said = Mutex(0), (gate, open) = AsyncStream<Void>.makeStream(), (begun, begins) = AsyncStream<Void>.makeStream()
+            let sync = phone.sync, id = family.groupId
+            sync.onReleases { _ in said.withLock { $0 += 1 } }
+            _ = try await sync.list()
+            let other = Task {
+                await sync.exclusive(id) {
+                    begins.finish()
+                    for await _ in gate {}
+                }
+            }
+            for await _ in begun {}
+            server.clearRequests()
+            func looks(_ turn: BackupTurn) -> Task<Void, any Error> {
+                Task { try await BackupTurn.$current.withValue(turn) { try await sync.ensureOpen(id) } }
+            }
+            let first = BackupTurn(), waits = looks(first)
+            try await Task.sleep(for: .milliseconds(100))
+            first.stops()
+            open.finish()
+            await #expect(throws: (any Error).self) { try await waits.value }
+            await other.value
+            #expect(server.lock.withLock { server.requests.isEmpty })
+
+            server.lock.withLock { server.holds = { $0.url?.path.hasSuffix("/rosters") == true } }
+            let second = BackupTurn(), goes = looks(second)
+            #expect(await server.arrived())
+            second.stops()
+            server.heldRelease.signal()
+            try await goes.value
+            #expect(phone.vault.areaLedger.isArea(workspaceId: family.workspaceId) && said.withLock { $0 } == 0)
         }
 
         /*
@@ -1872,7 +1915,7 @@ final class FamilyServer: @unchecked Sendable {
     private var nextEpoch: UInt64 = 10
     /* Every epoch drawn from now on is past `epoch`, as past a running key change's. */
     func epochsPast(_ epoch: UInt64) { lock.withLock { nextEpoch = max(nextEpoch, epoch + 1) } }
-    private var requests: [(method: String, path: String)] = []
+    private(set) var requests: [(method: String, path: String)] = []
     private let settingsKey: Data
     private let settingsKeyEnvelope: SettingsKeyEnvelope
     private var settings: SettingsEnvelope?

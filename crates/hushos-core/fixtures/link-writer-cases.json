@@ -1,0 +1,546 @@
+{
+    "trust": [
+        {
+            "name": "a word for the present key",
+            "standing": {
+                "keyEpoch": 4
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 4,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": true
+        },
+        {
+            "name": "a word for the key before, on what has the new one",
+            "standing": {
+                "keyEpoch": 4
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 9,
+                    "heldByEpoch": 9
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a word for the key before, on what the change hasn't reached",
+            "standing": {
+                "keyEpoch": 4
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 9,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": true
+        },
+        {
+            "name": "a word for the key before last, on what the last change hasn't reached",
+            "standing": {
+                "keyEpoch": 4
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 12,
+                    "heldByEpoch": 9
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a word for the present key, on what the change hasn't reached",
+            "standing": {
+                "keyEpoch": 9
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 9,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": true
+        },
+        {
+            "name": "a word for a key the item doesn't have yet",
+            "standing": {
+                "keyEpoch": 9
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 4,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a word for a key the item doesn't have yet, on what the change hasn't reached",
+            "standing": {
+                "keyEpoch": 12
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 9,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a word, for somebody who can't see the item",
+            "standing": {
+                "keyEpoch": 4
+            },
+            "place": {
+                "linked": null
+            },
+            "counts": true
+        },
+        {
+            "name": "a listed link",
+            "standing": {
+                "listed": true
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 4,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": true
+        },
+        {
+            "name": "a listed link, on what the change hasn't reached",
+            "standing": {
+                "listed": true
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 9,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": true
+        },
+        {
+            "name": "a listed link, for somebody who can't see the item",
+            "standing": {
+                "listed": true
+            },
+            "place": {
+                "linked": null
+            },
+            "counts": true
+        },
+        {
+            "name": "a link off the list, on what has the new keys",
+            "standing": {
+                "listed": false,
+                "lastKeyEpoch": 4
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 9,
+                    "heldByEpoch": 9
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a link off the list, on the keys it last went with",
+            "standing": {
+                "listed": false,
+                "lastKeyEpoch": 4
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 4,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a link off the list, on what the change hasn't reached",
+            "standing": {
+                "listed": false,
+                "lastKeyEpoch": 4
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 9,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": true
+        },
+        {
+            "name": "a link off the list, on what a later change hasn't reached",
+            "standing": {
+                "listed": false,
+                "lastKeyEpoch": 4
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 12,
+                    "heldByEpoch": 9
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a link off the list, on what has the new keys, said to have ended later",
+            "standing": {
+                "listed": false,
+                "lastKeyEpoch": 12
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 12,
+                    "heldByEpoch": 12
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a link off the list nobody says when, on what the change hasn't reached",
+            "standing": {
+                "listed": false,
+                "lastKeyEpoch": null
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 9,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a link off the list, for somebody who can't see the item",
+            "standing": {
+                "listed": false,
+                "lastKeyEpoch": 4
+            },
+            "place": {
+                "linked": null
+            },
+            "counts": false
+        },
+        {
+            "name": "an earlier version on its closed list, though the link has ended",
+            "standing": {
+                "listed": false,
+                "lastKeyEpoch": null
+            },
+            "place": {
+                "onClosedList": true
+            },
+            "counts": true
+        },
+        {
+            "name": "an earlier version on its closed list, the word long out of date",
+            "standing": {
+                "keyEpoch": 1
+            },
+            "place": {
+                "onClosedList": true
+            },
+            "counts": true
+        },
+        {
+            "name": "an earlier version the closed list doesn't have, the link still on the family's",
+            "standing": {
+                "listed": true
+            },
+            "place": {
+                "onClosedList": false
+            },
+            "counts": false
+        },
+        {
+            "name": "an earlier version the closed list doesn't have, the word up to date",
+            "standing": {
+                "keyEpoch": 4
+            },
+            "place": {
+                "onClosedList": false
+            },
+            "counts": false
+        }
+    ],
+    "after": {
+        "by-link": "rekeyed",
+        "verified": "resealed",
+        "seen": "resealed",
+        "saved-from-link": "resealed",
+        "resealed": "resealed",
+        "retired-key": "resealed",
+        "unknown-signer": "resealed",
+        "bad-signature": "resealed",
+        "unsigned": "resealed",
+        "unchecked": "resealed",
+        "rekeyed": "resealed",
+        "newer-app": "resealed"
+    },
+    "family": {
+        "base": {
+            "groupId": "0190a8c0-7777-4777-8777-777777777777",
+            "areaKeyVersion": 5,
+            "workspaceId": "0190a8c0-1111-4111-8111-111111111111",
+            "nodeId": "0190a8c0-4444-4444-8444-444444444444",
+            "linkId": "0190a8c0-2222-4222-8222-222222222222",
+            "generation": 2,
+            "areaKey": 9,
+            "secret": 1,
+            "token": 2,
+            "fromPassword": 3
+        },
+        "records": [
+            {
+                "name": "the link somebody signed for",
+                "opens": true
+            },
+            {
+                "name": "the same after the folder has new keys, sealed again by anybody in the family",
+                "sealed": {
+                    "areaKeyVersion": 6,
+                    "areaKey": 10
+                },
+                "opened": {
+                    "areaKeyVersion": 6,
+                    "areaKey": 10
+                },
+                "opens": true
+            },
+            {
+                "name": "a new address, signed for by somebody else in the family",
+                "sealed": {
+                    "generation": 3,
+                    "secret": 4,
+                    "token": 5
+                },
+                "opened": {
+                    "generation": 3,
+                    "secret": 4,
+                    "token": 5
+                },
+                "signed": {
+                    "generation": 3,
+                    "secret": 4,
+                    "token": 5,
+                    "granter": "0190a8c0-9999-4999-8999-999999999999"
+                },
+                "opens": true
+            },
+            {
+                "name": "from before the folder has new keys, for a device that only has those",
+                "opened": {
+                    "areaKeyVersion": 6,
+                    "areaKey": 10
+                },
+                "opens": false
+            },
+            {
+                "name": "from before the folder has new keys, said to be under them",
+                "opened": {
+                    "areaKeyVersion": 6
+                },
+                "opens": false
+            },
+            {
+                "name": "for somebody with another key than the folder’s",
+                "opened": {
+                    "areaKey": 8
+                },
+                "opens": false
+            },
+            {
+                "name": "served in another family",
+                "opened": {
+                    "groupId": "0190a8c0-9999-4999-8999-999999999999"
+                },
+                "signed": {
+                    "groupId": "0190a8c0-9999-4999-8999-999999999999"
+                },
+                "opens": false
+            },
+            {
+                "name": "served in another folder of the family",
+                "opened": {
+                    "workspaceId": "0190a8c0-9999-4999-8999-999999999999"
+                },
+                "signed": {
+                    "workspaceId": "0190a8c0-9999-4999-8999-999999999999"
+                },
+                "opens": false
+            },
+            {
+                "name": "served for another item",
+                "opened": {
+                    "nodeId": "0190a8c0-9999-4999-8999-999999999999"
+                },
+                "signed": {
+                    "nodeId": "0190a8c0-9999-4999-8999-999999999999"
+                },
+                "opens": false
+            },
+            {
+                "name": "served for another link",
+                "opened": {
+                    "linkId": "0190a8c0-9999-4999-8999-999999999999"
+                },
+                "signed": {
+                    "linkId": "0190a8c0-9999-4999-8999-999999999999"
+                },
+                "opens": false
+            },
+            {
+                "name": "served for the next generation",
+                "opened": {
+                    "generation": 3
+                },
+                "signed": {
+                    "generation": 3
+                },
+                "opens": false
+            },
+            {
+                "name": "served for the generation before",
+                "opened": {
+                    "generation": 1
+                },
+                "signed": {
+                    "generation": 1
+                },
+                "opens": false
+            },
+            {
+                "name": "a stranger’s secret, sealed by somebody with the folder’s key",
+                "sealed": {
+                    "secret": 4
+                },
+                "opens": false
+            },
+            {
+                "name": "the right secret beside another token, whose address leads elsewhere",
+                "sealed": {
+                    "token": 5
+                },
+                "opens": false
+            },
+            {
+                "name": "the right secret with another password",
+                "sealed": {
+                    "fromPassword": 6
+                },
+                "opens": false
+            },
+            {
+                "name": "another link’s secret, token and password",
+                "sealed": {
+                    "secret": 4,
+                    "token": 5,
+                    "fromPassword": 6
+                },
+                "opens": false
+            },
+            {
+                "name": "the old address, once the new one is signed for",
+                "signed": {
+                    "generation": 3,
+                    "secret": 4,
+                    "token": 5
+                },
+                "opens": false
+            },
+            {
+                "name": "the old address with its own record, which is off the list",
+                "entry": {
+                    "digest": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                },
+                "opens": false
+            },
+            {
+                "name": "a record on no list",
+                "entry": null,
+                "opens": false
+            },
+            {
+                "name": "a record the list has for another item",
+                "entry": {
+                    "nodeId": "0190a8c0-9999-4999-8999-999999999999"
+                },
+                "opens": false
+            },
+            {
+                "name": "a record the list has for another link",
+                "entry": {
+                    "grantee": "link:0190a8c0-9999-4999-8999-999999999999"
+                },
+                "opens": false
+            },
+            {
+                "name": "a record only another folder’s list has",
+                "list": {
+                    "workspaceId": "0190a8c0-9999-4999-8999-999999999999"
+                },
+                "opens": false
+            },
+            {
+                "name": "a record only another family’s list has",
+                "list": {
+                    "groupId": "0190a8c0-9999-4999-8999-999999999999"
+                },
+                "opens": false
+            },
+            {
+                "name": "a record that is another family’s",
+                "signed": {
+                    "groupId": "0190a8c0-9999-4999-8999-999999999999"
+                },
+                "opens": false
+            },
+            {
+                "name": "a record that is another item’s",
+                "signed": {
+                    "nodeId": "0190a8c0-9999-4999-8999-999999999999"
+                },
+                "opens": false
+            },
+            {
+                "name": "a record that is another link’s",
+                "signed": {
+                    "linkId": "0190a8c0-9999-4999-8999-999999999999"
+                },
+                "opens": false
+            },
+            {
+                "name": "a record of a share with somebody who may edit",
+                "signed": {
+                    "grantee": "0190a8c0-2222-4222-8222-222222222222"
+                },
+                "opens": false
+            },
+            {
+                "name": "a record of a link that only shows",
+                "signed": {
+                    "role": "viewer"
+                },
+                "opens": false
+            },
+            {
+                "name": "what the maker of a link in My files keeps, under the same key",
+                "sealed": {
+                    "as": "maker"
+                },
+                "opens": false
+            }
+        ]
+    }
+}

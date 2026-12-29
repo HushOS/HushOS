@@ -19,6 +19,9 @@ import {
  * that never arrives, a browser signed in before the step was on, and turning it off again.
  */
 
+// Every test makes its own account, and one after another they are the longest file of the suite.
+test.describe.configure({ mode: 'parallel' });
+
 const dialog = (p: Page) => p.locator('[data-slot=dialog-content]');
 const section = (p: Page) => p.getByRole('region', { name: 'Two-step sign-in' });
 

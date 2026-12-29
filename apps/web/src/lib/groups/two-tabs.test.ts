@@ -8,7 +8,7 @@ import { familyGuardOf, type GroupContext } from './context';
 import { createFamily, resumeOutbox, stageChange } from './outbox';
 import { createMemoryGroupStore } from './store';
 import { syncGroup } from './sync';
-import { takingTurns } from './test-harness';
+import { noDrafts, takingTurns } from './test-harness';
 import { account, bytes } from './worker-testkit';
 
 /*
@@ -144,6 +144,7 @@ async function family() {
             openIdentity: async () => alice.served,
             forgetFolders: async () => {},
             forgetCopies: async () => {},
+            drafts: noDrafts,
             rotations: null,
         };
     };

@@ -106,7 +106,8 @@ export const ACCOUNT_DATA = {
             'hushos-family-guard',
             // The text editor's unsaved text by account and file, sealed under a key from the
             // account root (lib/editor/drafts.ts). Found by keyed slots: how many there are and when each
-            // was written is all a locked browser shows, never which file.
+            // was written is all a locked browser shows, never which file. Beside them, by a keyed tag,
+            // how often a family folder's family ended here (lib/editor/draft-ends.ts): a number.
             'hushos-drafts',
             // The thumbnails Photos has shown, each sealed under its file's key as the server holds it
             // (lib/photos/thumbnail-store.ts). While locked: how many, versions' random ids, sizes and
@@ -223,7 +224,7 @@ export const STORAGE_OWNERS: Record<
     'apps/web/src/lib/trust/contact-guard.ts': {
         databases: ['hushos-contact-guard', 'hushos-family-guard'],
     },
-    'apps/web/src/lib/editor/drafts.ts': { databases: ['hushos-drafts'] },
+    'apps/web/src/lib/editor/draft-ends.ts': { databases: ['hushos-drafts'] },
     'apps/web/src/lib/photos/size.ts': { local: ['hushos.photo-size'] },
     'apps/web/src/lib/photos/thumbnail-store.ts': { databases: ['hushos-photo-thumbnails'] },
     'apps/web/src/lib/account/account-database.ts': { databases: [], passThrough: ['databases'] },

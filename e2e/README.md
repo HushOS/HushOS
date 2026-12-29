@@ -26,6 +26,7 @@ What WebKit does differently:
 - **Workers can start with no request.** WebKit can start a worker from its cache without a request event, and labels worker scripts `xhr`, not `script`. To record what a page loads, use `scriptsDuring()` from `helpers.ts`, which listens to `page.on('worker')` as well as requests.
 - **Pointers are on whole pixels.** Playwright's WebKit cuts every mouse position to a whole CSS pixel (Safari doesn't). A point on an element whose left or top edge is inside a pixel lands up to a pixel off, and one on the edge itself a part of a pixel outside it. Cut the positions yourself, so every browser gets the same ones (`spot()` in `editing-image.ts`), and compare with where the page put a thing, not with where an exact pointer would have.
 - **A slow press reads as a held one.** Playwright releases a click only once the page has handled the press. When the page takes more than 500 ms over a right-click, WebKit runs Base UI's long-press timer first and the context menu closes as it opens. Right-click with `rightClick()` from `helpers.ts`, which presses again when the page saw a hold.
+- **A job can stand still.** Seen once, cause unknown: on 28 December 2026 at 17:14:21 UTC (run 52341215404, first attempt) every page of both workers stopped sending requests at the same moment, while the server and Postgres kept answering. Every test after it failed, many at 180 s in set-up, until the job's 40 minutes were up. The same commit passed when the job was started again. If it comes back, compare before you change a test's limits: the last requests in `e2e-server.log` (in the traces artifact), the runner's memory and its browser processes.
 
 ### Timing
 
@@ -36,6 +37,9 @@ What WebKit does differently:
 ### Switches
 
 - **Skip on a server switch at run time.** Playwright's runner loads spec files without `.env`, and its workers with it. A describe-level `test.skip(process.env.X ...)` is decided by both, so a switch set only in `.env` (as CI sets `GROUPS_ENABLED`) reads differently in each, and a block can be skipped everywhere. Decide in a `beforeEach` or `beforeAll` (`two-step.spec.ts`, the `families off` block).
+- **CI's servers have families on, as hushos.com does.** One small job has them off, for the `families off` block of `families.spec.ts`: what a server without families must not show goes there.
+- **A test every job skips fails CI.** `Every browser test ran` names it. Only the specs taken by hand are let off (`ON_DEMAND` in `areas.ts`).
+- **A block that needs a server selling plans goes in `needs-plans.txt`.** The `plans` job runs what it lists, on a server with `polar-stand-in.ts` in place of Polar. It answers the product list, from the seed script's price table, and refuses anything else, which fails the job.
 
 ### Shared state
 

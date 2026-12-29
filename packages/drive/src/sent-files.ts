@@ -1,14 +1,16 @@
-import { authRepository, openAddTicket, sentFilesRepository } from '@hushos/db';
+import { authRepository, driveRepository, openAddTicket, sentFilesRepository } from '@hushos/db';
 import { SIZES } from '@hushos/crypto/sizes';
 import type { PartUrls, SendFileInput, SentFileBegun } from './api';
 import { CHUNK_SIZE, CONTENT_SUITE, MAX_PART_URLS_PER_REQUEST, UPLOAD_TTL_HOURS } from './protocol';
 import {
     addressLimit,
+    closeUpload,
     decodeEnvelope,
     DriveError,
     hashToken,
     limited,
     linkGone,
+    noteUpload,
     parseCiphertextSize,
     partUrls,
     requireMadeFor,
@@ -168,22 +170,24 @@ export async function beginSentFile(
         throw await sendLater(failed);
     const giveBack = await countStart(visit);
     const expiresAt = new Date(Date.now() + UPLOAD_TTL_HOURS * HOUR);
-    let multipartId = '';
-    let result: Awaited<ReturnType<typeof sentFilesRepository.beginSentFile>> | null = null;
+    const { objectKey: key } = object;
+    let multipartId: string;
+    type Result = Awaited<ReturnType<typeof sentFilesRepository.beginSentFile>>;
+    let result: Result;
+    const begins = ({ status }: Result) => status === 'ok';
     try {
-        multipartId = await primaryStore().createMultipart(object.objectKey);
-        result = await sentFilesRepository.beginSentFile({
-            visit,
-            ...asked,
-            multipartId,
-            expiresAt,
-        });
-    } finally {
-        if (result?.status !== 'ok') {
-            await giveBack();
-            if (multipartId) await closeUpload({ objectKey: object.objectKey, multipartId });
-        }
+        multipartId = await primaryStore().createMultipart(key);
+        result = await noteUpload(
+            { objectKey: key, multipartId },
+            () => sentFilesRepository.beginSentFile({ visit, ...asked, multipartId, expiresAt }),
+            begins,
+        );
+    } catch (error) {
+        // One that may have begun counts: asked again, it goes on without being counted anew.
+        if (!driveRepository.mayHaveCommitted(error, begins)) await giveBack();
+        throw error;
     }
+    if (!begins(result)) await giveBack();
     // Both tries were on their way at once, and the other was first.
     if (result.status === 'begun') return goOn(result.row, asked);
     const { status } = result;
@@ -218,12 +222,6 @@ function dropBody(value: string) {
 }
 /* As add-files.ts in @hushos/crypto lays it out; the table checks the same. */
 export const DROP_BODY = { min: 340, max: 4180, step: 256 };
-
-/* Closes an upload at the store. Left open by a failure here, the store drops it by itself. */
-export const closeUpload = (at: { objectKey: string; multipartId: string }) =>
-    primaryStore()
-        .abortMultipart(at.objectKey, at.multipartId)
-        .catch(() => {});
 
 /* More addresses for its parts, which run out after an hour. */
 export async function sentFilePartUrls(

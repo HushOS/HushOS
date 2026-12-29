@@ -1,3 +1,4 @@
+import { noDrafts } from './test-harness';
 import type {
     CreateGroupBody,
     GroupWriter,
@@ -562,6 +563,7 @@ export async function familyServer() {
             openIdentity: async () => servedOf(ALICE),
             forgetFolders: async () => {},
             forgetCopies: async () => {},
+            drafts: noDrafts,
             rotations,
         };
     }
@@ -588,6 +590,7 @@ export async function familyServer() {
             openIdentity: async () => servedOf(userId),
             forgetFolders: async () => {},
             forgetCopies: async () => {},
+            drafts: noDrafts,
             rotations: null,
         };
     }

@@ -3,6 +3,7 @@ import { createLogger, sanitizeFailure } from '@hushos/logging';
 import { createHash } from 'node:crypto';
 import type { Job, PgBoss } from 'pg-boss';
 import { queues, type JobPayloads } from '../client';
+import { failed } from './failed';
 
 /*
  * Work that happens once per release. On start the worker sends one job per release task that
@@ -163,9 +164,10 @@ export async function releaseIndexNow(job: Job<JobPayloads[typeof queues.release
         }
         return { sent: urlList.length };
     } catch (error) {
+        if (!(error instanceof Retry)) throw failed(event, error);
+        // Its message is ours.
         event.set({ failure: sanitizeFailure(error) });
-        if (error instanceof Retry) event.warn(error.message);
-        else if (error instanceof Error) event.error(error);
+        event.warn(error.message);
         throw error;
     } finally {
         event.emit();

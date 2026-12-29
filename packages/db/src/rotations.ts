@@ -39,6 +39,7 @@ import {
     carriesPastKeys,
     dropPreviousEntries,
     hasPastKeys,
+    countRead,
     historyWork,
     keepReplacedHistory,
     planRing,
@@ -63,7 +64,8 @@ import {
     keepSteps,
     uuids,
 } from './kept';
-import { makerOf, recordedKeys } from './family-shares';
+import { recordedKeys } from './family-shares';
+import { keptV1, type KeptSignature } from './record-signatures';
 import { grantedByMember } from './membership';
 import {
     metadataRekeyedStatement,
@@ -102,6 +104,12 @@ import {
  */
 
 export const ROTATION_BATCH = 200;
+/*
+ * And as many earlier versions as a page of work reads whole, hashed one by one for the lists that close their keys
+ * or handed out to be sealed again (countRead in history.ts): a file that would go past it waits for the next page.
+ * A file is never split, so one with more than this is a page by itself.
+ */
+export const ROTATION_VERSIONS = 5_000;
 
 /*
  * The kinds of link a device knows, by what it names in its request for work and in each node of a
@@ -114,22 +122,13 @@ export function knownLinkRoles(named: readonly string[] = []): LinkRole[] {
     return named.includes('editor') ? ['viewer', 'editor'] : ['viewer'];
 }
 /*
- * Whether an edit link (docs/editable-links-design.md 6) is this device's to carry. What opens one is
- * kept under its maker's own settings key and never under the item's, so no other account can seal it:
- * it is work for its maker's device alone, which seals it or says it can't. Left out by anybody, that
- * device too, it waits under the old key.
+ * The edit links (docs/editable-links-design.md 6) a device that names the kind carries: every one, whoever
+ * made it. In a family folder what opens one is the family's, so any member's device can seal it again; in
+ * My files the owner's is the only one that walks. Left out by anybody, it waits under the old key for the
+ * next device that can, and is never ended for it, though its maker is gone.
  */
-const linkMaker = makerOf(driveLinks);
-function editLinkOf(userId: string, linkRoles?: readonly string[]) {
-    return knownLinkRoles(linkRoles).includes('editor')
-        ? and(eq(driveLinks.role, 'editor'), sql`${linkMaker} = ${userId}`)
-        : sql`false`;
-}
-/* One nobody will ever carry: its maker has left the family. */
-const editLinkLeftBehind = and(
-    eq(driveLinks.role, 'editor'),
-    sql`not ${grantedByMember(linkMaker, driveLinks.workspaceId)}`,
-);
+const carriedEditLinks = (linkRoles?: readonly string[]) =>
+    knownLinkRoles(linkRoles).includes('editor') ? eq(driveLinks.role, 'editor') : sql`false`;
 
 export type RotationRow = typeof driveRotations.$inferSelect;
 
@@ -303,7 +302,7 @@ export type RotationWorkNode = NodeRow & {
         kdfVersion: number;
         record: WorkRecord | null;
     }[];
-    /* The edit links the asking device is to seal again (editLinkOf); absent when it names none. */
+    /* The edit links, to be sealed again (carriedEditLinks); absent when the asking device doesn't name the kind. */
     editLinks?: { id: string; kdfVersion: number; record: WorkRecord | null }[];
 };
 export type WorkRecord = { statement: Buffer; signature: Buffer; mlDsaKey: Buffer };
@@ -312,8 +311,8 @@ export type WorkRecord = { statement: Buffer; signature: Buffer; mlDsaKey: Buffe
  * Each node with everything sealed under its key, as the rotation re-seals it:
  * its ready versions, its live shares with the grantee's identity, and its live
  * links, leaving out any share or link whose granter has left the group (the
- * rotation revokes those as unsealed). Edit links are apart, and only those that
- * are the asking device's (editLinkOf). Rows in `page` order.
+ * rotation revokes those as unsealed). Edit links are apart, and only for a
+ * device that names the kind (carriedEditLinks). Rows in `page` order.
  */
 /* A share's or link's record as the walk checks it, or null for one made without (My files, or before records). */
 function recordOf(row: {
@@ -325,11 +324,20 @@ function recordOf(row: {
         ? { statement: row.record, signature: row.recordSignature, mlDsaKey: row.recordMlDsaKey }
         : null;
 }
+/* The items the running change gave a key already, with the epoch the one before it had. */
+const changedAlready = (
+    nodes: readonly { id: string; prevKeyEnvelope: Buffer | null; prevKeyEpoch: number | null }[],
+) =>
+    new Map(
+        nodes.flatMap(({ id, prevKeyEnvelope, prevKeyEpoch }) =>
+            prevKeyEnvelope && prevKeyEpoch !== null ? [[id, prevKeyEpoch]] : [],
+        ),
+    );
 async function workNodes(
     tx: Tx,
     page: SubtreeRow[],
-    /* Who asks, and the kinds of link their device names. */
-    asking: { userId: string; linkRoles?: readonly string[] } | null,
+    /* The kinds of link the asking device names. */
+    linkRoles?: readonly string[],
     pastKeys?: PastKeys,
 ): Promise<RotationWorkNode[]> {
     const ids = page.map((row) => row.id);
@@ -376,15 +384,7 @@ async function workNodes(
                   ),
               )
         : [];
-    const history = await historyWork(
-        tx,
-        [...carries],
-        new Map(
-            nodes.flatMap(({ id, prevKeyEnvelope, prevKeyEpoch }) =>
-                prevKeyEnvelope && prevKeyEpoch !== null ? [[id, prevKeyEpoch]] : [],
-            ),
-        ),
-    );
+    const history = await historyWork(tx, [...carries], changedAlready(nodes));
     const shares = ids.length
         ? await tx
               .select({
@@ -444,7 +444,7 @@ async function workNodes(
                                   grantedByMember(driveLinks.granterUserId, driveLinks.workspaceId),
                               ),
                           ),
-                          asking ? editLinkOf(asking.userId, asking.linkRoles) : undefined,
+                          carriedEditLinks(linkRoles),
                       ),
                   ),
               )
@@ -516,7 +516,7 @@ async function workNodes(
                         kdfVersion: l.kdfVersion,
                         record: recordOf(l),
                     })),
-                ...(knownLinkRoles(asking?.linkRoles).includes('editor')
+                ...(knownLinkRoles(linkRoles).includes('editor')
                     ? {
                           editLinks: links
                               .filter((l) => l.nodeId === row.id && l.role === 'editor')
@@ -538,11 +538,7 @@ async function workNodes(
  * removal) re-keys in its own transaction, read before any Drive rotation
  * exists to list it. Null when the workspace has no root.
  */
-export async function rootWorkIn(
-    tx: Tx,
-    workspaceId: string,
-    asking: { userId: string; linkRoles?: readonly string[] },
-) {
+export async function rootWorkIn(tx: Tx, workspaceId: string, linkRoles?: readonly string[]) {
     const [root] = await tx
         .select({ id: driveNodes.id })
         .from(driveNodes)
@@ -554,7 +550,7 @@ export async function rootWorkIn(
             ),
         );
     if (!root) return null;
-    const [node] = await workNodes(tx, [{ id: root.id, depth: 0 }], asking);
+    const [node] = await workNodes(tx, [{ id: root.id, depth: 0 }], linkRoles);
     return node ?? null;
 }
 
@@ -570,8 +566,9 @@ type RotationWorkInput = {
     targetEpoch: number;
     after?: { depth: number; id: string } | null;
     limit?: number;
-    /* Who asks, and the kinds of link their device names (editLinkOf). Without them, view links alone. */
-    userId?: string;
+    /* The most earlier versions the page may read whole (ROTATION_VERSIONS). */
+    versions?: number;
+    /* The kinds of link the asking device names (knownLinkRoles). Without them, view links alone. */
     linkRoles?: readonly string[];
     pastKeys?: PastKeys;
 };
@@ -645,16 +642,41 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
         order by t.depth, n.id
         limit ${limit + 1}
     `);
-    const page = result.rows.slice(0, limit);
+    const page = await withinVersions(
+        tx,
+        result.rows.slice(0, limit),
+        input.versions ?? ROTATION_VERSIONS,
+        input.pastKeys,
+    );
     const last = page.at(-1);
-    const asking = input.userId ? { userId: input.userId, linkRoles: input.linkRoles } : null;
-    const nodes = await workNodes(tx, page, asking, input.pastKeys);
+    const nodes = await workNodes(tx, page, input.linkRoles, input.pastKeys);
     // Asked for before every batch: the change is being walked (underUnrotatedParent).
     await rotationAsked(tx, input.workspaceId, input.rootId);
     return {
         nodes,
-        nextCursor: result.rows.length > limit && last ? { depth: last.depth, id: last.id } : null,
+        nextCursor:
+            result.rows.length > page.length && last ? { depth: last.depth, id: last.id } : null,
     };
+}
+
+/* The files of a page up to the one whose earlier versions go past `most`; the first one always. */
+async function withinVersions(tx: Tx, rows: SubtreeRow[], most: number, pastKeys?: PastKeys) {
+    if (!rows.length) return rows;
+    const ids = rows.map((row) => row.id);
+    const nodes = pastKeys
+        ? await tx
+              .select({
+                  id: driveNodes.id,
+                  prevKeyEnvelope: driveNodes.prevKeyEnvelope,
+                  prevKeyEpoch: driveNodes.prevKeyEpoch,
+              })
+              .from(driveNodes)
+              .where(inArray(driveNodes.id, ids))
+        : null;
+    const read = await countRead(tx, ids, nodes && changedAlready(nodes));
+    let sum = 0;
+    const past = rows.findIndex((row) => (sum += read.get(row.id) ?? 0) > most);
+    return past === -1 ? rows : rows.slice(0, Math.max(past, 1));
 }
 
 /* A node's name record as it stands, as the one from before a member's batch (prevMetadataEnvelope). */
@@ -697,7 +719,7 @@ export async function rotationItems(input: {
                 chain.ancestors.some(({ id: above }) => above === input.rootId);
             if (inside && !(await inFrozen(tx, id))) rows.push({ id, depth: chain.depth });
         }
-        return workNodes(tx, rows, null, input.pastKeys);
+        return workNodes(tx, rows, undefined, input.pastKeys);
     });
 }
 
@@ -785,13 +807,13 @@ export type RotatedNodeInput = {
         shares: { id: string; shareEnvelope: Buffer; prevShareEnvelope?: Buffer | null }[];
         links: { id: string; linkEnvelope: Buffer; secretEnvelope: Buffer }[];
         /*
-         * The maker's own edit links (editLinkOf). Their secret is nowhere under the item's key, so
+         * The edit links it sealed again (carriedEditLinks). Their secret is nowhere under the item's key, so
          * there is none to send: one sent among `links` isn't taken.
          */
         editLinks?: { id: string; linkEnvelope: Buffer }[];
         /*
          * Links the device could not re-seal: revoked, since nobody could open them anyway. An edit link
-         * only if it is the device's to carry.
+         * only from a device that names the kind.
          */
         unsealableLinks: string[];
         /* The kinds of link the device names: it seals and ends no other (knownLinkRoles). */
@@ -821,19 +843,19 @@ export type RotateOutcome =
 type StoredRecord = StoredSignature & {
     /* The kept origin's wrap and the binding its re-keyer (`signerId`) signed: a drop's evidence. */
     originKeyEnvelope?: Buffer | null;
-    rekeySignature?: Buffer | null;
+    rekeySignature?: KeptSignature | null;
 };
 /* What one checked record writes: its signer and legacy signature, and its origin columns. */
 export type SignedRecord = {
-    signature: Buffer | null;
+    signature: KeptSignature | null;
     /* Signed as this account's own writing, by the legacy signature alone. */
     own?: true;
     origin: {
         envelope: Buffer;
         signerId: string;
-        signature: Buffer;
+        signature: KeptSignature;
         keyEnvelope: Buffer;
-        rekeySignature: Buffer;
+        rekeySignature: KeptSignature;
     } | null;
     /*
      * The kept origin a legacy re-seal dropped (dropOrigin), recorded whole as evidence, with
@@ -842,9 +864,9 @@ export type SignedRecord = {
     dropped: {
         envelope: Buffer;
         signerId: string;
-        signature: Buffer;
+        signature: KeptSignature;
         keyEnvelope: Buffer;
-        rekeySignature: Buffer;
+        rekeySignature: KeptSignature;
         previousRekeyerId: string | null;
         previousEnvelope: Buffer;
     } | null;
@@ -894,13 +916,14 @@ export function checkRotatedRecord(input: {
         ? signedForm(key, input.legacy(input.envelope, sent.signature))
         : null;
     if (sent.signature && legacyForm === null) return 'bad-signature';
+    const legacy = sent.signature && keptV1(sent.signature);
     if (legacyForm === 'ordinary' && input.fromLink) return 'unsupported';
     // Personal workspaces, for now: what shipped clients write, and nothing that leaves an origin.
     if (!input.inScope) {
         if (sent.rekey) return 'unsupported';
         if (!sent.signature || legacyForm === null) return 'bad-signature';
         const own = legacyForm === 'ordinary' ? { own: true as const } : {};
-        return { signature: sent.signature, origin: null, dropped: null, ...own };
+        return { signature: legacy, origin: null, dropped: null, ...own };
     }
     const kept =
         stored.originEnvelope && stored.originSignature
@@ -938,8 +961,8 @@ export function checkRotatedRecord(input: {
                 return 'unsupported';
         }
         return {
-            signature: sent.signature,
-            origin: { ...full, rekeySignature: sent.rekey.signature },
+            signature: legacy,
+            origin: { ...full, rekeySignature: keptV1(sent.rekey.signature) },
             dropped: null,
         };
     }
@@ -951,7 +974,7 @@ export function checkRotatedRecord(input: {
         if (!kept && stored.signature && stored.signerId) return 'unsupported';
     }
     return {
-        signature: sent.signature,
+        signature: legacy,
         origin: null,
         // The server cannot check binding, so a drop leaves a trace of whose signature went.
         dropped:
@@ -1327,7 +1350,7 @@ export async function rotateNodeIn(
         if (form === 'ordinary' && fromLink) return 'unsupported';
         if (form === 'ordinary')
             claims.push({ stored: from, signed: nameAt(from.metadataVersion!) });
-        metadata = { signature, origin: null, dropped: null };
+        metadata = { signature: keptV1(signature), origin: null, dropped: null };
     } else {
         const check = (stored: Parameters<typeof checkRotatedRecord>[0]['stored']) =>
             checkRotatedRecord({
@@ -1703,8 +1726,8 @@ export async function rotateNodeIn(
                 ),
             );
     }
-    // An edit link is sealed again, or ended, by its maker's device alone; from any other it is passed over.
-    const ownEditLink = editLinkOf(input.userId, rotated.linkRoles);
+    // An edit link is sealed again, or ended, by a device that names the kind; from any other it is passed over.
+    const editLink = carriedEditLinks(rotated.linkRoles);
     for (const link of rotated.links)
         await tx
             .update(driveLinks)
@@ -1739,7 +1762,7 @@ export async function rotateNodeIn(
                 and(
                     eq(driveLinks.id, link.id),
                     eq(driveLinks.nodeId, item.id),
-                    ownEditLink,
+                    editLink,
                     isNull(driveLinks.revokedAt),
                 ),
             );
@@ -1751,12 +1774,12 @@ export async function rotateNodeIn(
                 and(
                     inArray(driveLinks.id, rotated.unsealableLinks),
                     eq(driveLinks.nodeId, item.id),
-                    or(eq(driveLinks.role, 'viewer'), ownEditLink),
+                    or(eq(driveLinks.role, 'viewer'), editLink),
                     isNull(driveLinks.revokedAt),
                 ),
             );
     // Anything still sealed under the old key that the client did not re-seal is dead: revoke it. An
-    // edit link waits there for its maker's device instead, unless there will be none.
+    // edit link waits there instead, for a device that knows the kind and can open it.
     await tx
         .update(driveShares)
         .set({ revokedAt: now, updatedAt: now })
@@ -1773,7 +1796,7 @@ export async function rotateNodeIn(
         .where(
             and(
                 eq(driveLinks.nodeId, item.id),
-                or(eq(driveLinks.role, 'viewer'), editLinkLeftBehind),
+                eq(driveLinks.role, 'viewer'),
                 isNull(driveLinks.revokedAt),
                 sql`${driveLinks.keyEpoch} < ${epoch}`,
             ),

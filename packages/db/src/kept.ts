@@ -442,7 +442,7 @@ export const asideWithPast = (node: SQL) => sql`(
 
 /*
  * What keepReplaced kept for items: a manager's device has confirmed them, or they are deleted for good.
- * Or of one version alone, deleted for good, with the keys only it was under. A file that carries its past keys
+ * Or of some of a file's versions alone, deleted for good, with the keys only they were under. A file that carries its past keys
  * keeps every key until it is confirmed: an earlier version, or an entry that was kept, may need one that no part
  * was kept with.
  */
@@ -450,12 +450,12 @@ export async function dropReplaced(
     tx: Tx,
     workspaceId: string,
     nodeIds: readonly string[],
-    versionId: string | null = null,
+    versionIds: readonly string[] | null = null,
 ) {
     if (!nodeIds.length) return;
-    const only = versionId === null ? sql`` : sql`and version_id = ${versionId}::uuid`;
+    const only = versionIds === null ? sql`` : sql`and version_id = any(${uuids(versionIds)})`;
     const carries =
-        versionId === null
+        versionIds === null
             ? sql``
             : sql`and not exists (select 1 from drive_history_keys h where h.node_id = k.node_id)
                   and not exists (select 1 from file_versions v

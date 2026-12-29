@@ -10,6 +10,7 @@ import {
     holdOwnWorkspace,
     resetDatabase,
     sentFileInput,
+    unchecked,
 } from '../test/helpers';
 import * as signed from '../test/signed';
 import * as links from './add-links';
@@ -428,11 +429,11 @@ describe('is never signed as its maker’s own writing', () => {
         const file = await takenIn(await waiting(await link()));
         await db
             .update(fileVersions)
-            .set({ signature: randomBytes(64) })
+            .set({ signature: unchecked(randomBytes(64)) })
             .where(eq(fileVersions.id, file.currentVersion!.id));
         await db
             .update(driveNodes)
-            .set({ metadataSignature: randomBytes(64) })
+            .set({ metadataSignature: unchecked(randomBytes(64)) })
             .where(eq(driveNodes.id, file.id));
         for (const forms of own) expect(await copy(file, forms)).toEqual(changed);
         for (const forms of own) expect(await rekeyed(file, forms)).toBe('unsupported');

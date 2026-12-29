@@ -33,6 +33,7 @@ import { recordDissolveNotices } from './dissolve-notices';
 import { madeFor } from './ids';
 import { admissionFits, lockPool } from './pool';
 import { pgCode } from './readiness';
+import type { RequestHalves } from './record-signatures';
 import { unheldWorkspaceCondition } from './reports';
 import { endDisallowedShares } from './family-shares';
 import {
@@ -211,7 +212,7 @@ export type AreaInput = {
      * signed by the creator: it lands with the area, so an area never exists
      * without its root.
      */
-    root?: { id: string; envelopes: NodeEnvelopes };
+    root?: { id: string; envelopes: NodeEnvelopes; halves?: RequestHalves };
     /* The most areas the group may have (GROUP_AREA_LIMIT), counted under the group's lock. */
     limit?: number;
 };
@@ -889,6 +890,8 @@ async function insertArea(tx: Tx, groupId: string, uploader: string, area: AreaI
             userId: uploader,
             id: area.root.id,
             envelopes: area.root.envelopes,
+            halves: area.root.halves,
+            resent: true,
         });
         if (created.status !== 'created') invalid(`area-root-${created.status}`);
     }
@@ -3371,7 +3374,7 @@ export async function areaRootWork(input: {
                 ) as holds
             `);
             if (!held.rows[0]?.holds) return { status: 'no-key' as const };
-            const root = await rootWorkIn(tx, input.workspaceId, input);
+            const root = await rootWorkIn(tx, input.workspaceId, input.linkRoles);
             // Every area is created with its root and a root is never purged: none is no area to rotate.
             return root ? { status: 'ok' as const, root } : { status: 'area' as const };
         },

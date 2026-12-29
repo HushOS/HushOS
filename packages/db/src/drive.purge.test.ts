@@ -10,6 +10,7 @@ import {
     ownFeed,
     resetDatabase,
 } from '../test/helpers';
+import { driveOf } from '../test/kept-device';
 import * as signed from '../test/signed';
 import { getOverview } from './admin';
 import { db } from './client';
@@ -108,6 +109,38 @@ async function file(parentId: string, parentKeyEpoch: number, plaintext = 1n * M
     const done = await drive.finishCompleting(account.workspaceId, begun.uploadId, ciphertext);
     if (done.status !== 'published') throw new Error(done.status);
     return { node: done.node, objectId, ciphertext, uploadId: begun.uploadId };
+}
+/* A second version of a file: the first becomes its earlier one. */
+async function replace(node: Awaited<ReturnType<typeof file>>['node'], plaintext: bigint) {
+    const objectId = randomUUID();
+    const ciphertext = plaintext + 16n;
+    const begun = await signed.beginUpload({
+        workspaceId: account.workspaceId,
+        userId: account.userId,
+        node: {
+            existing: true,
+            id: node.id,
+            keyEpoch: node.keyEpoch,
+            expectedVersionId: node.currentVersionId,
+        },
+        version: { id: randomUUID(), contentKeyEnvelope: keyEnvelope() },
+        object: {
+            id: objectId,
+            objectKey: `ws/${account.workspaceId}/${objectId}`,
+            contentSuite: 2,
+            chunkSize: Number(8n * MiB),
+            chunkCount: 1,
+            contentNonce: randomBytes(16),
+            ciphertextSize: ciphertext,
+        },
+        multipartId: `mp-${objectId}`,
+        expiresAt: new Date(Date.now() + 3600_000),
+    });
+    if (begun.status !== 'ok') throw new Error(begun.status);
+    await drive.startCompleting(account.workspaceId, begun.uploadId);
+    const done = await drive.finishCompleting(account.workspaceId, begun.uploadId, ciphertext);
+    if (done.status !== 'published') throw new Error(done.status);
+    return { objectId, ciphertext };
 }
 async function outboxHas(objectId: string) {
     const [row] = await db
@@ -258,6 +291,39 @@ describe('delete forever', () => {
         );
         const queued = await outboxHas(objectId);
         expect(queued?.published).toBe(false);
+    });
+
+    test('one that is completing is left as it is, and lets go of what it holds once it finds the file gone', async () => {
+        const own = driveOf(account.workspaceId, account.userId);
+        const top = { id: rootId, key: randomBytes(32), epoch: rootEpoch };
+        const target = await own.file(top);
+        const [open, completing] = [
+            await own.upload({ onto: target }),
+            await own.upload({ onto: target }),
+        ];
+        await drive.startCompleting(account.workspaceId, completing.uploadId);
+        const size = (await storage()).reserved / 2n;
+        await drive.trashNode({ workspaceId: account.workspaceId, nodeId: target.id });
+        await drive.purgeNode({ workspaceId: account.workspaceId, nodeId: target.id });
+        const statusOf = async ({ uploadId }: { uploadId: string }) =>
+            (await drive.getUpload(account.workspaceId, uploadId))?.status;
+        expect([await statusOf(open), await statusOf(completing)]).toEqual([
+            'aborted',
+            'completing',
+        ]);
+        expect(await storage()).toEqual({ used: 0n, reserved: size });
+        const versions = await db
+            .select({ status: fileVersions.status })
+            .from(fileVersions)
+            .where(eq(fileVersions.nodeId, target.id));
+        expect(versions.map((version) => version.status).sort()).toEqual([
+            'pending',
+            'purged',
+            'purged',
+        ]);
+        const done = await drive.finishCompleting(account.workspaceId, completing.uploadId, size);
+        expect(done.status).not.toBe('published');
+        expect(await storage()).toEqual({ used: 0n, reserved: 0n });
     });
 
     test('a folder deleted forever takes a trashed item inside it along: nothing listed, nothing left', async () => {
@@ -505,33 +571,7 @@ describe('the sweeps', () => {
             const loose = await file(rootId, rootEpoch, 1n * MiB);
             const versioned = await file(rootId, rootEpoch, 1n * MiB);
             // A second version of `versioned` makes the first one superseded.
-            const objectId = randomUUID();
-            const size = 3n * MiB + 16n;
-            const begun = await signed.beginUpload({
-                workspaceId: account.workspaceId,
-                userId: account.userId,
-                node: {
-                    existing: true,
-                    id: versioned.node.id,
-                    keyEpoch: versioned.node.keyEpoch,
-                    expectedVersionId: versioned.node.currentVersionId,
-                },
-                version: { id: randomUUID(), contentKeyEnvelope: keyEnvelope() },
-                object: {
-                    id: objectId,
-                    objectKey: `ws/${account.workspaceId}/${objectId}`,
-                    contentSuite: 2,
-                    chunkSize: Number(8n * MiB),
-                    chunkCount: 1,
-                    contentNonce: randomBytes(16),
-                    ciphertextSize: size,
-                },
-                multipartId: `mp-${objectId}`,
-                expiresAt: new Date(Date.now() + 3600_000),
-            });
-            if (begun.status !== 'ok') throw new Error(begun.status);
-            await drive.startCompleting(account.workspaceId, begun.uploadId);
-            await drive.finishCompleting(account.workspaceId, begun.uploadId, size);
+            const { objectId, ciphertext: size } = await replace(versioned.node, 3n * MiB);
             await drive.trashNode({ workspaceId: account.workspaceId, nodeId: top.id });
             await drive.trashNode({ workspaceId: account.workspaceId, nodeId: loose.node.id });
 
@@ -564,6 +604,32 @@ describe('the sweeps', () => {
             expect(
                 listing.children.find((c) => c.id === versioned.node.id)?.currentVersion?.objectId,
             ).toBe(objectId);
+        });
+
+        test('removing earlier versions frees what it says, those of files in the Trash too', async () => {
+            const top = await folder(rootId, rootEpoch);
+            const kept = await file(rootId, rootEpoch, 1n * MiB);
+            const trashed = await file(top.id, top.keyEpoch, 2n * MiB);
+            const keptNow = await replace(kept.node, 3n * MiB);
+            const trashedNow = await replace(trashed.node, 4n * MiB);
+            await drive.trashNode({ workspaceId: account.workspaceId, nodeId: top.id });
+
+            const breakdown = await drive.getStorageBreakdown(account.workspaceId);
+            // The parts the page adds up stay apart: the Trash has everything of its own files.
+            expect(breakdown.trashBytes).toBe(trashed.ciphertext + trashedNow.ciphertext);
+            expect(breakdown.supersededBytes).toBe(kept.ciphertext);
+            expect(breakdown.removableBytes).toBe(kept.ciphertext + trashed.ciphertext);
+
+            // A batch that took the only one outside the Trash isn't the last.
+            const { workspaceId, userId } = account;
+            await drive.discardSupersededVersions(workspaceId, userId, 1);
+            const between = await drive.getStorageBreakdown(workspaceId);
+            expect(between.supersededVersions).toBe(0);
+            expect(between.removableVersions).toBe(1);
+            await drive.discardSupersededVersions(workspaceId, userId, 1);
+            const after = await drive.getStorageBreakdown(workspaceId);
+            expect([after.removableVersions, after.removableBytes]).toEqual([0, 0n]);
+            expect((await storage()).used).toBe(keptNow.ciphertext + trashedNow.ciphertext);
         });
     });
 });

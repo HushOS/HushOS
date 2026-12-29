@@ -26,6 +26,8 @@ pub enum RecordWriter {
     Link { link_id: String, generation: u64 },
 }
 
+/// What a link signs in, whatever it signs (`drive/link_writer.rs`).
+pub(crate) const LINK_WRITER_SIGNATURE_CONTEXT: &[u8] = b"hushos/drive/link-writer/v1";
 pub(crate) const BATCH_MAX: usize = 256;
 const HASH: usize = 32;
 type Hash = [u8; HASH];
@@ -35,7 +37,7 @@ impl RecordWriter {
     fn context(&self) -> &'static [u8] {
         match self {
             RecordWriter::Account { .. } => IDENTITY_V3_SIGNATURE_CONTEXT,
-            RecordWriter::Link { .. } => b"hushos/drive/link-writer/v1",
+            RecordWriter::Link { .. } => LINK_WRITER_SIGNATURE_CONTEXT,
         }
     }
 
@@ -55,31 +57,6 @@ impl RecordWriter {
     pub(crate) fn same(&self, other: &RecordWriter) -> bool {
         matches!((self.parts(), other.parts()), (Ok(one), Ok(other)) if one == other)
     }
-}
-
-/// A writer as it is served: the text its statement holds, to the byte, so that no two languages read one differently
-/// (`3.0` is a number to some and no version to others). A kind this app doesn't know is `None`, and is never tried as
-/// a person: HushOS has to be updated to say who it is. Anything else that isn't a writer is refused.
-pub fn record_writer_read(json: String) -> CoreResult<Option<RecordWriter>> {
-    let refused = || input("Invalid writer.");
-    let served: Vec<Value> = serde_json::from_str(&json).map_err(|_| refused())?;
-    let kind = served.first().and_then(Value::as_str).ok_or_else(refused)?;
-    if !matches!(kind, "account" | "link") {
-        return Ok(None);
-    }
-    let [_, Value::String(id), version] = served.as_slice() else {
-        return Err(refused());
-    };
-    let (id, version) = (id.clone(), version.as_u64().ok_or_else(refused)?);
-    let writer = match kind {
-        "account" => RecordWriter::Account { user_id: id, key_version: version },
-        _ => RecordWriter::Link { link_id: id, generation: version },
-    };
-    let signed = writer.parts()?.to_string();
-    if signed != json {
-        return Err(refused());
-    }
-    Ok(Some(writer))
 }
 
 /// A record's place in a batch, and the hashes from its leaf up to the root, 32 bytes each.

@@ -9,6 +9,7 @@ import type {
 } from '@hushos/crypto';
 import type { AnyIdentityEnvelope } from '@hushos/crypto/identity-v3';
 import { askPersistentStorage, type FamilyGuardStore } from '@/lib/trust/contact-guard';
+import type { EndsRead } from '@/lib/editor/draft-ends';
 import type { LoadedSettings } from '@/lib/trust/contacts';
 import type { GroupsApi } from './api';
 import type { GroupStore } from './store';
@@ -214,7 +215,7 @@ export type GroupContext = {
     openIdentity(): Promise<{ kemPublicKey: string }>;
     /*
      * Deletes what this device keeps of family folders, when their family is wiped from it: their
-     * uploads, drafts and mirrors (forget-folders.ts). Rejects while any of it is left.
+     * uploads and mirrors (forget-folders.ts). Rejects while any of it is left.
      */
     forgetFolders(workspaceIds: readonly string[]): Promise<void>;
     /* Only their copies (forget-copies.ts), for folders deleted from a family this account stays in. */
@@ -224,6 +225,18 @@ export type GroupContext = {
      * that has one, at least (all a browser that doesn't list its databases can be asked).
      */
     mirrored?(named: readonly string[]): Promise<string[]>;
+    /*
+     * The text editor's unsaved changes in family folders (lib/editor/draft-ends.ts): how often each
+     * folder's family ended here, read before a check asks the server; held for this tab's editors
+     * once that check accepted the family; and an end, which deletes them.
+     */
+    drafts: {
+        read(): Promise<EndsRead>;
+        hold(groupId: string, workspaceIds: readonly string[], read: EndsRead): Promise<void>;
+        holds(): string[];
+        letGo(groupId: string): void;
+        end(workspaceIds: readonly string[], stay: string): Promise<void>;
+    };
     rotations: RotationSource | null;
     /*
      * A removal kept on this device ended with nobody waiting on it, in its words, said wherever the

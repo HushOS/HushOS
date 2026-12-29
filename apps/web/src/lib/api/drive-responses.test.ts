@@ -29,8 +29,10 @@ import {
     documentResponse,
     downloadUrlResponse,
     drainResponse,
+    versionsDiscardedResponse,
     epochsResponse,
     rekeysDueResponse,
+    signatureHalvesResponse,
     workspaceGrantsResponse,
     fileReportResponse,
     foldersResponse,
@@ -75,6 +77,7 @@ import {
     trashResponse,
     uploadStateResponse,
     versionsResponse,
+    historyDiscardedResponse,
     historyResponse,
     restoreVersionsResponse,
     workspaceResponse,
@@ -115,6 +118,9 @@ async function serve(schema: AnySchema, value: unknown) {
 
 const clone = <T>(value: T): T => structuredClone(value);
 const bytes = (length: number, fill = 7) => Buffer.alloc(length, fill);
+/* As a row holds a signature. */
+const signed = (length: number, fill: number) =>
+    bytes(length, fill) as NonNullable<VersionRow['signature']>;
 const b64 = (length: number, fill = 7) => bytes(length, fill).toString('base64url');
 
 const ws = '0b5e0d1c-6a4e-4c41-9a43-2b1f4d8f9e10';
@@ -140,7 +146,7 @@ function versionRow(overrides: Partial<VersionRow> = {}): VersionRow {
         objectId,
         contentKeyEnvelope: bytes(84),
         signerId: owner,
-        signature: bytes(64, 1),
+        signature: signed(64, 1),
         signer: { id: owner },
         originEnvelope: null,
         originKeyEnvelope: null,
@@ -183,7 +189,7 @@ function nodeRow(
         metadataEnvelope: bytes(296, 4),
         envelopeSuite: 1,
         metadataSignerId: owner,
-        metadataSignature: bytes(64, 5),
+        metadataSignature: signed(64, 5),
         metadataSigner: { id: owner },
         metadataOriginEnvelope: null,
         metadataOriginKeyEnvelope: null,
@@ -247,8 +253,8 @@ const rows = {
         metadataOriginEnvelope: bytes(296, 6),
         metadataOriginKeyEnvelope: bytes(72, 6),
         metadataOriginSignerId: owner,
-        metadataOriginSignature: bytes(64, 6),
-        metadataRekeySignature: bytes(64, 8),
+        metadataOriginSignature: signed(64, 6),
+        metadataRekeySignature: signed(64, 8),
         currentVersionId: versionId,
         currentVersion: versionRow({
             signerId: editor,
@@ -257,8 +263,8 @@ const rows = {
             originEnvelope: bytes(84, 6),
             originKeyEnvelope: bytes(72, 6),
             originSignerId: owner,
-            originSignature: bytes(64, 6),
-            rekeySignature: bytes(64, 8),
+            originSignature: signed(64, 6),
+            rekeySignature: signed(64, 8),
         }),
     }),
     // A rotation dropped the kept origins, and is still running: the previous key beside the new.
@@ -489,9 +495,7 @@ type ObjectUrlsReply = Every<
 type CompletedReply = Every<[Reply<typeof drive.completeUpload>, Reply<typeof drive.attachUpload>]>;
 type LinkReply = Every<[Reply<typeof drive.createLink>, Reply<typeof drive.updateLink>]>;
 type RevokedReply = Every<[Reply<typeof drive.revokeShare>, Reply<typeof drive.revokeLink>]>;
-type DrainReply = Every<
-    [Reply<typeof drive.emptyTrash>, Reply<typeof drive.discardSupersededVersions>]
->;
+type DrainReply = Reply<typeof drive.emptyTrash>;
 
 /* An upload as uploadView makes it: open with its object, and aborted with the object retired. */
 const openUpload = {
@@ -870,13 +874,14 @@ const cases: Record<string, Case> = {
                         keyId: b64(16),
                         keyEnvelope: null,
                         keyEpoch: 7,
-                        listed: '',
+                        listed: null,
                         signer: { id: owner, keyVersion: 1 },
                         signature: b64(64),
                     },
                 ],
                 nextCursor: shareId,
                 whole: true,
+                versionChanges: 3,
             } satisfies Reply<typeof drive.listHistory>,
         },
         stray: (v) =>
@@ -1242,7 +1247,7 @@ const cases: Record<string, Case> = {
                         versions: [],
                         shares: [],
                         links: [],
-                        // Its maker's device names the kind.
+                        // To a device that names the kind.
                         editLinks: [{ id: linkId, kdfVersion: 2, record: null }],
                     }),
                 ],
@@ -1336,7 +1341,6 @@ const cases: Record<string, Case> = {
                 trashRetentionDays: 30,
                 groups: true,
                 identityV3: true,
-                filesV4: true,
                 addLinks: true,
             } satisfies Reply<typeof drive.capabilities>,
             // The type's shape from before families: no `groups`, which a client reads as off.
@@ -1360,6 +1364,25 @@ const cases: Record<string, Case> = {
         samples: { range: { from: 5, to: 68 } satisfies Reply<typeof drive.allocateEpochs> },
         stray: () => [],
         required: ['range', (v) => delete v.to],
+    },
+    'POST /drive/workspaces/:id/signature-halves': {
+        schema: signatureHalvesResponse,
+        samples: {
+            // The second is alone in its batch.
+            two: {
+                batches: [
+                    { count: 3, signature: 'c2lnbmF0dXJl' },
+                    { count: 1, signature: 'b3RoZXI' },
+                ],
+                records: [
+                    { id: 'aWQ', batch: 0, index: 2, path: 'cGF0aA' },
+                    { id: 'aWQy', batch: 1, index: 0, path: '' },
+                ],
+            } satisfies Reply<typeof drive.signatureHalves>,
+            none: { batches: [], records: [] } satisfies Reply<typeof drive.signatureHalves>,
+        },
+        stray: (v) => [...v.batches, ...v.records],
+        required: ['two', (v) => delete v.records[0].batch],
     },
     'POST /drive/workspaces/:id/root': {
         schema: rootResponse,
@@ -1467,6 +1490,14 @@ const cases: Record<string, Case> = {
                         reason: 'stale',
                         code: 'stale',
                         message: 'This file changed. Try again.',
+                    },
+                    {
+                        id: rootId,
+                        status: 'refused',
+                        reason: 'bad-signature',
+                        code: 'bad-signature',
+                        message: 'This change was not signed by your keys.',
+                        data: { identity: 'upgraded' },
                     },
                 ],
             } satisfies Reply<typeof drive.restoreVersions>,
@@ -1661,6 +1692,12 @@ const cases: Record<string, Case> = {
         stray: () => [],
         required: ['discarded', (v) => delete v.discarded],
     },
+    'DELETE /drive/nodes/:id/history/beneath/:currentId': {
+        schema: historyDiscardedResponse,
+        samples: { discarded: { discarded: 3 } satisfies Reply<typeof drive.discardHistory> },
+        stray: () => [],
+        required: ['discarded', (v) => delete v.discarded],
+    },
     'POST /drive/nodes/:id/shares': {
         schema: shareResponse,
         samples: { share: { share, changeSeq: 41 } satisfies Reply<typeof drive.shareNode> },
@@ -1742,12 +1779,23 @@ const cases: Record<string, Case> = {
                 trashItems: 12,
                 supersededBytes: '0',
                 supersededVersions: 0,
+                removableBytes: '0',
             } satisfies Reply<typeof drive.storageBreakdown>,
         },
         stray: () => [],
         required: ['storage', (v) => delete v.trashBytes],
     },
-    'POST /drive/workspaces/:id/{trash/empty,versions/discard-superseded}': {
+    'POST /drive/workspaces/:id/versions/discard-superseded': {
+        schema: versionsDiscardedResponse,
+        samples: {
+            more: { purged: 200, remaining: 0, removable: 3 } satisfies Reply<
+                typeof drive.discardSupersededVersions
+            >,
+        },
+        stray: () => [],
+        required: ['more', (v) => delete v.removable],
+    },
+    'POST /drive/workspaces/:id/trash/empty': {
         schema: drainResponse,
         samples: {
             more: { purged: 100, remaining: 101 } satisfies DrainReply,
@@ -1961,6 +2009,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/reports': fileReportResponse,
     'POST /api/drive/workspaces/:id/epochs': epochsResponse,
     'GET /api/drive/workspaces/:id/rekeys': rekeysDueResponse,
+    'POST /api/drive/workspaces/:id/signature-halves': signatureHalvesResponse,
     'GET /api/drive/workspaces/:id/grants': workspaceGrantsResponse,
     'POST /api/drive/workspaces/:id/root': rootResponse,
     'POST /api/drive/folders': foldersResponse,
@@ -1987,6 +2036,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/versions/:id/restore': nodeResponse,
     'DELETE /api/drive/versions/:id': discardedResponse,
     'DELETE /api/drive/versions/:id/beneath/:currentId': discardedResponse,
+    'DELETE /api/drive/nodes/:id/history/beneath/:currentId': historyDiscardedResponse,
     'DELETE /api/drive/nodes/:id/while-only/:versionId': copyRemovedResponse,
     'POST /api/drive/nodes/:id/shares': shareResponse,
     'POST /api/drive/nodes/:id/versions/:versionId/shares': shareResponse,
@@ -2002,7 +2052,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/nodes/:id/rotation/freeze': freezeNodesResponse,
     'POST /api/drive/nodes/:id/rotation/items': rotationItemsResponse,
     'GET /api/drive/workspaces/:id/storage': storageResponse,
-    'POST /api/drive/workspaces/:id/versions/discard-superseded': drainResponse,
+    'POST /api/drive/workspaces/:id/versions/discard-superseded': versionsDiscardedResponse,
     'POST /api/drive/workspaces/:id/trash/empty': drainResponse,
     'POST /api/drive/versions/urls': objectUrlsResponse,
     'GET /api/drive/versions/:id/url': downloadUrlResponse,

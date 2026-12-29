@@ -1,0 +1,124 @@
+{
+    "about": "Albums and covers: packages/drive/src/album.ts and drive/album.rs in the core. `read`: a folder's attributes, the photos in it (newest first), whether it is an album, and the photo on its front. `written`: what making an album (`album`) or choosing a cover (`cover`, with `photo`, null for the newest) makes of a folder's attributes; without `becomes` it is refused.",
+    "read": [
+        {
+            "name": "a folder",
+            "attributes": { "colour": "#70adfb" },
+            "photos": ["a0000000-0000-4000-8000-000000000001"],
+            "album": false,
+            "cover": "a0000000-0000-4000-8000-000000000001"
+        },
+        {
+            "name": "an album nobody chose a cover for: the newest",
+            "attributes": { "album": "1" },
+            "photos": [
+                "a0000000-0000-4000-8000-000000000002",
+                "a0000000-0000-4000-8000-000000000001"
+            ],
+            "album": true,
+            "cover": "a0000000-0000-4000-8000-000000000002"
+        },
+        {
+            "name": "the one chosen",
+            "attributes": { "album": "1", "cover": "a0000000-0000-4000-8000-000000000001" },
+            "photos": [
+                "a0000000-0000-4000-8000-000000000002",
+                "a0000000-0000-4000-8000-000000000001"
+            ],
+            "album": true,
+            "cover": "a0000000-0000-4000-8000-000000000001"
+        },
+        {
+            "name": "the one chosen is gone, or another folder's: the newest",
+            "attributes": { "album": "1", "cover": "a0000000-0000-4000-8000-000000000009" },
+            "photos": [
+                "a0000000-0000-4000-8000-000000000002",
+                "a0000000-0000-4000-8000-000000000001"
+            ],
+            "album": true,
+            "cover": "a0000000-0000-4000-8000-000000000002"
+        },
+        {
+            "name": "an album without photos has none",
+            "attributes": { "album": "1", "cover": "a0000000-0000-4000-8000-000000000001" },
+            "photos": [],
+            "album": true,
+            "cover": null
+        },
+        {
+            "name": "a choice that is no id",
+            "attributes": { "album": "1", "cover": "newest" },
+            "photos": ["newest-of-all", "newest"],
+            "album": true,
+            "cover": "newest-of-all"
+        },
+        {
+            "name": "an id is lower case: another way of writing it is none",
+            "attributes": { "album": "1", "cover": "A0000000-0000-4000-8000-000000000001" },
+            "photos": [
+                "a0000000-0000-4000-8000-000000000002",
+                "A0000000-0000-4000-8000-000000000001"
+            ],
+            "album": true,
+            "cover": "a0000000-0000-4000-8000-000000000002"
+        },
+        {
+            "name": "what isn't 1 is no album",
+            "attributes": { "album": "0" },
+            "photos": [],
+            "album": false,
+            "cover": null
+        }
+    ],
+    "written": [
+        { "name": "a new album", "write": "album", "attributes": {}, "becomes": { "album": "1" } },
+        {
+            "name": "a folder with a colour and a newer app's attribute",
+            "write": "album",
+            "attributes": { "colour": "#70adfb", "zz-later": "kept" },
+            "becomes": { "album": "1", "colour": "#70adfb", "zz-later": "kept" }
+        },
+        {
+            "name": "a first cover",
+            "write": "cover",
+            "photo": "a0000000-0000-4000-8000-000000000001",
+            "attributes": { "album": "1", "colour": "#70adfb", "zz-later": "kept" },
+            "becomes": {
+                "album": "1",
+                "colour": "#70adfb",
+                "cover": "a0000000-0000-4000-8000-000000000001",
+                "zz-later": "kept"
+            }
+        },
+        {
+            "name": "another cover, stored in lower case",
+            "write": "cover",
+            "photo": "A0000000-0000-4000-8000-00000000000B",
+            "attributes": { "album": "1", "cover": "a0000000-0000-4000-8000-000000000001" },
+            "becomes": { "album": "1", "cover": "a0000000-0000-4000-8000-00000000000b" }
+        },
+        {
+            "name": "back to the newest",
+            "write": "cover",
+            "photo": null,
+            "attributes": {
+                "album": "1",
+                "colour": "#70adfb",
+                "cover": "a0000000-0000-4000-8000-000000000001"
+            },
+            "becomes": { "album": "1", "colour": "#70adfb" }
+        },
+        {
+            "name": "no id is no photo",
+            "write": "cover",
+            "photo": "IMG_1.jpg",
+            "attributes": { "album": "1" }
+        },
+        {
+            "name": "nor is one cut short",
+            "write": "cover",
+            "photo": "a0000000-0000-4000-8000-00000000000",
+            "attributes": { "album": "1" }
+        }
+    ]
+}

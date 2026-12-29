@@ -3,8 +3,17 @@ import { copySignatureForms } from '@hushos/drive/trust';
 import type { QueryClient } from '@tanstack/react-query';
 import { authClient } from '@/lib/auth/auth-client';
 import { deviceSession } from '@/lib/account/device-session';
+import { attributesFor, coverOnceUp } from '@/lib/drive/album-cover';
 import { signedAs } from '@/lib/drive/checked';
-import { driveClient, fileNow, folderQueryOptions, invalidateFolders } from '@/lib/drive/drive';
+import { roomForCopy } from '@/lib/drive/copy-room';
+import {
+    clientFor,
+    driveClient,
+    fileNow,
+    folderQueryOptions,
+    invalidateFolders,
+    trashedNow,
+} from '@/lib/drive/drive';
 import { freeNames } from '@/lib/drive/free-name';
 import { openReader, readAll } from '@/lib/viewers/previews';
 import { SignedOutError, type EnqueueInput, type MemoryFile } from '@hushos/drive/transfers';
@@ -19,7 +28,7 @@ import { transfers } from '@/lib/drive/transfers/transfers';
  * share's key on this device and queued as an ordinary upload under the
  * person's own folder, fresh keys and all. Folders are walked and recreated.
  * Files are read whole first, so very large ones are refused rather than
- * held in memory. The bytes are also stashed, sealed, in the browser's private storage,
+ * held in memory, and only so many at once (copy-room.ts). The bytes are also stashed, sealed, in the browser's private storage,
  * because a copy has no file on disk to ask for again after a reload.
  *
  * Each copy is signed by where it came from (docs/integrity-design.md, "Saved
@@ -54,20 +63,107 @@ const stillCurrent = (start: CopyStart) =>
 /*
  * Stashes a copy's bytes, sealed for the account it began for, and queues it. Checked before
  * the stash, during it (stash.ts), and after; a stash already written for a copy that is then
- * refused is deleted. Throws SignedOutError when the session changed.
+ * refused is deleted. Throws SignedOutError when the session changed. `still` is the last question
+ * before it is queued, and throws where it may not be after all.
  */
-export async function queueCopy(start: CopyStart, bytes: Uint8Array, input: EnqueueInput) {
+export async function queueCopy(
+    start: CopyStart,
+    bytes: Uint8Array,
+    input: EnqueueInput,
+    still?: () => Promise<unknown>,
+) {
     if (!start.account || !stillCurrent(start)) throw new SignedOutError();
     const account = start.account;
     const stash = await stashBytes(bytes, { account, current: () => stillCurrent(start) });
-    if (!stillCurrent(start)) {
-        if (stash) await forgetStashed(stash).catch(() => {});
-        throw new SignedOutError();
-    }
     try {
+        await still?.();
+        if (!stillCurrent(start)) throw new SignedOutError();
         return transfers.enqueue([{ ...input, stash: stash ?? undefined }], start)[0]!;
     } catch (error) {
         if (stash) await forgetStashed(stash).catch(() => {});
+        throw error;
+    }
+}
+
+/*
+ * A file's bytes as they go up again: from memory, never a Blob the browser could page to disk, with the
+ * source's own thumbnail, so nothing renders one from the plaintext.
+ */
+async function memoryFileOf(
+    node: DriveNode,
+    name: string,
+    bytes: Uint8Array<ArrayBuffer>,
+): Promise<MemoryFile> {
+    return {
+        kind: 'memory',
+        name,
+        size: bytes.byteLength,
+        type: node.metadata?.mime ?? '',
+        lastModified: Date.parse(lastChanged(node)) || Date.now(),
+        parts: [bytes],
+        thumbnail: await thumbnailBytes(node),
+    };
+}
+
+/* What a file will take of the room for copies; one whose size isn't known, as much as is ever read. */
+const roomOf = (node: DriveNode) => contentSize(node) ?? SAVE_COPY_MAX_BYTES;
+export type FileCopy = Pick<EnqueueInput, 'parent' | 'signAs' | 'move'> & {
+    node: DriveNode;
+    name: string;
+    /* Asked again once the file is read, which may take minutes too: throws where it may not go after all. */
+    still?: () => Promise<unknown>;
+};
+/*
+ * One file, read whole, encrypted again under the destination's keys and queued: what every copy and move
+ * out of a space goes through. It is read once there is room for it beside those still going up
+ * (copy-room.ts), which may take minutes, so `resolve` says only then what is copied and whether it still
+ * may be; and again after another wait, where the file is larger by then than it was listed. Its record's
+ * attributes come along, every key this client doesn't know included.
+ */
+export async function queueFileCopy(
+    start: CopyStart,
+    listed: DriveNode,
+    resolve: () => Promise<FileCopy>,
+) {
+    const room = await roomForCopy(roomOf(listed), () => stillCurrent(start));
+    async function resolved() {
+        const copy = await resolve();
+        // Its bytes can still be read there, and would be a file again somewhere else.
+        if (trashedNow(copy.node)) throw new Error(`“${copy.node.name}” is no longer there.`);
+        if (roomOf(copy.node) > SAVE_COPY_MAX_BYTES)
+            throw new Error(`“${copy.node.name}” is too large to copy here. Download it instead.`);
+        return copy;
+    }
+    try {
+        let copy = await resolved();
+        while (await room.fit(roomOf(copy.node))) copy = await resolved();
+        const { node, name, still, ...into } = copy;
+        const size = contentSize(node);
+        const reader = openReader(node, true);
+        try {
+            const { bytes, truncated } = await readAll(reader, SAVE_COPY_MAX_BYTES);
+            // Part of a file must never stand for it, least of all in place of a moved one.
+            if (truncated || (size !== null && bytes.byteLength !== size))
+                throw new Error(`“${node.name}” couldn’t be read whole.`);
+            // Sealed to the stash first: the upload moves the bytes to the worker, after which this
+            // page no longer holds them, and a reload goes on from there.
+            const held = bytes.byteLength;
+            const input: EnqueueInput = {
+                ...into,
+                file: await memoryFileOf(node, name, bytes),
+                name,
+                origin: 'copy',
+                attributes: node.metadata?.attributes,
+                photo: (await clientFor(node.workspaceId).photoOf(node)) ?? undefined,
+            };
+            const upload = await queueCopy(start, bytes, input, still);
+            room.heldBy(upload, held);
+            return upload;
+        } finally {
+            await reader.close();
+        }
+    } catch (error) {
+        room.release();
         throw error;
     }
 }
@@ -91,52 +187,23 @@ export async function saveCopy(
     // From a link everything is signed as saved from it, whatever it checks as.
     const formsOf = (node: DriveNode) =>
         source === 'link' ? copySignatureForms(node, source) : signedAs(node);
-    async function saveFile(listed: DriveNode, into: DriveNode, name: string) {
-        const node = source === 'drive' ? await fileNow(listed) : listed;
-        const size = contentSize(node) ?? 0;
-        if (size > SAVE_COPY_MAX_BYTES)
-            throw new Error(`“${node.name}” is too large to copy here. Download it instead.`);
-        const signAs = await formsOf(node);
-        const reader = openReader(node, true);
-        try {
-            const { bytes } = await readAll(reader, SAVE_COPY_MAX_BYTES);
-            // Uploaded from memory, never a Blob the browser could page to disk; the source's
-            // own thumbnail comes along, so nothing renders one from the plaintext.
-            const file: MemoryFile = {
-                kind: 'memory',
-                name,
-                size: bytes.byteLength,
-                type: node.metadata?.mime ?? '',
-                lastModified: Date.parse(lastChanged(node)) || Date.now(),
-                parts: [bytes],
-                thumbnail: await thumbnailBytes(node),
-            };
-            // Sealed to the stash first: the upload moves the bytes to the worker, after which
-            // this page no longer holds them.
-            await queueCopy(start, bytes, {
-                file,
-                parent: into,
-                name,
-                origin: 'copy',
-                signAs,
-                // Its record's attributes come along, every key this client does not know included.
-                attributes: node.metadata?.attributes,
-                photo: (await driveClient.photoOf(node)) ?? undefined,
-            });
-        } finally {
-            await reader.close();
-        }
+    async function saveFile(listed: DriveNode, into: DriveNode, name: string, from?: DriveNode) {
+        const upload = await queueFileCopy(start, listed, async () => {
+            const node = source === 'drive' ? await fileNow(listed) : listed;
+            return { node, parent: into, name, signAs: await formsOf(node) };
+        });
+        if (from) coverOnceUp(from, into, listed, upload);
         tick();
     }
-    async function saveTree(node: DriveNode, into: DriveNode, name: string) {
-        if (node.kind === 'file') return saveFile(node, into, name);
+    async function saveTree(node: DriveNode, into: DriveNode, name: string, from?: DriveNode) {
+        if (node.kind === 'file') return saveFile(node, into, name, from);
         const [made] = await driveClient.createFolderPath(into, [name], {
             signAs: (await formsOf(node)).metadata,
-            attributes: node.metadata?.attributes,
+            attributes: attributesFor(node),
         });
         tick();
         const children = await driveClient.listFolder(node.id);
-        for (const child of children.children) await saveTree(child, made!, child.name);
+        for (const child of children.children) await saveTree(child, made!, child.name, node);
     }
     try {
         for (const node of nodes) {

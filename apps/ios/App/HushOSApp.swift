@@ -31,6 +31,8 @@ struct HushOSApp: App {
         FamilyWalkTasks.register()
         // Before launch finishes, so a tap on a transfers notification that launched the app arrives.
         TransferNotices.shared.start()
+        // Before iOS hands over what it sent for a photo backup.
+        PhotoBackup.start()
         // Relay handles a sign-out or a replaced token left to delete, until the relay confirms.
         PhonePush.shared.started()
         Theme.configureAppearance()

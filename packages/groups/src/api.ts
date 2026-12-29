@@ -1,3 +1,4 @@
+import type { SignatureHalves } from '@hushos/drive/api';
 import type { RotatedNodeWire } from '@hushos/drive/server';
 
 /*
@@ -63,6 +64,8 @@ export type AreaWire = {
     workspaceId: string;
     idSeed: string;
     root: AreaRootWire;
+    /* The lattice half of the root's name, from an account on version 3 keys. */
+    halves?: SignatureHalves;
     selfGrant: SelfGrantWire;
 };
 

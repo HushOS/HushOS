@@ -1,5 +1,5 @@
 import { dbEnv } from '@hushos/env/db';
-import { log } from '@hushos/logging';
+import { log, sanitizeFailure } from '@hushos/logging';
 import { PgBoss } from 'pg-boss';
 
 /*
@@ -25,6 +25,7 @@ export const queues = {
     driveAuditReplica: 'drive.audit-replica',
     driveOrphanSweep: 'drive.orphan-sweep',
     driveTier: 'drive.tier',
+    driveCleanHalves: 'drive.clean-halves',
     driveEndAddLinks: 'drive.end-add-links',
     reportsEvidence: 'reports.evidence',
     reportsRequests: 'reports.requests',
@@ -59,6 +60,7 @@ export type JobPayloads = {
     [queues.driveAuditReplica]: Record<string, never>;
     [queues.driveOrphanSweep]: Record<string, never>;
     [queues.driveTier]: Record<string, never>;
+    [queues.driveCleanHalves]: Record<string, never>;
     [queues.driveEndAddLinks]: Record<string, never>;
     [queues.reportsEvidence]: Record<string, never>;
     [queues.reportsRequests]: Record<string, never>;
@@ -69,6 +71,15 @@ export type JobPayloads = {
 };
 
 export const SCHEMA = 'pgboss';
+
+/* pg-boss's own errors, by class and code: the database's detail names the rows it refused. */
+export function reportQueueError(error: object & { queue?: string }) {
+    log.error({
+        message: 'The job queue reported an error.',
+        queue: error.queue,
+        failure: sanitizeFailure(error),
+    });
+}
 
 export function createBoss(role: 'worker' | 'client') {
     const worker = role === 'worker';
@@ -216,6 +227,7 @@ export async function ensureQueues(boss: PgBoss) {
         queues.driveAuditReplica,
         queues.driveOrphanSweep,
         queues.driveTier,
+        queues.driveCleanHalves,
         queues.driveEndAddLinks,
         queues.reportsEvidence,
         queues.reportsRequests,
@@ -279,7 +291,7 @@ let client: Promise<PgBoss> | undefined;
 export function getJobClient() {
     client ??= (async () => {
         const boss = createBoss('client');
-        boss.on('error', (error) => log.error(error));
+        boss.on('error', reportQueueError);
         await boss.start();
         return boss;
     })().catch((error: unknown) => {

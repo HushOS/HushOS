@@ -1320,7 +1320,7 @@ class FakeDrive : AutoCloseable {
                 ok(JSONObject().put("versions", JSONArray(node.versions.map { listed(node, it) })))
             } ?: (404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists."))
             get && at("drive", "nodes", "*", "history") -> past?.let { past ->
-                nodes[segments[2]]?.takeIf { it.kind == "file" && it.workspaceId == query["workspaceId"] }?.let { node -> ok(past.page(node, query["after"]) { listed(node, it) }) }
+                nodes[segments[2]]?.takeIf { it.kind == "file" && it.workspaceId == query["workspaceId"] }?.let { node -> ok(past.page(node, query["after"], query["lists"] == "once") { listed(node, it) }) }
                     ?: (404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists."))
             } ?: unserved
             // As packages/db restoreAsNew: the same stored bytes, under the record sent.

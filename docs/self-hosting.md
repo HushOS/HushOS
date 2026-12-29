@@ -134,6 +134,7 @@ More on some jobs:
 - **Replication** copies objects over 64 MiB in a job of their own, beside the small ones. It copies four parts at once and holds about 32 MiB of them in memory. Stopping or updating the worker loses nothing: the next one goes on from the parts the replica has. For that, the replica's credentials must be allowed to list multipart uploads and their parts. Without it, or at a store that doesn't name parts by their MD5, copies still work, but one that is cut off starts again.
 - **Replication** asks the replica to delete every deleted file, 30 days after the primary, also when a worker was stopped before it could write the copy down.
 - **Orphan sweep** also deletes what a store that keeps versions only hid. See [Buckets that keep versions](#buckets-that-keep-versions).
+- **Orphan sweep** also counts what the replica holds that no row names, older than a week, and deletes none of it. Its event says how many objects and bytes under `leftAtReplica`, of how many `listed`. `tooYoung` are those that no row names but that aren't a week old there yet. If `listed` is 0 though files were copied, check the bucket's name. A large replica takes several nights: add them up to the one that says `completed`.
 - **Replication** and the **Deletion outbox** end a run after five failures in a row, each on another object: the store is away or refuses everything. The queue tries again within minutes, and comes first to what hasn't failed yet, so a few bad objects never hold up the rest.
 - **Object audit** marks a lost object `missing`, so the app says the file is unavailable rather than failing to decrypt. With a replica, a primary copy the replica still holds is copied back instead.
 
@@ -606,7 +607,7 @@ Only the folders a change touched are refetched. A poll with nothing new costs o
 
 Stopping cuts the server off at once and then rotates keys. The owner's device gives the shared item and everything beneath it fresh keys. It re-seals what is still shared: remaining shares, remaining links, every version's content key. Whoever was cut off holds no key that still opens anything.
 
-- Rotation runs in the background of the owner's tab, in batches of 200 nodes. If the tab closes first, it resumes the next time that account opens Drive.
+- Rotation runs in the background of the owner's tab, in batches of up to 200 nodes. If the tab closes first, it resumes the next time that account opens Drive.
 - While it runs, nothing can be moved out of the rotated folder.
 - Objects are never re-encrypted. A former member gets nothing further from the API. Once any download URL they held has expired (fifteen minutes for shared content), they get nothing further from the store.
 - A password link made before this release cannot be re-sealed without its password, and is stopped by the rotation. Its owner makes a new one.
@@ -1603,7 +1604,7 @@ What each Polar status means for a personal plan:
 - Nothing is deleted when storage drops to Free.
 - Someone over it can still read, download and delete everything.
 - Uploads, and anything else that adds to the space, are refused until they make room, pay or choose a plan.
-- Trash and earlier versions are purged after 30 days whatever the plan, as always. The storage-full dialog removes them only on a click.
+- Trash and earlier versions are purged after 30 days whatever the plan, as always. A later save purges a file's earlier version sooner, though usually not another save in the same editing session. The storage-full dialog removes them only on a click.
 
 #### A new checkout revokes a lapsed plan first
 
@@ -2696,6 +2697,13 @@ To roll back to the previous release:
 
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
+
+#### Room for a new form of signatures (`20261228164421_statements_v2`)
+
+- Lets the columns that hold signatures of files and folders take a longer form as well, and adds two tables for its second half, `drive_signature_batches` and `drive_signature_halves`. No account writes that form yet, so both stay empty.
+- No row is rewritten. `drive_nodes`, `file_versions`, `drive_uploads` and four smaller tables are locked, reads included, from when the migration reaches them until it commits. With a million items and a million versions that took 0.4 s in memory, and 4.5 s right after they were written, measured on a busy laptop. It waits at most five seconds for each lock (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+- A new job, `drive.clean-halves`, runs on Sundays and deletes from the two tables what no file or folder names any more.
 
 #### A family’s shares and a deleted account (`20261228102405_former_sealers`)
 

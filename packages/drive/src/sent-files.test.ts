@@ -228,6 +228,48 @@ describe('beginning', () => {
         });
     });
 
+    test('the commit went through and its answer was lost: asked again, it goes on with the upload that is still open', async () => {
+        const on = await link();
+        const asked = input(await on.visit());
+        const ask = () => sending.beginSentFile(on.token, ADDRESS, asked);
+        const real = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>;
+        const lost = vi.spyOn(db, 'transaction').mockImplementation((async (...args: unknown[]) => {
+            const before = (await rows()).length;
+            const result = await real(...args);
+            if ((await rows()).length > before) throw new Error('Connection terminated');
+            return result;
+        }) as never);
+        await expect(ask()).rejects.toThrow('Connection terminated');
+        lost.mockRestore();
+        expect(await rows()).toMatchObject([{ id: asked.id, status: 'open' }]);
+        expect(store.dropped).toEqual([]);
+        const { id, parts } = await ask();
+        expect(parts).toHaveLength(1);
+        expect(store.opened).toHaveLength(1);
+        const { ticket } = asked;
+        expect(await sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END })).toEqual({
+            received: true,
+        });
+    });
+
+    test('the database went away before anything was written: closed at the store, and begun anew when asked again', async () => {
+        const on = await link();
+        const asked = input(await on.visit());
+        const ask = () => sending.beginSentFile(on.token, ADDRESS, asked);
+        // Once the store has opened it, which is after everything that only looks.
+        const real = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>;
+        const away = vi.spyOn(db, 'transaction').mockImplementation((async (...args: unknown[]) => {
+            if (store.opened.length) throw new Error('Connection terminated');
+            return real(...args);
+        }) as never);
+        await expect(ask()).rejects.toThrow('Connection terminated');
+        away.mockRestore();
+        expect(await rows()).toEqual([]);
+        expect(store.dropped).toEqual(store.opened);
+        await ask();
+        expect(await rows()).toMatchObject([{ id: asked.id, status: 'open' }]);
+    });
+
     test('asked again a day later it is over, though the clean-up hasn’t come yet', async () => {
         const on = await link();
         const file = input(await on.visit());
@@ -310,6 +352,28 @@ describe('beginning', () => {
         await expect(begin(theirs)).rejects.toMatchObject(refused);
         const visit = hashToken(`add:sends:visit:${openAddTicket(theirs)!.visitId}`);
         expect(await authRepository.rateLimitEndsAt(visit)).toBeNull();
+    });
+
+    test('a refusal whose answer from the database was lost: closed at the store, and nobody’s hour used up', async () => {
+        const on = await link({ spaceLimit: BigInt(SIZE) });
+        const ticket = await on.visit();
+        await used(`add:sends:visit:${openAddTicket(ticket)!.visitId}`, 298);
+        const begin = () => sending.beginSentFile(on.token, ADDRESS, input(ticket));
+        const { id } = await begin();
+        const real = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>;
+        const lost = vi.spyOn(db, 'transaction').mockImplementation((async (...args: unknown[]) => {
+            const result = await real(...args);
+            if ((result as { status?: string } | undefined)?.status === 'full')
+                throw new Error('Connection terminated');
+            return result;
+        }) as never);
+        await expect(begin()).rejects.toThrow('Connection terminated');
+        lost.mockRestore();
+        expect(store.dropped).toEqual([store.opened[1]]);
+        // The last one of the visit's hour is there still.
+        await sending.cancelSentFile(on.token, ADDRESS, { ticket, id });
+        await begin();
+        await expect(begin()).rejects.toMatchObject(refused);
     });
 
     test('an address whose tries keep failing is stopped for a minute, before the store hears of more', async () => {

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import {
     emptyPhotoTable,
-    PHOTO_OWN,
+    PHOTO_YOURS,
     PHOTO_SHOWN,
     putPhoto,
     type PhotoTable,
@@ -144,14 +144,14 @@ describe('whose photos', () => {
     test('yours: your own, and of the family’s only what your phone put there; the family’s: all of its own', () => {
         const { shown } = page(
             table([1, PHOTO_SHOWN], [3, PHOTO_SHOWN], [9, 0]),
-            table([2, PHOTO_SHOWN | PHOTO_OWN], [4, PHOTO_SHOWN], [8, PHOTO_OWN]),
+            table([2, PHOTO_SHOWN | PHOTO_YOURS], [4, PHOTO_SHOWN], [8, PHOTO_YOURS]),
         );
         expect(shown(null)).toEqual([id(1), id(2), id(3)]);
         expect(shown('lee')).toEqual([id(2), id(4)]);
     });
 
     test('a family folder not accepted by its last check shows nothing; one that closes goes at once', () => {
-        const at = page(table([1, PHOTO_SHOWN]), table([2, PHOTO_SHOWN | PHOTO_OWN]));
+        const at = page(table([1, PHOTO_SHOWN]), table([2, PHOTO_SHOWN | PHOTO_YOURS]));
         const told = vi.fn();
         at.spaces.subscribe(told);
         at.families.now = at.families.now.map((entry) => ({ ...entry, searchable: false }));
@@ -238,7 +238,7 @@ describe('whose photos', () => {
     });
 
     test('a family’s photo knows whose it is by its own folder', () => {
-        const at = page(table([1, PHOTO_SHOWN]), table([2, PHOTO_SHOWN | PHOTO_OWN]));
+        const at = page(table([1, PHOTO_SHOWN]), table([2, PHOTO_SHOWN | PHOTO_YOURS]));
         const photos = photosOf(at.spaces.spaces(), null);
         const said = [photos.at(0), photos.at(1)].map(({ groupId, family }) => [groupId, family]);
         expect(said).toEqual([

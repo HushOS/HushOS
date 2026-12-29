@@ -6,6 +6,7 @@ import {
     forgetConfirmed,
     listingAsked,
     putListed,
+    readBeside,
     withConfirmed,
 } from './listing-cache';
 
@@ -113,6 +114,54 @@ test('a read asked before keeps the write’s row; one asked after says for itse
     const after = listingAsked();
     expect(withConfirmed('docs', after, listing([])).children).toEqual([]);
     expect(withConfirmed('docs', before, listing([])).children).toEqual([]);
+});
+
+test('a read of its own beside the page’s takes nothing from it', async () => {
+    const { client, reads, names } = folder(listing([]));
+    const paging = client.fetchQuery({ queryKey: folderKey('docs'), staleTime: 0 });
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    await putListed(client, 'docs', [node('new', 7)]);
+    // A drop's own look at the folder, asked after the row was written.
+    const seen = await readBeside('docs', async () => listing([node('new', 7)]));
+    expect(seen.children).toHaveLength(1);
+    // The page's, on its way since before the row, still has it to take in.
+    reads[0]!(listing([]));
+    await paging;
+    expect(names()).toEqual(['new']);
+});
+
+test('a read beside the page’s takes in what is written while it is out, whatever the page reads', async () => {
+    const { client, reads } = folder(listing([]));
+    const ids = (listed: Listing) => listed.children.map((c) => c.id);
+    let answer!: (listing: Listing) => void;
+    const beside = readBeside('docs', () => new Promise((resolve) => (answer = resolve)));
+    // A folder made here meanwhile, with no read of the page's on its way.
+    await putListed(client, 'docs', [node('made', 7)]);
+    // The page's own comes and goes, asked after it.
+    const paging = client.fetchQuery({ queryKey: folderKey('docs'), staleTime: 0 });
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    reads[0]!(listing([node('made', 7)]));
+    await paging;
+    // Read before the folder was made: without its row, it would be made a second time.
+    answer(listing([]));
+    expect(ids(await beside)).toEqual(['made']);
+    // Nobody is left who may not know it: held no longer.
+    expect(ids(withConfirmed('docs', 0, listing([])))).toEqual([]);
+});
+
+test('a read beside the page’s, failed or landed, leaves the page’s the rows it needs', async () => {
+    const { client, reads, names } = folder(listing([]));
+    const paging = client.fetchQuery({ queryKey: folderKey('docs'), staleTime: 0 });
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    let fail!: (error: Error) => void;
+    const beside = readBeside('docs', () => new Promise((_, reject) => (fail = reject)));
+    await putListed(client, 'docs', [node('new', 7)]);
+    fail(new Error('No answer'));
+    await expect(beside).rejects.toThrow('No answer');
+    reads[0]!(listing([]));
+    await paging;
+    expect(names()).toEqual(['new']);
+    expect(withConfirmed('docs', 0, listing([])).children).toEqual([]);
 });
 
 test('rows are held only while a read that may predate them is on its way', async () => {

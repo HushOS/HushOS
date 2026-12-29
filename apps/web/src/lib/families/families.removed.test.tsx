@@ -5,6 +5,7 @@ import { createIndexedDbJournal, type QueuedEntry } from '@hushos/drive/journal'
 import { QueryClient } from '@tanstack/react-query';
 import { renderHook, waitFor } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
+import type { EndsRead } from '@/lib/editor/draft-ends';
 import type * as DriveApiModule from '@/lib/drive/drive-api';
 import type { GroupContext, RotationSource } from '@/lib/groups/context';
 import { AREA, GROUP, USER, harness, pinAt, refusal } from '@/lib/groups/test-harness';
@@ -42,6 +43,7 @@ const { tagKeys } = await import('@/lib/drive/tags');
 const { AREA_MIRROR_PREFIX } = await import('@/lib/groups/store');
 const { forgetFolders } = await import('@/lib/groups/forget-folders');
 const { drafts } = await import('@/lib/editor/drafts');
+const { draftEnds } = await import('@/lib/editor/draft-ends');
 const { readPending } = await import('./family-sharing');
 const { useThumbnail } = await import('@/lib/viewers/thumbnails');
 const { areaClient } = await import('./spaces');
@@ -66,6 +68,14 @@ test('its clients, mirrors, listings, tags, thumbnails, uploads and drafts go, a
     world.ctx = Object.assign(h.ctx, {
         rotations: world.rotations,
         forgetFolders: (ids: readonly string[]) => forgetFolders(USER, ids),
+        drafts: {
+            read: () => draftEnds().read(USER),
+            hold: (groupId: string, ids: readonly string[], read: EndsRead) =>
+                draftEnds().hold(USER, groupId, ids, read),
+            holds: () => draftEnds().holds(USER),
+            letGo: (groupId: string) => draftEnds().letGo(USER, groupId),
+            end: (ids: readonly string[], stay: string) => draftEnds().end(USER, ids, stay),
+        },
     });
     h.settings.doc = { version: 2, contacts: {}, groups: { [GROUP]: pinAt(5) } };
     await h.store.putChain({
@@ -75,6 +85,8 @@ test('its clients, mirrors, listings, tags, thumbnails, uploads and drafts go, a
         rosterVersion: 5,
         areas: [AREA],
     });
+    // The folder opened here, as an accepted check notes it.
+    await h.store.putState(USER, GROUP, async () => ({ folders: [AREA], envelope: null }));
     const client = areaClient(USER, GROUP, {
         workspaceId: AREA,
         name: 'Photos',

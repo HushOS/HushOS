@@ -72,8 +72,18 @@ test('a member can’t empty the Trash or everyone’s earlier versions; a manag
     expect(await server.discardSupersededVersions(maya.userId, ws())).toEqual({
         purged: 1,
         remaining: 0,
+        removable: 0,
     });
     expect(await server.emptyTrash(maya.userId, ws())).toEqual({ purged: 1, remaining: 0 });
+});
+
+test('`remaining` is 0 once none is left outside the Trash, where the released phone apps stop; `removable` has the rest', async () => {
+    const other = await folder.file(top, 'other');
+    await (await folder.upload({ onto: other }, ben.userId)).finish();
+    await server.trashNode(maya.userId, ws(), other.id);
+    const step = () => server.discardSupersededVersions(maya.userId, ws(), 1);
+    expect(await step()).toEqual({ purged: 1, remaining: 0, removable: 1 });
+    expect(await step()).toEqual({ purged: 1, remaining: 0, removable: 0 });
 });
 
 /* Runs `ask` with Maya's role taken away as soon as the first row of `table` is purged. */

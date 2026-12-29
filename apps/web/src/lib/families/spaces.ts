@@ -38,6 +38,7 @@ import {
 } from '@/lib/drive/drive';
 import { folderWalkLock } from '@/lib/drive/folder-walk-lock';
 import { FOLDER_GONE } from '@/lib/drive/space-registry';
+import { NotYet } from '@/lib/drive/transfers/held-files';
 import { driveApi, writeGate } from '@/lib/drive/drive-api';
 import { familyContext, type FamilyDetail } from '@/lib/families/families';
 import { checkingFamily, familySynced, onFamilySynced } from '@/lib/families/families-keys';
@@ -252,6 +253,20 @@ function register(area: Area) {
         waitsForKeyChange: (folder) => waitsForKeyChange(areas.get(workspaceId)?.state, folder),
         refuseChange: () => changeRefusal(areas.get(workspaceId)?.state),
         refreshKeyChange: () => refreshFamily(area.userId, area.groupId),
+        checkNow: async (wanted) => {
+            await checkFamily(area.userId, area.groupId);
+            const state = areas.get(workspaceId)?.state;
+            if (refused.has(area.groupId) || !state) return;
+            // The server and the member list disagree, as they do while a key change is being made:
+            // that is for the next check to settle.
+            if (state.write === 'keys-changed') throw new NotYet(changeRefusal(state)!);
+            // Registered by a sync, maybe long before a page or the search index opens it.
+            // A lock or a sign-out while it was checked: nothing opens for a session that is over.
+            if (!wanted() || !searchable(area.groupId, workspaceId)) return;
+            await area.client.open(area.userId).catch((error: unknown) => {
+                throw new NotYet(errorCopy(error));
+            });
+        },
         mayShareNow: async () => {
             const now = await syncGroup(familyContext(area.userId), area.groupId);
             return now.status === 'accepted' && maySharePer(now.view, area.userId);
@@ -635,10 +650,7 @@ function walkFolder(
 const walks = familyWalks({
     walkFolder,
     sync: async (userId, groupId) => {
-        const result = await checkingFamily(groupId, () =>
-            syncGroup(familyContext(userId), groupId),
-        );
-        familySynced(groupId, result);
+        const result = await checkFamily(userId, groupId);
         return result.status === 'accepted' ? result.areas : null;
     },
     unlockedUser: () => authClient.store.getState().unlockedUserId,
@@ -653,6 +665,12 @@ const walks = familyWalks({
         publishWalks();
     },
 });
+/* One check of a family made now, and everyone here told what it came to. */
+async function checkFamily(userId: string, groupId: string) {
+    const result = await checkingFamily(groupId, () => syncGroup(familyContext(userId), groupId));
+    familySynced(groupId, result);
+    return result;
+}
 export function walkArea(userId: string, groupId: string, rotation: WalkTarget): Promise<void> {
     return walks.walk(userId, groupId, rotation);
 }

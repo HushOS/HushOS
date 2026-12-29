@@ -1,5 +1,5 @@
 import { CryptoError } from './errors';
-import { decode, encode } from './keys';
+import { copyOf, decode, encode } from './keys';
 import { mlDsa87Sign, mlDsa87Verify } from './pq-v3';
 import { count, statement, text } from './signatures';
 import { IDENTITY_V3_SIGNATURE_CONTEXT } from './signatures-v3';
@@ -21,10 +21,12 @@ export type Writer =
     | { kind: 'account'; userId: string; keyVersion: number }
     | { kind: 'link'; linkId: string; generation: number };
 
+/* What a link signs in, whatever it signs (drive/link-writer.ts). */
+export const LINK_WRITER_SIGNATURE_CONTEXT = 'hushos/drive/link-writer/v1';
 /* What the kind signs its lattice half under, so that one kind's signature is never another's, under the same keys too. */
 const CONTEXTS: Record<Writer['kind'], string> = {
     account: IDENTITY_V3_SIGNATURE_CONTEXT,
-    link: 'hushos/drive/link-writer/v1',
+    link: LINK_WRITER_SIGNATURE_CONTEXT,
 };
 export const BATCH_MAX = 256;
 const HASH = 32;
@@ -36,34 +38,6 @@ export function writerParts(writer: Writer) {
     if (writer.kind === 'link')
         return ['link', text(writer.linkId, 'link id'), count(writer.generation, 'generation')];
     throw new CryptoError('Invalid writer.');
-}
-
-/*
- * A writer as it is served: the text its statement holds, to the byte, so that
- * no two languages read one differently (`3.0` is a number to some and no
- * version to others). A kind this app doesn't know is null, and is never tried
- * as a person: HushOS has to be updated to say who it is. Anything else that
- * isn't a writer is refused.
- */
-export function readWriter(served: string): Writer | null {
-    let value: unknown;
-    try {
-        value = JSON.parse(served);
-    } catch {
-        throw new CryptoError('Invalid writer.');
-    }
-    if (!Array.isArray(value) || typeof value[0] !== 'string')
-        throw new CryptoError('Invalid writer.');
-    const [kind, id, version] = value as [string, unknown, unknown];
-    if (!Object.hasOwn(CONTEXTS, kind)) return null;
-    if (typeof id !== 'string' || typeof version !== 'number')
-        throw new CryptoError('Invalid writer.');
-    const writer: Writer =
-        kind === 'account'
-            ? { kind, userId: id, keyVersion: version }
-            : { kind: 'link', linkId: id, generation: version };
-    if (JSON.stringify(writerParts(writer)) !== served) throw new CryptoError('Invalid writer.');
-    return writer;
 }
 
 /* Whether both name the same one. A writer that can't be named at all, a version of 0 say, is nobody's. */
@@ -100,9 +74,9 @@ function checkCount(value: number) {
 
 /* The root over `messages`, and the path of each. */
 export async function batchTree(messages: readonly Uint8Array[]) {
-    checkCount(messages.length);
-    let row = await Promise.all(messages.map((message, index) => leaf(index, message)));
+    const size = checkCount(messages.length);
     const paths: Uint8Array[][] = messages.map(() => []);
+    let row = await Promise.all(messages.map((message, index) => leaf(index, message)));
     for (let width = 1; row.length > 1; width *= 2) {
         for (const [index, path] of paths.entries()) {
             const beside = row[Math.floor(index / width) ^ 1];
@@ -118,19 +92,20 @@ export async function batchTree(messages: readonly Uint8Array[]) {
         places: paths.map((path, index): BatchPlace => {
             const joined = new Uint8Array(path.length * HASH);
             for (const [step, hash] of path.entries()) joined.set(hash, step * HASH);
-            return { count: messages.length, index, path: joined };
+            return { count: size, index, path: joined };
         }),
     };
 }
 
 /* The root a record's place leads to; null for a place no batch has, or a path of another length. */
 export async function batchRoot(message: Uint8Array, place: BatchPlace) {
-    const { count: size, path } = place;
+    const { count: size, index: first } = place;
     if (!Number.isSafeInteger(size) || size < 1 || size > BATCH_MAX) return null;
-    if (!Number.isSafeInteger(place.index) || place.index < 0 || place.index >= size) return null;
-    let hash = await leaf(place.index, message);
+    if (!Number.isSafeInteger(first) || first < 0 || first >= size) return null;
+    const path = copyOf(place.path);
+    let hash = await leaf(first, message);
     let at = 0;
-    for (let index = place.index, width = size; width > 1; index >>= 1, width = (width + 1) >> 1) {
+    for (let index = first, width = size; width > 1; index >>= 1, width = (width + 1) >> 1) {
         // The odd one out has nobody beside it, and goes up as it is.
         if ((index ^ 1) >= width) continue;
         const beside = path.subarray(at, at + HASH);
@@ -158,19 +133,24 @@ export async function signBatch(
     writer: Writer,
     mlDsaSecretKey: Uint8Array,
 ) {
-    const { root, places } = await batchTree(messages);
-    return {
-        signature: mlDsa87Sign(
-            batchStatement(writer, messages.length, root),
-            mlDsaSecretKey,
-            CONTEXTS[writer.kind],
-        ),
-        places,
-    };
+    const [by, size, own] = [{ ...writer }, messages.length, copyOf(mlDsaSecretKey)];
+    try {
+        const { root, places } = await batchTree(messages);
+        const signature = mlDsa87Sign(batchStatement(by, size, root), own, CONTEXTS[by.kind]);
+        return { signature, places };
+    } finally {
+        own.fill(0);
+    }
 }
 
 /* A record's lattice half as it is served: the batch's signature and the record's place under it. */
 export type BatchProof = BatchPlace & { signature: Uint8Array };
+export const proofCopy = (proof: BatchProof): BatchProof => ({
+    count: proof.count,
+    index: proof.index,
+    path: copyOf(proof.path),
+    signature: copyOf(proof.signature),
+});
 
 /* Whether `writer`'s signature over the batch covers `message` at the place the proof names. */
 export async function verifyBatch(
@@ -179,11 +159,23 @@ export async function verifyBatch(
     writer: Writer,
     mlDsaPublicKey: Uint8Array,
 ) {
-    const root = await batchRoot(message, proof);
-    if (!root) return false;
+    const [given, by, key] = [proofCopy(proof), { ...writer }, copyOf(mlDsaPublicKey)];
+    const root = await batchRoot(message, given);
+    return root !== null && verifyBatchRoot(root, given, by, key);
+}
+/*
+ * The signature over a whole batch, whose root whoever checks has worked out. All records of a batch lead to
+ * one root, so for many of them this has to be asked only once.
+ */
+export function verifyBatchRoot(
+    root: Uint8Array,
+    batch: { count: number; signature: Uint8Array },
+    writer: Writer,
+    mlDsaPublicKey: Uint8Array,
+) {
     return mlDsa87Verify(
-        proof.signature,
-        batchStatement(writer, proof.count, root),
+        batch.signature,
+        batchStatement(writer, batch.count, root),
         mlDsaPublicKey,
         CONTEXTS[writer.kind],
     );

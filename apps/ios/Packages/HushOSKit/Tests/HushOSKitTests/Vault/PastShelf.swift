@@ -36,6 +36,9 @@ final class PastShelf {
     /* The last page names the first one as the next: the list goes round, for so many pages. */
     var rounds = 0
     var pages = 0
+    /* The lists served, one for each time; and what happens after a page, by its number. */
+    var lists = 0
+    var afterPage: (Int) -> Void = { _ in }
     /* The rings taken; the restores sent and the first ones' refusals; and whether the server has this at all (false: one from before past keys). */
     var rings: [[String: Any]] = []
     var restores: [[String: Any]] = []
@@ -150,7 +153,7 @@ final class PastShelf {
     }
 
     /* A page of a file's versions, newest first, after the version `after`. */
-    func page(_ node: NodeView, after: String?, json: (VersionView) throws -> Any) throws -> [String: Any] {
+    func page(_ node: NodeView, after: String?, listsOnce: Bool = false, json: (VersionView) throws -> Any) throws -> [String: Any] {
         if left == 0 { throw URLError(.notConnectedToInternet) }
         left = left.map { $0 - 1 }
         let all = [node.currentVersion].compactMap(\.self) + (earlier[node.id] ?? [])
@@ -159,13 +162,18 @@ final class PastShelf {
         pages += 1
         let again: Any = pages < rounds ? all[0].id : NSNull()
         let named = Set(some.compactMap { names[$0.id]?.keyId })
+        // As packages/db's listHistory: a list an earlier page had is left out, for whoever says it keeps them.
+        let had = listsOnce ? Set(all.prefix(all.count - rest.count).compactMap { names[$0.id]?.keyId }) : []
+        defer { afterPage(pages) }
         return ["versions": try some.map { version -> [String: Any] in
             var row = try json(version) as? [String: Any] ?? [:]
             (row["current"], row["createdAt"]) = (version.id == node.currentVersion?.id, "2026-12-01T00:00:00.000Z")
             (row["keyId"], row["keyEpoch"]) = (names[version.id]?.keyId ?? NSNull(), names[version.id]?.epoch ?? NSNull())
             return row
         }, "pastKeys": (entries[node.id] ?? []).filter { named.contains($0.keyId) }.map { entry -> [String: Any] in
-            ["keyId": entry.keyId, "keyEnvelope": entry.envelope as Any? ?? NSNull(), "keyEpoch": entry.keyEpoch, "listed": base64urlEncode(bytes: entry.listed),
+            if !had.contains(entry.keyId) { lists += 1 }
+            return ["keyId": entry.keyId, "keyEnvelope": entry.envelope as Any? ?? NSNull(), "keyEpoch": entry.keyEpoch,
+             "listed": had.contains(entry.keyId) ? NSNull() : base64urlEncode(bytes: entry.listed) as Any,
              "signer": ["id": entry.signer, "name": "Somebody", "keyVersion": 1] as [String: Any], "signature": entry.signature]
         }, "nextCursor": some.count < rest.count ? some.last!.id as Any : again, "whole": whole]
     }

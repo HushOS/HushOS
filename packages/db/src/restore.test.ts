@@ -9,6 +9,7 @@ import {
     holdOwnWorkspace,
     resetDatabase,
     signerFor,
+    unchecked,
 } from '../test/helpers';
 import {
     account,
@@ -23,7 +24,7 @@ import { buffer, change, older, readsPast, versionsOf } from '../test/history-de
 import { db } from './client';
 import * as drive from './drive';
 import { restoreAsNew, type RestoreInput } from './restore';
-import { driveObjects, fileVersions, workspaceStorage } from './schema';
+import { driveObjects, fileVersions, workspaces, workspaceStorage } from './schema';
 import { versionStatement } from './signatures';
 
 /*
@@ -123,8 +124,11 @@ describe('a version restored', () => {
         const before = await used();
         const original = await present(own, file);
         const was = original.row.id;
+        const { versionChanges } = await rowOf(file.id);
         const done = await restoreAsNew(await restoring(own, file, past));
         expect(done.status).toBe('ok');
+        // Whoever looked at the versions before it can't delete them all now (discardHistory).
+        expect((await rowOf(file.id)).versionChanges).toBe(versionChanges + 1);
         const now = await present(own, file);
         expect(now.contentKey).toBe(hex(past.contentKey));
         expect(now.row.id).not.toBe(past.id);
@@ -179,7 +183,7 @@ describe('a version restored', () => {
             .set({
                 status: 'ready',
                 contentKeyEnvelope: garbage(84),
-                signature: garbage(64),
+                signature: unchecked(garbage(64)),
                 signerId: owner.userId,
                 purgedAt: null,
             })
@@ -238,6 +242,58 @@ describe('a version restored', () => {
             'forbidden',
             'ok',
         ]);
+    });
+});
+
+describe('a restore asked for again, its answer lost', () => {
+    const state = async (drives: ReturnType<typeof driveOf>, item: Item) => [
+        await rowOf(item.id),
+        await versionsOf(item.id),
+        // The drive's change number too, which every device follows.
+        await db.select().from(workspaces).where(eq(workspaces.id, drives.workspaceId)),
+    ];
+    test('is the one already made: answered as the first time, and nothing is made or counted anew', async () => {
+        const past = await older(own, file, owner.userId);
+        const input = await restoring(own, file, past);
+        const first = await restoreAsNew(input);
+        const before = await state(own, file);
+        expect(await restoreAsNew(input)).toEqual(first);
+        expect(await state(own, file)).toEqual(before);
+
+        // Saved over in between: it was made all the same, and the file is answered as it is now.
+        await (await own.upload({ onto: file })).finish();
+        const now = (await rowOf(file.id)).currentVersionId;
+        expect(now).not.toBe(input.version.id);
+        expect(await restoreAsNew(input)).toMatchObject({
+            status: 'ok',
+            node: { id: file.id, currentVersionId: now },
+        });
+    });
+
+    test('is no such thing from another person, or of or over another version', async () => {
+        const manager = await account();
+        const carol = await account();
+        const made = await createTestFamily({
+            organizerId: manager.userId,
+            members: [{ userId: carol.userId }],
+        });
+        for (const person of [manager, carol]) await holdKey(made.areaIds[0]!, person.userId);
+        const family = driveOf(made.areaIds[0]!, manager.userId);
+        const theirs = await family.file(await family.root());
+        const past = await older(family, theirs, manager.userId);
+        const input = await restoring(family, theirs, past, { by: carol.userId });
+        expect((await restoreAsNew(input)).status).toBe('ok');
+        const before = await state(family, theirs);
+        for (const other of [
+            { userId: manager.userId },
+            { fromVersionId: input.expectedVersionId },
+            { expectedVersionId: past.id },
+        ])
+            expect(await restoreAsNew({ ...input, ...other }), JSON.stringify(other)).toEqual({
+                status: 'stale',
+                currentVersionId: input.version.id,
+            });
+        expect(await state(family, theirs)).toEqual(before);
     });
 });
 

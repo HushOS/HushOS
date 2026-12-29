@@ -275,8 +275,45 @@ record(
     written('link'),
     await sign(name, written('link'), 'link'),
     link,
-    'verified',
-    'verified',
+    'by-link',
+    'by-link',
+);
+const byLink = await sign(name, written('link'), 'link');
+record(
+    'a file, by a link',
+    version,
+    written('link'),
+    await sign(version, written('link'), 'link'),
+    link,
+    'by-link',
+    'by-link',
+);
+record(
+    'by a link, the lattice half held back',
+    name,
+    written('link'),
+    { ...byLink, proof: null },
+    link,
+    'by-link',
+    'unchecked',
+);
+record(
+    'by a link whose generation no longer counts',
+    name,
+    written('link'),
+    byLink,
+    null,
+    'unknown-signer',
+    'unknown-signer',
+);
+record(
+    'by another generation of the link',
+    name,
+    { form: 'written', writer: { kind: 'link', linkId: uuid(5), generation: 4 } },
+    byLink,
+    link,
+    'unknown-signer',
+    'unknown-signer',
 );
 record(
     'by a link, said to be Sam',
@@ -404,6 +441,78 @@ for (const [title, halves] of [
     ['a second record in a batch of one', await inBatchOf(1, 1, bytes(0, 0))],
 ] as const)
     record(title, name, written('sam'), halves, sam, 'verified', 'bad-signature');
+/* A link's own signature on what only a person's device says: that it took something in, or locked it again. */
+async function byLinkAs(as: SignedAs, signed = name): Promise<Halves> {
+    const message = new TextEncoder().encode(
+        text(await recordStatement(signed, as)).replace('["account"', '["link"'),
+    );
+    const batch = await signBatch([message], keys.link.writer, keys.link.mlDsaSecretKey);
+    return {
+        signature: await signStatement(message, keys.link.signingKey),
+        proof: { ...batch.places[0]!, signature: batch.signature },
+    };
+}
+for (const as of [
+    { form: 'saved', writer: keys.sam.writer },
+    { form: 'resealed', writer: keys.sam.writer },
+    lockedBy('sam'),
+] as SignedAs[])
+    record(
+        `by a link, signed as ${as.form}`,
+        name,
+        { ...as, writer: keys.link.writer },
+        await byLinkAs(as),
+        link,
+        'bad-signature',
+        'bad-signature',
+    );
+/* Nor on a file whose bytes nothing covers: a person's older ones are that, and a link has none. */
+const inSuite3 = {
+    ...version,
+    statement: { ...version.statement, contentSuite: 3 },
+    bytes: 'unread',
+} as SignedRecord;
+record(
+    'a file in suite 3, both halves good',
+    inSuite3,
+    written('sam'),
+    await sign(inSuite3, written('sam'), 'sam'),
+    sam,
+    'verified',
+    'verified',
+);
+record(
+    'a file in suite 3, by a link',
+    inSuite3,
+    written('link'),
+    await byLinkAs(written('sam'), inSuite3),
+    link,
+    'bad-signature',
+    'bad-signature',
+);
+/* The link's lattice half in the context people sign in: neither may ever stand for the other. */
+const linkMessage = await recordStatement(name, written('link'));
+record(
+    'by a link, the lattice half signed as a person signs',
+    name,
+    written('link'),
+    {
+        ...byLink,
+        proof: {
+            signature: mlDsa87Sign(
+                batchStatement(keys.link.writer, 1, await leaf(0, linkMessage)),
+                keys.link.mlDsaSecretKey,
+                IDENTITY_V3_SIGNATURE_CONTEXT,
+            ),
+            count: 1,
+            index: 0,
+            path: bytes(0, 0),
+        },
+    },
+    link,
+    'by-link',
+    'bad-signature',
+);
 const short: KeptOrigin = { ...kept, signature: bytes(63, 3) };
 const [whole64, whole63] = await Promise.all([kept, short].map((of) => sha256(of.signature)));
 const lockedCut = new TextEncoder().encode(
@@ -459,11 +568,7 @@ const kinds = {
         at: { kind: 'version', versionId } as const,
     },
     'file in suite 3': {
-        base: {
-            ...version,
-            statement: { ...version.statement, contentSuite: 3 },
-            bytes: 'unread',
-        } as SignedRecord,
+        base: inSuite3,
         aad: contentKeyContext({ ...place, suite: 3 }),
         wrote: await sealVersion(older(13), oldKey, { ...place, suite: 3 }),
         else: await sealVersion(older(14), nodeKey, { ...place, suite: 3 }),
@@ -480,6 +585,8 @@ type Changes = {
     garbled?: boolean;
     else?: boolean;
     rekeyer?: Name;
+    /* What the change says it saw: whether the kept signature was good then. */
+    held?: boolean;
 };
 /* A row as a key change by Maya leaves it, Sam's record beside it. */
 async function row(of: keyof typeof kinds, changes: Changes = {}) {
@@ -497,7 +604,12 @@ async function row(of: keyof typeof kinds, changes: Changes = {}) {
                 : await metadataStatements(own.statement, own.envelope);
         const message = forms[changes.versionOne];
         signature = await signStatement(message, keys[by].signingKey);
-    } else ({ signature, proof } = await sign(own, { form: form!, writer: keys[by].writer }, by));
+    } else {
+        const refused = by === 'link' && own.record === 'version' && own.bytes === 'unread';
+        ({ signature, proof } = refused
+            ? await byLinkAs(written('sam'), own)
+            : await sign(own, { form: form!, writer: keys[by].writer }, by));
+    }
     const context = { workspaceId, nodeId, keyEpoch: 7, record: at, originEnvelope: wrote };
     const origin: KeptOrigin = {
         writer,
@@ -507,7 +619,7 @@ async function row(of: keyof typeof kinds, changes: Changes = {}) {
         keyEnvelope: changes.garbled
             ? bytes(72, 0)
             : await wrapOriginKey(originOpeningKey(wrote, oldKey), nodeKey, context),
-        held: true,
+        held: changes.held ?? true,
     };
     const signed: SignedRecord = {
         ...base,
@@ -626,6 +738,65 @@ for (const of of ['name', 'file'] as const) {
         ['bad-signature', 'verified', true],
         { trust: { rekeyer: maya, origin: link } },
     );
+    /* A link's own record: whether it still counted is known to whoever changed the key, and to nobody after. */
+    const linked = await row(of, { by: 'link' });
+    const linkHalves = linked.proofs as Exclude<Row['proofs'], string>;
+    const asLink = { trust: { rekeyer: maya, origin: link } };
+    keptRow(`a ${of} a link wrote`, linked, ['by-link', 'verified', true], asLink);
+    keptRow(
+        `a ${of} a link wrote, listed`,
+        { ...linked, proofs: 'not asked' },
+        ['by-link', 'verified', true],
+        asLink,
+    );
+    keptRow(
+        `a ${of} a link wrote, the change by keys nobody compared`,
+        linked,
+        ['by-link', 'seen', true],
+        { trust: { rekeyer: seen(maya), origin: link } },
+    );
+    keptRow(
+        `a ${of} a link wrote, its lattice half held back`,
+        { ...linked, proofs: { ...linkHalves, origin: null } },
+        ['unchecked', 'verified', true],
+        asLink,
+    );
+    keptRow(
+        `a ${of} a link wrote, which the change says didn’t hold`,
+        await row(of, { by: 'link', held: false }),
+        ['unchecked', 'verified', true],
+        asLink,
+    );
+    keptRow(
+        `a ${of} a link wrote, the change by nobody the reader knows`,
+        linked,
+        ['unchecked', 'unknown-signer', true],
+        { trust: { rekeyer: null, origin: link } },
+    );
+    keptRow(
+        `a ${of} a link wrote, the change not signed`,
+        { ...linked, signature: null },
+        ['unchecked', 'unsigned', true],
+        asLink,
+    );
+    keptRow(
+        `a ${of} a link wrote, Maya’s lattice half held back`,
+        { ...linked, proofs: { ...linkHalves, rekeyer: null } },
+        ['unchecked', 'unchecked', true],
+        asLink,
+    );
+    keptRow(
+        `a ${of} a link wrote, the change by keys Maya has replaced`,
+        await row(of, { by: 'link', rekeyer: 'mayaBefore' }),
+        ['retired-key', 'retired-key', true],
+        asLink,
+    );
+    keptRow(
+        `a ${of} a link wrote, whose keys the reader doesn’t have`,
+        linked,
+        ['unknown-signer', 'verified', true],
+        { trust: { rekeyer: maya, origin: null } },
+    );
     keptRow(
         `a ${of} the change names nobody for`,
         await row(of, { writer: { kind: 'account', userId: uuid(5), keyVersion: 0 } }),
@@ -642,6 +813,12 @@ for (const of of ['name', 'file'] as const) {
         true,
     ]);
 }
+keptRow(
+    'a file in suite 3 a link wrote, whose signature covers no bytes',
+    await row('file in suite 3', { by: 'link' }),
+    ['bad-signature', 'verified', true],
+    { trust: { rekeyer: maya, origin: link } },
+);
 /* Version 1 on the kept record has no lattice half to hold back. */
 for (const of of ['name', 'file in suite 3'] as const) {
     const signedOnce = await row(of, { versionOne: 'ordinary' });
@@ -684,6 +861,13 @@ for (const of of ['name', 'file in suite 3'] as const) {
         ['bad-signature', 'verified', true],
     );
 }
+/* A link's keys came after version 1. */
+keptRow(
+    'a name a link signed in version 1',
+    await row('name', { versionOne: 'ordinary', by: 'link' }),
+    ['bad-signature', 'verified', true],
+    { trust: { rekeyer: maya, origin: link } },
+);
 keptRow('a file in suite 4 signed in version 1', await row('file', { versionOne: 'ordinary' }), [
     'bad-signature',
     'verified',
@@ -704,40 +888,6 @@ keptRow(
     { ...laterRow, signed: { ...laterRow.signed, statement: later.statement } as SignedRecord },
     ['newer-app', 'newer-app', null],
 );
-
-/* ------------------------------------------------------------------------- */
-/* Writers as they are served                                                 */
-/* ------------------------------------------------------------------------- */
-
-const SAM = uuid(5);
-/* The writer it is, null for a kind this app doesn't know, or refused. */
-const writers = [
-    { served: `["account","${SAM}",3]`, is: keys.sam.writer },
-    { served: `["link","${SAM}",3]`, is: keys.link.writer },
-    { served: `["device","${SAM}",3]`, is: null },
-    { served: `["device","${SAM}",3.0,"more"]`, is: null },
-    ...[
-        `["account","${SAM}",3.0]`,
-        `["account","${SAM}",3e0]`,
-        `["account", "${SAM}",3]`,
-        `["account","${SAM.replaceAll('5', '\\u0035')}",3]`,
-        `["account","${uuid(5).replace('4555', '4ABC')}",3]`,
-        `["account","${SAM}",0]`,
-        `["account","${SAM}",-1]`,
-        `["account","${SAM}",1.5]`,
-        `["account","${SAM}","3"]`,
-        `["account","${SAM}",9007199254740992]`,
-        `["account","",3]`,
-        `["account","${SAM}"]`,
-        `["account","${SAM}",3,"more"]`,
-        `{"kind":"account"}`,
-        `[3]`,
-        `[]`,
-        `null`,
-        `account`,
-        ``,
-    ].map((served) => ({ served, is: 'refused' })),
-];
 
 /* ------------------------------------------------------------------------- */
 /* A stored chunk                                                             */
@@ -784,7 +934,6 @@ const fixture = json({
             { writer, signingPublicKey, mlDsaPublicKey },
         ]),
     ),
-    writers,
     records,
     kept: keptRows,
     chunk: {

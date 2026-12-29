@@ -50,6 +50,7 @@ extension OfflineStore {
             root.appendingPathComponent("local/photos-out/upload-1/part-1"),
             root.appendingPathComponent(DiskJournal.path),
             root.appendingPathComponent(DiskRefusals.path),
+            root.appendingPathComponent(PreviewsAtSave.path + "/mark"),
             // Finder's downloads that were cut off, the drive's and a family's.
             root.appendingPathComponent("downloads/node-a/version-1/content.part"),
             root.appendingPathComponent("family-downloads/opened/family/workspace-a/node-a/version-1/content.part"),

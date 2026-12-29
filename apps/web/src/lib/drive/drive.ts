@@ -42,7 +42,13 @@ import {
 } from '@/lib/drive/trash-batch';
 import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
 import { sharedRefusal } from '@/lib/drive/shared-folder';
-import { folderKey, forgetConfirmed, listingAsked, withConfirmed } from '@/lib/drive/listing-cache';
+import {
+    folderKey,
+    forgetConfirmed,
+    listingAsked,
+    readBeside,
+    withConfirmed,
+} from '@/lib/drive/listing-cache';
 export { putListed } from '@/lib/drive/listing-cache';
 import { copyNames } from '@/lib/drive/free-name';
 import { createSpaceRegistry } from '@/lib/drive/space-registry';
@@ -149,6 +155,8 @@ export const refuseChange = spaces.refuseChange;
  */
 export const refusedIn = (workspaceId: string, own = driveClient.workspace?.workspaceId) =>
     workspaceId === own ? null : spaces.refuseUnlessTold(workspaceId);
+/* The same by a check of its family made now (lib/drive/transfers/held-files.ts). */
+export const refusedNow = spaces.refusedNow;
 /* Whether this person may share `node`, by its family's member list asked for now (always, outside a family). */
 export const mayShareNow = (node: Pick<DriveNode, 'workspaceId'>) =>
     spaces.mayShareNow(node.workspaceId);
@@ -257,6 +265,12 @@ export const folderQueryOptions = (folderId: string, workspaceId?: string | null
         staleTime: 15_000,
         retry: 1,
     });
+/*
+ * A folder by a request of its own, for what must not miss anything that is there by now (files about
+ * to go into it): the query's own fetch joins one already on its way, asked for who knows when.
+ */
+export const listFolderNow = (folderId: string, workspaceId?: string | null) =>
+    readBeside(folderId, async () => clientFor(workspaceId).listFolder(folderId));
 /*
  * The folder page's own list, and only it: drawn from the device's copy even before the feed
  * confirms it (DriveClient.localListing), which the page shows and takes no action on until it
@@ -564,19 +578,30 @@ export const outermost = (nodes: DriveNode[]) =>
         }
     });
 
+/*
+ * Whether this device knows an item to be in the Trash by now: itself, or with a folder above it, whose
+ * going doesn't show on what is in it. Asked before a file is read or sent long after it was picked.
+ */
+export function trashedNow({ id, workspaceId }: Pick<DriveNode, 'id' | 'workspaceId'>) {
+    const client = clientFor(workspaceId);
+    return [client.catalogued(id), ...client.ancestorsOf(id)].some((node) => node?.trashedAt);
+}
+
 /* A row's file as it is now, where the row may be from before a save made here (lib/drive/saved-here.ts). */
 export const fileNow = (node: DriveNode) =>
     asSaved(node, (asked) => clientFor(asked.workspaceId).nodeNow(asked));
 
 /*
  * Copies `nodes` into `destination`, each under a name free in that folder, and
- * refreshes the folders that changed. Reports items made so far.
+ * refreshes the folders that changed. Reports items made so far. `rowOf`: which
+ * version of each goes in, asked right before it does; as a rule the one there is now.
  */
 export async function copyInto(
     queryClient: QueryClient,
     nodes: DriveNode[],
     destination: DriveNode,
     onProgress?: (done: number) => void,
+    rowOf: (node: DriveNode) => Promise<DriveNode> = fileNow,
 ) {
     // A family folder this device may not write, or one a key change has not reached yet.
     const refused = refuseWrite(destination);
@@ -593,7 +618,7 @@ export async function copyInto(
         for (const [at, node] of nodes.entries()) {
             const before = done;
             await clientFor(destination.workspaceId).copyTree(
-                await fileNow(node),
+                await rowOf(node),
                 destination,
                 names[at]!,
                 (made) => {

@@ -27,8 +27,6 @@ pub(crate) struct MlDsa {
 }
 
 pub(crate) struct Ed25519 {
-    /// The size `ed25519_dalek` has in its types; the table's twin names it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub public_key: usize,
     pub signature: usize,
 }
@@ -102,6 +100,14 @@ pub(crate) const ADD_FILES_MAKER_RECORD: usize = sealed(4 * KEY_BYTES);
 #[cfg(test)]
 pub(crate) const ADD_FILES_DROP_KEY: usize = hybrid_seal(&ML_KEM_1024, KEY_BYTES + DIGEST_BYTES, 0);
 
+/// A link that lets people edit (drive/link_writer.rs): the maker's word for its keys, what shows the server that a
+/// visitor has them, and what is sealed of it and with what it wrote.
+#[cfg(test)]
+pub(crate) const LINK_WRITER_WORD: usize = IDENTITY_3_SIGNATURE;
+pub(crate) const LINK_WRITER_TICKET: usize = hybrid_signature(&ML_DSA_87);
+pub(crate) const LINK_WRITER_RECORD: usize = sealed(3 * KEY_BYTES);
+pub(crate) const LINK_WRITER_NAME: usize = sealed(SHORT_TEXT_BODY);
+
 /// A node's or a link's key under another key, and an origin's opening key.
 pub(crate) const KEY_ENVELOPE: usize = sealed(KEY_BYTES);
 /// A past key of a file under its present one, with the digests of two signed lists (drive/history.rs).
@@ -112,6 +118,12 @@ pub(crate) const VERSION_ENVELOPE: usize = sealed(VERSION_RECORD);
 /// What suite 4's seals: that, the sealed thumbnail's hash and the chunk's size.
 pub(crate) const VERSION_RECORD_4: usize = VERSION_RECORD + 32 + 4;
 pub(crate) const VERSION_ENVELOPE_4: usize = sealed(VERSION_RECORD_4);
+
+/// What a row keeps of a version 2 writer's signature (drive/record_signature.rs): its form and the key
+/// versions it names, then the Ed25519 half.
+pub(crate) const RECORD_SIGNATURE_2: usize = 12 + ED25519.signature;
+/// The same where a link signed: its id is in there too.
+pub(crate) const LINK_RECORD_SIGNATURE_2: usize = 12 + 16 + ED25519.signature;
 
 /// What a file's record says of its bytes (drive/photo.rs), before it is sealed: one length whatever it says.
 pub(crate) const PHOTO_BODY: usize = 131;
@@ -201,13 +213,20 @@ mod tests {
                     "makerRecord": ADD_FILES_MAKER_RECORD,
                     "dropKey": ADD_FILES_DROP_KEY,
                 },
+                "linkWriter": {
+                    "word": LINK_WRITER_WORD,
+                    "ticket": LINK_WRITER_TICKET,
+                    "record": LINK_WRITER_RECORD,
+                    "name": LINK_WRITER_NAME,
+                },
                 "keyEnvelope": KEY_ENVELOPE,
                 "historyEntry": HISTORY_ENTRY,
                 "versionEnvelope": { "1": KEY_ENVELOPE, "2": VERSION_ENVELOPE, "3": VERSION_ENVELOPE },
                 "versionEnvelopeV4": VERSION_ENVELOPE_4,
                 "photo": { "1": PHOTO_1 },
                 "linkNote": LINK_NOTE,
-                "writerSignature": { "1": ED25519.signature },
+                "writerSignature": { "1": ED25519.signature, "2": RECORD_SIGNATURE_2 },
+                "linkWriterSignature": LINK_RECORD_SIGNATURE_2,
             }),
             shared,
         );

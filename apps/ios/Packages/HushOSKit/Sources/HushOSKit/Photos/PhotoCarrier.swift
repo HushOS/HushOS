@@ -34,10 +34,18 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
 
     /* What iOS wants to hear once the app is through with all it had to say. Kept before the session is made, which may say all of it at once. */
     public final class Wake: Sendable {
-        private let done = Mutex<(@Sendable () -> Void)?>(nil)
+        // One for each time iOS wakes the app: the next may come while the last is still dealt with.
+        private let done = Mutex<[(woken: Date, through: @Sendable () -> Void)]>([])
         public init() {}
-        func put(_ its: @escaping @Sendable () -> Void) { done.withLock { $0 = its } }
-        func take() -> (@Sendable () -> Void)? { done.withLock { now in defer { now = nil }; return now } }
+        /* The carrier that is there already: iOS wakes one that was asleep, or that the app made before it heard why it was started. */
+        private let told = Mutex<(@Sendable () -> Void)?>(nil)
+        func tells(_ its: @escaping @Sendable () -> Void) { told.withLock { $0 = its } }
+        func put(_ its: @escaping @Sendable () -> Void) {
+            done.withLock { $0.append((Date(), its)) }
+            told.withLock { $0 }?()
+        }
+        var waits: Bool { done.withLock { !$0.isEmpty } }
+        func take() -> [(woken: Date, through: @Sendable () -> Void)] { done.withLock { now in defer { now = [] }; return now } }
     }
 
     private let root: URL
@@ -50,6 +58,15 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     private var rows: [String: Row] = [:]
     /* The tasks this process gave iOS and hasn't heard the end of: one that ended is no longer among iOS's own a moment before. */
     private var given: Set<String> = []
+    /* The turns an earlier process gave to iOS. The next parts of a large video go as the same upload, and iOS never had those. */
+    private var earlier: Set<UUID> = []
+    /* Until then iOS may still have to say that parts of those are there, and none of them is given to it again. */
+    private var quietUntil: Date?
+    private let quiet: TimeInterval
+    /* Those that were to go to iOS again meanwhile, and after how long. */
+    private var deferred: [String: TimeInterval] = [:]
+    /* This version isn't served any more: nobody is asked for addresses until that is over. */
+    private let outdated: @Sendable () -> Bool
     /* The turns asked for new addresses right now. */
     private var asking: Set<UUID> = []
     /* The person's word on mobile data, once it was said to this process (`use`). */
@@ -91,12 +108,17 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
         // It isn't left to iOS to wait for the night: whether anything may go is decided before it is given (`backupHeld`).
         configuration.isDiscretionary = false
         self.init(root: Unbacked.folder(Unbacked.local.appendingPathComponent("photos-out", isDirectory: true)), configuration: configuration,
-                  signedIn: { SharedKeychain.sessionInUse?.tag }, wake: Self.appWake, addresses: addresses)
+                  signedIn: { SharedKeychain.sessionInUse?.tag }, wake: Self.appWake, quiet: 5, outdated: { SharedKeychain.sessionInUse.map { AppUpdate.owed($0.origin) } ?? false }, addresses: addresses)
     }
 
-    init(root: URL, configuration: URLSessionConfiguration, signedIn: @escaping @Sendable () -> String?, wake: Wake = Wake(), addresses: @escaping Addresses) {
-        (self.root, self.signedIn, self.wake, self.addresses) = (root, signedIn, wake, addresses)
+    /* `quiet`: how many seconds iOS has after a start to say what it sent meanwhile. Started for just that, it says when it is through (`allHeard`). */
+    init(root: URL, configuration: URLSessionConfiguration, signedIn: @escaping @Sendable () -> String?, wake: Wake = Wake(), quiet: TimeInterval = 0, outdated: @escaping @Sendable () -> Bool = { false },
+         addresses: @escaping Addresses) {
+        (self.root, self.signedIn, self.wake, self.outdated, self.addresses) = (root, signedIn, wake, outdated, addresses)
+        self.quiet = quiet
         relay.owner = self
+        wake.tells { [weak self] in self?.hush(woken: true) }
+        hush(woken: wake.waits)
         session = URLSession(configuration: configuration, delegate: relay, delegateQueue: nil)
         lock.withLock { _ = read() }
     }
@@ -118,6 +140,7 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
             do {
                 let row = try JSONDecoder().decode(Row.self, from: Data(contentsOf: Self.list(directory(for: id))))
                 rows[id] = row
+                earlier.insert(row.turn)
                 // It couldn't be read, or written, as the person said it.
                 if row.mobileData != may, mayUseMobileData != nil || !may { allow(id, may) }
             } catch CocoaError.fileReadNoSuchFile { ungiven.append(id) } catch is DecodingError { ungiven.append(id) } catch { unread.append(id) }
@@ -148,6 +171,7 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
             let row = Row(session: tag, space: space, mobileData: mobileData && mayUseMobileData != false, turn: UUID(), urls: urls)
             try write(row, uploadId)
             rows[uploadId] = row
+            deferred[uploadId] = nil
             // Or the next start, which nobody has told yet, would take it back.
             if row.mobileData { say(mobileData: true) }
         }
@@ -168,15 +192,19 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
         }
     }
 
-    public func forget(_ uploadId: String) async {
+    public func forget(_ uploadIds: [String]) async {
+        if uploadIds.isEmpty { return }
         lock.withLock {
-            if let row = rows.removeValue(forKey: uploadId) { unanswered[row.turn] = nil }
-            // Or `read` takes it up again while its tasks are stopped.
-            try? FileManager.default.removeItem(at: Self.list(directory(for: uploadId)))
+            for id in uploadIds {
+                if let row = rows.removeValue(forKey: id) { (unanswered[row.turn], deferred[id]) = (nil, nil) }
+                // Or `read` takes it up again while its tasks are stopped.
+                try? FileManager.default.removeItem(at: Self.list(directory(for: id)))
+            }
         }
-        await cancel { $0.upload == uploadId }
+        let all = Set(uploadIds)
+        await cancel { all.contains($0.upload) }
         // Given anew while the old tasks were stopped, it has files of its own there.
-        lock.withLock { if rows[uploadId] == nil { try? FileManager.default.removeItem(at: directory(for: uploadId)) } }
+        lock.withLock { for id in uploadIds where rows[id] == nil { try? FileManager.default.removeItem(at: directory(for: id)) } }
     }
 
     /* The person's setting, for everything it has, and for the next start: what may no longer go over mobile data stops at once, and goes on over Wi-Fi. */
@@ -192,7 +220,8 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
             return changed
         }
         await stopOthers()
-        for id in changed { await send(id) }
+        let running = await running()
+        for id in changed { await send(id, running) }
     }
 
     /* With the lock held. */
@@ -237,7 +266,7 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
         await stopOthers()
     }
     private func letGo(where goes: (Row) -> Bool) async {
-        for id in lock.withLock({ rows.filter { goes($0.value) }.map(\.key) }) { await forget(id) }
+        await forget(lock.withLock { rows.filter { goes($0.value) }.map(\.key) })
     }
 
     /* iOS woke the app for this session. `done` tells it that the app is through: once all it had to say was heard, and `whenHeard`. */
@@ -246,12 +275,33 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
         // Made here, it takes up its session, and hears what iOS has to say.
         _ = shared
     }
-    /* What the app does with what was sent, before iOS puts it to sleep again. */
-    public var whenHeard: (@Sendable () async -> Void)? {
+    /* What the app does with what was sent, before iOS puts it to sleep again: it has to be back by `until`. */
+    public var whenHeard: (@Sendable (_ until: Date) async -> Void)? {
         get { lock.withLock { heard } }
         set { lock.withLock { heard = newValue } }
     }
-    private var heard: (@Sendable () async -> Void)?
+    private var heard: (@Sendable (Date) async -> Void)?
+
+    /* iOS has something to say first, and more of it where that is what it woke the app for. */
+    private func hush(woken: Bool) {
+        if quiet == 0 { return }
+        let time = woken ? 6 * quiet : quiet
+        lock.withLock { quietUntil = now().addingTimeInterval(time) }
+        // Nobody else may ask for them: behind the app's lock no pass begins.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(time))
+            await self?.goOn()
+        }
+    }
+    /* What had to wait for iOS's word goes now, if it still has to. iOS is asked once what it has, for all of them. */
+    private func goOn(until end: Date = .distantFuture) async {
+        let some = lock.withLock { deferred }
+        if some.isEmpty { return }
+        let running = await running()
+        for (id, delay) in some where Date() < end { await send(id, running, after: delay) }
+    }
+
+    private struct UpdateOwed: Error {}
 
     // MARK: - Sending
 
@@ -267,7 +317,7 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     }
 
     private func cancel(_ which: (Name) -> Bool) async {
-        let all = await session.allTasks
+        let all = await tasks()
         whileListed()
         for task in all { if let name = Name(task.taskDescription), which(name) { task.cancel() } }
     }
@@ -277,18 +327,32 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     /* A test's own: this process never knew of any. */
     func forgetRows() { lock.withLock { (rows, given) = ([:], []) } }
 
+    /* A test's own: how often iOS was asked what it has. */
+    let asked = Mutex(0)
+
     /* What iOS has of it. */
     func named() async -> [String] { await session.allTasks.compactMap(\.taskDescription) }
+    private func tasks() async -> [URLSessionTask] {
+        asked.withLock { $0 += 1 }
+        return await session.allTasks
+    }
     private func running() async -> Set<String> {
-        Set(await session.allTasks.filter { $0.state != .completed && $0.state != .canceling }.compactMap(\.taskDescription))
+        Set(await tasks().filter { $0.state != .completed && $0.state != .canceling }.compactMap(\.taskDescription))
     }
 
     /* Gives iOS every part of it that is neither there nor on its way. */
     private func send(_ id: String, _ known: Set<String>? = nil, after delay: TimeInterval = 0) async {
+        let waits = lock.withLock { () -> Bool in
+            guard let row = rows[id], !row.lost, row.session == signedIn(), earlier.contains(row.turn), let quietUntil, now() < quietUntil else { return false }
+            deferred[id] = max(deferred[id] ?? 0, delay)
+            return true
+        }
+        if waits { return }
         let running = if let known { known } else { await running() }
         let moved = lock.withLock { () -> Bool in
             // Of a session that isn't the one in use now, nothing goes out: it waits, or `endOthers` lets go of it. What went out of it before stops.
             guard let row = rows[id], !row.lost, row.session == signedIn() else { return rows[id] != nil }
+            deferred[id] = nil
             for part in row.missing where !row.expired.contains(part) {
                 let name = Name(id, row.turn, part).text, file = directory(for: id).appendingPathComponent("part-\(part)")
                 if running.contains(name) || given.contains(name) { continue }
@@ -309,9 +373,12 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
             }
             let moved = row.session != signedIn()
             guard !row.expired.isEmpty, unanswered[row.turn].map({ now() >= $0.until }) ?? true, asking.insert(row.turn).inserted else { return moved }
-            renewals = Task { [renewals] in
-                await renewals?.value
-                await renew(id, row, row.expired.sorted())
+            // iOS has these parts already: they go on behind the app's lock, and after the pass that gave them.
+            renewals = BackupTurn.$current.withValue(nil) {
+                Task { [renewals] in
+                    await renewals?.value
+                    await renew(id, row, row.expired.sorted())
+                }
             }
             return moved
         }
@@ -323,7 +390,10 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
         guard lock.withLock({ if rows[id]?.turn == its.turn { return true } else { asking.remove(its.turn); return false } }) else { return }
         var fresh: [Int: String]?, gone = false
         // Without an answer they wait: for the next time the app is awake, and asks what became of them.
-        do { fresh = try await addresses(id, its.space, parts, its.session) } catch is UploadOver { gone = true } catch {}
+        do {
+            if outdated() { throw UpdateOwed() }
+            fresh = try await addresses(id, its.space, parts, its.session)
+        } catch is UploadOver { gone = true } catch {}
         let mine = lock.withLock {
             // Let go of meanwhile, or given anew: the answer isn't about those parts.
             guard rows[id]?.turn == its.turn else { return false }
@@ -346,9 +416,9 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
 
     func finished(_ description: String?, from url: String?, status: Int, etag: String?, error: (any Error)?) async {
         guard let name = Name(description) else { return }
-        // The app may be awake for this alone, and hear of it here first.
+        // The app may be awake for this alone, and hear of it here first. Of one that was stopped it knew: its others were stopped with it.
         let its = lock.withLock { rows[name.upload]?.session }
-        if its == nil || its != signedIn() { await stopOthers() }
+        if (error as? URLError)?.code != .cancelled, its == nil || its != signedIn() { await stopOthers() }
         // One pause for every upload would hold up those whose parts do land.
         let next = lock.withLock { () -> TimeInterval? in
             given.remove(name.text)
@@ -378,16 +448,36 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
             return if case .again(let delay) = next { delay } else { 0 }
         }
         if let next { await send(name.upload, after: next) }
+        await lastSent()
     }
 
-    /* How long iOS is kept waiting for new addresses: it gives the app about half a minute. */
+    /*
+     * Nothing is on its way any more, and iOS didn't wake the app to say so, since it was still running. It never will: it has
+     * nothing left to send, and the next wave would wait for the person. Not awaited, for what comes next is heard in turn.
+     */
+    private func lastSent() async {
+        guard lock.withLock({ given.isEmpty && !rows.isEmpty && heard != nil }), !wake.waits, await running().isEmpty else { return }
+        let end = Date().addingTimeInterval(limit), heard = whenHeard
+        Task { await heard?(end) }
+    }
+
+    /*
+     * How long iOS is kept waiting in all, from when it woke the app, and from the first time where it woke it again meanwhile: it
+     * gives about half a minute, for what it has to say, the parts that go again, their new addresses and `whenHeard`. New addresses
+     * may take `patience` of that.
+     */
+    var limit: TimeInterval = 25
     var patience: TimeInterval = 10
 
     func allHeard() async {
-        let end = Date().addingTimeInterval(patience)
-        while lock.withLock({ !asking.isEmpty }), Date() < end { try? await Task.sleep(for: .milliseconds(50)) }
-        await whenHeard?()
-        wake.take()?()
+        lock.withLock { quietUntil = nil }
+        let wakes = wake.take()
+        let end = (wakes.map(\.woken).min() ?? Date()).addingTimeInterval(limit)
+        await goOn(until: end)
+        let answered = min(end, Date().addingTimeInterval(patience))
+        while lock.withLock({ !asking.isEmpty }), Date() < answered { try? await Task.sleep(for: .milliseconds(50)) }
+        await whenHeard?(end)
+        for its in wakes { its.through() }
     }
 
     /* With the lock held. A note that can't be written costs at worst a part that is sent twice. */

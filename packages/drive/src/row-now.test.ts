@@ -31,6 +31,7 @@ import { minted, type Account } from '../test/fixtures';
 import { DriveApiError, type DriveApi, type NodeView } from './api';
 import { createDriveClient, versionEnvelopeOf, type DriveNode, type Rpc } from './client';
 import { createDownloadManager } from './downloads';
+import { createReach } from './reach';
 import { MAX_FOLDER_BATCH } from './protocol';
 import { checkedAsShown, fromRowNow } from './row-now';
 import * as server from './server';
@@ -298,8 +299,8 @@ async function browser(asking: (what: string, input?: unknown) => unknown = () =
         changes: (_: string, since: number) =>
             asked('changes', () => server.changes(me, ws, since)),
         kept: () => asked('kept', () => server.kept(me, ws)),
-        history: (_: string, id: string, after?: string) =>
-            asked('versions', () => server.listHistory(me, ws, id, after)),
+        history: (_: string, id: string, after?: string, once?: boolean) =>
+            asked('versions', () => server.listHistory(me, ws, id, after, false, once)),
         restoreVersions: (_: string, files: server.RestoreVersionWire[]) =>
             asked('restore version', () => server.restoreVersions(me, ws, files)),
         allocateEpochs: (_: string, count: number) =>
@@ -329,6 +330,7 @@ async function browser(asking: (what: string, input?: unknown) => unknown = () =
     const client = createDriveClient(call as unknown as Rpc, api, { signers: async () => trusted });
     await client.open(me);
     const downloads = createDownloadManager({
+        reach: createReach({ ask: async () => true }),
         rpc: call as unknown as Rpc,
         api,
         openSink: async () => ({

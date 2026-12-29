@@ -1,0 +1,688 @@
+import { readdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { API, SignatureKind, SymbolFlags, type Type } from 'typescript/unstable/sync';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import linkCases from '../../../crates/hushos-core/fixtures/link-writer-cases.json';
+import {
+    linkKeysDigest,
+    linkWordStatement,
+    linkWritingKeys,
+    openFamilyLinkRecord,
+    openLinkWriterRecord,
+    openWriterName,
+    sealFamilyLinkRecord,
+    sealLinkWriterRecord,
+    sealWriterName,
+    signLinkTicket,
+    signLinkWord,
+    verifyLinkTicket,
+    vouchedByFamily,
+    vouchedByMaker,
+} from './drive/link-writer';
+import { familyCase, filled } from './drive/link-writer-testkit';
+import { asOf, bytes, cases, keptOf, proofOf, recordOf, trusted } from './drive/files-v4-testkit';
+import { halfId } from './drive/record-signature';
+import {
+    keptIntegrity,
+    recordIntegrity,
+    recordStatement,
+    wholeIntegrity,
+} from './drive/signed-records';
+import {
+    carryShares,
+    checkRecordAsGrantee,
+    granteeKeysDigest,
+    linkGrantee,
+    markAfterRead,
+    readFamilyShares,
+    repairFamilyShares,
+    replaceFamilyShares,
+    rostersOnChain,
+    shareRecordDigest,
+    signShareRecord,
+    verifyFamilyShares,
+    verifyShareRecord,
+    writeFamilyShares,
+    type RecordVerdict,
+    type VerifiedFamilyShares,
+} from './groups/family-shares';
+import type { AcceptedRosters } from './groups/group-trust';
+import { acceptedTo, AREA, history, NODE, person, type Person } from './groups/group-testkit';
+import type { Roster } from './groups/groups';
+import { signIdentity, verifyIdentitySignature } from './primitives/identity-signatures';
+import { decode, encode } from './primitives/keys';
+import { mlDsaKeypair } from './primitives/pq';
+import { mlDsa87Keypair } from './primitives/pq-v3';
+import { changedWhileAsked } from './primitives/reused-buffer-testkit';
+import { batchRoot, batchTree, signBatch, verifyBatch } from './primitives/signature-batch';
+import {
+    digest,
+    signHybrid,
+    signStatement,
+    verifyHybrid,
+    verifyStatement,
+    withSigningKeys,
+} from './primitives/signatures';
+import { signHybridV3, verifyHybridV3 } from './primitives/signatures-v3';
+
+/*
+ * What an async function was asked is what it was handed when it was called. Whoever calls may use its
+ * buffers and objects again while the answer is awaited, so a function that reads one after its first
+ * await may check one thing and answer about another. Each exported one is run here with everything it was
+ * handed changed as it first waits (changedWhileAsked), and has to answer as if nothing had been.
+ *
+ * A new one belongs in the table: the last test here fails until it is.
+ */
+type Asked = () => Promise<void>;
+/* `read`: what counts of an answer. It has to be a yes: a refusal would be the same whatever was changed. */
+async function ask<Inputs extends unknown[], T>(
+    run: (...inputs: Inputs) => Promise<T>,
+    inputs: Inputs,
+    read: (answer: T) => unknown = (answer) => answer,
+) {
+    const calm = await read(await sameRandom(() => run(...inputs)));
+    expect(calm).toBeTruthy();
+    const asked = await sameRandom(() => changedWhileAsked(inputs, run));
+    expect(await read(asked)).toEqual(calm);
+}
+/* An ML-DSA signature has random bytes in it: the same ones each time, so that two over the same are the same. */
+async function sameRandom<T>(run: () => Promise<T>) {
+    let next = 0;
+    const spy = vi.spyOn(crypto, 'getRandomValues').mockImplementation((into) => {
+        const { buffer, byteOffset, byteLength } = into as Uint8Array;
+        for (let at = 0; at < byteLength; at++)
+            new Uint8Array(buffer, byteOffset)[at] = next++ & 0xff;
+        return into;
+    });
+    try {
+        return await run();
+    } finally {
+        spy.mockRestore();
+    }
+}
+
+const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+const uuid = (digit: number) => `0190a8c0-${`${digit}`.repeat(4)}-4111-8111-111111111111`;
+const at = { workspaceId: uuid(1), linkId: uuid(2), generation: 2 };
+const [message, secret, challenge] = [random(90), random(32), random(32)];
+
+let link: Awaited<ReturnType<typeof linkWritingKeys>>;
+/* An identity of either version. */
+let signers: {
+    signer: Person['signer'];
+    keys: { signingPublicKey: Uint8Array; mlDsaPublicKey: Uint8Array };
+}[];
+let maker: Person;
+let friend: Person;
+let leaver: Person;
+let chain: AcceptedRosters;
+let rosters: Map<number, Roster>;
+beforeAll(async () => {
+    [maker, friend, leaver] = [await person(1), await person(3), await person(4)];
+    link = await linkWritingKeys(random(32), random(32), at);
+    signers = [mlDsaKeypair(random(32)), mlDsa87Keypair(random(32))].map((lattice) => ({
+        signer: { signingKey: maker.signer.signingKey, mlDsaSecretKey: lattice.secretKey },
+        keys: {
+            signingPublicKey: decode(maker.served.signingPublicKey),
+            mlDsaPublicKey: lattice.publicKey,
+        },
+    }));
+    const family = await history('family', { format: 3 });
+    family.policies = [{ name: 'sharing', value: 'everyone' }];
+    for (let version = 1; version <= 2; version++)
+        await family.roster(maker, [maker.entry(['billing', 'members'])]);
+    chain = await acceptedTo(family, 2, [maker]);
+    rosters = await rostersOnChain(chain, served(family));
+});
+const served = (of: Awaited<ReturnType<typeof history>>) =>
+    of.rosters.map((roster) => encode(roster.statement));
+const publicKeys = () => ({
+    signingPublicKey: link.signingPublicKey,
+    mlDsaPublicKey: link.mlDsaPublicKey,
+});
+
+/* What the maker of a link in My files says, on version 3. */
+const word = { ...at, nodeId: uuid(4), keyEpoch: 9, granterUserId: uuid(3), granterKeyVersion: 3 };
+const spoken = async () => ({
+    word,
+    keys: publicKeys(),
+    signature: await signLinkWord(word, link, signers[1]!.signer),
+});
+const byMaker = () => ({
+    current: {
+        writer: { kind: 'account' as const, userId: uuid(3), keyVersion: 3 },
+        ...signers[1]!.keys,
+    },
+    retired: [],
+});
+const makersContext = { ...at, userId: uuid(3), nodeId: uuid(4) };
+const makersRecord = () => ({ secret: random(32), token: random(32), fromPassword: random(32) });
+const familysLink = () => familyCase(linkCases.family.base, { name: '', opens: true });
+const nameContext = { ...at, nodeId: uuid(4), versionId: uuid(5), objectId: uuid(6) };
+
+/* A share, and a link that edits, from the family's folder. */
+const friendsKeys = () => ({
+    encryptionPublicKey: decode(friend.served.encryptionPublicKey, 32),
+    kemPublicKey: friend.kemPublicKey,
+});
+const said = async () => ({
+    workspaceId: AREA,
+    nodeId: NODE,
+    grantee: friend.userId,
+    granteeKeyDigest: await granteeKeysDigest(friendsKeys()),
+    role: 'viewer' as const,
+    granterUserId: maker.userId,
+});
+const share = async () => signShareRecord(chain, await said(), maker.signer, maker.mlDsaPublicKey);
+const linkKeys = 'a'.repeat(42) + 'A';
+const linkRecord = async () =>
+    signShareRecord(
+        chain,
+        {
+            ...(await said()),
+            grantee: linkGrantee(at.linkId),
+            granteeKeyDigest: linkKeys,
+            role: 'editor',
+        },
+        maker.signer,
+        maker.mlDsaPublicKey,
+    );
+const onList = async (record: { statement: string }, grantee: string) => ({
+    digest: await shareRecordDigest(decode(record.statement)),
+    nodeId: NODE,
+    grantee,
+});
+const writer = () => ({
+    chain,
+    workspaceId: AREA,
+    writerUserId: maker.userId,
+    signer: maker.signer,
+    signerMlDsaPublicKey: maker.mlDsaPublicKey,
+});
+/* What a device keeps that saw `list`, as document 1, under the member list before the present one too. */
+const markOf = (list: VerifiedFamilyShares) => {
+    const seen = { ...list, documentVersion: 1 };
+    return markAfterRead(markAfterRead(null, rosters.get(1)!, seen), chain.roster, seen);
+};
+const listWith = async (entries: Awaited<ReturnType<typeof onList>>[]) =>
+    writeFamilyShares({ ...writer(), current: null, entries });
+
+/* One of the shared cases with every half there and good. */
+const record = () => {
+    const {
+        signed,
+        as,
+        signature,
+        proof,
+        trusted: by,
+    } = cases.records.find((one) => one.name === 'a file, both halves good')!;
+    return [recordOf(signed), asOf(as), bytes(signature), proofOf(proof), trusted(by)] as const;
+};
+const kept = (name: string) => keptOf(cases.kept.find((one) => one.name === name)!);
+const signedBy = { kind: 'account' as const, userId: uuid(3), keyVersion: 3 };
+const batch = () => [message, random(40), random(50)];
+
+const TABLE: Record<string, Record<string, Asked>> = {
+    'primitives/signatures': {
+        digest: () => ask(digest, [message]),
+        signStatement: () => ask(signStatement, [message, signers[0]!.signer.signingKey]),
+        verifyStatement: async () => {
+            const { signer, keys } = signers[0]!;
+            const signature = await signStatement(message, signer.signingKey);
+            await ask(verifyStatement, [message, signature, keys.signingPublicKey]);
+        },
+        signHybrid: () => ask(signHybrid, [message, signers[0]!.signer]),
+        verifyHybrid: async () => {
+            const { signer, keys } = signers[0]!;
+            await ask(verifyHybrid, [message, await signHybrid(message, signer), keys]);
+        },
+        withSigningKeys: () =>
+            ask(
+                (keys: Person['signer']) =>
+                    withSigningKeys(keys, async (own) => {
+                        await digest(message);
+                        return encode(own.signingKey) + encode(own.mlDsaSecretKey);
+                    }),
+                [signers[0]!.signer],
+            ),
+    },
+    'primitives/signatures-v3': {
+        signHybridV3: () => ask(signHybridV3, [message, signers[1]!.signer]),
+        verifyHybridV3: async () => {
+            const { signer, keys } = signers[1]!;
+            await ask(verifyHybridV3, [message, await signHybridV3(message, signer), keys]);
+        },
+    },
+    'primitives/identity-signatures': {
+        signIdentity: async () => {
+            for (const { signer } of signers) await ask(signIdentity, [message, signer]);
+        },
+        verifyIdentitySignature: async () => {
+            for (const { signer, keys } of signers) {
+                const signature = await signIdentity(message, signer);
+                await ask(verifyIdentitySignature, [message, signature, keys]);
+            }
+        },
+    },
+    'primitives/signature-batch': {
+        batchTree: () => ask(batchTree, [batch()]),
+        batchRoot: async () => {
+            const { places } = await batchTree(batch());
+            await ask(batchRoot, [message, places[0]!]);
+        },
+        signBatch: () => ask(signBatch, [batch(), signedBy, signers[1]!.signer.mlDsaSecretKey]),
+        verifyBatch: async () => {
+            const { signer, keys } = signers[1]!;
+            const { signature, places } = await signBatch(batch(), signedBy, signer.mlDsaSecretKey);
+            const proof = { ...places[0]!, signature };
+            await ask(verifyBatch, [message, proof, signedBy, keys.mlDsaPublicKey]);
+        },
+    },
+    'drive/record-signature': {
+        halfId: () => ask(halfId, [new Uint8Array(64).fill(7)], encode),
+    },
+    'drive/signed-records': {
+        recordStatement: async () => {
+            await ask(recordStatement, [record()[0], record()[1]]);
+            const [{ signed, writer: by, origin }] = kept('a name, everything good');
+            await ask(recordStatement, [signed, { form: 'rekeyed', writer: by, origin }]);
+        },
+        recordIntegrity: async () => {
+            const [signed, as, signature, , by] = record();
+            const inputs = [signed, as, signature, by] as Parameters<typeof recordIntegrity>;
+            await ask(recordIntegrity, inputs, (verdict) => verdict === 'verified');
+        },
+        wholeIntegrity: () =>
+            ask(wholeIntegrity, [...record()], (verdict) => verdict === 'verified'),
+        keptIntegrity: async () => {
+            for (const name of [
+                'a name, everything good',
+                'a file, everything good',
+                'a name, signed in version 1',
+            ])
+                await ask(
+                    keptIntegrity,
+                    [...kept(name)],
+                    ({ origin, rekeyer }) => origin === 'verified' && rekeyer === 'verified',
+                );
+        },
+    },
+    'drive/link-writer': {
+        linkWritingKeys: () => ask(linkWritingKeys, [secret, random(32), at]),
+        linkKeysDigest: () => ask(linkKeysDigest, [publicKeys(), at]),
+        linkWordStatement: () => ask(linkWordStatement, [word, publicKeys()]),
+        signLinkWord: () => ask(signLinkWord, [word, publicKeys(), signers[1]!.signer]),
+        vouchedByMaker: async () => ask(vouchedByMaker, [await spoken(), byMaker()]),
+        vouchedByFamily: async () => {
+            const verdict: RecordVerdict = {
+                ok: true,
+                digest: '',
+                record: {
+                    ...(await said()),
+                    groupId: uuid(7),
+                    workspaceId: at.workspaceId,
+                    grantee: linkGrantee(at.linkId),
+                    granteeKeyDigest: await linkKeysDigest(link, at),
+                    role: 'editor',
+                    granterKeyVersion: 1,
+                    rosterVersion: 1,
+                },
+            };
+            const ended = { listed: false, lastKeyEpoch: 4 } as const;
+            await ask(vouchedByFamily, [{ at, keys: publicKeys() }, verdict, ended]);
+        },
+        signLinkTicket: () => ask(signLinkTicket, [link, at, challenge]),
+        verifyLinkTicket: async () => {
+            const ticket = await signLinkTicket(link, at, challenge);
+            await ask(verifyLinkTicket, [publicKeys(), at, challenge, ticket]);
+        },
+        sealLinkWriterRecord: () =>
+            ask(sealLinkWriterRecord, [makersRecord(), secret, makersContext], (sealed) =>
+                openLinkWriterRecord(sealed, secret, makersContext),
+            ),
+        openLinkWriterRecord: async () => {
+            const sealed = await sealLinkWriterRecord(makersRecord(), secret, makersContext);
+            await ask(openLinkWriterRecord, [sealed, secret, makersContext]);
+        },
+        sealFamilyLinkRecord: async () => {
+            const { sealed, contents, vouching } = await familysLink();
+            const areaKey = filled(sealed.areaKey);
+            await ask(sealFamilyLinkRecord, [contents, areaKey, sealed], (envelope) =>
+                openFamilyLinkRecord(envelope, areaKey, sealed, vouching),
+            );
+        },
+        openFamilyLinkRecord: async () => {
+            const { sealed, contents, vouching } = await familysLink();
+            const areaKey = filled(sealed.areaKey);
+            const envelope = await sealFamilyLinkRecord(contents, areaKey, sealed);
+            await ask(openFamilyLinkRecord, [envelope, areaKey, sealed, vouching]);
+        },
+        sealWriterName: () =>
+            ask(sealWriterName, ['Erik', secret, nameContext], (sealed) =>
+                openWriterName(sealed, secret, nameContext),
+            ),
+        openWriterName: async () => {
+            const sealed = await sealWriterName('Erik', secret, nameContext);
+            await ask(openWriterName, [sealed, secret, nameContext]);
+        },
+    },
+    'groups/family-shares': {
+        granteeKeysDigest: () => ask(granteeKeysDigest, [friendsKeys()]),
+        shareRecordDigest: () => ask(shareRecordDigest, [message]),
+        signShareRecord: async () =>
+            ask(signShareRecord, [chain, await said(), maker.signer, maker.mlDsaPublicKey]),
+        rostersOnChain: async () => {
+            const family = await history('family', { format: 3 });
+            for (let version = 1; version <= 3; version++)
+                await family.roster(maker, [maker.entry(['billing', 'members'])]);
+            const head = await acceptedTo(family, 3, [maker]);
+            await ask(rostersOnChain, [head, served(family)], (found) => {
+                expect(found.size).toBe(3);
+                return found;
+            });
+        },
+        verifyShareRecord: async () => {
+            const expected = { workspaceId: AREA, nodeId: NODE };
+            for (const [signed, expect] of [
+                [
+                    await share(),
+                    { ...expected, grantee: friend.userId, granteeKeys: friendsKeys() },
+                ],
+                [
+                    await linkRecord(),
+                    {
+                        ...expected,
+                        grantee: linkGrantee(at.linkId),
+                        granteeKeys: null,
+                        linkKeys,
+                    },
+                ],
+            ] as const)
+                await ask(
+                    verifyShareRecord,
+                    [{ chain, rosters, signed, expect }],
+                    (verdict) => verdict.ok && verdict,
+                );
+        },
+        checkRecordAsGrantee: async () => {
+            const sharer = {
+                userId: maker.userId,
+                signingPublicKey: decode(maker.served.signingPublicKey, 32),
+                mlDsaPublicKey: maker.mlDsaPublicKey,
+            };
+            await ask(checkRecordAsGrantee, [
+                {
+                    signed: await share(),
+                    sharer,
+                    workspaceId: AREA,
+                    nodeId: NODE,
+                    granteeUserId: friend.userId,
+                    granteeKeys: [
+                        { encryptionPublicKey: random(32), kemPublicKey: friend.kemPublicKey },
+                        friendsKeys(),
+                    ],
+                },
+            ]);
+        },
+        writeFamilyShares: async () => {
+            const { verified } = await listWith([]);
+            const entries = [await onList(await share(), friend.userId)];
+            const current = { ...verified, documentVersion: 5 };
+            await ask(writeFamilyShares, [{ ...writer(), current, entries }]);
+        },
+        verifyFamilyShares: async () => {
+            const { document } = await listWith([await onList(await share(), friend.userId)]);
+            await ask(verifyFamilyShares, [
+                { chain, rosters, workspaceId: AREA, document, documentVersion: 7 },
+            ]);
+        },
+        readFamilyShares: async () => {
+            const { document } = await listWith([]);
+            await ask(
+                readFamilyShares,
+                [{ chain, rosters, workspaceId: AREA, document, documentVersion: 7 }],
+                (list) => list !== 'unreadable' && list,
+            );
+        },
+        replaceFamilyShares: async () => {
+            const { verified } = await listWith([]);
+            const mark = markOf(verified);
+            // The first names the served envelope as what it follows, the second the newest in the mark.
+            for (const version of [5, 1])
+                await ask(replaceFamilyShares, [
+                    { ...writer(), mark, served: { version, envelope: message } },
+                ]);
+        },
+        repairFamilyShares: async () => {
+            const entry = await onList(await share(), friend.userId);
+            const first = (await listWith([entry])).verified;
+            const mark = markOf(first);
+            // The second version of a list that isn't the one this device saw.
+            const other = (await listWith([])).verified;
+            const next = await writeFamilyShares({ ...writer(), current: other, entries: [entry] });
+            const rival = { ...next.verified, documentVersion: 2 };
+            const live = new Set([entry.digest]);
+            await ask(
+                repairFamilyShares,
+                [{ ...writer(), served: rival, mark, live, ended: [] }],
+                (repaired) => repaired && repaired.verified.list.entries.length === 1 && repaired,
+            );
+        },
+        carryShares: async () => {
+            const [shared, edits] = [await share(), await linkRecord()];
+            const { verified: list } = await listWith([
+                await onList(shared, friend.userId),
+                await onList(edits, linkGrantee(at.linkId)),
+            ]);
+            const items = [
+                {
+                    id: 'a link',
+                    nodeId: NODE,
+                    grantee: linkGrantee(at.linkId),
+                    granteeKeys: null,
+                    linkKeys,
+                    record: edits,
+                },
+                {
+                    id: 'a share',
+                    nodeId: NODE,
+                    grantee: friend.userId,
+                    granteeKeys: friendsKeys(),
+                    record: shared,
+                },
+            ];
+            await ask(
+                carryShares,
+                [{ chain, rosters, workspaceId: AREA, list, mark: null, items }],
+                (report) => report.carried.size === 2 && report,
+            );
+            // By somebody who has left since: carried by what this device saw listed before.
+            const family = await history('family', { format: 3 });
+            family.policies = [{ name: 'sharing', value: 'everyone' }];
+            for (const status of ['active', 'left'] as const) {
+                const since = status === 'left' ? 2 : 1;
+                await family.roster(maker, [
+                    maker.entry(['billing', 'members']),
+                    leaver.entry([], since, status),
+                ]);
+            }
+            const [before, after] = [
+                await acceptedTo(family, 1, [maker, leaver]),
+                await acceptedTo(family, 2, [maker, leaver]),
+            ];
+            const theirs = await signShareRecord(
+                before,
+                { ...(await said()), granterUserId: leaver.userId },
+                leaver.signer,
+                leaver.mlDsaPublicKey,
+            );
+            const { verified: seen } = await writeFamilyShares({
+                ...writer(),
+                chain: before,
+                current: null,
+                entries: [await onList(theirs, friend.userId)],
+            });
+            await ask(
+                carryShares,
+                [
+                    {
+                        chain: after,
+                        rosters: await rostersOnChain(after, served(family)),
+                        workspaceId: AREA,
+                        list: seen,
+                        mark: markAfterRead(null, before.roster, seen),
+                        items: [{ ...items[1]!, record: theirs }],
+                    },
+                ],
+                (report) => report.carried.size === 1 && report.fromRemoved === 0 && report,
+            );
+        },
+    },
+};
+
+/* Not held to it yet: they come in a change of their own, and nothing new goes here. */
+const OWED: Record<string, string> = {
+    'account/account-key-seal-server':
+        'deriveAccountKeySealKey openSealedAccountKey sealWrappedAccountKey',
+    'account/device-approval':
+        'deviceStepCode deviceStepCommitment signDeviceStep signDeviceTurnOn turnOnCodeDigest',
+    'account/device-identity':
+        'attemptDigest createDeviceSigningKey deviceSessionStatement emailDigest signDeviceSession',
+    'account/device-store': 'deriveStoreKey openStoreBytes sealStoreBytes',
+    'account/device': 'createDeviceKey rememberAccountKey restoreAccountKey',
+    'account/drafts': 'draftKey draftSlot draftWorkspaceTag openDraft sealDraft',
+    'account/identity-halves': 'openHalf wrapHalf',
+    'account/identity-v3':
+        'completeIdentity createIdentityV3 followIdentityLinks missingSeeds openIdentityV3 openOwnIdentityKeys proveOwnIdentity replaceIdentityV3 rewrapIdentityV3 rewrapOwnIdentity upgradeSeeds upgradeToV3 verifyIdentityKeysV3 verifyLink verifyReplacementLink verifyServedContact verifyServedIdentity verifyUpgradeLink',
+    'account/identity-wrap': 'identityWrappingKey',
+    'account/identity':
+        'createIdentity createSuccessor openIdentityEncryptionKey openIdentityKemKey openIdentityMlDsaKey openIdentitySigningKey rewrapIdentity upgradeIdentity verifyIdentityKeys verifyOwnIdentity verifySuccessionChain verifySuccessionConsent verifySuccessionLink',
+    'account/recovery':
+        'createRecovery openRecovery readRecoveryPhrase signRecoveryReset verifyRecoveryReset',
+    'account/stash': 'deriveStashKey openStash sealStash',
+    'account/two-step-server':
+        'deriveTwoStepKey hashBackupCode openTotpSecret sealTotpSecret totpCode totpMatches twoStepKeyId',
+    'account/two-step': 'recoveryStepKey signTwoStepPhrase stepTokenDigest verifyTwoStepPhrase',
+    'drive/add-files':
+        'addFilesKeys addFilesPass addFilesSecret linkTitleKey openAddFilesBox openDrop openLinkTitle openMakerRecord openTitleWithKey sealAddFilesBox sealDrop sealLinkTitle sealMakerRecord',
+    'drive/content-root': 'checkedHashes chunkHash contentRoot',
+    'drive/content-v4':
+        'decryptSignedChunk decryptSignedThumbnail encryptSignedChunk encryptSignedThumbnail openSignedVersion sealSignedVersion',
+    'drive/drive':
+        'chunkDigest decryptChunk decryptThumbnail encryptChunk encryptThumbnail openContentKey openDocument openEnvelopeBytes openMetadata openNodeKey openOriginKey openPreviousRootKey openVersion openWithOriginKey originKeyContext rekeyEnvelope seal sealDocument sealMetadata sealVersion thumbnailKey wrapContentKey wrapNodeKey wrapOriginKey wrapPreviousRootKey',
+    'drive/file-hash': 'chunkCheck chunkHash createFileHash createSentHash',
+    'drive/files-v4-fixture': 'makeFilesV4 writerKeys',
+    'drive/history':
+        'checkedHistoryList historyKeyId historyListBy listedVersion openHistoryEntry sealHistoryEntry signHistoryList',
+    'drive/kept': 'judgeKept readName',
+    'drive/link-note': 'openLinkNote sealLinkNote',
+    'drive/links':
+        'linkKeyFrom openLinkKey openLinkSecret passwordKey sealLinkKey sealLinkKeyWith sealLinkSecret',
+    'drive/look': 'judgeLook',
+    'drive/past-versions': 'openPastKey underPastKey',
+    'drive/photo-index-seal': 'openPhotoIndex sealPhotoIndex',
+    'drive/photo': 'openPhoto photoTagKey photoTaggedBefore refillPhoto sealPhoto',
+    'drive/replaced-history': 'judgePast openPast',
+    'drive/replaced': 'judgeReplaced',
+    'drive/reports-v3': 'openReportKeyV3 sealReportKeyV3',
+    'drive/reports': 'openReportKey openReportWithAny sealPageReport sealReportKey sealToOperators',
+    'drive/ring': 'digestOf lineOf opensUnder rekeyRing',
+    'drive/share-form': 'granterKeysFor openShareWithAny sealShareTo',
+    'drive/shares-v3': 'openShareKeyV5 sealShareKeyV5',
+    'drive/shares': 'openShareKey sealShareKey',
+    'drive/store-read': 'readRange',
+    'drive/stored-file': 'whichOpens',
+    'drive/workspace':
+        'createWorkspaceGrant grantAreaKey openAreaSelfGrant openWorkspaceKey rewrapAreaSelfGrant rewrapWorkspaceGrant',
+    'groups/area-keys': 'areaKeyCommitment areaRootCommitment rowsAfter',
+    'groups/entry-upgrade': 'entryAfterUpgrade entryBeforeUpgrade',
+    'groups/group-trust-server': 'acceptStoredChain',
+    'groups/group-trust':
+        'acceptKept acceptRosters acceptStored checkNextRoster checkNextSuccession firstRoster foldInEntry groupIntegrityOf groupRekeyedIntegrityOf groupWriterTrust joinCode newRosterEntry nextRoster ownEntry ownRosterEntry pairCodeAt pairCodeOf pinAfter pinHistoryOf servedIsEntry trustAsGroupDoes',
+    'groups/groups':
+        'areaGrantHolds areaGrantStatement areaRows checkAreaRoot groupFingerprint groupKeyDigest groupKeyPair groupKeySealHolds groupKeySealStatement groupWords memberRecipient memberSigner nextAreaKey openAreaGrant openEarlierAreaGrant openGroupKey rosterDigest sealAreaGrant sealGroupKey signGroup signGroupSuccession signRoster verifyGroup verifyMemberSignature',
+    'groups/invitation':
+        'checkInvitationForServer invitationEmailDigest invitedRoles invitedRolesOn signInvitation',
+    'groups/outbox-upgrade': 'commitmentBeforeUpgrade',
+    'groups/rotation-records': 'carryNode legacyRecord openVersionUnder rekeyNode rekeyRecord',
+    'groups/session-groups':
+        'admittedAt codeAt openDeviceRecord pairCode pairMatch rekeyOnly sealDeviceRecord sealKeptArea',
+    'groups/succession-path': 'successionPath',
+    'primitives/aead': 'decryptKey encryptKey',
+    'primitives/fingerprint': 'fingerprint fingerprintOfKeys keyDigest',
+    'primitives/hybrid': 'hybridKey hybridKeyWithSalt',
+    'primitives/ids': 'checkId deriveId newId',
+    'primitives/keys': 'wrappingKey',
+    'primitives/sealing-v3':
+        'openAnonymousV3 openV3 openV3Known sealAnonymousV3 sealBodyKey sealV3 sealedByV3',
+    'primitives/sealing': 'openHybrid openHybridKnown sealHybrid',
+    'primitives/signatures-v3':
+        'keysStatementV3 replacementStatement signUpgrade upgradeStatement verifyUpgradeSignature',
+    'primitives/signatures':
+        'carryOrigin integrityOf keysStatement metadataRekeyedStatement metadataResealedStatement metadataSavedStatement metadataStatement metadataStatementAs metadataStatements openOriginAs rekeyedChecks rekeyedIntegrityOf shareStatement successionConsentStatement successionStatement versionRekeyedStatement versionResealedStatement versionSavedStatement versionStatement versionStatementAs versionStatements',
+    'trust/contact-guard': 'guardRowId openGuardRow sealGuardRow',
+    'trust/contacts':
+        'createSettingsKey hkdf openSettings openSettingsKey rewrapSettingsKey sealSettings',
+    'trust/first-seen': 'firstSeenOfLegacy guardAgrees',
+    'trust/pins':
+        'entryCommitment keyCommitment nextGuardEntry pinKeysOfServed pinTrust pinVerified servedKeyDigest',
+    'trust/record-acceptance': 'acceptFromRecord',
+    'trust/rollback-marks':
+        'openRollbackMarks rollbackMarksSlot sealRollbackMarks updateRollbackMarks',
+    'trust/security': 'rewrapAccountKeys',
+    'trust/settings-marks': 'settingsOpenFor',
+};
+
+describe.each(Object.entries(TABLE))('%s', (_, functions) => {
+    it.each(Object.entries(functions))('%s goes by what it was handed', async (_, asked) => {
+        await asked();
+    });
+});
+
+/*
+ * What every module of the package exports that answers later, as TypeScript's own checker sees it: a
+ * function that hands on another's promise says so nowhere in its text. The checker's interface is called
+ * unstable, and TypeScript is held to one version: if an upgrade moves it, this moves with it.
+ */
+function answeringLater() {
+    const root = dirname(import.meta.dirname);
+    const api = new API({ cwd: root });
+    try {
+        const config = `${root}/tsconfig.json`;
+        const { checker, program } = api
+            .updateSnapshot({ openProjects: [config] })
+            .getProject(config)!;
+        const later = (type: Type | undefined): boolean =>
+            !!type &&
+            (type.isUnionType()
+                ? type.getTypes().some(later)
+                : /^(Promise(Like)?|Async\w+)$/.test(type.getSymbol()?.name ?? ''));
+        const found: string[] = [];
+        for (const file of readdirSync(`${root}/src`, { recursive: true, encoding: 'utf8' })) {
+            if (!file.endsWith('.ts') || /(\.test|testkit|\.d)\.ts$|^testing\.ts$/.test(file))
+                continue;
+            const source = program.getSourceFile(`${root}/src/${file}`);
+            const module = source && checker.getSymbolAtLocation(source);
+            // Neither a type nor handed on from the module that has it.
+            const values = (module ? checker.getExportsOfModule(module) : []).filter(
+                ({ flags }) => flags & SymbolFlags.Value && !(flags & SymbolFlags.Alias),
+            );
+            for (const [index, type] of checker.getTypeOfSymbol(values).entries()) {
+                const calls = type ? checker.getSignaturesOfType(type, SignatureKind.Call) : [];
+                if (calls.some((call) => later(checker.getReturnTypeOfSignature(call))))
+                    found.push(`${file.slice(0, -3)}: ${values[index]!.name}`);
+            }
+        }
+        return found;
+    } finally {
+        api.close();
+    }
+}
+it('is asked of every async function the package has', () => {
+    const known: string[] = [];
+    for (const [module, functions] of Object.entries(TABLE))
+        known.push(...Object.keys(functions).map((name) => `${module}: ${name}`));
+    for (const [module, names] of Object.entries(OWED))
+        known.push(...names.split(' ').map((name) => `${module}: ${name}`));
+    expect(known.sort()).toEqual(answeringLater().sort());
+});

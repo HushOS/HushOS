@@ -1289,6 +1289,7 @@ extension Vault {
         try await outsideWriteTurn {
             for index in 0 ..< chunks.count {
                 try Task.checkCancellation()
+                try BackupTurn.current?.mayWork()
                 try await sealPart(content, of: chunks, index: index, from: handle, thumbnail: thumbnail, into: directory.appendingPathComponent("part-\(index + 1)"))
             }
             if let fingerprint, handle.fingerprint != fingerprint { throw SourceChanged() }
