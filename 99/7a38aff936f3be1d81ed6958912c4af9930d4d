@@ -1,0 +1,49 @@
+apps/web/src/lib/api/billing.server.ts
+  s_4677cab5ae2f49::t_c136856df6cbb8 255-259,288-298,308-312
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_8119f271498eec 836,2267-2274
+packages/billing/src/endings.ts
+  s_4677cab5ae2f49::t_fa70bc6796eb48 1663-1664
+packages/billing/src/growth.ts
+  s_4677cab5ae2f49::t_934cde28e79e7b 346,359-373,425,432-435,487,501-504,506,534,549
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_ad73d9434e7e1d 2691-2705,3210-3320,3670-3672,3678-3680
+packages/billing/src/server.ts
+  s_4677cab5ae2f49::t_ec52f86a3f2b0d 406,644,646,663,670-673,690-691,693-702,717,993-998,1071-1072,1074
+packages/db/drizzle/20261229223933_affiliate_tree/migration.sql
+  s_4677cab5ae2f49::t_16cba2d4e0931c 1-73
+packages/db/drizzle/20261229223933_affiliate_tree/snapshot.json
+  s_4677cab5ae2f49::t_47ba89202ae9e2 1-1227
+packages/db/src/affiliate-tree.migration.test.ts
+  s_4677cab5ae2f49::t_94ee9a763fa742 1-108
+packages/db/src/affiliate-tree.test.ts
+  s_4677cab5ae2f49::t_05eeea52184ead 1-562
+packages/db/src/auth.delete-account.test.ts
+  s_4677cab5ae2f49::t_6ac6e2600bf83b 670-673
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_1ff904969120d5 30,1308
+packages/db/src/billing.ts
+  s_4677cab5ae2f49::t_e8b214065ece9b 2460-2461
+packages/db/src/growth.test.ts
+  s_4677cab5ae2f49::t_c86030ee462ba4 402,419,438,456,465,502,504,506
+packages/db/src/growth.ts
+  s_4677cab5ae2f49::t_6e9c2b682fba74 3,8,22-24,26,41-43,89-101,121,434-593,595-600,602-627,630-634,640,643,645-817,823-824,826,828-830,832-841,855-856,867,906,908-913,924,937-943,957,962-973,977,980,984,1015-1016,1064-1093,1095-1144,1146-1147,1150,1159-1163,1170-1183,1185-1198,1200,1202-1214,1221-1222,1244-1245
+packages/db/src/schema/growth.ts
+  s_4677cab5ae2f49::t_39423b2d0bf114 6,9,13-14,31-33,65-66,70-89,98-180,240-244,252-253,258,260-263,273-280
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "997a38aff936f3be1d81ed6958912c4af9930d4d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
