@@ -7,8 +7,11 @@ import com.hushos.app.data.freshMirror
 import com.hushos.app.data.vault.TakenIn
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.WaitingFile
+import com.hushos.app.data.vault.familyEpoch
+import com.hushos.app.data.vault.familyTarget
 import com.hushos.app.data.vault.forgetWorkspaces
 import com.hushos.app.data.vault.takeIn
+import com.hushos.app.data.vault.writing
 import com.hushos.core.ContentKey
 import com.hushos.core.DropDetails
 import com.hushos.core.IdKind
@@ -192,6 +195,55 @@ class TakenInOnceTest {
         assertNull(vault.nodes.row(family.workspaceId, id))
         assertNull(vault.nodes.key(family.workspaceId, id))
         assertNull(vault.areaLedger.nodeKey(family.workspaceId, id))
+    }
+
+    /*
+     * It is let go of right between the check that it stands and the ledger opening the answer's row: the let-go waits, and
+     * goes after. Fails if the two are not one step, for the ledger of a folder let go of would get a key.
+     */
+    @Test
+    fun nothingComesBetweenTheCheckAndTheLedger() {
+        val vault = phone()
+        val top = vault.areaAll().first { it.id == family.rootId }.node
+        val file = forFamily()
+        vault.sentProven.add(file.id)
+        val letGo = Thread { vault.forgetWorkspaces(listOf(family.workspaceId)) }
+        var id = ""
+        var stood: Boolean? = null
+        answersTakeIn { asked ->
+            id = asked.getJSONObject("node").getString("id")
+            val before = vault.familyEpoch(family.workspaceId)
+            vault.whileLedgerOpens = {
+                vault.whileLedgerOpens = null
+                letGo.start()
+                while (letGo.state != Thread.State.BLOCKED && letGo.isAlive) Thread.onSpinWait()
+                stood = vault.familyEpoch(family.workspaceId) == before
+            }
+            takenAsSent(asked)
+        }
+        assertEquals(listOf(TakenIn.Done(added = true)), vault.takeIn(listOf(file to "Lease.pdf"), top, emptyList()) {})
+        letGo.join()
+        assertEquals("the folder was let go of before its ledger opened the row", true, stood)
+        assertNull(vault.nodes.row(family.workspaceId, id))
+        assertNull(vault.nodes.key(family.workspaceId, id))
+    }
+
+    /*
+     * A folder let go of while a write runs is opened again by the family's check that write asks for. Fails if the check is
+     * held to what the write began with: the folder would stay shut.
+     */
+    @Test
+    fun aCheckInsideAWriteOpensTheFolderAgain() {
+        freshMirror()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        val state = writing {
+            phone.vault.familyTarget(family.workspaceId)
+            phone.vault.forgetWorkspaces(listOf(family.workspaceId))
+            phone.sync.sync(family.summary)
+        }
+        assertTrue((state as FamilyState.Accepted).view.areas.single().openable)
+        assertNotNull(phone.vault.nodes.row(family.workspaceId, family.rootId))
     }
 
     /* Fails if the ledger holds a key the server hasn't published, or none for a file it has, which then can't be changed here. */

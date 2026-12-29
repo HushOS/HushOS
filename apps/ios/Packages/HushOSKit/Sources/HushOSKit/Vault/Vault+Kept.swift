@@ -696,7 +696,7 @@ extension Vault {
         if family {
             let served = try node.servedKey()
             if !areaLedger.holdsKeyOf(workspaceId: ws, node: served) { areaLedger.forgetNodeKey(workspaceId: ws, nodeId: node.id) }
-            _ = try areaLedger.openListedNode(workspaceId: ws, node: served)
+            _ = try openByLedger(node)
             guard let held = try areaLedger.writableNodeKey(workspaceId: ws, nodeId: node.id) else { throw DriveAPIError.stale(Self.changedSinceOpened) }
             key = held.key
         } else {

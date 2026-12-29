@@ -143,18 +143,22 @@ extension OnFakeDrive {
 
         /*
          * The family's folder is let go of while the file is on its way, its ledger still holding the folder's keys (the family
-         * no longer lists it). The file is in, and nothing of it is here. Fails if the answer opens or keeps anything.
+         * no longer lists it), by this vault or by Files in a process of its own, as the mirror counts it.
+         * The file is in, and nothing of it is here. Fails if the answer opens or keeps anything.
          */
-        @Test func oneWhoseFolderWasLetGoOfMeanwhileIsNotKept() async throws {
+        @Test(arguments: [false, true]) func oneWhoseFolderWasLetGoOfMeanwhileIsNotKept(elsewhere: Bool) async throws {
             let family = try FamilyFixture()
             let server = try index.server(family)
-            let phone = try await index.indexed(family, server)
+            let mirror = FamilyIndexTests.mirrorFile()
+            let phone = try await index.indexed(family, server, file: mirror)
             defer { phone.done() }
             let (file, row) = (try sent(in: family.workspaceId), try Self.wire(family.file))
             await phone.vault.proved(file)
             server.keptRoute = { _, rest, body, _ in rest.last == "take-in" ? Self.takenAsSent(file, row, body) : nil }
             let (vault, folder) = (phone.vault, family.workspaceId)
-            let done = try await vault.takeIn([(file, "Lease.pdf")], into: family.root, audience: []) { _ = await vault.forgetWorkspaces([folder]) }
+            let done = try await vault.takeIn([(file, "Lease.pdf")], into: family.root, audience: []) {
+                if elsewhere { try #require(Mirror(url: mirror)).letGo(of: [folder]) } else { _ = await vault.forgetWorkspaces([folder]) }
+            }
             #expect(done == [.done(added: true)])
             let ref = NodeRef(workspaceId: family.workspaceId, nodeId: try #require(file.said).node.id)
             #expect(await vault.trustedRow(ref) == nil)
@@ -177,6 +181,47 @@ extension OnFakeDrive {
             _ = try await vault.rename(ref.nodeId, to: "Renamed.txt")
             #expect(await vault.trustedRow(ref) == nil)
             #expect(await vault.nodeKey(ref.nodeId) == nil)
+        }
+
+        /*
+         * An upload finished by a later launch has no key of its own, so its row is opened from the server's answer. Fails if
+         * that opens anything of a folder let go of while the answer was on its way.
+         */
+        @Test func anUploadWhoseFolderWasLetGoOfMeanwhileIsNotKept() async throws {
+            let family = try FamilyFixture()
+            let server = try index.server(family)
+            let (before, phone) = (try await index.indexed(family, server), try await index.indexed(family, server))
+            defer { before.done(); phone.done() }
+            let vault = phone.vault
+            let sealed = try await before.vault.sealUpload(fileURL: try temporaryFile("note.txt", Data("note".utf8)), name: "note.txt", mime: "text/plain", in: family.rootId,
+                                                           replacing: nil, thumbnail: nil, into: try temporaryFolder())
+            server.holdsReply = { $0.url?.path.hasSuffix("/complete") == true }
+            async let finished = vault.finishUpload(sealed, etags: Dictionary(uniqueKeysWithValues: (1 ... sealed.partCount).map { ($0, "\"part\"") }))
+            #expect(await server.arrived())
+            await vault.forgetWorkspaces([family.workspaceId])
+            server.heldRelease.signal()
+            // It is at the server: landed, never a failed one.
+            do { _ = try await finished; Issue.record("the row was handed back") } catch { #expect(error is UploadLanded) }
+            #expect(await vault.trustedRow(NodeRef(workspaceId: family.workspaceId, nodeId: sealed.nodeId)) == nil)
+            #expect(await vault.areaLedger.nodeKey(workspaceId: family.workspaceId, nodeId: sealed.nodeId) == nil)
+        }
+
+        /*
+         * A folder let go of while a write runs is opened again by the family's check that write asks for. Fails if the check is
+         * held to what the write began with: the folder would stay shut.
+         */
+        @Test func aCheckInsideAWriteOpensTheFolderAgain() async throws {
+            let family = try FamilyFixture()
+            let server = try index.server(family)
+            let phone = try await index.indexed(family, server)
+            defer { phone.done() }
+            try await WriteIntent.$entry.withValue(WriteEntry()) {
+                _ = try await phone.vault.familyTarget(family.workspaceId)
+                await phone.vault.forgetWorkspaces([family.workspaceId])
+                guard case .accepted(let view) = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+                #expect(view.areas.first?.openable == true)
+            }
+            #expect(await phone.vault.trustedRow(family.root.ref) != nil)
         }
 
         /* As the server answers for one it published just as it was sent. */

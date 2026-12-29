@@ -299,12 +299,9 @@ internal fun Vault.takeIn(files: List<Pair<WaitingFile, String>>, folder: NodeVi
                 if (answer.node == null || !answer.node.id.equals(ask.nodeId, ignoreCase = true) || answer.node.keyEnvelope != ask.keyEnvelope) return@map TakenIn.Done(added = false)
                 runCatching {
                     checkWritten(answer.node, folder.workspaceId, ask.nodeId)
-                    if (family) {
-                        // Nothing of it is opened or kept in a folder let go of while this was on its way.
-                        synchronized(familyCopiesLock) { requireWriteStands(ws) }
-                        // Only now is its key the folder's ledger's, which opens it from its row as anybody's.
-                        open(answer.node, writeEpoch = WriteIntent.epoch(ws))
-                    }
+                    // Only now is its key a family folder's ledger's, which opens it from its row as anybody's; in one let go of
+                    // while this was on its way, `open` refuses and nothing is kept.
+                    if (family) open(answer.node)
                     adoptWritten(answer.node, ask.nodeKey, ask.metadata, folder.workspaceId, ask.nodeId)
                 }.onSuccess { landed = true }
                 TakenIn.Done(added = true)

@@ -714,6 +714,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal var afterFamilyGuard: (() -> Unit)? = null
     /* Tests: runs right after the ledger opened a family node's key, before it is kept (a forget landing there). */
     internal var afterFamilyOpen: (() -> Unit)? = null
+    /* Tests: between the check that a family's folder stands and its ledger opening a row, under the lock. */
+    internal var whileLedgerOpens: (() -> Unit)? = null
     /* Tests: runs right before a row opened by a share's or this account's keys is kept (a family's proof landing there). */
     internal var beforeKept: ((workspaceId: String) -> Unit)? = null
     /* Tests: runs while a batch of rows opens outside the lock, before it is filed (Batch.kt; a listing landing meanwhile). */
@@ -2949,10 +2951,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * `replace` (a listing's own rows): a row of this drive or a share served differently from the one held, and not older,
      * is opened afresh and kept in its place once it opened; until then, and if it can't be opened, the held one stays.
      */
-    fun open(served: NodeView, replace: Boolean = false, writeEpoch: Long? = null): Opened {
+    fun open(served: NodeView, replace: Boolean = false): Opened {
         var node = served
         checkSuite(node.envelopeSuite)
         val family = isFamilyWorkspace(node.workspaceId)
+        // Before anything held is let go of for it; asked again where the ledger opens it.
+        if (family) requireOpeningStands(node.workspaceId)
         nodes.row(node.workspaceId, node.id)?.let { held ->
             // A family folder has no change feed here: a row served differently (another member's rename, a new version, a
             // walk's re-key) is opened again through the ledger, never answered from what this process opened before. An
@@ -2977,12 +2981,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         if (family && others.isNotEmpty()) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
         if (!family && others.any { isFamilyWorkspace(it) }) throw Refused("Couldn’t open", "This item couldn’t be checked. Try again later.")
         // A family folder's node opens only through the area ledger, under keys its member list vouches for, never the personal path.
-        // Its folder's invalidation before the ledger is asked: a forget meanwhile (a removal, a fork) keeps what opened out of the cache.
-        // A family write's reply opened again (an Undo's row) goes by the write's own count: a forget since it began keeps nothing.
-        val epoch = if (family) writeEpoch ?: familyEpoch(node.workspaceId) else 0L
+        // Its folder's invalidation as the ledger opened it: a forget meanwhile (a removal, a fork) keeps what opened out of the cache.
+        var epoch = 0L
         val key = if (family) {
             familyNodes[node.id] = node.workspaceId
-            areaLedger.openListedNode(node.workspaceId, servedKey(node)).also { afterFamilyOpen?.invoke() }
+            openByLedger(node).let { (key, count) -> key.also { epoch = count } }.also { afterFamilyOpen?.invoke() }
         } else {
             val ctx = NodeKeyContext(node.workspaceId, node.id, node.parentId ?: node.workspaceId, node.parentKeyEpoch, node.keyEpoch)
             nodeOpen(ctx, parentKeyFor(node), base64urlDecode(node.keyEnvelope))
@@ -3038,6 +3041,24 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* The same for a row as the mirror has it, not opened yet. */
     internal fun oneCopy(node: NodeView, others: List<Vault>): NodeView =
         others.firstNotNullOfOrNull { other -> other.nodes.row(node.workspaceId, node.id)?.node?.takeIf { it == node } } ?: node
+
+    /*
+     * A family folder's row opened by the folder's ledger, which holds its key from then on, and the folder's invalidation count
+     * as it did. Every way into the ledger is this one. Checked and opened in one step under the lock a forget takes: a write's
+     * answer (an Undo, a file taken in, an upload's end, a repair) puts nothing into the ledger of a folder let go of since the
+     * write began, though that ledger may hold the folder's keys still (route 25 no longer lists it).
+     */
+    internal fun openByLedger(node: NodeView): Pair<ByteArray, Long> = synchronized(familyCopiesLock) {
+        requireOpeningStands(node.workspaceId)
+        whileLedgerOpens?.invoke()
+        areaLedger.openListedNode(node.workspaceId, servedKey(node)) to familyEpoch(node.workspaceId)
+    }
+
+    /* Within a write, its folder stands as it did when the write began, and the session does (`finalWriteGate`). A read has nothing it began with. */
+    private fun requireOpeningStands(workspaceId: String) {
+        requireFamilyEpoch(workspaceId, WriteIntent.epoch(workspaceId) ?: return)
+        if (closed && !(locked && api.calls.outlasting)) throw SessionEnded()
+    }
 
     /* A node whose key this device made or already held (a write), kept under its own workspace. */
     private fun adopt(node: NodeView, key: ByteArray, metadata: NodeMetadata): Opened {
@@ -4170,7 +4191,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // A family Undo's reply passes the write's reply gate before anything is opened, kept or shown, and its row is
         // opened again under the write's own count, so a forget since it began keeps nothing and shows nothing.
         if (family) synchronized(familyCopiesLock) { requireWriteStands(ws) }
-        val row = nodes.row(ws, item.id) ?: (if (family) open(item.node, writeEpoch = WriteIntent.epoch(ws)) else runCatching { open(item.node) }.getOrNull()) ?: item
+        val row = nodes.row(ws, item.id) ?: (if (family) open(item.node) else runCatching { open(item.node) }.getOrNull()) ?: item
         val key = nodes.key(row) ?: return row.copy(node = row.node.copy(trashedAt = null, changeSeq = changeSeq))
         return adopt(row.node.copy(trashedAt = null, changeSeq = changeSeq), key, row.metadata)
     }

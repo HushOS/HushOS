@@ -199,7 +199,7 @@ public actor Vault {
      * listing): a share never refills one. This session's own, never another account's or session's.
      */
     var letGoWorkspaces: Set<String> = []
-    /* How often each was let go of: a write's answer is kept only while the count stands as when it began (`writeStands`). */
+    /* How often this vault let go of each, whether or not the mirror took it: half of `FolderStanding`. */
     var letGoCounts: [String: Int] = [:]
     /* Rows this vault let go of with their workspace (a proof, a forget), for the screens to drop with their pictures. */
     var evictedRows: Set<String> = []
@@ -1191,7 +1191,7 @@ public actor Vault {
         let key: Data
         if family {
             // A family shown differently or refused since: the ledger holds its keys back until it is accepted again.
-            key = try areaLedger.openListedNode(workspaceId: node.workspaceId, node: node.servedKey())
+            key = try openByLedger(node)
         } else {
             let ctx = NodeKeyContext(
                 workspaceId: node.workspaceId, nodeId: node.id, parentId: node.parentId ?? node.workspaceId,

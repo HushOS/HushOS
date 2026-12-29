@@ -296,6 +296,17 @@ internal fun <T> writing(body: () -> T): T {
     }
 }
 
+/* What is read for its own sake while a write runs (a family's check): judged as any read, not by what the write began with. */
+internal fun <T> outsideWrite(body: () -> T): T {
+    val entry = WriteIntent.current.get() ?: return body()
+    WriteIntent.current.remove()
+    try {
+        return body()
+    } finally {
+        WriteIntent.current.set(entry)
+    }
+}
+
 /* The same for a write that suspends: its record follows it onto every thread it resumes on. */
 internal suspend fun <T> writingSuspend(body: suspend () -> T): T {
     val entry = WriteIntent.current.get() ?: WriteEntry()

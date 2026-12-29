@@ -303,7 +303,8 @@ extension Vault {
         if let held = opened[node.ref], node.isOlder(than: held.node) { return held }
         opened[node.ref] = nil
         nodeKeys[node.ref] = nil
-        let item = try open(node)
+        // For a family's check, which may run inside a write and may be the one that opens the folder again: not judged by it.
+        let item = try WriteIntent.$entry.withValue(nil) { try open(node) }
         if let parent = node.parentId { rememberParent(node.id, parent: parent) }
         return item
     }
@@ -474,18 +475,40 @@ extension Vault {
         try requireGuardKeptNow(workspaceId)
         try areaLedger.requireWritable(workspaceId: workspaceId)
         WriteIntent.record(workspaceId, family: true)
-        WriteIntent.entry?.began(workspaceId, letGoes: letGoCounts[workspaceId.lowercased(), default: 0])
+        WriteIntent.entry?.began(workspaceId, as: folderStanding(workspaceId))
         return true
     }
 
     /*
+     * How often a family's folder was let go of: by this vault, and by any process as the mirror counts it. Both, since the
+     * mirror may not have taken this one's yet (`refusalsOwed`).
+     */
+    private func folderStanding(_ workspaceId: String) -> FolderStanding {
+        FolderStanding(here: letGoCounts[workspaceId.lowercased(), default: 0], anywhere: areaMirror()?.letGoes(of: workspaceId.lowercased()))
+    }
+
+    /*
      * Whether the family's folder a write is for still stands as it did when the write began: not let go of since (a removal,
-     * a fork, a refusal, the family no longer listing it). Asked before its answer is opened or kept, with nothing awaited in
-     * between. The Android vault's `requireWriteStands`.
+     * a fork, a refusal, the family no longer listing it), here or in another process. Asked right before its answer is opened
+     * or kept, with nothing awaited in between. A read has nothing it began with. The Android vault's `requireWriteStands`.
      */
     func writeStands(_ workspaceId: String) -> Bool {
-        guard let began = WriteIntent.entry?.letGoes(workspaceId) else { return true }
-        return began == letGoCounts[workspaceId.lowercased(), default: 0]
+        guard let began = WriteIntent.entry?.standing(workspaceId) else { return true }
+        return began == folderStanding(workspaceId)
+    }
+
+    func requireWriteStands(_ workspaceId: String) throws {
+        if !writeStands(workspaceId) { throw FamilyWriteError.notOpen }
+    }
+
+    /*
+     * A family folder's row opened by the folder's ledger, which holds its key from then on. Every way into the ledger is this
+     * one: a write's answer (a file taken in, an upload's end, a repair) puts nothing into the ledger of a folder let go of since
+     * the write began, though that ledger may hold the folder's keys still (the family no longer lists it).
+     */
+    func openByLedger(_ node: NodeView) throws -> Data {
+        try requireWriteStands(node.workspaceId)
+        return try areaLedger.openListedNode(workspaceId: node.workspaceId, node: node.servedKey())
     }
 
     /*
@@ -699,7 +722,7 @@ extension Vault {
 final class WriteEntry: @unchecked Sendable {
     private let lock = NSLock()
     private var decided: [String: Bool] = [:]
-    private var letGoes: [String: Int] = [:]
+    private var standings: [String: FolderStanding] = [:]
 
     func record(_ workspaceId: String, family: Bool) {
         lock.withLock { if decided[workspaceId.lowercased()] == nil { decided[workspaceId.lowercased()] = family } }
@@ -707,12 +730,18 @@ final class WriteEntry: @unchecked Sendable {
 
     func decision(_ workspaceId: String) -> Bool? { lock.withLock { decided[workspaceId.lowercased()] } }
 
-    /* How often a family's folder had been let go of when the write was first checked for it: the first count stands too. */
-    func began(_ workspaceId: String, letGoes count: Int) {
-        lock.withLock { if letGoes[workspaceId.lowercased()] == nil { letGoes[workspaceId.lowercased()] = count } }
+    /* A family's folder as the write was first checked for it: the first stands here too. */
+    func began(_ workspaceId: String, as standing: FolderStanding) {
+        lock.withLock { if standings[workspaceId.lowercased()] == nil { standings[workspaceId.lowercased()] = standing } }
     }
 
-    func letGoes(_ workspaceId: String) -> Int? { lock.withLock { letGoes[workspaceId.lowercased()] } }
+    func standing(_ workspaceId: String) -> FolderStanding? { lock.withLock { standings[workspaceId.lowercased()] } }
+}
+
+/* How often a family's folder was let go of, by this vault and by any process; `anywhere` is nil when the mirror didn't say. */
+struct FolderStanding: Equatable, Sendable {
+    let here: Int
+    let anywhere: Int?
 }
 
 /*
