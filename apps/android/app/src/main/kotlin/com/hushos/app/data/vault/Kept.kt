@@ -612,8 +612,7 @@ private fun Vault.nameBack(version: ULong, item: KeptPage.Item, node: NodeView, 
     val family = isFamilyWorkspace(ws)
     node.parentId?.let { if (nodes.row(ws, it)?.node?.keyEpoch != node.parentKeyEpoch) folderNow(it, ws) }
     val key = if (family) {
-        if (!areaLedger.holdsKeyOf(ws, servedKey(node))) areaLedger.forgetNodeKey(ws, node.id)
-        openByLedger(node)
+        openByLedger(node, afresh = true)
         areaLedger.writableNodeKey(ws, node.id)?.key ?: throw ApiError(409, "This item changed. Refresh and try again.", "stale")
     } else {
         nodeOpen(NodeKeyContext(ws, node.id, node.parentId ?: ws, node.parentKeyEpoch, node.keyEpoch), parentKeyFor(node), base64urlDecode(node.keyEnvelope))

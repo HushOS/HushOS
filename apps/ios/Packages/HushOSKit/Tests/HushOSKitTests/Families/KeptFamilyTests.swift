@@ -25,7 +25,8 @@ extension OnFakeDrive {
             var value: Bool { lock.withLock { on } }
         }
 
-        struct Bench {
+        /* The shelf is read and written under the server's lock, or while nothing is asked. */
+        struct Bench: @unchecked Sendable {
             let family: FamilyFixture
             let server: FamilyServer
             let shelf: KeptShelf
@@ -170,6 +171,49 @@ extension OnFakeDrive {
             #expect(server.name(of: family.docs.id) == "Docs" && server.name(of: b.deep.id) == "Packing.txt" && server.name(of: late.id) == "Late.txt")
             #expect(b.phone.vault.areaLedger.rotateDropAll(workspaceId: family.workspaceId) == 0)
             #expect(await look(b).isEmpty && b.shelf.isEmpty)
+        }
+
+        /*
+         * While a file's right key goes back, another process lets go of the folder, and another device gives the file new keys,
+         * which this phone reads. Fails if the name's turn after that drops the file's new key, for a folder that isn't the
+         * repair's any more: the file would stay in sight, and nothing could change it.
+         */
+        @Test func aRepairTakesNoKeyReadSinceItsFolderWasLetGoOf() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, vault, id, folder, ws) = (b.server, b.phone.vault, b.deep.id, try #require(b.deep.parentId), b.family.workspaceId)
+            let mirror = FamilyIndexTests.mirrorFile()
+            await vault.useMirror(try #require(Mirror(url: mirror)), page: 50)
+            _ = try await vault.children(of: folder, in: ws)
+            let other = try randomBytes(length: 32)
+            try moved(b, id, under: other)
+            func named(_ name: String, at version: UInt64, under key: Data) throws -> String {
+                let ctx = MetadataContext(workspaceId: ws, nodeId: id, metadataVersion: version)
+                return base64urlEncode(bytes: try metadataSeal(ctx: ctx, nodeKey: key, metadata: NodeMetadata(name: name, mime: nil, size: nil, modified: nil, attributes: [:])))
+            }
+            try server.lock.withLock {
+                let old = try #require(server.tree[id])
+                b.shelf.keepName(old, by: b.family.creator.userId, owner: false, seen: false)
+                let sealed = try named("Theirs.txt", at: old.metadataVersion + 1, under: other)
+                server.change(id) { ($0["metadataVersion"], $0["metadataEnvelope"], $0["metadataSignature"]) = (old.metadataVersion + 1, sealed, NSNull()) }
+            }
+            server.lock.withLock { server.holdsReply = { $0.url?.path.hasSuffix("/parent") == true } }
+            async let looked = look(b)
+            #expect(await server.arrived())
+            #expect(try #require(Mirror(url: mirror)).letGo(of: [ws], rows: false))
+            let fresh = try randomBytes(length: 32)
+            try server.lock.withLock {
+                let old = try #require(server.tree[id])
+                let wrapped = try nodeWrap(ctx: NodeKeyContext(workspaceId: ws, nodeId: id, parentId: folder, parentKeyEpoch: old.parentKeyEpoch, keyEpoch: old.keyEpoch + 1),
+                                           parentKey: try #require(server.keyOf(folder)), nodeKey: fresh)
+                let sealed = try named("Later.txt", at: old.metadataVersion, under: fresh)
+                server.change(id) { ($0["keyEnvelope"], $0["keyEpoch"], $0["metadataEnvelope"]) = (base64urlEncode(bytes: wrapped), old.keyEpoch + 1, sealed) }
+            }
+            #expect(try await vault.children(of: folder, in: ws).contains { $0.name == "Later.txt" })
+            server.heldRelease.signal()
+            _ = await looked
+            #expect(vault.areaLedger.nodeKey(workspaceId: ws, nodeId: id)?.key == fresh)
+            #expect(server.name(of: id) == "Later.txt")
         }
 
         /* The folder's own feed says something is kept, as its index reads it. */

@@ -481,20 +481,23 @@ extension Vault {
 
     /*
      * How often a family's folder was let go of: by this vault, and by any process as the mirror counts it. Both, since the
-     * mirror may not have taken this one's yet (`refusalsOwed`).
+     * mirror may not have taken this one's yet (`refusalsOwed`). Where the phone has a place for the mirror only that file is
+     * asked, never one held in memory for want of it.
      */
     private func folderStanding(_ workspaceId: String) -> FolderStanding {
-        FolderStanding(here: letGoCounts[workspaceId.lowercased(), default: 0], anywhere: areaMirror()?.letGoes(of: workspaceId.lowercased()))
+        let shared = mirrorOnDisk == nil ? areaMirror() : diskMirror()
+        return FolderStanding(here: letGoCounts[workspaceId.lowercased(), default: 0], anywhere: shared?.letGoes(of: workspaceId.lowercased()))
     }
 
     /*
      * Whether the family's folder a write is for still stands as it did when the write began: not let go of since (a removal,
-     * a fork, a refusal, the family no longer listing it), here or in another process. Asked right before its answer is opened
-     * or kept, with nothing awaited in between. A read has nothing it began with. The Android vault's `requireWriteStands`.
+     * a fork, a refusal, the family no longer listing it), here or in another process; not when the shared count couldn't be
+     * read at either look, since nothing says so then. Asked right before its answer is opened or kept, with nothing awaited in
+     * between. A read has nothing it began with. The Android vault's `requireWriteStands`.
      */
     func writeStands(_ workspaceId: String) -> Bool {
         guard let began = WriteIntent.entry?.standing(workspaceId) else { return true }
-        return began == folderStanding(workspaceId)
+        return began.anywhere != nil && began == folderStanding(workspaceId)
     }
 
     func requireWriteStands(_ workspaceId: String) throws {
@@ -504,11 +507,15 @@ extension Vault {
     /*
      * A family folder's row opened by the folder's ledger, which holds its key from then on. Every way into the ledger is this
      * one: a write's answer (a file taken in, an upload's end, a repair) puts nothing into the ledger of a folder let go of since
-     * the write began, though that ledger may hold the folder's keys still (the family no longer lists it).
+     * the write began, though that ledger may hold the folder's keys still (the family no longer lists it). `afresh`: what the
+     * ledger holds of the item may be another key of the same epoch, and makes way for this row's. Asked first here too: a late
+     * answer takes no key from a folder opened again since.
      */
-    func openByLedger(_ node: NodeView) throws -> Data {
+    func openByLedger(_ node: NodeView, afresh: Bool = false) throws -> Data {
         try requireWriteStands(node.workspaceId)
-        return try areaLedger.openListedNode(workspaceId: node.workspaceId, node: node.servedKey())
+        let served = try node.servedKey()
+        if afresh, !areaLedger.holdsKeyOf(workspaceId: node.workspaceId, node: served) { areaLedger.forgetNodeKey(workspaceId: node.workspaceId, nodeId: node.id) }
+        return try areaLedger.openListedNode(workspaceId: node.workspaceId, node: served)
     }
 
     /*
@@ -738,7 +745,7 @@ final class WriteEntry: @unchecked Sendable {
     func standing(_ workspaceId: String) -> FolderStanding? { lock.withLock { standings[workspaceId.lowercased()] } }
 }
 
-/* How often a family's folder was let go of, by this vault and by any process; `anywhere` is nil when the mirror didn't say. */
+/* How often a family's folder was let go of, by this vault and by any process; `anywhere` is nil when the shared count couldn't be read. */
 struct FolderStanding: Equatable, Sendable {
     let here: Int
     let anywhere: Int?

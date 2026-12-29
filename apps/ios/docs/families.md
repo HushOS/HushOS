@@ -73,6 +73,7 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
     - re-wraps from `rewrap_node`.
 - A write's answer isn't opened or kept once its folder was let go of since the write began, though the ledger may still hold the folder's keys.
     - `writeStands` compares this vault's own count and the mirror's, which every process moves (`FolderStanding`).
+    - Where the phone has a place for the mirror, only its file's count says so (`diskMirror`). One that can't be read at either look keeps nothing; the write itself landed.
     - `adopt` asks it, and so does `openByLedger`, the only way into the ledger. A family's own check opens the top folder outside the write (`openListed`).
 - The form of a record signed again, a copy out of the folder included, is `FamilySync.prior`.
 - FamilySync registers itself as the vault's weak `familyJudge` on every sync.

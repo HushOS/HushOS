@@ -14,6 +14,7 @@ import com.hushos.app.data.renamedBy
 import com.hushos.app.data.vault.KeptLooks
 import com.hushos.app.data.vault.RestoredItem
 import com.hushos.app.data.vault.checkKept
+import com.hushos.app.data.vault.forgetWorkspaces
 import com.hushos.app.data.vault.heardKept
 import com.hushos.app.data.vault.keptToCheck
 import com.hushos.app.data.vault.opensNowhere
@@ -23,10 +24,12 @@ import com.hushos.core.base64urlDecode
 import com.hushos.core.linkSecretOpen
 import com.hushos.core.randomBytes
 import org.json.JSONObject
+import com.hushos.app.data.vault.outsideWrite
 import com.hushos.core.nodeWrap
 import com.hushos.core.base64urlEncode
 import com.hushos.core.NodeKeyContext
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -243,6 +246,40 @@ class KeptFamilyTest {
         assertEquals("Packing.txt", server.record(deep).name)
         look()
         assertTrue(shelf.isEmpty)
+    }
+
+    /*
+     * While a file's right key goes back, the folder is let go of and opened again, and another device gives the file new keys,
+     * which this phone reads. Fails if the name's turn after that drops the file's new key, for a folder that isn't the
+     * repair's any more: the file would stay in sight, and nothing could change it.
+     */
+    @Test
+    fun aRepairTakesNoKeyReadSinceItsFolderWasLetGoOf() {
+        val open = { for (folder in listOf(family.rootId, sub)) phone.vault.listChildren(folder, family.workspaceId) }
+        open()
+        val other = randomBytes(32u)
+        server.movedBy(dave, deep, sub, Wrapped.Swapped(other))
+        server.renamedBy(dave, deep, "Theirs.txt", other)
+        var (back, again) = false to false
+        server.dropReply = { _, path -> false.also { if (path.endsWith("/parent")) back = true } }
+        // Once the key is back and its answer read. Outside the write, as another thread's: nothing of it belongs to the repair.
+        phone.vault.afterFamilyOpen = {
+            if (back && !again) {
+                again = true
+                outsideWrite {
+                    server.renamedBy(dave, deep, "Later.txt")
+                    server.rekeyedBy(dave, deep)
+                    phone.vault.forgetWorkspaces(listOf(family.workspaceId))
+                    accepted()
+                    open()
+                }
+            }
+        }
+        look()
+        assertTrue("no key was put back: not the case tested", again)
+        assertEquals("Later.txt", phone.vault.item(family.workspaceId, deep)?.name)
+        assertArrayEquals(server.keyOf(deep), phone.vault.areaLedger.nodeKey(family.workspaceId, deep)?.key)
+        assertEquals("Later.txt", server.record(deep).name)
     }
 
     /* The folder's own feed says something is kept, as its index reads it. */
