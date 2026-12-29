@@ -36,7 +36,7 @@ final class AppModel {
     }
     private var currentState: State = .checking
     private(set) var user: SessionUser?
-    private(set) var vault: Vault?
+    private(set) var vault: Vault? { didSet { PhotoBackup.use(vault) } }
     /* The account this model shows (user id and server), to notice a sign-in to another one from the Files sheet. */
     private var owner: AccountOwner? {
         get { currentOwner }
@@ -1026,10 +1026,16 @@ final class AppModel {
 final class BackgroundTime {
     private var task = UIBackgroundTaskIdentifier.invalid
 
-    init(_ name: String) {
+    /* `over`: iOS takes the time back. */
+    init(_ name: String, over: @escaping @MainActor () -> Void = {}) {
         // Given back in the handler itself: iOS ends an app that still holds it when the handler returns.
-        task = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in self?.end() }
+        task = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            over()
+            self?.end()
+        }
     }
+    /* iOS gave some, and hasn't taken it back. */
+    var isHeld: Bool { task != .invalid }
 
     func end() {
         guard task != .invalid else { return }

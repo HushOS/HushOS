@@ -68,8 +68,8 @@ public struct BackupTakes: Equatable, Sendable {
 
 /*
  * Everything the backup screens ask for and change (docs/photos-design.md 3.2, 3.3), in one place and without a screen, so that
- * they only draw it, and `pass`, which does the sending. Android's twins are `BackupDesk.kt` and `PhotoBackup.run`. Nothing opens
- * these screens yet, and nothing calls `pass`.
+ * they only draw it, and `pass`, which does the sending (`BackupPasses` says when). Android's twins are `BackupDesk.kt` and
+ * `PhotoBackup.run`. Nothing opens these screens yet.
  */
 public struct BackupDesk: Sendable {
     public typealias Phone = @Sendable (_ mobileData: @escaping @Sendable () -> Bool, _ asked: Bool) -> any BackupPhone
@@ -302,30 +302,31 @@ public struct BackupDesk: Sendable {
      * One pass to the folder this phone backs up to. True where another is to come soon; what the phone waits for (Wi-Fi, power,
      * an answer of the person's) the next one finds by itself.
      */
-    public func pass(asked: Bool = false) async throws -> Bool {
+    public func pass(_ turn: BackupTurn = BackupTurn()) async throws -> Bool { try await BackupTurn.$current.withValue(turn) { try await sends(turn) } }
+    private func sends(_ turn: BackupTurn) async throws -> Bool {
         let list = try await list()
-        guard try list.chosen() != nil else { return try await letGo() }
+        guard try list.chosen() != nil else { return try await letGo(turn) }
         // Asked anew each time: mobile data is taken back at once.
         let vault = vault, key = key, kept = try await KeptChoice(self.list())
-        let phone = phone({ (try? kept.now())?.mobileData == true }, asked)
+        let phone = phone({ (try? kept.now())?.mobileData == true }, turn.asked)
         // An original that is only in iCloud comes down by the same word as what goes up.
         await library.loads { backupHeld(now: phone.now(), mobileData: phone.mobileData) == nil }
         // What the system still has on its way from before this start goes by the word as it is now.
         await carrier.use(mobileData: phone.mobileData)
         if backupHeld(now: phone.now(), mobileData: phone.mobileData) != nil { return false }
-        guard let place = try await vault.backupPlaces().first else { return try await letGo() }
+        guard let place = try await vault.backupPlaces().first else { return try await letGo(turn) }
         let target = target(place), photos = photos
         try list.follows(target)
         let ran = try await made(vault, library, place, phone, carrier).run({
             guard let now = try kept.now() else { throw CancellationError() }
             return try await PhotoList.open(for: vault, key: key).wanted(photos(), videos: now.videos, at: target)
-        }, videosToo: { try kept.now()?.videos == true })
+        }, newer: { turn.newer() }, videosToo: { try kept.now()?.videos == true }, turn: turn)
         guard let ran else { return true }
         return [.stopped(.later), .unchecked].contains(ran.ends)
     }
 
     /* Nothing is chosen: what an earlier choice left on its way holds room at the server. */
-    private func letGo() async throws -> Bool {
+    private func letGo(_ turn: BackupTurn) async throws -> Bool {
         let list = try await list(), all = try list.waiting()
         // Marked first: nothing finishes them from then on, whatever the server says.
         for var one in all where one.left != true {
@@ -333,9 +334,14 @@ public struct BackupDesk: Sendable {
             try list.wait(one)
         }
         // The system goes on with what it was given, whoever answers: all of it first.
-        for one in all { await carrier.forget(one.upload.id) }
+        await carrier.forget(all.map(\.upload.id))
+        // Without an answer to one the others wait for the next pass, too: each is a question to the server, and there may be hundreds.
         for one in all {
-            if await vault.dropBackup(one.upload) { try list.waited(one.upload.id) } else { return true }
+            guard await vault.dropBackup(one.upload) else {
+                try turn.mayWork()
+                return true
+            }
+            try list.waited(one.upload.id)
         }
         // What `turnOff` couldn't tell the record.
         return try list.owes() ? try await !tellRecord() : false

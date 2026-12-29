@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import HushOSKit
 
@@ -30,6 +31,21 @@ import Testing
         _ = try? await GroupsAPI(drive: api(write)).acceptInvitation(String(repeating: "A", count: 43))
         _ = try? await api(proxy).workspace()
         #expect([drive, abort, family, write, proxy].map(AppUpdate.owed) == [true, true, true, false, false])
+    }
+
+    /*
+     * The app is locked while the server says so to photo backup. Fails if the pass goes on to ask it whether it serves this version at
+     * all, or if the next one to ask doesn't hear it.
+     */
+    @Test func aPassBehindTheLockAsksNoMore() async {
+        let here = origin(), asks = Mutex(0)
+        AnswerProtocol.answers.set(here, Self.refusal)
+        // Open for the one request that it asks.
+        let turn = BackupTurn { if asks.withLock({ $0 += 1; return $0 }) > 1 { throw SessionOver(locked: true) } }
+        await #expect(throws: DriveAPIError.self) { try await BackupTurn.$current.withValue(turn) { try await api(here).workspace() } }
+        #expect(!AppUpdate.owed(here))
+        _ = try? await api(here).workspace()
+        #expect(AppUpdate.owed(here))
     }
 
     /*
