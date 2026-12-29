@@ -1,0 +1,55 @@
+.github/workflows/fuzz.yml
+  s_4677cab5ae2f49::t_97e10881fbf9b7 187
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_d320bb44b9d8f4 82,604
+crates/hushos-core/docs/families.md
+  s_4677cab5ae2f49::t_984b86e317effd 33,244-245,247
+crates/hushos-core/fuzz/Cargo.toml
+  s_4677cab5ae2f49::t_788cc9a8afb488 101-107
+crates/hushos-core/fuzz/src/targets.rs
+  s_4677cab5ae2f49::t_e6f6eb66a77282 26,58,170-184
+crates/hushos-core/src/groups/group_trust.rs
+  s_4677cab5ae2f49::t_60b045d17696eb 6765-6820
+crates/hushos-core/src/groups/groups.rs
+  s_4677cab5ae2f49::t_f11c121933f311 2495-2530
+crates/hushos-core/src/groups/roster_calls/tests.rs
+  s_4677cab5ae2f49::t_54274be01ec46d 1035-1080
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_ad428aab041a28 247-254
+docs/groups-design.md
+  s_4677cab5ae2f49::t_3cd18d887d0635 408,1777,1826,1938
+docs/groups-invariants.md
+  s_4677cab5ae2f49::t_1c4fd67d9a9c7a 153-162,166,222,224-225
+docs/groups-threat-model.md
+  s_4677cab5ae2f49::t_607b36cb324b0f 103
+packages/crypto/fuzz/arbitraries.ts
+  s_4677cab5ae2f49::t_9b45c894c85347 422
+packages/crypto/fuzz/fixtures.ts
+  s_4677cab5ae2f49::t_5e43baa4ad03a6 197-198
+packages/crypto/fuzz/jazzer.ts
+  s_4677cab5ae2f49::t_1a8ff47a9de2d1 25
+packages/crypto/fuzz/run.ts
+  s_4677cab5ae2f49::t_a35766d974b827 98
+packages/crypto/fuzz/seeds.ts
+  s_4677cab5ae2f49::t_a33736e9565359 14,132-134
+packages/crypto/fuzz/verdicts.ts
+  s_4677cab5ae2f49::t_162847fb2a5462 28,32,212,638-657,2257-2258
+packages/groups/src/server.test.ts
+  s_4677cab5ae2f49::t_574d0c9f782e8a 6,30,630-682
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e1524b23716d7cf04090ef08210f3f76112cd04e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
