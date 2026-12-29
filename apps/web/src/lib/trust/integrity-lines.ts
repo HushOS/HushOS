@@ -267,6 +267,8 @@ function line(issue: IntegrityIssue, names: SignerNames): IssueLine {
             return { text: COULDNT_CHECK, action: { kind: 'retry' } };
         case 'newer-app':
             return { text: NEWER_APP, action: null };
+        // Their account is gone and nothing joins the two sets of keys known as theirs: nobody is accused.
+        case 'untold':
         case 'unsigned':
             return { text: plain, action: null };
         case 'unknown-signer':
@@ -773,6 +775,7 @@ export function rekeyTechnical(note: RekeyNote) {
         'retired-key': 'key change signed with keys since replaced',
         'former-member': 'key change signed by a former member',
         'unknown-signer': 'key change signed by someone you haven’t checked',
+        untold: 'key change not checked',
         'key-conflict': 'key change signed with keys that don’t match',
         'bad-signature': 'key change signature doesn’t hold',
         unsigned: 'key change not signed',

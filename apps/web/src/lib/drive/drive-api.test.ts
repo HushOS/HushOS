@@ -107,6 +107,7 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     putDocument: ['w', 'tags', {} as never],
     shareChanges: ['s'],
     startRotation: ['w', 'n'],
+    writers: ['w', { nodeIds: ['n'], versionIds: [] }],
     rekeysDue: ['w'],
     workspaceGrants: ['w'],
     rotationWork: ['w', 'n'],
@@ -135,6 +136,7 @@ const READS_BY_POST = new Set<keyof DriveApi>([
     'lookAt',
     'replaced',
     'rotationItems',
+    'writers',
 ]);
 
 const methods = Object.keys(ARGS) as (keyof DriveApi)[];

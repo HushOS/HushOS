@@ -1,4 +1,10 @@
-import { copySignatureForms, RECORD_UNSURE, type ResultSource } from '@hushos/drive/trust';
+import {
+    copySignatureForms,
+    formToSignAgain,
+    nameRow,
+    RECORD_UNSURE,
+    type ResultSource,
+} from '@hushos/drive/trust';
 import type { DriveNode } from '@hushos/drive/client';
 import { clientFor } from '@/lib/drive/drive';
 
@@ -10,9 +16,11 @@ import { clientFor } from '@/lib/drive/drive';
  * that goes on without (lib/editor/text-save.ts), since what was typed there would be lost.
  */
 
-/* How a copy of this one item is signed. */
+/* How a copy of this one item is signed: not at all where one of its records can't be checked (formToSignAgain). */
 export async function signedAs(node: DriveNode) {
     const integrity = await clientFor(node.workspaceId).checkToSign(node);
+    formToSignAgain(integrity?.metadata, nameRow(node));
+    if (node.currentVersion) formToSignAgain(integrity?.version, node.currentVersion);
     return copySignatureForms({ kind: node.kind, integrity }, 'drive');
 }
 
