@@ -2185,8 +2185,8 @@ export async function discardSupersededVersions(
         { limit: batch, upTo },
     );
     if (status === 'forbidden') throw notEveryVersion();
-    const left = await driveRepository.getStorageBreakdown(workspaceId, upTo);
-    return { purged, remaining: left.supersededVersions, removable: left.removableVersions };
+    const left = await driveRepository.countSupersededVersions(workspaceId, upTo);
+    return { purged, remaining: left.superseded, removable: left.removable };
 }
 
 /*

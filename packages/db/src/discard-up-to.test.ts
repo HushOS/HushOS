@@ -14,7 +14,6 @@ vi.mock('@hushos/env/versions', () => ({
 import { closeDatabase, resetDatabase } from '../test/helpers';
 import { buffer } from '../test/history-device';
 import {
-    ago,
     currentOf,
     earlierOf,
     restore,
@@ -40,6 +39,7 @@ beforeEach(async () => {
 afterAll(closeDatabase);
 
 const asked = () => drive.getStorageBreakdown(ana.workspaceId);
+const left = (upTo?: string) => drive.countSupersededVersions(ana.workspaceId, upTo);
 const remove = (upTo?: string, limit?: number) =>
     drive.discardSupersededVersions(ana.workspaceId, ana.userId, { upTo, limit });
 
@@ -55,16 +55,10 @@ test('what somebody saves over after the question stays, and isn’t counted as 
 
     // In batches: what is left to remove is of what was asked about, or an app would never come to an end.
     expect(await remove(removableUpTo!, 2)).toMatchObject({ purged: 2 });
-    expect(await drive.getStorageBreakdown(ana.workspaceId, removableUpTo!)).toMatchObject({
-        supersededVersions: 1,
-        removableVersions: 1,
-    });
+    expect(await left(removableUpTo!)).toEqual({ superseded: 1, removable: 1 });
     expect(await remove(removableUpTo!, 2)).toMatchObject({ purged: 1 });
-    expect(await drive.getStorageBreakdown(ana.workspaceId, removableUpTo!)).toMatchObject({
-        removableVersions: 0,
-        removableBytes: 0n,
-        removableUpTo: null,
-    });
+    expect(await left(removableUpTo!)).toEqual({ superseded: 0, removable: 0 });
+    expect(await left()).toEqual({ superseded: 2, removable: 2 });
     expect([await thereIs(item), await thereIs(other.item)]).toEqual([[one], [two]]);
     expect(earlier).toHaveLength(2);
 });
@@ -148,10 +142,13 @@ describe('a save that waited for the drive while the question was answered', () 
     });
 });
 
-test('somebody else’s look at it changes nothing: without a time the figures are of all there is', async () => {
-    const { item } = await fileOf(ana, [2n * MIB, MIB]);
-    await setVersion((await earlierOf(item))[0]!.id, { supersededAt: ago('1 hour') });
-    const now = await asked();
-    expect(now).toMatchObject({ supersededVersions: 1, removableVersions: 1 });
-    expect(await drive.getStorageBreakdown(ana.workspaceId, now.removableUpTo!)).toEqual(now);
+test('what is left is counted as the storage page counts it, the trash apart', async () => {
+    const { item } = await fileOf(ana, [2n * MIB, MIB, MIB]);
+    await fileOf(ana, [MIB, MIB]);
+    const which = { workspaceId: ana.workspaceId, nodeId: item.id, writer: ana.userId };
+    await drive.trashNode(which);
+    const { supersededVersions, removableVersions, removableUpTo } = await asked();
+    expect([supersededVersions, removableVersions]).toEqual([1, 3]);
+    const all = { superseded: supersededVersions, removable: removableVersions };
+    expect([await left(), await left(removableUpTo!)]).toEqual([all, all]);
 });

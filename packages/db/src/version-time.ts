@@ -1,9 +1,10 @@
 import { db } from './client';
-import { lockWorkspace } from './drive';
+import { isHeld, lockWorkspace } from './drive';
 import {
     drivePlans,
     letGoAt,
     settingChangesAt,
+    settingNow,
     setVersionTime,
     timeOf,
     type VersionTime,
@@ -25,10 +26,16 @@ export async function readVersionTime(workspaceId: string, userId: string) {
         chosen: drive.keep,
         /* Null where that isn't known: the family has a plan that billing can't read, or never had one. */
         now: keep,
-        changesAt: drive.live ? settingChangesAt(drive, drive.now) : null,
+        /* For as long as the choice counts, which it does for a while after the plan's end too. */
+        changesAt:
+            keep === settingNow(drive, drive.now) ? settingChangesAt(drive, drive.now) : null,
         /* When a drive whose plan ended begins to keep them for 30 days only. Null once it does, too. */
         goesAt: goesAt !== null && drive.now < goesAt ? goesAt : null,
-        mayChoose: drive.known && drive.live && (await isHolder(db, workspaceId, userId)),
+        mayChoose:
+            drive.known &&
+            drive.live &&
+            (await isHolder(db, workspaceId, userId)) &&
+            !(await isHeld(db, userId, workspaceId)),
     };
 }
 

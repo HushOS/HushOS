@@ -11,7 +11,13 @@ import { ago, familyPays, personPays, waited } from '../test/keep-versions';
 import { DAY, familyWith, GIB, person, type Place } from '../test/space';
 import { db } from './client';
 import { lockWorkspace } from './drive';
-import { driveVersionSettings, groupMemberships, groups, storageEntitlements } from './schema';
+import {
+    driveVersionSettings,
+    groupHolds,
+    groupMemberships,
+    groups,
+    storageEntitlements,
+} from './schema';
 import { chooseVersionTime, readVersionTime } from './version-time';
 
 /* Choosing how long earlier versions are kept, and what somebody is told of it (docs/version-history-design.md 1). */
@@ -70,6 +76,33 @@ describe('a family', () => {
         expect(await read(ben, ben.userId)).toMatchObject({ chosen: '1 year', mayChoose: true });
     });
 
+    test('a manager whose changes are paused can’t choose, and isn’t told that they can', async () => {
+        const { ana, ben, folder, groupId } = await familyWith(10n * GIB);
+        const pause = (until: ReturnType<typeof sql>) =>
+            db
+                .insert(groupHolds)
+                .values({
+                    groupId,
+                    userId: ana.userId,
+                    heldBy: ben.userId,
+                    expiresAt: until,
+                })
+                .onConflictDoUpdate({
+                    target: [groupHolds.groupId, groupHolds.userId],
+                    set: { expiresAt: until },
+                });
+        await pause(sql`now() + interval '1 hour'`);
+        expect((await read(folder, ana.userId)).mayChoose).toBe(false);
+        await expect(
+            chooseVersionTime(folder.workspaceId, ana.userId, '10 years'),
+        ).rejects.toMatchObject({ reason: 'held' });
+        // Her own files are no matter of the family's.
+        expect((await read(ana, ana.userId)).mayChoose).toBe(true);
+        await pause(ago('1 second'));
+        expect((await read(folder, ana.userId)).mayChoose).toBe(true);
+        expect(await chooseVersionTime(folder.workspaceId, ana.userId, '10 years')).toBe('ok');
+    });
+
     test('whoever stops managing it as they choose has chosen nothing', async () => {
         const { ana, folder, groupId } = await familyWith(10n * GIB);
         let choosing!: Promise<string>;
@@ -120,6 +153,23 @@ describe('a family', () => {
         expect(await chooseVersionTime(folder.workspaceId, ana.userId, '30 days')).toBe('unknown');
         expect((await settings())[0]!.keep).toBe('10 years');
     });
+});
+
+test('a shorter time chosen just before the plan ended still says when it begins to count', async () => {
+    const ana = await person(GIB);
+    await personPays(ana.userId, plan(100));
+    await chooseVersionTime(ana.workspaceId, ana.userId, '10 years');
+    await chooseVersionTime(ana.workspaceId, ana.userId, '30 days');
+    const { changesAt } = await read(ana, ana.userId);
+    await personPays(ana.userId, null);
+    await db.update(driveVersionSettings).set({ planGoneAt: sql`now()` });
+    expect(await read(ana, ana.userId)).toMatchObject({ now: '10 years', changesAt });
+    // Nothing of it counts any more once the plan is long gone.
+    await db
+        .update(storageEntitlements)
+        .set({ startsAt: ago('100 days'), expiresAt: ago('40 days'), revokedAt: null });
+    await db.update(driveVersionSettings).set({ planGoneAt: ago('40 days') });
+    expect(await read(ana, ana.userId)).toMatchObject({ now: '30 days', changesAt: null });
 });
 
 test('without a plan nothing can be chosen, and what was counts again with the next', async () => {
