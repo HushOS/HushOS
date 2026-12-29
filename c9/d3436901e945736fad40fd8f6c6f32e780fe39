@@ -1,0 +1,27 @@
+apps/web/src/lib/api/statements-v2.db.test.ts
+  s_4677cab5ae2f49::t_e279bb8eb56e89 477,538-630
+docs/integrity-design.md
+  s_4677cab5ae2f49::t_fb5b3e56de52b7 387
+packages/db/src/record-signatures.ts
+  s_4677cab5ae2f49::t_a7d83ac9aef856 410-412
+packages/db/test/writing.ts
+  s_4677cab5ae2f49::t_8a3edf920e7f10 27,138-154
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_22016a89e0f705 230-232,296,333
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c9d3436901e945736fad40fd8f6c6f32e780fe39",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
