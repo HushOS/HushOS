@@ -27,6 +27,7 @@ import { familyIndexed, familyIndexing } from '@/lib/families/family-index-state
 import { closesFamily, failedSync } from '@/lib/groups/refused';
 import { keepAreas } from '@/lib/groups/kept-state';
 import {
+    checkDropped,
     checkGroup,
     hearOtherTabs,
     listFamilies,
@@ -197,6 +198,14 @@ export async function syncFamilies(
         'notices' in result ? result.notices : [],
     );
     return { notices: [...notices, ...said], toldBefore };
+}
+/*
+ * A family that dropped off the list while this tab was open (families-dropped.ts): whether it is
+ * over is asked at once, by the check a page load makes of it (sync.ts askUnlisted). Only the
+ * server's not-member ends it; no answer, or one that still serves it, takes nothing.
+ */
+export async function familyDropped(userId: string, groupId: string, onGone: () => void) {
+    if (await checkDropped(familyContext(userId), groupId)) onGone();
 }
 /*
  * Folders this family's member list names that aren't its own (the worker's area ledger,

@@ -203,7 +203,8 @@ export type SyncResult =
  *
  * Who tells: an end and a refusal are told where they are found, by every check under the lock, before
  * anything is awaited for them. An acceptance, and any other failure, only by a check made to ask how the
- * family stands (`toldCheck`: the app-wide pass, a page's, a key change's or a waiting upload's) and by a join. The others (a change being sent, a removal's steps, a
+ * family stands (`toldCheck`: the app-wide pass, a page's, one of a family that left the list, a key
+ * change's or a waiting upload's) and by a join. The others (a change being sent, a removal's steps, a
  * member being checked) tell no acceptance, and none is missed: one could only open a family that is
  * closed, which then stays closed until the next check that tells, or say again that an open one is. What
  * the folders' clients need of it, they hear as it opens them (RotationSource.opened). A check that holds
@@ -1203,6 +1204,16 @@ async function askUnlisted(
         if (!isNotMember(error)) throw error;
     }
     return wiped(ctx, groupId, began);
+}
+
+/*
+ * A family that just dropped off the list, asked about at once, as the app-wide pass asks at the next
+ * page load. Nothing is asked of one already let go of here (a leave, or a check that came first).
+ */
+export function checkDropped(ctx: GroupContext, groupId: string) {
+    return toldCheck(ctx, groupId, async (began) =>
+        (await heldFamilies(ctx)).has(groupId) ? askUnlisted(ctx, groupId, began) : null,
+    );
 }
 
 /* Route 2. Without an answer, an end found earlier is finished all the same (draftsBefore). */

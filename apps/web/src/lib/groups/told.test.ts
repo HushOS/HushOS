@@ -6,6 +6,7 @@ import { groupWriteLock } from './context';
 import { joinStatus } from './join';
 import { closesFamily } from './refused';
 import {
+    checkDropped,
     checkGroup,
     hearOtherTabs,
     leaveFamily,
@@ -214,6 +215,7 @@ describe('an answer that ends it', () => {
         ['a change being sent', (f) => syncGroup(f.ctx, GROUP)],
         ['a leave that comes too late', (f) => leaving(f, says(refusal(404, 'not-member')))],
         ['a leave', (f) => leaving(f, async () => ({}))],
+        ['a question about one off the list', (f) => checkDropped(f.ctx, GROUP)],
         [
             'a check that holds no lock, once it is asked again under it',
             async (f) => {

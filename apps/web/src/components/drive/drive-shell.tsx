@@ -30,6 +30,7 @@ import {
     onSpaceForgotten,
     watchOutgoing,
 } from '@/lib/drive/drive';
+import { useDroppedFamilies } from '@/lib/families/families-dropped';
 import { familiesSyncAllKey, keyChangeRunning } from '@/lib/families/families-keys';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import { forgetSpaceReads } from '@/lib/drive/forget-space';
@@ -205,6 +206,7 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
         ...capabilitiesQueryOptions,
         enabled: workspaceId !== undefined,
     });
+    useDroppedFamilies(user.id, unlocked);
     /* Polls in a row that still found a key change walking: each waits longer. */
     const walkPolls = useRef(0);
     useQuery({

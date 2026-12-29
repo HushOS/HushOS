@@ -14,7 +14,7 @@ import { createDraftStore, createDraftWriter, type DraftSealer } from '@/lib/edi
 import { joinStatus } from './join';
 import { closedHere, familyState, mayShow } from './kept-state';
 import { isFamilyRefused, type FailedSync } from './refused';
-import { leaveFamily, syncAll, syncGroup, syncLocked, wipeGroup } from './sync';
+import { checkDropped, leaveFamily, syncAll, syncGroup, syncLocked, wipeGroup } from './sync';
 import { AREA, GROUP, USER, harness, noAnswer, pinAt, refusal, withFolder } from './test-harness';
 
 /*
@@ -245,6 +245,45 @@ describe('an end', () => {
         await syncGroup(f.ctx, GROUP);
         await writer.flush();
         expect(await stored()).toBeNull();
+    });
+});
+
+/* A family that drops off the list with the page open: asked about by the check a page load makes. */
+describe('a family dropped off the list', () => {
+    test('that is over goes at once, with its drafts', async () => {
+        const f = await family();
+        f.removed();
+        expect(await checkDropped(f.ctx, GROUP)).toEqual({ status: 'wiped' });
+        expect(await stored()).toBeNull();
+        expect(await stored(MINE)).toBe('my own');
+        expect(await f.store.chain(USER, GROUP)).toBeNull();
+    });
+
+    test('loses nothing to a list caught between answers, no answer, or a failing server', async () => {
+        const f = await family();
+        expect(await checkDropped(f.ctx, GROUP)).toBeNull();
+        for (const answer of [noAnswer(), refusal(503, 'unavailable'), refusal(404, null)]) {
+            f.answers(async () => {
+                throw answer;
+            });
+            expect(await checkDropped(f.ctx, GROUP).catch(() => null)).toBeNull();
+        }
+        expect(await stored()).toBe('typed');
+        expect(await f.store.chain(USER, GROUP)).not.toBeNull();
+        expect(await f.editor.type('typed on')).toBe(true);
+    });
+
+    test('is not asked about once this device let go of it', async () => {
+        const f = await family();
+        f.removed();
+        await f.check();
+        let asked = 0;
+        f.answers(async () => {
+            asked++;
+            throw refusal(404, 'not-member');
+        });
+        expect(await checkDropped(f.ctx, GROUP)).toBeNull();
+        expect(asked).toBe(0);
     });
 });
 
