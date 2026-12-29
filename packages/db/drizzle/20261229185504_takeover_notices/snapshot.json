@@ -1,0 +1,612 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "9c9eb8e0-ea58-4eb9-9565-9b22f29971d0",
+    "prevIds": ["76b3b919-0195-420b-b2cc-e2b8fced1528"],
+    "footprints": [
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "group_takeover_notices"],
+            "writes": [
+                "s|tbl|public.group_takeover_notices",
+                "n|tbl|public.group_takeover_notices",
+                "e|tbl|public.group_takeover_notices",
+                "n|rel|public.group_takeover_notices",
+                "n|type|public.group_takeover_notices",
+                "n|rel|public.group_takeover_notices_pkey"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "group_takeovers", "reminded"],
+            "writes": [
+                "s|col|public.group_takeovers.reminded",
+                "n|col|public.group_takeovers.reminded",
+                "e|col|public.group_takeovers.reminded"
+            ],
+            "reads": ["n|tbl|public.group_takeovers", "n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "group_takeover_notices",
+                "group_takeover_notices_due_idx"
+            ],
+            "writes": [
+                "s|idx|public.group_takeover_notices_due_idx",
+                "n|idx|public.group_takeover_notices_due_idx",
+                "e|idx|public.group_takeover_notices_due_idx",
+                "n|rel|public.group_takeover_notices_due_idx"
+            ],
+            "reads": [
+                "n|tbl|public.group_takeover_notices",
+                "n|sch|public",
+                "n|col|public.group_takeover_notices.channel",
+                "n|col|public.group_takeover_notices.retry_after"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "group_takeover_notices",
+                "group_takeover_notices_created_idx"
+            ],
+            "writes": [
+                "s|idx|public.group_takeover_notices_created_idx",
+                "n|idx|public.group_takeover_notices_created_idx",
+                "e|idx|public.group_takeover_notices_created_idx",
+                "n|rel|public.group_takeover_notices_created_idx"
+            ],
+            "reads": [
+                "n|tbl|public.group_takeover_notices",
+                "n|sch|public",
+                "n|col|public.group_takeover_notices.created_at"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "group_takeover_notices",
+                "group_takeover_notices_group_idx"
+            ],
+            "writes": [
+                "s|idx|public.group_takeover_notices_group_idx",
+                "n|idx|public.group_takeover_notices_group_idx",
+                "e|idx|public.group_takeover_notices_group_idx",
+                "n|rel|public.group_takeover_notices_group_idx"
+            ],
+            "reads": [
+                "n|tbl|public.group_takeover_notices",
+                "n|sch|public",
+                "n|col|public.group_takeover_notices.group_id"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "group_takeover_notices",
+                "group_takeover_notices_user_idx"
+            ],
+            "writes": [
+                "s|idx|public.group_takeover_notices_user_idx",
+                "n|idx|public.group_takeover_notices_user_idx",
+                "e|idx|public.group_takeover_notices_user_idx",
+                "n|rel|public.group_takeover_notices_user_idx"
+            ],
+            "reads": [
+                "n|tbl|public.group_takeover_notices",
+                "n|sch|public",
+                "n|col|public.group_takeover_notices.user_id"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "group_takeover_notices",
+                "group_takeover_notices_stand_in_idx"
+            ],
+            "writes": [
+                "s|idx|public.group_takeover_notices_stand_in_idx",
+                "n|idx|public.group_takeover_notices_stand_in_idx",
+                "e|idx|public.group_takeover_notices_stand_in_idx",
+                "n|rel|public.group_takeover_notices_stand_in_idx"
+            ],
+            "reads": [
+                "n|tbl|public.group_takeover_notices",
+                "n|sch|public",
+                "n|col|public.group_takeover_notices.stand_in_user_id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "group_takeover_notices"],
+            "writes": [
+                "s|fk|public.group_takeover_notices.group_takeover_notices_group_id_groups_id_fkey",
+                "n|fk|public.group_takeover_notices.group_takeover_notices_group_id_groups_id_fkey",
+                "e|fk|public.group_takeover_notices.group_takeover_notices_group_id_groups_id_fkey",
+                "n|con|public.group_takeover_notices.group_takeover_notices_group_id_groups_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.group_takeover_notices",
+                "n|sch|public",
+                "n|tbl|public.groups",
+                "n|sch|public",
+                "n|col|public.group_takeover_notices.group_id",
+                "n|col|public.groups.id",
+                "e|uniqueness|public.groups.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "group_takeover_notices"],
+            "writes": [
+                "s|fk|public.group_takeover_notices.group_takeover_notices_user_id_users_id_fkey",
+                "n|fk|public.group_takeover_notices.group_takeover_notices_user_id_users_id_fkey",
+                "e|fk|public.group_takeover_notices.group_takeover_notices_user_id_users_id_fkey",
+                "n|con|public.group_takeover_notices.group_takeover_notices_user_id_users_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.group_takeover_notices",
+                "n|sch|public",
+                "n|tbl|public.users",
+                "n|sch|public",
+                "n|col|public.group_takeover_notices.user_id",
+                "n|col|public.users.id",
+                "e|uniqueness|public.users.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "group_takeover_notices"],
+            "writes": [
+                "s|fk|public.group_takeover_notices.group_takeover_notices_stand_in_user_id_users_id_fkey",
+                "n|fk|public.group_takeover_notices.group_takeover_notices_stand_in_user_id_users_id_fkey",
+                "e|fk|public.group_takeover_notices.group_takeover_notices_stand_in_user_id_users_id_fkey",
+                "n|con|public.group_takeover_notices.group_takeover_notices_stand_in_user_id_users_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.group_takeover_notices",
+                "n|sch|public",
+                "n|tbl|public.users",
+                "n|sch|public",
+                "n|col|public.group_takeover_notices.stand_in_user_id",
+                "n|col|public.users.id",
+                "e|uniqueness|public.users.id"
+            ]
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "group_takeovers"],
+            "writes": [
+                "s|ck|public.group_takeovers.group_takeovers_reminded_valid",
+                "n|ck|public.group_takeovers.group_takeovers_reminded_valid",
+                "e|ck|public.group_takeovers.group_takeovers_reminded_valid",
+                "n|con|public.group_takeovers.group_takeovers_reminded_valid"
+            ],
+            "reads": [
+                "n|tbl|public.group_takeovers",
+                "n|sch|public",
+                "n|col|public.group_takeovers.reminded"
+            ]
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "notification_events"],
+            "writes": ["s|ck|public.notification_events.notification_events_kind_valid"],
+            "reads": [
+                "n|tbl|public.notification_events",
+                "n|sch|public",
+                "n|col|public.notification_events.kind",
+                "e|col|public.notification_events.kind"
+            ],
+            "sqlHash": "34cea1270ce05045"
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "group_takeover_notices",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "gen_random_uuid()",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "group_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "user_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "stand_in_user_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "kind",
+                "type": "text",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "channel",
+                "type": "text",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "began_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "event_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "retry_after",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "created_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "now()",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeovers",
+                "name": "reminded",
+                "type": "smallint",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "0",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "group_takeover_notices_due_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "channel",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    },
+                    {
+                        "value": "retry_after",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "group_takeover_notices_created_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "created_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "group_takeover_notices_group_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "group_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "group_takeover_notices_user_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "user_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "group_takeover_notices_stand_in_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "stand_in_user_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "group_takeover_notices_group_id_groups_id_fkey",
+                "nameExplicit": false,
+                "columns": ["group_id"],
+                "schemaTo": "public",
+                "tableTo": "groups",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "group_takeover_notices_user_id_users_id_fkey",
+                "nameExplicit": false,
+                "columns": ["user_id"],
+                "schemaTo": "public",
+                "tableTo": "users",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "group_takeover_notices_stand_in_user_id_users_id_fkey",
+                "nameExplicit": false,
+                "columns": ["stand_in_user_id"],
+                "schemaTo": "public",
+                "tableTo": "users",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "group_takeover_notices_pkey",
+                "columns": ["id"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
+                "name": "group_takeover_notices_valid",
+                "value": "\"kind\" in ('named', 'asked', 'soon', 'stopped', 'ready', 'done') and \"channel\" in ('push', 'mail') and (\"kind\" = 'named') = (\"began_at\" is null) and (\"event_id\" is null or \"channel\" = 'push')",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeovers",
+                "name": "group_takeovers_reminded_valid",
+                "value": "\"reminded\" between 0 and 3",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"notification_events\",\"notification_events_kind_valid\"]",
+            "set": {
+                "value": "kind in ('new-device', 'device-removed', 'devices-removed', 'password-attempts', 'two-step-on', 'two-step-off', 'two-step-app-added', 'two-step-app-removed', 'backup-codes-made', 'backup-code-used', 'phrase-used', 'phrase-replaced', 'password-reset', 'account-key-rotated', 'step-failed', 'change-step-failed', 'totp-frozen', 'two-step-key-added', 'two-step-key-removed', 'key-counter', 'two-step-device-added', 'two-step-device-removed', 'approval-request', 'shared', 'family-invitation', 'family-waiting', 'link-files', 'link-quarter', 'link-half', 'link-full', 'stand-in-named', 'takeover-asked', 'takeover-asked-family', 'takeover-soon', 'takeover-stopped', 'takeover-ready', 'takeover-done', 'takeover-done-family')"
+            }
+        }
+    ]
+}

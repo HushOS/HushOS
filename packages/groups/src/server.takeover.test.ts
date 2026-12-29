@@ -2,10 +2,9 @@ import { and, eq, sql } from 'drizzle-orm';
 import { Client } from 'pg';
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { acceptStoredChain } from '@hushos/crypto/group-trust/server';
-import { rosterDigest, signGroupTakeover, type GroupRole } from '@hushos/crypto/groups';
 import { authRepository, groupsRepository } from '@hushos/db';
 import { createAreaLedger } from '../../crypto/src/groups/area-ledger';
-import { acceptedOf, groupKeyAt, type Person } from '../../crypto/src/groups/group-testkit';
+import { acceptedOf, type Person } from '../../crypto/src/groups/group-testkit';
 import { pinAfter } from '../../crypto/src/groups/group-trust';
 import {
     createGroupSession,
@@ -16,14 +15,12 @@ import {
 } from '../../crypto/src/groups/session-groups';
 import { db } from '../../db/src/client';
 import {
-    accountIdentities,
     groupHolds,
     groupKeySuccessions,
     groupRosters,
     groupTakeovers,
     users,
 } from '../../db/src/schema';
-import { registered, signedIn } from '../../db/test/accounts';
 import { closeDatabase, resetDatabase } from '../../db/test/helpers';
 import {
     accepted,
@@ -46,6 +43,24 @@ import {
     type Family,
     type Member,
 } from '../test/kit';
+import {
+    refusal,
+    naming,
+    undoList,
+    walker,
+    ask,
+    stop,
+    row,
+    runs,
+    endsIn,
+    takingOver,
+    undoTakeover,
+    finish,
+    withRita,
+    deletable,
+    atOnce,
+    MANAGES,
+} from '../test/takeovers';
 import * as groups from './server';
 
 /*
@@ -63,121 +78,7 @@ afterAll(closeDatabase);
 
 const HOUR = 3_600_000;
 const DAYS_30 = 720 * HOUR;
-const MANAGES: GroupRole[] = ['members'];
 
-async function refusal(promise: Promise<unknown>) {
-    try {
-        await promise;
-    } catch (error) {
-        if (!(error instanceof groups.GroupError)) throw error;
-        const data = error.data as { reason?: string; readyAt?: string | null } | undefined;
-        return {
-            code: error.code,
-            ...(data?.reason === undefined ? {} : { reason: data.reason }),
-            ...(data?.readyAt === undefined ? {} : { readyAt: data.readyAt }),
-        };
-    }
-    throw new Error('Expected a refusal.');
-}
-
-/* The next list, naming `value`, signed by `by` and posted by them. */
-async function naming(fam: Family, value: string, by: Member = fam.organizer) {
-    fam.h.format = 3;
-    fam.h.policies = [{ name: 'standIn', value }];
-    const { call } = await nextRoster(fam, by, entries(fam.h));
-    return groups.postRoster(by.userId, fam.groupId, call);
-}
-const undoList = (fam: Family) => {
-    fam.h.rosters.pop();
-    fam.h.statements.pop();
-};
-/* Walker: Maya manages it, and her newest list names Sam. */
-async function walker(sam?: Member) {
-    const fam = await family();
-    const standIn = sam ?? (await member());
-    await admitted(fam, standIn);
-    await naming(fam, standIn.userId);
-    return { fam, maya: fam.organizer, sam: standIn };
-}
-const ask = (fam: Family, who: Member) => groups.askTakeover(who.userId, fam.groupId);
-const stop = (fam: Family, who: Member) => groups.stopTakeover(who.userId, fam.groupId);
-const row = async (fam: Family) =>
-    (await db.select().from(groupTakeovers).where(eq(groupTakeovers.groupId, fam.groupId)))[0];
-const runs = async (fam: Family) => Boolean((await row(fam))?.standInUserId);
-/* Time passes: the row's 30 days end `seconds` from now. */
-const endsIn = (fam: Family, seconds: number) =>
-    db
-        .update(groupTakeovers)
-        .set({
-            beganAt: sql`now() + make_interval(secs => ${seconds}, hours => -720)`,
-            readyAt: sql`now() + make_interval(secs => ${seconds})`,
-        })
-        .where(eq(groupTakeovers.groupId, fam.groupId));
-
-/*
- * The call Sam's device makes: the statement tied to the newest list, the list after it under the new key,
- * and that key sealed to `holders`. `signer`: the identity the list before names, `as`: the one on the new
- * list. The kit's history goes on with it; undo with undoTakeover when it is refused.
- */
-async function takingOver(
-    fam: Family,
-    sam: Member,
-    options: {
-        holders?: Member[];
-        signer?: Person;
-        as?: Person;
-        roles?: GroupRole[];
-        keySet?: 'ml-dsa-65' | 'ml-dsa-87';
-    } = {},
-) {
-    const signer = options.signer ?? sam.who;
-    const as = options.as ?? signer;
-    const { revision } = await head(fam.groupId);
-    const old = fam.h.keys.at(-1)!;
-    const next = await groupKeyAt(fam.h.keys.length + 1, options.keySet);
-    const takeover = await signGroupTakeover(
-        {
-            groupId: fam.groupId,
-            oldVersion: fam.h.keys.length,
-            newVersion: fam.h.keys.length + 1,
-            oldEd25519PublicKey: old.publicKey.ed25519PublicKey,
-            oldMlDsaPublicKey: old.publicKey.mlDsaPublicKey,
-            newEd25519PublicKey: next.publicKey.ed25519PublicKey,
-            newMlDsaPublicKey: next.publicKey.mlDsaPublicKey,
-            lastRosterVersion: fam.h.rosters.length,
-            lastRosterDigest: await rosterDigest(fam.h.rosters.at(-1)!.statement),
-            signerUserId: sam.userId,
-        },
-        next,
-        signer.signer,
-    );
-    fam.h.keys.push(next);
-    fam.h.policies = [{ name: 'standIn', value: 'none' }];
-    const signed = await fam.h.roster(signer, withEntry(fam.h, as.entry(options.roles ?? MANAGES)));
-    const at = {
-        rosterVersion: fam.h.statements.length,
-        rosterDigest: await rosterDigest(signed.statement),
-    };
-    const seals = [];
-    for (const holder of options.holders ?? [fam.organizer, sam])
-        seals.push(
-            await sealWire(
-                fam.groupId,
-                as,
-                holder === sam ? as : holder.who,
-                at,
-                fam.h.keys.length,
-            ),
-        );
-    return { expectedRevision: revision, takeover: wire(takeover), roster: wire(signed), seals };
-}
-const undoTakeover = (fam: Family, sam: Member) => {
-    undoList(fam);
-    fam.h.keys.pop();
-    fam.h.policies = [{ name: 'standIn', value: sam.userId }];
-};
-const finish = (fam: Family, sam: Member, call: Awaited<ReturnType<typeof takingOver>>) =>
-    groups.finishTakeover(sam.userId, fam.groupId, call);
 /* Nothing of a refused take-over is stored: no list, no key, and what runs goes on. */
 async function untouched(fam: Family, before: Awaited<ReturnType<typeof head>>) {
     expect(await head(fam.groupId)).toEqual(before);
@@ -222,17 +123,6 @@ async function asServed(fam: Family, who: Member) {
         cache: null,
     });
 }
-/* A second member who manages the family, let in before anybody is named. */
-async function withRita() {
-    const fam = await family();
-    const rita = await member();
-    await admitted(fam, rita, MANAGES);
-    const sam = await member();
-    await admitted(fam, sam);
-    await naming(fam, sam.userId);
-    return { fam, maya: fam.organizer, rita, sam };
-}
-
 describe('asking', () => {
     test('only the person the newest list names, and the 30 days are 720 hours from then', async () => {
         const { fam, maya, sam } = await walker();
@@ -869,62 +759,6 @@ test('an ended one is forgotten once the next may begin, what an old app did aft
     await age(24 * 366);
     expect(await swept()).toBe(true);
 });
-
-/* An account with a credential and a session, which it takes to delete one. */
-async function deletable() {
-    const { user, workspaceId } = await registered();
-    // The kit makes them keys whose private halves it has.
-    await db.delete(accountIdentities).where(eq(accountIdentities.userId, user.id));
-    const account = await member({ userId: user.id, workspaceId, email: user.email });
-    const sessionTokenHash = await signedIn(user.id);
-    return {
-        member: account,
-        remove: () =>
-            authRepository.deleteAccount({
-                userId: user.id,
-                credentialVersion: 1,
-                sessionTokenHash,
-            }),
-    };
-}
-
-/*
- * Two calls at once. The family's row is held until both wait, in this order, for a lock: whatever they do
- * before it they have done by then, so a call that decides first and locks after decides wrongly here, and
- * two that lock in different orders stop each other.
- */
-async function atOnce(
-    fam: Family,
-    first: () => Promise<unknown>,
-    second: () => Promise<unknown>,
-    /* The account whose row is held instead: for what waits for it with the family's lock in hand. */
-    account?: Member,
-) {
-    const blocker = new Client({ connectionString: process.env.DATABASE_URL });
-    await blocker.connect();
-    const settled = (promise: Promise<unknown>) =>
-        promise.then(
-            (value) => value,
-            (error: unknown) => {
-                if (error instanceof groups.GroupError) return error.code;
-                throw error;
-            },
-        );
-    try {
-        await blocker.query('begin');
-        if (account)
-            await blocker.query('select 1 from users where id = $1 for update', [account.userId]);
-        else await blocker.query('select 1 from groups where id = $1 for update', [fam.groupId]);
-        const one = settled(first());
-        expect(await lockWaiters(blocker, 1)).toBe(1);
-        const two = settled(second());
-        expect(await lockWaiters(blocker, 2)).toBe(2);
-        await blocker.query('rollback');
-        return await Promise.all([one, two]);
-    } finally {
-        await blocker.end();
-    }
-}
 
 describe('at the same moment, one of the two comes first and the other sees it', () => {
     const due = async (sam?: Member) => {

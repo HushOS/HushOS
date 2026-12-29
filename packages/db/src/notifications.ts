@@ -139,6 +139,11 @@ const SETTING_OF: Partial<Record<NotificationKind, 'shared' | 'family'>> = {
     'link-files': 'shared',
     'family-invitation': 'family',
     'family-waiting': 'family',
+    'stand-in-named': 'family',
+    'takeover-asked-family': 'family',
+    'takeover-stopped': 'family',
+    'takeover-ready': 'family',
+    'takeover-done-family': 'family',
 };
 
 /* The events a device may be handed: the account's, and the ones that are its alone. */
@@ -310,9 +315,9 @@ export async function storeSecurityEvent<K extends NotificationKind>(
 }
 
 /* Where a security event is pinged: every device of the account registered now, and not removed. */
-export async function securityTargets(userId: string) {
+export async function securityTargets(userId: string, on: Tx | typeof db = db) {
     return targets(
-        await db
+        await on
             .select(targetColumns)
             .from(notificationRegistrations)
             .innerJoin(accountDevices, liveDevice)
