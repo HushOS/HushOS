@@ -405,6 +405,7 @@ Anything else is refused.
 - `checkNextRoster` (Rust `roster_check_next`) and `checkNextSuccession` (Rust `group_succession_check_next`) are acceptance itself. They continue from a chain's cache with that one statement, so they refuse exactly what every device would.
 - In TypeScript they take a reader's accepted chain or the server's stored one. They return the chain extended by it as a **stored chain** (`StoredChain`, frozen and registered in its own registry, not the accepted one).
 - The Rust ones return nothing, since no app is the server.
+- `checkNextTakeover` (Rust `group_takeover_check_next`) is the same for a take-over (3.7). It continues with the statement and its list together, since neither is taken alone.
 
 **Stored chains.**
 
@@ -1773,7 +1774,7 @@ The payer changes tiers, between tiers billed the same way.
 
 ### 3.7 When nobody who manages the family comes back
 
-**Agreed 28 December 2026.** Built so far: the policy that names a stand-in. No server takes a list that names one yet, and no app offers it.
+**Agreed 28 December 2026.** Built so far: the policy that names a stand-in, and the check of a take-over in both cores. No server takes a list that names one yet, nothing makes a take-over, and no app offers it.
 
 A member list is signed by somebody who holds `members` on the list before it (2.4). So a family whose only manager is gone for good goes on opening and changing its files, and can never again invite, let in, remove or change who manages it.
 
@@ -1822,7 +1823,11 @@ Taking over is that statement and the next list, in one call. A device accepts t
 
 Condition 4 is the one exception to two rules, and only for a list that comes with a valid take-over statement: its signer needn't hold `members` on the list before (2.4), and `standIn` goes to `none` although only `members` may change it (`checkPolicyChange`).
 
-A take-over statement without its list is ignored. A succession signed by a manager and tied to the same list goes first. The person's marks are compared as for any other list, so a device that knows another family key at that version raises the warning.
+A list names the version of its key and not the key, so one list can be signed under two new keys and both take-overs hold. It is decided as between two successions from one key: the person's mark at that version chooses, and without one the family's lists are refused. No device ever goes by an order, so no two end on different keys.
+
+What comes after a take-over is tied to its list or a later one. After a succession the next one may be tied to the same list, since the key between them may have signed none. The key of a take-over always signed list `n+1`, so a succession out of it that is tied to list `n` is ignored.
+
+A take-over statement without its list is ignored. A succession signed by a manager and tied to the same list goes first. A manager's own next list that was never answered is no mark, so it raises no warning either: their app reads the family's list and says that the change has to be made again. The person's marks are compared as for any other list, so a device that knows another family key at that version raises the warning.
 
 The new key is sealed to everybody who holds `members` on list `n+1` and is still in the family, the absent managers too.
 
@@ -1934,7 +1939,7 @@ Handing over a live plan is a piece of its own and isn't solved here.
 | **A list it writes itself** that removes the stand-in | It leaves the name in. The server refuses it, and nothing is stored                                                              |
 | **A take-over**                                       | Refused, and every list after it. The family reads "Couldn't check" until the app is updated. Nothing kept on the device is lost |
 
-`GROUP_WRITE_CLIENT_MINIMUMS` at 2.0.0 is enough for the first two, since it holds back who writes. **It isn't enough for the third:** it doesn't hold back who reads. The lowest versions for everything, which come with version 3 identities (`docs/identity-v3-design.md` 8), do. So the server takes neither a name nor a take-over until that step, and it is the same switch. Two versions of the web app can carry the same release number, so an old browser tab passes that. Every tab sends its family-write number with each request. The number goes up by one, and the route that serves the lists asks for it too, once a family's lists hold a take-over. An older tab is then told to update, where it would have said "Couldn't check".
+`GROUP_WRITE_CLIENT_MINIMUMS` at 2.0.0 is enough for the first two, since it holds back who writes. **It isn't enough for the third:** it doesn't hold back who reads. The lowest versions for everything, which come with version 3 identities (`docs/identity-v3-design.md` 8), do. So the server takes neither a name nor a take-over until that step, and it is the same switch. **The order:** `GROUP_WRITE_CLIENT_MINIMUMS` is at 2.0.0 before the switch, never after it. An app from before 2.0 that removes the person who is named carries the name on, and its list is refused; with the setting in place it is told to update before it makes one. Two versions of the web app can carry the same release number, so an old browser tab passes that. Every tab sends its family-write number with each request. It is 4 for an app that knows both, and the route that serves the lists asks for it too, once a family's lists hold a take-over. An older tab is then told to update, where it would have said "Couldn't check".
 
 **In the first app of that step,** or this has to wait for the next time old apps are turned away:
 

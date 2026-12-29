@@ -13,6 +13,8 @@ import {
     historyCases,
     rosterCallSessions,
     settingsAreaCases,
+    standInCases,
+    takeoverInputs,
     groups,
     joinCheckCases,
     joinSessionScenarios,
@@ -132,6 +134,9 @@ export function documents(target: Target): Uint8Array[] {
                 ...statementsOf(wg.successions),
                 ...caseSuccessions,
             ]);
+        case 'group_takeover':
+            // Take-overs of both versions, and successions with the same fields, which are refused.
+            return unique(standInCases().statements.map((c: Json) => bytes(c.bytes)));
         case 'roster_build':
             return [
                 ...g.rosters.map((r: Json) => json(r.roster)),
@@ -858,7 +863,18 @@ export function documents(target: Target): Uint8Array[] {
             ];
         }
         case 'accept':
-            return g.cases.map((k: Json) => json(k.input));
+            // The take-overs in both orders: the core reads by digest, so the twins agree only if neither decides.
+            return [
+                ...g.cases.map((k: Json) => json(k.input)),
+                ...takeoverInputs().flatMap((k) => [
+                    json(k),
+                    json({
+                        ...k,
+                        rosters: [...k.rosters].reverse(),
+                        successions: [...k.successions].reverse(),
+                    }),
+                ]),
+            ];
         case 'kept':
             // The input alone: its name and what it expects are the cases'.
             return keptCases().map((k: Json) =>
