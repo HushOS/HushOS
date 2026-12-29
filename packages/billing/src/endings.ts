@@ -1401,7 +1401,8 @@ async function revokeHeldLapsed(
         }
         // An unpaid or incomplete plan with an order of its current period paid (and not
         // refunded whole): Polar took the payment but hasn't said so yet. Never revoked as if
-        // nothing were paid. Assumes a failed renewal starts a new period at Polar (unverified).
+        // nothing were paid. Assumes a failed renewal starts a new period at Polar
+        // (its Failed payments page says so; not seen in the sandbox).
         const periodStart = Date.parse(now.current_period_start) - PERIOD_SLACK_MS;
         if (
             now.status !== 'paused' &&

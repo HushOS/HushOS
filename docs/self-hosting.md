@@ -1606,6 +1606,8 @@ What each Polar status means for a personal plan:
 #### The grace days
 
 - They stretch a period that ran out (a renewal that is late while Polar retries), not a payment that has lapsed.
+- Once they are over too, the plan gives nothing, whatever Polar calls it. With no other live plan it stays the current one, with Polar's status, so choosing a plan switches it and never sells a second beside it. It gives its storage again from the reconcile that sees a new period.
+- Polar's Failed payments page says a renewal starts the next period before it charges (read 30 December 2026). So a `past_due` plan has its storage for the whole new period while Polar retries, and the grace days matter only where Polar renews late. Neither has been seen in the sandbox.
 - That matches the terms ("If payment still fails, the plan ends and your allowance returns to the free tier").
 - From the person's side, an `unpaid` plan has ended, though Polar may still take the payment.
 
@@ -1639,7 +1641,7 @@ When the revoke doesn't go through:
 
 An unpaid or incomplete plan whose current period already has a paid order not refunded whole is never revoked. That is a payment Polar hasn't applied to its status yet.
 
-- This assumes Polar starts a new period when a renewal fails. That is not yet confirmed in the sandbox.
+- This assumes Polar starts a new period when a renewal fails. Polar's Failed payments page says so (the grace days, above); it is not yet confirmed in the sandbox.
 - The checkout says "A payment for your Pro plan is still going through, so it can’t be ended yet. Try again later, or contact support."
 
 Nothing paid for is still in force:
