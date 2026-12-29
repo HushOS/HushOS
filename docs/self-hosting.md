@@ -2721,6 +2721,15 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### A family's links for adding files go on without their maker (`20261229102310_add_links_family`)
+
+- With `DRIVE_ADD_LINKS_ENABLED=true`, such a link can't be made in a family's folder for now: the server asks for something no app sends yet, and says "Update HushOS to make this link." In My files nothing changes. The setting stays off unless you turn it on; leave it unset.
+- Ends the live links for adding files in families' folders, once, since nobody but whoever made one could open what it brings. There is none unless the setting was on. What was sent and waits stays, and whoever made the link takes it in as before. In My files the links stay as they are. Have the setting off while containers of the previous release still run: a link one of them makes in a family's folder in between isn't provided for.
+- From then on, when somebody leaves a family, their links for adding files stay, and so does what was sent through them. When they are removed, their links take nothing more until a manager has decided. Until now both went with them.
+- Adds five columns to `drive_sent_files` and five to `drive_add_links`, and lets `drive_add_links.maker_user_id` be empty: a trigger clears the maker's record as the account goes. `title_by`, who sealed the link's title, is filled for live links; the others are empty for every row. The foreign key to `users` and the checks of both tables are replaced.
+- It locks `users`, `drive_add_links` and `drive_sent_files` together, reads included, until it commits: milliseconds, with a row for each such link and each file on its way in to go through. It tries for them for 30 seconds. Where something still reads or writes `users`, requests that need that table wait behind each try, up to five seconds. An autovacuum of one of them is ended and starts again later. Not had by then, it fails with nothing applied. Run it again.
+- Rolling back: the schema can stay. The previous release can't list the links of a folder where the maker of one has deleted their account, and answers with an error there. There is none unless the setting was on.
+
 #### Keeping more earlier versions (`20261229101652_keep_versions`)
 
 - Adds nine columns and five indexes to `file_versions`, a trigger that refuses to have a kept version deleted without a reason, and the table `drive_version_settings`. Nothing uses them until you turn on [`DRIVE_KEEP_VERSIONS_ENABLED`](#keeping-more-earlier-versions), which is off.

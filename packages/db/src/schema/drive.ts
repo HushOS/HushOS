@@ -890,6 +890,8 @@ export type LinkRole = 'viewer' | 'editor';
  * nobody can say who had it (the migration link_choices).
  */
 export type LinkChoice = 'left' | 'removed' | 'old';
+/* The same of a link that lets people add files, as `choice` of drive_add_links has it. */
+export type AddLinkChoice = 'left' | 'removed' | 'lost';
 export const driveLinks = pgTable(
     'drive_links',
     {
@@ -1050,6 +1052,20 @@ export const driveLinkGenerations = pgTable(
  * said: that the files came is news to whoever is to take them in. The trigger of
  * `drive_sent_files` keeps the count, and as the last one goes the row is cleared of them too. A record
  * from before addresses had a pin is 32 bytes shorter: those links have ended, all of them.
+ *
+ * In a family's folder the folder's document opens the files (section 19), and the link goes on without
+ * its maker. Once their account is gone the row names nobody and holds no record: the table's trigger
+ * clears that too. `record_generation` is the generation the record was sealed for, where a manager gave
+ * the link another password since; null while it is the link's own.
+ *
+ * `choice` is what the family's managers have still to decide about it, since `choice_since`: its maker
+ * 'left' by themself, and it goes on meanwhile; they were 'removed', and it takes nothing; or the folder's
+ * document 'lost' it and its maker is gone, so what it would take could be opened by nobody.
+ *
+ * `departed_user_id` is whose going that is, for as long as group_departures has them and no longer: a
+ * removal that lands after they went finds their links by it, also once `maker_user_id` is empty. No foreign
+ * key, as there. `title_by` is whoever sealed the title there is, the one to ask about it, or null once their
+ * account is gone or nobody can say: somebody else sealed it anew and says it is the same.
  */
 export const driveAddLinks = pgTable(
     'drive_add_links',
@@ -1061,9 +1077,8 @@ export const driveAddLinks = pgTable(
         nodeId: uuid('node_id')
             .notNull()
             .references(() => driveNodes.id, { onDelete: 'cascade' }),
-        makerUserId: uuid('maker_user_id')
-            .notNull()
-            .references(() => users.id, { onDelete: 'cascade' }),
+        makerUserId: uuid('maker_user_id').references(() => users.id, { onDelete: 'set null' }),
+        titleBy: uuid('title_by').references(() => users.id, { onDelete: 'set null' }),
         generation: integer().notNull().default(1),
         tokenHash: bytea('token_hash').unique(),
         passHash: bytea('pass_hash'),
@@ -1071,6 +1086,7 @@ export const driveAddLinks = pgTable(
         box: bytea(),
         title: bytea(),
         makerRecord: bytea('maker_record'),
+        recordGeneration: integer('record_generation'),
         hasPassword: boolean('has_password').notNull().default(false),
         // The most that what it brought may take up, in bytes; null for no limit of its own.
         spaceLimit: bigint('space_limit', { mode: 'bigint' }),
@@ -1082,6 +1098,9 @@ export const driveAddLinks = pgTable(
         noticesDue: text('notices_due').$type<LinkNotice>().array().notNull().default([]),
         noticesTold: text('notices_told').$type<LinkNotice>().array().notNull().default([]),
         filesToldAt: timestamp('files_told_at', { withTimezone: true }),
+        choice: text().$type<AddLinkChoice>(),
+        choiceSince: timestamp('choice_since', { withTimezone: true }),
+        departedUserId: uuid('departed_user_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         revokedAt: timestamp('revoked_at', { withTimezone: true }),
     },
@@ -1101,20 +1120,28 @@ export const driveAddLinks = pgTable(
             .where(sql`revoked_at is null`),
         check(
             'drive_add_links_live',
-            sql`${table.revokedAt} is not null or (num_nulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.makerRecord}, ${table.expiresAt}) = 0 and octet_length(${table.tokenHash}) = 32 and octet_length(${table.passHash}) = 32 and octet_length(${table.salt}) = 16 and octet_length(${table.box}) = ${bytes(SIZES.addFiles.box)} and octet_length(${table.title}) = ${bytes(SIZES.addFiles.title)} and octet_length(${table.makerRecord}) = ${bytes(SIZES.addFiles.makerRecord)} and ${table.generation} >= 1 and ${table.useCount} >= 0 and (${table.spaceLimit} is null or ${table.spaceLimit} > 0))`,
+            sql`${table.revokedAt} is not null or (num_nulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.expiresAt}) = 0 and (${table.makerRecord} is null) = (${table.makerUserId} is null) and octet_length(${table.tokenHash}) = 32 and octet_length(${table.passHash}) = 32 and octet_length(${table.salt}) = 16 and octet_length(${table.box}) = ${bytes(SIZES.addFiles.box)} and octet_length(${table.title}) = ${bytes(SIZES.addFiles.title)} and octet_length(${table.makerRecord}) = ${bytes(SIZES.addFiles.makerRecord)} and ${table.generation} >= 1 and ${table.useCount} >= 0 and (${table.spaceLimit} is null or ${table.spaceLimit} > 0))`,
         ),
         check(
             'drive_add_links_ended_empty',
-            sql`${table.revokedAt} is null or (num_nonnulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.expiresAt}, ${table.spaceLimit}, ${table.lastUsedAt}, ${table.filesToldAt}) = 0 and cardinality(${table.noticesTold}) = 0 and not ${table.hasPassword} and ${table.useCount} = 0 and ((${table.waiting} = 0 and ${table.makerRecord} is null and ${table.generation} = 1 and cardinality(${table.noticesDue}) = 0) or (${table.waiting} > 0 and ${table.makerRecord} is not null and octet_length(${table.makerRecord}) in (${bytes(SIZES.addFiles.makerRecordBefore)}, ${bytes(SIZES.addFiles.makerRecord)}))))`,
+            sql`${table.revokedAt} is null or (num_nonnulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.expiresAt}, ${table.spaceLimit}, ${table.lastUsedAt}, ${table.filesToldAt}, ${table.titleBy}, ${table.departedUserId}) = 0 and cardinality(${table.noticesTold}) = 0 and not ${table.hasPassword} and ${table.useCount} = 0 and ((${table.waiting} = 0 and ${table.makerRecord} is null and ${table.generation} = 1 and cardinality(${table.noticesDue}) = 0) or (${table.waiting} > 0 and (${table.makerRecord} is null) = (${table.makerUserId} is null) and octet_length(${table.makerRecord}) in (${bytes(SIZES.addFiles.makerRecordBefore)}, ${bytes(SIZES.addFiles.makerRecord)}))))`,
         ),
         check('drive_add_links_waiting', sql`${table.waiting} >= 0`),
+        check(
+            'drive_add_links_record_generation',
+            sql`${table.recordGeneration} is null or (${table.makerRecord} is not null and ${table.recordGeneration} between 1 and ${table.generation})`,
+        ),
+        check(
+            'drive_add_links_choice',
+            sql`(${table.choice} is null) = (${table.choiceSince} is null) and (${table.choice} is null or (${table.revokedAt} is null and ${table.choice} in ('left', 'removed', 'lost')))`,
+        ),
     ],
 );
 
 /*
- * Files sent through an "add files" link, until one of the maker's devices takes them in
- * (docs/editable-links-design.md 3 and 17). They are no items of the drive: no folder lists them, no
- * feed names them, and nobody but the maker is told of them. The bytes are an object like any other,
+ * Files sent through an "add files" link, until a device of whoever holds the drive takes them in: its
+ * owner's, or any member's of the family (docs/editable-links-design.md 3, 17 and 19). They are no items
+ * of the drive: no folder lists them and no feed names them. The bytes are an object like any other,
  * counted as reserved while it is uploaded and as used once it is here.
  *
  * `key_envelope` and `body` are what the sender's device sealed to the link's keys, which the server
@@ -1125,7 +1152,13 @@ export const driveAddLinks = pgTable(
  * add-files.ts): 340 bytes, then steps of 256 up to 4,180.
  *
  * `open`, then `completing` while the store puts it together, then `waiting`, with no time limit. One
- * that is refused, called off, taken in or deleted leaves no row.
+ * that is refused, called off, taken in or deleted leaves no row. `shut_at`: its link was shut meanwhile
+ * (shutSentFiles). It never lands, also if the link opens again, and stays until its parts are off the store.
+ *
+ * But for one taken into a family's folder by a device that will read the file back first: `taken`, with
+ * which file it became, its version, its change number then, and when. Until somebody closes it, it can
+ * be sealed anew if it opens for nobody. The bytes are the version's by then, counted there alone. This row
+ * goes when that version is purged, whether or not a copy of the file keeps the object.
  */
 export const driveSentFiles = pgTable(
     'drive_sent_files',
@@ -1147,12 +1180,20 @@ export const driveSentFiles = pgTable(
         multipartId: text('multipart_id'),
         keyEnvelope: bytea('key_envelope').notNull(),
         body: bytea().notNull(),
-        status: text().notNull().$type<'open' | 'completing' | 'waiting'>().default('open'),
+        status: text()
+            .notNull()
+            .$type<'open' | 'completing' | 'waiting' | 'taken'>()
+            .default('open'),
         // While it is uploaded; none once it waits.
         expiresAt: timestamp('expires_at', { withTimezone: true }),
         completingAt: timestamp('completing_at', { withTimezone: true }),
+        shutAt: timestamp('shut_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         receivedAt: timestamp('received_at', { withTimezone: true }),
+        nodeId: uuid('node_id'),
+        versionId: uuid('version_id'),
+        takenSeq: bigint('taken_seq', { mode: 'number' }),
+        takenAt: timestamp('taken_at', { withTimezone: true }),
     },
     (table) => [
         primaryKey({ columns: [table.linkId, table.id] }),
@@ -1166,8 +1207,12 @@ export const driveSentFiles = pgTable(
             sql`octet_length(${table.keyEnvelope}) = ${bytes(SIZES.addFiles.dropKey)} and octet_length(${table.body}) between 340 and 4180 and (octet_length(${table.body}) - 340) % 256 = 0`,
         ),
         check(
+            'drive_sent_files_taken',
+            sql`case when ${table.status} = 'taken' then num_nulls(${table.nodeId}, ${table.versionId}, ${table.takenSeq}, ${table.takenAt}) = 0 else num_nonnulls(${table.nodeId}, ${table.versionId}, ${table.takenSeq}, ${table.takenAt}) = 0 end`,
+        ),
+        check(
             'drive_sent_files_status',
-            sql`(${table.status} in ('open', 'completing') and num_nulls(${table.multipartId}, ${table.expiresAt}) = 0 and ${table.receivedAt} is null and (${table.status} = 'completing') = (${table.completingAt} is not null)) or (${table.status} = 'waiting' and num_nonnulls(${table.multipartId}, ${table.expiresAt}, ${table.completingAt}) = 0 and ${table.receivedAt} is not null)`,
+            sql`(${table.status} in ('open', 'completing') and num_nulls(${table.multipartId}, ${table.expiresAt}) = 0 and ${table.receivedAt} is null and (${table.status} = 'completing') = (${table.completingAt} is not null)) or (${table.status} in ('waiting', 'taken') and num_nonnulls(${table.multipartId}, ${table.expiresAt}, ${table.completingAt}, ${table.shutAt}) = 0 and ${table.receivedAt} is not null)`,
         ),
     ],
 );

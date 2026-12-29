@@ -2378,6 +2378,11 @@ export async function removeMember(
          * `ends-lapsed` or the removal preview named them) that the remover confirmed end.
          */
         endsLapsed?: string[];
+        /*
+         * What becomes of the links that let people add files which this person made (their ids): those kept
+         * go on, those stopped end, and any other takes nothing until a manager has decided.
+         */
+        addLinks?: { keep?: string[]; stop?: string[] };
     },
 ) {
     // The payer of a live plan stays until they cancel it: their card would go on being charged.
@@ -2388,12 +2393,12 @@ export async function removeMember(
     // the write refuses (the family's only `billing` holder, a member list a departure overtook)
     // ends nothing. A race between that preview and the write can still refuse it after the
     // revoke; the client's retry then removes them.
-    const { endsLapsed, ...roster } = call;
+    const { endsLapsed, addLinks, ...roster } = call;
     return writeChain(
         groupId,
         userId,
         roster,
-        { kind: 'remove', userId: targetId },
+        { kind: 'remove', userId: targetId, addLinks },
         {
             // Only where a plan could be ended: the write's own answer is enough otherwise.
             previewFirst: billingEnabled() && (await isFamilyPayer(groupId, targetId)),

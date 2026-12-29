@@ -78,7 +78,11 @@ test('every link of before ends, and what opens the files that wait for one stay
     const earlier = all.filter((migration) => (migration.name ?? '') < PIN);
     await migrate(earlier, scratch, { migrationsFolder });
     const [quiet, waited] = [await link(BEFORE), await link(BEFORE, 2)];
-    await migrate(all, scratch, { migrationsFolder });
+    await migrate(
+        all.filter((migration) => (migration.name ?? '') <= PIN),
+        scratch,
+        { migrationsFolder },
+    );
 
     const { rows } = await client.query(
         `select id, revoked_at is not null as ended, generation, maker_record,

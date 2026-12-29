@@ -66,9 +66,9 @@ const post = (by: Member, path: string, body: object) =>
         },
     });
 /* The very bytes of a removal, as often as they are sent. */
-async function removal(at: Awaited<ReturnType<typeof two>>) {
+async function removal(at: Awaited<ReturnType<typeof two>>, more: object = {}) {
     const { rotation, ...call } = await change(at, { removes: true });
-    const body = { ...call, rotations: [rotation] };
+    const body = { ...call, rotations: [rotation], ...more };
     return () =>
         post(at.manager, `/groups/${at.fam.groupId}/members/${at.other.userId}/remove`, body);
 }
@@ -115,6 +115,30 @@ test('one that had landed is answered so when it comes again after the upgrade',
     const again = await send();
     expect(again).toMatchObject({ status: 200, body: { ...first.body, replayed: true } });
     expect(await topOf(at.fam)).toEqual(top);
+});
+
+test('a removal says what becomes of the links for adding files they made', async () => {
+    const at = await two();
+    const { addLinkInput } = await import('../../../../../packages/db/test/helpers');
+    const { driveAddLinks } = edge.schema;
+    const top = await topOf(at.fam);
+    const link = () => ({
+        ...addLinkInput({
+            workspaceId: at.fam.areaId,
+            nodeId: top.id,
+            makerUserId: at.other.userId,
+        }),
+        document: undefined,
+    });
+    const [kept, stopped, unnamed] = [link(), link(), link()];
+    await edge.db.insert(driveAddLinks).values([kept, stopped, unnamed]);
+    const send = await removal(at, { addLinks: { keep: [kept.id], stop: [stopped.id] } });
+    expect((await send()).status).toBe(200);
+    const rows = await edge.db.select().from(driveAddLinks);
+    const now = Object.fromEntries(
+        rows.map(({ id, choice, revokedAt }) => [id, revokedAt ? 'ended' : choice]),
+    );
+    expect(now).toEqual({ [kept.id]: null, [stopped.id]: 'ended', [unnamed.id]: 'removed' });
 });
 
 test('one signed in version 1 beside a list by the keys of now is refused, and says why', async () => {

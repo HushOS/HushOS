@@ -6,7 +6,6 @@ import { encodeLink } from '@hushos/crypto/identity-v3';
 import { signHybrid } from '@hushos/crypto/signatures';
 import type { Person } from '../../crypto/src/groups/group-testkit';
 import {
-    addLinkInput,
     behindRow,
     closeDatabase,
     createTestAccount,
@@ -27,6 +26,7 @@ import { familyOf, keysOf, seed, selfGrant, type Family } from '../test/sharing-
 import { driveOf } from '../test/kept-device';
 import * as signed from '../test/signed';
 import { deletesAccount } from '../test/accounts';
+import { linksOf } from '../test/family-links';
 import {
     createAddLink,
     listAddLinks,
@@ -42,14 +42,12 @@ import { listFamilyShares, listRekeysDue } from './family-shares';
 import * as groups from './groups';
 import { recordLinkNotices } from './link-notices';
 import * as rotations from './rotations';
-import { beginSentFile, finishReceiving, startReceiving } from './sent-files';
-import { deleteWaitingFile, listWaitingFiles } from './take-in';
+import { beginSentFile, finishReceiving, startReceiving, type BeginSentFile } from './sent-files';
 import {
     driveAddLinks,
     driveFormerSealers,
     driveLinks,
     driveNodes,
-    driveSentFiles,
     driveShares,
     fileVersions,
     groupHolds,
@@ -1356,13 +1354,8 @@ describe('a link’s maker whom a manager paused', () => {
 
 /* Links that let people add files (add-links.ts): a family's setting and its members decide them too. */
 describe('a link that lets people add files to a family folder', () => {
-    const make = (f: Family, who: { userId: string }, over: Partial<CreateAddLink> = {}) =>
-        createAddLink(
-            addLinkInput(
-                { workspaceId: f.areaId, nodeId: f.root.id, makerUserId: who.userId },
-                over,
-            ),
-        );
+    const make = async (f: Family, who: { userId: string }, over?: Partial<CreateAddLink>) =>
+        createAddLink(await linksOf(f).given(who, over));
     async function made(f: Family, who: { userId: string }, over?: Partial<CreateAddLink>) {
         const result = await make(f, who, over);
         if (result.status !== 'ok') throw new Error(result.status);
@@ -1406,19 +1399,28 @@ describe('a link that lets people add files to a family folder', () => {
         expect(await make(everyone, everyone.outsider)).toEqual({ status: 'family-sharing' });
     });
 
-    test('is seen by every member, and what opens its address by its maker alone', async () => {
+    test('is seen by every member, and what opens its address by its maker and the managers', async () => {
         const f = await familyOf('everyone');
         const link = await made(f, f.member);
         const seenBy = async (who: { userId: string }) =>
             (await listAddLinks(f.areaId, f.root.id, who.userId))[0]!;
         expect(await seenBy(f.member)).toMatchObject({
             id: link.id,
-            maker: { generation: 1, makerRecord: link.makerRecord, title: link.title },
+            maker: { generation: 1, makerRecord: expect.any(Buffer), title: expect.any(Buffer) },
+            manage: null,
         });
-        // A manager sees that it is there and whose, and is given nothing sealed.
+        // A manager has what to change it from, and not the maker's own record.
         const managers = await seenBy(f.creator);
-        expect(managers).toMatchObject({ makerUserId: f.member.userId, maker: null });
-        expect(Object.values(managers).some((value) => Buffer.isBuffer(value))).toBe(false);
+        expect(managers).toMatchObject({
+            makerUserId: f.member.userId,
+            maker: null,
+            manage: { generation: 1, title: link.maker!.title },
+        });
+        expect(managers.manage).not.toHaveProperty('makerRecord');
+        // Any other member sees that it is there, and nothing sealed.
+        const others = await seenBy(await linksOf(f).joined());
+        expect(others).toMatchObject({ id: link.id, maker: null, manage: null });
+        expect(Object.values(others).some((value) => Buffer.isBuffer(value))).toBe(false);
         // Among everything each of them shares, it is the maker's alone.
         const mine = async (who: { userId: string }) =>
             (await listAddLinksByMaker(who.userId)).map(({ id }) => id);
@@ -1426,12 +1428,13 @@ describe('a link that lets people add files to a family folder', () => {
         expect(await mine(f.creator)).toEqual([]);
     });
 
-    test('is changed by its maker alone, and stopped by its maker or a manager', async () => {
+    test('is changed and stopped by its maker or a manager, and by no other member', async () => {
         const f = await familyOf('everyone');
         const members = await made(f, f.member);
         const managers = await made(f, f.creator);
-        expect(await change(f, f.creator, members.id)).toEqual({ status: 'forbidden' });
-        expect((await change(f, f.member, members.id)).status).toBe('ok');
+        expect(await change(f, f.member, managers.id)).toEqual({ status: 'forbidden' });
+        for (const who of [f.creator, f.member])
+            expect((await change(f, who, members.id)).status).toBe('ok');
         expect(await stopAddLink(f.areaId, managers.id, f.member.userId)).toBe('forbidden');
         expect(await stopAddLink(f.areaId, managers.id, f.outsider.userId)).toBe('forbidden');
         expect(await liveIds(f)).toEqual([members.id, managers.id].sort());
@@ -1453,65 +1456,9 @@ describe('a link that lets people add files to a family folder', () => {
         expect(await stopAddLink(f.areaId, link.id, f.member.userId)).toBe('ok');
     });
 
-    test('ends as its maker leaves, everyone else’s staying, and the folder needs no new keys for it', async () => {
-        const f = await familyOf('everyone');
-        const [theirs, kept] = [await made(f, f.member), await made(f, f.creator)];
-        expect((await groups.leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
-        expect(await liveIds(f)).toEqual([kept.id]);
-        expect(await heldByAddLink(theirs.id)).toEqual([]);
-        expect(await listRekeysDue(f.areaId)).toEqual([]);
-    });
-
-    test('what was sent goes with a maker who leaves, and waits for one the setting stops', async () => {
-        const f = await familyOf('everyone');
-        const waits = async () => (await db.select().from(driveSentFiles)).map(({ id }) => id);
-        const used = async () => (await drive.getStorage(f.areaId))!.used;
-        const link = await made(f, f.member);
-        const sent = await send(f, link);
-        const kept = await send(f, await made(f, f.creator));
-        const before = await used();
-
-        expect((await f.next([{ name: 'sharing', value: 'managers' }])).status).toBe('ok');
-        // Still a member, who may put files in the folder: only the link is over, and at once.
-        expect(await beginSentFile({ ...sent, id: randomUUID() })).toEqual({ status: 'gone' });
-        expect((await waits()).sort()).toEqual([sent.id, kept.id].sort());
-        expect((await heldByAddLink(link.id)).sort()).toEqual([
-            'makerRecord',
-            'noticesDue',
-            'waiting',
-        ]);
-
-        expect((await groups.leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
-        expect(await waits()).toEqual([kept.id]);
-        expect(await heldByAddLink(link.id)).toEqual([]);
-        expect(before - (await used())).toBe(sent.object.ciphertextSize);
-    });
-
-    /* What `who`'s device sends to take in what a link brought. */
-    const takenIn = async (
-        f: Family,
-        who: { userId: string },
-        sent: Awaited<ReturnType<typeof send>>,
-    ) =>
-        signed.takeIn({
-            workspaceId: f.areaId,
-            userId: who.userId,
-            linkId: sent.visit.linkId,
-            sentId: sent.id,
-            objectId: sent.object.id,
-            audience: drive.audienceDigest([`family:${f.groupId}`]),
-            node: {
-                id: randomUUID(),
-                parentId: f.root.id,
-                envelopes: {
-                    keyEpoch: (await drive.allocateKeyEpochs(f.areaId, 1))!.from,
-                    parentKeyEpoch: f.root.keyEpoch,
-                    keyEnvelope: randomBytes(72),
-                    metadataEnvelope: randomBytes(100),
-                },
-            },
-            version: { id: randomUUID(), contentKeyEnvelope: randomBytes(84) },
-        });
+    /* `who`'s device takes in what a link brought. */
+    const takenIn = async (f: Family, who: { userId: string }, sent: BeginSentFile) =>
+        signed.takeIn(await linksOf(f).asked(who, sent));
 
     test('what somebody took in and left with their account is a manager’s to delete, and no other editor’s', async () => {
         const f = await familyOf('everyone');
@@ -1527,7 +1474,8 @@ describe('a link that lets people add files to a family folder', () => {
             .select({ link: fileVersions.writerLink, by: fileVersions.writtenBy })
             .from(fileVersions)
             .where(eq(fileVersions.id, currentVersionId!));
-        expect(version).toEqual({ link: link.id, by: f.member.userId });
+        // Nobody in the family wrote it, whoever's device took it in.
+        expect(version).toEqual({ link: link.id, by: null });
         await insertLegacyShare({
             workspaceId: f.areaId,
             nodeId: f.root.id,
@@ -1540,45 +1488,6 @@ describe('a link that lets people add files to a family folder', () => {
         const discard = async (by: { userId: string }) =>
             (await drive.discardVersion(f.areaId, currentVersionId!, by.userId)).status;
         expect([await discard(f.outsider), await discard(f.creator)]).toEqual(['forbidden', 'ok']);
-    });
-
-    test('what was sent is taken in by its maker alone, also once the setting stopped it, and not while they are paused', async () => {
-        const f = await familyOf('everyone');
-        const sent = await send(f, await made(f, f.member));
-        await f.next([{ name: 'sharing', value: 'managers' }]);
-        const takenBy = (who: { userId: string }) => takenIn(f, who, sent);
-        const deletedBy = (who: { userId: string }) =>
-            deleteWaitingFile(who.userId, {
-                workspaceId: f.areaId,
-                linkId: sent.visit.linkId,
-                id: sent.id,
-            });
-        // The family's manager, who may do anything else in this folder.
-        expect((await listWaitingFiles(f.creator.userId)).rows).toEqual([]);
-        expect(await takenBy(f.creator)).toEqual({ status: 'gone' });
-        expect(await deletedBy(f.creator)).toBe(false);
-
-        await db.insert(groupHolds).values({
-            groupId: f.groupId,
-            userId: f.member.userId,
-            heldBy: f.creator.userId,
-            expiresAt: new Date(Date.now() + 60_000),
-        });
-        await expect(takenBy(f.member)).rejects.toThrow(drive.AccessEndedError);
-        await expect(deletedBy(f.member)).rejects.toThrow(drive.AccessEndedError);
-        await db.delete(groupHolds).where(eq(groupHolds.groupId, f.groupId));
-
-        expect((await listWaitingFiles(f.member.userId)).rows.map(({ id }) => id)).toEqual([
-            sent.id,
-        ]);
-        expect(await takenBy(f.member)).toMatchObject({
-            status: 'ok',
-            node: { metadataSigner: { id: f.member.userId } },
-        });
-        expect((await listWaitingFiles(f.member.userId)).rows).toEqual([]);
-        // Theirs now, so it stays when they go.
-        expect((await groups.leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
-        expect((await drive.getStorage(f.areaId))!.used).toBe(sent.object.ciphertextSize);
     });
 
     test('its maker hears of files, and of the storage it takes whoever manages the family as well', async () => {
