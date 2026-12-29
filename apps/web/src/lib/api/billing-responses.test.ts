@@ -294,6 +294,21 @@ const pending: Affiliate = {
     stats: { signups: 0, orders: 0, earnings: {} },
 };
 
+/* The first one, as its own creator gets it. */
+const own: Reply<typeof growth.getReferralSummary>['affiliates'][number] = {
+    id: affiliateId,
+    name: 'Ada Reviews',
+    code: 'ADA20',
+    url: 'http://localhost:5173/go/ada',
+    percentOff: 20,
+    duration: 'repeating',
+    durationMonths: 3,
+    commissionBps: 2500,
+    active: true,
+    hasDiscount: true,
+    stats: creator.stats,
+};
+
 /*
  * Per route: the replies the package can give, the object a new column would surface in (a stray
  * field is planted there and at the top), and a field the reply cannot go out without.
@@ -475,7 +490,7 @@ const cases: Record<string, Case> = {
                 joined: 4,
                 signup: { count: 3, bytes: GiB(3), bonusBytes: GiB(1), capBytes: GiB(10) },
                 paid: { count: 1, bytes: GiB(5), bonusBytes: GiB(5), capBytes: GiB(50) },
-                affiliates: [creator],
+                affiliates: [own],
             } satisfies Reply<typeof growth.getReferralSummary>,
             'nothing yet': {
                 code: 'k3x9q2',
@@ -487,7 +502,7 @@ const cases: Record<string, Case> = {
             } satisfies Reply<typeof growth.getReferralSummary>,
         },
         stray: (v) => v.affiliates[0]?.stats ?? v.signup,
-        required: ['runs a creator', (v) => delete v.affiliates[0].providerDiscountId],
+        required: ['runs a creator', (v) => delete v.affiliates[0].hasDiscount],
     },
     'GET /billing/affiliates': {
         schema: affiliatesResponse,
@@ -592,6 +607,13 @@ test("a lapsed plan's ids reach only the member who pays", async () => {
     const missing = clone(memberPaysLapsed) as any;
     delete missing.lapsedPlan.ids;
     expect((await serve(groupBillingResponse, missing)).status).toBe(500);
+});
+
+/* A creator's own page is sent what it shows, whatever else of the operator's row is handed on. */
+test("a creator's page never carries the operator's fields", async () => {
+    const sample = cases['GET /billing/referrals']!.samples['runs a creator'] as any;
+    const planted = { ...clone(sample), affiliates: [{ ...creator, ...own }] };
+    expect(await serve(referralsResponse, planted)).toEqual({ status: 200, body: sample });
 });
 
 /* Prices and earnings are keyed by currency: a field planted inside one is dropped too. */

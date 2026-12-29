@@ -2744,6 +2744,29 @@ describe('affiliates', () => {
         });
     });
 
+    test('a creator’s own page is sent what it shows, and nothing the operator keeps', async () => {
+        const affiliate = await creator();
+        const { userId } = await createTestAccount();
+        await growthRepository.updateAffiliate(affiliate.id, { userId, notes: 'Met in Oslo' });
+        expect((await growth.getReferralSummary(userId)).affiliates).toStrictEqual([
+            {
+                id: affiliate.id,
+                name: 'Creator',
+                code: 'CREATOR25',
+                url: 'http://localhost:5173/go/creator',
+                percentOff: 25,
+                duration: 'forever',
+                durationMonths: null,
+                commissionBps: 2000,
+                active: true,
+                hasDiscount: true,
+                stats: { signups: 0, orders: 0, earnings: {} },
+            },
+        ]);
+        // The operator's list still has them.
+        expect((await growth.listAffiliates())[0]).toMatchObject({ notes: 'Met in Oslo', userId });
+    });
+
     test('pausing a creator takes down their page under both the slug and the code', async () => {
         const affiliate = await creator();
         await growth.updateAffiliate(affiliate.id, { active: false });
@@ -3032,9 +3055,11 @@ describe('affiliates', () => {
         });
         // The second is still pending: reading the page links it, into the same list.
         const read = await growth.getReferralSummary(fan.userId);
-        expect(read.affiliates.map((a) => [a.id, a.userId, a.pendingEmail])).toEqual([
-            [first.id, fan.userId, null],
-            [second.id, fan.userId, null],
+        expect(read.affiliates.map((a) => a.id)).toEqual([first.id, second.id]);
+        const linked = await growth.listAffiliates();
+        expect(linked.map((a) => [a.userId, a.pendingEmail])).toEqual([
+            [fan.userId, null],
+            [fan.userId, null],
         ]);
         // The operator edits the older one, so its row is now the newest in the table.
         await growth.updateAffiliate(first.id, { notes: 'Paid monthly' });
