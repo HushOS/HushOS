@@ -330,39 +330,60 @@ export type DrivePlan = Setting & {
      * null where it isn't known.
      */
     ended: { at: number; space: bigint | null }[];
-    /* Since when the worker found none, and whether it has kept monthly versions here, which only a plan does. */
+    /*
+     * Since when the worker found none, when everybody who is to know had been told (version-notices.ts), and whether
+     * it has kept monthly versions here, which only a plan does.
+     */
     goneAt: number | null;
+    toldAt: number | null;
     monthly: boolean;
 };
+/* Since when it has none, null where another plan has ended since that was written down: that one's end begins anew. */
+const goneSince = ({ goneAt, endedAt, now }: DrivePlan) =>
+    goneAt !== null && endedAt !== null && endedAt > goneAt && endedAt <= now ? null : goneAt;
+
 /*
- * Until when a drive without a plan goes on as it was with the one it had: another 30 days, from the day that ended or
- * the day it was first seen, whichever is later. Null where there is a plan, or none was ever seen gone.
+ * When a plan that ended stops counting here, for how long versions stay and for space alike: 30 days after everybody
+ * who is to know was told, or after its end if that was later. Null where there is a plan, and for as long as
+ * somebody is still to be told. Never by time alone.
  */
-export const letGoAt = (drive: DrivePlan) =>
-    !drive.known || drive.live || drive.goneAt === null
-        ? null
-        : Math.max(drive.goneAt, drive.endedAt ?? 0) + EVERY_VERSION_DAYS * DAY_MS;
+export function letGoAt(drive: DrivePlan) {
+    const { known, live, toldAt, endedAt } = drive;
+    const since = goneSince(drive);
+    if (!known || live || since === null || toldAt === null || toldAt < since) return null;
+    return Math.max(toldAt, endedAt ?? 0) + EVERY_VERSION_DAYS * DAY_MS;
+}
+const hasLetGo = (drive: DrivePlan) => {
+    const at = letGoAt(drive);
+    return at !== null && drive.now >= at;
+};
+/* Whether a plan has ended here that somebody is still to be told of. */
+export const owesNotice = (drive: DrivePlan) =>
+    drive.known && timeOf(drive).goneAt !== null && letGoAt(drive) === null;
 
 /* How long a drive keeps its monthly versions, null where that isn't known, and since when it has no plan. */
 export function timeOf(drive: DrivePlan): { keep: VersionTime | null; goneAt: number | null } {
     if (!drive.known) return { keep: null, goneAt: drive.goneAt };
     const chosen = settingNow(drive, drive.now);
     if (drive.live) return { keep: chosen, goneAt: null };
-    const until = letGoAt(drive);
-    if (until !== null)
-        return { keep: drive.now < until ? chosen : '30 days', goneAt: drive.goneAt };
-    const had = drive.endedAt !== null || drive.monthly;
-    return had ? { keep: chosen, goneAt: drive.now } : { keep: '30 days', goneAt: null };
+    if (drive.goneAt === null && drive.endedAt === null && !drive.monthly)
+        return { keep: '30 days', goneAt: null };
+    return {
+        keep: hasLetGo(drive) ? '30 days' : chosen,
+        goneAt: goneSince(drive) ?? drive.now,
+    };
 }
 
 /*
  * The space that no room is made below, `allowance` being what there is now. A plan that ended goes on counting with
  * all it gave: an account that is back on Free may still upload what its files leave free there, and years of
- * versions would go for that within a minute. Beside another plan it counts for 30 days, from when that one gives
- * space itself, which it doesn't before its first payment is in. Null: nothing goes for space.
+ * versions would go for that within a minute. So until it has let go (letGoAt), whether or not anybody knows how much
+ * that was. Beside another plan it counts for 30 days, from when that one gives space itself, which it doesn't before
+ * its first payment is in. Null: nothing goes for space.
  */
 export function spaceKept(drive: DrivePlan, allowance: bigint) {
     if (!drive.known) return null;
+    if (hasLetGo(drive)) return allowance > 0n ? allowance : null;
     // It had one, and what that was is gone with its family.
     if (!drive.live && !drive.ended.length && (drive.goneAt !== null || drive.monthly)) return null;
     let most = allowance;
@@ -425,6 +446,7 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
         before: VersionTime | null;
         changed_at: number | null;
         gone_at: number | null;
+        told_at: number | null;
         monthly: boolean;
     }>(sql`
         with clock as materialized (select clock_timestamp() as at)
@@ -448,6 +470,7 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
                coalesce(member.had_unknown, family.had is null) as family_unknown,
                ${ms(sql`u.family_until`)} as left_until, u.family_space::text as left_space,
                s.keep, s.before, ${ms(sql`s.changed_at`)} as changed_at, ${ms(sql`s.plan_gone_at`)} as gone_at,
+               ${ms(sql`s.told_at`)} as told_at,
                exists (select 1 from file_versions v
                        where v.workspace_id = w.id and v.month_kept and v.purged_at is null)
                or exists (select 1 from workspaces o join file_versions v on v.workspace_id = o.id
@@ -518,6 +541,7 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
                     before: row.before,
                     changedAt: row.changed_at,
                     goneAt: row.gone_at,
+                    toldAt: row.told_at,
                     monthly: row.monthly,
                 },
             ];
@@ -526,7 +550,7 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
 }
 
 /* Whose setting a drive's is: its family's, for a family's folder, or its own. */
-async function settingOf(tx: Tx, workspaceId: string) {
+export async function settingOf(tx: Tx | typeof db, workspaceId: string) {
     const [drive] = await tx
         .select({ groupId: workspaces.groupId, userId: personalWorkspaces.userId })
         .from(workspaces)
@@ -552,7 +576,8 @@ const lockSetting = (tx: Tx, owner: { groupId?: string; workspaceId?: string }, 
 
 /*
  * How long this drive keeps its monthly versions and the space a file's earlier ones have a share of, for whoever
- * then deletes some in the same transaction. Writes down that a plan is gone, or is there again.
+ * then deletes some in the same transaction. Writes down that a plan is gone, or is there again: nobody has been told
+ * of that end yet.
  */
 export async function driveTime(tx: Tx, workspaceId: string) {
     const setting = await settingOf(tx, workspaceId);
@@ -564,7 +589,7 @@ export async function driveTime(tx: Tx, workspaceId: string) {
         await tx.insert(driveVersionSettings).values(setting.owner).onConflictDoNothing();
         await tx
             .update(driveVersionSettings)
-            .set({ planGoneAt: goneAt === null ? null : new Date(goneAt) })
+            .set({ planGoneAt: goneAt === null ? null : new Date(goneAt), toldAt: null })
             .where(setting.its);
     }
     return { keep, space: plan.space, now: plan.now };

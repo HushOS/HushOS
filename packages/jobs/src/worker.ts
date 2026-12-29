@@ -13,6 +13,7 @@ import { evidenceConfigured, replicaConfigured } from '@hushos/env/storage';
 import { cleanupExpired } from './jobs/cleanup-expired';
 import { groupsDissolveNotices, groupsPurgeDissolved } from './jobs/groups';
 import { twoStepReseal } from './jobs/two-step';
+import { driveVersionNotices } from './jobs/version-notices';
 import { folderPingsOn, pingChangedFolders } from '@hushos/auth/folder-pings';
 import { currentRelease, startReleaseTasks } from './jobs/release';
 import {
@@ -250,6 +251,10 @@ log.info({
         : 'No evidence store configured: a report holds its bytes in the primary bucket only',
     schema: 'drive',
 });
+// The email before older versions go once a plan has ended. Without billing none ever does.
+if (billingEnabled())
+    driveJobs.push([queues.driveVersionNotices, '*/15 * * * *', driveVersionNotices]);
+else await boss.unschedule(queues.driveVersionNotices);
 if (replica) {
     driveJobs.push([queues.driveReplicate, '*/5 * * * *', driveReplicate]);
     driveJobs.push([queues.driveReplicateLarge, '* * * * *', driveReplicateLarge]);

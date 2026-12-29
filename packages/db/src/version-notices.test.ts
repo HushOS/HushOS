@@ -1,0 +1,567 @@
+import { eq, sql } from 'drizzle-orm';
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+
+const billing = vi.hoisted(() => {
+    process.env.PGOPTIONS = '-c search_path=clock,pg_catalog,public';
+    return { provider: 'polar' };
+});
+vi.mock('@hushos/env/versions', () => ({ versionsEnv: { DRIVE_KEEP_VERSIONS_ENABLED: true } }));
+vi.mock('@hushos/env/billing', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    billingEnv: {
+        get BILLING_PROVIDER() {
+            return billing.provider;
+        },
+    },
+}));
+
+import { setClock, startClock, stopClock } from '../test/clock';
+import { closeDatabase, createTestFamily, resetDatabase, setTestMember } from '../test/helpers';
+import { familyPays, personPays, restore, versionRow, waited } from '../test/keep-versions';
+import { driveOf, holdKey } from '../test/kept-device';
+import { familyWith, fileOf, GIB, MIB, person, save, thereIs, type Place } from '../test/space';
+import { clearEarlierVersions } from './clear-versions';
+import { db } from './client';
+import { lockWorkspace } from './drive';
+import { driveVersionNotices, driveVersionSettings, users, workspaces } from './schema';
+import { tellOfEndedPlans, type VersionNotice } from './version-notices';
+
+/*
+ * Who is told before older versions go because a plan ended, and that none goes before
+ * (docs/version-history-design.md 3). Every date here is of 2025: the plan runs until 1 June.
+ */
+beforeAll(startClock);
+beforeEach(async () => {
+    billing.provider = 'polar';
+    await resetDatabase();
+    await setClock(at('2025-05-20'));
+    out.splice(0);
+    refuses.clear();
+});
+afterAll(async () => {
+    await stopClock();
+    await closeDatabase();
+});
+
+const at = (date: string) => new Date(date.length > 10 ? date : `${date}T12:00:00Z`);
+const plan = (until: string) => ({ until: at(until), quotaBytes: 100n * GIB });
+
+/* What went out, and whose address the provider refuses. */
+const out: VersionNotice[] = [];
+const refuses = new Set<string>();
+async function send(notice: VersionNotice) {
+    if (refuses.has(notice.email)) throw new Error('refused');
+    out.push(notice);
+}
+/* The job, and to whom it sent something. */
+async function tell(sending: typeof send | null = send) {
+    out.splice(0);
+    const done = await tellOfEndedPlans({ send: sending });
+    return { ...done, to: out.map(({ email }) => email).sort() };
+}
+const emailOf = async (who: { userId: string }) =>
+    (await db.select().from(users).where(eq(users.id, who.userId)))[0]!.email;
+const settings = async ({ workspaceId }: { workspaceId: string }) => {
+    const groupId = await groupOf({ workspaceId });
+    const [row] = await db
+        .select()
+        .from(driveVersionSettings)
+        .where(
+            groupId
+                ? eq(driveVersionSettings.groupId, groupId)
+                : eq(driveVersionSettings.workspaceId, workspaceId),
+        );
+    return row;
+};
+const groupOf = async ({ workspaceId }: { workspaceId: string }) =>
+    (await db.select().from(workspaces).where(eq(workspaces.id, workspaceId)))[0]!.groupId;
+const notices = () => db.select().from(driveVersionNotices);
+const clear = async () => {
+    const done = await clearEarlierVersions(120_000);
+    expect(done.failed).toBe(0);
+};
+/* On this day the worker comes: are the versions still there? */
+async function leaves(day: string, file: Awaited<ReturnType<typeof fileOf>>) {
+    await setClock(at(day));
+    await clear();
+    return (await thereIs(file.item)).length;
+}
+/* Older versions of a file: replaced 200 and 100 days ago, in months of their own, where they stay for ten years. */
+async function history(to: Place) {
+    const groupId = await groupOf(to);
+    await db
+        .insert(driveVersionSettings)
+        .values({ ...(groupId ? { groupId } : { workspaceId: to.workspaceId }), keep: '10 years' })
+        .onConflictDoNothing();
+    return fileOf(to, [MIB, MIB, MIB], [200, 100]);
+}
+
+describe('somebody’s own files', () => {
+    let [ana, email, file] = [{} as Place, '', {} as Awaited<ReturnType<typeof fileOf>>];
+    beforeEach(async () => {
+        ana = await person(GIB);
+        email = await emailOf(ana);
+        await personPays(ana.userId, plan('2025-06-01'));
+        file = await history(ana);
+    });
+
+    test('nothing goes before the mail, however long ago the plan ended by itself; then 30 days', async () => {
+        expect((await tell()).to).toEqual([]);
+        expect(await leaves('2025-06-02', file)).toBe(2);
+        expect(await leaves('2025-10-02', file)).toBe(2);
+        // The provider was away, too.
+        refuses.add(email);
+        expect((await tell()).failed).toBe(1);
+        refuses.clear();
+        await setClock(at('2025-10-05'));
+        expect(await tell()).toMatchObject({ to: [email], sent: 1, unsent: 0 });
+        expect(out[0]!.kind).toBe('own');
+        // The date it names comes no later than the first deletion.
+        expect(out[0]!.deletedFrom.toISOString().slice(0, 13)).toBe('2025-11-04T12');
+        expect(await leaves('2025-11-04T11:59:00Z', file)).toBe(2);
+        expect(await leaves('2025-11-04T12:10:00Z', file)).toBe(0);
+    });
+
+    test('one mail for one end, and another for the next', async () => {
+        await setClock(at('2025-06-02'));
+        expect((await tell()).to).toEqual([email]);
+        await setClock(at('2025-06-03'));
+        expect((await tell()).to).toEqual([]);
+
+        // On a plan again, 29 days after the mail: nothing goes, and the days are of that one's end.
+        await setClock(at('2025-07-01'));
+        await personPays(ana.userId, plan('2025-09-01'));
+        expect((await tell()).to).toEqual([]);
+        // Not even an old telling is left, which a server's clock set back would make a later one.
+        expect(await settings(ana)).toMatchObject({ planGoneAt: null, toldAt: null });
+        expect(await leaves('2025-08-30', file)).toBe(2);
+        await setClock(at('2025-09-02'));
+        expect((await tell()).to).toEqual([email]);
+        expect(await leaves('2025-10-01', file)).toBe(2);
+        expect(await leaves('2025-10-03', file)).toBe(0);
+    });
+
+    test('a plan that came and went without the worker seeing it is an end of its own', async () => {
+        await setClock(at('2025-06-02'));
+        await tell();
+        await setClock(at('2025-06-20'));
+        await personPays(ana.userId, plan('2025-06-25'));
+        expect(await leaves('2025-07-20', file)).toBe(2);
+        expect((await tell()).to).toEqual([email]);
+        expect(await leaves('2025-08-18', file)).toBe(2);
+        expect(await leaves('2025-08-20', file)).toBe(0);
+    });
+
+    test('a plan that is back before the mail is out: none goes, nor any version', async () => {
+        await setClock(at('2025-06-02'));
+        refuses.add(email);
+        await tell();
+        refuses.clear();
+        await setClock(at('2025-06-03'));
+        await personPays(ana.userId, plan('2025-09-01'));
+        // Billing has it, and the job hasn't been round since: asked again right before the sending.
+        await db.update(driveVersionNotices).set({ nextAt: sql`now()` });
+        const done = await tellOfEndedPlans({ send, ms: 1 });
+        expect(done).toMatchObject({ sent: 0 });
+        expect(await tell()).toMatchObject({ to: [], unsent: 0 });
+        expect(await notices()).toEqual([]);
+        expect(await leaves('2025-08-20', file)).toBe(2);
+    });
+
+    test('with nothing there that could go nobody is written to, and what is replaced later has its days', async () => {
+        const ben = await person(GIB);
+        await personPays(ben.userId, plan('2025-06-01'));
+        const only = await fileOf(ben, [MIB]);
+        await setClock(at('2025-06-02'));
+        expect((await tell()).to).toEqual([email]);
+        // For space or for age, not before 30 days after somebody saved over it.
+        await setClock(at('2025-07-10'));
+        await save(ben, only.item, MIB);
+        expect(await leaves('2025-08-08', only)).toBe(1);
+        expect(await leaves('2025-08-11', only)).toBe(0);
+        expect((await tell()).to).toEqual([]);
+    });
+
+    test('a mail that is being sent isn’t sent by another run, and one cut off is sent again', async () => {
+        await setClock(at('2025-06-02'));
+        let cut!: (error: Error) => void;
+        const sending = new Promise<void>((_, reject) => (cut = reject));
+        let begun!: () => void;
+        const under = new Promise<void>((done) => (begun = done));
+        const first = tellOfEndedPlans({
+            send: () => {
+                begun();
+                return sending;
+            },
+        });
+        await under;
+        expect((await tell()).to).toEqual([]);
+        // That run is killed: nobody hears how it went.
+        await setClock(at('2025-06-02T12:09:00Z'));
+        expect((await tell()).to).toEqual([]);
+        await setClock(at('2025-06-02T12:11:00Z'));
+        expect((await tell()).to).toEqual([email]);
+        cut(new Error('killed'));
+        await first;
+        expect((await settings(ana))!.toldAt).not.toBeNull();
+    });
+
+    test('a server that can’t send any says how many are owed, and nothing goes', async () => {
+        await setClock(at('2025-06-02'));
+        expect(await tell(null)).toMatchObject({ sent: 0, unsent: 1 });
+        expect(await leaves('2025-12-01', file)).toBe(2);
+        expect((await tell()).to).toEqual([email]);
+    });
+
+    test('nor does it go on saying so once the plan is back', async () => {
+        await setClock(at('2025-06-02'));
+        await tell(null);
+        await personPays(ana.userId, plan('2025-09-01'));
+        expect(await tell(null)).toMatchObject({ unsent: 0 });
+    });
+
+    test('a server without billing owes nobody any', async () => {
+        await setClock(at('2025-06-02'));
+        billing.provider = 'none';
+        expect(await tell()).toMatchObject({ to: [], unsent: 0 });
+        expect(await leaves('2025-08-01', file)).toBe(2);
+    });
+
+    test('told of an earlier end is not told of this one', async () => {
+        // As a server of the release before leaves it: it writes the end and knows of no telling.
+        await setClock(at('2025-06-02'));
+        await tell();
+        await db.update(driveVersionSettings).set({ planGoneAt: at('2025-06-10') });
+        await setClock(at('2025-06-11'));
+        expect((await tell()).to).toEqual([email]);
+    });
+
+    test('after leaving a family the mail is about their own files', async () => {
+        const { ana: head, ben, groupId } = await familyWith(10n * GIB);
+        const his = await history(ben);
+        await familyPays(groupId, plan('2025-12-01'));
+        await setTestMember({ groupId, userId: ben.userId, state: 'left' });
+        await setClock(at('2025-05-25'));
+        expect((await tell()).to).toEqual([await emailOf(ben)]);
+        expect(out[0]!.kind).toBe('own');
+        expect(await leaves('2025-06-23', his)).toBe(2);
+        expect(await leaves('2025-06-25', his)).toBe(0);
+        expect(await emailOf(head)).not.toBe(await emailOf(ben));
+    });
+});
+
+describe('a family', () => {
+    let family: Awaited<ReturnType<typeof familyWith>>;
+    let file: Awaited<ReturnType<typeof fileOf>>;
+    beforeEach(async () => {
+        family = await familyWith(10n * GIB);
+        await familyPays(family.groupId, plan('2025-06-01'));
+        file = await history(family.folder);
+    });
+    const manages = (who: Place, does: boolean) =>
+        setTestMember({
+            groupId: family.groupId,
+            userId: who.userId,
+            state: 'active',
+            roles: does ? ['members'] : [],
+        });
+
+    test('every manager is told and no other member; the days run from the last mail', async () => {
+        const { ana, ben, groupId } = family;
+        const cleo = await person(0n);
+        await setTestMember({ groupId, userId: cleo.userId, state: 'active' });
+        await manages(ben, true);
+        const [first, second] = [await emailOf(ana), await emailOf(ben)];
+        refuses.add(second);
+        await setClock(at('2025-06-02'));
+        expect((await tell()).to).toEqual([first]);
+        expect(out[0]).toMatchObject({ kind: 'family' });
+        expect(await leaves('2025-07-20', file)).toBe(2);
+        refuses.clear();
+        expect((await tell()).to).toEqual([second]);
+        expect(out[0]!.deletedFrom.toISOString().slice(0, 10)).toBe('2025-08-19');
+        expect(await leaves('2025-08-18', file)).toBe(2);
+        expect(await leaves('2025-08-20', file)).toBe(0);
+    });
+
+    test('who stops managing it isn’t waited for, and who begins to is told first', async () => {
+        const { ana, ben } = family;
+        const [first, second] = [await emailOf(ana), await emailOf(ben)];
+        refuses.add(first);
+        await setClock(at('2025-06-02'));
+        expect((await tell()).to).toEqual([]);
+        await manages(ben, true);
+        await manages(ana, false);
+        refuses.clear();
+        await setClock(at('2025-06-04'));
+        expect((await tell()).to).toEqual([second]);
+        expect((await notices()).map((one) => one.userId)).toEqual([ben.userId]);
+        expect((await settings(family.folder))!.toldAt).not.toBeNull();
+    });
+
+    test('whoever deletes their account leaves no trace of having been told', async () => {
+        const { ana, ben } = family;
+        await manages(ben, true);
+        refuses.add(await emailOf(ana));
+        await setClock(at('2025-06-02'));
+        expect((await tell()).sent).toBe(1);
+        await db.delete(users).where(eq(users.id, ben.userId));
+        await tell();
+        expect((await notices()).map((one) => one.userId)).toEqual([ana.userId]);
+    });
+
+    test('that nobody manages is told nothing, and keeps everything', async () => {
+        await manages(family.ana, false);
+        await setClock(at('2025-06-02'));
+        expect((await tell()).to).toEqual([]);
+        expect(await leaves('2026-06-01', file)).toBe(2);
+    });
+
+    test('its folders are one: the only version that could go is in another than the first', async () => {
+        const ana = await person(0n);
+        const made = await createTestFamily({ organizerId: ana.userId, areas: 3, pooled: true });
+        await familyPays(made.groupId, plan('2025-06-01'));
+        const last = [...made.areaIds].sort().at(-1)!;
+        await holdKey(last, ana.userId);
+        const drives = driveOf(last, ana.userId);
+        await history({ ...drives, base: await drives.root(), userId: ana.userId });
+        await setClock(at('2025-06-02'));
+        expect((await tell()).to).toContain(await emailOf(ana));
+        // Once for the family, and not for each folder.
+        expect(out.filter(({ kind }) => kind === 'family')).toHaveLength(2);
+    });
+
+    describe.each(['is out', 'failed'])('between two mails, when the first %s,', (first) => {
+        /* What happens meanwhile, and that nobody gets the second. */
+        async function between(meanwhile: (other: Place) => Promise<unknown>) {
+            const { ana, ben } = family;
+            await manages(ben, true);
+            await setClock(at('2025-06-02'));
+            const done = await tellOfEndedPlans({
+                send: async (notice) => {
+                    await send(notice);
+                    await meanwhile(notice.email === (await emailOf(ana)) ? ben : ana);
+                    if (first === 'failed') throw new Error('refused');
+                },
+            });
+            expect(out).toHaveLength(1);
+            expect(done.dropped).toBe(1);
+        }
+        test('a plan that is back: nothing goes', async () => {
+            await between(() => familyPays(family.groupId, plan('2025-12-01')));
+            expect(await leaves('2025-08-01', file)).toBe(2);
+            expect((await settings(family.folder))!.toldAt).toBeNull();
+        });
+        test('somebody who manages it no more: nobody waits for them', async () => {
+            await between((other) => manages(other, false));
+            await setClock(at('2025-06-03'));
+            await tell();
+            expect((await settings(family.folder))!.toldAt).not.toBeNull();
+        });
+    });
+
+    test('an old version is restored in a folder whose family has no plan any more', async () => {
+        await setClock(at('2025-06-02'));
+        await tell();
+        for (const [day, who] of [
+            ['2025-06-20', family.ana],
+            ['2025-07-01', family.ben],
+        ] as const) {
+            await setClock(at(day));
+            const drives = driveOf(family.folder.workspaceId, family.ana.userId);
+            await restore(drives, file.item, file.earlier[0]!, who.userId);
+        }
+        // Past the day the mail names, the restored one is the file.
+        await leaves('2025-07-10', file);
+        expect((await versionRow(file.earlier[0]!)).status).toBe('purged');
+    });
+
+    test('one that is gone for good leaves nothing to go by', async () => {
+        await setClock(at('2025-06-02'));
+        refuses.add(await emailOf(family.ana));
+        await tell();
+        expect(await notices()).toHaveLength(1);
+        await db.execute(sql`delete from group_billing_subscriptions`);
+        await db.execute(sql`update workspaces set deleted_at = now() where group_id is not null`);
+        await db
+            .update(driveVersionSettings)
+            .set({ groupId: family.ben.userId })
+            .where(eq(driveVersionSettings.groupId, family.groupId));
+        await tell();
+        expect(await notices()).toEqual([]);
+        expect(await db.$count(driveVersionSettings, sql`group_id is not null`)).toBe(0);
+    });
+});
+
+test.each(['own files', 'the last of a family’s folders'])(
+    'a save that makes the first earlier version just as it is looked at: somebody is told, in %s',
+    async (where) => {
+        const ana = await person(GIB);
+        let place = ana;
+        if (where === 'own files') await personPays(ana.userId, plan('2025-06-01'));
+        else {
+            const made = await createTestFamily({
+                organizerId: ana.userId,
+                areas: 2,
+                pooled: true,
+            });
+            await familyPays(made.groupId, plan('2025-06-01'));
+            const last = [...made.areaIds].sort().at(-1)!;
+            await holdKey(last, ana.userId);
+            const drives = driveOf(last, ana.userId);
+            place = { ...drives, base: await drives.root(), userId: ana.userId };
+        }
+        const [version] = (await fileOf(place, [MIB, MIB])).earlier;
+        const set = (tx: Pick<typeof db, 'execute'>, there: boolean) =>
+            tx.execute(sql`update file_versions set retained = ${there} where id = ${version}`);
+        await set(db, false);
+        await setClock(at('2025-06-02'));
+        let telling!: ReturnType<typeof tell>;
+        await db.transaction(async (tx) => {
+            await lockWorkspace(tx, place.workspaceId);
+            await set(tx, true);
+            telling = tell();
+            await waited();
+        });
+        await telling;
+        expect(out.map(({ kind }) => kind)).toEqual([where === 'own files' ? 'own' : 'family']);
+    },
+);
+
+describe('an address that takes no mail', () => {
+    let [ana, ben, file] = [{} as Place, {} as Place, {} as Awaited<ReturnType<typeof fileOf>>];
+    beforeEach(async () => {
+        [ana, ben] = [await person(GIB), await person(GIB)];
+        await personPays(ana.userId, plan('2025-06-01'));
+        file = await history(ana);
+        await history(ben);
+        refuses.add(await emailOf(ana));
+    });
+    /* The job every quarter of an hour, or as good as: whenever there is one to try. */
+    async function days(from: string, count: number) {
+        const tries: number[] = [];
+        const begun = at(from).getTime();
+        for (let quarter = 0; quarter < count * 96;) {
+            const now = new Date(begun + quarter * 15 * 60_000 + 60_000 * tries.length);
+            await setClock(now);
+            if ((await tell()).failed) tries.push(quarter / 4);
+            const next = (await notices()).find((one) => one.userId === ana.userId);
+            if (!next) break;
+            const wait = Math.ceil((next.nextAt.getTime() - now.getTime()) / (15 * 60_000));
+            quarter += Math.max(1, wait);
+        }
+        return tries;
+    }
+
+    test('is tried again ever later, and never counts as told while nobody else is since', async () => {
+        await personPays(ben.userId, plan('2025-05-21'));
+        await setClock(at('2025-05-22'));
+        expect((await tell()).sent).toBe(1);
+        const tries = await days('2025-06-02', 20);
+        const gaps = tries.slice(1, 6).map((hour, i) => hour - tries[i]!);
+        // In hours, and up to two runs of the job more.
+        for (const [i, least] of [0.25, 1, 4, 24, 24].entries()) {
+            expect(gaps[i]).toBeGreaterThanOrEqual(least);
+            expect(gaps[i]).toBeLessThanOrEqual(least + 0.5);
+        }
+        expect(tries.length).toBeGreaterThan(15);
+        expect(tries.length).toBeLessThan(30);
+        expect((await settings(ana))!.toldAt).toBeNull();
+        expect(await leaves('2025-09-01', file)).toBe(2);
+    });
+
+    test('counts as told after a week of tries, once somebody else’s mail got through since', async () => {
+        await days('2025-06-02', 3);
+        await personPays(ben.userId, plan('2025-06-05T13:00:00Z'));
+        await setClock(at('2025-06-06'));
+        expect((await tell()).to).toEqual([await emailOf(ben)]);
+        await setClock(at('2025-06-08'));
+        await tell();
+        const hers = async () => (await settings(ana))!;
+        await days('2025-06-08T13:00:00Z', 0.9);
+        // Seven tries, perhaps, but no week yet.
+        expect((await hers()).toldAt).toBeNull();
+        await days('2025-06-09T13:00:00Z', 4);
+        const told = (await hers()).toldAt!;
+        expect(told.getTime()).toBeGreaterThan(at('2025-06-09').getTime());
+        expect(told.getTime()).toBeLessThan(at('2025-06-12').getTime());
+        // And it is tried no more.
+        expect(await tell()).toMatchObject({ failed: 0, unsent: 0 });
+        expect((await notices()).map((one) => one.userId)).toEqual([ben.userId]);
+        expect(await leaves('2025-07-08', file)).toBe(2);
+        expect(await leaves('2025-07-14', file)).toBe(0);
+    });
+
+    test('a week in which it was tried a few times only is no week of tries', async () => {
+        await setClock(at('2025-06-02'));
+        await tell();
+        await personPays(ben.userId, plan('2025-06-02T13:00:00Z'));
+        await setClock(at('2025-06-20'));
+        // The worker was away. Ben's gets through, hers fails the second time.
+        expect(await tell()).toMatchObject({ sent: 1, failed: 1 });
+        await setClock(at('2025-06-21'));
+        await tell();
+        expect(await leaves('2025-09-01', file)).toBe(2);
+    });
+});
+
+test('a provider that takes nothing is asked three times a run, and those not asked come first', async () => {
+    const people: string[] = [];
+    const ends = async (until: string) => {
+        const one = await person(GIB);
+        await personPays(one.userId, plan(until));
+        await history(one);
+        people.push(await emailOf(one));
+    };
+    for (let i = 0; i < 3; i++) await ends('2025-06-01');
+    await ends('2025-06-02T12:30:00Z');
+    const never = async (notice: VersionNotice) => {
+        out.push(notice);
+        throw new Error('down');
+    };
+    await setClock(at('2025-06-02'));
+    expect(await tell(never)).toMatchObject({ failed: 3, unsent: 3 });
+    // All three are due again when the fourth comes.
+    await setClock(at('2025-06-02T12:31:00Z'));
+    expect(await tell(never)).toMatchObject({ failed: 3, unsent: 4 });
+    expect(out[0]!.email).toBe(people[3]);
+    await setClock(at('2025-06-04'));
+    expect((await tell()).to).toEqual(people.sort());
+    // What went out is kept for a while, to know that the provider takes these.
+    await setClock(at('2025-08-20'));
+    await tell();
+    expect(await notices()).toHaveLength(4);
+    await setClock(at('2025-09-10'));
+    await tell();
+    expect(await notices()).toEqual([]);
+});
+
+test('a round over drives with nothing to say writes to none of them', async () => {
+    const paid = await person(GIB);
+    await personPays(paid.userId, plan('2025-12-01'));
+    await history(paid);
+    const told = await person(GIB);
+    await personPays(told.userId, plan('2025-06-01'));
+    await history(told);
+    await person(GIB);
+    const { folder } = await familyWith(10n * GIB);
+    await history(folder);
+    await familyPays((await groupOf(folder))!, plan('2025-12-01'));
+    await setClock(at('2025-06-02'));
+    await tell();
+    /* Who wrote or locked each row last. */
+    const rows = async () => {
+        const { rows: all } = await db.execute<Record<string, string>>(sql`
+            select 'w' as of, id::text, xmin::text, xmax::text from workspaces
+            union all select 's', id::text, xmin::text, xmax::text from drive_version_settings
+            union all select 'n', id::text, xmin::text, xmax::text from drive_version_notices
+            order by 1, 2`);
+        return all;
+    };
+    const before = await rows();
+    expect(before.length).toBeGreaterThan(5);
+    await tell();
+    await setClock(at('2025-06-03'));
+    await tell();
+    expect(await rows()).toEqual(before);
+});

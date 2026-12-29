@@ -1539,7 +1539,10 @@ export type VersionTimeView = {
     now: VersionTime | null;
     /* When `chosen` begins to count, a day after a shorter time was chosen. Null where it does already. */
     changesAt: string | null;
-    /* With the plan gone: when versions older than 30 days begin to be deleted. Null once they are, or with a plan. */
+    /*
+     * With the plan gone: when versions older than 30 days begin to be deleted. Null with a plan, until everybody who
+     * is to know has been sent the email about it, and once they are being deleted.
+     */
     goesAt: string | null;
     /* Whether this person may choose another now: on a plan, for their own files or a family they manage. */
     mayChoose: boolean;

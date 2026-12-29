@@ -1,5 +1,15 @@
 import { sql } from 'drizzle-orm';
-import { bigint, check, index, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import {
+    bigint,
+    check,
+    index,
+    integer,
+    pgTable,
+    text,
+    timestamp,
+    unique,
+    uuid,
+} from 'drizzle-orm/pg-core';
 import { users } from './auth';
 import { workspaces } from './workspaces';
 
@@ -105,11 +115,47 @@ export const driveVersionSettings = pgTable(
         changedAt: timestamp('changed_at', { withTimezone: true }),
         // Since when the worker found no plan here, where there was one. Null while there is.
         planGoneAt: timestamp('plan_gone_at', { withTimezone: true }),
+        // When everybody who is to know had been told what that means here (version-notices.ts), or there was nothing
+        // to tell. Nothing goes for that end before then. Older than `plan_gone_at`, it is about an earlier one.
+        toldAt: timestamp('told_at', { withTimezone: true }),
     },
     (table) => [
         check(
             'drive_version_settings_valid',
             sql`num_nonnulls(${table.workspaceId}, ${table.groupId}) = 1 and ${table.keep} in ('30 days', '1 year', '10 years') and (${table.before} is null or ${table.before} in ('30 days', '1 year', '10 years')) and (${table.before} is null) = (${table.changedAt} is null)`,
+        ),
+    ],
+);
+
+/*
+ * An email about older versions that go once a plan has ended: to one person, about one drive or family and one end.
+ * There from when it is owed. No foreign key to users: writing it would wait for the account's row.
+ */
+export const driveVersionNotices = pgTable(
+    'drive_version_notices',
+    {
+        id: uuid().defaultRandom().primaryKey(),
+        settingId: uuid('setting_id')
+            .notNull()
+            .references(() => driveVersionSettings.id, { onDelete: 'cascade' }),
+        userId: uuid('user_id').notNull(),
+        // Which end: the setting's `plan_gone_at`.
+        goneAt: timestamp('gone_at', { withTimezone: true }).notNull(),
+        // When it may be tried (again). A run that takes it puts this off, and no other takes it meanwhile.
+        nextAt: timestamp('next_at', { withTimezone: true }).notNull().defaultNow(),
+        failures: integer().notNull().default(0),
+        failedAt: timestamp('failed_at', { withTimezone: true }),
+        // When the provider had it.
+        sentAt: timestamp('sent_at', { withTimezone: true }),
+    },
+    (table) => [
+        unique('drive_version_notices_once').on(table.settingId, table.userId, table.goneAt),
+        index('drive_version_notices_due_idx')
+            .on(table.nextAt)
+            .where(sql`sent_at is null`),
+        check(
+            'drive_version_notices_valid',
+            sql`(${table.failures} = 0) = (${table.failedAt} is null)`,
         ),
     ],
 );

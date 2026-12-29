@@ -39,11 +39,12 @@ import * as drive from './drive';
 import { setVersionTime } from './earlier-versions';
 import { makeRoom } from './make-room';
 import { driveObjects, driveUploads, workspaceStorage } from './schema';
+import { tellOfEndedPlans, type VersionNotice } from './version-notices';
 
 /*
  * What happens to a file in any order: saves by two people, restores of both kinds, versions deleted by hand, the
  * time chosen, plans that end by themselves or as billing ends them, also while the worker is at it, and that come
- * back, the setting turned on and off between two saves and in the middle of one, and a worker that comes when it
+ * back, the email about that, which goes out late or not at all for a while, the setting turned on and off between two saves and in the middle of one, and a worker that comes when it
  * does; and in a drive or a family's pool that is full, other files that come and go, what each upload is told, and
  * room made for them. After each step the versions that are left are held against the table of
  * docs/version-history-design.md section 1, written here a second time in the plainest way and from nothing of the
@@ -249,8 +250,11 @@ async function run(seed: number, kind: Kind, steps: number) {
     const top = await drives.root();
     const file: Item = await (await drives.upload({ into: top, size: unit })).finish();
     const chosen: { keep: Keep; at: number }[] = [{ keep: '1 year', at: -Infinity }];
-    /* The first time since the plan ended that the worker came while there was anything over 30 days old. */
-    let seenGone: number | null = null;
+    /* When the owner, or whoever manages the family, had been told of the last plan's end, or there was nothing to tell. */
+    let told: number | null = null;
+    /* So 30 days later the plan counts no more, `then`. Never where nobody was told. */
+    const letGo = (then = now) =>
+        until !== null && !planned() && told !== null && then >= Math.max(told, until) + 30 * DAY;
 
     /* The longest and the shortest that the monthly ones may stay for now. */
     function stays(): { least: Keep; most: Keep } {
@@ -265,14 +269,14 @@ async function run(seed: number, kind: Kind, steps: number) {
         while (quiet > 0 && Math.min(till(quiet), now) - chosen[quiet]!.at < DAY) quiet--;
         const most = longest(chosen.slice(quiet));
         return {
-            least: now < until + 30 * DAY ? least : '30 days',
-            most:
-                now < until || seenGone === null || now < Math.max(seenGone, until) + 30 * DAY
-                    ? most
-                    : '30 days',
+            // It may be let go while the worker is at it.
+            least: letGo(now + Date.now() - set) ? '30 days' : least,
+            most: letGo() ? '30 days' : most,
         };
     }
 
+    /* Whether the last email there was to send failed: it isn't tried again at once. */
+    let failedOnce = false;
     let past: Past[] = [];
     const start = await versionRow(await currentOf(file));
     const sizes = new Map([[start.objectId!, unit]]);
@@ -356,9 +360,9 @@ async function run(seed: number, kind: Kind, steps: number) {
     const inGib = (bytes: bigint) => ((bytes + GIB - 1n) / GIB) * GIB;
     const taken = (bytes: bigint) => (pool ? inGib(bytes) + GIB : bytes);
     const allowance = () => (planned() && paid ? share * 10n : 0n) + (own ? base : 0n);
-    /* What no room is made below: a person's plan goes on counting when it ended. A family's space ends with it. */
+    /* What no room is made below: a person's plan goes on counting until it is let go. A family's space ends with it. */
     const spaceKept = () => {
-        if (own) return everPaid ? base + share * 10n : base;
+        if (own) return everPaid && !letGo() ? base + share * 10n : base;
         return planned() && paid ? share * 10n : null;
     };
     /* The room that is owed, and the largest upload that waits for it. */
@@ -601,8 +605,10 @@ async function run(seed: number, kind: Kind, steps: number) {
                 await plan(now + (1 + below(900)) * DAY, own || below(3) > 0);
                 log.push(`plan until ${new Date(until!).toISOString()}, paid ${paid}`);
             }
-            seenGone = null;
+            told = null;
             await check([]);
+            // The job comes every quarter of an hour, so it has seen a plan that was never paid for.
+            if (!paid) await actions.mail();
             if (below(2)) await actions.worker();
         },
         async again() {
@@ -657,6 +663,41 @@ async function run(seed: number, kind: Kind, steps: number) {
             log.push('worker');
             await judged(clearEarlierVersions(120_000));
         },
+        async mail() {
+            const down = !below(3);
+            const out: VersionNotice[] = [];
+            const done = await tellOfEndedPlans({
+                send: async (notice) => {
+                    if (down) throw new Error('The provider is down.');
+                    if (notice.kind === (own ? 'own' : 'family')) out.push(notice);
+                },
+            });
+            log.push(`mail: ${down ? 'down' : done.sent}, told ${told}`);
+            const said = `seed ${seed}, ${kind}:\n${log.slice(-12).join('\n')}`;
+            const owes = until !== null && !planned() && told === null;
+            // Only what a file that keeps more has can go.
+            const any = past.some((v) => v.counted);
+            if (owes && !any) told = now;
+            // One that failed is tried again later, and a new end is told from the first.
+            else if (owes && out.length) told = now;
+            else expect(out, said).toEqual([]);
+            if (owes && any && !down && !failedOnce) expect(out, said).toHaveLength(1);
+            failedOnce = owes && any && !out.length;
+            for (const { deletedFrom } of out) {
+                const named = deletedFrom.getTime() - now;
+                expect(named, said).toBeGreaterThanOrEqual(30 * DAY);
+                expect(named, said).toBeLessThan(30 * DAY + 60_000);
+            }
+            await check([]);
+            // A full drive never waits long, but here it does: until what the plan gave counts no more.
+            if (full && own && told !== null && !below(3)) {
+                now += 31 * DAY;
+                await setClock(new Date(now));
+                set = Date.now();
+                log.push('31 days on');
+                await check([]);
+            }
+        },
         async endsMeanwhile() {
             if (!planned()) return;
             log.push('worker, and the plan ends before it has the drive');
@@ -668,15 +709,13 @@ async function run(seed: number, kind: Kind, steps: number) {
                 met = await waited(() => over);
                 await pays(null);
             });
-            [until, seenGone] = [now, null];
+            [until, told] = [now, null];
             // It had nothing to ask of the drive, and was gone before the plan was.
             await (met ? judged(work!) : check([]));
         },
     };
     async function judged(work: ReturnType<typeof clearEarlierVersions>) {
         const result = await work;
-        if (until !== null && !planned() && past.some((v) => now - v.replaced > 30 * DAY))
-            seenGone ??= now;
         const { least, most } = stays();
         const goes = (keep: Keep, at: number) => {
             const old = tooOld(past, at, keep);
@@ -705,6 +744,8 @@ async function run(seed: number, kind: Kind, steps: number) {
         'byHand',
         'choose',
         'plan',
+        'mail',
+        'mail',
         'endsMeanwhile',
     ] as const;
     const ofRoom = [
