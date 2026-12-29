@@ -5,7 +5,6 @@ import { authClient } from '@/lib/auth/auth-client';
 import { deviceSession } from '@/lib/account/device-session';
 import { attributesFor, coverOnceUp } from '@/lib/drive/album-cover';
 import { signedAs } from '@/lib/drive/checked';
-import { roomForCopy } from '@/lib/drive/copy-room';
 import {
     clientFor,
     driveClient,
@@ -28,8 +27,9 @@ import { transfers } from '@/lib/drive/transfers/transfers';
  * share's key on this device and queued as an ordinary upload under the
  * person's own folder, fresh keys and all. Folders are walked and recreated.
  * Files are read whole first, so very large ones are refused rather than
- * held in memory, and only so many at once (copy-room.ts). The bytes are also stashed, sealed, in the browser's private storage,
- * because a copy has no file on disk to ask for again after a reload.
+ * held in memory, and only so many at once (@hushos/drive/copy-room). The bytes
+ * are also stashed, sealed, in the browser's private storage, because a copy has
+ * no file on disk to ask for again after a reload.
  *
  * Each copy is signed by where it came from (docs/integrity-design.md, "Saved
  * copies"): from a link, the saved statements, files and folders alike; from
@@ -116,16 +116,16 @@ export type FileCopy = Pick<EnqueueInput, 'parent' | 'signAs' | 'move'> & {
 /*
  * One file, read whole, encrypted again under the destination's keys and queued: what every copy and move
  * out of a space goes through. It is read once there is room for it beside those still going up
- * (copy-room.ts), which may take minutes, so `resolve` says only then what is copied and whether it still
- * may be; and again after another wait, where the file is larger by then than it was listed. Its record's
- * attributes come along, every key this client doesn't know included.
+ * (@hushos/drive/copy-room), which may take minutes, so `resolve` says only then what is copied and
+ * whether it still may be; and again after another wait, where the file is larger by then than it was
+ * listed. Its record's attributes come along, every key this client doesn't know included.
  */
 export async function queueFileCopy(
     start: CopyStart,
     listed: DriveNode,
     resolve: () => Promise<FileCopy>,
 ) {
-    const room = await roomForCopy(roomOf(listed), () => stillCurrent(start));
+    const room = await transfers.roomForCopy(roomOf(listed), () => stillCurrent(start));
     async function resolved() {
         const copy = await resolve();
         // Its bytes can still be read there, and would be a file again somewhere else.
@@ -147,7 +147,6 @@ export async function queueFileCopy(
                 throw new Error(`“${node.name}” couldn’t be read whole.`);
             // Sealed to the stash first: the upload moves the bytes to the worker, after which this
             // page no longer holds them, and a reload goes on from there.
-            const held = bytes.byteLength;
             const input: EnqueueInput = {
                 ...into,
                 file: await memoryFileOf(node, name, bytes),
@@ -155,16 +154,15 @@ export async function queueFileCopy(
                 origin: 'copy',
                 attributes: node.metadata?.attributes,
                 photo: (await clientFor(node.workspaceId).photoOf(node)) ?? undefined,
+                room,
             };
-            const upload = await queueCopy(start, bytes, input, still);
-            room.heldBy(upload, held);
-            return upload;
+            return await queueCopy(start, bytes, input, still);
         } finally {
             await reader.close();
         }
-    } catch (error) {
+    } finally {
+        // Let go of already where it was queued (EnqueueInput.room): the upload's bytes count from then on.
         room.release();
-        throw error;
     }
 }
 

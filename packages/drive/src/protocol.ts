@@ -108,6 +108,10 @@ export const BATCH_PART_URLS = 4;
  */
 export const MAX_COPIES_CHECK = 200;
 export const COPIES_CHECKS_PER_MINUTE = 120;
+/* The most records one writers or former-writers request asks about, and how many of each an account makes a minute. */
+export const MAX_WRITER_RECORDS = 64;
+export const WRITERS_PER_MINUTE = 120;
+export const FORMER_WRITERS_PER_MINUTE = 120;
 /* The most items one kept/confirm request names, for the same reason, and how many an account makes a minute. */
 export const MAX_KEPT_CONFIRM = 200;
 export const KEPT_CONFIRMS_PER_MINUTE = 60;
@@ -173,6 +177,8 @@ export type Capabilities = {
     identityV3?: true;
     /* Links that let people add files (docs/editable-links-design.md 3) are offered. Absent while off. */
     addLinks?: true;
+    /* So are links that let people edit (sections 4 to 6). Absent while off. */
+    editLinks?: true;
     /* The Photos page is offered (docs/photos-design.md). Absent while off. */
     photos?: true;
 };
@@ -234,7 +240,16 @@ export type DriveErrorCode =
      * earlier try whose answer was lost. Never a folder they can't open or an unknown id, which
      * stay `not-found`.
      */
-    | 'ended';
+    | 'ended'
+    /* A link that lets people edit, on a family folder's top. */
+    | 'top-folder'
+    /*
+     * A family folder is owed new keys, since somebody left or was removed: a link there gets no new
+     * password or address until it has them.
+     */
+    | 'folder-owed-keys'
+    /* A view link can't start to edit at an address somebody took with them (LinkChoiceView, in `choice`). */
+    | 'choice-owed';
 
 /* ------------------------------------------------------------------------- */
 /* The client header                                                          */

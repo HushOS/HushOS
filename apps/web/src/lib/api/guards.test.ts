@@ -68,6 +68,9 @@ const PUBLIC = new Map<string, string[]>([
     ['POST /drive/add-links/files/:id/complete', []],
     ['DELETE /drive/add-links/files/:id', []],
     ['POST /drive/add-links/reports', ['sameOrigin']],
+    // And for one that lets people edit: a question, and the ticket its answer is worth.
+    ['POST /drive/edit-links/challenge', []],
+    ['POST /drive/edit-links/visits', []],
     // Retired paths that carried the token: 410 so an old client says why.
     ['GET /drive/links/:id/open', []],
     ['GET /drive/links/:id/nodes/:nodeId/children', []],

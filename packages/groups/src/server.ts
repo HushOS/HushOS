@@ -23,6 +23,7 @@ import {
 } from '@hushos/crypto/groups';
 import { encodeLink, type ServedLink } from '@hushos/crypto/identity-v3';
 import { checkInvitationForServer, parseInvitation } from '@hushos/crypto/invitation';
+import { standInOf } from '@hushos/crypto/policies';
 import type { HybridPublicKey } from '@hushos/crypto/signatures';
 import { SIZES } from '@hushos/crypto/sizes';
 import { UNPAID_GROUP_SEATS } from '@hushos/billing/protocol';
@@ -42,6 +43,7 @@ import {
 } from '@hushos/billing/server';
 import { authRepository, familySharesRepository, groupsRepository, madeFor } from '@hushos/db';
 import {
+    choiceView,
     nodeEnvelopesInput,
     nodeView,
     requestHalves,
@@ -54,6 +56,7 @@ import { WORKSPACE_DOCUMENT_BYTES, WORKSPACE_DOCUMENT_KINDS } from '@hushos/driv
 import { sendGroupInvitation } from '@hushos/emails/server';
 import { appEnv } from '@hushos/env/app';
 import { groupsEnv } from '@hushos/env/groups';
+import { storageEnv } from '@hushos/env/storage';
 import type {
     AreaWire,
     CreateGroupBody,
@@ -323,6 +326,15 @@ export async function familyShares(userId: string, groupId: string) {
                           granterMlDsaPublicKey: b64(link.recordMlDsaKey),
                       }
                     : null,
+            ...(storageEnv.DRIVE_EDIT_LINKS_ENABLED && link.role === 'editor'
+                ? {
+                      edit: {
+                          generation: link.generation,
+                          spaceLimit: link.spaceLimit?.toString() ?? null,
+                          ...choiceView(link),
+                      },
+                  }
+                : {}),
         })),
     };
 }
@@ -522,6 +534,9 @@ async function checkRoster(
     }
     if (roster.groupId !== group.id || roster.kind !== group.kind) throw invalid('roster-group');
     if (roster.signerUserId !== uploader) throw forbidden('A roster is uploaded by its signer.');
+    // No list may name a stand-in before the switch that starts them. Brief 2 of the stand-in (the
+    // server's part, docs/groups-design.md 3.7) puts that switch in this place.
+    if (standInOf(roster) !== null) throw invalid('stand-in');
     const previous = chain.roster;
     const changedKeys = roster.members.filter((entry) => {
         const before = rosterEntry(previous, entry.userId);
@@ -857,6 +872,7 @@ function rotationInputs(rotations: readonly RotationWire[]): groupsRepository.Ro
             toVersion: rotation.toVersion,
             targetEpoch: rotation.targetEpoch,
             root: rotatedNodeInput(rotation.root),
+            halves: requestHalves(rotation.halves),
             // The old root key under the new area key: what opens the unrotated rest (option A).
             previousRootKeyEnvelope: bytes(
                 rotation.previousRootKeyEnvelope,

@@ -20,10 +20,27 @@ import {
     vouchedByMaker,
 } from './drive/link-writer';
 import { familyCase, filled } from './drive/link-writer-testkit';
-import { asOf, bytes, cases, keptOf, proofOf, recordOf, trusted } from './drive/files-v4-testkit';
+import {
+    asOf,
+    bytes,
+    cases,
+    keptOf,
+    mixedOf,
+    proofOf,
+    recordOf,
+    trusted,
+} from './drive/files-v4-testkit';
+import {
+    checkedHistoryList,
+    checkedHistoryListV2,
+    historyListBy,
+    listedVersion,
+    signHistoryList,
+} from './drive/history';
 import { halfId } from './drive/record-signature';
 import {
     keptIntegrity,
+    mixedIntegrity,
     recordIntegrity,
     recordStatement,
     wholeIntegrity,
@@ -46,17 +63,34 @@ import {
     type RecordVerdict,
     type VerifiedFamilyShares,
 } from './groups/family-shares';
-import type { AcceptedRosters } from './groups/group-trust';
-import { acceptedTo, AREA, history, NODE, person, type Person } from './groups/group-testkit';
+import { nextRoster, type AcceptedRosters } from './groups/group-trust';
+import {
+    acceptedTo,
+    AREA,
+    areaKeyAt,
+    history,
+    NODE,
+    OTHER_AREA,
+    person,
+    rootKeyAt,
+    type Person,
+} from './groups/group-testkit';
 import type { Roster } from './groups/groups';
 import { signIdentity, verifyIdentitySignature } from './primitives/identity-signatures';
 import { decode, encode } from './primitives/keys';
 import { mlDsaKeypair } from './primitives/pq';
 import { mlDsa87Keypair } from './primitives/pq-v3';
 import { changedWhileAsked } from './primitives/reused-buffer-testkit';
-import { batchRoot, batchTree, signBatch, verifyBatch } from './primitives/signature-batch';
+import {
+    batchRoot,
+    batchTree,
+    signBatch,
+    verifyBatch,
+    type Writer,
+} from './primitives/signature-batch';
 import {
     digest,
+    rekeyerIntegrityOf,
     signHybrid,
     signStatement,
     verifyHybrid,
@@ -160,6 +194,22 @@ const makersRecord = () => ({ secret: random(32), token: random(32), fromPasswor
 const familysLink = () => familyCase(linkCases.family.base, { name: '', opens: true });
 const nameContext = { ...at, nodeId: uuid(4), versionId: uuid(5), objectId: uuid(6) };
 
+/* The list of a file's past key, signed by the maker. */
+async function pastList(version: 1 | 2) {
+    const { signer, keys } = signers[1]!;
+    const list = {
+        version,
+        workspaceId: uuid(1),
+        nodeId: uuid(2),
+        closes: { key: random(16) },
+        signer: { userId: uuid(3), keyVersion: 4 },
+    };
+    const listed = random(64);
+    const sum = new Uint8Array(await crypto.subtle.digest('SHA-256', listed));
+    const signed = await signHistoryList(list, 2, sum, signer.signingKey);
+    return { list, listed, sum, key: keys.signingPublicKey, ...signed };
+}
+
 /* A share, and a link that edits, from the family's folder. */
 const friendsKeys = () => ({
     encryptionPublicKey: decode(friend.served.encryptionPublicKey, 32),
@@ -230,6 +280,18 @@ const TABLE: Record<string, Record<string, Asked>> = {
             const { signer, keys } = signers[0]!;
             const signature = await signStatement(message, signer.signingKey);
             await ask(verifyStatement, [message, signature, keys.signingPublicKey]);
+        },
+        rekeyerIntegrityOf: async () => {
+            const { signer, keys } = signers[0]!;
+            const signature = await signStatement(message, signer.signingKey);
+            const by = { current: random(32), retired: [keys.signingPublicKey] };
+            const said = message.slice();
+            await ask(
+                (given: Uint8Array, known: typeof by) =>
+                    rekeyerIntegrityOf(async () => said, given, known, false),
+                [signature, by],
+                (verdict) => verdict === 'retired-key',
+            );
         },
         signHybrid: () => ask(signHybrid, [message, signers[0]!.signer]),
         verifyHybrid: async () => {
@@ -306,6 +368,55 @@ const TABLE: Record<string, Record<string, Asked>> = {
                     ({ origin, rekeyer }) => origin === 'verified' && rekeyer === 'verified',
                 );
         },
+        mixedIntegrity: async () => {
+            for (const name of ['a name, everything good', 'a file, everything good'])
+                await ask(
+                    mixedIntegrity,
+                    [...mixedOf(cases.mixed.find((one) => one.name === name)!)],
+                    ({ origin, rekeyer }) => origin === 'verified' && rekeyer === 'verified',
+                );
+        },
+    },
+    'drive/history': {
+        listedVersion: () =>
+            ask(listedVersion, [
+                2,
+                {
+                    versionId: uuid(1),
+                    objectId: uuid(2),
+                    contentSuite: 3,
+                    contentKeyEnvelope: random(72),
+                    bytes: 'unread',
+                    signerId: uuid(3),
+                    signature: random(64),
+                    rekeySignature: null,
+                },
+            ]),
+        signHistoryList: async () => {
+            const { list, sum } = await pastList(1);
+            await ask(signHistoryList, [list, 2, sum, signers[1]!.signer.signingKey]);
+        },
+        checkedHistoryList: async () => {
+            const { list, listed, signature, key } = await pastList(1);
+            await ask(checkedHistoryList, [list, listed, signature, key]);
+        },
+        historyListBy: async () => {
+            const { list, listed, signature, key } = await pastList(1);
+            const signer = { keys: [random(32), key], linksLoaded: true };
+            await ask(historyListBy, [list, listed, signature, signer]);
+        },
+        checkedHistoryListV2: async () => {
+            const { signer, keys } = signers[1]!;
+            const { list, listed, signature, statement } = await pastList(2);
+            const writer: Writer = { kind: 'account', ...list.signer };
+            const batch = await signBatch([statement], writer, signer.mlDsaSecretKey);
+            const proof = { ...batch.places[0]!, signature: batch.signature };
+            await ask(
+                checkedHistoryListV2,
+                [list, listed, signature, proof, { writer, ...keys }],
+                (held) => held instanceof Uint8Array && encode(held),
+            );
+        },
     },
     'drive/link-writer': {
         linkWritingKeys: () => ask(linkWritingKeys, [secret, random(32), at]),
@@ -364,6 +475,31 @@ const TABLE: Record<string, Record<string, Asked>> = {
         openWriterName: async () => {
             const sealed = await sealWriterName('Erik', secret, nameContext);
             await ask(openWriterName, [sealed, secret, nameContext]);
+        },
+    },
+    'groups/group-trust': {
+        // Each of what the next list is made of: who signs it, the people, a policy, whether the
+        // stand-in is dropped, a new folder's keys and a deleted folder.
+        nextRoster: async () => {
+            const family = await history('family', { format: 3 });
+            family.policies = [{ name: 'standIn', value: friend.userId }];
+            const people = [maker.entry(['billing', 'members']), friend.entry([])];
+            await family.roster(maker, people);
+            const head = await acceptedTo(family, 1, [maker]);
+            const next = (options: Omit<Parameters<typeof nextRoster>[2], 'signerUserId'>) =>
+                ask(nextRoster, [head, people, { signerUserId: maker.userId, ...options }]);
+            await next({ dropStandIn: true });
+            await next({ policies: { sharing: 'everyone' } });
+            await next({
+                areaKeys: [
+                    {
+                        workspaceId: OTHER_AREA,
+                        workspaceKey: areaKeyAt(OTHER_AREA, 1),
+                        rootKey: rootKeyAt(OTHER_AREA, 1),
+                    },
+                ],
+                retireAreas: [AREA],
+            });
         },
     },
     'groups/family-shares': {
@@ -572,8 +708,7 @@ const OWED: Record<string, string> = {
         'chunkDigest decryptChunk decryptThumbnail encryptChunk encryptThumbnail openContentKey openDocument openEnvelopeBytes openMetadata openNodeKey openOriginKey openPreviousRootKey openVersion openWithOriginKey originKeyContext rekeyEnvelope seal sealDocument sealMetadata sealVersion thumbnailKey wrapContentKey wrapNodeKey wrapOriginKey wrapPreviousRootKey',
     'drive/file-hash': 'chunkCheck chunkHash createFileHash createSentHash',
     'drive/files-v4-fixture': 'makeFilesV4 writerKeys',
-    'drive/history':
-        'checkedHistoryList historyKeyId historyListBy listedVersion openHistoryEntry sealHistoryEntry signHistoryList',
+    'drive/history': 'historyKeyId openHistoryEntry sealHistoryEntry',
     'drive/kept': 'judgeKept readName',
     'drive/link-note': 'openLinkNote sealLinkNote',
     'drive/links':
@@ -598,7 +733,7 @@ const OWED: Record<string, string> = {
     'groups/entry-upgrade': 'entryAfterUpgrade entryBeforeUpgrade',
     'groups/group-trust-server': 'acceptStoredChain',
     'groups/group-trust':
-        'acceptKept acceptRosters acceptStored checkNextRoster checkNextSuccession firstRoster foldInEntry groupIntegrityOf groupRekeyedIntegrityOf groupWriterTrust joinCode newRosterEntry nextRoster ownEntry ownRosterEntry pairCodeAt pairCodeOf pinAfter pinHistoryOf servedIsEntry trustAsGroupDoes',
+        'acceptKept acceptRosters acceptStored checkNextRoster checkNextSuccession firstRoster foldInEntry groupIntegrityOf groupRekeyedIntegrityOf groupWriterTrust joinCode newRosterEntry ownEntry ownRosterEntry pairCodeAt pairCodeOf pinAfter pinHistoryOf servedIsEntry trustAsGroupDoes',
     'groups/groups':
         'areaGrantHolds areaGrantStatement areaRows checkAreaRoot groupFingerprint groupKeyDigest groupKeyPair groupKeySealHolds groupKeySealStatement groupWords memberRecipient memberSigner nextAreaKey openAreaGrant openEarlierAreaGrant openGroupKey rosterDigest sealAreaGrant sealGroupKey signGroup signGroupSuccession signRoster verifyGroup verifyMemberSignature',
     'groups/invitation':

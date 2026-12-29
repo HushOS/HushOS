@@ -9,6 +9,8 @@ import {
     coreLedger,
     coreRosterCalls,
     entryUpgradeCases,
+    filesV4Cases,
+    historyCases,
     rosterCallSessions,
     settingsAreaCases,
     groups,
@@ -67,7 +69,7 @@ const isFormat2 = (statement: Uint8Array) =>
 
 const SHARING = { name: 'sharing', value: 'everyone' };
 
-/* Family rosters in format 3 (docs/family-sharing-design.md 1): no policy, the known one, and one this client doesn't know. */
+/* Family rosters in format 3 (docs/family-sharing-design.md 1): no policy, the known ones, and one this client doesn't know. */
 function format3(statements: Uint8Array[]): Roster[] {
     // Only the one taken is parsed here: the rest are for the verdicts to judge.
     const roster = parseRoster(
@@ -83,6 +85,8 @@ function format3(statements: Uint8Array[]): Roster[] {
             { name: 'downloads', value: 'none' },
             { name: 'sharing', value: 'managers' },
         ],
+        [{ name: 'standIn', value: 'none' }],
+        [{ name: 'standIn', value: roster.members.at(-1)!.userId }],
     ].map((policies) => ({ ...roster, format: 3 as const, policies }));
 }
 
@@ -142,6 +146,7 @@ export function documents(target: Target): Uint8Array[] {
                     { policies: [SHARING, SHARING] },
                     { policies: [SHARING, { name: 'downloads', value: 'none' }] },
                     { policies: [{ name: 'sharing', value: 'nobody' }] },
+                    { policies: [{ name: 'standIn', value: 'somebody' }] },
                     { policies: [SHARING], format: 2 },
                 ].map((change) => json({ ...format3(caseRosters)[0], ...change })),
             ];
@@ -953,6 +958,19 @@ export function documents(target: Target): Uint8Array[] {
                     json({ op: 'trust', standing: k.standing, place: k.place }),
                 ),
             ];
+        case 'signed_v2': {
+            const { listsV2, listSignatures, versions } = historyCases();
+            const said = (op: string, more: object = {}) => {
+                const answer = { name: undefined, expected: undefined, statement: undefined };
+                return (k: Json) => json({ ...k, ...answer, signingSeed: undefined, ...more, op });
+            };
+            return [
+                ...listsV2.map(said('list')),
+                ...listSignatures.map(said('stored', { is: undefined, keyVersion: 4 })),
+                ...versions.map(said('line', { listed: undefined, refused: undefined })),
+                ...filesV4Cases().mixed.map(said('mixed')),
+            ];
+        }
         case 'area_ledger':
             // Each scenario's steps, and its first half: a walk or a write cut short.
             return ledgerScenarios().scenarios.flatMap((k: Json) => [

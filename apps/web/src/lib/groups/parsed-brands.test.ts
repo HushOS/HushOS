@@ -7,7 +7,7 @@ import { describe, expect, test } from 'vitest';
  * crypto core's parse, not out of a request body. TypeScript lets any object
  * be cast to them, so the brand holds only if casts are confined: to
  * @hushos/groups, which mints them after acceptance, and to @hushos/db's own
- * tests. A cast anywhere else is a route filling the signer or the changed
+ * tests, with their helpers in packages/db/test. A cast anywhere else is a route filling the signer or the changed
  * entries from what a client sent.
  *
  * It reads every package's source, so it is here, in the one package that uses all the others:
@@ -20,7 +20,7 @@ const CAST =
 // This file too: its second test spells the casts out.
 const allowed = (path: string) =>
     path.startsWith('packages/groups/') ||
-    /^packages\/db\/src\/[^/]+\.test\.ts$/.test(path) ||
+    /^packages\/db\/(?:src\/[^/]+\.test|test\/[^/]+)\.ts$/.test(path) ||
     path === 'apps/web/src/lib/groups/parsed-brands.test.ts';
 
 /* Every TypeScript source under packages/ and apps/web/, skipping dependencies and build output. */
@@ -58,6 +58,8 @@ describe('the parsed-statement brands', () => {
         expect(CAST.test('const r: ParsedRoster = parse(bytes);')).toBe(false);
         expect(allowed('packages/groups/src/server.ts')).toBe(true);
         expect(allowed('apps/web/src/lib/api.server.ts')).toBe(false);
+        expect(allowed('packages/db/test/sharing-family.ts')).toBe(true);
         expect(allowed('packages/db/src/groups.ts')).toBe(false);
+        expect(allowed('packages/db/src/test/groups.ts')).toBe(false);
     });
 });

@@ -13,6 +13,7 @@ use crate::groups::groups::{
     area_grant_open, area_key_commitment, area_root_commitment, group_public_key, MemberStatus, RosterArea,
 };
 use crate::groups::join::code_at;
+use crate::groups::policies::RosterPolicy;
 use crate::groups::rotation_records::RotatingNode;
 use crate::primitives::ids::{derive_id, IdKind};
 use crate::trust::contacts::{identity_fingerprint_of_keys, key_digest};
@@ -3018,6 +3019,41 @@ fn a_manager_let_back_in_keeps_the_family_s_key_only_over_a_checked_pin() {
             assert_eq!(seals[0]["holderUserId"], json!(m.now.p[0].user_id));
         }
     }
+}
+
+#[test]
+fn a_stand_in_let_back_in_stays_named_only_over_a_checked_pin() {
+    let named = |name: &str, value: &str| RosterPolicy { name: name.into(), value: value.into() };
+    for (checked, newer) in [(false, false), (true, false), (false, true)] {
+        let mut f = family_in(History { format: 3, ..History::new() }, &[GroupRole::Members], &[]);
+        let sam = f.p[1].user_id.clone();
+        // A policy this core doesn't know changes nothing about it.
+        let beside = if newer { vec![named("publicLinks", "never")] } else { vec![] };
+        f.h.policies = [beside.clone(), vec![named("standIn", &sam)]].concat();
+        let members = f.chain().roster.members.clone();
+        f.h.roster_with(&f.p[0], members, None, Some(vec![]));
+        assert_eq!(f.chain().policies().stand_in.as_ref(), Some(&sam));
+        let m = moved(f, &[2], &[2]);
+        let ledger = m.ledger_with(continued(&m, &[2], checked));
+        let after = m.after(&body_of(&staged(m.call_with(&ledger, vec![], &[2], &[])).unwrap()));
+        assert!(entry_names(after.roster.entry(&sam), &m.now.p[1].served_keys()));
+        assert_eq!(after.policies().stand_in, checked.then_some(sam.clone()));
+        let left = named("standIn", if checked { &sam } else { "none" });
+        assert_eq!(after.roster.policies, [beside, vec![left]].concat());
+    }
+}
+
+#[test]
+fn somebody_else_let_back_in_leaves_the_stand_in_named() {
+    let mut f = family_in(History { format: 3, ..History::new() }, &[], &[]);
+    let sam = f.p[1].user_id.clone();
+    f.h.policies = vec![RosterPolicy { name: "standIn".into(), value: sam.clone() }];
+    let members = f.chain().roster.members.clone();
+    f.h.roster_with(&f.p[0], members, None, Some(vec![]));
+    let m = moved(f, &[3], &[3]);
+    let ledger = m.ledger_with(continued(&m, &[3], false));
+    let after = m.after(&body_of(&staged(m.call_with(&ledger, vec![], &[3], &[])).unwrap()));
+    assert_eq!(after.policies().stand_in, Some(sam));
 }
 
 #[test]

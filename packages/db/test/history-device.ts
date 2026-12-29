@@ -1,23 +1,33 @@
 import { randomUUID } from 'node:crypto';
 import { generateKey, openVersion, sealVersion } from '@hushos/crypto/drive';
-import { historyKeyId, historyListBy, openHistoryEntry } from '@hushos/crypto/history';
+import {
+    historyKeyId,
+    historyListBy,
+    openHistoryEntry,
+    sealHistoryEntry,
+} from '@hushos/crypto/history';
+import { packRecordSignature } from '@hushos/crypto/record-signature';
 import type { PastRepair } from '@hushos/crypto/replaced-history';
 import { rekeyRing } from '@hushos/crypto/ring';
 import { and, eq, isNull } from 'drizzle-orm';
 import { signerFor, unchecked } from './helpers';
 import { garbage, rowOf, type driveOf, type Item } from './kept-device';
 import * as signed from './signed';
+import type { Signed } from './writing';
 import { db } from '../src/client';
 import * as drive from '../src/drive';
 import type { HistoryWork, PastKeys, RingInput } from '../src/history';
 import * as rotations from '../src/rotations';
 import { driveHistoryKeys, fileVersions, driveObjects } from '../src/schema';
-import { listedVersion, versionStatement } from '../src/signatures';
+import { digest, historyListStatement, listedVersion, versionStatement } from '../src/signatures';
 
 /*
  * A device in a change of keys that leaves a file's earlier versions as they are (src/history.ts): it has only what
  * the server gives it and the keys a test hands it, so a version that is lost here is lost.
  */
+
+export type Batch = Parameters<typeof rotations.rotateNodes>[0];
+type Rotated = NonNullable<Parameters<typeof signed.signedBatch>[0]['nodes'][number]['rotated']>;
 
 export const buffer = (value: Uint8Array) => Buffer.from(value);
 export const versionsOf = (nodeId: string) =>
@@ -243,7 +253,10 @@ export async function change(
             sending: {
                 by?: string;
                 held?: readonly Item[];
-                ring?: (ring: RingInput) => RingInput | null | Promise<RingInput | null>;
+                ring?: (
+                    ring: RingInput,
+                    next: { key: Uint8Array; epoch: number },
+                ) => RingInput | null | Promise<RingInput | null>;
                 /* The app knows no past keys. */
                 old?: boolean;
                 key?: Uint8Array;
@@ -253,6 +266,12 @@ export async function change(
                 again?: number;
                 /* From the key it had before this change: `item` is the file as it was then, and this as it is now. */
                 before?: Item;
+                /* What the lists in `ring` are signed over, for the halves of an account on version 3 keys. */
+                lists?: Signed[];
+                /* The rest of the batch otherwise than sealed again from what the item has. */
+                over?: (key: Uint8Array, epoch: number) => Promise<Partial<Rotated>>;
+                /* The batch as it is about to be sent. */
+                sent?: (batch: Batch) => void | Promise<void>;
             } = {},
         ) {
             const from = sending.by ?? by;
@@ -270,38 +289,48 @@ export async function change(
             const had = sending.before && file ? { ...history!, ...history!.before! } : history;
             const made = file ? await ringOf(drives, item, from, next, had, sending.held) : null;
             const taken = made && { ...made, fromBefore: !!sending.before };
-            const ring = sending.ring ? await sending.ring(taken!) : taken;
-            const [done] = await signed.rotateNodes({
-                ...run,
-                userId: from,
-                byRoster: row.parentId === null,
-                pastKeys: sending.old ? undefined : how,
-                nodes: [
-                    {
-                        id: item.id,
-                        changeSeq: row.changeSeq!,
-                        parentKeyEpoch: parent.epoch,
-                        keyEnvelope: sending.dead
-                            ? garbage()
-                            : await drives.wrapped(item.id, next.key, next.epoch, parent),
-                        rotated: {
-                            ...(sending.again ? { againAt: sending.again } : {}),
-                            metadataEnvelope: await drives.named(
-                                item.id,
-                                next.key,
-                                row.metadataVersion,
-                                name!,
-                            ),
-                            versions: file ? await present(records, next.key) : [],
-                            ring,
-                            shares: [],
-                            links: [],
-                            unsealableLinks: [],
+            const ring = sending.ring ? await sending.ring(taken!, next) : taken;
+            const batch = await signed.signedBatch(
+                {
+                    ...run,
+                    userId: from,
+                    byRoster: row.parentId === null,
+                    pastKeys: sending.old ? undefined : how,
+                    nodes: [
+                        {
+                            id: item.id,
+                            changeSeq: row.changeSeq!,
+                            parentKeyEpoch: parent.epoch,
+                            keyEnvelope: sending.dead
+                                ? garbage()
+                                : await drives.wrapped(item.id, next.key, next.epoch, parent),
+                            rotated: {
+                                ...(sending.again ? { againAt: sending.again } : {}),
+                                metadataEnvelope:
+                                    name === null
+                                        ? null
+                                        : await drives.named(
+                                              item.id,
+                                              next.key,
+                                              row.metadataVersion,
+                                              name,
+                                          ),
+                                versions: file ? await present(records, next.key) : [],
+                                ring,
+                                shares: [],
+                                links: [],
+                                unsealableLinks: [],
+                                ...(await sending.over?.(next.key, next.epoch)),
+                            },
                         },
-                    },
-                ],
-            });
-            return { status: done!.status, now: { ...item, ...next } };
+                    ],
+                },
+                {},
+                sending.lists,
+            );
+            await sending.sent?.(batch);
+            const [done] = await rotations.rotateNodes(batch);
+            return { ...done!, now: { ...item, ...next } };
         },
     };
 }
@@ -328,8 +357,9 @@ export async function readsPast(
         entry.signature,
         { keys: [signingKey ?? signerFor(entry.signerId).publicKey], linksLoaded: true },
     );
-    const line = listedVersion({
+    const line = listedVersion(1, {
         ...row,
+        bytes: 'unread',
         versionId: row.id,
         objectId: row.objectId!,
         contentSuite: 2,
@@ -347,4 +377,106 @@ export async function readsPast(
             lines.includes(line.toString('hex')),
         row,
     };
+}
+
+type Sending = Parameters<Awaited<ReturnType<typeof change>>['send']>[2];
+/* A batch as a device makes it, that never arrives. */
+export async function batchOf(
+    run: Awaited<ReturnType<typeof change>>,
+    item: Item,
+    parent: Item,
+    how: Sending = {},
+) {
+    let batch!: Batch;
+    const lost = new Error('lost');
+    await run
+        .send(item, parent, {
+            ...how,
+            sent: (made) => {
+                batch = made;
+                throw lost;
+            },
+        })
+        .catch((error) => {
+            if (error !== lost) throw error;
+        });
+    return batch;
+}
+/* A file's earlier versions. */
+export const pastOf = async (file: Item) =>
+    (await versionsOf(file.id)).filter((version) => version.supersededAt);
+/* The lines of a file's earlier versions as `listVersion` has them, whoever wrote them. */
+export async function linesOf(file: Item, listVersion: 1 | 2) {
+    const lines = (await pastOf(file)).flatMap(
+        (row) =>
+            listedVersion(listVersion, {
+                ...row,
+                bytes: 'unread',
+                versionId: row.id,
+                objectId: row.objectId!,
+                contentSuite: 2,
+                contentKeyEnvelope: row.contentKeyEnvelope!,
+            }) ?? [],
+    );
+    return Buffer.concat(lines.sort((a, b) => a.compare(b)));
+}
+/*
+ * An account on version 3 keys signs each list in version 2, over the lines of `lines`, and the entries it seals name
+ * those lists.
+ */
+export function signs(
+    drive: { workspaceId: string },
+    file: Item,
+    by: string,
+    lines: 1 | 2 = 2,
+    statement: 1 | 2 = 2,
+) {
+    const lists: Signed[] = [];
+    const ring = async (
+        made: RingInput,
+        next: { key: Uint8Array; epoch: number },
+    ): Promise<RingInput> => {
+        const listed = await linesOf(file, lines);
+        const named = new Map<string, string>();
+        const closes = made.closes.map(({ keyId }) => {
+            const message = historyListStatement(statement, {
+                workspaceId: drive.workspaceId,
+                nodeId: file.id,
+                keyId,
+                signerId: by,
+                signerKeyVersion: 2,
+                listed,
+            });
+            const signature = signerFor(by).sign(message);
+            lists.push({ message, ed25519: signature });
+            named.set(keyId.toString('hex'), digest(message));
+            const head = { form: 'written', writer: 'account', version: 2 } as const;
+            const none = { linkId: null, originVersion: null, held: false };
+            return {
+                keyId,
+                signature: Buffer.from(packRecordSignature({ ...head, ...none, signature })),
+            };
+        });
+        const entries = [];
+        for (const { keyId, keyEnvelope } of made.entries) {
+            const list = named.get(keyId.toString('hex'));
+            const at = {
+                workspaceId: drive.workspaceId,
+                nodeId: file.id,
+                keyId,
+                keyEpoch: next.epoch,
+            };
+            const again = async (envelope: Buffer) => {
+                const entry = await openHistoryEntry(at, next.key, envelope);
+                const names = { ...entry, list: Buffer.from(list!, 'base64url') };
+                return buffer(await sealHistoryEntry(at, next.key, names));
+            };
+            entries.push({
+                keyId,
+                keyEnvelope: list && keyEnvelope ? await again(keyEnvelope) : keyEnvelope,
+            });
+        }
+        return { ...made, closes, entries };
+    };
+    return { lists, ring };
 }

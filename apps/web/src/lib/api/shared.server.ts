@@ -13,7 +13,7 @@ import {
 import * as billing from '@hushos/billing/server';
 import { SIZES, base64urlLength } from '@hushos/crypto/sizes';
 import { enqueue, queues } from '@hushos/jobs/client';
-import { driveRepository } from '@hushos/db';
+import { driveRepository, editLinksRepository, VISIT_TICKET_LENGTH } from '@hushos/db';
 import {
     CLIENT_HEADER,
     LINK_TOKEN_HEADER,
@@ -561,6 +561,13 @@ export const cursorSchema = t.Optional(uuidSchema);
 export const trashCursorSchema = t.Optional(
     t.String({ maxLength: 64, pattern: driveRepository.TRASH_CURSOR_PATTERN }),
 );
+/* What comes through a link may take this many bytes, as a decimal string; null for no limit of its own. */
+export const linkSpaceSchema = t.Nullable(t.String({ pattern: '^[0-9]{1,16}$' }));
+export const visitTicketSchema = t.String({
+    minLength: VISIT_TICKET_LENGTH,
+    maxLength: VISIT_TICKET_LENGTH,
+    pattern: '^[A-Za-z0-9_-]+$',
+});
 export const linkTokenSchema = t.String({
     minLength: 43,
     maxLength: 43,
@@ -821,7 +828,7 @@ export const workspaceSetupSchema = t.Object({ id: workspaceIdSchema, grant: wor
 /* A re-keyed record's part of a rotation: the origin's wrapped key and the rekeyed statement's signature. */
 export const rekeySchema = t.Object({
     originKeyEnvelope: keyEnvelopeSchema,
-    signature: signatureSchema,
+    signature: recordSignatureSchema,
 });
 /*
  * The kinds of link the asking device knows, `viewer,editor`. A device that names none knows view
@@ -841,7 +848,7 @@ const ringSchema = t.Object({
         }),
         pastKeys,
     ),
-    closes: t.Array(t.Object({ keyId: keyNameSchema, signature: signatureSchema }), pastKeys),
+    closes: t.Array(t.Object({ keyId: keyNameSchema, signature: recordSignatureSchema }), pastKeys),
     named: t.Array(
         t.Object({
             versionId: uuidSchema,
@@ -851,6 +858,17 @@ const ringSchema = t.Object({
     ),
     fromBefore: t.Optional(t.Literal(true)),
 });
+/* An edit link sealed again (ResealedLink in @hushos/drive/api): in a key change, and outside one. */
+export const resealedFields = {
+    linkEnvelope: t.Optional(keyEnvelopeSchema),
+    word: t.Optional(bytesSchema(SIZES.linkWriter.word)),
+    writerRecord: t.Optional(
+        t.Object({
+            envelope: bytesSchema(SIZES.linkWriter.record),
+            keyVersion: t.Nullable(epochSchema),
+        }),
+    ),
+};
 /* A node of a rotation batch, and a group area root's rotation. */
 export const rotatedNodeSchema = t.Object({
     id: uuidSchema,
@@ -868,14 +886,14 @@ export const rotatedNodeSchema = t.Object({
             // Its key wrapped as it should have been before: a holder's, for a child put right.
             prevKeyEnvelope: t.Optional(keyEnvelopeSchema),
             // Optional beside a re-key (docs/integrity-design.md, "Re-keyed records").
-            metadataSignature: t.Optional(t.Nullable(signatureSchema)),
+            metadataSignature: t.Optional(t.Nullable(recordSignatureSchema)),
             metadataRekey: t.Optional(t.Nullable(rekeySchema)),
             metadataDropOrigin: t.Optional(t.Boolean()),
             versions: t.Array(
                 t.Object({
                     id: uuidSchema,
                     contentKeyEnvelope: t.Optional(t.Nullable(anyVersionEnvelopeSchema)),
-                    signature: t.Optional(t.Nullable(signatureSchema)),
+                    signature: t.Optional(t.Nullable(recordSignatureSchema)),
                     rekey: t.Optional(t.Nullable(rekeySchema)),
                     dropOrigin: t.Optional(t.Boolean()),
                     fromReplaced: t.Optional(t.Boolean()),
@@ -903,9 +921,15 @@ export const rotatedNodeSchema = t.Object({
             ),
             // The edit links, whose secret is not under the item's key.
             editLinks: t.Optional(
-                t.Array(t.Object({ id: uuidSchema, linkEnvelope: keyEnvelopeSchema }), {
-                    maxItems: driveRepository.MAX_LINKS_PER_NODE,
-                }),
+                t.Array(
+                    t.Object({
+                        ...resealedFields,
+                        id: uuidSchema,
+                        generation: epochSchema,
+                        linkEnvelope: keyEnvelopeSchema,
+                    }),
+                    { maxItems: editLinksRepository.MAX_EDIT_LINKS_PER_NODE },
+                ),
             ),
             unsealableLinks: t.Array(uuidSchema, {
                 maxItems: driveRepository.MAX_LINKS_PER_NODE,
@@ -989,6 +1013,7 @@ export const rotationSchema = t.Object({
     toVersion: versionSchema,
     targetEpoch: epochSchema,
     root: rotatedNodeSchema,
+    halves: halvesSchema(1),
     // The root's old key under the new area key (docs/groups-server.md 8).
     previousRootKeyEnvelope: keyEnvelopeSchema,
     selfGrant: workspaceKeySchema,

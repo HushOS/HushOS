@@ -117,6 +117,7 @@ import {
     changedPolicies,
     nextPolicies,
     policyOf,
+    standInOf,
     unknownPolicies,
     type SharingPolicy,
 } from './policies';
@@ -532,10 +533,11 @@ export type GroupView = {
     deadBranches: { version: number; signerUserId: string }[];
     /*
      * The family's policies as its member list sets them (docs/family-sharing-design.md 1):
-     * every registered one at its value or default, and `unknown` when the list carries a
+     * every registered one at its value or default (`standIn`: an account id, or null for
+     * nobody), and `unknown` when the list carries a
      * policy this worker does not know, which it then refuses to change.
      */
-    policies: { sharing: SharingPolicy };
+    policies: { sharing: SharingPolicy; standIn: string | null };
     unknownPolicies: boolean;
     /* The family key is still of the smaller size, and this account is on version 3 (groupLargerKey). */
     largerKeyWaits?: true;
@@ -1675,7 +1677,10 @@ function viewOf(chain: AcceptedRosters, own: ServedIdentity): GroupView {
         ownEntryWrongAt: [...chain.ownEntryWrongAt],
         ownEntryBehindAt: [...chain.ownEntryBehindAt],
         deadBranches: chain.deadBranches.map((branch) => ({ ...branch })),
-        policies: { sharing: policyOf(chain.roster, 'sharing') },
+        policies: {
+            sharing: policyOf(chain.roster, 'sharing'),
+            standIn: standInOf(chain.roster),
+        },
         unknownPolicies: unknownPolicies(chain.roster).length > 0,
     };
 }
@@ -3835,6 +3840,8 @@ export function createGroupSession(host: GroupHost) {
         const refolded: string[] = [];
         /* Every live folder gets a new key: for them, or with too many new keys for one call. */
         let allNew = false;
+        /* The stand-in is let back in under keys nothing vouches for: nobody is named any more. */
+        let dropStandIn = false;
         /* A member's new keys where a signed chain leads to them; true for one Continue lets back in. */
         const takeKeys = async (
             { userId, served, links }: FoldInInput,
@@ -3942,6 +3949,10 @@ export function createGroupSession(host: GroupHost) {
                         // A manager among several let back in at once loses the role the same way:
                         // the server takes that on POST rosters for an entry with new keys.
                         const roles = entry.roles.filter((role) => verified || role !== 'members');
+                        // Nor do they stay the stand-in over keys nobody compared: a manager names them
+                        // again (docs/groups-design.md 3.7).
+                        if (!verified && entry.userId === standInOf(chain.roster))
+                            dropStandIn = true;
                         put(
                             await newRosterEntry(pin, member.served, {
                                 roles,
@@ -4039,6 +4050,7 @@ export function createGroupSession(host: GroupHost) {
                     rosterFormat(chain.roster),
                 ) as RosterFormat,
                 ...(op.kind === 'policies' ? { policies: op.policies } : {}),
+                dropStandIn,
                 areaKeys: [...secrets.areaKeys].map(([workspaceId, workspaceKey]) => ({
                     workspaceId,
                     workspaceKey,

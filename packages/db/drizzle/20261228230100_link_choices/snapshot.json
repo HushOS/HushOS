@@ -1,0 +1,33 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "3d0f9519-c7f8-4893-9fac-f6a4bb5a60fb",
+    "prevIds": ["d76df40e-c38c-4c05-9998-e7fcfa478e7e"],
+    "footprints": [
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_links"],
+            "writes": ["s|ck|public.drive_links.drive_links_choice_valid"],
+            "reads": [
+                "n|tbl|public.drive_links",
+                "n|sch|public",
+                "n|col|public.drive_links.choice",
+                "n|col|public.drive_links.choice_since",
+                "n|col|public.drive_links.role",
+                "e|col|public.drive_links.choice",
+                "e|col|public.drive_links.choice_since"
+            ],
+            "sqlHash": "b14cdb38ae12d9a1"
+        }
+    ],
+    "deltas": [
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_links\",\"drive_links_choice_valid\"]",
+            "set": {
+                "value": "(\"choice\" is null) = (\"choice_since\" is null) and (\"choice\" is null or \"choice\" in ('left', 'removed') or (\"choice\" = 'old' and \"role\" = 'viewer'))"
+            }
+        }
+    ]
+}

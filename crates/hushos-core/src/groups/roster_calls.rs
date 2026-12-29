@@ -40,7 +40,8 @@ use crate::groups::area_ledger::{
     area_write_version_of, AreaLedger, CallState, HeldArea, NOT_THIS_ACCOUNT, NO_ACCOUNT, NO_CHAIN,
 };
 use crate::groups::group_trust::{
-    accept_rosters, fold_in_entry, roster_entry_new, roster_next, AcceptedRosters, OwnIdentities, RosterChain,
+    accept_rosters, fold_in_entry, roster_after, roster_entry_new, AcceptedRosters, OwnIdentities,
+    RosterChain,
 };
 use crate::groups::groups::{
     area_grant_seal, group_key_open, group_key_seal, group_public_key_of, group_succession_sign,
@@ -53,7 +54,7 @@ use crate::groups::invitation::{
 };
 use crate::groups::join::{admitted_at, code_at};
 use crate::groups::ledger_settings::ContactPin;
-use crate::groups::policies::{changed_policies, next_policies};
+use crate::groups::policies::{changed_policies, next_policies, stand_in_of};
 use crate::primitives::bytes::{decode, encode, random};
 use crate::primitives::canonical::uuid;
 use crate::primitives::error::{input, CoreError, CoreResult};
@@ -958,6 +959,8 @@ impl AreaLedger {
         // reaches is answered. Whoever goes (`gone`) gets no keys, so theirs are never judged.
         // `continued`: whom Continue lets back in though no link does; every family folder rotates then.
         let mut let_back_in = false;
+        /* The stand-in is let back in under keys nothing vouches for: nobody is named any more. */
+        let mut drop_stand_in = false;
         let mut all_new = false;
         let mut take_keys = |members: &mut Vec<RosterMember>,
                              served: Vec<MemberKeys>,
@@ -988,6 +991,11 @@ impl AreaLedger {
                         Some(pin.kem_public_key_hash.clone()),
                         pin.fingerprint.clone(),
                     );
+                    // Nor do they stay the stand-in over keys nobody compared: a manager names them
+                    // again (docs/groups-design.md 3.7).
+                    if !checked && stand_in_of(&chain.roster) == Some(user_id.as_str()) {
+                        drop_stand_in = true;
+                    }
                     let roles = entry
                         .roles
                         .into_iter()
@@ -1193,8 +1201,8 @@ impl AreaLedger {
                 root_key: Some(at.root.to_vec()),
             })
             .collect();
-        let roster = roster_next(
-            Arc::clone(&chain),
+        let roster = roster_after(
+            &chain,
             members,
             me_id.clone(),
             (!area_keys.is_empty()).then_some(area_keys),
@@ -1203,6 +1211,7 @@ impl AreaLedger {
             // format 2 family up (asking for 2 then would be refused as a downgrade).
             Some(ROSTER_FORMAT.max(chain.roster.format).max(if policies.is_some() { 3 } else { 0 })),
             policies,
+            drop_stand_in,
         )?;
         // Signed with the keys the entry before names: the open identity's, or for the roster that
         // takes this account's own new keys, the ones it had when the entry was made (the worker's signerFor).

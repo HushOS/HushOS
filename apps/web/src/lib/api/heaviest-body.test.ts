@@ -101,6 +101,8 @@ test('the heaviest node the rotation route accepts fits under its body cap', asy
         {
             workspaceId: heaviest(body.properties!.workspaceId!, 'workspaceId'),
             nodes: [heaviest(body.properties!.nodes!.items!, 'nodes[]')],
+            // The lattice halves of all its records and lists, as many as one request brings.
+            halves: heaviest(body.properties!.halves!, 'halves'),
         },
         body,
     );

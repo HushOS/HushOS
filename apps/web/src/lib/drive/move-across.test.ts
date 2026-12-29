@@ -112,8 +112,7 @@ vi.mock('@/lib/drive/transfers/transfers', () => ({
             world.onQueued?.(id);
             return [id];
         },
-        getState: () => ({ uploads: [] }),
-        subscribe: () => () => {},
+        roomForCopy: async () => ({ fit: async () => false, release: () => {} }),
     },
     onTransferEvent: (hear: (event: { type: string; item: { id: string } }) => void) => {
         world.said.add(hear);

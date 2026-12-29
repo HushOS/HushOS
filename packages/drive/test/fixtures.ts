@@ -242,6 +242,8 @@ export async function share(
     node: { id: string; keyEpoch: number },
     grantee: Account,
     role: 'viewer' | 'editor',
+    /* What the keys of the two ask for: more once either is on version 3. */
+    bytes = 4565,
 ) {
     const made = await driveRepository.createShare({
         workspaceId: owner.workspaceId,
@@ -250,7 +252,7 @@ export async function share(
         granteeUserId: grantee.userId,
         role,
         keyEpoch: node.keyEpoch,
-        shareEnvelope: randomBytes(4565),
+        shareEnvelope: randomBytes(bytes),
     });
     if (made.status !== 'ok') throw new Error(made.status);
     return made.share.id;

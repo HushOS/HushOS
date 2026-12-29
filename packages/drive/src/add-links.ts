@@ -26,8 +26,9 @@ import {
     hashToken,
     limitLink,
     limitReports,
-    linkExpiry,
+    linkEndDate,
     linkGone,
+    linkSpace,
     nodeView,
     notFound,
     notYours,
@@ -52,22 +53,6 @@ import { linkChanged, requireOpen, visiting } from './sent-files';
  * Not offered yet: nothing here can be reached unless DRIVE_ADD_LINKS_ENABLED is on (the web app's
  * api/add-links.server.ts), and it stays off until files sent through a link can be taken in.
  */
-
-/* Always one, and a year away at most, as a view link's that has one (server.ts, linkExpiry). */
-function endDate(value: string) {
-    const at = linkExpiry(value);
-    if (!at) throw new DriveError('invalid', 'Choose an end date.');
-    return at;
-}
-
-/* The least a link may be given to use. There is no most: no link gets past the storage there is. */
-export const MIN_ADD_LINK_SPACE = 100n * 1024n * 1024n;
-function space(value: string | null) {
-    if (value === null) return null;
-    const bytes = /^[0-9]{1,16}$/.test(value) ? BigInt(value) : 0n;
-    if (bytes < MIN_ADD_LINK_SPACE) throw new DriveError('invalid', 'Choose at least 100 MB.');
-    return bytes;
-}
 
 const sealed = (input: AddLinkSealInput) => ({
     salt: decodeEnvelope(input.salt, 16),
@@ -123,8 +108,8 @@ export async function createAddLink(
         nodeId,
         makerUserId: userId,
         tokenHash: hashToken(input.token),
-        spaceLimit: space(input.spaceLimit),
-        expiresAt: endDate(input.expiresAt),
+        spaceLimit: linkSpace(input.spaceLimit),
+        expiresAt: linkEndDate(input.expiresAt),
     });
     switch (result.status) {
         case 'not-found':
@@ -201,8 +186,8 @@ export async function updateAddLink(
             input.titleWas === undefined
                 ? undefined
                 : decodeEnvelope(input.titleWas, SIZES.addFiles.title),
-        expiresAt: input.expiresAt === undefined ? undefined : endDate(input.expiresAt),
-        spaceLimit: input.spaceLimit === undefined ? undefined : space(input.spaceLimit),
+        expiresAt: input.expiresAt === undefined ? undefined : linkEndDate(input.expiresAt),
+        spaceLimit: input.spaceLimit === undefined ? undefined : linkSpace(input.spaceLimit),
     });
     switch (result.status) {
         case 'not-found':

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { db } from '../src/client';
 import * as drive from '../src/drive';
+import { signedByLink, signingIdentity } from '../src/record-signatures';
 import * as rotations from '../src/rotations';
 import { takeInSentFile } from '../src/take-in';
 import {
@@ -20,6 +21,7 @@ import {
     type StatementForm,
 } from '../src/signatures';
 import { signerFor } from './helpers';
+import { halvesOver, relocked, type Signed } from './writing';
 
 /*
  * The repository's writes as a client makes them: every metadata and
@@ -366,7 +368,12 @@ type UnsignedRotated = Omit<rotations.RotatedNodeInput, 'rotated'> & {
               NonNullable<rotations.RotatedNodeInput['rotated']>,
               'metadataSignature' | 'versions'
           > & {
-              versions: { id: string; contentKeyEnvelope: Buffer | null; fromReplaced?: boolean }[];
+              versions: {
+                  id: string;
+                  contentKeyEnvelope: Buffer | null;
+                  fromReplaced?: boolean;
+                  dropOrigin?: boolean;
+              }[];
           })
         | null;
 };
@@ -385,14 +392,14 @@ export function originOf(row: {
     originSignature: Buffer | null;
 }) {
     if (row.originEnvelope && row.originSignature)
-        return row.originSignerId
+        return row.originSignerId || signedByLink(row.originSignature)
             ? {
                   envelope: row.originEnvelope,
                   signerId: row.originSignerId,
                   signature: row.originSignature,
               }
             : null;
-    return row.envelope && row.signature && row.signerId
+    return row.envelope && row.signature && (row.signerId || signedByLink(row.signature))
         ? { envelope: row.envelope, signerId: row.signerId, signature: row.signature }
         : null;
 }
@@ -416,6 +423,40 @@ export async function replacedPart(
     return part ?? null;
 }
 
+/* The name's origin as the server will copy it, or that of the one a member's batch replaced at this version. */
+export async function nameOrigin(nodeId: string, fromReplaced: number | null = null) {
+    const [node] = await db.select().from(driveNodes).where(eq(driveNodes.id, nodeId));
+    const part = fromReplaced && (await replacedPart(nodeId, { metadataVersion: fromReplaced }));
+    if (part) return originOf(part);
+    return node
+        ? originOf({
+              envelope: node.metadataEnvelope,
+              signerId: node.metadataSignerId,
+              signature: node.metadataSignature,
+              originEnvelope: node.metadataOriginEnvelope,
+              originSignerId: node.metadataOriginSignerId,
+              originSignature: node.metadataOriginSignature,
+          })
+        : null;
+}
+/* What a version's record says of it, and its origin in the same way. */
+export async function versionAt(
+    workspaceId: string,
+    nodeId: string,
+    versionId: string,
+    fromReplaced = false,
+) {
+    const [row] = await db.select().from(fileVersions).where(eq(fileVersions.id, versionId));
+    const object = await objectOfVersion(versionId);
+    if (!row || !object) return null;
+    const part = fromReplaced && (await replacedPart(nodeId, { versionId }));
+    const { contentSuite } = object;
+    return {
+        statement: { workspaceId, nodeId, versionId, objectId: object.objectId!, contentSuite },
+        origin: originOf(part || { ...row, envelope: row.contentKeyEnvelope }),
+    };
+}
+
 /* A node's metadata re-keyed by `userId` at `keyEpoch`, over the origin the server will copy. */
 export async function metadataRekey(
     userId: string,
@@ -428,20 +469,8 @@ export async function metadataRekey(
     fromReplaced: number | null = null,
 ) {
     const [node] = await db.select().from(driveNodes).where(eq(driveNodes.id, nodeId));
-    const part = fromReplaced && (await replacedPart(nodeId, { metadataVersion: fromReplaced }));
-    const origin = part
-        ? originOf(part)
-        : node
-          ? originOf({
-                envelope: node.metadataEnvelope,
-                signerId: node.metadataSignerId,
-                signature: node.metadataSignature,
-                originEnvelope: node.metadataOriginEnvelope,
-                originSignerId: node.metadataOriginSignerId,
-                originSignature: node.metadataOriginSignature,
-            })
-          : null;
-    if (!node || !origin) return null;
+    const origin = await nameOrigin(nodeId, fromReplaced);
+    if (!node || !origin?.signerId) return null;
     return {
         originKeyEnvelope,
         signature: signerFor(userId).sign(
@@ -454,7 +483,7 @@ export async function metadataRekey(
                     metadataEnvelope,
                     keyEpoch,
                 },
-                { ...origin, keyEnvelope: originKeyEnvelope },
+                { ...origin, signerId: origin.signerId, keyEnvelope: originKeyEnvelope },
             ),
         ),
     };
@@ -471,36 +500,15 @@ export async function versionRekey(
     originKeyEnvelope: Buffer = randomBytes(72),
     fromReplaced = false,
 ) {
-    const [row] = await db.select().from(fileVersions).where(eq(fileVersions.id, versionId));
-    const object = await objectOfVersion(versionId);
-    const part = fromReplaced && (await replacedPart(nodeId, { versionId }));
-    const origin = part
-        ? originOf(part)
-        : row
-          ? originOf({
-                envelope: row.contentKeyEnvelope,
-                signerId: row.signerId,
-                signature: row.signature,
-                originEnvelope: row.originEnvelope,
-                originSignerId: row.originSignerId,
-                originSignature: row.originSignature,
-            })
-          : null;
-    if (!row || !object || !origin) return null;
+    const at = await versionAt(workspaceId, nodeId, versionId, fromReplaced);
+    if (!at?.origin?.signerId) return null;
+    const { statement, origin } = at;
     return {
         originKeyEnvelope,
         signature: signerFor(userId).sign(
             versionRekeyedStatement(
-                {
-                    workspaceId,
-                    nodeId,
-                    versionId,
-                    objectId: object.objectId!,
-                    contentSuite: object.contentSuite,
-                    contentKeyEnvelope,
-                    keyEpoch,
-                },
-                { ...origin, keyEnvelope: originKeyEnvelope },
+                { ...statement, contentKeyEnvelope, keyEpoch },
+                { ...origin, signerId: origin.signerId!, keyEnvelope: originKeyEnvelope },
             ),
         ),
     };
@@ -511,21 +519,31 @@ export async function versionRekey(
  * record carries the rotating account's ordinary signature, as before re-keyed
  * records (and as shipped apps still send). In a group's area, where nothing a
  * rotation signs may claim authorship, a record with a writer's signature to
- * keep is re-keyed over it, and anything else is signed re-sealed.
+ * keep is re-keyed over it, and anything else is signed re-sealed. So does an account on version 3 keys
+ * everywhere, in version 2 and with the halves.
  */
-export async function rotateNodes(
-    input: Omit<Parameters<typeof rotations.rotateNodes>[0], 'nodes'> & {
-        nodes: UnsignedRotated[];
-    },
+type UnsignedBatch = Omit<Parameters<typeof rotations.rotateNodes>[0], 'nodes'> & {
+    nodes: UnsignedRotated[];
+};
+export async function rotateNodes(...sending: Parameters<typeof signedBatch>) {
+    return rotations.rotateNodes(await signedBatch(...sending));
+}
+export async function signedBatch(
+    input: UnsignedBatch,
     /* A personal drive's: a family's are signed re-sealed. */
     forms: Forms = {},
-) {
+    /* What else the request's halves cover: the lists of a file's past keys. */
+    lists: Signed[] = [],
+): Promise<Parameters<typeof rotations.rotateNodes>[0]> {
     const [workspace] = await db
         .select({ ownerKind: workspaces.ownerKind })
         .from(workspaces)
         .where(eq(workspaces.id, input.workspaceId));
-    const group = workspace?.ownerKind === 'group';
+    const by = (await db.transaction((tx) => signingIdentity(tx, input.userId)))!;
+    const whole = by.version === 3;
+    const group = workspace?.ownerKind === 'group' || whole;
     const nodes: rotations.RotatedNodeInput[] = [];
+    const inVersion2 = [...lists];
     for (const item of input.nodes) {
         if (!item.rotated) {
             nodes.push({ ...item, rotated: null });
@@ -544,6 +562,24 @@ export async function rotateNodes(
                 continue;
             }
             const { contentKeyEnvelope } = version;
+            if (whole) {
+                const { statement, origin } = (await versionAt(
+                    input.workspaceId,
+                    item.id,
+                    version.id,
+                    version.fromReplaced,
+                ))!;
+                const { signed, ...sent } = await relocked(
+                    input.userId,
+                    by.keyVersion,
+                    { record: 'version', statement, envelope: contentKeyEnvelope, bytes: 'unread' },
+                    version.dropOrigin ? null : origin,
+                    epoch,
+                );
+                inVersion2.push(signed);
+                versions.push({ ...version, ...sent });
+                continue;
+            }
             const rekey = group
                 ? await versionRekey(
                       input.userId,
@@ -581,6 +617,39 @@ export async function rotateNodes(
         const renames =
             !!metadataFromKept ||
             (!!metadataFromReplaced && metadataFromReplaced !== node?.metadataVersion);
+        if (whole) {
+            const { signed, ...sent } = metadataEnvelope
+                ? await relocked(
+                      input.userId,
+                      by.keyVersion,
+                      {
+                          record: 'metadata',
+                          statement: {
+                              workspaceId: input.workspaceId,
+                              nodeId: item.id,
+                              kind: node!.kind,
+                              metadataVersion: node!.metadataVersion + (renames ? 1 : 0),
+                          },
+                          envelope: metadataEnvelope,
+                      },
+                      renames || item.rotated.metadataDropOrigin
+                          ? null
+                          : await nameOrigin(item.id, metadataFromReplaced),
+                      epoch,
+                  )
+                : { signed: null, signature: null, rekey: null };
+            if (signed) inVersion2.push(signed);
+            nodes.push({
+                ...item,
+                rotated: {
+                    ...item.rotated,
+                    versions,
+                    metadataSignature: sent.signature,
+                    metadataRekey: sent.rekey,
+                },
+            });
+            continue;
+        }
         const rekeyed =
             group && metadataEnvelope && !renames
                 ? await metadataRekey(
@@ -618,5 +687,8 @@ export async function rotateNodes(
             },
         });
     }
-    return rotations.rotateNodes({ ...input, nodes });
+    if (!inVersion2.length) return { ...input, nodes };
+    const writer = { kind: 'account' as const, userId: input.userId, keyVersion: by.keyVersion };
+    const halves = await halvesOver(input.userId, writer, inVersion2);
+    return { halves, ...input, nodes };
 }

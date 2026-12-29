@@ -295,9 +295,17 @@ export async function createReport(input: CreateReport) {
                     metadataSignature: item.metadataSignature,
                     versionSignerId: item.currentVersion?.signerId ?? null,
                     versionSignature: item.currentVersion?.signature ?? null,
-                    // The writers of re-keyed records, next to their re-keyer (D10).
+                    // A re-keyed record's writer next to its re-keyer (D10), with all that shows it.
                     metadataOriginSignerId: item.metadataOriginSignerId,
+                    metadataOriginEnvelope: item.metadataOriginEnvelope,
+                    metadataOriginKeyEnvelope: item.metadataOriginKeyEnvelope,
+                    metadataOriginSignature: item.metadataOriginSignature,
+                    metadataRekeySignature: item.metadataRekeySignature,
                     versionOriginSignerId: item.currentVersion?.originSignerId ?? null,
+                    versionOriginEnvelope: item.currentVersion?.originEnvelope ?? null,
+                    versionOriginKeyEnvelope: item.currentVersion?.originKeyEnvelope ?? null,
+                    versionOriginSignature: item.currentVersion?.originSignature ?? null,
+                    versionRekeySignature: item.currentVersion?.rekeySignature ?? null,
                     metadataUnopened: item.metadataUnopened,
                     versionUnopened: item.currentVersion?.unopened ?? false,
                     versionId: item.currentVersion?.id ?? null,
@@ -678,7 +686,15 @@ async function release(tx: Tx, reportId: string, now: Date) {
             versionSignerId: null,
             versionSignature: null,
             metadataOriginSignerId: null,
+            metadataOriginEnvelope: null,
+            metadataOriginKeyEnvelope: null,
+            metadataOriginSignature: null,
+            metadataRekeySignature: null,
             versionOriginSignerId: null,
+            versionOriginEnvelope: null,
+            versionOriginKeyEnvelope: null,
+            versionOriginSignature: null,
+            versionRekeySignature: null,
         })
         .where(eq(driveReportItems.reportId, reportId));
     await tx

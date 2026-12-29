@@ -132,6 +132,12 @@ export function harness(
          */
         staleNamesCurrent?: boolean;
         stash?: ReturnType<typeof fakeStash>;
+        /* The number before its first upload's, for a tab whose server has another's as well. */
+        uploadsFrom?: number;
+        /* How many bytes of copies the tab holds at once. */
+        copyRoom?: number;
+        /* The worker letting go of a source, held until it resolves (busy with what it was asked before). */
+        releaseHold?: () => Promise<void>;
         random?: () => number;
         /* Whether HushOS answers when it is asked for after a try nobody answered (reach.ts): it does. */
         answers?: () => boolean | Promise<boolean>;
@@ -162,6 +168,8 @@ export function harness(
         keyChangePendingAt?: (parentKeyEpoch: number) => boolean;
         /* The worker dies mid-attach: the parts are moved, then the call fails with a lock. */
         attachLocks?: boolean;
+        /* Before the parts are moved: what it throws is a call that never reached the worker. */
+        attachUnsent?: () => Promise<void>;
         /* Held until it resolves: the attach, and the encrypt of a chunk index, still on their way. */
         attachHold?: () => Promise<void>;
         hashHold?: (index: number) => Promise<void> | undefined;
@@ -280,6 +288,7 @@ export function harness(
         switch (operation) {
             case 'driveSourceAttach': {
                 const { sourceId, parts, size } = input as CryptoRequests['driveSourceAttach'];
+                await options.attachUnsent?.();
                 // As postMessage does: what is listed for transfer moves, and is detached here.
                 const moved = structuredClone(parts, { transfer: rpcOptions?.transfer ?? [] });
                 if (options.attachLocks)
@@ -315,6 +324,7 @@ export function harness(
             }
             case 'driveSourceRelease': {
                 const { sourceId } = input as CryptoRequests['driveSourceRelease'];
+                await options.releaseHold?.();
                 released.push(sourceId);
                 streams.delete(sourceId);
                 return { released: sources.delete(sourceId) } as CryptoResults[K];
@@ -497,7 +507,7 @@ export function harness(
         /* Every begin as sent, ids and seeds included. */
         begins: [] as Parameters<DriveApi['beginUpload']>[1][],
     };
-    let nextUpload = 0;
+    let nextUpload = options.uploadsFrom ?? 0;
     let nextEpoch = 5;
     const api = {
         allocateEpochs: async (_ws: string, count: number) => {
@@ -653,6 +663,10 @@ export function harness(
         abortUpload: async (_ws: string, id: string) => {
             server.aborted.push(id);
             const upload = server.uploads.get(id);
+            if (upload?.status === 'completed')
+                throw new DriveApiError('This upload already finished.', 'conflict', 409, {
+                    upload: 'completed',
+                });
             if (upload) upload.status = 'aborted';
             return { aborted: true };
         },
@@ -671,6 +685,7 @@ export function harness(
         api: options.gate ? options.gate.wrap(api) : api,
         journal,
         stash: options.stash,
+        copyRoom: options.copyRoom,
         random: options.random,
         reach,
         openNodes: options.openNodes ?? (async () => ({ parent: node('root', null) })),
@@ -710,12 +725,12 @@ export function harness(
     // The fake store learns of a landed part the same way the journal does: from its etag.
     const original = journal.update.bind(journal);
     journal.update = async (id, patch) => {
-        await original(id, patch);
+        const written = await original(id, patch);
         const entry = journal.entries.get(id);
         const upload = entry && server.uploads.get(entry.uploadId);
-        if (!entry || !upload) return;
-        for (const [part, journaled] of Object.entries(entry.parts))
-            if (journaled.etag) upload.parts.set(Number(part), journaled.etag);
+        for (const [part, journaled] of Object.entries((upload && entry?.parts) ?? {}))
+            if (journaled.etag) upload!.parts.set(Number(part), journaled.etag);
+        return written;
     };
     return {
         manager,
@@ -759,4 +774,57 @@ export function harness(
 
 export async function settle(ms: number) {
     await vi.advanceTimersByTimeAsync(ms);
+}
+
+/*
+ * The device's Web Locks as the app takes them (transfers.ts claimUpload): one tab holds an
+ * upload at a time, until it lets go or closes, and then the first tab waiting for it has it.
+ * As the browser's, a wait aborted once it was granted stays granted until it is let go.
+ */
+export function deviceLocks() {
+    type Holder = { tab: symbol; grant: () => void };
+    const holders = new Map<string, Holder>();
+    const queues = new Map<string, Holder[]>();
+    const free = (id: string, holder: Holder) => {
+        if (holders.get(id) !== holder) return;
+        holders.delete(id);
+        const next = queues.get(id)?.shift();
+        if (!next) return;
+        holders.set(id, next);
+        next.grant();
+    };
+    const tab = () => {
+        const tab = Symbol('tab');
+        return {
+            claim: (id: string, wait?: AbortSignal) => {
+                let answer!: (held: boolean) => void;
+                const held = new Promise<boolean>((resolve) => (answer = resolve));
+                const holder = { tab, grant: () => answer(true) };
+                if (!holders.has(id)) {
+                    holders.set(id, holder);
+                    answer(true);
+                } else if (!wait) answer(false);
+                else {
+                    const queue = queues.get(id) ?? [];
+                    queues.set(id, queue);
+                    queue.push(holder);
+                    wait.addEventListener('abort', () => {
+                        if (!queue.includes(holder)) return;
+                        queue.splice(queue.indexOf(holder), 1);
+                        answer(false);
+                    });
+                }
+                return { held, release: () => free(id, holder) };
+            },
+            close: () => {
+                for (const [id, queue] of queues)
+                    queues.set(
+                        id,
+                        queue.filter((waiting) => waiting.tab !== tab),
+                    );
+                for (const [id, holder] of holders) if (holder.tab === tab) free(id, holder);
+            },
+        };
+    };
+    return Object.assign(tab, { holders });
 }

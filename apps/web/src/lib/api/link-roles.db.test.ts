@@ -2,8 +2,10 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { metadataStatement } from '@hushos/crypto/signatures';
 import type { driveRepository } from '@hushos/db';
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import type * as editLinkRows from '../../../../../packages/db/test/edit-link';
 import type * as dbHelpers from '../../../../../packages/db/test/helpers';
 import type * as signedWrites from '../../../../../packages/db/test/signed';
+import type * as writingV2 from '../../../../../packages/db/test/writing';
 import { loadEdge, type Edge } from '@/test/auth-edge.server';
 
 /*
@@ -33,7 +35,7 @@ type ServedNode = {
 type Sealed = { id: string; linkEnvelope: string; secretEnvelope: string };
 type Records = {
     metadataEnvelope: string;
-    metadataSignature: string;
+    metadataSignature: string | null;
     links: Sealed[];
     unsealableLinks: string[];
 };
@@ -72,6 +74,8 @@ let edge: Edge;
 let drive: typeof driveRepository;
 let helpers: typeof dbHelpers;
 let signed: typeof signedWrites;
+let rows: typeof editLinkRows;
+let writing: typeof writingV2;
 
 async function load(env?: Record<string, string>) {
     edge = await loadEdge(env);
@@ -79,6 +83,8 @@ async function load(env?: Record<string, string>) {
     ({ driveRepository: drive } = await import('@hushos/db'));
     helpers = await import('../../../../../packages/db/test/helpers');
     signed = await import('../../../../../packages/db/test/signed');
+    rows = await import('../../../../../packages/db/test/edit-link');
+    writing = await import('../../../../../packages/db/test/writing');
 }
 beforeAll(() => load({ DRIVE_EDIT_LINKS_ENABLED: 'true' }));
 beforeEach(() => edge.resetDatabase());
@@ -142,13 +148,22 @@ async function folderWithLinks() {
         });
         if (created.status !== 'ok') throw new Error(created.status);
         const { id } = created.link;
-        // No route makes an edit link yet.
-        await edge.db.execute(`update drive_links set role = '${role}' where id = '${id}'`);
+        if (role === 'editor') await rows.letEdit(id);
         return { id, token };
     }
     // The view link is from before the password key was kept: a shorter seal, made longer again.
     const view = await link('viewer', 104);
     const edit = await link('editor', 136);
+
+    /* Their word for the edit link's keys, as only version 3 keys give one, for the folder's key `epoch`. */
+    let maker: Awaited<ReturnType<typeof rows.signsLinks>> | null = null;
+    const word = async (linkId: string, epoch: number) =>
+        rows.wordFor(
+            { workspaceId, nodeId: folder.id, linkId, generation: 1, keyEpoch: epoch },
+            (maker ??= await rows.signsLinks(who.userId)),
+            rows.hybridKeys(linkId),
+        );
+    let target = 0;
 
     const path = `/nodes/${folder.id}/rotation`;
     /* One app's requests over this folder. `linkRoles`: what it says it knows, for a newer one. */
@@ -162,7 +177,8 @@ async function folderWithLinks() {
             async start(): Promise<number> {
                 const { status, body } = await edge.call('POST', path, { workspaceId }, as);
                 expect(status).toBe(200);
-                return body.rotation.targetEpoch;
+                target = body.rotation.targetEpoch;
+                return target;
             },
             async work(): Promise<{ nodes: ServedNode[]; done: boolean }> {
                 const named = linkRoles ? `&linkRoles=${linkRoles.join(',')}` : '';
@@ -189,25 +205,65 @@ async function folderWithLinks() {
                 links: string[],
                 unsealableLinks: string[] = [],
                 editLinks: string[] = [],
+                worded = true,
             ) {
+                const named = {
+                    linkRoles,
+                    editLinks: await Promise.all(
+                        editLinks.map(async (id) => ({
+                            id,
+                            generation: 1,
+                            linkEnvelope: b64(randomBytes(72)),
+                            ...(worded ? { word: b64(await word(id, target)) } : {}),
+                        })),
+                    ),
+                };
+                const keyEnvelope = randomBytes(72);
                 const metadataEnvelope = randomBytes(296);
+                // In version 2 from version 3 keys, which whoever gives their word for a link's is on.
+                const batch =
+                    maker &&
+                    (await signed.signedBatch({
+                        workspaceId,
+                        rootId: folder.id,
+                        targetEpoch: target,
+                        userId: who.userId,
+                        nodes: [
+                            {
+                                id: node.id,
+                                changeSeq: node.changeSeq,
+                                parentKeyEpoch: node.parentKeyEpoch,
+                                keyEnvelope,
+                                rotated: {
+                                    metadataEnvelope,
+                                    versions: [],
+                                    shares: [],
+                                    links: [],
+                                    unsealableLinks: [],
+                                },
+                            },
+                        ],
+                    }));
+                const metadataRekey = batch?.nodes[0]!.rotated!.metadataRekey;
                 const rotated = RELEASED[app]({
                     metadataEnvelope: b64(metadataEnvelope),
-                    metadataSignature: b64(
-                        helpers.signerFor(who.userId).sign(
-                            Buffer.from(
-                                await metadataStatement(
-                                    {
-                                        workspaceId,
-                                        nodeId: node.id,
-                                        kind: 'folder',
-                                        metadataVersion: 1,
-                                    },
-                                    metadataEnvelope,
-                                ),
-                            ),
-                        ),
-                    ),
+                    metadataSignature: batch
+                        ? null
+                        : b64(
+                              helpers.signerFor(who.userId).sign(
+                                  Buffer.from(
+                                      await metadataStatement(
+                                          {
+                                              workspaceId,
+                                              nodeId: node.id,
+                                              kind: 'folder',
+                                              metadataVersion: 1,
+                                          },
+                                          metadataEnvelope,
+                                      ),
+                                  ),
+                              ),
+                          ),
                     links: links.map((id) => ({
                         id,
                         linkEnvelope: b64(randomBytes(72)),
@@ -215,13 +271,12 @@ async function folderWithLinks() {
                     })),
                     unsealableLinks,
                 });
-                const named = {
-                    linkRoles,
-                    editLinks: editLinks.map((id) => ({
-                        id,
-                        linkEnvelope: b64(randomBytes(72)),
-                    })),
-                };
+                const rekey = metadataRekey
+                    ? {
+                          originKeyEnvelope: b64(metadataRekey.originKeyEnvelope),
+                          signature: b64(metadataRekey.signature),
+                      }
+                    : null;
                 const { status, body } = await edge.call(
                     'POST',
                     `${path}/nodes`,
@@ -232,10 +287,15 @@ async function folderWithLinks() {
                                 id: node.id,
                                 changeSeq: node.changeSeq,
                                 parentKeyEpoch: node.parentKeyEpoch,
-                                keyEnvelope: b64(randomBytes(72)),
-                                rotated: linkRoles ? { ...rotated, ...named } : rotated,
+                                keyEnvelope: b64(keyEnvelope),
+                                rotated: linkRoles
+                                    ? { ...rotated, ...named, metadataRekey: rekey }
+                                    : rotated,
                             },
                         ],
+                        ...(batch?.halves
+                            ? { halves: writing.onWire(writing.sentOf(batch.halves)) }
+                            : {}),
                     },
                     as,
                 );
@@ -363,7 +423,8 @@ test.each(APPS)(
             hasPassword: true,
             secretEnvelope: b64(randomBytes(136)),
         };
-        expect((await device.change(left, { seal })).status).toBe(409);
+        // Nor before it was left behind: it goes with keys this app doesn't make.
+        expect((await device.change(left, { seal })).status).toBe(426);
         const after = (await edge.db.select().from(edge.schema.driveLinks)).find(
             (link) => link.id === f.edit.id,
         );
@@ -388,7 +449,19 @@ describe('an app that says which kinds of link it knows', () => {
         const [node] = (await newer.work()).nodes;
         expect(ids(node!)).toEqual([f.view.id]);
         // What opens it is in its maker's record alone: nothing sealed under the item's key is served.
-        expect(node!.editLinks).toEqual([{ id: f.edit.id, kdfVersion: 2, record: null }]);
+        const keys = rows.hybridKeys(f.edit.id).publicKeys;
+        expect(node!.editLinks).toEqual([
+            {
+                id: f.edit.id,
+                kdfVersion: 2,
+                generation: 1,
+                writerRecord: expect.any(String),
+                writerRecordKeyVersion: null,
+                signingPublicKey: b64(keys.signingPublicKey),
+                mlDsaPublicKey: b64(keys.mlDsaPublicKey),
+                record: null,
+            },
+        ]);
         await newer.send(node!, ids(node!), [], [f.edit.id]);
         expect(await f.row(f.edit.id)).toEqual(live(target));
         expect(await f.visit(f.edit.token)).toEqual([200, 200]);
@@ -402,6 +475,12 @@ describe('an app that says which kinds of link it knows', () => {
         await device.send(node!, [f.view.id]);
         expect(await f.row(f.edit.id)).toEqual(live(f.folder.keyEpoch));
         expect(await f.visit(f.edit.token)).toEqual([404, 404]);
+        expect(await device.work()).toMatchObject({ nodes: [], done: true });
+        // Sent without its maker's word for the new key, nobody could tell whose keys write there.
+        await device.start();
+        const [next] = (await device.work()).nodes;
+        await device.send(next!, [f.view.id], [], [f.edit.id], false);
+        expect(await f.row(f.edit.id)).toEqual(live(f.folder.keyEpoch));
         expect(await device.work()).toMatchObject({ nodes: [], done: true });
         expect(await f.row(f.edit.id)).toEqual(live(f.folder.keyEpoch));
         // The view link ends when left out, as ever.
