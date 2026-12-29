@@ -108,9 +108,9 @@ async function clearBySize(
 type FileOf = { workspace_id: string; node_id: string };
 
 /* What is found as the run goes: each file once, and how many versions went. */
-function newRun(until: number) {
+function newRun() {
     const seen = new Set<string>();
-    const run = { purged: 0, failed: 0, over: () => Date.now() >= until, judge };
+    const run = { purged: 0, failed: 0, until: 0, over: () => Date.now() >= run.until, judge };
     async function judge({ workspace_id: workspaceId, node_id: nodeId }: FileOf) {
         if (seen.has(nodeId)) return;
         seen.add(nodeId);
@@ -122,13 +122,13 @@ function newRun(until: number) {
                 return aged + (await clearBySize(tx, workspaceId, nodeId, drive));
             });
         } catch (error) {
-            run.failed++;
-            log.error({
-                message: 'A file’s earlier versions could not be judged; the next run tries again.',
-                drive: { workspaceId, nodeId, failure: sanitizeFailure(error) },
-            });
-            // One file may be at fault, but not twenty: the database is.
-            if (run.failed >= 20) throw error;
+            // Those that fail don't stand before the others: the run goes on. The first of them say what it is.
+            if (++run.failed <= 20)
+                log.error({
+                    message:
+                        'A file’s earlier versions could not be judged; the next run tries again.',
+                    drive: { workspaceId, nodeId, failure: sanitizeFailure(error) },
+                });
         }
     }
     return run;
@@ -136,27 +136,44 @@ function newRun(until: number) {
 type Run = ReturnType<typeof newRun>;
 
 const PAGE = 500;
-type Aged = FileOf & { id: string; at: string };
-const agedColumns = sql`v.id, v.node_id, v.workspace_id, v.superseded_at::text as at`;
+type Aged = FileOf & { id: string; at: string; retained: boolean };
+const agedColumns = sql`v.id, v.node_id, v.workspace_id, v.superseded_at::text as at, v.retained`;
 const after = (last: Aged | undefined) =>
     last ? sql`and (v.superseded_at, v.id) > (${last.at}::timestamptz, ${last.id}::uuid)` : sql``;
 
 /* Page by page, the longest ago replaced first, each page from where the one before it ended. */
-async function judgeAll(run: Run, page: (last: Aged | undefined) => SQL) {
+async function judgeAll(
+    run: Run,
+    page: (last: Aged | undefined) => SQL,
+    these: (rows: Aged[]) => Promise<Aged[]> | Aged[] = (rows) => rows,
+) {
     let last: Aged | undefined;
     do {
         const { rows } = await db.execute<Aged>(page(last));
-        for (const row of rows) {
+        for (const row of await these(rows)) {
             if (run.over()) return;
             await run.judge(row);
         }
         last = rows.at(-1);
-    } while (last);
+    } while (last && !run.over());
 }
 
-/* What turned 30 days old and isn't a month's last by now. */
-const judgeAging = (run: Run) =>
-    judgeAll(
+/*
+ * What turned 30 days old and isn't a month's last by now. Those of a drive that isn't known stay as they are, so
+ * they are here in every run, the oldest first: passed over by the page, and not judged one by one.
+ */
+async function judgeAging(run: Run) {
+    const known = new Map<string, boolean>();
+    async function judged(rows: Aged[]) {
+        const asked = rows.filter((row) => row.retained && !known.has(row.workspace_id));
+        const ids = [...new Set(asked.map((row) => row.workspace_id))];
+        for (const id of ids) known.set(id, false);
+        if (ids.length)
+            for (const [id, plan] of await drivePlans(db, ids))
+                known.set(id, timeOf(plan).keep !== null);
+        return rows.filter((row) => !row.retained || known.get(row.workspace_id));
+    }
+    await judgeAll(
         run,
         (last) => sql`
             select ${agedColumns} from file_versions v
@@ -165,7 +182,9 @@ const judgeAging = (run: Run) =>
               and not ${isPresent(sql`v`)} and not ${waits(sql`v`)}
             order by v.superseded_at, v.id
             limit ${PAGE}`,
+        judged,
     );
+}
 
 /*
  * The monthly ones, by drive: only those of drives whose oldest is past what they are kept there. A drive's plan
@@ -234,12 +253,20 @@ async function judgeSaved(run: Run) {
     }
 }
 
-/* Earlier versions past their time or over their file's limit, for so many milliseconds. How many went, and failed. */
+/*
+ * Earlier versions past their time or over their file's limit, for so many milliseconds. How many went, and failed.
+ * Each of the three has a third of the time at least, however long the one before it took.
+ */
 export async function clearEarlierVersions(milliseconds: number) {
-    const run = newRun(Date.now() + milliseconds);
-    await judgeAging(run);
-    await judgeMonthly(run);
-    await judgeSaved(run);
+    const run = newRun();
+    const end = Date.now() + milliseconds;
+    const parts = [judgeAging, judgeMonthly, judgeSaved];
+    for (const [index, part] of parts.entries()) {
+        const now = Date.now();
+        run.until =
+            now + Math.max(milliseconds / parts.length, (end - now) / (parts.length - index));
+        await part(run);
+    }
     return { purged: run.purged, failed: run.failed };
 }
 

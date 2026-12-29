@@ -35,6 +35,7 @@ import {
     saveOver,
     setVersion,
     versionRow,
+    waited,
 } from '../test/keep-versions';
 import { account, driveOf, holdKey, rowOf, type Account, type Item } from '../test/kept-device';
 import { clearEarlierVersions, removeEmptied } from './clear-versions';
@@ -515,7 +516,12 @@ describe('a family', () => {
         await replacedAt([at('2025-02-19'), at('2025-02-20')], shared);
         await plan();
         await replacedAt([at('2025-02-19'), at('2025-02-20')]);
-        expect(await clear()).toBe(1);
+        // Not looked at one by one, though theirs are the oldest there are: somebody else has their drive.
+        const purged = await db.transaction(async (tx) => {
+            await drive.lockWorkspace(tx, area.workspaceId);
+            return Promise.race([clear(), new Promise((done) => setTimeout(done, 5_000, 'waits'))]);
+        });
+        expect(purged).toBe(1);
         expect((await left(shared)).size).toBe(2);
     });
 
@@ -628,16 +634,6 @@ describe('beside somebody else at the same drive', () => {
         });
         return work!;
     }
-    async function waited() {
-        for (let tries = 0; tries < 500; tries++) {
-            const { rows } = await db.execute<{ waiting: number }>(sql`
-                select count(*)::int as waiting from pg_stat_activity
-                where datname = current_database() and wait_event_type = 'Lock'`);
-            if (rows[0]!.waiting) return;
-            await new Promise((done) => setTimeout(done, 10));
-        }
-        throw new Error('The worker never waited.');
-    }
     const purged = (id: string) => sql`
         update file_versions set status = 'purged', content_key_envelope = null, signer = null, signature = null,
             purged_at = now() where id = ${id}`;
@@ -734,22 +730,46 @@ describe('beside somebody else at the same drive', () => {
     });
 });
 
-test('a file that can’t be judged is passed over, and the others go', async () => {
+/* As many files of somebody else's as `count`, each with an earlier version that is due, before any other. */
+async function theirs(count: number) {
     const other = await account();
     await holdOwnWorkspace(other);
     const others = driveOf(other.workspaceId, other.userId);
-    const theirs = await others.file(await others.root());
-    await saveOver(others, theirs);
-    const [broken] = await earlierOf(theirs);
-    await setVersion(broken!.id, { supersededAt: ago('60 days') });
+    const top = await others.root();
+    const due: string[] = [];
+    for (let i = 0; i < count; i++) {
+        const item = await others.file(top);
+        due.push(await currentOf(item));
+        await saveOver(others, item);
+        await setVersion(due[i]!, { supersededAt: ago('60 days') });
+    }
+    return { workspaceId: other.workspaceId, due };
+}
+
+test('files that can’t be judged are passed over, however many there are, and the others go', async () => {
+    const { workspaceId, due } = await theirs(25);
     // More than the drive counts would be given back, which the database refuses.
     await db
         .update(workspaceStorage)
         .set({ usedBytes: 0n })
-        .where(eq(workspaceStorage.workspaceId, other.workspaceId));
+        .where(eq(workspaceStorage.workspaceId, workspaceId));
     await replacedAt([at('2025-05-01')], file, { retained: false });
-    expect(await clearEarlierVersions(60_000)).toEqual({ purged: 1, failed: 1 });
-    expect((await versionRow(broken!.id)).status).toBe('ready');
+    expect(await clearEarlierVersions(60_000)).toEqual({ purged: 1, failed: 25 });
+    expect((await versionRow(due[0]!)).status).toBe('ready');
+}, 60_000);
+
+test('what turned 30 days old may take all of a run’s time: the monthly ones still have some', async () => {
+    const { workspaceId } = await theirs(1);
+    await plan();
+    const [monthly] = (await replacedAt([at('2020-05-20')], file, { monthKept: true })).keys();
+    let run: ReturnType<typeof clearEarlierVersions> | undefined;
+    await db.transaction(async (tx) => {
+        await drive.lockWorkspace(tx, workspaceId);
+        run = clearEarlierVersions(1_500);
+        await new Promise((done) => setTimeout(done, 1_700));
+    });
+    expect(await run).toEqual({ purged: 2, failed: 0 });
+    expect((await versionRow(monthly!)).status).toBe('purged');
 });
 
 describe('a reported file', () => {
