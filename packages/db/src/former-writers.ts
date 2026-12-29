@@ -65,26 +65,29 @@ export async function formerWriters(input: {
                 return theirs && may(theirs) ? [nodeId] : [];
             });
         const own = items((theirs) => theirs.role === 'owner');
-        const beside = await workSigners(tx, { workspaceId, itemIds: own });
-        if (own.length && (await isHolder(tx, workspaceId, userId)))
-            beside.push(...(await keptSigners(tx, own)));
+        const work = await workSigners(tx, { workspaceId, itemIds: own });
+        const holds = own.length > 0 && (await isHolder(tx, workspaceId, userId));
+        const kept = holds ? await keptSigners(tx, own) : [];
         const { rows: lists } = await tx.execute<{ id: string }>(sql`
-            select signer as id from drive_history_keys k
+            select distinct signer as id from drive_history_keys k
             where k.node_id = any(${uuids(items(() => true))}) and exists (
                 select 1 from file_versions v
                 where v.node_id = k.node_id and v.key_id = k.key_id and v.status = 'ready'
                   and (v.superseded_at is null
                        or v.node_id = any(${uuids(items((theirs) => seesEarlier(theirs, pastKeys)))})))`);
-        const named = [
+        // Once each, and as one value: files with many past keys name more people than a statement takes values.
+        const named = new Set([
             ...opened.flatMap(({ signerId, writerId }) => [signerId, writerId]),
             ...lists.map(({ id }) => id),
-            ...beside,
-        ].filter((id) => id !== null);
+            ...work,
+            ...kept,
+        ]);
+        const people = [...named].filter((id) => id !== null);
         // Only of an account that is gone are any kept.
         return tx
             .select({ ...formerSealerColumns, links: driveFormerSealers.links })
             .from(driveFormerSealers)
-            .where(inArray(driveFormerSealers.userId, named))
+            .where(sql`${driveFormerSealers.userId} = any(${uuids(people)})`)
             .orderBy(driveFormerSealers.userId);
     });
 }

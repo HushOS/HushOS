@@ -666,6 +666,20 @@ describe('asking for the keys of those who are gone', () => {
         },
     );
 
+    test('answers for a file with more past keys than a statement takes values', async () => {
+        const doc = await write(shared, maya);
+        await newKeys(shared, doc, maya, false);
+        // The work of the change has each list twice, as it is and as it was: past 65,535 between them.
+        await db.execute(sql`
+            insert into drive_history_keys
+                (workspace_id, node_id, key_id, key_epoch, listed, signer, signer_key_version, signature)
+            select ${shared.workspaceId}::uuid, ${doc.id}::uuid, decode(lpad(to_hex(n), 32, '0'), 'hex'), ${doc.epoch}::int,
+                   decode(repeat('00', 32), 'hex'), ${ben.userId}::uuid, 1, decode(repeat('00', 64), 'hex')
+            from generate_series(1, 33000) n`);
+        await leaves(ben);
+        expect(await people(cleo, { nodeIds: [doc.id] })).toEqual([ben.userId]);
+    });
+
     /* The item's present records without who wrote them before the key change: what stands beside them says it alone. */
     async function withoutOrigins(item: Item, by: Account) {
         const signature = () => unchecked(signerFor(by.userId).sign(randomBytes(8)));
