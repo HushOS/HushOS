@@ -135,18 +135,25 @@ import Testing
 
     /*
      * The screens are rebuilt (an unfold) with a picture unsaved, after its family's end was found by another process. Fails if the editor
-     * presented again writes it back under a generation of its own.
+     * presented again writes it back under a generation of its own, or if it, or one opened again after the lock, stays open.
      */
     @MainActor @Test func aRebuiltEditorKeepsTheGenerationItOpenedUnder() throws {
-        let first = KeptPicture()
-        first.opened(store())
+        let (first, ends) = (KeptPicture(), FamilyEnds())
+        func ended(_ picture: KeptPicture) throws -> Bool { ends.ended(place.workspaceId, of: place.userId, since: try #require(picture.ends)) }
+        first.opened(store(), ends: ends)
         let read = first.reading(owned: false)
         #expect(store().write(work, of: Data("picture".utf8), at: place, key: key, asked: try #require(read.generation)))
         #expect(store().removeWorkspace(place.workspaceId, userId: place.userId, files: { [] }, key: key))
-        read.opened(store())
+        ends.post([place.workspaceId], of: place.userId)
+        read.opened(store(), ends: ends)
+        #expect(try ended(read))
         #expect(!store().write(work, of: Data("picture".utf8), at: place, key: key, asked: try #require(read.generation)) && files().isEmpty)
         let next = KeptPicture()
-        next.opened(store())
+        next.opened(store(), ends: ends)
+        #expect(try !ended(next))
+        // One that goes on with an editor the lock closed before the end is no newer than that one.
+        next.resumed(KeptEditor(ref: NodeRef(workspaceId: place.workspaceId, nodeId: place.nodeId), image: true, unsaved: true, offered: false, grant: nil, ends: 0))
+        #expect(try ended(next))
         #expect(store().write(work, of: Data("picture".utf8), at: place, key: key, asked: try #require(next.generation)))
     }
 
@@ -164,6 +171,33 @@ import Testing
         }
         #expect(isAbsent(await DraftLane.read { store.picture(at: place, key: key) }))
         #expect(!store.holdsPicture(at: place, key: key))
+    }
+
+    /*
+     * Another device put a text in the photo's place, and the phone is offline. Fails if opening the file waits for the new one, also
+     * where it may only be viewed since the app locked over the editor; if Edit then opens the text and leaves the changes out of reach;
+     * or if a picture given up a moment ago still counts, or one of a file that is only viewed.
+     */
+    @MainActor @Test func aKeptPictureComesBeforeTheFileInItsPlace() async throws {
+        let (store, place, key) = (store(), place, key)
+        store.write(work, of: Data("picture".utf8), at: place, key: key)
+        let look: @Sendable () async -> Bool = { store.holdsPicture(at: place, key: key) }
+        let file = NodeRef(workspaceId: place.workspaceId, nodeId: place.nodeId)
+        func atOnce(edits: Bool = true, _ waiting: KeptEditor? = nil) async -> Bool { await KeptFirst.opensAtOnce(file, editTools: edits, waiting: waiting, look: look) }
+        func editor(_ ref: NodeRef, image: Bool = true, unsaved: Bool = true) -> KeptEditor { KeptEditor(ref: ref, image: image, unsaved: unsaved, offered: false, grant: nil, ends: 0) }
+        #expect(await atOnce())
+        #expect(await atOnce(edits: false, editor(file)))
+        #expect(await !atOnce(edits: false))
+        #expect(await !atOnce(edits: false, editor(NodeRef(workspaceId: place.workspaceId, nodeId: place.workspaceId))))
+        #expect(await !atOnce(edits: false, editor(file, image: false)))
+        #expect(KeptFirst.opensImage(text: true, kept: await look()) == true)
+        #expect(KeptFirst.opensImage(text: true, kept: nil) == nil && KeptFirst.opensImage(text: false, kept: nil) == true)
+        KeptPicture(owned: true).drop {
+            try? await Task.sleep(for: .milliseconds(200))
+            return store.removePicture(at: place, key: key)
+        }
+        #expect(await !atOnce())
+        #expect(KeptFirst.opensImage(text: true, kept: await look()) == false)
     }
 
     @MainActor @Test func undoGoesBackToWhatWasSaved() {

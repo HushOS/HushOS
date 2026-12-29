@@ -51,10 +51,11 @@ public enum SessionChange: Equatable, Sendable {
      * (which can't be cancelled, and may answer late) delete and write no copy or record, its
      * downloads write nothing, and its family sync and keys leave memory. Every new session goes
      * through it: a session another process stored (`forgetLastSession`) and every sign-in in this
-     * one (Auth.signIn: the sign-in screen, Change password, Rotate account key, recovery).
+     * one (Auth.signIn: the sign-in screen, Change password, Rotate account key, recovery). The app lock too (`locked`), which
+     * leaves the account signed in.
      */
-    public static func closeLastSession(account: CopyEpoch = .process) {
-        TemporaryCopies.endAccount(account)
+    public static func closeLastSession(account: CopyEpoch = .process, locked: Bool = false) {
+        TemporaryCopies.endAccount(account, locked: locked)
         FamilySync.forget()
     }
 }

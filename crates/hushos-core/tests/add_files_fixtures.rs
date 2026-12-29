@@ -24,7 +24,15 @@ fn both_languages_links_and_what_was_sent_open_here() {
         // What the seed, the blind and the password make.
         let keys = add_files_keys(held("seed"), id.clone()).unwrap();
         assert_eq!(keys.public_keys, held("publicKeys"), "{made_by}");
-        let secret = add_files_secret(ctx.clone(), held("blind"), keys.public_keys.clone()).unwrap();
+        let family = FamilyKey {
+            group_id: text(&link["family"], "groupId"),
+            group_key_version: link["family"]["groupKeyVersion"].as_u64().unwrap(),
+            group_key_digest: text(&link["family"], "groupKeyDigest"),
+        };
+        let pin = add_files_pin(id.clone(), Some(family)).unwrap();
+        assert_eq!(pin, held("pin"), "{made_by}");
+        let secret =
+            add_files_secret(ctx.clone(), held("blind"), pin.clone(), keys.public_keys.clone()).unwrap();
         assert_eq!(secret, held("secret"), "{made_by}");
         let from_password = link_password_key(Some(text(&link, "password")), held("salt")).unwrap();
         assert_eq!(from_password, held("fromPassword"), "{made_by}");
@@ -50,6 +58,7 @@ fn both_languages_links_and_what_was_sent_open_here() {
         let record = maker_record_open(maker, held("settingsKey"), held("makerRecord")).unwrap();
         assert!(record.seed == held("seed") && record.blind == held("blind"), "{made_by}");
         assert!(record.token == held("token") && record.from_password == held("fromPassword"), "{made_by}");
+        assert_eq!(record.pin, pin, "{made_by}");
         let drops = link["drops"].as_array().unwrap();
         assert_eq!(drops.len(), 2);
         for drop in drops {
@@ -79,6 +88,46 @@ fn both_languages_links_and_what_was_sent_open_here() {
                 from: said("from"),
             };
             assert!(opened.details == details, "{made_by}");
+            let ids = sent_file_ids(&record.seed, &ctx, &text(&drop["context"], "objectId")).unwrap();
+            let said = ["node", "version"]
+                .map(|which| NewId { id: text(&drop[which], "id"), seed: text(&drop[which], "seed") });
+            assert_eq!(ids, said, "{made_by}");
         }
+    }
+}
+
+/* A record from before addresses had a pin, as each language sealed it then: for the files that wait alone. */
+#[test]
+fn a_record_from_before_opens_what_waits_and_nothing_else() {
+    let links: Value = serde_json::from_str(include_str!("../fixtures/add-files-before.json")).unwrap();
+    for link in links.as_array().unwrap() {
+        let text = |value: &Value, key: &str| value[key].as_str().unwrap().to_string();
+        let held = |key: &str| base64url_decode(text(link, key)).unwrap();
+        let maker = MakerContext {
+            user_id: text(&link["maker"], "userId"),
+            workspace_id: text(&link["maker"], "workspaceId"),
+            node_id: text(&link["maker"], "nodeId"),
+            link_id: text(&link["maker"], "linkId"),
+            generation: link["maker"]["generation"].as_u64().unwrap(),
+        };
+        let opened = records_seed(maker.clone(), held("settingsKey"), held("makerRecord")).unwrap();
+        assert!(
+            opened.seed == held("seed") && opened.blind == held("blind") && opened.token == held("token")
+        );
+        assert_eq!(opened.pin, vec![0; 32]);
+        let drop = &link["drops"][0];
+        let at = DropContext {
+            workspace_id: maker.workspace_id.clone(),
+            link_id: maker.link_id.clone(),
+            drop_id: text(&drop["context"], "dropId"),
+            object_id: text(&drop["context"], "objectId"),
+        };
+        let sealed = SealedDrop {
+            key_envelope: base64url_decode(text(drop, "keyEnvelope")).unwrap(),
+            body_envelope: base64url_decode(text(drop, "bodyEnvelope")).unwrap(),
+        };
+        let keys = add_files_keys(opened.seed.to_vec(), maker.link_id.clone()).unwrap();
+        assert_eq!(drop_open(at, keys, sealed).unwrap().details.name, Some(text(&drop["details"], "name")));
+        assert!(maker_record_open(maker, held("settingsKey"), held("makerRecord")).is_err());
     }
 }

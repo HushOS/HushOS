@@ -51,6 +51,13 @@ export const DOCUMENT_KINDS: readonly string[] = ['tags', 'family-shares'];
  * (docs/photos-design.md 3.3). No client writes it yet.
  */
 export const PERSONAL_DOCUMENT_KINDS: readonly string[] = ['backup'];
+/*
+ * Kinds kept only in a family's folder. `add-links`: what opens the files sent through its links for adding
+ * files (docs/editable-links-design.md 19). Written only while a server has those links on
+ * (DRIVE_ADD_LINKS_ENABLED), since an app from before them can't carry it through a key change; a key change
+ * brings it whenever the folder has one, so turning them off again stops none.
+ */
+export const FAMILY_DOCUMENT_KINDS: readonly string[] = ['add-links'];
 export const WORKSPACE_DOCUMENT_BYTES = 2 * DOCUMENT_ENVELOPE_MAX_BYTES;
 
 /*
@@ -63,6 +70,8 @@ export const MAX_DEPTH = 64;
 export const ANCESTOR_WALK_CAP = 128;
 export const TOMBSTONE_DAYS = 90;
 export const TRASH_RETENTION_DAYS = 30;
+/* How long the row of a deleted version stays, of a file that keeps more than one. */
+export const EMPTIED_VERSION_DAYS = 90;
 /*
  * How long an upload has. Each time its sender asks for more part addresses it has these hours again,
  * up to UPLOAD_MOST_HOURS after it began. The store drops an unfinished upload 8 days after it began
@@ -108,8 +117,9 @@ export const BATCH_PART_URLS = 4;
  */
 export const MAX_COPIES_CHECK = 200;
 export const COPIES_CHECKS_PER_MINUTE = 120;
-/* The most records one former-writers request asks about, and how many of them an account makes a minute. */
-export const MAX_FORMER_WRITER_RECORDS = 64;
+/* The most records one writers or former-writers request asks about, and how many of each an account makes a minute. */
+export const MAX_WRITER_RECORDS = 64;
+export const WRITERS_PER_MINUTE = 120;
 export const FORMER_WRITERS_PER_MINUTE = 120;
 /* The most items one kept/confirm request names, for the same reason, and how many an account makes a minute. */
 export const MAX_KEPT_CONFIRM = 200;
@@ -210,7 +220,8 @@ export type DriveErrorCode =
     | 'forbidden'
     /*
      * A family manager paused this person's changes for now (a hold): writes are refused until it
-     * lifts, membership and access unchanged. Not `forbidden`: nothing has ended.
+     * lifts, membership and access unchanged. Not `forbidden`: nothing has ended. To whoever has a
+     * link: it takes nothing for now (423 of one for adding files, 403 of one for editing).
      */
     | 'held'
     /* A workspace document write would pass WORKSPACE_DOCUMENT_KINDS or WORKSPACE_DOCUMENT_BYTES. */
@@ -247,7 +258,10 @@ export type DriveErrorCode =
      * password or address until it has them.
      */
     | 'folder-owed-keys'
-    /* A view link can't start to edit at an address somebody took with them (LinkChoiceView, in `choice`). */
+    /*
+     * A view link can't start to edit at an address somebody took with them (LinkChoiceView, in `choice`); or a
+     * link for adding files can't be kept, since its files would open for nobody.
+     */
     | 'choice-owed';
 
 /* ------------------------------------------------------------------------- */

@@ -1,0 +1,723 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "5b5d1647-18eb-41ae-81c1-dbe17cfd2782",
+    "prevIds": ["ddb2d0bb-238c-4e2c-ab7e-b6fbbe3a6e60"],
+    "footprints": [
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "drive_version_settings"],
+            "writes": [
+                "s|tbl|public.drive_version_settings",
+                "n|tbl|public.drive_version_settings",
+                "e|tbl|public.drive_version_settings",
+                "n|rel|public.drive_version_settings",
+                "n|type|public.drive_version_settings",
+                "n|rel|public.drive_version_settings_pkey",
+                "n|rel|public.drive_version_settings_workspace_id_key",
+                "n|rel|public.drive_version_settings_group_id_key"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "file_versions", "retained"],
+            "writes": [
+                "s|col|public.file_versions.retained",
+                "n|col|public.file_versions.retained",
+                "e|col|public.file_versions.retained"
+            ],
+            "reads": ["n|tbl|public.file_versions", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "file_versions", "guard_until"],
+            "writes": [
+                "s|col|public.file_versions.guard_until",
+                "n|col|public.file_versions.guard_until",
+                "e|col|public.file_versions.guard_until"
+            ],
+            "reads": ["n|tbl|public.file_versions", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "file_versions", "link_own"],
+            "writes": [
+                "s|col|public.file_versions.link_own",
+                "n|col|public.file_versions.link_own",
+                "e|col|public.file_versions.link_own"
+            ],
+            "reads": ["n|tbl|public.file_versions", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "file_versions", "link_replaced"],
+            "writes": [
+                "s|col|public.file_versions.link_replaced",
+                "n|col|public.file_versions.link_replaced",
+                "e|col|public.file_versions.link_replaced"
+            ],
+            "reads": ["n|tbl|public.file_versions", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "file_versions", "month_kept"],
+            "writes": [
+                "s|col|public.file_versions.month_kept",
+                "n|col|public.file_versions.month_kept",
+                "e|col|public.file_versions.month_kept"
+            ],
+            "reads": ["n|tbl|public.file_versions", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "file_versions", "weigh"],
+            "writes": [
+                "s|col|public.file_versions.weigh",
+                "n|col|public.file_versions.weigh",
+                "e|col|public.file_versions.weigh"
+            ],
+            "reads": ["n|tbl|public.file_versions", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "file_versions", "restored_from"],
+            "writes": [
+                "s|col|public.file_versions.restored_from",
+                "n|col|public.file_versions.restored_from",
+                "e|col|public.file_versions.restored_from"
+            ],
+            "reads": ["n|tbl|public.file_versions", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "file_versions", "restored_from_at"],
+            "writes": [
+                "s|col|public.file_versions.restored_from_at",
+                "n|col|public.file_versions.restored_from_at",
+                "e|col|public.file_versions.restored_from_at"
+            ],
+            "reads": ["n|tbl|public.file_versions", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "file_versions", "restored_by"],
+            "writes": [
+                "s|col|public.file_versions.restored_by",
+                "n|col|public.file_versions.restored_by",
+                "e|col|public.file_versions.restored_by"
+            ],
+            "reads": ["n|tbl|public.file_versions", "n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "file_versions",
+                "file_versions_restored_by_idx"
+            ],
+            "writes": [
+                "s|idx|public.file_versions_restored_by_idx",
+                "n|idx|public.file_versions_restored_by_idx",
+                "e|idx|public.file_versions_restored_by_idx",
+                "n|rel|public.file_versions_restored_by_idx"
+            ],
+            "reads": [
+                "n|tbl|public.file_versions",
+                "n|sch|public",
+                "n|col|public.file_versions.restored_by"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": ["index", "public", "file_versions", "file_versions_aging_idx"],
+            "writes": [
+                "s|idx|public.file_versions_aging_idx",
+                "n|idx|public.file_versions_aging_idx",
+                "e|idx|public.file_versions_aging_idx",
+                "n|rel|public.file_versions_aging_idx"
+            ],
+            "reads": [
+                "n|tbl|public.file_versions",
+                "n|sch|public",
+                "n|col|public.file_versions.superseded_at",
+                "n|col|public.file_versions.id"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": ["index", "public", "file_versions", "file_versions_monthly_idx"],
+            "writes": [
+                "s|idx|public.file_versions_monthly_idx",
+                "n|idx|public.file_versions_monthly_idx",
+                "e|idx|public.file_versions_monthly_idx",
+                "n|rel|public.file_versions_monthly_idx"
+            ],
+            "reads": [
+                "n|tbl|public.file_versions",
+                "n|sch|public",
+                "n|col|public.file_versions.workspace_id",
+                "n|col|public.file_versions.superseded_at",
+                "n|col|public.file_versions.id"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": ["index", "public", "file_versions", "file_versions_weigh_idx"],
+            "writes": [
+                "s|idx|public.file_versions_weigh_idx",
+                "n|idx|public.file_versions_weigh_idx",
+                "e|idx|public.file_versions_weigh_idx",
+                "n|rel|public.file_versions_weigh_idx"
+            ],
+            "reads": [
+                "n|tbl|public.file_versions",
+                "n|sch|public",
+                "n|col|public.file_versions.node_id"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": ["index", "public", "file_versions", "file_versions_emptied_idx"],
+            "writes": [
+                "s|idx|public.file_versions_emptied_idx",
+                "n|idx|public.file_versions_emptied_idx",
+                "e|idx|public.file_versions_emptied_idx",
+                "n|rel|public.file_versions_emptied_idx"
+            ],
+            "reads": [
+                "n|tbl|public.file_versions",
+                "n|sch|public",
+                "n|col|public.file_versions.purged_at",
+                "n|col|public.file_versions.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "drive_version_settings"],
+            "writes": [
+                "s|fk|public.drive_version_settings.drive_version_settings_workspace_id_workspaces_id_fkey",
+                "n|fk|public.drive_version_settings.drive_version_settings_workspace_id_workspaces_id_fkey",
+                "e|fk|public.drive_version_settings.drive_version_settings_workspace_id_workspaces_id_fkey",
+                "n|con|public.drive_version_settings.drive_version_settings_workspace_id_workspaces_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_version_settings",
+                "n|sch|public",
+                "n|tbl|public.workspaces",
+                "n|sch|public",
+                "n|col|public.drive_version_settings.workspace_id",
+                "n|col|public.workspaces.id",
+                "e|uniqueness|public.workspaces.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "drive_version_settings"],
+            "writes": [
+                "s|fk|public.drive_version_settings.drive_version_settings_group_id_groups_id_fkey",
+                "n|fk|public.drive_version_settings.drive_version_settings_group_id_groups_id_fkey",
+                "e|fk|public.drive_version_settings.drive_version_settings_group_id_groups_id_fkey",
+                "n|con|public.drive_version_settings.drive_version_settings_group_id_groups_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_version_settings",
+                "n|sch|public",
+                "n|tbl|public.groups",
+                "n|sch|public",
+                "n|col|public.drive_version_settings.group_id",
+                "n|col|public.groups.id",
+                "e|uniqueness|public.groups.id"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "drive_version_settings",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_version_settings",
+                "name": "id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "gen_random_uuid()",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_version_settings",
+                "name": "workspace_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_version_settings",
+                "name": "group_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_version_settings",
+                "name": "keep",
+                "type": "text",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "'1 year'",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_version_settings",
+                "name": "before",
+                "type": "text",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_version_settings",
+                "name": "changed_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_version_settings",
+                "name": "plan_gone_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "retained",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "guard_until",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "link_own",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "link_replaced",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "month_kept",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "weigh",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "restored_from",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "restored_from_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "restored_by",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "file_versions_restored_by_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "restored_by",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "restored_by is not null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "file_versions_aging_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "superseded_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    },
+                    {
+                        "value": "id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "superseded_at is not null and purged_at is null and not month_kept",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "file_versions_monthly_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "workspace_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    },
+                    {
+                        "value": "superseded_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    },
+                    {
+                        "value": "id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "month_kept and purged_at is null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "file_versions_weigh_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "node_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "weigh and purged_at is null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "file_versions_emptied_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "purged_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    },
+                    {
+                        "value": "id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "purged_at is not null and retained",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_version_settings",
+                "name": "drive_version_settings_workspace_id_workspaces_id_fkey",
+                "nameExplicit": false,
+                "columns": ["workspace_id"],
+                "schemaTo": "public",
+                "tableTo": "workspaces",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_version_settings",
+                "name": "drive_version_settings_group_id_groups_id_fkey",
+                "nameExplicit": false,
+                "columns": ["group_id"],
+                "schemaTo": "public",
+                "tableTo": "groups",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_version_settings",
+                "name": "drive_version_settings_pkey",
+                "columns": ["id"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_version_settings",
+                "name": "drive_version_settings_workspace_id_key",
+                "nameExplicit": false,
+                "columns": ["workspace_id"],
+                "nullsNotDistinct": false,
+                "entityType": "uniques"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_version_settings",
+                "name": "drive_version_settings_group_id_key",
+                "nameExplicit": false,
+                "columns": ["group_id"],
+                "nullsNotDistinct": false,
+                "entityType": "uniques"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_version_settings",
+                "name": "drive_version_settings_valid",
+                "value": "num_nonnulls(\"workspace_id\", \"group_id\") = 1 and \"keep\" in ('30 days', '1 year', '10 years') and (\"before\" is null or \"before\" in ('30 days', '1 year', '10 years')) and (\"before\" is null) = (\"changed_at\" is null)",
+                "entityType": "checks"
+            }
+        }
+    ]
+}

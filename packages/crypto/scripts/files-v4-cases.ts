@@ -76,11 +76,13 @@ const keys = {
 };
 type Name = keyof typeof keys;
 /* Whose keys a reader goes by: the present pair, and the replaced ones. */
-type Trust = { current: Name; retired: Name[]; seen: boolean } | null;
-const sam: Trust = { current: 'sam', retired: ['samBefore'], seen: false };
-const maya: Trust = { current: 'maya', retired: ['mayaBefore'], seen: false };
-const link: Trust = { current: 'link', retired: [], seen: false };
+type Trust = { current: Name; retired: Name[]; seen: boolean; onlyVersion2: Name[] } | null;
+const sam: Trust = { current: 'sam', retired: ['samBefore'], seen: false, onlyVersion2: [] };
+const maya: Trust = { current: 'maya', retired: ['mayaBefore'], seen: false, onlyVersion2: [] };
+const link: Trust = { current: 'link', retired: [], seen: false, onlyVersion2: [] };
 const seen = (trust: Trust): Trust => trust && { ...trust, seen: true };
+/* The same, who knows that these of the writer's keys never signed version 1. */
+const noted = (trust: Trust, ...onlyVersion2: Name[]): Trust => trust && { ...trust, onlyVersion2 };
 
 type Halves = { signature: Uint8Array; proof: BatchProof };
 async function sign(signed: SignedRecord, as: SignedAs, by: Name): Promise<Halves> {
@@ -866,6 +868,31 @@ for (const of of ['name', 'file in suite 3'] as const) {
         `a ${of}, signed in version 1 by other keys than the change names`,
         await row(of, { versionOne: 'ordinary', by: 'samBefore', writer: keys.sam.writer }),
         ['bad-signature', 'verified', true],
+    );
+}
+/* Nor does anything signed in version 1 count under a key that came after it. What is signed in version 2 does. */
+for (const of of ['name', 'file in suite 3'] as const) {
+    const now = await row(of, { versionOne: 'ordinary' });
+    const before = await row(of, { versionOne: 'ordinary', by: 'samBefore' });
+    const [good, wrong, old] = (['verified', 'bad-signature', 'retired-key'] as const).map(
+        (origin): Parameters<typeof keptRow>[2] => [origin, 'verified', true],
+    );
+    for (const [title, served, key, expected] of [
+        ['by a key that never did', now, 'sam', wrong],
+        ['by a replaced key that never did', before, 'samBefore', wrong],
+        ['by a key that did, before one that never did', before, 'sam', old],
+        ['by a key that did, after one that never did', now, 'samBefore', good],
+    ] as const)
+        keptRow(`a ${of}, signed in version 1 ${title}`, served, expected!, {
+            trust: { rekeyer: maya, origin: noted(sam, key) },
+        });
+    keptRow(
+        `a ${of}, signed in version 2 by a key that never signed version 1`,
+        await row(of),
+        good!,
+        {
+            trust: { rekeyer: noted(maya, 'maya'), origin: noted(sam, 'sam') },
+        },
     );
 }
 /* A link's keys came after version 1. */

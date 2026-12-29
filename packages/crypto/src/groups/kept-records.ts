@@ -1,0 +1,181 @@
+import { SIGNED_CONTENT_SUITE } from '../drive/content-v4';
+import { namedVersion, readRecordSignature, rowWriter } from '../drive/record-signature';
+import { edHalf, isLonger, type ProofOf } from '../drive/row-verdict';
+import {
+    keptIntegrity,
+    mixedIntegrity,
+    type KeptOrigin,
+    type OriginVerdicts,
+    type SignedRecord,
+} from '../drive/signed-records';
+import { CryptoError } from '../primitives/errors';
+import type { Writer } from '../primitives/signature-batch';
+import type { RekeyedRecord } from '../primitives/signatures';
+import { isClaimed, pairsIn, versionOnePair } from '../trust/writer-keys';
+import {
+    groupVerdictOf,
+    type GroupRekeyedVerdict,
+    type GroupWriterTrust,
+    type Vouched,
+} from './group-trust';
+
+/*
+ * A record a key change kept in a family folder, where its writer or whoever
+ * made the change signed in version 2 (docs/identity-v3-design.md 4). Who wrote
+ * it, who locked it again and whether both hold the same are joined in
+ * drive/signed-records.ts alone. Here the row is read into what those take, and
+ * each answer goes through what the family says of the person
+ * (groupRekeyedIntegrityOf is the same for version 1).
+ */
+export const isKeptInVersion2 = ({ rekeySignature, origin }: RekeyedRecord) =>
+    [rekeySignature, origin.signature].some((signature) => signature && isLonger(signature));
+
+/* Somebody the row names: what the family says of them, and this person's own word where it says nothing. */
+export type NamedPerson = { trust: GroupWriterTrust; personal: Vouched | null };
+type Known = { rekeyer: Vouched | null; origin: Vouched | null };
+
+export async function groupKeptIntegrity(
+    given: RekeyedRecord,
+    nodeKey: Uint8Array | null,
+    rekeyerId: string | null,
+    named: { rekeyer: NamedPerson; origin: NamedPerson },
+    proofOf: ProofOf,
+): Promise<GroupRekeyedVerdict> {
+    const [record, key, whose] = structuredClone([given, nodeKey, named] as const);
+    const known = { rekeyer: keysHeld(whose.rekeyer), origin: keysHeld(whose.origin) };
+    const { origin, rekeyer, bound } = await joined(record, key, rekeyerId, known, proofOf)
+        .catch((): OriginVerdicts => nothing('unchecked'))
+        .finally(() => key?.fill(0));
+    const said = (side: 'rekeyer' | 'origin', verdict: OriginVerdicts['origin'], signed = true) =>
+        verdict === 'newer-app' || verdict === 'by-link'
+            ? { integrity: verdict === 'by-link' ? ('unchecked' as const) : verdict, via: null }
+            : groupVerdictOf(whose[side].trust, signed, async () =>
+                  // Somebody the reader has keys for is no stranger: the pair the row names isn't here.
+                  verdict === 'unknown-signer' && known[side] ? 'unchecked' : verdict,
+              );
+    return {
+        // What isn't bound to the present record says nothing of its writer, whoever they are.
+        origin:
+            bound === true
+                ? await said('origin', origin)
+                : { integrity: origin === 'by-link' ? 'unchecked' : origin, via: null },
+        rekeyer: await said('rekeyer', rekeyer, !!record.rekeySignature),
+        bound,
+    };
+}
+
+const nothing = (verdict: 'newer-app' | 'unchecked'): OriginVerdicts => ({
+    origin: verdict,
+    rekeyer: verdict,
+    bound: null,
+});
+function keysHeld({ trust, personal }: NamedPerson): Vouched | null {
+    if (trust.trust === 'outside') return personal;
+    return trust.trust === 'roster' || trust.trust === 'former-member' ? trust : null;
+}
+
+async function joined(
+    record: RekeyedRecord,
+    nodeKey: Uint8Array | null,
+    rekeyerId: string | null,
+    known: Known,
+    proofOf: ProofOf,
+): Promise<OriginVerdicts> {
+    // A file in suite 4 says what its bytes are, and no row brings that yet.
+    if (record.record === 'version' && record.statement.contentSuite >= SIGNED_CONTENT_SUITE)
+        return nothing('newer-app');
+    const { envelope, rekeySignature } = record;
+    const signed: SignedRecord =
+        record.record === 'metadata'
+            ? { record: 'metadata', statement: record.statement, envelope }
+            : { record: 'version', statement: record.statement, envelope, bytes: 'unread' };
+    const { signature, signerId } = record.origin;
+    if (!signature) return nothing('unchecked');
+    const pairsOf = (userId: string | null, by: Vouched | null) =>
+        userId && by?.keys ? pairsIn(userId, by.keys, by.signer.seen) : null;
+    // A signature that fails under a key version only the list gives says nothing of whoever it names.
+    const held = (verdicts: OriginVerdicts, origin: number | null, rekeyer: number | null) => {
+        const told = (side: 'origin' | 'rekeyer', version: number | null) => {
+            const keys = known[side]?.keys;
+            const wrong = verdicts[side] === 'bad-signature';
+            return wrong && keys && isClaimed(keys, version) ? 'unchecked' : verdicts[side];
+        };
+        const { bound } = verdicts;
+        // What was swapped is wrong whoever wrote it.
+        return {
+            bound,
+            origin: bound ? told('origin', origin) : verdicts.origin,
+            rekeyer: told('rekeyer', rekeyer),
+        };
+    };
+    if (!rekeySignature || !isLonger(rekeySignature)) {
+        const verdicts = await mixedIntegrity(
+            {
+                signed,
+                keyEpoch: record.keyEpoch,
+                signature: rekeySignature,
+                origin: { ...record.origin, signature },
+                proof: proofOf(edHalf(signature)),
+            },
+            nodeKey,
+            { rekeyer: known.rekeyer?.signer ?? null, origin: pairsOf(signerId, known.origin) },
+        );
+        return held(verdicts, namedVersion(signature), null);
+    }
+    let by, own;
+    try {
+        [by, own] = [readRecordSignature(rekeySignature), readRecordSignature(signature)];
+    } catch (error) {
+        if (error instanceof CryptoError)
+            return { ...nothing('unchecked'), rekeyer: 'bad-signature' };
+        throw error;
+    }
+    if (by.is === 'newer' || own.is === 'newer') return nothing('newer-app');
+    // It names the kept record's writer by their key version, which has to be the one that record says.
+    const version = by.is === 'v2' ? by.originVersion : null;
+    if (by.is !== 'v2' || !version || (own.is === 'v2' && own.version !== version))
+        return { ...nothing('unchecked'), rekeyer: 'bad-signature' };
+    const rekeyer = rowWriter(by, rekeyerId);
+    const writer: Writer | null =
+        own.is === 'v2'
+            ? rowWriter(own, signerId)
+            : signerId
+              ? { kind: 'account', userId: signerId, keyVersion: version }
+              : null;
+    // Whose record it is, is nowhere any more, and the change names them: neither can be checked.
+    if (!signerId && !(own.is === 'v2' && own.writer === 'link'))
+        return { ...nothing('unchecked'), origin: 'unknown-signer' };
+    // Nor who locked it; or a change of keys is said to be somebody's work.
+    if (!rekeyer || !writer || (own.is === 'v2' && own.form === 'rekeyed'))
+        return nothing('unchecked');
+    const origin: KeptOrigin = {
+        writer,
+        envelope: record.origin.envelope,
+        signature: own.signature,
+        keyEpoch: record.keyEpoch,
+        keyEnvelope: record.origin.keyEnvelope,
+        held: by.held,
+    };
+    const form = own.is === 'v2' ? (own.form as Exclude<typeof own.form, 'rekeyed'>) : null;
+    const { keys, signer } = known.origin ?? {};
+    const inVersion1 = () => (keys && signer ? versionOnePair(origin.writer, keys, signer) : null);
+    const verdicts = await keptIntegrity(
+        {
+            signed,
+            writer: rekeyer,
+            signature: by.signature,
+            origin,
+            form,
+            proofs: {
+                rekeyer: proofOf(by.signature),
+                origin: form && proofOf(own.signature),
+            },
+        },
+        nodeKey,
+        {
+            rekeyer: pairsOf(rekeyerId, known.rekeyer),
+            origin: form ? pairsOf(signerId, known.origin) : inVersion1(),
+        },
+    );
+    return held(verdicts, version, by.version);
+}

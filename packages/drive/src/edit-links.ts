@@ -32,6 +32,7 @@ import {
     documentView,
     DriveError,
     familySharing,
+    folderOwedKeys,
     forbidden,
     frozen,
     hashToken,
@@ -140,11 +141,7 @@ function outcome(result: Made | Changed | Shown | Sealed, userId: string) {
                 409,
             );
         case 'folder-owed-keys':
-            throw new DriveError(
-                'folder-owed-keys',
-                'This folder is being updated. Try again in a moment.',
-                409,
-            );
+            throw folderOwedKeys();
         case 'choice-owed':
             throw choiceOwed(result);
         case 'no-end':

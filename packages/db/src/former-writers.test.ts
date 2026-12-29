@@ -22,7 +22,7 @@ import * as signed from '../test/signed';
 import * as auth from './auth';
 import { db } from './client';
 import * as drive from './drive';
-import { formerWriters } from './former-writers';
+import { formerWriters, recordWriters } from './former-writers';
 import { cleanupHalves } from './halves';
 import { listKept, listReplaced } from './kept-repair';
 import * as rotations from './rotations';
@@ -759,6 +759,124 @@ describe('asking for the keys of those who are gone', () => {
         await leaves(ben);
         expect((await rowOf(begun.item.id)).metadataSignerId).toBe(ben.userId);
         expect(await people(cleo, { nodeIds: [begun.item.id] })).toEqual([]);
+    });
+});
+
+describe('asking for the keys of whoever wrote something', () => {
+    const ask = (
+        who: Account,
+        items: Item[],
+        find: typeof recordWriters = recordWriters,
+        { workspaceId } = shared,
+    ) =>
+        find({
+            userId: who.userId,
+            workspaceId,
+            nodeIds: items.map(({ id }) => id),
+            versionIds: [],
+            pastKeys: true,
+        });
+    const ids = (people: { id: string }[]) => people.map(({ id }) => id);
+    /* Two who are in no family. */
+    let dora: Account;
+    let eve: Account;
+    beforeEach(async () => {
+        [dora, eve] = [await account(), await account()];
+    });
+    const sorted = (...people: Account[]) =>
+        ids(people.map(({ userId }) => ({ id: userId }))).sort();
+
+    test('gives everybody’s present keys with every link to them, in order, once each, and not the asker’s', async () => {
+        const [doc, other] = [await write(shared, ben), await write(shared, ben)];
+        const hers = await write(shared, maya);
+        await replacedVersion2(ben.userId);
+        await onVersion3(ben.userId);
+        const found = await ask(maya, [doc, other, hers]);
+        expect(ids(found)).toEqual([ben.userId]);
+        const [identity] = await db
+            .select()
+            .from(accountIdentities)
+            .where(eq(accountIdentities.userId, ben.userId));
+        expect(found[0]).toMatchObject({
+            keyVersion: 3,
+            identityVersion: 3,
+            signingPublicKey: identity!.signingPublicKey,
+            mlDsaPublicKey: identity!.mlDsaPublicKey,
+            links: [
+                { oldKeyVersion: 1, newKeyVersion: 2 },
+                { oldKeyVersion: 2, newKeyVersion: 3, kind: 'upgrade' },
+            ],
+        });
+        expect(ids(await ask(cleo, [doc, other, hers]))).toEqual(sorted(maya, ben));
+    });
+
+    test('names the same people of a file whether they have an account or not', async () => {
+        const doc = await write(shared, ben);
+        // A guest whose share has ended since.
+        await shareWith(shared, doc, eve, 'editor');
+        const [guest] = await db
+            .select({ id: driveShares.id })
+            .from(driveShares)
+            .where(eq(driveShares.granteeUserId, eve.userId));
+        expect((await shared.rename(doc, eve.userId, 'renamed')).status).toBe('ok');
+        await db.delete(driveShares).where(eq(driveShares.id, guest!.id));
+        await newKeys(shared, doc, cleo);
+        await closedKey(shared, doc, dora, (await versionsOf(doc))[0]!.id);
+        const everybody = sorted(ben, cleo, dora, eve);
+        const there = await ask(maya, [doc]);
+        expect(ids(there)).toEqual(everybody);
+        expect(await ask(maya, [doc], formerWriters)).toEqual([]);
+        for (const who of [ben, dora]) await onVersion3(who.userId);
+        const before = await ask(maya, [doc]);
+        for (const who of [ben, dora]) await goes(who);
+        // The very same keys and links, kept.
+        expect(await ask(maya, [doc])).toEqual(before);
+        expect(ids(await ask(maya, [doc], formerWriters))).toEqual(sorted(ben, dora));
+    });
+
+    test('says nothing of an item the asker can’t open, nor of one in another drive', async () => {
+        const [hidden, seen, elsewhere] = [
+            await write(shared, ben),
+            await write(shared, cleo),
+            await write(own, ben),
+        ];
+        await shareWith(shared, seen, dora, 'viewer');
+        expect(ids(await ask(dora, [hidden, seen]))).toEqual([cleo.userId]);
+        expect(await ask(maya, [elsewhere])).toEqual([]);
+        expect(ids(await ask(maya, [elsewhere], recordWriters, own))).toEqual([ben.userId]);
+    });
+
+    test('leaves out who has no keys to check with: gone with none kept, or on version 1 still', async () => {
+        const doc = await write(shared, ben);
+        const other = await write(shared, cleo);
+        await db
+            .update(accountIdentities)
+            .set({
+                version: 1,
+                kemPublicKey: null,
+                kemSeedNonce: null,
+                encryptedKemSeed: null,
+                mlDsaPublicKey: null,
+                mlDsaSeedNonce: null,
+                encryptedMlDsaSeed: null,
+                keysSignature: null,
+            })
+            .where(eq(accountIdentities.userId, cleo.userId));
+        await goes(ben);
+        expect(await ask(maya, [doc, other])).toEqual([]);
+    });
+
+    test('answers once for somebody whose account goes meanwhile', async () => {
+        const doc = await write(shared, ben);
+        await replacedVersion2(ben.userId);
+        // It waits for the kept keys, having read whom there is an account of.
+        const found = await behindRow(
+            { text: 'lock table drive_former_sealers in access exclusive mode', values: [] },
+            () => ask(maya, [doc]),
+            (held) => held.query('delete from users where id = $1', [ben.userId]),
+        );
+        expect(ids(found)).toEqual([ben.userId]);
+        expect(ids(await ask(maya, [doc]))).toEqual([ben.userId]);
     });
 });
 

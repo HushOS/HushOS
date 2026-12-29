@@ -13,6 +13,7 @@ use crate::groups::groups::{
     area_grant_open, area_key_commitment, area_root_commitment, group_public_key, MemberStatus, RosterArea,
 };
 use crate::groups::join::code_at;
+use crate::groups::policies::RosterPolicy;
 use crate::groups::rotation_records::RotatingNode;
 use crate::primitives::ids::{derive_id, IdKind};
 use crate::trust::contacts::{identity_fingerprint_of_keys, key_digest};
@@ -1031,6 +1032,52 @@ fn a_staged_chain_is_never_committed_cached_or_a_mark() {
     }
 }
 
+/*
+ * A manager comes back after a take-over (docs/groups-design.md 3.7), and their device had made the
+ * next member list itself: never sent, or sent with the answer lost. It was never a mark, so the family
+ * opens as anybody's does, and never as a fork.
+ */
+#[test]
+fn a_manager_s_own_next_list_unanswered_is_no_fork_after_a_take_over() {
+    let mut f = family_in(History { format: 3, ..History::new() }, &[GroupRole::Members], &[]);
+    f.h.policies = vec![RosterPolicy { name: "standIn".into(), value: f.p[1].user_id.clone() }];
+    let members = f.chain().roster.members.clone();
+    f.h.roster_with(&f.p[0], members, None, Some(vec![]));
+    // One list that keeps the family's key, and one with a new key of its own: the two forms a change has.
+    for replaces_key in [false, true] {
+        let ledger = f.ledger(true, true);
+        let own = staged(if replaces_key {
+            f.roles(&ledger, 3, MembersRole::Take)
+        } else {
+            f.admit(&ledger, 4, vec![])
+        })
+        .unwrap();
+        let mut h = f.h.clone();
+        h.take_over(&f.p[1], &f.p[1]);
+        let mut served = f.served(h.rosters.clone());
+        served.successions = h.successions.clone();
+        match ledger
+            .accept_served(f.me(), GROUP.into(), None, served, FamilyGuard::Absent, CHECKED.into())
+            .unwrap()
+        {
+            ServedAcceptance::Accepted { chain, pin, .. } => {
+                assert_eq!((chain.roster.roster_version, chain.roster.group_key_version), (4, 2));
+                assert_eq!(pin.roster_digest, chain.roster_digest);
+                for who in &f.p[..3] {
+                    let entry = chain.roster.entry(&who.user_id).unwrap();
+                    assert!(entry.roles.contains(&GroupRole::Members), "{}", who.user_id);
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+        // The list they made follows one that is no longer the last: it is never sent as it is.
+        assert_eq!(
+            f.open(&ledger, &own).unwrap(),
+            OutboxCall::Superseded { outbox_id: own.outbox_id.clone(), route: own.route.clone() }
+        );
+    }
+}
+
 #[test]
 fn a_kept_call_whose_roster_the_family_now_holds_reads_as_landed() {
     let f = family();
@@ -1087,6 +1134,17 @@ fn a_lock_another_account_or_a_commit_while_signing_keeps_nothing() {
     let moved = f.admit(&ledger, 4, vec![]);
     set(None);
     assert_eq!(moved.unwrap(), RosterCall::SyncFirst);
+    // Only the family's key replaced meanwhile: the list made is signed with the one before it.
+    let ledger = f.ledger(true, true);
+    let ff = Arc::clone(&f);
+    set(Some(Box::new(move |ledger: &AreaLedger| {
+        let mut replaced = ff.h.clone();
+        replaced.succession(&ff.p[0]);
+        ledger.commit(accepted_of(&replaced, &ff.people())).unwrap();
+    })));
+    let replaced = f.admit(&ledger, 4, vec![]);
+    set(None);
+    assert_eq!(replaced.unwrap(), RosterCall::SyncFirst);
 }
 
 #[test]
@@ -1931,6 +1989,53 @@ fn a_rotation_carries_every_document_the_web_reads_as_written() {
         body["rotations"].as_array().unwrap().iter().find(|w| w["workspaceId"] == json!(AREA)).unwrap();
     let (_, _, _, documents) = opened_rotation(wire, &key_of(AREA));
     assert_eq!(documents, vec![("tags".to_string(), 4, ODD.to_string())]);
+}
+
+/* What opens a folder's links goes on as it is; what opens for nobody must not keep a member in. */
+#[test]
+fn a_removal_carries_the_folder_s_links_and_is_not_stopped_by_junk_in_their_place() {
+    const LINKS: &str = r#"{"format":2,"links":"a newer app’s"}"#;
+    let f = family();
+    let ledger = f.ledger(true, true);
+    let mut all = rotations();
+    all[0].documents = vec![document(AREA, "add-links", 3, &AREA_KEY, LINKS)];
+    all[1].documents = vec![ServedDocument { kind: "add-links".into(), version: 8, envelope: vec![7; 300] }];
+    let call = staged(f.remove(&ledger, 2, all)).unwrap();
+    assert_eq!(call.replaced, vec![ReplacedDocument { workspace_id: third(), kind: "add-links".into() }]);
+    // What opened counts as read here, whatever comes of the removal; junk says nothing of how new the list is.
+    assert_eq!((ledger.links_seen(AREA, 0), ledger.links_seen(&third(), 0)), (3, 0));
+    let body = body_of(&call);
+    let grants = open_grants(&f, &after_body(&f, &body), &body["grants"]);
+    for (area, version, text) in [(AREA.to_string(), 4, LINKS), (third(), 9, r#"{"format":1,"links":{}}"#)] {
+        let key = &grants.iter().find(|(_, ws, _, _)| *ws == area).unwrap().3;
+        let wires = body["rotations"].as_array().unwrap();
+        let wire = wires.iter().find(|wire| wire["workspaceId"] == json!(area)).unwrap();
+        let (_, _, _, documents) = opened_rotation(wire, key);
+        assert_eq!(documents, vec![("add-links".to_string(), version, text.to_string())]);
+    }
+}
+
+/* Sealed again as the next version, an older list would pass for the newest, with links that were taken out. */
+#[test]
+fn a_removal_carries_no_list_of_links_older_than_the_one_read_here() {
+    const LINKS: &str = r#"{"format":1,"links":{},"of":"before"}"#;
+    let f = family();
+    for (seen, goes_on) in [(3, LINKS), (4, r#"{"format":1,"links":{}}"#)] {
+        let ledger = f.ledger(true, true);
+        ledger.links_seen(AREA, seen);
+        let mut all = rotations();
+        all[0].documents = vec![document(AREA, "add-links", 3, &AREA_KEY, LINKS)];
+        let call = staged(f.remove(&ledger, 2, all)).unwrap();
+        let emptied = call.replaced.iter().any(|one| one.workspace_id == AREA);
+        assert_eq!(emptied, goes_on != LINKS, "{seen}");
+        let body = body_of(&call);
+        let grants = open_grants(&f, &after_body(&f, &body), &body["grants"]);
+        let key = &grants.iter().find(|(_, ws, _, _)| *ws == AREA).unwrap().3;
+        let wires = body["rotations"].as_array().unwrap();
+        let wire = wires.iter().find(|wire| wire["workspaceId"] == json!(AREA)).unwrap();
+        let (_, _, _, documents) = opened_rotation(wire, key);
+        assert_eq!(documents, vec![("add-links".to_string(), 4, goes_on.to_string())], "{seen}");
+    }
 }
 
 #[test]
@@ -3021,6 +3126,41 @@ fn a_manager_let_back_in_keeps_the_family_s_key_only_over_a_checked_pin() {
 }
 
 #[test]
+fn a_stand_in_let_back_in_stays_named_only_over_a_checked_pin() {
+    let named = |name: &str, value: &str| RosterPolicy { name: name.into(), value: value.into() };
+    for (checked, newer) in [(false, false), (true, false), (false, true)] {
+        let mut f = family_in(History { format: 3, ..History::new() }, &[GroupRole::Members], &[]);
+        let sam = f.p[1].user_id.clone();
+        // A policy this core doesn't know changes nothing about it.
+        let beside = if newer { vec![named("publicLinks", "never")] } else { vec![] };
+        f.h.policies = [beside.clone(), vec![named("standIn", &sam)]].concat();
+        let members = f.chain().roster.members.clone();
+        f.h.roster_with(&f.p[0], members, None, Some(vec![]));
+        assert_eq!(f.chain().policies().stand_in.as_ref(), Some(&sam));
+        let m = moved(f, &[2], &[2]);
+        let ledger = m.ledger_with(continued(&m, &[2], checked));
+        let after = m.after(&body_of(&staged(m.call_with(&ledger, vec![], &[2], &[])).unwrap()));
+        assert!(entry_names(after.roster.entry(&sam), &m.now.p[1].served_keys()));
+        assert_eq!(after.policies().stand_in, checked.then_some(sam.clone()));
+        let left = named("standIn", if checked { &sam } else { "none" });
+        assert_eq!(after.roster.policies, [beside, vec![left]].concat());
+    }
+}
+
+#[test]
+fn somebody_else_let_back_in_leaves_the_stand_in_named() {
+    let mut f = family_in(History { format: 3, ..History::new() }, &[], &[]);
+    let sam = f.p[1].user_id.clone();
+    f.h.policies = vec![RosterPolicy { name: "standIn".into(), value: sam.clone() }];
+    let members = f.chain().roster.members.clone();
+    f.h.roster_with(&f.p[0], members, None, Some(vec![]));
+    let m = moved(f, &[3], &[3]);
+    let ledger = m.ledger_with(continued(&m, &[3], false));
+    let after = m.after(&body_of(&staged(m.call_with(&ledger, vec![], &[3], &[])).unwrap()));
+    assert_eq!(after.policies().stand_in, Some(sam));
+}
+
+#[test]
 fn nobody_is_let_back_in_on_the_server_s_word_or_the_caller_s() {
     let m = moved(family(), &[2], &[2]);
     let back = |contacts| m.call_with(&m.ledger_with(contacts), vec![], &[2], &[]);
@@ -3189,3 +3329,4 @@ fn nobody_marks_their_own_departure() {
 }
 
 mod larger_key;
+mod takeover;

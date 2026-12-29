@@ -1,4 +1,4 @@
-import type { Integrity } from './primitives/signatures';
+import type { RowVerdict } from './drive/row-verdict';
 export const OPAQUE_PROFILE_VERSION = 1;
 export const ENVELOPE_VERSION = 1;
 export const OPAQUE_IDENTIFIERS = { server: 'hushos/opaque/profile/1' };
@@ -55,6 +55,7 @@ export const GROUP_OPERATIONS = [
     'groupGrants',
     'groupReseal',
     'groupLargerKey',
+    'groupTakeover',
     'groupVerify',
     'groupJoinCode',
     'groupTrustAs',
@@ -185,7 +186,7 @@ export const GUARD_NOT_KEPT = 'This couldn’t be saved here. Free up some space
 export const GUARD_LATE = 'This family is still being checked. Try again in a moment.';
 
 /*
- * Every verdict a check may give (Integrity), for a page to hold an answer to: a pool helper's
+ * Every verdict a check may give (RowVerdict), for a page to hold an answer to: a pool helper's
  * that names anything else is no answer (the transport's answersFor). Kept whole by the check below.
  */
 export const INTEGRITIES = [
@@ -198,7 +199,8 @@ export const INTEGRITIES = [
     'bad-signature',
     'unsigned',
     'unchecked',
-] as const satisfies readonly Integrity[];
-type MissingIntegrity = Exclude<Integrity, (typeof INTEGRITIES)[number]>;
-// A verdict added to Integrity and not here fails to compile.
+    'newer-app',
+] as const satisfies readonly RowVerdict[];
+type MissingIntegrity = Exclude<RowVerdict, (typeof INTEGRITIES)[number]>;
+// A verdict added to RowVerdict and not here fails to compile.
 export const INTEGRITIES_WHOLE: MissingIntegrity extends never ? true : never = true;

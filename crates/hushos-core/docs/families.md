@@ -30,6 +30,7 @@ Design: docs/groups-design.md and docs/groups-mobile-plan.md.
 - `group_fingerprint`.
 - Roster statements: `roster_statement`/`roster_parse`/`roster_sign`.
 - Succession statements: `group_succession_*`. Version 2, for a new key of ML-DSA-87, names both sets.
+- A stand-in's take-over (`hushos/group/key-takeover`) has a succession's fields and two versions under its own name. Its group signature is the new key's. It is served among the successions, and an app meets it only inside a chain.
 - Members sign through a roster.
     - `roster_member_signer` uses the served ML-DSA key only when its digest is the entry's.
     - The key's length then says which identity version signed (`verify_identity`). The statement never does.
@@ -120,10 +121,14 @@ docs/family-sharing-design.md 1.
 
 - Format 3 is format 2 with one more field, `policies = [[name,value],...]`, sorted by name, each once, at most 64 (`Roster.policies`, uniffi default `[]`). Formats 1 and 2 carry none, and every policy reads as its default.
 - `GROUP_POLICIES` is the registry, held to `fixtures/group-policies.json` by both twins. The first entry is `sharing` (`off`, `managers`, `everyone`; default `off`; families; changed by `members`).
+- The second is `standIn`: `none` (the default) or one member's account id (`PolicyValues::Member`); families; changed by `members` (docs/groups-design.md 3.7).
+    - `check_stand_in`, in `roster_rules`: on every list that names somebody, they are active and don't hold `members`.
+    - `roster_next` writes `none` by itself where the new list takes them off or lets them manage, beside an unknown policy too. Named in the very change that does so, they are refused.
+    - Continue over a pin nobody compared clears the name as it takes `members` (`roster_after(.., drop_stand_in)`).
 - A known name must be allowed for the group's kind, at a value the registry lists. An unknown name passes with any value the grammar allows, is carried unchanged by `roster_next`, and blocks any policy change (`UNKNOWN_POLICY`).
 - `roster_rules` refuses a changed known policy unless the signer is active with its registry role on the roster before.
 - `roster_next(.., policies)` (uniffi default none) moves the chain to format 3 the first time a policy is set; `AreaLedger::policies_body` is the phones' call (route 7).
-- `AcceptedRosters::policies()` (`GroupPolicies { sharing, unknown_policies }`) and `may_share(user_id)` are what the apps read.
+- `AcceptedRosters::policies()` (`GroupPolicies { sharing, unknown_policies, stand_in }`) and `may_share(user_id)` are what the apps read.
 
 ## Building rosters
 
@@ -154,7 +159,7 @@ The model: every device verifies the roster chain from version 1, or continues f
     - `accept_rosters_joining(.., join_mark, pair_marks: Vec<PairMark>)`. `accept_rosters` is it with neither.
 - Verify first, decide second.
     - The chain is the one ending at the latest roster served, linked by `previous_roster_digest` to version 1 (or the cache's last roster).
-    - The chain is verified in full before any mark is compared. So a server alone gets refusals, never the warning.
+    - The chain is verified in full before any mark is compared. So a server alone gets refusals, never the warning. One exception: a rival group key a list holds under (Marks, below).
 - Refusals:
     - Two rosters at the latest version.
     - A link that does not reach.
@@ -183,6 +188,8 @@ The model: every device verifies the roster chain from version 1, or continues f
     - Its sides are the SHA-256 of the Ed25519 key and the ML-DSA digest.
 - A group key mark no valid succession meets waits. Rivals are kept in `waiting` with their keys.
     - It is the warning only if a roster needing the next key holds under a rival key, signed by a `Members` holder, and the departure rules hold.
+        - That is the one warning given before the rest of the chain is verified: at the first list that holds under the rival, whatever follows it. A stand-in's take-over that brings another key than a mark names is the same, at the list that came with it.
+        - It is true whatever comes after. A list under another new key than the marked one, with both of its signatures, is only made by somebody who may sign the family's lists, never by a server.
     - A roster under the real (withheld) key, with only rivals served, is refused (`NO_SUCCESSION`).
     - A mark still unmet at the end is a rollback, refused.
 
@@ -236,9 +243,10 @@ The model: every device verifies the roster chain from version 1, or continues f
 ### Checking the next statement
 
 - `roster_check_next(chain, roster, ml_dsa_keys, identities)` and `group_succession_check_next(chain, succession, ml_dsa_keys)` are acceptance itself, extending the chain's cache by one statement.
-    - Both return `()`. There is no server role in Rust.
+- `group_takeover_check_next(chain, takeover, roster, ml_dsa_keys, identities)` is the same for a stand-in's take-over and its list, which are only taken together. Which ones hold: I9 in [groups-invariants](../../../docs/groups-invariants.md). Whether one is due is the server's word.
+    - They return `()`. There is no server role in Rust.
     - With `identities`, a new or changed entry must be one of its member's identities, with its keys statement holding.
-- The server runs both (in the TypeScript twin) before storing.
+- The server runs the first two (in the TypeScript twin) before storing. It takes no take-over yet.
 - Clients run the succession check before signing.
 - The web also has `acceptStoredChain` (server-only, TypeScript only).
 
@@ -813,7 +821,7 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
     - Adds the succession when a holder loses `members`.
     - Accepts the staged chain (`stage_chain`). It is never committed, cached, a mark or returned.
     - `parts` seals and grants against it (live areas only, from `call_state`).
-- `call_still_holds` re-checks session and chain under the lock. `AFTER_SIGNING` is its test seam.
+- `call_still_holds` re-checks session and chain, its list and its key, under the lock. `AFTER_SIGNING` is its test seam.
 - Then the entry is sealed (store `outbox`), with the body as text and `previousRosterDigest`/`rosterDigest`.
 
 ### Admissions
@@ -830,6 +838,15 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
 - `roles_body` asks for no check first (docs/optional-verification.md 3.6): `members` is given over a first-seen pin, or none, as over a verified one, and the family's key is sealed to their entry in the same call.
 - Nobody takes `members` from themselves, and someone active always keeps `billing`.
 - Test: `members_is_given_with_no_check_first_and_seals_the_familys_key_to_their_entry`.
+
+### Taking over as the stand-in
+
+- `takeover_body(me, identity, group, revision, kems, left, links, history)` is the worker's `groupTakeover` (docs/groups-design.md 3.7, "Making one"): the statement, the list and the seals as one JSON body. Not an outbox entry; nothing is kept.
+    - `NOT_THE_STAND_IN` for anybody the committed list doesn't name.
+    - `NOT_THE_LISTED_KEYS` when the entry names earlier keys that `links` don't lead from; `EARLIER_KEYS_NEEDED` when `history` lacks them.
+    - `OPEN_IDENTITY` for any identity but the present one, the one the list still names too: that one only signs, out of `history`.
+    - `KEYS_MISSING` for another manager without an ML-KEM key in `kems`; a key the entry doesn't name is refused by the seal.
+    - `NOT_FOLLOWING` when the family's list or its key was replaced while it was made.
 
 ### Members' new keys
 

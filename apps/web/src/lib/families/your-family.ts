@@ -6,6 +6,7 @@ import {
     familiesQueryOptions,
     useGroupsEnabled,
 } from '@/lib/families/families-shell';
+import { neverAnswered } from '@/lib/platform/no-answer';
 
 /*
  * The account's family (one at most, docs/families-shared-pool.md 7.1). Someone in no family,
@@ -27,8 +28,12 @@ export function useFamilyStanding(userId: string) {
     const device = useDeviceFamily(userId);
     if (capabilities.data?.groups === false)
         return { family: undefined, standing: 'known', list: 'read' } as const;
-    // Until the server lists it: as this device kept it, and nothing that takes a role.
-    const kept = device ? { id: device.groupId, name: device.family, roles: [] } : undefined;
+    // Until the server first says how the account stands: as this device kept it, and nothing that
+    // takes a role. Never once it has refused to.
+    const refused = !capabilities.data && !neverAnswered(capabilities);
+    const unsaid = neverAnswered(families) && !refused;
+    const kept =
+        device && unsaid ? { id: device.groupId, name: device.family, roles: [] } : undefined;
     const family = families.data ? activeFamily(families.data) : kept;
     const failed = (capabilities.data ? families : capabilities).isError;
     const list = families.data ? 'read' : failed ? 'failed' : 'waiting';

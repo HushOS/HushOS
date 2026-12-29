@@ -7,9 +7,9 @@
 //! [`GROUP_POLICIES`] is the one registry: the web's crypto, the server
 //! (which reads the web's) and this core hold the same entries, pinned by
 //! `fixtures/group-policies.json`. A name defines, once and for good: the
-//! group kinds that may carry it, its values, its default when absent (every
-//! policy of a format 1 or 2 roster), the role that changes it, and what the
-//! server enforces of it.
+//! group kinds that may carry it, its values (or that it names a member), its
+//! default when absent (every policy of a format 1 or 2 roster), the role that
+//! changes it, and what the server enforces of it.
 //!
 //! A name this core does not know is carried as it stands: the roster still
 //! verifies, and a roster this core builds keeps it unchanged. It refuses to
@@ -17,6 +17,7 @@
 //! govern something the newer client that wrote it reads the others by.
 
 use crate::groups::groups::{GroupKind, GroupRole, MemberStatus, Roster, RosterMember};
+use crate::primitives::canonical::uuid;
 use crate::primitives::error::{input, CoreResult};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -62,18 +63,28 @@ impl SharingPolicy {
 /// `policies` and `unknownPolicies`): every registered one at its value or
 /// default, and whether the list carries a policy this core does not know,
 /// which it then refuses to change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct GroupPolicies {
     pub sharing: SharingPolicy,
     pub unknown_policies: bool,
+    /// The account id of the member who may take over once nobody manages the
+    /// family any more (docs/groups-design.md 3.7); none when nobody is named.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub stand_in: Option<String>,
+}
+
+/* What a policy may say: one of its values, or `none` or the account id of one member (a lowercase uuid). */
+pub(crate) enum PolicyValues {
+    OneOf(&'static [&'static str]),
+    Member,
 }
 
 /* One registry entry: as `PolicyDefinition` in policies.ts. */
 pub(crate) struct PolicyDefinition {
     pub(crate) name: &'static str,
     pub(crate) kinds: &'static [GroupKind],
-    pub(crate) values: &'static [&'static str],
+    pub(crate) values: PolicyValues,
     pub(crate) default: &'static str,
     /* The role a roster's signer holds, on the roster before, to change it. */
     pub(crate) changed_by: GroupRole,
@@ -89,12 +100,24 @@ pub(crate) const GROUP_POLICIES: &[PolicyDefinition] = &[
     PolicyDefinition {
         name: "sharing",
         kinds: &[GroupKind::Family],
-        values: &["off", "managers", "everyone"],
+        values: PolicyValues::OneOf(&["off", "managers", "everyone"]),
         default: "off",
         changed_by: GroupRole::Members,
         server: &["drive.share", "drive.link", "groups.roster"],
     },
+    // The member who may take over a family nobody manages any more (docs/groups-design.md 3.7):
+    // active and without `members` on every list that names them (check_stand_in).
+    PolicyDefinition {
+        name: STAND_IN,
+        kinds: &[GroupKind::Family],
+        values: PolicyValues::Member,
+        default: NOBODY,
+        changed_by: GroupRole::Members,
+        server: &[],
+    },
 ];
+const STAND_IN: &str = "standIn";
+const NOBODY: &str = "none";
 
 /// The most policies one roster may list.
 pub const MAX_ROSTER_POLICIES: usize = 64;
@@ -102,6 +125,8 @@ pub const MAX_ROSTER_POLICIES: usize = 64;
 pub const UNKNOWN_POLICY: &str = "Update HushOS to change these settings.";
 const BAD_POLICY: &str = "Invalid group policy.";
 const NOT_ALLOWED: &str = "This setting can’t be changed by the person who signed this member list.";
+/* A list that names as its stand-in somebody who isn't an active member, or who manages the group. */
+pub(crate) const NOT_A_STAND_IN: &str = "The stand-in has to be a member who doesn’t manage the family.";
 
 pub(crate) fn known_policy(name: &str) -> Option<&'static PolicyDefinition> {
     GROUP_POLICIES.iter().find(|definition| definition.name == name)
@@ -121,6 +146,13 @@ fn grammatical_value(value: &str) -> bool {
         && value.bytes().all(|c| (0x20..=0x7e).contains(&c) && c != b'"' && c != b'\\')
 }
 
+fn allows(definition: &PolicyDefinition, value: &str) -> bool {
+    match definition.values {
+        PolicyValues::OneOf(values) => values.contains(&value),
+        PolicyValues::Member => value == NOBODY || uuid(value, "user id").is_ok(),
+    }
+}
+
 /*
  * A roster's policy list as its statement carries it: sorted by name, each
  * once, at most MAX_ROSTER_POLICIES, every name and value in the grammar, and
@@ -137,7 +169,7 @@ pub(crate) fn policy_parts(policies: &[RosterPolicy], kind: GroupKind) -> CoreRe
             return Err(input(BAD_POLICY));
         }
         if let Some(definition) = known_policy(&policy.name) {
-            if !definition.kinds.contains(&kind) || !definition.values.contains(&policy.value.as_str()) {
+            if !definition.kinds.contains(&kind) || !allows(definition, &policy.value) {
                 return Err(input(BAD_POLICY));
             }
         }
@@ -166,13 +198,86 @@ pub(crate) fn sharing_of(roster: &Roster) -> SharingPolicy {
     SharingPolicy::parse(policy_of(roster, sharing_definition()))
 }
 
+/* The account id a policy list names as the stand-in, or none for nobody. */
+fn named_in(policies: &[RosterPolicy]) -> Option<&str> {
+    let named = policies.iter().find(|policy| policy.name == STAND_IN)?.value.as_str();
+    (named != NOBODY).then_some(named)
+}
+
+/* The account id of the stand-in `roster` names, or none for nobody. */
+pub(crate) fn stand_in_of(roster: &Roster) -> Option<&str> {
+    named_in(&roster.policies)
+}
+
+/* Whether the person `user_id` may be named the stand-in on a list with `members`. */
+fn may_stand_in(members: &[RosterMember], user_id: &str) -> bool {
+    members.iter().find(|entry| entry.user_id == user_id).is_some_and(|entry| {
+        entry.status == MemberStatus::Active && !entry.roles.contains(&GroupRole::Members)
+    })
+}
+
+/*
+ * The rule every list that names a stand-in keeps: they are active on that same list and don't
+ * hold `members`. So a list that takes them off, or lets them manage, names nobody, and somebody
+ * let in again later isn't the stand-in unasked.
+ */
+pub(crate) fn check_stand_in(roster: &Roster) -> CoreResult<()> {
+    match stand_in_of(roster) {
+        Some(named) if !may_stand_in(&roster.members, named) => Err(input(NOT_A_STAND_IN)),
+        _ => Ok(()),
+    }
+}
+
+/*
+ * The one list a stand-in may sign (docs/groups-design.md 3.7): `last` as it stands, one version on
+ * and under the key they bring, with `members` on their own entry beside the roles it had, the name
+ * cleared, and no folder's row. Their entry's keys are the ones `signed` gives them, a claim like
+ * any entry's. The caller compares the bytes, so nothing else can differ.
+ */
+pub(crate) fn takeover_roster(
+    last: &Roster,
+    last_digest: &str,
+    group_key_version: u64,
+    signed: &Roster,
+) -> Roster {
+    let version = last.roster_version + 1;
+    let mut next = Roster {
+        roster_version: version,
+        previous_roster_digest: last_digest.into(),
+        group_key_version,
+        signer_user_id: signed.signer_user_id.clone(),
+        areas: vec![],
+        policies: without_lost_stand_in(last.policies.clone(), &last.members, true),
+        ..last.clone()
+    };
+    for entry in next.members.iter_mut().filter(|entry| entry.user_id == signed.signer_user_id) {
+        if let Some(theirs) = signed.entry(&entry.user_id) {
+            entry.key_version = theirs.key_version;
+            entry.encryption_public_key = theirs.encryption_public_key.clone();
+            entry.signing_public_key = theirs.signing_public_key.clone();
+            entry.ml_dsa_public_key_digest = theirs.ml_dsa_public_key_digest.clone();
+            entry.kem_public_key_digest = theirs.kem_public_key_digest.clone();
+        }
+        if !entry.roles.contains(&GroupRole::Members) {
+            entry.roles.push(GroupRole::Members);
+            entry.roles.sort();
+        }
+        entry.since_version = version;
+    }
+    next
+}
+
 /* Whether `roster` lists a policy this core does not know. */
 pub(crate) fn has_unknown_policies(roster: &Roster) -> bool {
     roster.policies.iter().any(|policy| known_policy(&policy.name).is_none())
 }
 
 pub(crate) fn policies_of(roster: &Roster) -> GroupPolicies {
-    GroupPolicies { sharing: sharing_of(roster), unknown_policies: has_unknown_policies(roster) }
+    GroupPolicies {
+        sharing: sharing_of(roster),
+        unknown_policies: has_unknown_policies(roster),
+        stand_in: stand_in_of(roster).map(str::to_string),
+    }
 }
 
 /*
@@ -240,6 +345,24 @@ pub(crate) fn next_policies(
 }
 
 /*
+ * `policies`, a next roster's, with `none` where they name a stand-in its `members` no longer allow
+ * (check_stand_in), or one the caller says to `drop`. Not a change anybody asks for: it is done
+ * beside a policy this core does not know too, since a removal never waits for an update.
+ */
+pub(crate) fn without_lost_stand_in(
+    mut policies: Vec<RosterPolicy>,
+    members: &[RosterMember],
+    drop: bool,
+) -> Vec<RosterPolicy> {
+    if named_in(&policies).is_some_and(|named| drop || !may_stand_in(members, named)) {
+        for policy in policies.iter_mut().filter(|policy| policy.name == STAND_IN) {
+            policy.value = NOBODY.into();
+        }
+    }
+    policies
+}
+
+/*
  * Whether `entry` may share from the group's folders under `roster`'s sharing
  * policy, by their roles there. `active` asks that they are active too: a new
  * share, and a record judged at the roster it names. Without it a former
@@ -269,7 +392,10 @@ pub fn group_policies_registry() -> String {
             definition.name.into(),
             json!({
                 "kinds": definition.kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>(),
-                "values": definition.values,
+                "values": match definition.values {
+                    PolicyValues::OneOf(values) => json!(values),
+                    PolicyValues::Member => json!("member"),
+                },
                 "default": definition.default,
                 "changedBy": definition.changed_by.as_str(),
                 "server": definition.server,
@@ -382,6 +508,15 @@ mod tests {
         assert!(check_policy_change(Some(&before), &widened(&manager)).is_ok());
         assert_eq!(
             check_policy_change(Some(&before), &widened(&member)).unwrap_err().to_string(),
+            NOT_ALLOWED
+        );
+        // Nor does a stand-in take their own name off the list.
+        let named = Roster { policies: roster(&[(STAND_IN, &member.user_id)]).policies, ..before.clone() };
+        let cleared =
+            |signer: &RosterMember| Roster { signer_user_id: signer.user_id.clone(), ..roster(&[]) };
+        assert!(check_policy_change(Some(&named), &cleared(&manager)).is_ok());
+        assert_eq!(
+            check_policy_change(Some(&named), &cleared(&member)).unwrap_err().to_string(),
             NOT_ALLOWED
         );
         // An unknown policy's change is the newer client's to judge.

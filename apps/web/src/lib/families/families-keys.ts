@@ -1,16 +1,79 @@
+import { useSyncExternalStore } from 'react';
+import { authClient } from '@/lib/auth/auth-client';
 import { familyChecked } from '@/lib/families/family-index-state';
-import { failedSync, type FailedSync } from '@/lib/groups/refused';
+import { closesFamily, type FailedSync } from '@/lib/groups/refused';
 import type { SyncResult } from '@/lib/groups/sync';
 
 /*
  * What the always-on Drive shell needs of families beyond lib/families/families-shell
  * without loading the families layer: the key of the app-wide families pass
  * it shares with the families pages (familiesSyncKey in lib/families/families.ts, a
- * test holds them equal), and a note each family sync leaves, so the family
- * folders' clients follow a sync the shell ran (lib/families/spaces.ts listens).
+ * test holds them equal), and what stands for each family.
  */
 
-export const familiesSyncAllKey = (userId: string) => ['families', userId, 'sync-all'] as const;
+export const familiesSyncAllKey = (userId: string) =>
+    ['families', userId, 'sync-all', session] as const;
+/*
+ * How many times this tab was locked or unlocked. Part of every check's query key: one asked before
+ * tells nothing after (`forgetWords`), so what its query holds or still waits for is no answer now.
+ */
+let session = 0;
+export const sessionNow = () => session;
+
+/*
+ * One word per family: the latest answer to a check of it, kept here and nowhere else. A page, the
+ * search, the folders' clients and the work in the background each ask it at the moment they need it; an
+ * answer somebody carries is only good while `stands` says so.
+ *
+ * The check itself is the only writer, through `familySynced`, before it lets go of the family's lock
+ * (lib/groups/sync.ts `tell`): answers come in the order they were asked for, and the last is the word. A
+ * check without an answer writes none (`unanswered`), so what was accepted last stands through any number
+ * of them, and what closed the family since is never brought back by one. From a family's first word on
+ * the check speaks for it, never this device's copy (device-family.ts).
+ */
+export type Accepted = Extract<SyncResult, { status: 'accepted' }>;
+type Word = { result: SyncResult | FailedSync; told: number };
+const words = new Map<string, Word>();
+/* A count of every word told, so one can say whether a family was accepted since a moment. */
+let told = 0;
+export const toldSoFar = () => told;
+
+/* What stands for the family: its latest word, if that accepted it. */
+export const standing = (groupId: string): Accepted | null => {
+    const result = words.get(groupId)?.result;
+    return result?.status === 'accepted' ? result : null;
+};
+/* A folder of it, as it was accepted: none once the family is closed, or no longer lists it. */
+export const standingFolder = (groupId: string, workspaceId: string) =>
+    standing(groupId)?.areas.find((area) => area.workspaceId === workspaceId);
+/* Whether `result` is still the word: asked by whoever goes on with one after waiting for anything. */
+export const stands = (groupId: string, result: SyncResult) =>
+    words.get(groupId)?.result === result;
+/* An answer closed it. One not checked yet isn't closed, and nothing stands for it either. */
+export const familyClosed = (groupId: string) => words.has(groupId) && !standing(groupId);
+export const familyJudged = (groupId: string) => words.has(groupId);
+/* Accepted since `told` had counted this far (`toldSoFar`). */
+export const acceptedSince = (groupId: string, before: number) =>
+    (words.get(groupId)?.told ?? 0) > before ? standing(groupId) : null;
+
+export const familiesStanding = () => [...words.keys()].filter((groupId) => standing(groupId));
+/* Whether a key change walks a folder of any family that stands. */
+export const keyChangeRunning = () =>
+    familiesStanding().some((id) =>
+        standing(id)!.areas.some((area) => area.view.rotation !== null),
+    );
+
+const watchers = new Set<() => void>();
+const watch = (watcher: () => void) => {
+    watchers.add(watcher);
+    return () => void watchers.delete(watcher);
+};
+export const useWord = (groupId: string) =>
+    useSyncExternalStore(
+        watch,
+        () => words.get(groupId),
+        () => undefined,
+    );
 
 /* `groupId` is null for a pass that failed before it asked about any family: no family was checked. */
 type Listener = (
@@ -25,35 +88,34 @@ export function onFamilySynced(listener: Listener) {
         listeners.delete(listener);
     };
 }
-/* How many checks of each family were announced here, so one can tell whether another came between. */
-const announced = new Map<string, number>();
-export const checksAnnounced = (): ReadonlyMap<string, number> => new Map(announced);
 /*
- * The families a check has judged here since the last unlock, whatever it came to; one that got no
- * answer judged nothing. From then on the check speaks for the family, never this device's copy
- * (device-family.ts): what a refusal closes there is still being written as it is told.
+ * Writes the word, then tells everyone here, in one step. The check it came from still holds the family's
+ * lock: a listener may start another check, which waits its turn behind this one, and nothing here waits
+ * for a listener, so the two can't hold each other up. One that throws takes nothing from the others, nor
+ * from the check.
  */
-const judged = new Set<string>();
-export const familyJudged = (groupId: string) => judged.has(groupId);
-export const forgetJudged = () => judged.clear();
 export function familySynced(...checked: Parameters<Listener>) {
-    if (checked[0] !== null) announced.set(checked[0], (announced.get(checked[0]) ?? 0) + 1);
-    const refused = checked[1].status === 'failed' && checked[1].refused;
-    if (checked[0] !== null && (checked[1].status !== 'failed' || refused)) judged.add(checked[0]);
-    familyChecked(checked[0], refused ? 'refused' : checked[1].status);
-    for (const listener of listeners) listener(...checked);
+    const [groupId, result] = checked;
+    const answered = result.status !== 'failed' || closesFamily(result);
+    if (groupId !== null && answered) words.set(groupId, { result, told: ++told });
+    familyChecked(groupId, answered && result.status === 'failed' ? 'refused' : result.status);
+    const hear = (heard: () => void) => {
+        try {
+            heard();
+        } catch (error) {
+            console.error('Not everything here heard of a family’s check.', error);
+        }
+    };
+    for (const listener of listeners) hear(() => listener(...checked));
+    for (const watcher of watchers) hear(watcher);
 }
-/*
- * A check, and that it failed, said before the failure is thrown on: the query running it keeps
- * what it last had on screen, and nothing may be deleted for a family on the strength of that.
- */
-export async function checkingFamily<T>(groupId: string | null, check: () => Promise<T>) {
-    try {
-        return await check();
-    } catch (error) {
-        const failed = failedSync(error);
-        if (groupId === null) familySynced(null, failed);
-        else familySynced(groupId, failed);
-        throw error;
-    }
+/* A lock, an unlock or a sign-out: what stood for that session says nothing in the next. */
+export function forgetWords() {
+    words.clear();
+    for (const watcher of watchers) watcher();
 }
+authClient.store.subscribe((state, previous) => {
+    if (state.unlockedUserId === previous.unlockedUserId) return;
+    session++;
+    forgetWords();
+});

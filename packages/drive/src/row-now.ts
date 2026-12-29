@@ -25,6 +25,7 @@ const STANDING: Record<RecordIntegrity, number> = {
     'unknown-signer': 4,
     unsigned: 5,
     unchecked: 6,
+    'newer-app': 6,
     resealed: 7,
     'saved-from-link': 8,
     seen: 9,

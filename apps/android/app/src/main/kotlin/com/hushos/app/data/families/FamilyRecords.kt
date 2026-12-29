@@ -45,11 +45,13 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
 
     /*
      * Writes `row` unless a record at a later roster version is stored, comparing under the lock. False when it kept the
-     * later one; throws when the write failed, since a record that may not be on disk must not be followed by a pin.
+     * later one; throws when the write failed, since a record that may not be on disk must not be followed by a pin. Never over an
+     * end that isn't finished, nor against `standing`: both are asked first, under the lock a wipe's delete takes too, and Ended is thrown.
      */
-    fun put(userId: String, groupId: String, row: Row): Boolean = synchronized(LOCK) {
+    fun put(userId: String, groupId: String, row: Row, standing: () -> Boolean = { true }): Boolean = synchronized(LOCK) {
         val file = file(userId, groupId, "json") ?: throw Unsaved()
         sameSession()
+        if (readEnd(userId, groupId) != null || !standing()) throw Ended()
         read(userId, groupId)?.let { stored -> if (stored.rosterVersion > row.rosterVersion) return false }
         write(file, JSONObject().put("envelope", row.envelope).put("rosterVersion", row.rosterVersion.toLong()).put("areas", JSONArray(row.areas)).toString())
         true
@@ -78,6 +80,43 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
     fun deleteJoins(userId: String, groupId: String) = synchronized(LOCK) {
         if (open() && GENERATION == generation) file(userId, groupId, "joins")?.delete()
         Unit
+    }
+
+    /* The family's end was found while a check asked, or isn't finished: an older answer is not kept. */
+    class Ended : Exception()
+
+    /*
+     * The family ended, and what is unsaved in these folders isn't deleted yet (FamilySync.end): noted beside the record. Only where
+     * the phone won't write that, the process holds it, for as long as the session lasts. Null when there is none. Throws when the
+     * phone can't say, which is no proof that there is none.
+     */
+    fun readEnd(userId: String, groupId: String): List<String>? = synchronized(LOCK) {
+        val note = file(userId, groupId, "end") ?: return null
+        val held = LEFT[note.absolutePath]?.takeIf { GENERATION == generation }
+        if (java.nio.file.Files.notExists(note.toPath())) return held
+        ((runCatching { note.readText() }.getOrNull() ?: throw Unsaved()).split(' ').filter { it.isNotEmpty() } + held.orEmpty()).distinct()
+    }
+
+    /*
+     * Held by the process only while the phone won't write it, and written with the next try to finish it. Every vault here is of this
+     * one process: whichever finishes the end lets go of both.
+     */
+    fun putEnd(userId: String, groupId: String, workspaces: Collection<String>) = synchronized(LOCK) {
+        sameSession()
+        val note = file(userId, groupId, "end") ?: throw Unsaved()
+        if (runCatching { write(note, workspaces.joinToString(" ")) }.isSuccess) LEFT.remove(note.absolutePath) else LEFT[note.absolutePath] = workspaces.toList()
+        Unit
+    }
+
+    /* `body` under the lock a sign-out takes, unless the account was wiped since this store was made, or `over` says its session ended. */
+    internal fun unlessOver(over: () -> Boolean, body: () -> Unit): Unit = synchronized(LOCK) { if (GENERATION == generation && !over()) body() }
+
+    /* The end is finished: nothing remembers it any more. False when its note is still there, or the phone can't say. */
+    fun deleteEnd(userId: String, groupId: String): Boolean = synchronized(LOCK) {
+        val note = file(userId, groupId, "end") ?: return true
+        if (GENERATION != generation || !open()) return false
+        note.delete()
+        java.nio.file.Files.notExists(note.toPath()).also { gone -> if (gone) LEFT.remove(note.absolutePath) }
     }
 
     /*
@@ -161,6 +200,8 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
         private val LOCK get() = FamilyCopies.LOCK
         /* Moved by every wipe, under the lock: a store made before it writes nothing. */
         @Volatile private var GENERATION = 0L
+        /* The ends that aren't finished, by their note's file, under LOCK (`putEnd`). */
+        private val LEFT = HashMap<String, List<String>>()
         const val FOLDER = "groups"
         private val ID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
@@ -176,6 +217,7 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
         /* Every wipe of the account: under the lock, so a write holding it finishes first and is deleted. */
         fun deleteAll(noBackup: File): Boolean = synchronized(LOCK) {
             GENERATION++
+            LEFT.clear()
             File(noBackup, FOLDER).deleteRecursively()
         }
     }

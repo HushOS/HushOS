@@ -3,9 +3,12 @@ import type { ContactPin } from '@hushos/crypto/contacts';
 import { linkEnds } from '@hushos/crypto/identity-links';
 import type { MemberLink } from '@hushos/crypto/identity-v3';
 import {
+    allOnlyVersion2,
+    onlyVersion2Keys,
     pinKeysOfServed,
     pinTrust,
     servedKeyDigest,
+    withOnlyVersion2,
     withReplacedKeys,
     type ReplacedKeys,
 } from '@hushos/crypto/pins';
@@ -26,9 +29,10 @@ export type { Integrity, SignatureForm };
  * `key-conflict`, the writer's keys are not the ones this person checked and
  * no signed chain joins them, worse than Unverified; `former-member`, a valid
  * signature by someone the member list marks as having left, drawn as
- * Unverified.
+ * Unverified. `newer-app`: signed in a way that came after this app, so
+ * nobody is blamed and it reads as a check that could not run.
  */
-export type RecordIntegrity = GroupIntegrity;
+export type RecordIntegrity = GroupIntegrity | 'newer-app';
 
 /*
  * A verdict on the person a share would be sealed to (their account changed, they're not in Contacts, they can't be
@@ -181,13 +185,16 @@ export function sentThrough(
  * `keysUpgradedAt` is when it followed the contact's own upgrade to larger keys
  * (docs/identity-v3-design.md 2). That is no replacement: nobody is told, and
  * only the contact's details say it. `replacedKeys` notes each identity it moved
- * on from, by key version (keysAt).
+ * on from, by key version (keysAt). `onlyVersion2` names those of their Ed25519
+ * keys that never signed version 1 (onlyVersion2Keys), and is only ever added to:
+ * such a record isn't theirs, on every screen and with nobody asked.
  */
 export type Pin = ContactPin & {
     previousSigningKeys?: string[];
     keysReplacedAt?: string | null;
     keysUpgradedAt?: string | null;
     replacedKeys?: ReplacedKeys[];
+    onlyVersion2?: string[];
     replacementSeen?: string | null;
     resealShares?: boolean;
     /*
@@ -217,6 +224,8 @@ export function replacementUnseen(pin: Pin) {
  * verified pin) or `seen` (a first-seen pin, marked `seen`), and the earlier
  * ones it followed a chain from, which only say `retired-key`. A pin from
  * before post-quantum identities, or a malformed one, vouches for nothing.
+ * `pin`: what it says of the keys' versions and ML-DSA keys, for what they
+ * sign in version 2.
  */
 export type { DriveSigners };
 export async function signersFromPins(contacts: Record<string, Pin>): Promise<DriveSigners> {
@@ -224,10 +233,19 @@ export async function signersFromPins(contacts: Record<string, Pin>): Promise<Dr
     for (const pin of Object.values(contacts)) {
         const trust = await pinTrust(pin);
         if (trust !== 'verified' && trust !== 'seen') continue;
+        const onlyVersion2 = allOnlyVersion2(pin.onlyVersion2);
         signers[pin.userId] = {
             current: pin.signingPublicKey,
             retired: [...(pin.previousSigningKeys ?? [])],
             ...(trust === 'seen' ? { seen: true } : {}),
+            ...(onlyVersion2.length ? { onlyVersion2 } : {}),
+            pin: {
+                keyVersion: pin.keyVersion ?? null,
+                encryptionPublicKey: pin.encryptionPublicKey,
+                signingPublicKey: pin.signingPublicKey,
+                mlDsaPublicKeyHash: pin.mlDsaPublicKeyHash ?? null,
+                replacedKeys: pin.replacedKeys ?? [],
+            },
         };
     }
     return signers;
@@ -288,16 +306,23 @@ function digestOf(publicKey: string) {
  * digests of the ML-DSA and ML-KEM keys, and the fingerprint. `verified`, as
  * comparing words writes it, holds the version 3 fingerprint over all four
  * (docs/identity-pq-design.md 2); `seen`, a first-seen pin, holds `""`
- * (docs/optional-verification.md 2.2). Only call it with an identity whose
- * keys statement holds.
+ * (docs/optional-verification.md 2.2). It notes the signing key where they
+ * began on version 3 with it. Only call it with an identity whose keys
+ * statement holds, and over a pin with notes of its own join them
+ * (withOnlyVersion2).
  */
 export async function pinOfServed(
     served: ServedKeys & { mlDsaPublicKey: string; kemPublicKey: string },
     form: 'verified' | 'seen' = 'verified',
 ) {
-    return pinKeysOfServed(served, form);
+    const onlyVersion2 = onlyVersion2Keys([served]);
+    return {
+        ...(await pinKeysOfServed(served, form)),
+        ...(onlyVersion2.length ? { onlyVersion2 } : {}),
+    };
 }
 
+type PinnedKeys = Pick<Pin, 'encryptionPublicKey' | 'signingPublicKey' | 'mlDsaPublicKeyHash'>;
 /*
  * The identities a chain that held passed through, oldest first: the keys
  * before every link from where the chain starts. It starts as the core's
@@ -306,7 +331,7 @@ export async function pinOfServed(
  * the real chain adds nothing. Only call it with a chain that held.
  */
 export async function keysPassedThrough(
-    pin: Pin,
+    pin: PinnedKeys,
     links: readonly MemberLink[],
 ): Promise<ReplacedKeys[]> {
     const passed = await Promise.all(
@@ -323,6 +348,17 @@ export async function keysPassedThrough(
     );
     if (start < 0) return [];
     return passed.slice(start);
+}
+
+/*
+ * Those of their signing keys that a chain that held shows never signed version 1 (onlyVersion2Keys), the last
+ * one's among them. It starts where keysPassedThrough does.
+ */
+export async function onlyVersion2Along(pin: PinnedKeys, links: readonly MemberLink[]) {
+    const { length } = await keysPassedThrough(pin, links);
+    if (!length) return [];
+    const chain = links.slice(-length).map(linkEnds);
+    return onlyVersion2Keys([...chain.map(({ old }) => old), chain.at(-1)!.next]);
 }
 
 /* The identity a pin or a guard entry holds, as replacedKeys notes it; none without its version or ML-DSA key. */
@@ -350,7 +386,8 @@ export function identityOf(held: {
  *
  * `replaced`, as the core says of the chain: whether they replaced their keys
  * somewhere on it. An upgrade alone is noted for their details and told to
- * nobody, and its Ed25519 key is the one they keep.
+ * nobody, and its Ed25519 key is the one they keep. `noted`, from
+ * onlyVersion2Along, joins what the pin notes already.
  */
 export async function pinAfterSuccession(
     pin: Pin,
@@ -358,6 +395,7 @@ export async function pinAfterSuccession(
     now: Date,
     passed: readonly ReplacedKeys[],
     replaced: boolean,
+    noted: readonly string[] = [],
 ): Promise<Pin> {
     const previous = (pin.previousSigningKeys ?? []).filter(
         (key) => key !== served.signingPublicKey,
@@ -367,11 +405,13 @@ export async function pinAfterSuccession(
     const trust = await pinTrust(pin);
     if (trust !== 'verified' && trust !== 'seen')
         throw new Error('Only a verified or first-seen pin follows a succession.');
+    const onlyVersion2 = withOnlyVersion2(pin.onlyVersion2, noted);
     return {
         ...pin,
         ...(await pinOfServed(served, trust === 'verified' ? 'verified' : 'seen')),
         previousSigningKeys: previous,
         replacedKeys: withReplacedKeys(pin.replacedKeys, ...identityOf(pin), ...passed),
+        ...(onlyVersion2.length ? { onlyVersion2 } : {}),
         [replaced ? 'keysReplacedAt' : 'keysUpgradedAt']: now.toISOString(),
         resealShares: true,
     };
@@ -484,6 +524,7 @@ const INFO_ONLY: RecordIntegrity[] = [
     'retired-key',
     'unknown-signer',
     'unchecked',
+    'newer-app',
     'former-member',
     'resealed',
 ];
@@ -501,6 +542,8 @@ export function recordIssues(
     note?: RekeyNote | null,
 ): IntegrityIssue[] {
     const issues: IntegrityIssue[] = [];
+    // Said by itself, and of nobody, whatever else is known of the record.
+    if (integrity === 'newer-app') return [{ record, integrity, signer: null }];
     if (note) {
         const rekeyer = note.integrity;
         // A re-key cause names someone only when their own verified signature covers what failed:
@@ -589,6 +632,7 @@ export function sortIssues(issues: IntegrityIssue[]): IntegrityIssue[] {
         unsigned: 5,
         resealed: 6,
         unchecked: 7,
+        'newer-app': 8,
     };
     const of = (issue: IntegrityIssue) =>
         issue.rekey?.cause === 'unattested' ? rank.resealed : rank[issue.integrity];

@@ -189,7 +189,10 @@ struct BrowseView: View {
             // An editor opened again after a lock says which drive's: another may have an item of the same id.
             let editor = store.resumeEditor.flatMap { $0.ref.nodeId == id ? $0 : nil }
             guard let found = await sought(id, of: editor?.ref.workspaceId) else { return }
-            guard case .here(let item, let above) = found else { return gone(link, of: editor) }
+            guard case .here(let item, let above) = found else {
+                // Its family let go of: what was unsaved went with it, and nothing says that it comes back.
+                return gone(link, of: editor)
+            }
             trail = above + (item.isFolder && item.id != store.rootId ? [item] : [])
             file = item.isFolder ? nil : item
         default: return
@@ -221,10 +224,10 @@ struct BrowseView: View {
         // Not shown yet, it is looked for once more, and the editor with it.
         guard shown(link) else { return }
         if editor != nil { store.resumeEditor = nil }
-        let unsaved = editor?.unsaved == true
         if link.paged { path = NavigationPath() }
         following = nil
-        store.notify(unsaved ? DriveStore.editorAway : "This isn’t available any more.", untilRead: unsaved)
+        guard let editor, editor.unsaved else { return store.notify("This isn’t available any more.") }
+        store.sayKept(editor, DriveStore.editorAway, otherwise: "This isn’t available any more.")
     }
 }
 

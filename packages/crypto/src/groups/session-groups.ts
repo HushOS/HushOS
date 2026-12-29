@@ -31,12 +31,14 @@ import {
     openDocument,
     openNodeKey,
     openPreviousRootKey,
-    sealDocument,
+    openDocumentText,
+    sealDocumentText,
     sealMetadata,
     wrapNodeKey,
     wrapPreviousRootKey,
     type NodeMetadata,
 } from '../drive/drive';
+import { ADD_LINKS_DOCUMENT, emptyAddLinks } from '../drive/add-links-document';
 import { underPastKey, type Listed } from '../drive/past-versions';
 import { namesSide } from '../account/consent-due';
 import { CryptoError } from '../primitives/errors';
@@ -57,6 +59,7 @@ import { digestHex, sameKeyDigest } from '../primitives/fingerprint';
 import { requireAccepted } from '../trust/accepted';
 import type { DriveNodeEnvelopes, DriveOpenedNode } from '../session';
 import type { GuardEntry } from '../trust/first-seen';
+import type { SignerPin } from '../trust/writer-keys';
 import {
     acceptKept,
     acceptRosters,
@@ -103,6 +106,7 @@ import {
     sealAreaGrant,
     sealGroupKey,
     signGroupSuccession,
+    signGroupTakeover,
     signRoster,
     type GroupKeyPair,
     type GroupPublicKey,
@@ -117,6 +121,8 @@ import {
     changedPolicies,
     nextPolicies,
     policyOf,
+    standInOf,
+    takeoverRoster,
     unknownPolicies,
     type SharingPolicy,
 } from './policies';
@@ -362,10 +368,16 @@ export type ServedChain = {
 export type GroupWriter = {
     userId: string;
     pinned: WriterPin | null;
-    served: ServedKeys | null;
+    served: (ServedKeys & { keysSignature?: string }) | null;
     links: MemberLink[] | null;
     gone?: boolean;
-    personal: { current: string; retired: string[]; seen?: boolean } | null;
+    personal: {
+        current: string;
+        retired: string[];
+        seen?: boolean;
+        onlyVersion2?: string[];
+        pin?: SignerPin;
+    } | null;
 };
 /* driveRotateNodes in a group's area: whose roster judges each record before it is signed again. */
 export type GroupRotationTrust = {
@@ -532,10 +544,11 @@ export type GroupView = {
     deadBranches: { version: number; signerUserId: string }[];
     /*
      * The family's policies as its member list sets them (docs/family-sharing-design.md 1):
-     * every registered one at its value or default, and `unknown` when the list carries a
+     * every registered one at its value or default (`standIn`: an account id, or null for
+     * nobody), and `unknown` when the list carries a
      * policy this worker does not know, which it then refuses to change.
      */
-    policies: { sharing: SharingPolicy };
+    policies: { sharing: SharingPolicy; standIn: string | null };
     unknownPolicies: boolean;
     /* The family key is still of the smaller size, and this account is on version 3 (groupLargerKey). */
     largerKeyWaits?: true;
@@ -814,6 +827,21 @@ export type GroupRequests = {
      * when it isn't due. Nothing is kept of it: the call carries the new key to this account too.
      */
     groupLargerKey: { groupId: string; kems: Record<string, string> };
+    /*
+     * Taking the family over as the stand-in its list names (docs/groups-design.md 3.7). `kems`: the
+     * ML-KEM keys of everybody else who manages it, those their entries name, an earlier identity's
+     * too; this account's own is the open identity's, whatever is said here.
+     * `left`: who has left though the list still names them, whom the new key isn't sealed to. Where
+     * the list names earlier keys of this account, `links` lead from them to its present ones and
+     * `history` has the identity they are of. Nothing is kept of it, as of groupLargerKey.
+     */
+    groupTakeover: {
+        groupId: string;
+        kems: Record<string, string>;
+        left?: string[];
+        links?: MemberLink[];
+        history?: AnyIdentityEnvelope[];
+    };
     groupVerify: {
         groupId: string;
         workspaceId: string;
@@ -1085,6 +1113,11 @@ export type GroupResults = {
     groupGrants: { grants: GrantWire[] };
     groupReseal: { seals: SealWire[] };
     groupLargerKey: { succession: SignedStatementWire; seals: SealWire[] } | null;
+    groupTakeover: {
+        takeover: SignedStatementWire;
+        roster: SignedStatementWire;
+        seals: SealWire[];
+    };
     groupVerify: {
         /* False: the member list isn't loaded or didn't verify, so an `unchecked` below says nothing of the record. */
         loaded: boolean;
@@ -1269,6 +1302,8 @@ export type GroupHost = {
         nodes: DriveNodeEnvelopes[],
     ): Promise<DriveOpenedNode[]>;
     workspaceKey(workspaceId: string, version: number): Uint8Array | undefined;
+    /* The highest version of the folder's list of its links read here, `read` with it (drive/session-add-links.ts). */
+    linksSeen(workspaceId: string, read: number): number;
     dropWorkspace(workspaceId: string): void;
     currentKeyOf(workspaceId: string, node: RotateNodeInput): Promise<Uint8Array<ArrayBuffer>>;
     /* The node's key at `epoch` as the session holds it, not to be zeroed; null when it does not. */
@@ -1675,7 +1710,10 @@ function viewOf(chain: AcceptedRosters, own: ServedIdentity): GroupView {
         ownEntryWrongAt: [...chain.ownEntryWrongAt],
         ownEntryBehindAt: [...chain.ownEntryBehindAt],
         deadBranches: chain.deadBranches.map((branch) => ({ ...branch })),
-        policies: { sharing: policyOf(chain.roster, 'sharing') },
+        policies: {
+            sharing: policyOf(chain.roster, 'sharing'),
+            standIn: standInOf(chain.roster),
+        },
         unknownPolicies: unknownPolicies(chain.roster).length > 0,
     };
 }
@@ -1702,39 +1740,46 @@ function folderMetadata(name: string): NodeMetadata {
  * The empty document of each kind a rotation may have to stand in for one it
  * cannot open (docs/groups-server.md 8): the kinds shipped clients write
  * (DOCUMENT_KINDS in @hushos/drive/protocol), each as its reader takes "none"
- * (emptyRegistry in @hushos/drive/tags).
+ * (emptyRegistry in @hushos/drive/tags), and the one the next will.
  */
-const EMPTY_DOCUMENTS: Record<string, () => unknown> = {
-    tags: () => ({ version: 2, tags: [], items: {} }),
+const EMPTY_DOCUMENTS: Record<string, unknown> = {
+    tags: { version: 2, tags: [], items: {} },
+    [ADD_LINKS_DOCUMENT]: emptyAddLinks(),
 };
 
 /*
  * A workspace document as a rotation carries it on: opened under the key
- * being replaced, or, when it does not open there (bytes a member wrote that
- * are no document of its kind), an empty document of its kind. Nobody could
- * read the junk before either, and aborting would let one member's bytes
- * block every removal of the folder. A kind with no empty form is refused.
+ * being replaced, its text exactly as written, or, when it does not open there
+ * (bytes a member wrote that are no document of its kind), an empty document of
+ * its kind. Nobody could read the junk before either, and aborting would let one
+ * member's bytes block every removal of the folder. A kind with no empty form is
+ * refused. A folder's links older than the version read here go on empty too:
+ * sealed again they would pass for the newest, with links taken out since. Their
+ * makers' devices put back the ones that still live. `linksSeen` gives the highest
+ * version read, the one it is told of with it: one that opened counts as read,
+ * whatever comes of the change.
  */
 async function openOrReplace(
     document: RotatedDocumentWire,
     key: Uint8Array,
     workspaceId: string,
-): Promise<{ value: unknown; replaced: boolean }> {
+    linksSeen: (read: number) => number,
+): Promise<{ text: string; replaced: boolean }> {
+    const { kind, version } = document;
     try {
-        return {
-            value: await openDocument(decode(document.envelope), key, {
-                workspaceId,
-                kind: document.kind,
-                version: document.version,
-            }),
-            replaced: false,
-        };
+        const at = { workspaceId, kind, version };
+        const text = await openDocumentText(decode(document.envelope), key, at);
+        if (kind === ADD_LINKS_DOCUMENT && linksSeen(version) > version)
+            throw new CryptoError('This is an older list of links.');
+        try {
+            JSON.parse(text);
+        } catch {
+            throw new CryptoError('This document could not be opened. It may be damaged.');
+        }
+        return { text, replaced: false };
     } catch (error) {
-        const empty = Object.hasOwn(EMPTY_DOCUMENTS, document.kind)
-            ? EMPTY_DOCUMENTS[document.kind]
-            : undefined;
-        if (!(error instanceof CryptoError) || !empty) throw error;
-        return { value: empty(), replaced: true };
+        if (!(error instanceof CryptoError) || !Object.hasOwn(EMPTY_DOCUMENTS, kind)) throw error;
+        return { text: JSON.stringify(EMPTY_DOCUMENTS[kind]), replaced: true };
     }
 }
 
@@ -1746,6 +1791,9 @@ const ORGANIZER_FIRST = 'Make someone else the organizer first.';
 /* The core's NOT_MANAGER, NOT_CHECKED, UNCHANGED and SELF_TAKE. */
 const NOT_MANAGER = 'Only someone who manages the family can change its members.';
 const NOT_CHECKED = 'Check their words first.';
+const NOT_FOLLOWING = 'This change does not follow the family’s member list.';
+const NOT_THE_STAND_IN = 'You aren’t the stand-in for this family.';
+const NOT_THE_LISTED_KEYS = 'The family’s member list names other keys of yours.';
 const ADMIT_AS_MEMBER = 'Let them in first. Roles are given afterwards.';
 const UNCHANGED = 'That doesn’t change their roles.';
 const SELF_TAKE = 'Ask another manager to take this role from you.';
@@ -2261,10 +2309,9 @@ export function createGroupSession(host: GroupHost) {
             me: { userId: me.userId, identities },
             cache: chain.cache,
         });
-        if (accepted.status !== 'accepted')
-            throw new CryptoError('This change does not follow the family’s member list.');
+        if (accepted.status !== 'accepted') throw new CryptoError(NOT_FOLLOWING);
         if (accepted.roster.rosterVersion !== chain.roster.rosterVersion + 1)
-            throw new CryptoError('This change does not follow the family’s member list.');
+            throw new CryptoError(NOT_FOLLOWING);
         if (succession && accepted.groupKeyVersion !== chain.groupKeyVersion + 1)
             throw new CryptoError('The family’s new key would not be taken.');
         if (accepted.successionDue)
@@ -2280,13 +2327,15 @@ export function createGroupSession(host: GroupHost) {
         writers: GroupWriter[],
         trusted: Map<string, TrustedSigner>,
     ) {
+        const { userId, served, history } = host.identity();
         return recordVerdicts({
             groupId,
             workspaceId,
             reading,
             writers,
             trusted,
-            me: host.identity().userId,
+            me: userId,
+            own: { current: served, retired: history },
             areas: Object.fromEntries(
                 [...areasOf(groupId)].map(([at, area]) => [at, area.version]),
             ),
@@ -2443,7 +2492,7 @@ export function createGroupSession(host: GroupHost) {
     async function signerFor(
         chain: AcceptedRosters,
         next: { members: RosterMember[] },
-        op: GroupStageOp,
+        history: AnyIdentityEnvelope[] = [],
     ): Promise<{ keys: HybridSigningKey; mlDsaPublicKey: string; zero: () => void }> {
         const me = host.identity();
         const before = rosterEntry(chain.roster, me.userId);
@@ -2454,12 +2503,11 @@ export function createGroupSession(host: GroupHost) {
                 zero: () => {},
             };
         const after = next.members.find((member) => member.userId === me.userId);
-        const history = op.kind === 'foldIn' || op.kind === 'remove' ? op.history : undefined;
         if (!(await entryNames(after, me.served)))
             throw new CryptoError(
                 'Your entry on the family’s member list is not your current keys. Fold in your new keys first.',
             );
-        for (const envelope of history ?? []) {
+        for (const envelope of history) {
             if (envelope.version === 1) continue;
             const served = publicIdentityOf(envelope);
             if (!(await entryNames(before, served))) continue;
@@ -2537,7 +2585,7 @@ export function createGroupSession(host: GroupHost) {
             if (kinds.has(document.kind))
                 throw new CryptoError('A folder’s document is sealed again only once.');
             kinds.add(document.kind);
-            let value: unknown;
+            let text: string;
             if (document.kind === FAMILY_SHARES_DOCUMENT) {
                 // A list that does not open, or (with the rosters to check it by) does not verify,
                 // never stalls the call: it carries no share or link and is written again, empty,
@@ -2582,10 +2630,10 @@ export function createGroupSession(host: GroupHost) {
                         }),
                     );
                     replaced.push({ workspaceId, kind: document.kind });
-                    value = fresh.document;
+                    text = JSON.stringify(fresh.document);
                     mark = fresh.mark;
                 } else {
-                    value = opened;
+                    text = JSON.stringify(opened);
                     if (rotation.familyShares)
                         try {
                             mark = markAfterRead(premark, carryChain.roster, list);
@@ -2597,15 +2645,16 @@ export function createGroupSession(host: GroupHost) {
                         }
                 }
             } else {
-                const opened = await openOrReplace(document, fromKey, workspaceId);
+                const seen = (read: number) => host.linksSeen(workspaceId, read);
+                const opened = await openOrReplace(document, fromKey, workspaceId, seen);
                 if (opened.replaced) replaced.push({ workspaceId, kind: document.kind });
-                value = opened.value;
+                text = opened.text;
             }
             documents.push({
                 kind: document.kind,
                 version: document.version,
                 envelope: encode(
-                    await sealDocument(value, areaKey, {
+                    await sealDocumentText(text, areaKey, {
                         workspaceId,
                         kind: document.kind,
                         version: document.version + 1,
@@ -3835,6 +3884,8 @@ export function createGroupSession(host: GroupHost) {
         const refolded: string[] = [];
         /* Every live folder gets a new key: for them, or with too many new keys for one call. */
         let allNew = false;
+        /* The stand-in is let back in under keys nothing vouches for: nobody is named any more. */
+        let dropStandIn = false;
         /* A member's new keys where a signed chain leads to them; true for one Continue lets back in. */
         const takeKeys = async (
             { userId, served, links }: FoldInInput,
@@ -3942,6 +3993,10 @@ export function createGroupSession(host: GroupHost) {
                         // A manager among several let back in at once loses the role the same way:
                         // the server takes that on POST rosters for an entry with new keys.
                         const roles = entry.roles.filter((role) => verified || role !== 'members');
+                        // Nor do they stay the stand-in over keys nobody compared: a manager names them
+                        // again (docs/groups-design.md 3.7).
+                        if (!verified && entry.userId === standInOf(chain.roster))
+                            dropStandIn = true;
                         put(
                             await newRosterEntry(pin, member.served, {
                                 roles,
@@ -4039,6 +4094,7 @@ export function createGroupSession(host: GroupHost) {
                     rosterFormat(chain.roster),
                 ) as RosterFormat,
                 ...(op.kind === 'policies' ? { policies: op.policies } : {}),
+                dropStandIn,
                 areaKeys: [...secrets.areaKeys].map(([workspaceId, workspaceKey]) => ({
                     workspaceId,
                     workspaceKey,
@@ -4046,7 +4102,11 @@ export function createGroupSession(host: GroupHost) {
                 })),
                 ...(op.kind === 'retire' ? { retireAreas: [op.workspaceId] } : {}),
             });
-            signer = await signerFor(chain, roster, op);
+            signer = await signerFor(
+                chain,
+                roster,
+                op.kind === 'foldIn' || op.kind === 'remove' ? op.history : undefined,
+            );
             // An admission grants every live folder's key: each must be open here before anything is signed.
             if (op.kind === 'admit')
                 for (const workspaceId of Object.keys(chain.areaKeys).sort())
@@ -4542,6 +4602,81 @@ export function createGroupSession(host: GroupHost) {
         }
     }
 
+    /*
+     * Taking over as the stand-in the list names (docs/groups-design.md 3.7): the statement, the one
+     * list it allows and the new family key sealed to everybody who manages the family on it, taken
+     * here as every member's app will take them, or nothing is given back. Both are signed with the
+     * keys the list before names (signerFor); newer ones of this account go into its entry.
+     */
+    async function takeOver(
+        asked: GroupRequests['groupTakeover'],
+    ): Promise<GroupResults['groupTakeover']> {
+        // What it was asked at the call, whatever becomes of the caller's lists while it waits.
+        const input = structuredClone(asked);
+        const began = generation;
+        requireGuardKept(input.groupId);
+        const chain = committed(input.groupId);
+        const { groupId, roster: last } = chain;
+        const me = host.identity();
+        if (standInOf(last) !== me.userId) throw new CryptoError(NOT_THE_STAND_IN);
+        const own = await foldInEntry(
+            rosterEntry(last, me.userId)!,
+            me.served,
+            input.links ?? [],
+            last.rosterVersion + 1,
+        );
+        if (own.needsCheck) throw new CryptoError(NOT_THE_LISTED_KEYS);
+        const newVersion = chain.groupKeyVersion + 1;
+        const roster = takeoverRoster(last, chain.rosterDigest, newVersion, {
+            signerUserId: me.userId,
+            members: [own.entry],
+        });
+        const seed = newGroupSeed();
+        let pair: GroupKeyPair | null = null;
+        let signer: Awaited<ReturnType<typeof signerFor>> | null = null;
+        try {
+            signer = await signerFor(chain, roster, input.history);
+            pair = await groupKeyPair(seed, newGroupKeySet(me.served, chain.groupKey));
+            const takeover = await signGroupTakeover(
+                {
+                    groupId,
+                    oldVersion: chain.groupKeyVersion,
+                    newVersion,
+                    oldEd25519PublicKey: chain.groupKey.ed25519PublicKey,
+                    oldMlDsaPublicKey: chain.groupKey.mlDsaPublicKey,
+                    newEd25519PublicKey: pair.publicKey.ed25519PublicKey,
+                    newMlDsaPublicKey: pair.publicKey.mlDsaPublicKey,
+                    lastRosterVersion: last.rosterVersion,
+                    lastRosterDigest: chain.rosterDigest,
+                    signerUserId: me.userId,
+                },
+                pair,
+                signer.keys,
+            );
+            const signed = await signRoster(roster, pair, signer.keys);
+            const after = await stageChain(chain, signed, takeover);
+            const left = new Set((input.left ?? []).map((id) => id.toLowerCase()));
+            left.delete(me.userId);
+            const seals: SealWire[] = [];
+            for (const holder of after.roster.members)
+                if (activeWith(holder, 'members') && !left.has(holder.userId))
+                    seals.push(await sealTo(after, seed, newVersion, holder, input.kems));
+            // Still the session it began in, and the list and the key it was made on.
+            if (generation !== began) throw new CryptoError(NOT_THIS_ACCOUNT);
+            const now = chains.get(groupId);
+            if (
+                now?.rosterDigest !== chain.rosterDigest ||
+                now.groupKeyVersion !== chain.groupKeyVersion
+            )
+                throw new CryptoError(NOT_FOLLOWING);
+            return { takeover: wire(takeover), roster: wire(signed), seals };
+        } finally {
+            seed.fill(0);
+            signer?.zero();
+            zeroPair(pair);
+        }
+    }
+
     async function verify(
         input: GroupRequests['groupVerify'],
     ): Promise<GroupResults['groupVerify']> {
@@ -4592,6 +4727,11 @@ export function createGroupSession(host: GroupHost) {
                         metadataStatements(metadataStatement, decode(node.metadataEnvelope)),
                     node.metadataSigner,
                     node.metadataSignature,
+                    () => ({
+                        record: 'metadata',
+                        statement: metadataStatement,
+                        envelope: decode(node.metadataEnvelope),
+                    }),
                 );
             const versions: GroupResults['groupVerify']['nodes'][number]['versions'] = [];
             for (const version of node.versions ?? []) {
@@ -4637,6 +4777,13 @@ export function createGroupSession(host: GroupHost) {
                     async () => versionStatements(statement, decode(version.contentKeyEnvelope)),
                     version.signer,
                     version.signature,
+                    // One in suite 4 says what its bytes are, and no row brings that yet: it reads `newer-app`.
+                    () => ({
+                        record: 'version',
+                        statement,
+                        envelope: decode(version.contentKeyEnvelope),
+                        bytes: 'unread',
+                    }),
                 );
                 past?.key?.fill(0);
                 versions.push({ id: version.id, ...result, ...under });
@@ -4997,6 +5144,8 @@ export function createGroupSession(host: GroupHost) {
                 return grantsOwed(message.input);
             case 'groupLargerKey':
                 return largerKey(message.input);
+            case 'groupTakeover':
+                return takeOver(message.input);
             case 'groupReseal':
                 return reseal(message.input);
             case 'groupVerify':

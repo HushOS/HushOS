@@ -9,6 +9,7 @@ import com.hushos.app.data.drive.NotCaughtUp
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.drive.checkWritten
 import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.families.FamilyKeyLocks
@@ -579,6 +580,8 @@ private fun Vault.putBack(node: NodeView, key: KeptKeyRepair, page: KeptPage, ws
     }
     sendingIntoFamily(ws)
     val moved = api.move(node.id, ws, parent.id, DriveApi.Rewrapped(parent.node.keyEpoch, base64urlEncode(envelope), node.keyEpoch, changeSeq = node.changeSeq))
+    // Another item's row would let go of what is held of that one.
+    checkWritten(moved, node.workspaceId, node.id)
     return moved.also { takeAgain(it, node) }
 }
 
@@ -612,8 +615,7 @@ private fun Vault.nameBack(version: ULong, item: KeptPage.Item, node: NodeView, 
     val family = isFamilyWorkspace(ws)
     node.parentId?.let { if (nodes.row(ws, it)?.node?.keyEpoch != node.parentKeyEpoch) folderNow(it, ws) }
     val key = if (family) {
-        if (!areaLedger.holdsKeyOf(ws, servedKey(node))) areaLedger.forgetNodeKey(ws, node.id)
-        areaLedger.openListedNode(ws, servedKey(node))
+        openByLedger(node, afreshFor = item.node)
         areaLedger.writableNodeKey(ws, node.id)?.key ?: throw ApiError(409, "This item changed. Refresh and try again.", "stale")
     } else {
         nodeOpen(NodeKeyContext(ws, node.id, node.parentId ?: ws, node.parentKeyEpoch, node.keyEpoch), parentKeyFor(node), base64urlDecode(node.keyEnvelope))
@@ -624,7 +626,9 @@ private fun Vault.nameBack(version: ULong, item: KeptPage.Item, node: NodeView, 
     val sealed = metadataSeal(MetadataContext(ws, node.id, next), key, metadata)
     val signature = signMetadata(ws, node.id, if (node.isFolder) NodeKind.FOLDER else NodeKind.FILE, next, sealed, prior)
     sendingIntoFamily(ws)
-    return api.rename(node.id, ws, node.metadataVersion, node.keyEpoch, base64urlEncode(sealed), signature, node.changeSeq).also { takeAgain(it, item.node) }
+    val renamed = api.rename(node.id, ws, node.metadataVersion, node.keyEpoch, base64urlEncode(sealed), signature, node.changeSeq)
+    checkWritten(renamed, item.node.workspaceId, item.node.id)
+    return renamed.also { takeAgain(it, item.node) }
 }
 
 /* A key change running in the drive that an item waits for, whoever began it, walked to its end. Whether it was. */

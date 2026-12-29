@@ -23,7 +23,8 @@ rand = "0.8.5"
 # Scalar engine only: 0.23 turns on unsafe SIMD engines by default, which nothing here uses.
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 serde = { version = "1.0.169", features = ["derive"] }
-serde_json = "1.0"
+# float_roundtrip: a number rounds as JSON.parse rounds it, or the web and the core read one text differently.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 generic-array = "=0.14.7"
 sha2 = "0.10.9"
 # For the hash of a stored chunk alone (drive/content_root.rs): this release uses the processor's own SHA-256 where it

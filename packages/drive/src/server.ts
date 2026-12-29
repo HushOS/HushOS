@@ -32,7 +32,7 @@ import {
 } from '@hushos/crypto/drive';
 import { base64urlLength, SIZES } from '@hushos/crypto/sizes';
 import type {
-    FormerWriters,
+    RecordWriters,
     HistoryPage,
     ResealedLink,
     KeptConfirmation,
@@ -51,6 +51,7 @@ import { objectKey, primaryStore } from './storage';
 import { groupsEnv } from '@hushos/env/groups';
 import { identityV3 } from '@hushos/env/identity-v3';
 import { storageEnv } from '@hushos/env/storage';
+import { versionsEnv } from '@hushos/env/versions';
 import {
     ANCESTOR_WALK_CAP,
     CHUNK_SIZE,
@@ -93,10 +94,12 @@ import {
     DOCUMENT_KINDS,
     WORKSPACE_DOCUMENT_BYTES,
     WORKSPACE_DOCUMENT_KINDS,
+    FAMILY_DOCUMENT_KINDS,
     PERSONAL_DOCUMENT_KINDS,
     MAX_COPIES_CHECK,
     COPIES_CHECKS_PER_MINUTE,
-    MAX_FORMER_WRITER_RECORDS,
+    MAX_WRITER_RECORDS,
+    WRITERS_PER_MINUTE,
     FORMER_WRITERS_PER_MINUTE,
     type Capabilities,
     type DriveErrorCode,
@@ -113,7 +116,7 @@ export class DriveError extends Error {
     constructor(
         readonly code: DriveErrorCode,
         message: string,
-        readonly status: 400 | 402 | 403 | 404 | 409 | 410 | 413 | 426 | 429 = 400,
+        readonly status: 400 | 402 | 403 | 404 | 409 | 410 | 413 | 423 | 426 | 429 = 400,
         readonly data?: unknown,
     ) {
         super(message);
@@ -369,7 +372,7 @@ export function decodeEnvelope(value: string, exact?: number, max?: number) {
         throw new DriveError('invalid', 'Invalid envelope.');
     return bytes;
 }
-const keyEnvelope = (value: string) => decodeEnvelope(value, KEY_ENVELOPE_BYTES);
+export const keyEnvelope = (value: string) => decodeEnvelope(value, KEY_ENVELOPE_BYTES);
 /*
  * An account's signature over a record, in version 1 or 2 (@hushos/crypto/record-signature); the repository
  * checks it against the writer's keys, and that it is of the version those keys sign.
@@ -450,30 +453,45 @@ function publicIdentity(i: {
     };
 }
 /*
- * The keys of whoever is gone and is named by records the caller can open (FormerWriters in api.ts). Never asked by
- * an account's id, which would tell anybody whether that account is still there.
+ * The keys of whoever is named by records the caller can open (RecordWriters in api.ts): everybody but the caller, or
+ * only those who are gone. Never asked by an account's id, which would tell anybody whether that account is still
+ * there, and the server whose keys a device already has.
  */
-export async function formerWriters(
+export const recordWriters = (...asked: AskedWriters) =>
+    writersOf(asked, `drive:writers:user:${asked[0]}`, WRITERS_PER_MINUTE, (records) =>
+        formerWritersRepository.recordWriters(records),
+    );
+export const formerWriters = (...asked: AskedWriters) =>
+    writersOf(
+        asked,
+        `drive:former-writers:user:${asked[0]}`,
+        FORMER_WRITERS_PER_MINUTE,
+        (records) => formerWritersRepository.formerWriters(records),
+    );
+type AskedWriters = [
     userId: string,
     workspaceId: string,
     records: { nodeIds: string[]; versionIds: string[] },
     /* Whether this server keeps past keys: a viewer is told of a file's present version alone then, as in listHistory. */
-    pastKeys = false,
-): Promise<FormerWriters> {
-    const asked = records.nodeIds.length + records.versionIds.length;
-    if (asked < 1 || asked > MAX_FORMER_WRITER_RECORDS)
+    pastKeys?: boolean,
+];
+async function writersOf(
+    [userId, workspaceId, { nodeIds, versionIds }, pastKeys = false]: AskedWriters,
+    limit: string,
+    perMinute: number,
+    find: (
+        records: Parameters<typeof formerWritersRepository.recordWriters>[0],
+    ) => ReturnType<typeof formerWritersRepository.recordWriters>,
+): Promise<RecordWriters> {
+    const asked = nodeIds.length + versionIds.length;
+    if (asked < 1 || asked > MAX_WRITER_RECORDS)
         throw new DriveError(
             'invalid',
-            `Ask about between 1 and ${MAX_FORMER_WRITER_RECORDS} items at a time.`,
+            `Ask about between 1 and ${MAX_WRITER_RECORDS} items at a time.`,
         );
-    await limited(`drive:former-writers:user:${userId}`, FORMER_WRITERS_PER_MINUTE, 60_000);
+    await limited(limit, perMinute, 60_000);
     if (!(await driveRepository.canReadIn(userId, workspaceId))) throw noWorkspace();
-    const people = await formerWritersRepository.formerWriters({
-        ...records,
-        userId,
-        workspaceId,
-        pastKeys,
-    });
+    const people = await find({ nodeIds, versionIds, userId, workspaceId, pastKeys });
     return {
         people: people.map(({ id, links, ...keys }) => ({ id, ...publicIdentity(keys), links })),
     };
@@ -645,6 +663,8 @@ export const frozen = () =>
 export const notFound = () => new DriveError('not-found', 'This item no longer exists.', 404);
 export const rotating = () =>
     new DriveError('rotating', 'This folder is being updated. Try again in a moment.', 409);
+export const folderOwedKeys = () =>
+    new DriveError('folder-owed-keys', 'This folder is being updated. Try again in a moment.', 409);
 /* Sharing is not offered in family folders (docs/groups-design.md 3.4); the repository refuses it. */
 export const familySharing = () =>
     new DriveError(
@@ -1317,9 +1337,19 @@ async function overQuota(userId: string, workspaceId: string, free: bigint, mess
 export const unavailable = () =>
     new DriveError('conflict', 'This file’s data couldn’t be found on the server.', 409);
 
-/* The name of the file's key a new version's record is under (@hushos/crypto/history), from an app that gives it. */
+/*
+ * The name of the file's key a new version's record is under (@hushos/crypto/history), from an app that gives it.
+ * Once files keep more versions every save says so: each that doesn't has to be named by the next key change,
+ * whole and on its own. What is taken in from a link (take-in.ts) isn't asked: that is one version of a new file.
+ */
 type NamesKey = { keyId?: string };
-const namedKey = (input: NamesKey) => (input.keyId ? keyName(input.keyId) : null);
+export const givenKeyName = (input: NamesKey) => (input.keyId ? keyName(input.keyId) : null);
+const namedKey = (input: NamesKey) => {
+    const name = givenKeyName(input);
+    if (!name && versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED)
+        throw new DriveError('unsupported', 'Update HushOS to save this.', 426);
+    return name;
+};
 
 export type CopyInput = NamesKey &
     WithHalves & {
@@ -2015,12 +2045,18 @@ function documentKind(kind: string) {
 const unknownDocumentKind = () =>
     new DriveError('invalid', 'This server does not keep that kind of document.');
 /*
- * A kind any workspace may hold: one a shipped client writes (DOCUMENT_KINDS). A family folder's key
- * change carries only these; a personal drive takes PERSONAL_DOCUMENT_KINDS too.
+ * A kind some workspace may hold: one a shipped client writes (DOCUMENT_KINDS), in a personal drive
+ * PERSONAL_DOCUMENT_KINDS too, and in a family's folder FAMILY_DOCUMENT_KINDS, while this server has what
+ * they are for.
  */
 function writableDocumentKind(kind: string) {
-    if (!DOCUMENT_KINDS.includes(documentKind(kind))) throw unknownDocumentKind();
-    return kind;
+    const familyOnly = FAMILY_DOCUMENT_KINDS.includes(documentKind(kind));
+    const personalOnly = PERSONAL_DOCUMENT_KINDS.includes(kind);
+    const kept = familyOnly
+        ? storageEnv.DRIVE_ADD_LINKS_ENABLED
+        : personalOnly || DOCUMENT_KINDS.includes(kind);
+    if (!kept) throw unknownDocumentKind();
+    return { kind, familyOnly, personalOnly };
 }
 export async function workspaceDocument(userId: string, workspaceId: string, kind: string) {
     await requireMember(userId, workspaceId);
@@ -2035,11 +2071,9 @@ export async function putWorkspaceDocument(
     input: { version: number; envelope: string; keyVersion?: number },
 ) {
     await requireMember(userId, workspaceId);
-    const personalOnly = PERSONAL_DOCUMENT_KINDS.includes(kind);
     const result = await driveRepository.putWorkspaceDocument({
         workspaceId,
-        kind: personalOnly ? kind : writableDocumentKind(kind),
-        personalOnly,
+        ...writableDocumentKind(kind),
         version: input.version,
         envelope: documentEnvelope(input.envelope),
         writer: userId,
@@ -2056,7 +2090,7 @@ export function documentRefused(
         { status: 'ok' }
     >,
 ) {
-    if (result.status === 'personal-only') return unknownDocumentKind();
+    if (result.status === 'not-kept-here') return unknownDocumentKind();
     if (result.status === 'key-changed')
         return new DriveError(
             'key-changed',
@@ -4606,7 +4640,8 @@ function rekeyInput(rekey: RekeyWire | null | undefined) {
  * A workspace document sealed again under a group area's new key, decoded as
  * a document write decodes it (a kind the server keeps, and its envelope
  * padded and within the document cap): what a roster's area rotation carries
- * per document.
+ * per document. Every kind a family's folder may hold, whatever this server has
+ * switched off since: one it holds and a key change couldn't bring would stop it.
  */
 export function rotatedDocumentInput(document: {
     kind: string;
@@ -4615,8 +4650,10 @@ export function rotatedDocumentInput(document: {
 }) {
     if (!Number.isSafeInteger(document.version) || document.version < 1)
         throw new DriveError('invalid', 'Invalid document version.');
+    if (![...DOCUMENT_KINDS, ...FAMILY_DOCUMENT_KINDS].includes(documentKind(document.kind)))
+        throw unknownDocumentKind();
     return {
-        kind: writableDocumentKind(document.kind),
+        kind: document.kind,
         version: document.version,
         envelope: documentEnvelope(document.envelope),
     };

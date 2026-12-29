@@ -851,8 +851,8 @@ export const signatureHalvesResponse = t.Object({
         t.Object({ id: t.String(), batch: t.Integer(), index: t.Integer(), path: t.String() }),
     ),
 });
-/* POST /drive/workspaces/:id/former-writers: the keys of people the records name who are gone (FormerWriters). */
-export const formerWritersResponse = t.Object({
+/* POST /drive/workspaces/:id/writers and /former-writers: the keys of people the records name (RecordWriters). */
+export const recordWritersResponse = t.Object({
     people: t.Array(
         t.Object({ id: t.String(), ...servedIdentityFields, links: t.Array(identityLink) }),
     ),
@@ -1161,10 +1161,24 @@ export const editChallengeResponse = t.Object({
 export const editVisitResponse = t.Object({ ticket: t.String(), endsAt: t.String() });
 
 /* A link that lets people add files, as a member of the drive sees it (AddLinkView in api.ts). */
+const addLinkCounts = {
+    generation: t.Integer(),
+    salt: t.String(),
+    title: t.String(),
+    waiting: t.Integer(),
+    files: t.Integer(),
+    bytes: t.String(),
+};
 const addLinkFields = {
     id: t.String(),
     nodeId: t.String(),
     madeById: t.String(),
+    choice: t.Optional(
+        t.Object({
+            after: t.Union([t.Literal('left'), t.Literal('removed'), t.Literal('lost')]),
+            since: t.String(),
+        }),
+    ),
     hasPassword: t.Boolean(),
     spaceLimit: t.Nullable(t.String()),
     expiresAt: t.String(),
@@ -1174,19 +1188,24 @@ const addLinkFields = {
     /* Null to everyone but its maker. */
     maker: t.Nullable(
         t.Object({
-            generation: t.Integer(),
-            salt: t.String(),
-            title: t.String(),
+            ...addLinkCounts,
             record: t.String(),
-            waiting: t.Integer(),
-            files: t.Integer(),
-            bytes: t.String(),
+            recordGeneration: t.Optional(t.Integer()),
         }),
     ),
+    /* A family's managers', of one somebody else made. */
+    manage: t.Optional(t.Object(addLinkCounts)),
 };
 const addLink = t.Object(addLinkFields);
-/* POST /drive/nodes/:id/add-links and PATCH /drive/add-links/:id. */
+/* PATCH /drive/add-links/:id, and its keep and lost. */
 export const addLinkResponse = t.Object({ link: addLink });
+/* POST /drive/nodes/:id/add-links: in a family's folder with its document as it is now. */
+export const madeAddLinkResponse = t.Object({ link: addLink, document: t.Optional(document) });
+/* GET /drive/workspaces/:id/add-links (DriveAddLinksView in api.ts). */
+export const driveAddLinksResponse = t.Object({
+    links: t.Array(addLink),
+    ended: t.Array(t.Object({ id: t.String(), nodeId: t.String() })),
+});
 /* GET /drive/nodes/:id/add-links. */
 export const addLinksResponse = t.Object({
     links: t.Array(addLink),
@@ -1239,8 +1258,10 @@ export const waitingFilesResponse = t.Object({
             id: t.String(),
             workspaceId: t.String(),
             nodeId: t.String(),
-            generation: t.Integer(),
-            record: t.String(),
+            madeById: t.Optional(t.String()),
+            /* The maker's alone. */
+            generation: t.Optional(t.Integer()),
+            record: t.Optional(t.String()),
             ended: t.Boolean(),
             path: t.Array(t.String()),
             trashed: t.Array(t.String()),
@@ -1259,6 +1280,9 @@ export const waitingFilesResponse = t.Object({
             contentNonce: t.String(),
             ciphertextSize: t.String(),
             receivedAt: t.String(),
+            taken: t.Optional(
+                t.Object({ nodeId: t.String(), versionId: t.String(), takenSeq: t.Integer() }),
+            ),
             url: t.String(),
             urlExpiresAt: t.String(),
         }),
@@ -1269,12 +1293,19 @@ export const waitingFilesResponse = t.Object({
 export const takenInResponse = t.Object({
     results: t.Array(
         t.Union([
-            t.Object({ id: t.String(), status: t.Literal('taken'), node }),
+            t.Object({
+                id: t.String(),
+                status: t.Literal('taken'),
+                node,
+                takenSeq: t.Optional(t.Integer()),
+            }),
             t.Object({ id: t.String(), status: t.Literal('gone') }),
             uploadRefused,
         ]),
     ),
 });
+/* POST /drive/add-links/waiting/close. */
+export const closedResponse = t.Object({ closed: t.Integer() });
 /* DELETE /drive/add-links/:id/waiting/:fileId. */
 export const deletedWaitingResponse = t.Object({ deleted: t.Boolean() });
 

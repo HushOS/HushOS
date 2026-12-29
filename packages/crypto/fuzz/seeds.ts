@@ -13,6 +13,8 @@ import {
     historyCases,
     rosterCallSessions,
     settingsAreaCases,
+    standInCases,
+    takeoverInputs,
     groups,
     joinCheckCases,
     joinSessionScenarios,
@@ -23,6 +25,8 @@ import {
     pastCases,
     replacedCases,
     ledgerScenarios,
+    addLinksCases,
+    dropDetailsCases,
     photoCases,
     photoIndexCases,
     repository,
@@ -69,7 +73,7 @@ const isFormat2 = (statement: Uint8Array) =>
 
 const SHARING = { name: 'sharing', value: 'everyone' };
 
-/* Family rosters in format 3 (docs/family-sharing-design.md 1): no policy, the known one, and one this client doesn't know. */
+/* Family rosters in format 3 (docs/family-sharing-design.md 1): no policy, the known ones, and one this client doesn't know. */
 function format3(statements: Uint8Array[]): Roster[] {
     // Only the one taken is parsed here: the rest are for the verdicts to judge.
     const roster = parseRoster(
@@ -85,6 +89,8 @@ function format3(statements: Uint8Array[]): Roster[] {
             { name: 'downloads', value: 'none' },
             { name: 'sharing', value: 'managers' },
         ],
+        [{ name: 'standIn', value: 'none' }],
+        [{ name: 'standIn', value: roster.members.at(-1)!.userId }],
     ].map((policies) => ({ ...roster, format: 3 as const, policies }));
 }
 
@@ -128,6 +134,9 @@ export function documents(target: Target): Uint8Array[] {
                 ...statementsOf(wg.successions),
                 ...caseSuccessions,
             ]);
+        case 'group_takeover':
+            // Take-overs of both versions, and successions with the same fields, which are refused.
+            return unique(standInCases().statements.map((c: Json) => bytes(c.bytes)));
         case 'roster_build':
             return [
                 ...g.rosters.map((r: Json) => json(r.roster)),
@@ -144,6 +153,7 @@ export function documents(target: Target): Uint8Array[] {
                     { policies: [SHARING, SHARING] },
                     { policies: [SHARING, { name: 'downloads', value: 'none' }] },
                     { policies: [{ name: 'sharing', value: 'nobody' }] },
+                    { policies: [{ name: 'standIn', value: 'somebody' }] },
                     { policies: [SHARING], format: 2 },
                 ].map((change) => json({ ...format3(caseRosters)[0], ...change })),
             ];
@@ -853,7 +863,18 @@ export function documents(target: Target): Uint8Array[] {
             ];
         }
         case 'accept':
-            return g.cases.map((k: Json) => json(k.input));
+            // The take-overs in both orders: the core reads by digest, so the twins agree only if neither decides.
+            return [
+                ...g.cases.map((k: Json) => json(k.input)),
+                ...takeoverInputs().flatMap((k) => [
+                    json(k),
+                    json({
+                        ...k,
+                        rosters: [...k.rosters].reverse(),
+                        successions: [...k.successions].reverse(),
+                    }),
+                ]),
+            ];
         case 'kept':
             // The input alone: its name and what it expects are the cases'.
             return keptCases().map((k: Json) =>
@@ -1032,6 +1053,10 @@ export function documents(target: Target): Uint8Array[] {
                 [1, 5, 0, 7, 2, 1, 0, 2, 9, 0],
                 [0, 0, 0, 0],
             ].map((data) => new Uint8Array(data));
+        case 'add_links_document':
+            return addLinksCases().map(({ text }: Json) => new TextEncoder().encode(text));
+        case 'drop_details':
+            return dropDetailsCases().map(({ json }: Json) => new TextEncoder().encode(json));
         case 'photo_index': {
             const entries = photoIndexCases().entries.map(({ hex }: Json) => hex) as string[];
             /* A head that says how many photos follow, them, and as many zeros as asked for. */

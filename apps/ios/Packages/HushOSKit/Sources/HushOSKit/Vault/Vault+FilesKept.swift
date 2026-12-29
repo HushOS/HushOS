@@ -268,7 +268,7 @@ extension Vault {
     private func noted(in workspace: String) -> Bool {
         guard let owed = notesOwed[workspace] else { return true }
         let own = shownWorkspace?.workspaceId
-        guard let mirror = owedMirror(), (try? mirror.noteShown(own?.lowercased() == workspace ? own ?? workspace : workspace, owed, gate: copyGate(familyWorkspace: nil))) == true else { return false }
+        guard let mirror = diskMirror(), (try? mirror.noteShown(own?.lowercased() == workspace ? own ?? workspace : workspace, owed, gate: copyGate(familyWorkspace: nil))) == true else { return false }
         notesOwed[workspace] = nil
         return true
     }

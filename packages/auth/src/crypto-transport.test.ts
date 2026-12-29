@@ -334,6 +334,50 @@ test('a lock mid-check leaves no rejection unheard', async () => {
     }
 });
 
+test('a row signed in version 2 is checked where its writer’s keys are worked out, never by a helper', async () => {
+    const { transport, workers } = pool(2);
+    const opening = transport.request('driveOpenWorkspace' as never, {} as never);
+    const [primary, ...helpers] = workers as [
+        ReturnType<typeof fakeWorker>,
+        ...ReturnType<typeof fakeWorker>[],
+    ];
+    primary.answer(primary.posted[0]!.id, {});
+    await opening;
+    // 64 bytes, and 76 or 92 with a head: a name's, and a version's.
+    const [one, two, byLink] = [64, 76, 92].map((length) =>
+        'A'.repeat(Math.ceil((length * 4) / 3)),
+    );
+    const nodes = Array.from({ length: 62 }, (_, at) => ({
+        id: `n${at}`,
+        metadataSignature: at === 3 ? two : one,
+        versions: [{ id: `v${at}`, signature: at === 40 ? byLink : at === 41 ? null : one }],
+    }));
+    const writers = [{ id: 'maya', mlDsaPublicKey: 'k', links: [] }];
+    const verifying = transport.request('driveVerify', {
+        workspaceId: 'ws',
+        signers: {},
+        nodes,
+        writers,
+    } as never);
+    // What the keyed worker tells the helpers rests on them too.
+    expect(primary.posted.at(-1)!.input).toEqual({ workspaceId: 'ws', signers: {}, writers });
+    primary.answer(primary.posted.at(-1)!.id, { userId: 'me', current: 'k', retired: [] });
+    await vi.waitFor(() =>
+        expect(helpers.every((helper) => helper.posted.length === 1)).toBe(true),
+    );
+    const keyed = primary.posted.at(-1) as Asked;
+    expect(keyed.input.nodes.map((node) => node.id)).toEqual(['n3', 'n40']);
+    expect(keyed.input).toMatchObject({ writers });
+    // There such a row may read as a later app's, or as unchecked.
+    primary.answer(keyed.id, verdicts(keyed, 'newer-app'));
+    for (const helper of helpers)
+        helper.answer(helper.posted[0]!.id, verdicts(helper.posted[0] as Asked, HELPER));
+    const { nodes: out } = (await verifying) as { nodes: { metadata: string }[] };
+    expect(out.map((node) => node.metadata)).toEqual(
+        nodes.map((_, at) => (at === 3 || at === 40 ? 'newer-app' : HELPER)),
+    );
+});
+
 test('a helper that fails, or answers with something that isn’t verdicts, is not asked again', async () => {
     for (const fault of [
         'error',
@@ -341,6 +385,7 @@ test('a helper that fails, or answers with something that isn’t verdicts, is n
         'no such verdict',
         'version unjudged',
         'unchecked',
+        'newer-app',
     ] as const) {
         const { transport, workers } = pool(2);
         const opening = transport.request('driveOpenWorkspace' as never, {} as never);
@@ -370,7 +415,8 @@ test('a helper that fails, or answers with something that isn’t verdicts, is n
             for (const node of answer.nodes)
                 if (fault === 'no such verdict') node.metadata = 'trust-me';
                 // A check that could not run there, which the keyed worker may well run.
-                else if (fault === 'unchecked') node.metadata = 'unchecked';
+                // Nor is it handed anything a later app could have signed.
+                else if (fault === 'unchecked' || fault === 'newer-app') node.metadata = fault;
                 else
                     node.versions = node.versions.map((v) => ({
                         ...v,

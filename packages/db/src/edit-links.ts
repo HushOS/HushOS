@@ -197,7 +197,7 @@ const editorsOn = (tx: Tx, nodeId: string) =>
  * key, and whoever went has the one it has now. Those keys go on after the folder's change, and nobody
  * would be asked about the link, since it was made after they went.
  */
-async function owedKeys(tx: Tx, workspaceId: string) {
+export async function owedKeys(tx: Tx, workspaceId: string) {
     const [folder] = await tx
         .select({ due: workspaces.rotationDueAt })
         .from(workspaces)

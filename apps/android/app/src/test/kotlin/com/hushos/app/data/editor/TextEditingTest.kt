@@ -436,7 +436,7 @@ class TextEditingTest {
         val bench = Bench()
         val file = bench.add("notes.txt", "a")
         // On through the checks before and after the run starts, gone by the time it would complete.
-        fun closingAfterStart(): () -> Boolean { var asked = 0; return { ++asked <= 2 } }
+        fun closingAfterStart(): () -> Boolean { var asked = 0; return { ++asked <= 3 } }
         assertThrows(Exception::class.java) {
             TextSave.version("b".encodeToByteArray(), file, folder, file.node.currentVersion?.id, start(bench), stillOn = closingAfterStart())
         }
@@ -446,6 +446,27 @@ class TextEditingTest {
             TextSave.copy("c".encodeToByteArray(), file, folder, SaveSources.OwnWriting, start(bench), stillOn = closingAfterStart())
         }
         assertEquals(files, bench.versions.size)
+    }
+
+    /*
+     * The file's family stops being accepted somewhere on a save's way: asked before the run starts, after it, before the upload begins, once it
+     * has and before the version is made. Fails if one is left out: a version made, or bytes sent, for a family that isn't accepted.
+     */
+    @Test fun aSaveWhoseAccessGoesOnTheWayMakesNothing() {
+        for (yes in 0..5) for (copy in listOf(false, true)) {
+            val bench = Bench()
+            val file = bench.add("notes.txt", "a")
+            var asked = 0
+            val confirmed = { ++asked <= yes }
+            val done = runCatching {
+                if (copy) TextSave.copy("b".encodeToByteArray(), file, folder, SaveSources.OwnWriting, start(bench), confirmed = confirmed)
+                else TextSave.version("b".encodeToByteArray(), file, folder, file.node.currentVersion?.id, start(bench), confirmed = confirmed)
+            }
+            assertEquals("$yes $copy", yes == 5, done.isSuccess)
+            assertEquals("$yes $copy: begun", if (yes < 3) 0 else 1, bench.copies.size)
+            assertEquals("$yes $copy", if (yes == 5 && !copy) 2 else 1, bench.versions.getValue(file.id).size)
+            assertEquals("$yes $copy", if (yes == 5 && copy) 2 else 1, bench.names.size)
+        }
     }
 
     @Test fun aSaveAfterSomeoneElsesIsStaleAndPublishesNothing() {

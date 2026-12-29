@@ -517,7 +517,7 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
                         if (can?.editTools == true) {
                             val text = remember(current.node, current.metadata) { editsAsText(current) }
                             val image = editsPicture(model, state, current)
-                            if (text || image) IconButton(onClick = { if (text) model.edit(current) else model.editImage(current) }) { Icon(Icons.Outlined.Edit, EditorWords.EDIT) }
+                            if (text || image) IconButton(onClick = { model.startEditing(current) }) { Icon(Icons.Outlined.Edit, EditorWords.EDIT) }
                         }
                         if (handsOn) IconButton(onClick = { send(current) }) { Icon(Icons.AutoMirrored.Outlined.Send, "Send a copy") }
                         // Kept copies without a row have no menu to hold it.

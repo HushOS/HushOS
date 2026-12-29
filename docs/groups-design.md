@@ -405,6 +405,7 @@ Anything else is refused.
 - `checkNextRoster` (Rust `roster_check_next`) and `checkNextSuccession` (Rust `group_succession_check_next`) are acceptance itself. They continue from a chain's cache with that one statement, so they refuse exactly what every device would.
 - In TypeScript they take a reader's accepted chain or the server's stored one. They return the chain extended by it as a **stored chain** (`StoredChain`, frozen and registered in its own registry, not the accepted one).
 - The Rust ones return nothing, since no app is the server.
+- `checkNextTakeover` (Rust `group_takeover_check_next`) is the same for a take-over (3.7). It continues with the statement and its list together, since neither is taken alone.
 
 **Stored chains.**
 
@@ -633,7 +634,7 @@ The staged roster's signed bytes, and the keys its seals and grants carry, are w
     - forge a roster or succession.
 - **A sole `members` holder** who starts over without a succession link can never sign again: no entry names keys they hold.
     - Another `members` holder can fold their new identity in from a words check.
-    - A group with no other `members` holder cannot recover its roster.
+    - A group with no other `members` holder cannot recover its roster. A stand-in named beforehand is planned for this (3.7), and could then take over while that person goes on using HushOS.
 
 ### 2.5 Group key succession
 
@@ -1771,6 +1772,213 @@ The payer changes tiers, between tiers billed the same way.
 
 9. **Early release and guardian removal** run the same full re-key, on the child's device at its next sign-in. The seals are deleted at once.
 
+### 3.7 When nobody who manages the family comes back
+
+**Agreed 28 December 2026.** Built so far: the policy that names a stand-in, and the check of a take-over in both cores. No server takes a list that names one yet, and no app offers it. Both cores can make a take-over.
+
+A member list is signed by somebody who holds `members` on the list before it (2.4). So a family whose only manager is gone for good goes on opening and changing its files, and can never again invite, let in, remove or change who manages it.
+
+Two answers:
+
+- **A second manager, suggested early.** Nothing new is needed for it ("Suggesting a second manager", below).
+- **A stand-in.** A manager names one member beforehand. The stand-in may ask to take over. If nobody who manages the family opens HushOS for 30 days after that, they can. Without a named stand-in nobody can, so the server can't pick somebody.
+
+#### What the list says
+
+One more policy in the registry (`docs/family-sharing-design.md` 1), on roster format 3:
+
+```
+["standIn", "none" | <userId>]      default "none", families only, changed by `members`
+```
+
+- **One stand-in.** It belongs to the family and not to the manager who chose it: any manager sees it, changes it or clears it. Who chose it is whoever signed that list.
+- **It names an account, not keys.** The keys that count are the ones that person's entry names on the same list, as for a manager. Whoever may write an entry may choose a stand-in too, so naming the keys twice would protect nothing.
+- **It carries no number of days.** No device could check it (below).
+- **It names an active member without `members`,** on every list that carries it. Acceptance refuses any other. So the list that marks the stand-in `left`, or makes them a manager, also sets `none`. `nextRoster` does that by itself, also on a list with a policy it doesn't know, since a removal must never wait for an update.
+    - Without this rule, somebody removed and invited again a year later would come back as the stand-in unasked.
+- **Continue clears it** for a stand-in whose new keys no signed chain explains, unless this device's pin of them is verified. A manager loses `members` in the same case (`foldIn`). Otherwise keys the server made up could take over.
+- **Everybody in the family can see it.** The list is on every member's device, so the apps show it and don't pretend that it is private.
+
+#### Nothing is sealed to the stand-in
+
+The stand-in never holds the family's key before taking over. What lets them sign is the list: a list signed with the family's key names them, and their own identity key does the rest. They make a new family key and bring it in with a **take-over statement**:
+
+```
+["hushos/group/key-takeover",1,groupId,oldVersion,newVersion,oldEd25519PublicKey,oldMlDsaPublicKey,newEd25519PublicKey,newMlDsaPublicKey,lastRosterVersion,lastRosterDigest,signerUserId]
+["hushos/group/key-takeover",2,groupId,oldVersion,newVersion,oldSet,newSet,oldEd25519PublicKey,oldMlDsaPublicKey,newEd25519PublicKey,newMlDsaPublicKey,lastRosterVersion,lastRosterDigest,signerUserId]
+```
+
+Version 1 leads from one ML-DSA-65 key to another. Version 2 leads to an ML-DSA-87 one and names both sizes, as a succession does (`docs/identity-v3-design.md` 3). Nothing leads from 87 to 65.
+
+The fields are a succession's (2.5). The name differs, so neither passes for the other. It carries the stand-in's identity signature, and a group signature by the **new** key, which shows that they hold it. It is served among the successions.
+
+Taking over is that statement and the next list, in one call. A device accepts them only together, and only if all of these hold:
+
+1. The list before (version `n`) names the signer as `standIn`.
+2. The statement names the chain's current family key as the old one, is tied to list `n` by version and digest, and brings a key the family never had. An ML-DSA-87 key is never followed by a smaller one.
+3. It is signed with the keys the stand-in's entry names on list `n`.
+4. List `n+1` is signed by the stand-in, under the new key, and changes **only** this: their own entry gains `members`, and `standIn` becomes `none`. Their entry may take their own newer keys in the same step. No other entry, no other policy, no folder.
+
+**Newer keys on that entry get no trust from the take-over.** They are a claim of whoever signed the list, like the keys on any entry of any list. Whoever has a pin of that person follows signed links from the pinned keys to the new ones, or gets the warning. The server refuses keys that never were that person's.
+
+Condition 4 is the one exception to two rules, and only for a list that comes with a valid take-over statement: its signer needn't hold `members` on the list before (2.4), and `standIn` goes to `none` although only `members` may change it (`checkPolicyChange`).
+
+A list names the version of its key and not the key, so one list can be signed under two new keys and both take-overs hold. It is decided as between two successions from one key: the person's mark at that version chooses, and without one the family's lists are refused. No device ever goes by an order, so no two end on different keys.
+
+What comes after a take-over is tied to its list or a later one. After a succession the next one may be tied to the same list, since the key between them may have signed none. The key of a take-over always signed list `n+1`, so a succession out of it that is tied to list `n` is ignored.
+
+**Making one** (`groupTakeover`, Rust `takeover_body`) gives the statement, the list and the new family key sealed to everybody who manages the family on that list, the stand-in included. Before anything is given back, it is taken on the device as every other member's app will take it, and the list and the family key it was made on still have to be the ones the device holds.
+
+- Each seal goes only to the ML-KEM key that the holder's entry names. The app gives everybody else's, an earlier identity's too; the stand-in's own is taken from their open identity. With one missing or another in its place, nothing is made.
+- Whoever has left, though the list still names them, gets no seal. The app says who that is.
+- It is made with the stand-in's present keys. One whose entry names their earlier keys signs with those. Signed links have to lead from them to the present ones, which go into the entry.
+- The new family key is an ML-DSA-87 one when the stand-in has version 3 keys, or when the family's was one already.
+- The app holds nothing back for later: the stand-in's own seal brings them the key once the call has landed.
+
+A take-over statement without its list is ignored. A succession signed by a manager and tied to the same list goes first. A manager's own next list that was never answered is no mark, so it raises no warning either: their app reads the family's list and says that the change has to be made again. The person's marks are compared as for any other list, so a device that knows another family key at that version raises the warning.
+
+The new key is sealed to everybody who holds `members` on list `n+1` and is still in the family, the absent managers too.
+
+**Why not seal the family's key to them and let the server keep it back?**
+
+- The server's early release would be no easier to notice. It would be the same trust, with a secret lying about besides.
+- Every app that replaces the family's key would have to seal it to the stand-in again. One that forgot would leave a stand-in who can't take over, and nobody would know until the day it is needed. Here there is nothing that can go stale: whoever is on the list as the stand-in can do it.
+- Somebody no longer the stand-in may keep the key they were given. Here they never had one.
+
+#### What the 30 days rest on
+
+**On the server's word.** No device can prove how much time has passed, or that a manager didn't open HushOS. So:
+
+- **The server alone can't do it.** It holds no keys that a list names, as long as the stand-in's entry has their real ones. If the server put in keys of its own when that person was let in unchecked (3.2), it can also take over as them. With those keys it already reads the family's folders.
+- **The stand-in alone can't do it early.** An honest server refuses the call.
+- **The two together can do it at once.** Every device that is given the list then takes it, and nothing marks it as early.
+
+What such a pair gains is small beside what it already has: a stand-in opens every family folder today, and can copy it out. New is that they can invite, remove and change who manages. It leaves a trace: whoever accepts any later list has accepted the one on which Sam took over, and the app shows it. The server can still hold the new lists back from a device, or stop serving a member who has been removed, as with any list (2.4). So it isn't certain that everybody finds out, or when.
+
+Looked at and left out:
+
+- **A delay each member's device checks by its own clock.** A phone that was off for a month hasn't seen the start. If it refused, an honest take-over would split the family. If it only showed a note, it would do so falsely.
+- **A signed sign of life from the managers' devices.** The server can hold it back, and then it looks like absence. It would also tell every member when a manager last opened the app.
+- **A notice that must have reached a manager's device.** The case this is for is a device that is never switched on again.
+
+The other members are the better check: they are told at the start, and they know whether Maya is alive.
+
+#### Asking, waiting, taking over
+
+| Step          | What happens                                                                                                                                                                                                                                                                                         |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Ask**       | The stand-in asks. The server notes the time and tells people (below). One runs at a time for a family, and the next can start 30 days after the last one did                                                                                                                                        |
+| **Wait**      | 30 days from the asking. Nothing on the list changes                                                                                                                                                                                                                                                 |
+| **Stop**      | A manager opens HushOS, the stand-in takes it back, or a list no longer names them. Leaving, removal, a suspended account and a deleted one end it too                                                                                                                                               |
+| **Take over** | From day 30 the stand-in's device can send the call, as long as nothing has stopped it. The server checks all of it again under the family's lock: still the stand-in on the newest list, still an active member, still running, the time past. Stopping takes the same lock, so one of the two wins |
+
+- **The 30 days are fixed,** in the server's code. A family that could choose would need the choice explained, and a short one is a tool in a quarrel.
+- **They run from the asking,** not from when a manager was last seen. The managers are told on the first day and have the whole time, and the server has to work out nothing about anybody's past.
+- **Somebody who left while no manager was there** is still active on the list. A take-over doesn't wait for that (`left-due`), since it could never be done. Marking them `left` with new folder keys is the new manager's next list, as after any departure.
+- **Folder keys that somebody is still owed** don't hold it up either.
+- **At most 99 managers.** One call carries 100 seals (`MAX_SEALS_PER_CALL`), one of them for the stand-in. The server refuses a list that names a stand-in beside more managers than that. Only a very large self-hosted group could reach it.
+
+**What counts as opening HushOS.** A manager's app is in front and unlocked, or a browser tab is loaded and unlocked, or brought back to the front. The app asks for its families then anyway. If the answer says that a take-over is running, it says "I'm here" and that stops it. The manager doesn't have to find or press anything.
+
+- **Not counted:** syncing in the background, photo backup, fetching a notice, the Files app and the Finder, a tab left open. A phone that lies charging in a drawer would otherwise stop it for ever.
+- **A manager who can no longer sign doesn't stop it.** Whoever started over, and holds none of the keys their entry names, can't manage the family any more, though the list still calls them a manager. Their app says nothing and shows them that a take-over is running. Otherwise the stand-in couldn't help in the case of 2.4 unless that person stayed away for 30 days. Afterwards the new manager lets them back in.
+- **An app too old to say it** counts with any request it makes. A mistake then favours the manager.
+- **What the server learns is one thing:** that a manager opened HushOS while a take-over was running. It keeps no new date otherwise. The row goes with the end, except when it began, for 30 days, for the limit above.
+
+#### Afterwards
+
+- **The absent managers stay managers.** Taking over adds one and takes nobody away. So Maya, back a day later, finds Sam managing beside her and can change that.
+- **If their phone may be in somebody else's hands,** the new manager takes the role from them with what there is: "Stop them managing the family" or "Remove from family". Both replace the family's key as they do today. This isn't done by itself: the server's word that somebody is gone would then be enough to put them out.
+- **Back in the middle:** opening the app stops it. Both are told.
+- **The new manager can name a stand-in,** and the app suggests it again.
+
+| The stand-in…                                                           | Then                                                                                                                                     |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| leaves, is removed or deletes their account                             | They can't ask any more. The next list says `none`. If no manager is there to write one, the family is where it is today                 |
+| replaces their keys, or upgrades to version 3, while a manager is there | Nothing to do. A manager's device takes the new keys into the list, as for everybody                                                     |
+| does so while nobody manages                                            | They sign with the earlier key, which stays with the account, and put their new keys into the same list, as a manager does (`signerFor`) |
+| is still on version 2                                                   | They can take over. The new family key has the size their keys allow, and never less than the one before                                 |
+| starts over with new keys and no chain from the old ones                | They can't take over: the key the list names is gone                                                                                     |
+| is suspended                                                            | They can't ask while they are                                                                                                            |
+
+#### Who is told
+
+| When                    | Who                                                | How                             | What it says                                                         |
+| ----------------------- | -------------------------------------------------- | ------------------------------- | -------------------------------------------------------------------- |
+| Named                   | The stand-in                                       | Push, app                       | You're the stand-in for Walker.                                      |
+| Asked                   | Everybody who manages                              | Mail, push. Can't be turned off | Sam asked to take over Walker. Open HushOS by 27 January to stop it. |
+| Asked                   | The stand-in, on every device                      | Mail, push. Can't be turned off | You asked to take over Walker.                                       |
+| Asked                   | Everybody else in the family                       | Push, app                       | Sam asked to take over Walker.                                       |
+| 7 days and 1 day before | Everybody who manages                              | Mail, push. Can't be turned off | The same, with the date                                              |
+| Stopped                 | The stand-in, and the manager whose opening did it | Push, app                       | Sam's takeover was stopped.                                          |
+| Day 30                  | The stand-in                                       | Mail, push                      | You can take over Walker now.                                        |
+| Taken over              | Everybody in the family. Managers by mail too      | Push, app                       | Sam now manages Walker.                                              |
+
+- The mail to the stand-in is what a thief with their phone can't hide.
+- The mail has a button that opens HushOS and none that stops it. Somebody who only reads the mailbox isn't the manager.
+- "Stopped" doesn't say who opened the app or when. Where there is one manager, the stand-in can tell all the same.
+- **While it runs,** the family page says so in the stand-in's own row: "Takes over on 27 January". Every member sees that. There is no banner.
+
+#### Two or more managers
+
+One of them who opens HushOS is enough to stop it, so the stand-in only matters when all are gone. It is offered to such families in the same menu, and nobody is reminded of it.
+
+#### The plan
+
+Taking over gives `members` and not `billing`.
+
+- **The absent person's plan goes on being charged** to them, and only they can change it (3.5). When a renewal can no longer be paid, the plan ends and the pool with it.
+- **A payer can't be removed** while their plan renews. The new manager can stop them managing, but not put them out.
+- **The new manager can make themselves an organizer** and start a plan once the old one has ended.
+
+Handing over a live plan is a piece of its own and isn't solved here.
+
+#### Supervised members and companies
+
+- **Guardians are another matter.** A guardian opens one child's account (2.9). A take-over gives no `guardian` role and no seal of a child's root. A child account can't be the stand-in: the apps don't offer it and the server refuses it.
+- **`recovery` in a company is another matter too.** It opens files when nobody else can. It doesn't sign lists.
+- **A company will need this one as well:** no administrator left who can sign. It takes the same take-over statement and the same checks, with a policy of its own that says who may use it (several people, or two together). `standIn` stays what it is, since a policy's meaning is fixed once. That is why the statement names neither a family nor a stand-in.
+
+#### Apps already released
+
+|                                                       | 1.16.0 (and every app with format 3)                                                                                             |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| **A list that names a stand-in**                      | Accepted. The policy is one it doesn't know: it carries it along unchanged and says "Update HushOS to change these settings."    |
+| **A list it writes itself** that removes the stand-in | It leaves the name in. The server refuses it, and nothing is stored                                                              |
+| **A take-over**                                       | Refused, and every list after it. The family reads "Couldn't check" until the app is updated. Nothing kept on the device is lost |
+
+`GROUP_WRITE_CLIENT_MINIMUMS` at 2.0.0 is enough for the first two, since it holds back who writes. **It isn't enough for the third:** it doesn't hold back who reads. The lowest versions for everything, which come with version 3 identities (`docs/identity-v3-design.md` 8), do. So the server takes neither a name nor a take-over until that step, and it is the same switch. **The order:** `GROUP_WRITE_CLIENT_MINIMUMS` is at 2.0.0 before the switch, never after it. An app from before 2.0 that removes the person who is named carries the name on, and its list is refused; with the setting in place it is told to update before it makes one. Two versions of the web app can carry the same release number, so an old browser tab passes that. Every tab sends its family-write number with each request. It is 4 for an app that knows both, and the route that serves the lists asks for it too, once a family's lists hold a take-over. An older tab is then told to update, where it would have said "Couldn't check".
+
+**In the first app of that step,** or this has to wait for the next time old apps are turned away:
+
+- the policy, its rules and the clearing by `nextRoster`;
+- checking the take-over statement and its list, in both cores;
+- saying "I'm here". Without it, somebody could lose their say over the family although they open the app daily.
+
+Naming, asking and taking over can come in any later version.
+
+#### Suggesting a second manager
+
+- **When the first person besides the creator has been let in,** and not as a manager, the notice that says so carries one button: "Sam is in Walker" · "Let them manage". It leads to the question that the member menu asks today, and goes away by itself.
+- **While one person manages and there is no stand-in,** one grey line stands under the members, where the places are said: "Only you manage this family." Only that person sees it. It goes once there is a second manager or a stand-in.
+- **The member menu** has "Let them manage the family" as today, and below it "Make them the stand-in". The stand-in's row carries the badge "Stand-in".
+- **"Make them the organizer"** is offered to every manager, for others and for themselves. The server and the core have always allowed it. A manager who isn't the organizer adds one and takes the role from nobody, and the question says who goes on paying.
+
+The same words and places on the web, the iPhone and Android.
+
+#### What remains
+
+- The server and the stand-in together can skip the 30 days (above).
+- **A stand-in whom a manager has cleared** is like a removed manager (2.4): together with the server they can make a list on top of the last one that named them. Only a device the server keeps at that list, or one with no mark, takes it. Every other device raises the warning or refuses it.
+- **A manager who started over** can't stop a take-over, only speak to the stand-in. They couldn't manage the family before it either.
+- **Whoever holds a manager's unlocked phone** can stop a take-over by opening HushOS, each time.
+- **Thirty days in hospital are thirty days.** Somebody away that long and without their mail can come back to a second manager, and that one can have removed them. They keep their own files.
+- **A manager who uses HushOS only in the background,** for photo backup or in the Finder, counts as away and has the mails.
+- **A stolen, unlocked phone of the stand-in** can ask and, after 30 days, take over. The mails and pushes go to the stand-in and to every manager all that time.
+- **Pressure** on a manager to name somebody, or on a stand-in to ask, isn't something this prevents. A manager can already be pressed into sharing the role at once.
+- **A stand-in who is gone too** leaves the family as it is today. There is one and not two, since a second would have to be explained to everybody for a case the second manager already covers.
+- **It helps only if somebody was named before.** Nothing can be done for a family that has already lost its only manager.
+
 ## 4. API contract
 
 - Base64url without padding everywhere.
@@ -2077,4 +2285,5 @@ What is not done, and what it costs, follows. Server-side detail is in `docs/gro
 - **Areas cannot be deleted (flag F11).** There is no retirement row, so area deletion cannot ship yet.
 - **Rosters do not commit to an area root's key (flag F14).** A server can roll an area root back to an earlier key at the same area key version without any check seeing it.
 - **A master-key rotation loses unsent family changes on the rotating device.** Its sealed family records are dropped and accepted again, not re-sealed.
+- **A family whose only manager is gone can never have another.** A second manager is the only help there is today; a stand-in is designed (3.7), not built.
 - **Hostile guardians are out of scope beyond the re-key and the 7-day hold.** Child accounts are not built (2.9, 3.6). When they are, a guardian holding a device or the mailbox can still cancel each conversion (threat model 3.7).

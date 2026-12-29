@@ -45,7 +45,7 @@ public final class AppLock: @unchecked Sendable {
         alone: { body in try? await SessionLock.hold(patience: .seconds(5)) { _ in body() } }, after: { LockAfterChoice.load() },
         letGo: {
             Vault.lockCurrent()
-            SessionChange.closeLastSession()
+            SessionChange.closeLastSession(locked: true)
             KeptLists.letGo()
             ArchiveSessions.closeAll()
             TemporaryCopies.dropCached()

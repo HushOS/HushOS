@@ -199,6 +199,12 @@ public actor Vault {
      * listing): a share never refills one. This session's own, never another account's or session's.
      */
     var letGoWorkspaces: Set<String> = []
+    /* The process's, whichever vault found the end: an editor that waits out a lock comes back under the next one. */
+    public nonisolated var familyEnds: FamilyEnds { copySession.account.familyEnds }
+    /* Whether the family of this folder ended since `count` (`FamilyEnds.count`). */
+    public nonisolated func familyEnded(_ workspaceId: String, since count: Int) -> Bool { familyEnds.ended(workspaceId, of: session.userId, since: count) }
+    /* How often this vault let go of each, whether or not the mirror took it: half of `FolderStanding`. */
+    var letGoCounts: [String: Int] = [:]
     /* Rows this vault let go of with their workspace (a proof, a forget), for the screens to drop with their pictures. */
     var evictedRows: Set<String> = []
     /* What was let go of since the last call: the screens drop those rows and their thumbnails. */
@@ -468,8 +474,8 @@ public actor Vault {
     var areaMemory: Mirror?
     /* Opens the mirror's file, whether or not it opened as this vault was made; nil where the phone has no place for one. */
     var mirrorOnDisk: (@Sendable () -> Mirror?)?
-    /* The mirror's file opened since, where it didn't as this vault was made: for the photo notes alone (`owedMirror`). */
-    var owedNotes: Mirror?
+    /* The mirror's file opened since, where it didn't as this vault was made: for what `diskMirror` answers alone. */
+    var laterMirror: Mirror?
     /* Each family's last check that ended accepted (`familyChecked`), and what one under way began with (`familyChecking`). */
     var familyChecks: [String: AcceptedCheck] = [:]
     var checksBegun: [String: [String: Int]] = [:]
@@ -1201,7 +1207,7 @@ public actor Vault {
         let key: Data
         if family {
             // A family shown differently or refused since: the ledger holds its keys back until it is accepted again.
-            key = try areaLedger.openListedNode(workspaceId: node.workspaceId, node: node.servedKey())
+            key = try openByLedger(node)
         } else {
             let ctx = NodeKeyContext(
                 workspaceId: node.workspaceId, nodeId: node.id, parentId: node.parentId ?? node.workspaceId,
@@ -1406,8 +1412,9 @@ public actor Vault {
             // with nothing awaited since), and never answered as the ledger's.
             if fromShare { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
             // A write's answer is kept as the ledger's only under the key the ledger holds for it now: one sealed under a share's
-            // or this account's key while its folder was proven a family's isn't kept (the ledger opens it when listed).
-            guard areaLedger.nodeKey(workspaceId: node.workspaceId, nodeId: node.id)?.key == key else {
+            // or this account's key while its folder was proven a family's isn't kept (the ledger opens it when listed). Nor is one
+            // whose folder was let go of since the write began, though the ledger may hold its keys still.
+            guard writeStands(node.workspaceId), areaLedger.nodeKey(workspaceId: node.workspaceId, nodeId: node.id)?.key == key else {
                 return Opened(node: node, metadata: metadata, nodeKey: key)
             }
             ledgerOpened.insert(node.ref)

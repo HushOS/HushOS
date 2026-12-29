@@ -1053,8 +1053,9 @@ struct RemoveMethodSheet: View {
                 FormProblem(text: error)
                 Section {
                     Button { submit() } label: {
-                        Text(action).font(.body.weight(.semibold))
-                            .foregroundStyle(pending ? Theme.offInk : Alpine.onFill).frame(maxWidth: .infinity, minHeight: Theme.control)
+                        Text(action)
+                            .foregroundStyle(pending ? Theme.offInk : Alpine.onFill).frame(maxWidth: .infinity)
+                            .capsuleLabel(Theme.control)
                             .background(pending ? Theme.quiet : Alpine.dangerFill, in: Capsule())
                     }
                     .buttonStyle(.plain).disabled(pending)

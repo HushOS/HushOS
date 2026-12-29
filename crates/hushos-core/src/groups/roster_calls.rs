@@ -40,7 +40,8 @@ use crate::groups::area_ledger::{
     area_write_version_of, AreaLedger, CallState, HeldArea, NOT_THIS_ACCOUNT, NO_ACCOUNT, NO_CHAIN,
 };
 use crate::groups::group_trust::{
-    accept_rosters, fold_in_entry, roster_entry_new, roster_next, AcceptedRosters, OwnIdentities, RosterChain,
+    accept_rosters, fold_in_entry, roster_after, roster_entry_new, AcceptedRosters, OwnIdentities,
+    RosterChain,
 };
 use crate::groups::groups::{
     area_grant_seal, group_key_open, group_key_seal, group_public_key_of, group_succession_sign,
@@ -53,7 +54,7 @@ use crate::groups::invitation::{
 };
 use crate::groups::join::{admitted_at, code_at};
 use crate::groups::ledger_settings::ContactPin;
-use crate::groups::policies::{changed_policies, next_policies};
+use crate::groups::policies::{changed_policies, next_policies, stand_in_of};
 use crate::primitives::bytes::{decode, encode, random};
 use crate::primitives::canonical::uuid;
 use crate::primitives::error::{input, CoreError, CoreResult};
@@ -98,6 +99,8 @@ const KEY_NOT_TAKEN: &str = "The family’s new key would not be taken.";
 const SUCCESSION_WITH_IT: &str = "The family’s key must be replaced in the same change.";
 const STALE_ENTRY: &str =
     "Your entry on the family’s member list is not your current keys. Fold in your new keys first.";
+const NOT_THE_STAND_IN: &str = "You aren’t the stand-in for this family.";
+const NOT_THE_LISTED_KEYS: &str = "The family’s member list names other keys of yours.";
 const EARLIER_KEYS_NEEDED: &str = "Your earlier keys are needed to sign this. Unlock again and retry.";
 /* The worker's words for RosterCall::OpenKeyFirst, where there is no other answer to give. */
 const NO_SEED: &str = "Open the family’s key first.";
@@ -829,6 +832,15 @@ fn new_outbox_id() -> String {
     format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
 }
 
+/* Whether `served` are this account's keys now: none of the identities the app knows of it is newer. */
+fn is_present(me: &OwnIdentities, served: &ServedKeys) -> bool {
+    me.identities.iter().max_by_key(|keys| keys.key_version).is_none_or(|newest| {
+        newest.key_version < served.key_version
+            || (newest.key_version == served.key_version
+                && newest.ml_dsa_public_key == served.ml_dsa_public_key)
+    })
+}
+
 impl AreaLedger {
     /*
      * The identity of this account that `entry` names, opened from the ones before: only for the
@@ -891,14 +903,7 @@ impl AreaLedger {
         // An upgrade keeps the signing key, so it no longer tells this account's keys now from those before it: never back
         // from the newest one opened here, but for the ones the list still names, under which a member's own word counts.
         let listed = !manager && entry_names(mine, &served);
-        let newest = me.identities.iter().max_by_key(|keys| keys.key_version);
-        if !listed
-            && newest.is_some_and(|keys| {
-                keys.key_version > served.key_version
-                    || (keys.key_version == served.key_version
-                        && keys.ml_dsa_public_key != served.ml_dsa_public_key)
-            })
-        {
+        if !listed && !is_present(&me, &served) {
             return Err(input(OPEN_IDENTITY));
         }
         let keys = own_identity_open(account.user_id.clone(), root.to_vec(), identity)
@@ -958,6 +963,8 @@ impl AreaLedger {
         // reaches is answered. Whoever goes (`gone`) gets no keys, so theirs are never judged.
         // `continued`: whom Continue lets back in though no link does; every family folder rotates then.
         let mut let_back_in = false;
+        /* The stand-in is let back in under keys nothing vouches for: nobody is named any more. */
+        let mut drop_stand_in = false;
         let mut all_new = false;
         let mut take_keys = |members: &mut Vec<RosterMember>,
                              served: Vec<MemberKeys>,
@@ -988,6 +995,11 @@ impl AreaLedger {
                         Some(pin.kem_public_key_hash.clone()),
                         pin.fingerprint.clone(),
                     );
+                    // Nor do they stay the stand-in over keys nobody compared: a manager names them
+                    // again (docs/groups-design.md 3.7).
+                    if !checked && stand_in_of(&chain.roster) == Some(user_id.as_str()) {
+                        drop_stand_in = true;
+                    }
                     let roles = entry
                         .roles
                         .into_iter()
@@ -1193,8 +1205,8 @@ impl AreaLedger {
                 root_key: Some(at.root.to_vec()),
             })
             .collect();
-        let roster = roster_next(
-            Arc::clone(&chain),
+        let roster = roster_after(
+            &chain,
             members,
             me_id.clone(),
             (!area_keys.is_empty()).then_some(area_keys),
@@ -1203,6 +1215,7 @@ impl AreaLedger {
             // format 2 family up (asking for 2 then would be refused as a downgrade).
             Some(ROSTER_FORMAT.max(chain.roster.format).max(if policies.is_some() { 3 } else { 0 })),
             policies,
+            drop_stand_in,
         )?;
         // Signed with the keys the entry before names: the open identity's, or for the roster that
         // takes this account's own new keys, the ones it had when the entry was made (the worker's signerFor).
@@ -1381,6 +1394,7 @@ impl AreaLedger {
                     self_grant,
                     &keys.signing_seed,
                     &mut replaced,
+                    |read| self.links_seen(workspace_id, read),
                     RootCarry {
                         chain: &staged,
                         granter_user_id: &me_id,
@@ -1490,9 +1504,7 @@ impl AreaLedger {
             }
         });
         // Under the lock: the session and the committed chain this was built on, or nothing is kept.
-        let Some((user_id, store_key)) =
-            self.call_still_holds(group_id, state.generation, &chain.roster_digest)?
-        else {
+        let Some((user_id, store_key)) = self.call_still_holds(group_id, state.generation, &chain)? else {
             return Ok(RosterCall::SyncFirst);
         };
         let outbox_id = new_outbox_id();
@@ -2129,7 +2141,7 @@ impl AreaLedger {
                 None => by_area.push((owed.workspace_id.clone(), vec![grant])),
             }
         }
-        if self.call_still_holds(&group_id, state.generation, &chain.roster_digest)?.is_none() {
+        if self.call_still_holds(&group_id, state.generation, &chain)?.is_none() {
             return Ok(GrantsCall::SyncFirst);
         }
         let requests = by_area
@@ -2259,6 +2271,7 @@ thread_local! {
 
 pub(crate) mod larger_key;
 mod removal;
+mod takeover;
 pub use removal::*;
 
 #[cfg(test)]

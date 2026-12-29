@@ -13,6 +13,7 @@ import {
     walk,
     type Tx,
 } from './drive';
+import { clock, newVersion } from './earlier-versions';
 import { inFrozen } from './kept';
 import { isPastKey } from './history';
 import { checkRecords, keepSignatures, type RequestHalves } from './record-signatures';
@@ -120,6 +121,7 @@ export async function restoreAsNew(input: RestoreInput) {
                 nodeId: fileVersions.nodeId,
                 status: fileVersions.status,
                 supersededAt: fileVersions.supersededAt,
+                readyAt: fileVersions.readyAt,
                 writtenBy: fileVersions.writtenBy,
                 writerLink: fileVersions.writerLink,
                 objectId: driveObjects.id,
@@ -152,7 +154,7 @@ export async function restoreAsNew(input: RestoreInput) {
             (await overclaims(tx, { version: signed }, { nodeId, versionId: input.fromVersionId }))
         )
             return { status: 'bad-signature' as const };
-        const now = new Date();
+        const now = await clock(tx);
         const [signature] = await keepSignatures(tx, [signed]);
         const [made] = await tx
             .insert(fileVersions)
@@ -171,6 +173,10 @@ export async function restoreAsNew(input: RestoreInput) {
                 writerLink: from.writerLink,
                 status: 'ready',
                 readyAt: now,
+                ...newVersion(),
+                restoredFrom: input.fromVersionId,
+                restoredFromAt: from.readyAt,
+                restoredBy: userId,
             })
             .onConflictDoNothing()
             .returning({ id: fileVersions.id });
@@ -182,6 +188,8 @@ export async function restoreAsNew(input: RestoreInput) {
             displacedId: presentId,
             versionId: version.id,
             at: now,
+            saver: { userId },
+            restoredFrom: input.fromVersionId,
         });
         await tx
             .update(driveNodes)

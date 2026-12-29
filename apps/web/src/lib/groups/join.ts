@@ -12,6 +12,7 @@ import {
     keepGuard,
     syncGroup,
     syncLocked,
+    tell,
     type DraftsBefore,
     type SyncResult,
 } from './sync';
@@ -170,7 +171,7 @@ async function joinNow(ctx: GroupContext, groupId: string): Promise<JoinOutcome>
                     // Active on route 2 but not on the member list it serves yet: still waiting.
                     return { status: 'waiting' };
                 case 'fork':
-                    await forked(ctx, groupId);
+                    await forked(ctx, groupId, { status: 'fork', fork: joined.fork }, began);
                     return { status: 'fork', fork: joined.fork };
                 case 'first-use':
                     // Kept before acceptance: a reload between the two finishes from here.
@@ -185,12 +186,19 @@ async function joinNow(ctx: GroupContext, groupId: string): Promise<JoinOutcome>
             }
         }
     };
-    return ctx.lock(groupId, () =>
-        join().catch(async (error: unknown) => {
-            if (isNotMember(error)) await endFound(ctx, groupId, { membership: 'removed' });
+    const session = ctx.session?.();
+    return ctx.lock(groupId, async () => {
+        try {
+            const outcome = await join();
+            // A check like any other: a family that had ended here before opens again (sync.ts tell).
+            if (outcome.status === 'joined') tell(ctx, groupId, outcome.sync, session);
+            return outcome;
+        } catch (error) {
+            const part = { membership: 'removed' } as const;
+            if (isNotMember(error)) await endFound(ctx, groupId, part, undefined, session);
             throw error;
-        }),
-    );
+        }
+    });
 }
 
 async function acceptJoin(
@@ -214,7 +222,7 @@ async function acceptJoin(
         case 'not-admitted':
             return { status: 'waiting' };
         case 'fork':
-            await forked(ctx, groupId);
+            await forked(ctx, groupId, { status: 'fork', fork: result.fork }, began);
             return { status: 'fork', fork: result.fork };
         case 'accepted':
             break;
@@ -263,7 +271,7 @@ async function joinOnFirstUseLocked(
     });
     if (joined.status === 'not-admitted') return { status: 'waiting' };
     if (joined.status === 'fork') {
-        await forked(ctx, groupId);
+        await forked(ctx, groupId, { status: 'fork', fork: joined.fork }, began);
         return { status: 'fork', fork: joined.fork };
     }
     if (joined.status === 'record-unreadable') {

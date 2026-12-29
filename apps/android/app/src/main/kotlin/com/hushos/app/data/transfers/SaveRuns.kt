@@ -1254,9 +1254,9 @@ class SaveRun private constructor(
 
     /* A completion is about to be sent; once the run stopped it is not sent (the vault aborts the upload). */
     /*
-     * Whether whoever started the run is still there to take its results (the text editor's session): asked right before
-     * each completion is sent, so nothing lands once it has gone. A coroutine's cancel can't stop a blocking upload; this
-     * stops its completion, and the run's stop aborts it.
+     * Whether whoever started the run is still there to take its results (the text editor's session), and may still save
+     * them: asked right before each upload begins, once its room is reserved and before its completion is sent, so no byte goes
+     * and nothing lands once it says no. A coroutine's cancel can't stop a blocking upload; this does, and the run's stop aborts it.
      */
     @Volatile private var holds: () -> Boolean = { true }
 
@@ -1464,8 +1464,12 @@ class SaveRun private constructor(
                 val onBegun: (Vault.BegunIds) -> Unit = { ids ->
                     started = ids
                     noteBegun(ids, folder.id, tracked, version)
+                    // And whether they may still go, once more: the write's turn and the reservation may have taken a while.
+                    if (!holds()) throw IllegalStateException("This was closed before the save finished.")
                 }
                 val onCompleting: (String) -> Unit = { uploadId -> completingNow(uploadId) }
+                // Before any byte goes, each time: a key change waited out since may have taken a while.
+                if (!holds()) throw IllegalStateException("This was closed before the save finished.")
                 val landed = when (body) {
                     is Body.Bytes -> writer.uploadResult(body.bytes, name, mime, folderNow, replacing, startedFrom, copy, attributes, thumbnail,
                         onBegun = onBegun, onCompleting = onCompleting, editSession = session)

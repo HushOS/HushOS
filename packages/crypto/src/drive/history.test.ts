@@ -7,6 +7,7 @@ import {
     checkedHistoryListV2,
     historyKeyId,
     historyListBy,
+    listSignerOf,
     isListed,
     listSignature,
     listedVersion,
@@ -199,6 +200,26 @@ test('nothing is said against a list of version 2 where only Ed25519 keys are at
     const { stored } = cases.listSignatures.find(({ is }) => is === 2)!;
     expect(await by(decode(stored))).toBe('unchecked');
     expect(await by(new Uint8Array(64))).toBeNull();
+});
+
+test('a list of version 1 holds under no key of its signer’s that never signed one', async () => {
+    const { list, listed, signature, signingPublicKey, digest } = cases.lists[0]!;
+    const [key, other] = [decode(signingPublicKey), new Uint8Array(32).fill(9)];
+    const by = async (known: Parameters<typeof listSignerOf>[0], linksLoaded = true) => {
+        const signer = listSignerOf(known, linksLoaded);
+        const held = await historyListBy(listOf(list), listedOf(listed), decode(signature), signer);
+        return held instanceof Uint8Array ? encode(held) : held;
+    };
+    for (const [current, retired] of [
+        [key, []],
+        [other, [key]],
+    ] as [Uint8Array, Uint8Array[]][]) {
+        expect(await by({ current, retired })).toBe(digest);
+        expect(await by({ current, retired, onlyVersion2: [other] })).toBe(digest);
+        expect(await by({ current, retired, onlyVersion2: [key] })).toBeNull();
+        // An earlier key of theirs may be missing: nothing is said against it.
+        expect(await by({ current, retired, onlyVersion2: [key] }, false)).toBe('unchecked');
+    }
 });
 
 test('a list is checked as it was handed over, whatever its caller does with it meanwhile', async () => {

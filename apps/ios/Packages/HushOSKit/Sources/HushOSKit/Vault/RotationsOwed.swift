@@ -182,6 +182,12 @@ public struct TrueUntil: Sendable, Equatable {
     public let item: String
     public let over: String?
 
+    /* `item`: a name for what makes it untrue, withdrawn with nothing in its place. */
+    public init(_ item: String) {
+        self.item = item.lowercased()
+        over = nil
+    }
+
     init(_ stopped: Stopped, item: String, name: String) {
         self.item = item.lowercased()
         over = stopped == .earlier ? nil : stopped.over(name) + "."

@@ -263,20 +263,26 @@ final class DriveStore {
      * workspace: the share that let this person edit it, as the last listing that answered has it; once that ended,
      * what is unsaved stays and saves stop. Only a loss empties the text; a refresh that couldn't tell keeps it.
      */
-    func editAccess(_ work: EditorWork) -> EditAccess {
+    func editAccess(_ work: EditorWork, saving: Bool = false) -> EditAccess {
         // A draft still offered is unsaved text too.
         // And one that came back after the app lock and is still being read.
         let comes = resumeEditor.map { $0.ref == work.target.ref && $0.unsaved } ?? false
-        return editAccess(file: work.target, grant: work.grant, unsaved: comes || work.state.map { $0.edited || $0.draft != nil } ?? false)
+        return editAccess(file: work.target, grant: work.grant, unsaved: comes || work.state.map { $0.edited || $0.draft != nil } ?? false, ends: work.ends, saving: saving)
     }
 
     /* The same for the image editor's held work. */
-    func imageAccess(_ work: ImageEditorWork) -> EditAccess {
-        editAccess(file: work.target, grant: work.grant, unsaved: work.state?.unsaved ?? false)
+    func imageAccess(_ work: ImageEditorWork, saving: Bool = false) -> EditAccess {
+        editAccess(file: work.target, grant: work.grant, unsaved: work.state?.unsaved ?? false, ends: work.ends, saving: saving)
     }
 
-    func editAccess(file: Opened, grant: String?, unsaved: Bool) -> EditAccess {
-        if isFamily(file) { return .family(removed: familyRemoved(file), write: familyWrite(workspace: file.node.workspaceId)) }
+    /* `ends`: as the editor opened (`FamilyEnds.count`). `saving`: a save that is on its way asks. */
+    func editAccess(file: Opened, grant: String?, unsaved: Bool, ends: Int, saving: Bool = false) -> EditAccess {
+        if isFamily(file) {
+            let workspace = file.node.workspaceId
+            let (removed, stands) = (vault.familyEnded(workspace, since: ends), familyStands(workspace: workspace))
+            if saving { return .familyWhileSaving(removed: removed, accepted: stands, write: familyArea(workspace: workspace)?.write) }
+            return .family(removed: removed, write: stands ? familyWrite(workspace: workspace) : nil)
+        }
         guard let own = myWorkspace else { return .uncertain }
         if own.lowercased() == file.node.workspaceId.lowercased() { return .allowed }
         let listing = sharesListed ? mounts.map { EditAccess.Grant(id: $0.share.id, role: $0.share.role, opened: $0.root != nil) } : nil
@@ -303,6 +309,11 @@ final class DriveStore {
         return nil
     }
 
+    /* Nothing said yet whether the open editor's file may be changed: its family's first check is still on its way. */
+    func accessAwaited(_ file: Opened) -> Bool {
+        isFamily(file) && familyAreaGroups[file.node.workspaceId.lowercased()].flatMap { familyStates[$0] } == nil
+    }
+
     /* Access to the open editor's file couldn't be confirmed: asked again (its family's check, or the shares' listing). */
     func recheckEditorAccess(_ file: Opened) async {
         if let family = family(of: file) { await refreshFamily(family) } else { await refreshMounts() }
@@ -317,7 +328,7 @@ final class DriveStore {
      * A family's removal, or a share that ended with nothing unsaved: the held work goes now, on screen or parked, and an
      * editor on screen ends. Checked against the editing target itself, whichever page a viewer shows.
      */
-    private func checkEditorWork() {
+    func checkEditorWork() {
         if let (image, presented) = imageWork.check(access: { [unowned self] _, work in imageAccess(work) }) {
             image.box.forget()
             if presented { imageEditorAccessEnded += 1 } else { editorClosed() }
@@ -337,9 +348,7 @@ final class DriveStore {
      * the editor goes on instead of waiting for one that no longer exists.
      */
     func parkedEditorDropped(_ work: EditorWork) {
-        // Its family removed: its draft goes too, as nothing may offer that text in the file again. Let go for any other
-        // reason (a share that ended, another session), the draft stays: it may be the only copy of the text.
-        if editAccess(work) == .lost { dropFamilyDraft(of: work.target) }
+        // Its draft stays, as the only copy of the text may be there; its family's end took that already (`FamilySync.end`).
         work.box.forget()
         holdForEditor(nil)
         editorClosed()
@@ -349,28 +358,37 @@ final class DriveStore {
     private func pictureLost(_ work: ImageEditorWork) {
         let (vault, file) = (vault, work.target)
         work.state?.draft.drop { await vault.removePicture(of: file) }
-        dropFamilyDraft(of: file)
     }
 
-    /* The editor's draft of `file` (Editing 1c), deleted on this phone with the family it is in; any other file's stays. */
-    func dropFamilyDraft(of file: Opened) {
-        guard isFamily(file) else { return }
+    /* The image editor went before its picture was open. `taken`: what the lock left of it. */
+    func leftUnopened(_ taken: KeptEditor?) {
+        KeptEditor.left(&resumeEditor, taken, ended: familyEnded)
+    }
+
+    /* Its file's family ended since it opened (`FamilySync.end`), which alone takes unsaved changes: refused, or not checked for now, they stay and no save goes. */
+    func familyEnded(_ editor: KeptEditor) -> Bool { vault.familyEnded(editor.ref.workspaceId, since: editor.ends) }
+
+    /* A family ended, whoever found it: what was unsaved in its folders went with it (`FamilySync.end`), and here the editors go. */
+    func followEnds() {
+        KeptEditor.follow(&resumeEditor, ended: familyEnded)
+        KeptEditor.follow(&keptAtLock, ended: familyEnded)
+        if let said = keptSaid, familyEnded(said) { NoticeCenter.shared.settled("unsaved \(said.ref.nodeId)") }
+        checkEditorWork()
+    }
+
+    /* The last editor said to have its unsaved changes here. */
+    @ObservationIgnored private var keptSaid: KeptEditor?
+
+    /* An editor that doesn't open again now: `words` say that what it had unsaved comes back, while it is there and no longer; `otherwise`, that it isn't. */
+    func sayKept(_ editor: KeptEditor, _ words: String, otherwise: String? = nil) {
+        guard editor.unsaved else { return }
         let vault = vault
-        // In order after the editor's writes asked before it: none of them lands after this.
-        DraftLane.enqueue {
-            await vault.removeDraft(of: file)
-            _ = await vault.removePicture(of: file)
-        }
-    }
-
-    /* Its family removed, forked or refused (FileViewer's familyGone, for a file no viewer shows). */
-    func familyRemoved(_ item: Opened) -> Bool {
-        guard isFamily(item), let groupId = familyAreaGroups[item.node.workspaceId.lowercased()],
-              let state = familyStates[groupId] else { return false }
-        switch state {
-        case .accepted: return false
-        case .failed(let words): return words != FamilyWords.noAnswer
-        default: return true
+        Task {
+            let here = await DraftLane.read { await vault.holdsDraft(at: editor.ref, picture: editor.image) }
+            guard vault === self.vault else { return }
+            guard here, !familyEnded(editor) else { return otherwise.map { notify($0) } ?? () }
+            keptSaid = editor
+            NoticeCenter.shared.show(words, untilRead: true, trueUntil: TrueUntil("unsaved \(editor.ref.nodeId)"))
         }
     }
     var editorLeaveAsked = 0
@@ -542,6 +560,8 @@ final class DriveStore {
     @ObservationIgnored var familyCheckedAt: [String: Date] = [:]
     /* The session's family sync this store listens to (attachFamilies): detached when the session ends or is replaced. */
     @ObservationIgnored weak var listenedFamilies: FamilySync?
+    /* Moves as the sync's own answer to which families stand does (`FamilyStanding`), whatever the screens show of them. */
+    var familyStandings = 0
     /* What this session's repairs of a folder's list of shares left off, told to the manager whose device did it (attachFamilies). */
     @ObservationIgnored var sharesEndingListener: NSObjectProtocol?
     /*

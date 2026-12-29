@@ -99,6 +99,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "group_takeover"
+path = "fuzz_targets/group_takeover.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "roster_build"
 path = "fuzz_targets/roster_build.rs"
 test = false
@@ -164,6 +171,20 @@ bench = false
 [[bin]]
 name = "chunk"
 path = "fuzz_targets/chunk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "add_links_document"
+path = "fuzz_targets/add_links_document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "drop_details"
+path = "fuzz_targets/drop_details.rs"
 test = false
 doc = false
 bench = false

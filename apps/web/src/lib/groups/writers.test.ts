@@ -79,9 +79,14 @@ describe('family folder writers', () => {
         const pin = await v3Pin(SAM);
         const {
             writers: [sam],
-        } = await groupWriters(context([{ userId: SAM, identity: true }]), GROUP, {
-            [SAM]: pin,
-        });
+        } = await groupWriters(
+            context([{ userId: SAM, identity: true }]),
+            GROUP,
+            {
+                [SAM]: pin,
+            },
+            {},
+        );
         expect(sam!.pinned).not.toBeNull();
         expect(sam!.pinned!.trustedVia).toBeNull();
         expect(sam!.pinned).toEqual({
@@ -92,7 +97,38 @@ describe('family folder writers', () => {
             trustedVia: null,
         });
         // The personal keys go too, for records the member list does not speak for.
-        expect(sam!.personal).toEqual({ current: pin.signingPublicKey, retired: [] });
+        expect(sam!.personal).toEqual({
+            current: pin.signingPublicKey,
+            retired: [],
+            pin: {
+                keyVersion: pin.keyVersion ?? null,
+                encryptionPublicKey: pin.encryptionPublicKey,
+                signingPublicKey: pin.signingPublicKey,
+                mlDsaPublicKeyHash: pin.mlDsaPublicKeyHash,
+                replacedKeys: [],
+            },
+        });
+    });
+
+    test('what the pin and this device’s guard note of a member’s keys goes with them, and their keys statement', async () => {
+        const pin = await v3Pin(SAM);
+        const [first, second] = [key(), key()];
+        const noted = {
+            [SAM.toUpperCase()]: { current: key(), retired: [], onlyVersion2: [second] },
+            [ANA]: { current: key(), retired: [], onlyVersion2: [key()] },
+        };
+        const of = async (contacts: Record<string, Pin>) =>
+            (await groupWriters(context([{ userId: SAM, identity: true }]), GROUP, contacts, noted))
+                .writers;
+        const [sam, ...others] = await of({ [SAM]: { ...pin, onlyVersion2: [first] } });
+        expect(sam!.personal).toMatchObject({
+            current: pin.signingPublicKey,
+            onlyVersion2: [first, second],
+        });
+        expect(sam!.served).toMatchObject({ keysSignature: 'sig' });
+        // Nobody without a pin is made known by a note.
+        expect(others).toEqual([]);
+        expect((await of({}))[0]!.personal).toBeNull();
     });
 
     test('a server serving a member’s id in other letters never loses the pin that would raise a key conflict', async () => {
@@ -106,6 +142,7 @@ describe('family folder writers', () => {
                 context([{ userId: served, identity: true }]),
                 GROUP,
                 contacts,
+                {},
             );
             // One writer, carrying the pin and the personal keys, whichever side the case is on.
             expect(writers, served).toHaveLength(1);
@@ -126,6 +163,7 @@ describe('family folder writers', () => {
                 context([{ userId: SAM, identity: true }]),
                 GROUP,
                 contacts,
+                {},
             );
             expect(writers).toHaveLength(1);
             expect(writers[0]!.pinned).toMatchObject({
@@ -139,9 +177,14 @@ describe('family folder writers', () => {
     test('a pin taken on a family’s word keeps that family as its origin', async () => {
         const {
             writers: [sam],
-        } = await groupWriters(context([{ userId: SAM, identity: true }]), GROUP, {
-            [SAM]: await v3Pin(SAM, { trustedVia: GROUP }),
-        });
+        } = await groupWriters(
+            context([{ userId: SAM, identity: true }]),
+            GROUP,
+            {
+                [SAM]: await v3Pin(SAM, { trustedVia: GROUP }),
+            },
+            {},
+        );
         expect(sam!.pinned!.trustedVia).toBe(GROUP);
     });
 
@@ -149,9 +192,14 @@ describe('family folder writers', () => {
         const seen = { ...(await v3Pin(SAM)), fingerprint: '' };
         const {
             writers: [sam],
-        } = await groupWriters(context([{ userId: SAM, identity: true }]), GROUP, {
-            [SAM]: seen,
-        });
+        } = await groupWriters(
+            context([{ userId: SAM, identity: true }]),
+            GROUP,
+            {
+                [SAM]: seen,
+            },
+            {},
+        );
         expect(sam!.pinned).toEqual({
             keyVersion: seen.keyVersion,
             encryptionPublicKey: seen.encryptionPublicKey,
@@ -177,6 +225,7 @@ describe('family folder writers', () => {
             ]),
             GROUP,
             { [SAM]: older, [ANA]: forged },
+            {},
         );
         for (const writer of writers) {
             expect(writer.pinned, writer.userId).toBeNull();
@@ -192,6 +241,7 @@ describe('family folder writers', () => {
             {
                 [OUTSIDER]: outsider,
             },
+            {},
         );
         // An answer, though it names no keys: they are gone, and asking again brings nothing.
         expect(loaded).toBe(true);
@@ -204,11 +254,26 @@ describe('family folder writers', () => {
         // Only a member the server answered for is gone: someone outside the family, or one it left out, isn't.
         expect(other.gone).toBeFalsy();
         expect(other.pinned!.trustedVia).toBeNull();
-        expect(other.personal).toEqual({ current: outsider.signingPublicKey, retired: [] });
-        // Route 6 down: no member is served, so none of their keys can be vouched for or retired.
-        const { writers: down, loaded: answered } = await groupWriters(context([], true), GROUP, {
-            [SAM]: await v3Pin(SAM),
+        expect(other.personal).toEqual({
+            current: outsider.signingPublicKey,
+            retired: [],
+            pin: {
+                keyVersion: outsider.keyVersion ?? null,
+                encryptionPublicKey: outsider.encryptionPublicKey,
+                signingPublicKey: outsider.signingPublicKey,
+                mlDsaPublicKeyHash: outsider.mlDsaPublicKeyHash,
+                replacedKeys: [],
+            },
         });
+        // Route 6 down: no member is served, so none of their keys can be vouched for or retired.
+        const { writers: down, loaded: answered } = await groupWriters(
+            context([], true),
+            GROUP,
+            {
+                [SAM]: await v3Pin(SAM),
+            },
+            {},
+        );
         expect(answered).toBe(false);
         expect(down).toHaveLength(1);
         expect(down[0]).toMatchObject({ userId: SAM, served: null, links: null });
@@ -217,6 +282,7 @@ describe('family folder writers', () => {
         const { writers: back } = await groupWriters(
             context([{ userId: ANA, identity: true }]),
             GROUP,
+            {},
             {},
         );
         expect(back[0]).toMatchObject({ userId: ANA, gone: false });
@@ -232,7 +298,7 @@ describe('family folder writers', () => {
             const { identities } = await ctx.api.identities(GROUP, null);
             change(identities[1] as never);
             ctx.api.identities = async () => ({ identities, next: null });
-            return groupWriters(ctx, GROUP, { [ANA]: await v3Pin(ANA) });
+            return groupWriters(ctx, GROUP, { [ANA]: await v3Pin(ANA) }, {});
         };
         const nulled = await answer((row) => (row.identity = null));
         expect(nulled.loaded).toBe(true);

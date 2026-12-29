@@ -1107,8 +1107,9 @@ struct DeleteAccountSheet: View {
                     Button { submit() } label: {
                         // Off, it fades to the same quiet fill as every other button, never a washed-out red.
                         let ready = !pending && !password.isEmpty && phrase == "DELETE"
-                        Text(pending ? "Deleting…" : "Delete forever").font(.body.weight(.semibold))
-                            .foregroundStyle(ready ? Alpine.onFill : Theme.offInk).frame(maxWidth: .infinity, minHeight: Theme.control)
+                        Text(pending ? "Deleting…" : "Delete forever")
+                            .foregroundStyle(ready ? Alpine.onFill : Theme.offInk).frame(maxWidth: .infinity)
+                            .capsuleLabel(Theme.control)
                             .background(ready ? Alpine.dangerFill : Theme.quiet, in: Capsule())
                     }
                     .buttonStyle(.plain)

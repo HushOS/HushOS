@@ -16,11 +16,12 @@
 //! worker's `rekeyOnly`), its old key wrapped under the new area key as the
 //! previous root key (option A), both checked to open before anything is
 //! sent; every workspace document is opened under the key being replaced and
-//! sealed for its next version under the new one (a `tags` document that
-//! does not open goes on empty, and says so); and this account's self-grant
+//! sealed for its next version under the new one (one of the tags or of the
+//! folder's links that does not open goes on empty, and says so); and this account's self-grant
 //! of the new key goes with it.
 
 use super::*;
+use crate::drive::add_links_document::{ADD_LINKS_DOCUMENT, EMPTY_ADD_LINKS};
 use crate::drive::drive::{
     document_plaintext, document_seal, node_open, node_wrap, previous_root_key_open, previous_root_key_wrap,
     DocumentContext, NodeKeyContext,
@@ -136,7 +137,7 @@ pub struct ServedDocument {
 }
 
 /// A workspace document that did not open under the key being replaced and
-/// went on empty (only a `tags` document does): said, never silent.
+/// went on empty (only `tags` and `add-links` do): said, never silent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReplacedDocument {
@@ -189,14 +190,23 @@ fn record_wire(record: &RotatedRecord) -> (Value, Value) {
 
 /*
  * A document as the worker's openOrReplace opens it: its text exactly as
- * written, when JSON.parse would take it, or an empty `tags` document. Judged
+ * written, when JSON.parse would take it, or the empty form of its kind. Judged
  * by skipping over the value (`IgnoredAny`), never by building one: that
  * accepts what JSON.parse accepts and a serde_json::Value refuses (a lone
  * surrogate escape such as a tag named "\ud800", a number past an f64, nesting
  * past 128 levels; iteratively, so no depth overflows the stack), and the text
- * is sealed again untouched, so a document the web reads is never lost here.
+ * is sealed again untouched, so a document the web reads is never lost here. A
+ * folder's links older than the version read here go on empty too: sealed again
+ * they would pass for the newest, with links taken out since. `links_seen` gives
+ * the highest version read, the one it is told of with it: one that opened counts
+ * as read, whatever comes of the change.
  */
-fn open_or_replace(document: &ServedDocument, key: &[u8], workspace_id: &str) -> CoreResult<(String, bool)> {
+fn open_or_replace(
+    document: &ServedDocument,
+    key: &[u8],
+    workspace_id: &str,
+    links_seen: impl FnOnce(u64) -> u64,
+) -> CoreResult<(String, bool)> {
     let ctx = DocumentContext {
         workspace_id: workspace_id.into(),
         kind: document.kind.clone(),
@@ -204,10 +214,12 @@ fn open_or_replace(document: &ServedDocument, key: &[u8], workspace_id: &str) ->
     };
     let opened = document_plaintext(&ctx, key, &document.envelope)
         .ok()
+        .filter(|_| document.kind != ADD_LINKS_DOCUMENT || links_seen(document.version) <= document.version)
         .filter(|text| serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok());
     match opened {
         Some(text) => Ok((text, false)),
         None if document.kind == "tags" => Ok((r#"{"version":2,"tags":[],"items":{}}"#.into(), true)),
+        None if document.kind == ADD_LINKS_DOCUMENT => Ok((EMPTY_ADD_LINKS.into(), true)),
         None => Err(CoreError::Sealed(DOCUMENT_DAMAGED.into())),
     }
 }
@@ -228,6 +240,7 @@ pub(super) fn rotation_wire(
     self_grant: Value,
     signing_seed: &[u8],
     replaced: &mut Vec<ReplacedDocument>,
+    links_seen: impl Fn(u64) -> u64,
     carry: RootCarry,
 ) -> CoreResult<Value> {
     let workspace_id = rotation.workspace_id.as_str();
@@ -316,7 +329,7 @@ pub(super) fn rotation_wire(
                 (_, None) => unreachable!("a list that did not open is unreadable"),
             }
         } else {
-            open_or_replace(document, from_key, workspace_id)?
+            open_or_replace(document, from_key, workspace_id, &links_seen)?
         };
         if empty {
             replaced
@@ -1044,6 +1057,7 @@ impl AreaLedger {
                 self_grant,
                 &keys.signing_seed,
                 &mut replaced,
+                |read| self.links_seen(workspace_id, read),
                 RootCarry {
                     chain: &staged,
                     granter_user_id: &me.user_id.to_lowercase(),
@@ -1054,9 +1068,7 @@ impl AreaLedger {
         }
         let body = body.to_string();
         value["body"] = Value::String(body.clone());
-        let Some((user_id, store_key)) =
-            self.call_still_holds(&group_id, state.generation, &chain.roster_digest)?
-        else {
+        let Some((user_id, store_key)) = self.call_still_holds(&group_id, state.generation, &chain)? else {
             return Err(input(NOT_FOLLOWING));
         };
         let plaintext = Zeroizing::new(value.to_string().into_bytes());

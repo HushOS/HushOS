@@ -558,7 +558,7 @@ final class AppModel {
     /* `locked`: what is on its way goes on, as the lock left it (`Vault.close`). */
     private func sessionClosed(locked: Bool = false) {
         // Before the vault goes: no download of the session, family or personal, writes again (TemporaryCopies.endAccount).
-        TemporaryCopies.endAccount()
+        TemporaryCopies.endAccount(locked: locked)
         // Every zip open in a viewer closes with the session, its downloads and reads stopped and its password wiped:
         // a 401 that keeps the account's files on the phone (no wipe) still leaves nothing of the archive running.
         ArchiveSessions.closeAll()

@@ -391,7 +391,10 @@ class BackupDeskTest {
         take("one")
         val other = DocumentsContract.buildTreeDocumentUri("photos.test", "other")
         storage.entries["other"] = PickedFolderTest.Storage.Entry(null, Document.MIME_TYPE_DIR, "", null, 1)
-        fun open() = app.contentResolver.persistedUriPermissions.map { it.uri }.toSet()
+        // Robolectric gives its own list, which the desk's thread may be changing: copied again then.
+        fun open(): Set<android.net.Uri> {
+            while (true) try { return app.contentResolver.persistedUriPermissions.map { it.uri }.toSet() } catch (_: ConcurrentModificationException) { }
+        }
         var model = opened()
         model.picked(tree)
         model.picked(other)

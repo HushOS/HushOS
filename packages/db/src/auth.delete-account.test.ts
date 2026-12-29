@@ -31,7 +31,6 @@ import {
     driveLinks,
     driveNodes,
     driveObjectDeletions,
-    driveObjects,
     driveSentFiles,
     driveShares,
     driveUploads,
@@ -358,7 +357,7 @@ test('what they sent into a family stays there, and no record of an upload names
     expect(kept?.currentVersionId).not.toBeNull();
 });
 
-test('what was sent through their links goes with them: a family gets its space back, and the store is told', async () => {
+test('what was sent through their links to My files goes with them, and to a family’s folder it stays', async () => {
     const maker = await leaving();
     const organizer = await createTestAccount();
     const { areaIds } = await createTestFamily({
@@ -402,12 +401,21 @@ test('what was sent through their links goes with them: a family gets its space 
 
     expect(await maker.remove()).toBe(true);
 
-    expect(await db.select().from(driveSentFiles)).toEqual([]);
-    expect(await db.select().from(driveObjects)).toEqual([]);
-    expect(await drive.getStorage(areaIds[0]!)).toMatchObject({ used: 0n, reserved: 0n });
-    const queued = (await db.select().from(driveObjectDeletions)).map(({ objectId }) => objectId);
-    // The person's own drive too: once its rows are gone, nothing else knows of its objects.
-    expect(queued.sort()).toEqual([...family, ...own].sort());
+    const ids = (rows: { objectId: string }[]) => rows.map(({ objectId }) => objectId).sort();
+    expect(ids(await db.select().from(driveSentFiles))).toEqual([...family].sort());
+    expect(await drive.getStorage(areaIds[0]!)).toMatchObject({ used: MIB, reserved: MIB });
+    // The store hears of the person's own: once its rows are gone, nothing else knows of its objects.
+    expect(ids(await db.select().from(driveObjectDeletions))).toEqual([...own].sort());
+    // The family's link goes on, for its managers to decide about, and names nobody.
+    expect(await db.select().from(driveAddLinks)).toMatchObject([
+        {
+            workspaceId: areaIds[0],
+            makerUserId: null,
+            makerRecord: null,
+            choice: 'left',
+            revokedAt: null,
+        },
+    ]);
 });
 
 /*
@@ -577,6 +585,12 @@ test('is deleted however it is named: every key that leaves a row behind can los
         })
         .returning({ id: driveLinks.id });
     await letEdit(link!.id);
+    const { document: _, ...adding } = addLinkInput({
+        workspaceId: areaId,
+        nodeId: familyRoot,
+        makerUserId: leaver.userId,
+    });
+    await db.insert(driveAddLinks).values({ ...adding, titleBy: leaver.userId });
 
     // The family: they invited, joined, admitted and held people back, and once paid.
     const invitation = {

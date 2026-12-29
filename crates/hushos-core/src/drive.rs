@@ -2,6 +2,7 @@
 
 pub(crate) mod add_files;
 pub(crate) mod add_links;
+pub(crate) mod add_links_document;
 pub(crate) mod album;
 pub(crate) mod backup_large;
 pub(crate) mod backup_photo;

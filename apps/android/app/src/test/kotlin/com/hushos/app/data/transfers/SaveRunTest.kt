@@ -3032,6 +3032,35 @@ class SaveResultTest {
         assertEquals(begun, settled)
     }
 
+    /*
+     * Whoever saves may no longer once the server has given the upload its room. Fails if a byte of the file is sent, or if the room stays
+     * taken.
+     */
+    @Test
+    fun aSaveWhoseAccessGoesWhileItsRoomIsReservedSendsNothing() {
+        val parts = java.util.concurrent.atomic.AtomicInteger()
+        val begun = java.util.concurrent.atomic.AtomicInteger()
+        val run = SaveRun.start(VaultSaveWriter(vault) { StorageAllowance(1L shl 40, 0L, 1L shl 40) }, listOf(vault.resolve(server.root)), emptyList(),
+            SaveRunJournal(Files.createTempDirectory("save-runs").resolve(SaveRunJournal.FILE).toFile(), SaveRunJournal.Epoch()), pause = {})
+        // The clean-up's look: nothing was made.
+        server.extraRoutes = { method, segments, _, body ->
+            if (method == "POST" && segments.lastOrNull() == "trash-batch") body.getJSONArray("nodeIds").let { ids ->
+                200 to JSONObject().put("results", org.json.JSONArray((0 until ids.length()).map { JSONObject().put("id", ids.getString(it)).put("status", "refused").put("reason", "not-found") }))
+            } else null
+        }
+        run.holdTo { begun.get() == 0 }
+        server.beforeAnswer = { method, path ->
+            if (method == "PUT" && path.startsWith("/store/")) parts.incrementAndGet()
+            if (method == "POST" && path.endsWith("/uploads")) begun.incrementAndGet()
+        }
+        assertThrows(Exception::class.java) { run.file("mine".toByteArray(), "a.txt", null, SaveSources.OwnWriting) }
+        server.beforeAnswer = null
+        assertEquals(1, begun.get())
+        assertEquals(0, parts.get())
+        assertTrue(server.requests.none { it.contains("/complete") })
+        assertTrue(server.requests.any { it.contains("/abort") })
+    }
+
     /* The next free name comes from each row as served now: a child another device renamed is taken by its new name. */
     @Test
     fun theNextFreeNameSeesAChildRenamedElsewhere() {

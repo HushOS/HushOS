@@ -13,6 +13,7 @@
         "./billing": "./src/billing.ts",
         "./app": "./src/app.ts",
         "./storage": "./src/storage.ts",
+        "./versions": "./src/versions.ts",
         "./groups": "./src/groups.ts",
         "./identity-v3": "./src/identity-v3.ts",
         "./group-limits": "./src/group-limits.ts",

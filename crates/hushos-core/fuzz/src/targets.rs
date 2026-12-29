@@ -23,6 +23,7 @@ pub const TARGETS: &[&str] = &[
     "canonical",
     "roster",
     "group_succession",
+    "group_takeover",
     "roster_build",
     "statements",
     "identity",
@@ -40,6 +41,8 @@ pub const TARGETS: &[&str] = &[
     "recovery_phrase",
     "photo",
     "photo_index",
+    "add_links_document",
+    "drop_details",
     "chunk",
     "look",
     "replaced",
@@ -55,6 +58,7 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "canonical" => canonical(data),
         "roster" => roster(data),
         "group_succession" => group_succession(data),
+        "group_takeover" => group_takeover(data),
         "roster_build" => with_json(data, roster_build),
         "statements" => with_json(data, statements),
         "identity" => with_json(data, identity),
@@ -72,6 +76,8 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "recovery_phrase" => recovery_phrase(data),
         "photo" => photo(data),
         "photo_index" => photo_index(data),
+        "add_links_document" => add_links_document(data),
+        "drop_details" => drop_details(data),
         "chunk" => chunk(data),
         "look" => with_json(data, look),
         "replaced" => with_json(data, replaced),
@@ -164,6 +170,21 @@ pub fn group_succession(data: &[u8]) -> Value {
             ok(shape::succession_json(&parsed))
         }
         Err(_) => refused(),
+    }
+}
+
+/* A succession's fields under a name of its own: what reads as one never reads as the other. */
+pub fn group_takeover(data: &[u8]) -> Value {
+    match fuzzing::parse_takeover(data) {
+        Some(parsed) => {
+            assert!(parse_statement(data).is_some(), "a take-over keeps the statement grammar");
+            let again = fuzzing::takeover_statement(&parsed).expect("a parsed take-over encodes");
+            assert_eq!(again, data, "a take-over re-encodes to its own bytes");
+            assert_eq!(parsed.new_version, parsed.old_version + 1, "a take-over steps one key version");
+            assert!(group_succession_parse(data.to_vec()).is_err(), "a take-over never reads as a succession");
+            ok(shape::succession_json(&parsed))
+        }
+        None => refused(),
     }
 }
 
@@ -1694,7 +1715,7 @@ pub fn link_writer(value: &Value) -> Option<Value> {
                 word.clone(),
                 public(fixture).unwrap(),
                 shape::bytes(said, "signature").unwrap(),
-                Some(TrustedWriter { current, retired: vec![], seen: false }),
+                Some(TrustedWriter { current, retired: vec![], seen: false, only_version2: vec![] }),
             );
             if vouched.is_some() {
                 let is = |served: &str, key: &str| {
@@ -2020,6 +2041,7 @@ fn mixed_record(value: &Value) -> Option<Value> {
             current: keys(of.get("current")?)?,
             retired: of.get("retired")?.as_array()?.iter().map(keys).collect::<Option<_>>()?,
             seen: of.get("seen")?.as_bool()?,
+            only_version2: vec![],
         }))
     };
     let trust = match value.get("trust")? {
@@ -2151,6 +2173,20 @@ pub fn photo_index(data: &[u8]) -> Value {
         body.resize(body.len().next_multiple_of(STEP), 0);
     }
     fuzzing::photo_index(&body).map_or_else(refused, ok)
+}
+
+/// What a family folder keeps of its links (add_links_document.rs), as any member could have written it.
+/// Nothing is skipped. Invariant: what was read, written again, reads the same.
+pub fn add_links_document(data: &[u8]) -> Value {
+    std::str::from_utf8(data).ok().and_then(fuzzing::add_links_document).map_or_else(refused, ok)
+}
+
+/// What a stranger's device says of a file it sends (add_files.rs), whatever it says.
+/// Nothing is skipped.
+pub fn drop_details(data: &[u8]) -> Value {
+    fuzzing::drop_details(data).map_or_else(refused, |DropDetails { name, mime, modified, from }| {
+        ok(json!({ "name": name, "mime": mime, "modified": modified, "from": from }))
+    })
 }
 
 /// A stored chunk sealed and opened in pieces (chunk_sealing.rs, chunk_opening.rs), held to `chunk_encrypt` and

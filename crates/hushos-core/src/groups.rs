@@ -23,5 +23,7 @@ pub(crate) mod policies;
 pub(crate) mod replaced_look;
 pub(crate) mod roster_calls;
 pub(crate) mod rotation_records;
+#[cfg(test)]
+mod stand_in_cases_tests;
 pub(crate) mod stored_family;
 pub(crate) mod succession_path;

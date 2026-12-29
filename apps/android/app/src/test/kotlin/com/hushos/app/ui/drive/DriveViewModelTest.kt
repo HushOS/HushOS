@@ -1818,6 +1818,34 @@ class DriveViewModelTest {
     }
 
     /*
+     * An invitation is open as the app locks, and whoever unlocks is with another server by then. Fails if it comes back as an incomplete
+     * invitation, or if what was asked for after it goes.
+     */
+    @Test
+    fun anInvitationOfAnotherServerIsSaidToBeOneAfterTheLock() {
+        val app = RuntimeEnvironment.getApplication()
+        val lock = com.hushos.app.data.account.AppLock
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val token = "n".repeat(43)
+        try {
+            assertTrue(lock.turnOn(app, Shared.session(app)!!, name, key))
+            until(model, "looked at") { !model.state.value.sessionPending }
+            model.setOrigin(server.origin)
+            lock.lock(app)
+            model.openLink("${server.origin}/join#invite=$token")
+            assertEquals(token, model.families.invitation)
+            model.openRequest("UPLOAD_FILES")
+            eventually("locked") { model.state.value.gate == Gate.LOCKED }
+            Shared.writeOrigin(app, "https://elsewhere.example")
+            assertTrue(lock.unlock(app, name, key))
+            eventually("nobody said so") { model.state.value.notice?.text.orEmpty().startsWith("That link is for another HushOS server") }
+            assertEquals(null, model.families.invitation)
+            assertEquals("UPLOAD_FILES", model.state.value.request)
+        } finally { lock.forget() }
+    }
+
+    /*
      * The session ended, and the pair under the lock key is still there. Fails if the lock screen asks for a check that can open nothing
      * any more, or if it lets anybody past while there is a session, or while nobody knows.
      */

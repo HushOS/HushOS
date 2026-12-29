@@ -22,6 +22,7 @@ const plain = (target: Target) => async (data: Buffer) => {
 export const canonical = plain('canonical');
 export const roster = plain('roster');
 export const group_succession = plain('group_succession');
+export const group_takeover = plain('group_takeover');
 export const statements = plain('statements');
 export const identity = plain('identity');
 export const succession = plain('succession');
@@ -37,6 +38,8 @@ export const kept = plain('kept');
 export const recovery_phrase = plain('recovery_phrase');
 export const photo = plain('photo');
 export const photo_index = plain('photo_index');
+export const add_links_document = plain('add_links_document');
+export const drop_details = plain('drop_details');
 export const chunk = plain('chunk');
 export const look = plain('look');
 export const replaced = plain('replaced');
@@ -123,8 +126,8 @@ export function rosterDocument(data: Buffer) {
         format,
         // Format 3's policies, known and unknown; none at all reads as an empty list.
         policies: Array.from({ length: p.consumeIntegralInRange(0, 3) }, () => ({
-            name: plausible(p, ['downloads', 'sharing', 'sharing', 'zones', 'Sharing']),
-            value: plausible(p, ['everyone', 'managers', 'off', 'none', 'Off']),
+            name: plausible(p, ['downloads', 'sharing', 'sharing', 'standIn', 'zones', 'Sharing']),
+            value: plausible(p, ['everyone', 'managers', 'off', 'none', 'Off', USERS[0]!]),
         })),
     };
     return new TextEncoder().encode(JSON.stringify(roster));
@@ -170,7 +173,7 @@ export function acceptDocument(data: Buffer) {
         const rosters = input.rosters;
         const successions = input.successions;
         const cache = input.cache;
-        switch (p.consumeIntegralInRange(0, 17)) {
+        switch (p.consumeIntegralInRange(0, 18)) {
             case 0: {
                 const i = index(p, rosters.length);
                 if (i >= 0) rosters.splice(i, 1);
@@ -253,6 +256,11 @@ export function acceptDocument(data: Buffer) {
                 const keys = Object.keys(input.mlDsaKeys);
                 const i = index(p, keys.length);
                 if (i >= 0) delete input.mlDsaKeys[keys[i]!];
+                break;
+            }
+            case 17: {
+                const [a, b] = [index(p, successions.length), index(p, successions.length)];
+                if (a >= 0) [successions[a], successions[b]] = [successions[b]!, successions[a]!];
                 break;
             }
             default: {

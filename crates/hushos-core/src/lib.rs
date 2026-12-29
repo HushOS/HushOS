@@ -244,6 +244,14 @@ pub mod fuzzing {
         Ok((from, before, entry_from_after(entry, pin, read)))
     }
 
+    /// A stand-in's take-over, read and written, which the apps only meet inside a chain.
+    pub fn parse_takeover(bytes: &[u8]) -> Option<crate::GroupKeySuccession> {
+        crate::groups::groups::parse_takeover(bytes).ok()
+    }
+    pub fn takeover_statement(takeover: &crate::GroupKeySuccession) -> Option<Vec<u8>> {
+        crate::groups::groups::takeover_bytes(takeover).ok()
+    }
+
     /// The parts a statement's bytes hold, or none when the grammar refuses them.
     pub fn parse_statement(bytes: &[u8]) -> Option<Vec<Value>> {
         crate::primitives::canonical::parse_statement(bytes, "statement").ok()
@@ -282,6 +290,25 @@ pub mod fuzzing {
     /// A `photo` value whose body is these bytes, whatever they say (photo.rs).
     pub fn photo_seal_body(body: &[u8], content_key: &[u8], ctx: &crate::PhotoContext) -> Option<String> {
         crate::drive::photo::seal_body(body, content_key, ctx, &[0; 24]).ok()
+    }
+
+    /// What a family folder keeps of its links, read and written again ("later" for a newer app's), or none.
+    pub fn add_links_document(text: &str) -> Option<Value> {
+        use crate::drive::add_links_document::{read_add_links, write_add_links, ReadAddLinks};
+        match read_add_links(text) {
+            ReadAddLinks::Unreadable => None,
+            ReadAddLinks::Later => Some("later".into()),
+            ReadAddLinks::Here(links) => {
+                let written = write_add_links(&links);
+                assert_eq!(read_add_links(&written), ReadAddLinks::Here(links), "written, it reads the same");
+                Some(written.as_str().into())
+            }
+        }
+    }
+
+    /// What a sender's device said of a file, as opened, or none.
+    pub fn drop_details(bytes: &[u8]) -> Option<crate::DropDetails> {
+        crate::drive::add_files::read_details(bytes)
     }
 
     /// A `photo` value's body, or none when it doesn't open or is a later app's.

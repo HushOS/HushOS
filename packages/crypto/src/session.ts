@@ -70,6 +70,7 @@ import {
     type SettleReplaced,
 } from './groups/replaced-session';
 import type { ReplacedVerdict } from './drive/replaced';
+import type { NewId } from './primitives/ids';
 import { judgeLook, type Looked, type LookInput, type LookVerdict } from './drive/look';
 import {
     chunkCheck,
@@ -122,6 +123,7 @@ import {
     type ServedOperator,
 } from './drive/reports';
 import { openTitleWithKey } from './drive/add-files';
+import { ADD_LINKS_DOCUMENT } from './drive/add-links-document';
 import {
     createAddLinksSession,
     type AddLinkRequests,
@@ -163,7 +165,11 @@ import {
     type FamilySharesMark,
     type SignedShareRecord,
 } from './groups/family-shares';
-import { decodeKemPublicKey, decodeMlDsaPublicKey } from './primitives/identity-signatures';
+import {
+    decodeKemPublicKey,
+    decodeMlDsaPublicKey,
+    isMlDsa87PublicKey,
+} from './primitives/identity-signatures';
 import {
     checkLinkPassword,
     generateLinkSalt,
@@ -219,9 +225,12 @@ import {
     type NodeMetadata,
     sealDocument,
     openDocument,
+    openDocumentText,
 } from './drive/drive';
-import { historyKeyId, type ListSigner } from './drive/history';
+import { historyKeyId, listSignerOf, type ListSigner } from './drive/history';
 import { underPastKey, type Listed, type PastKey } from './drive/past-versions';
+import { isLonger, versionTwoIntegrity, type RowVerdict } from './drive/row-verdict';
+import type { SignedRecord } from './drive/signed-records';
 import { READ_HEARTBEAT_MS, readRange, slots } from './drive/store-read';
 import { client, ready } from '@serenity-kit/opaque';
 import { encryptKey, decryptKey } from './primitives/aead';
@@ -242,6 +251,14 @@ import {
     updateRollbackMarks,
     type RollbackMarks,
 } from './trust/rollback-marks';
+import {
+    onlyVersion2,
+    pairsOf,
+    writerOf,
+    type ServedWriter,
+    type SignerPairs,
+    type SignerPin,
+} from './trust/writer-keys';
 import { encode, decode, wrappingKey, checkProfile } from './primitives/keys';
 import {
     accountKeyContext,
@@ -732,6 +749,11 @@ type BaseRequests = {
         nodes: DriveSignedNode[];
         /* Whose drive it is, when it isn't this account's: they close its files' past keys. */
         owner?: string;
+        /*
+         * The public keys of the people these records name, as the server answered: whoever signs in version 2
+         * is checked by them, once the pin in `signers` or a link from it bears them out.
+         */
+        writers?: ServedWriter[];
     };
     /*
      * The same check in a helper worker of the page's pool (docs/fast-open-design.md, rule 6),
@@ -748,9 +770,9 @@ type BaseRequests = {
     /*
      * This account's own signing keys, current and earlier, public: what driveVerifyAs is told,
      * answered only after every check driveVerify makes before the signatures (`verifyPreflight`)
-     * passed here, where the keys and the family ledger are: a helper knows neither.
+     * passed here, where the keys and the family ledger are: a helper knows neither. `writers` as there.
      */
-    driveOwnSigner: { workspaceId: string; signers: DriveSigners };
+    driveOwnSigner: { workspaceId: string; signers: DriveSigners; writers?: ServedWriter[] };
     /*
      * The same node key rewrapped under another parent's key, for a move. `row`: the item as the
      * caller's write will name it, whose envelope is opened now to say whether it holds this very key
@@ -1009,13 +1031,13 @@ type BaseRequests = {
      * file of a folder that is open: under a key of its own, both records signed as saved, with the link
      * it came through and the name its sender typed beside its name. Refused until its last chunk was
      * opened (driveSentRead), which proves its sizes. `name`: its own, or with a number where that is
-     * taken.
+     * taken. Its ids aren't asked for: they follow from the link and the object (sentFileIds), so that
+     * whichever device takes it in makes the same file.
      */
     driveSentTakeIn: {
         workspaceId: string;
         objectId: string;
-        versionId: string;
-        node: { id: string; parentId: string; parentKeyEpoch: number; keyEpoch: number };
+        node: { parentId: string; parentKeyEpoch: number; keyEpoch: number };
         name: string;
         photo: Omit<PhotoDetails, 'fingerprint'>;
     };
@@ -1098,9 +1120,28 @@ export type DriveNodeInput = {
  * which only ever yield `retired-key`; `seen` for a first-seen pin's keys, so
  * what they sign reads `seen`, never `verified`. See TrustedSigner.
  */
-export type DriveSigners = Record<string, { current: string; retired: string[]; seen?: boolean }>;
-/* This account's own signing keys, as driveOwnSigner reads them from the open identity. */
-export type DriveOwnSigner = { userId: string; current: string; retired: string[] };
+export type DriveSigners = Record<
+    string,
+    {
+        current: string;
+        retired: string[];
+        seen?: boolean;
+        /* Those of their keys noted as never having signed version 1 (withOnlyVersion2 in trust/pins.ts). */
+        onlyVersion2?: string[];
+        /* What the pin says of the keys, for what they sign in version 2 (trust/writer-keys.ts). */
+        pin?: SignerPin;
+    }
+>;
+/*
+ * This account's own signing keys, as driveOwnSigner reads them from the open identity. `onlyVersion2`, per
+ * account and this one's among them: the keys that never signed version 1.
+ */
+export type DriveOwnSigner = {
+    userId: string;
+    current: string;
+    retired: string[];
+    onlyVersion2?: Record<string, string[]>;
+};
 /* A node's signed records as the server serves them, for driveVerify. */
 export type DriveSignedNode = {
     id: string;
@@ -1140,11 +1181,11 @@ export type DriveSignedVersion = {
 export type RekeyCheck = { rekeyer: Integrity; bound: boolean | null };
 export type DriveVerifiedNode = {
     id: string;
-    metadata: Integrity;
+    metadata: RowVerdict;
     metadataRekey?: RekeyCheck | null;
     versions: {
         id: string;
-        integrity: Integrity;
+        integrity: RowVerdict;
         rekey?: RekeyCheck | null;
         /* Of one under a past key: whether it is on the list that closed the key. */
         listed?: Listed;
@@ -1399,6 +1440,8 @@ type BaseResults = {
     drivePhotoIndexOpen: { body: Uint8Array<ArrayBuffer> | null };
     driveUploadReopen: { chunkCount: number; ciphertextSize: number };
     driveSentTakeIn: {
+        node: NewId;
+        version: NewId;
         keyEnvelope: string;
         metadataEnvelope: string;
         metadataSignature: string;
@@ -1755,6 +1798,7 @@ export function createCryptoSession() {
                     current: decode(keys.current, 32),
                     retired: keys.retired.map((key) => decode(key, 32)),
                     ...(keys.seen === true ? { seen: true } : {}),
+                    onlyVersion2: (keys.onlyVersion2 ?? []).map((key) => decode(key, 32)),
                 });
             } catch {
                 throw new CryptoError(
@@ -1767,6 +1811,14 @@ export function createCryptoSession() {
                 current: decode(own.current, 32),
                 retired: own.retired.map((key) => decode(key, 32)),
             });
+            for (const [userId, keys] of Object.entries(own.onlyVersion2 ?? {})) {
+                const known = trusted.get(userId.toLowerCase());
+                if (known)
+                    known.onlyVersion2 = [
+                        ...(known.onlyVersion2 ?? []),
+                        ...keys.map((key) => decode(key, 32)),
+                    ];
+            }
         } catch {
             throw new CryptoError(
                 'Your own signing key could not be read, so nothing was checked.',
@@ -1793,10 +1845,69 @@ export function createCryptoSession() {
     /* This account's own signing keys, public, from the open identity. */
     function ownSigner(): DriveOwnSigner {
         if (!identityKey) throw new CryptoError('Open your identity first.');
+        const { userId } = identityKey;
+        const never = onlyVersion2(ownPairs());
         return {
-            userId: identityKey.userId,
+            userId,
             current: identityKey.signingPublicKey,
             retired: identityHistory.map((earlier) => earlier.signingPublicKey),
+            ...(never.length ? { onlyVersion2: { [userId]: never } } : {}),
+        };
+    }
+    /* Its pairs for version 2: of each identity on version 3, proven its own when it was opened. */
+    function ownPairs(): SignerPairs {
+        const pair = (keys: {
+            keyVersion: number;
+            signingPublicKey: string;
+            mlDsaPublicKey: string;
+        }) =>
+            isMlDsa87PublicKey(keys.mlDsaPublicKey)
+                ? {
+                      keyVersion: keys.keyVersion,
+                      signingPublicKey: keys.signingPublicKey,
+                      mlDsaPublicKey: keys.mlDsaPublicKey,
+                  }
+                : null;
+        const { mlDsa } = identityKey!;
+        return {
+            current: mlDsa && pair({ ...identityKey!, mlDsaPublicKey: mlDsa.publicKey }),
+            retired: identityHistory.flatMap(({ served }) => (served && pair(served)) ?? []),
+        };
+    }
+    /*
+     * The pairs version 2 is checked with, per account: this one's own, and those of the people `writers` brings
+     * keys of, as far as the pins bear them out. Somebody without a pin has none, and is an unknown signer.
+     */
+    async function pairsKnown(signers: DriveSigners, writers: readonly ServedWriter[] = []) {
+        const known = new Map<string, { pairs: SignerPairs; seen: boolean }>();
+        const pins = new Map(
+            Object.entries(signers).map(([userId, keys]) => [userId.toLowerCase(), keys]),
+        );
+        const me = identityKey!.userId.toLowerCase();
+        for (const served of writers) {
+            const userId = served.id.toLowerCase();
+            const keys = pins.get(userId);
+            if (!keys?.pin) continue;
+            const pairs = await pairsOf(userId, keys.pin, served);
+            known.set(userId, { pairs, seen: keys.seen === true });
+        }
+        // Over whatever the server says of this account.
+        known.set(me, { pairs: ownPairs(), seen: false });
+        return known;
+    }
+    /* What a helper is told beside the trust set: this account's keys, and whose never signed version 1. */
+    function toldOf(known: Awaited<ReturnType<typeof pairsKnown>>): DriveOwnSigner {
+        const { userId, current, retired } = ownSigner();
+        const never: Record<string, string[]> = {};
+        for (const [whose, { pairs }] of known) {
+            const keys = onlyVersion2(pairs);
+            if (keys.length) never[whose] = keys;
+        }
+        return {
+            userId,
+            current,
+            retired,
+            ...(Object.keys(never).length ? { onlyVersion2: never } : {}),
         };
     }
     /*
@@ -2411,6 +2522,9 @@ export function createCryptoSession() {
     function requirePagesDocument(kind: string) {
         if (kind === BACKUP_DOCUMENT)
             throw new CryptoError('The backup record doesn’t leave the crypto worker.');
+        // With a seed a page could open what a stranger sent, for as long as the link lives.
+        if (kind === ADD_LINKS_DOCUMENT)
+            throw new CryptoError('The keys of a folder’s links don’t leave the crypto worker.');
     }
     async function readBackup({ workspaceId, row, mark, me }: BackupAt) {
         if (!row) return readBackupRecord(null, mark, me);
@@ -2446,10 +2560,7 @@ export function createCryptoSession() {
     function personalCloser(trusted: Map<string, TrustedSigner>): Closer {
         const me = identityKey!.userId.toLowerCase();
         const own = trusted.get(me)!;
-        return (userId) =>
-            userId.toLowerCase() === me
-                ? { keys: [own.current, ...own.retired], linksLoaded: true }
-                : null;
+        return (userId) => (userId.toLowerCase() === me ? listSignerOf(own, true) : null);
     }
     function familyCloser(workspaceId: string, group: GroupRotationTrust): Closer {
         return (userId) => {
@@ -2787,6 +2898,33 @@ export function createCryptoSession() {
                 throw new CryptoError('Open your settings key first.');
             return settingsKey.key;
         },
+        familyOf(workspaceId) {
+            if (isArea(workspaceId)) return groups.familyChainOf(workspaceId);
+            // Not known to be anybody's yet: a family's folder must not pass for one's own.
+            if (!ledger.workspaceVersions(workspaceId)) throw new CryptoError('Open Drive first.');
+            return null;
+        },
+        async openLinks(workspaceId, row) {
+            const [current] = ledger.documentOpenVersions(workspaceId).versions;
+            const key =
+                current === row.workspaceKeyVersion && ledger.workspaceKey(workspaceId, current);
+            if (!key)
+                throw new CryptoError(
+                    'This document is not sealed under the folder’s current key.',
+                );
+            try {
+                return await openDocumentText(decode(row.envelope), key, {
+                    workspaceId,
+                    kind: ADD_LINKS_DOCUMENT,
+                    version: row.version,
+                });
+            } catch (error) {
+                if (error instanceof CryptoError) return null;
+                throw error;
+            }
+        },
+        sealLinks: (workspaceId, version, document) =>
+            sealWorkspaceDocument(workspaceId, ADD_LINKS_DOCUMENT, version, document),
     });
     const replaced = createReplacedSession({
         pageKeys(workspaceId) {
@@ -2797,6 +2935,7 @@ export function createCryptoSession() {
         writers: (...input) => groups.writersOf(...input),
     });
     const groups = createGroupSession({
+        linksSeen: (workspaceId, read) => addLinks.linksSeen(workspaceId, read),
         unlocked() {
             if (!accountKey || !unlockedUserId) throw new CryptoError('Unlock your account first.');
             return {
@@ -4158,9 +4297,11 @@ export function createCryptoSession() {
                         : false,
                 };
             }
-            case 'driveOwnSigner':
-                verifyPreflight(message.input.workspaceId, message.input.signers);
-                return ownSigner();
+            case 'driveOwnSigner': {
+                const { workspaceId, signers, writers } = message.input;
+                verifyPreflight(workspaceId, signers);
+                return toldOf(await pairsKnown(signers, writers));
+            }
             case 'driveVerify':
             case 'driveVerifyAs': {
                 const { workspaceId } = message.input;
@@ -4168,11 +4309,52 @@ export function createCryptoSession() {
                 // own, and refusing what only a node's key can check, so the page asks the
                 // session that holds the keys instead. Never a guess at a re-keyed record.
                 const keyless = message.operation === 'driveVerifyAs';
-                const trusted = verifyPreflight(
+                // Before anything waits: a family folder and a trust set that doesn't read are refused.
+                verifyPreflight(
                     workspaceId,
                     message.input.signers,
                     keyless ? message.input.self : undefined,
                 );
+                const known = keyless
+                    ? null
+                    : await pairsKnown(message.input.signers, message.input.writers);
+                const trusted = trustSet(
+                    message.input.signers,
+                    message.operation === 'driveVerifyAs' ? message.input.self : toldOf(known!),
+                );
+                /* A record's own signature, in whichever version it is. */
+                const readRow = async (
+                    record: () => SignedRecord,
+                    statements: () => Promise<StatementForms>,
+                    signer: string | null,
+                    signature: string | null,
+                ): Promise<RowVerdict> => {
+                    let stored: Uint8Array | null = null;
+                    try {
+                        if (signature) stored = decode(signature);
+                    } catch {
+                        // Read as version 1, in which it can't hold either.
+                    }
+                    if (!stored || !isLonger(stored))
+                        return checkRecord(trusted, statements, signer, signature);
+                    // The keyed worker's to check, which knows the pairs.
+                    if (!known)
+                        throw new CryptoError('A version 2 record is checked where its keys are.');
+                    const id = signer?.toLowerCase();
+                    const theirs = id === undefined ? undefined : known.get(id);
+                    let signed: SignedRecord;
+                    try {
+                        signed = record();
+                    } catch (error) {
+                        return error instanceof CryptoError ? 'bad-signature' : 'unchecked';
+                    }
+                    return versionTwoIntegrity(
+                        { signed, signerId: signer, signature: stored, proof: null },
+                        id !== undefined && trusted.has(id)
+                            ? { writer: theirs ? writerOf(id, theirs.pairs, theirs.seen) : null }
+                            : null,
+                    );
+                };
                 // Never a family folder here: origins are read only where rekeyedFor reaches, so a
                 // personal row read as shipped apps read it, by its legacy columns, whatever is served.
                 const readsOrigins = rekeyedFor({ ownerKind: 'personal' });
@@ -4188,7 +4370,7 @@ export function createCryptoSession() {
                     if (id !== owner) return null;
                     const keys = trusted.get(id);
                     if (!keys) return 'unchecked';
-                    return { keys: [keys.current, ...keys.retired], linksLoaded: id === me };
+                    return listSignerOf(keys, id === me);
                 };
                 for (const node of message.input.nodes) {
                     if (
@@ -4223,7 +4405,7 @@ export function createCryptoSession() {
                         kind: node.kind,
                         metadataVersion: node.metadataVersion,
                     };
-                    let metadata: Integrity;
+                    let metadata: RowVerdict;
                     let metadataRekey: RekeyCheck | null = null;
                     if (readsOrigins && node.metadataRekey) {
                         const checked = await rekeyed(
@@ -4239,8 +4421,12 @@ export function createCryptoSession() {
                         metadata = checked.integrity;
                         metadataRekey = checked.rekey;
                     } else
-                        metadata = await checkRecord(
-                            trusted,
+                        metadata = await readRow(
+                            () => ({
+                                record: 'metadata',
+                                statement: metadataStatement,
+                                envelope: decode(node.metadataEnvelope),
+                            }),
                             async () =>
                                 metadataStatements(
                                     metadataStatement,
@@ -4286,8 +4472,13 @@ export function createCryptoSession() {
                             versions.push({
                                 id: version.id,
                                 ...under,
-                                integrity: await checkRecord(
-                                    trusted,
+                                integrity: await readRow(
+                                    () => ({
+                                        record: 'version',
+                                        statement,
+                                        envelope: decode(version.contentKeyEnvelope),
+                                        bytes: 'unread',
+                                    }),
                                     async () =>
                                         versionStatements(
                                             statement,
@@ -4996,6 +5187,12 @@ export function createCryptoSession() {
                 return addLinks.secretOf(message.input);
             case 'driveAddLinkChange':
                 return addLinks.change(message.input);
+            case 'driveAddLinksRead':
+                return addLinks.listLinks(message.input);
+            case 'driveAddLinksWrite':
+                return addLinks.changeLinks(message.input);
+            case 'driveAddLinkAddress':
+                return addLinks.addressOf(message.input);
             case 'driveAddPageOpen':
                 return addLinks.openPage(message.input);
             case 'driveSealPageReport':
@@ -5048,7 +5245,7 @@ export function createCryptoSession() {
                 return { chunkCount: chunks, proven: file.proven };
             }
             case 'driveSentTakeIn': {
-                const { workspaceId, objectId, versionId, node, name, photo } = message.input;
+                const { workspaceId, objectId, node, name, photo } = message.input;
                 requireWritable(workspaceId);
                 const file = addLinks.heldFile(objectId);
                 // It goes into the drive its link is in, and nowhere before its sizes are proven.
@@ -5057,7 +5254,8 @@ export function createCryptoSession() {
                 if (!identityKey) throw new CryptoError('Open your identity first.');
                 const { contentKey, plaintextSize } = file.record;
                 const { mime, modified, from } = file.details;
-                const at = { workspaceId, nodeId: node.id };
+                const { ids } = file;
+                const at = { workspaceId, nodeId: ids.node.id };
                 const attributes = {
                     [SENT_LINK_ATTRIBUTE]: file.linkId,
                     ...(from === null ? {} : { [SENT_NAME_ATTRIBUTE]: from }),
@@ -5068,19 +5266,24 @@ export function createCryptoSession() {
                         photoOwner(),
                     ),
                 };
-                const { key, keyEnvelope } = await ledger.newNodeKey(workspaceId, node);
+                const parentKey = wrapKeyFor(workspaceId, node.parentId, node.parentKeyEpoch);
+                // Not held for the file, as a new folder's is: under these very ids another device may
+                // have been first, with a key of its own. It opens from its row, like anybody's.
+                const key = generateKey();
                 try {
+                    const keyEnvelope = await wrapNodeKey(key, parentKey, { ...node, ...at });
                     const metadata = await sealMetadata(
                         { name, mime, size: plaintextSize, modified, attributes },
                         key,
                         { ...at, metadataVersion: 1 },
                     );
-                    const version = { ...at, versionId, objectId };
+                    const version = { ...at, versionId: ids.version.id, objectId };
                     const envelope = await sealVersion(file.record, key, {
                         ...version,
                         suite: CONTENT_SUITE,
                     });
                     return {
+                        ...ids,
                         keyEnvelope: encode(keyEnvelope),
                         metadataEnvelope: encode(metadata),
                         metadataSignature: await signMetadata(
@@ -5095,10 +5298,8 @@ export function createCryptoSession() {
                             'saved',
                         ),
                     };
-                } catch (error) {
-                    ledger.forgetNodeKey(workspaceId, node.id);
+                } finally {
                     key.fill(0);
-                    throw error;
                 }
             }
             case 'driveExportKeys': {

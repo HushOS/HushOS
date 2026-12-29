@@ -7,7 +7,14 @@ import {
     STORED_ACCEPTANCE,
 } from '../trust/accepted';
 import { NOTHING_LISTED, RETIRED, rowsAfter } from './area-keys';
-import { checkPolicyChange, nextPolicies } from './policies';
+import {
+    checkPolicyChange,
+    checkStandIn,
+    nextPolicies,
+    standInOf,
+    takeoverRoster,
+    withoutLostStandIn,
+} from './policies';
 import { ascending, bytesOf, digestOf, integer, uuid } from '../primitives/canonical';
 import { CryptoError, refusedChain } from '../primitives/errors';
 import {
@@ -23,7 +30,8 @@ import {
     MAX_FAMILY_AREAS,
     areaRows,
     groupKeyDigest,
-    parseGroupSuccession,
+    parseGroupTakeover,
+    parseSuccessionOrTakeover,
     parseRoster,
     rosterDigest,
     rosterEntry,
@@ -39,16 +47,27 @@ import {
     type GroupRole,
     groupMlDsaKey,
     type Roster,
+    type RosterArea,
     type RosterMember,
     type SignedGroupStatement,
 } from './groups';
-import type { ListSigner } from '../drive/history';
+import { listSignerOf, type ListSigner } from '../drive/history';
 import { type PinnedKeys, type ServedKeys } from '../account/identity';
 import { linkEnds, verifyServedIdentity, type MemberLink } from '../account/identity-v3';
-import { decode, encode } from '../primitives/keys';
+import { copyOf, decode, encode } from '../primitives/keys';
 import { SPLIT_CHAIN } from '../protocol';
-import { checkGroupPin, checkTime, pinTrust, type GroupPin, type PinHistory } from '../trust/pins';
-import { successionPath } from './succession-path';
+import {
+    checkGroupPin,
+    checkTime,
+    onlyVersion2Keys,
+    pinTrust,
+    type GroupPin,
+    type PinHistory,
+} from '../trust/pins';
+import { isClaimed, pairsIn, type IdentityKeys, type PersonKeys } from '../trust/writer-keys';
+import { namedVersion } from '../drive/record-signature';
+import { versionTwoIntegrity, type RowVerdict } from '../drive/row-verdict';
+import { linkSnapshots, remembered, replacementsOf, successionPath } from './succession-path';
 import {
     decodeKemPublicKey,
     decodeMlDsaPublicKey,
@@ -59,7 +78,6 @@ import {
     digest,
     integrityOf,
     rekeyedChecks,
-    type Integrity,
     type RekeyedRecord,
     type StatementForms,
     type TrustedSigner,
@@ -805,6 +823,8 @@ const NOT_BY_OLD_KEY = 'This group key succession is not signed by the key it re
 const NOT_TIED = 'This group key succession is not tied to a roster on the member list.';
 const OUT_OF_ORDER = 'This group key succession is out of order.';
 const NOT_NEW_KEY = 'This group key succession does not replace the key with a new one.';
+const NOT_A_TAKEOVER =
+    'This take-over does not hold: it is not by the stand-in on the last member list.';
 const NOT_EXTENDING =
     'This member list does not continue the one this device holds: fetch it again from version 1.';
 
@@ -824,6 +844,8 @@ async function checkCache(groupId: string, value: unknown, server: boolean) {
         if (typeof cache.statement !== 'string') throw bad();
         const statement = decode(cache.statement);
         const roster = parseRoster(statement);
+        // An app that didn't know the policy kept a list acceptance now refuses: read from version 1.
+        checkStandIn(roster);
         if (
             roster.groupId !== groupId ||
             roster.rosterVersion !== rosterDigests.length ||
@@ -988,8 +1010,18 @@ type State = {
     mlDsaKeys: Record<string, string>;
     keys: GroupPublicKey[];
     verified: Map<number, Verified>;
+    /*
+     * By the key replaced, the earliest list that a change out of the next key may be tied to: the
+     * list the change into it is tied to itself, since that key may have signed none. A take-over's
+     * key signed the list after that one, always, so there it is that list. A chain's cache doesn't
+     * keep which it was, and needn't: the list that came with a take-over is in the cache too, and a
+     * change taken from there on is tied to the cache's last list or a later one (`held`).
+     */
+    earliestOut: Map<number, number>;
     held: Held[];
     candidates: Map<number, Served<GroupKeySuccession>[]>;
+    /* The served take-overs by the key they replace: taken only with the list that needs one (takeOver). */
+    takeovers: Map<number, Served<GroupKeySuccession>[]>;
     keyMarks: Map<number, MarkSide>;
     /* Why the successions from a key were not taken, for checkNextSuccession. */
     refused: Map<number, CryptoError>;
@@ -1012,6 +1044,7 @@ function stateOf(groupId: string, mlDsaKeys: Record<string, string>, cached: Cac
         mlDsaKeys,
         keys: cached ? cached.groupKeys.map((key) => ({ ...key })) : [],
         verified,
+        earliestOut: new Map([...verified].map(([at, into]) => [at, into.lastRosterVersion])),
         held: cached
             ? [
                   {
@@ -1023,6 +1056,7 @@ function stateOf(groupId: string, mlDsaKeys: Record<string, string>, cached: Cac
               ]
             : [],
         candidates: new Map(),
+        takeovers: new Map(),
         keyMarks: new Map(),
         refused: new Map(),
         waiting: new Map(),
@@ -1058,10 +1092,10 @@ async function byDigest<T>(signed: SignedGroupStatement[], parse: (statement: Ui
  * The succession from key `oldVersion` if it holds: it names the chain's key
  * there, one copy is signed by that key and by its signer, active with
  * `members` on the roster it is tied to (held, by digest), and it is tied no
- * earlier than the succession into it. Otherwise why not. Acceptance takes a
- * succession as soon as the roster it is tied to is held, before any later
- * roster, so one tied before the last roster under the old key is never
- * taken in time: that later roster is refused as under a replaced key.
+ * earlier than the change into it allows (`earliestOut`). Otherwise why not.
+ * Acceptance takes a succession as soon as the roster it is tied to is held,
+ * before any later roster, so one tied before the last roster under the old key
+ * is never taken in time: that later roster is refused as under a replaced key.
  */
 async function admissibleSuccession(
     state: State,
@@ -1086,8 +1120,7 @@ async function admissibleSuccession(
     if (state.keys.some((key) => sameGroupKey(key, next))) return new CryptoError(NOT_NEW_KEY);
     const last = state.held.find((at) => at.roster.rosterVersion === succession.lastRosterVersion);
     if (!last || last.digest !== succession.lastRosterDigest) return new CryptoError(NOT_TIED);
-    const into = state.verified.get(oldVersion - 1);
-    if (into && succession.lastRosterVersion < into.lastRosterVersion)
+    if (succession.lastRosterVersion < (state.earliestOut.get(oldVersion - 1) ?? 0))
         return new CryptoError(OUT_OF_ORDER);
     if (!activeWith(rosterEntry(last.roster, succession.signerUserId), 'members'))
         return new CryptoError(NOT_HOLDER);
@@ -1108,79 +1141,159 @@ async function admissibleSuccession(
     return new CryptoError(verdict === 'not-member' ? NOT_MEMBER : NOT_BY_OLD_KEY);
 }
 
+/* A change of the group key that holds: what it says, the key it brings, and that key's digest. */
+type Change = { served: Served<GroupKeySuccession>; key: GroupPublicKey; keyDigest: string };
+async function changeOf(served: Served<GroupKeySuccession>): Promise<Change> {
+    const key = {
+        ed25519PublicKey: served.value.newEd25519PublicKey,
+        mlDsaPublicKey: served.value.newMlDsaPublicKey,
+    };
+    return { served, key, keyDigest: await groupKeyDigest(key) };
+}
+/* The key it brings, as a side of the warning. */
+const sideOf = ({ served, keyDigest }: Change): MarkSide => ({
+    digest: keyDigest,
+    from: ['served'],
+    signerUserId: served.value.signerUserId,
+});
+
+/*
+ * Of the changes from the current key that hold, successions or take-overs, the
+ * one taken: the one a group key mark names, or the only one. Several that hold
+ * with no mark to choose are the server's to resolve: refused, never decided by
+ * an order. None where a mark names another key than any of them.
+ */
+function choose(state: State, valid: Change[]): Change | undefined {
+    const mark = state.keyMarks.get(state.keys.length + 1);
+    if (mark) return valid.find(({ keyDigest }) => keyDigest === mark.digest);
+    if (valid.length > 1)
+        throw new CryptoError('The server served more than one group key succession from one key.');
+    return valid[0];
+}
+
+/* The next key by `change`, out of which nothing tied to a list before `earliestOut` leads. */
+function take(state: State, { served, key }: Change, earliestOut: number) {
+    state.verified.set(state.keys.length, {
+        lastRosterVersion: served.value.lastRosterVersion,
+        digest: served.digest,
+        signerUserId: served.value.signerUserId,
+    });
+    state.earliestOut.set(state.keys.length, earliestOut);
+    state.keys.push(key);
+}
+
 /*
  * The succession from the current key, or none yet: of the served ones that
- * hold now, the one a group key mark names, or the only one. Ones that do not
- * hold are ignored (why is kept, for checkNextSuccession). Two that hold with
- * no mark to choose are the server's to resolve: refused. Ones a mark does not
- * name wait (rosterRules).
+ * hold now, the one `choose` gives. Ones that do not hold are ignored (why is
+ * kept, for checkNextSuccession). Ones a mark does not name wait (rosterRules).
  */
 async function nextSuccession(state: State) {
     const oldVersion = state.keys.length;
-    const served = [...(state.candidates.get(oldVersion) ?? [])].sort((x, y) =>
-        x.digest < y.digest ? -1 : 1,
-    );
-    const valid: [Served<GroupKeySuccession>, GroupKeySuccession, string][] = [];
+    const valid: Change[] = [];
     let reason: CryptoError | null = null;
-    for (const at of served) {
-        const result = await admissibleSuccession(state, at, oldVersion);
+    for (const served of state.candidates.get(oldVersion) ?? []) {
+        const result = await admissibleSuccession(state, served, oldVersion);
         if (result instanceof CryptoError) reason ??= result;
-        else
-            valid.push([
-                at,
-                result,
-                await groupKeyDigest({
-                    ed25519PublicKey: result.newEd25519PublicKey,
-                    mlDsaPublicKey: result.newMlDsaPublicKey,
-                }),
-            ]);
+        else valid.push(await changeOf(served));
     }
-    const mark = state.keyMarks.get(oldVersion + 1);
-    let chosen = valid[0];
-    if (mark) {
-        chosen = valid.find(([, , keyDigest]) => keyDigest === mark.digest);
+    const chosen = choose(state, valid);
+    if (!chosen) {
         // Valid successions the mark does not name wait: the one it names may be tied to a roster
         // not reached yet. They are the warning only if a roster needing the next key holds under
         // one of them (a holder-signed history the person's mark contradicts).
-        if (!chosen && valid.length > 0)
+        if (valid.length > 0)
             state.waiting.set(
                 oldVersion,
-                valid.map(([, s, keyDigest]) => ({
-                    side: {
-                        digest: keyDigest,
-                        from: ['served' as const],
-                        signerUserId: s.signerUserId,
-                    },
-                    key: {
-                        ed25519PublicKey: s.newEd25519PublicKey,
-                        mlDsaPublicKey: s.newMlDsaPublicKey,
-                    },
-                })),
+                valid.map((change) => ({ side: sideOf(change), key: change.key })),
             );
-    } else if (valid.length > 1)
-        throw new CryptoError('The server served more than one group key succession from one key.');
-    if (!chosen) {
         state.refused.set(oldVersion, reason ?? new CryptoError(NO_SUCCESSION));
-        return null;
     }
     return chosen;
 }
 
 /* Takes the succession from the current key, as nextSuccession chose it. */
 async function establishNext(state: State) {
-    const next = await nextSuccession(state);
-    if (!next) return false;
-    const [served, succession] = next;
-    state.verified.set(state.keys.length, {
-        lastRosterVersion: succession.lastRosterVersion,
-        digest: served.digest,
-        signerUserId: succession.signerUserId,
-    });
-    state.keys.push({
-        ed25519PublicKey: succession.newEd25519PublicKey,
-        mlDsaPublicKey: succession.newMlDsaPublicKey,
-    });
+    const succession = await nextSuccession(state);
+    if (!succession) return false;
+    take(state, succession, succession.served.value.lastRosterVersion);
     return true;
+}
+
+/*
+ * Takes the take-over that `next`, the list after `last`, comes with (docs/groups-design.md 3.7), and
+ * says whether one held. Looked at only where `next` is under a key no succession brought, so a
+ * manager's succession tied to the same list goes first; one served without its list is never read.
+ * It holds if `last` names its signer the stand-in; it replaces the chain's current key by one the
+ * group never had; one copy is signed by that new key and by the stand-in with the keys `last` gives
+ * them; and `next` is, byte for byte, the one list they may sign (takeoverRoster), signed likewise.
+ * A list names its key's version and not the key, so one list can be signed under several new keys
+ * and each of them hold: `choose` decides between them, as between successions. Where a mark names
+ * another key than any that holds it is the warning, since the list stands under them.
+ */
+async function takeOver(state: State, next: Served<Roster>, last: Held) {
+    const oldVersion = state.keys.length;
+    if (next.value.groupKeyVersion !== oldVersion + 1) return false;
+    const valid: Change[] = [];
+    for (const served of state.takeovers.get(oldVersion) ?? []) {
+        const takeover = served.value;
+        const change = await changeOf(served);
+        const { key } = change;
+        if (
+            takeover.groupId !== state.groupId ||
+            !sameGroupKey(state.keys[oldVersion - 1]!, {
+                ed25519PublicKey: takeover.oldEd25519PublicKey,
+                mlDsaPublicKey: takeover.oldMlDsaPublicKey,
+            }) ||
+            state.keys.some((had) => sameGroupKey(had, key)) ||
+            takeover.lastRosterVersion !== last.roster.rosterVersion ||
+            takeover.lastRosterDigest !== last.digest ||
+            standInOf(last.roster) !== takeover.signerUserId ||
+            next.value.signerUserId !== takeover.signerUserId ||
+            !(await signedOnce(state, served, key, last.roster, takeover.signerUserId)) ||
+            !(await signedOnce(state, next, key, last.roster, takeover.signerUserId)) ||
+            next.digest !==
+                (await rosterDigest(
+                    rosterStatement(
+                        takeoverRoster(last.roster, last.digest, takeover.newVersion, next.value),
+                    ),
+                ))
+        ) {
+            state.refused.set(oldVersion, new CryptoError(NOT_A_TAKEOVER));
+            continue;
+        }
+        valid.push(change);
+    }
+    const chosen = choose(state, valid);
+    if (chosen) {
+        take(state, chosen, next.value.rosterVersion);
+        return true;
+    }
+    const mark = state.keyMarks.get(oldVersion + 1);
+    if (mark && valid.length > 0)
+        throw new Fork({
+            status: 'fork',
+            of: 'group-key',
+            version: oldVersion + 1,
+            sides: sides([mark, ...valid.map(sideOf)]),
+        });
+    return false;
+}
+
+/* Whether one copy of `served` carries both `key`'s signature and that of `userId`, with the keys `roster` gives them. */
+async function signedOnce(
+    state: State,
+    served: Served<unknown>,
+    key: GroupPublicKey,
+    roster: Roster,
+    userId: string,
+) {
+    for (const copy of served.copies)
+        if (
+            (await verifyGroup(served.statement, copy.signature, key)) &&
+            (await signedByMember(roster, userId, copy, state.mlDsaKeys))
+        )
+            return true;
+    return false;
 }
 
 /* The sides of a conflict, merged by digest and sorted by it. */
@@ -1205,7 +1318,9 @@ function sides(all: MarkSide[]): MarkSide[] {
  * on the roster before it (version 1: on itself); one copy carrying both a
  * group signature by that key and the signer's identity signature (skipped
  * for an unsigned roster, as nextRoster builds); the succession a dropped
- * holder made due; and the entry rules.
+ * holder made due; and the entry rules. A list that came with a take-over that
+ * holds (`standIn`, takeOver) is excused from two of them, and from no other:
+ * its signer needn't hold `members` on the list before, and clears the name.
  */
 async function rosterRules(
     state: State,
@@ -1213,6 +1328,7 @@ async function rosterRules(
     statement: Uint8Array,
     copies: SignedGroupStatement[] | null,
     previous: Held | undefined,
+    standIn = false,
 ) {
     if (previous && roster.kind !== previous.roster.kind) throw new CryptoError(NOT_FOLLOWING);
     // Successions are taken as soon as the roster they are tied to is held (acceptance does so),
@@ -1251,7 +1367,7 @@ async function rosterRules(
     const out = state.verified.get(roster.groupKeyVersion);
     if (out && roster.rosterVersion > out.lastRosterVersion) throw new CryptoError(REPLACED_KEY);
     const authority = previous?.roster ?? roster;
-    if (!activeWith(rosterEntry(authority, roster.signerUserId), 'members'))
+    if (!standIn && !activeWith(rosterEntry(authority, roster.signerUserId), 'members'))
         throw new CryptoError(NOT_HOLDER);
     // The signer stays active on what they sign (a holder's departure is another holder's to
     // sign, with its rotations), and the group keeps someone who can sign the next one.
@@ -1260,7 +1376,9 @@ async function rosterRules(
     if (!roster.members.some((entry) => activeWith(entry, 'members')))
         throw new CryptoError(NO_HOLDER);
     // A policy (format 3) is changed only by a signer holding the role the registry names.
-    checkPolicyChange(previous?.roster, roster);
+    if (!standIn) checkPolicyChange(previous?.roster, roster);
+    // Whoever is named the stand-in is an active member who doesn't manage the group (3.7).
+    checkStandIn(roster);
     if (copies) {
         const key = state.keys[roster.groupKeyVersion - 1]!;
         let groupSigned = false;
@@ -1430,7 +1548,7 @@ async function acceptWith(input: Accepting, judging: { served: boolean }) {
     const rosters = await byDigest(input.rosters, parseRoster);
     for (const { value } of rosters.values())
         if (value.groupId !== groupId) throw new CryptoError('This roster is for another group.');
-    const successions = await byDigest(input.successions, parseGroupSuccession);
+    const successions = await byDigest(input.successions, parseSuccessionOrTakeover);
     // The served version 1 keys must be the ones the marks agree on, or, with no mark at all, the
     // ones the anchor vouches for. First use vouches only where nothing at all marks the family:
     // a family check is a mark too, though it fixes no first keys.
@@ -1485,16 +1603,17 @@ async function acceptWith(input: Accepting, judging: { served: boolean }) {
     const state = stateOf(groupId, input.mlDsaKeys, extending ? cached : null);
     if (!extending) state.keys.push(firstKeys);
     for (const [version, all] of keyMarkSides) state.keyMarks.set(version, sides(all)[0]!);
-    for (const at of successions.values()) {
-        const list = state.candidates.get(at.value.oldVersion) ?? [];
-        list.push(at);
-        state.candidates.set(at.value.oldVersion, list);
+    // By their digests, never in the order served.
+    for (const at of [...successions.values()].sort((x, y) => (x.digest < y.digest ? -1 : 1))) {
+        const into = at.value.takeover ? state.takeovers : state.candidates;
+        into.set(at.value.oldVersion, [...(into.get(at.value.oldVersion) ?? []), at]);
     }
     while (await establishNext(state));
     for (let version = bottom + 1; version <= head; version++) {
         const at = path.get(version)!;
         const previous = state.held.at(-1);
-        await rosterRules(state, at.value, at.statement, at.copies, previous);
+        const standIn = previous !== undefined && (await takeOver(state, at, previous));
+        await rosterRules(state, at.value, at.statement, at.copies, previous, standIn);
         foldAreas(state.areas, at.value);
         state.held.push({
             roster: at.value,
@@ -1817,7 +1936,17 @@ export async function checkNextRoster(
     identities: Record<string, ServedIdentity[]> | null,
 ): Promise<StoredChain> {
     const { body: next } = await extend(chain, [signed], [], mlDsaKeys);
-    if (!identities) return asStored(next);
+    await checkIdentities(chain, next, identities);
+    return asStored(next);
+}
+
+/* Every entry new or changed on `next` names one of its member's identities, keys statement holding. */
+async function checkIdentities(
+    chain: AcceptedRosters | StoredChain,
+    next: Pick<ChainBody, 'roster'>,
+    identities: Record<string, ServedIdentity[]> | null,
+) {
+    if (!identities) return;
     for (const entry of next.roster.members) {
         const before = rosterEntry(chain.roster, entry.userId);
         if (before && sameKeys(before, entry)) continue;
@@ -1830,7 +1959,6 @@ export async function checkNextRoster(
                 known = true;
         if (!known) throw new CryptoError('This entry names keys its member never had.');
     }
-    return asStored(next);
 }
 
 /*
@@ -1851,6 +1979,38 @@ export async function checkNextSuccession(
     const { body: next, state } = await extend(chain, [], [signed], mlDsaKeys);
     if (next.groupKeyVersion !== chain.groupKeyVersion + 1)
         throw state.refused.get(chain.groupKeyVersion) ?? new CryptoError(NO_SUCCESSION);
+    return asStored(next);
+}
+
+const signedCopy = ({ statement, signature, signerSignature }: SignedGroupStatement) => ({
+    statement: copyOf(statement),
+    signature: { ed25519: copyOf(signature.ed25519), mlDsa: copyOf(signature.mlDsa) },
+    signerSignature: copyOf(signerSignature),
+});
+
+/*
+ * Whether every device holding `chain` will take over with `takeover` and `signed`, its list
+ * (docs/groups-design.md 3.7): acceptance itself, continuing from the chain's cache with the two
+ * together, since neither is taken alone. With `identities`, the stand-in's entry must name one of
+ * theirs, as checkNextRoster asks of every entry. The server must run this before it stores them, in
+ * one step. It can't say whether a take-over is due: that is the server's word (3.7). Returns the
+ * chain extended by both.
+ */
+export async function checkNextTakeover(
+    chain: AcceptedRosters | StoredChain,
+    takeover: SignedGroupStatement,
+    signed: SignedGroupStatement,
+    mlDsaKeys: Record<string, string>,
+    identities: Record<string, ServedIdentity[]> | null,
+): Promise<StoredChain> {
+    parseGroupTakeover(takeover.statement);
+    const theirs = identities && structuredClone(identities);
+    const { body: next } = await extend(chain, [signedCopy(signed)], [signedCopy(takeover)], {
+        ...mlDsaKeys,
+    });
+    await checkIdentities(chain, next, theirs);
+    // The one key more is the take-over's: nothing else that brings one was given.
+    if (next.groupKeyVersion !== chain.groupKeyVersion + 1) throw new CryptoError(NOT_A_TAKEOVER);
     return asStored(next);
 }
 
@@ -2179,20 +2339,46 @@ export async function nextRoster(
          * change is made at all (UNKNOWN_POLICY).
          */
         policies?: Readonly<Record<string, string>>;
+        /*
+         * Names nobody the stand-in any more: they are let back in under keys nothing vouches for
+         * (groupStage's foldIn). One the new list takes off or lets manage is cleared without it.
+         */
+        dropStandIn?: boolean;
     },
 ): Promise<Roster> {
     requireAccepted(chain);
+    // Everything that is read after the first await is taken now, and the keys' copies wiped.
+    const entries = members.map((member) => ({ ...member, roles: [...member.roles].sort() }));
+    const policyChanges = options.policies && { ...options.policies };
+    const { signerUserId, dropStandIn } = options;
+    const retire = options.retireAreas && [...options.retireAreas];
     const latest = rosterFormat(chain.roster);
-    const changing = options.policies !== undefined && Object.keys(options.policies).length > 0;
+    const changing = policyChanges !== undefined && Object.keys(policyChanges).length > 0;
     const format = rosterFormat({
         format: options.format ?? (changing ? (Math.max(latest, 3) as RosterFormat) : latest),
     });
     if (changing && format < 3) throw new CryptoError(DOWNGRADE);
     if (format < latest) throw new CryptoError(DOWNGRADE);
-    const areas = await areaRows(chain, options.areaKeys ?? [], {
-        format,
-        retire: options.retireAreas,
-    });
+    const areaKeys = (options.areaKeys ?? []).map((key) => ({
+        workspaceId: key.workspaceId,
+        workspaceKey: copyOf(key.workspaceKey),
+        ...(key.rootKey === undefined ? {} : { rootKey: copyOf(key.rootKey) }),
+    }));
+    let areas: RosterArea[];
+    try {
+        areas = await areaRows(chain, areaKeys, { format, retire });
+    } finally {
+        for (const key of areaKeys) {
+            key.workspaceKey.fill(0);
+            key.rootKey?.fill(0);
+        }
+    }
+    // A stand-in named in this very change is refused where the list doesn't allow them, never
+    // quietly left out.
+    const asked = nextPolicies(chain.roster, policyChanges);
+    const policies = Object.hasOwn(policyChanges ?? {}, 'standIn')
+        ? asked
+        : withoutLostStandIn(asked, entries, dropStandIn === true);
     const version = chain.roster.rosterVersion + 1;
     const roster: Roster = {
         groupId: chain.groupId,
@@ -2200,11 +2386,10 @@ export async function nextRoster(
         rosterVersion: version,
         previousRosterDigest: chain.rosterDigest,
         groupKeyVersion: chain.groupKeyVersion,
-        signerUserId: options.signerUserId,
-        members: members
-            .map((member) => {
-                const entry = { ...member, roles: [...member.roles].sort() };
-                const before = rosterEntry(chain.roster, member.userId);
+        signerUserId,
+        members: entries
+            .map((entry) => {
+                const before = rosterEntry(chain.roster, entry.userId);
                 return {
                     ...entry,
                     sinceVersion:
@@ -2214,7 +2399,7 @@ export async function nextRoster(
             .sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0)),
         areas,
         ...(format !== 1 ? { format } : {}),
-        ...(format === 3 ? { policies: nextPolicies(chain.roster, options.policies) } : {}),
+        ...(format === 3 ? { policies } : {}),
     };
     const statement = rosterStatement(roster);
     // The very rules acceptance applies, from the chain's cache, signatures aside.
@@ -2307,6 +2492,8 @@ export type GroupReading =
  * `linksLoaded` is false when the writer's served identity or succession
  * links did not load: a signature their known keys do not hold then reads as
  * unchecked, not bad, since the key it needs may be on the chain not loaded.
+ * `keys`: the same keys as `signer`, each identity's under its key version, for
+ * what is signed in version 2. Without them that is unchecked.
  */
 export type GroupWriterTrust =
     | { trust: 'outside' }
@@ -2317,9 +2504,15 @@ export type GroupWriterTrust =
           via: string | null;
           followed: ServedKeys | null;
           linksLoaded: boolean;
+          keys?: PersonKeys;
       }
     | { trust: 'key-conflict' }
-    | { trust: 'former-member'; signer: TrustedSigner; linksLoaded: boolean };
+    | {
+          trust: 'former-member';
+          signer: TrustedSigner;
+          linksLoaded: boolean;
+          keys?: PersonKeys;
+      };
 
 /*
  * The keys a verified succession chain retired on the way from `from` to the
@@ -2368,6 +2561,114 @@ async function retiredBefore(from: PinnedKeys, chain: MemberLink[], pinned: Pinn
 }
 
 /*
+ * The Ed25519 keys a member's own signatures show never signed version 1 (onlyVersion2Keys): by the links that
+ * replaced version 3 keys, each by itself, and by the keys statement of the served identity. Never by the list: the
+ * key version of an entry is a manager's claim. Without the links or the statement nothing is shown.
+ */
+async function provenOnlyVersion2(
+    userId: string,
+    { current, retired }: TrustedSigner,
+    served: ServedMember | null,
+    links: readonly MemberLink[],
+    verified: Map<string, boolean>,
+) {
+    const theirs = [current, ...retired].map((key) => encode(key));
+    const replacements = await replacementsOf(userId, theirs, links, verified);
+    const proven = replacements.flatMap(({ old, next }) => onlyVersion2Keys([old, next]));
+    if (
+        served &&
+        onlyVersion2Keys([served]).length &&
+        (await statementHolds(userId, served, verified))
+    )
+        proven.push(served.signingPublicKey);
+    return proven.map((key) => decode(key, 32));
+}
+
+type ServedMember = ServedKeys & { keysSignature?: string };
+/* Whether the served identity comes with its owner's word for all of it, its key version among them. */
+async function statementHolds(
+    userId: string,
+    served: ServedMember,
+    verified: Map<string, boolean>,
+) {
+    const { keyVersion, encryptionPublicKey, signingPublicKey, mlDsaPublicKey, kemPublicKey } =
+        served;
+    const { keysSignature } = served;
+    if (!keysSignature) return false;
+    const keys = {
+        keyVersion,
+        encryptionPublicKey,
+        signingPublicKey,
+        mlDsaPublicKey,
+        kemPublicKey,
+        keysSignature,
+    };
+    const holds = () => verifyServedIdentity(userId, keys);
+    return remembered(verified, ['keys', userId, ...Object.values(keys)], holds);
+}
+
+/*
+ * The identities behind `known`, each with both its keys under its key version. `walks`: the links that were followed
+ * to say what `known` says, so nothing counts here that doesn't there. `lag`: those past the entry.
+ *
+ * The version is the member's own word wherever there is one, a followed link's or their keys statement's. Only
+ * without either is it the list's, which is a manager's, and `claimed`: under it nothing reads as wrong.
+ */
+async function identitiesOf(
+    entry: RosterMember,
+    known: TrustedSigner,
+    served: ServedMember | null,
+    links: readonly MemberLink[],
+    { walks, lag }: { walks: readonly (readonly MemberLink[] | null)[]; lag: MemberLink[] | null },
+    verified: Map<string, boolean>,
+): Promise<PersonKeys> {
+    const theirs = [known.current, ...known.retired].map((key) => encode(key));
+    const plain = ({ keyVersion, signingPublicKey, mlDsaPublicKey }: IdentityKeys) => ({
+        keyVersion,
+        signingPublicKey,
+        mlDsaPublicKey,
+    });
+    const followed = walks
+        .flatMap((walk) => walk ?? [])
+        .flatMap((link) => Object.values(linkEnds(link)).map(plain));
+    let mlDsaPublicKey: string | null = null;
+    for (const key of [
+        ...(served ? [served.mlDsaPublicKey] : []),
+        ...links.flatMap((link) => [link.oldMlDsaPublicKey, link.newMlDsaPublicKey]),
+    ])
+        if ((await mlDsaDigest(key)) === entry.mlDsaPublicKeyDigest) {
+            mlDsaPublicKey = key;
+            break;
+        }
+    const { signingPublicKey } = entry;
+    const same = (a: IdentityKeys, b: IdentityKeys) =>
+        a.signingPublicKey === b.signingPublicKey && a.mlDsaPublicKey === b.mlDsaPublicKey;
+    let listed: IdentityKeys = {
+        keyVersion: entry.keyVersion,
+        signingPublicKey,
+        mlDsaPublicKey,
+        claimed: true,
+    };
+    const said = followed.find((keys) => same(keys, listed));
+    if (said) listed = said;
+    else if (
+        served &&
+        same(served, listed) &&
+        (await statementHolds(entry.userId, served, verified))
+    )
+        listed = plain(served);
+    const current = lag ? plain(linkEnds(lag.at(-1)!).next) : listed;
+    const retired: IdentityKeys[] = [];
+    for (const keys of [listed, ...followed])
+        if (
+            theirs.includes(keys.signingPublicKey) &&
+            ![current, ...retired].some((held) => same(held, keys))
+        )
+            retired.push(keys);
+    return { current, retired };
+}
+
+/*
  * A reader's pin of a writer, as group verdicts take it: its keys and its
  * origin together, so a caller cannot pass the keys and drop the origin.
  * `trustedVia` is the group the pin was trusted through ("Trust as Acme
@@ -2378,7 +2679,7 @@ async function retiredBefore(from: PinnedKeys, chain: MemberLink[], pinned: Pinn
  */
 export type WriterPin = PinnedKeys & { trustedVia: string | null };
 
-export async function groupWriterTrust(input: {
+export async function groupWriterTrust(given: {
     groupId: string;
     /* The group pin's areas: the workspaces a verified grant tied to this group. */
     areas: Record<string, number>;
@@ -2387,8 +2688,13 @@ export async function groupWriterTrust(input: {
     writerUserId: string;
     /* The reader's verified version 3 pin of the writer, with where it came from; null for none. */
     pinned: WriterPin | null;
-    /* The writer's identity as served and all their succession links; null when they did not load. */
-    served: ServedKeys | null;
+    /* Those of the writer's keys the reader has noted as never having signed version 1 (trust/pins.ts). */
+    onlyVersion2?: readonly Uint8Array[];
+    /*
+     * The writer's identity as served and all their succession links; null when they did not load. Its keys
+     * statement, where it comes with one, proves which key version it is.
+     */
+    served: (ServedKeys & { keysSignature?: string }) | null;
     links: MemberLink[] | null;
     /*
      * The server answered and has no identity for the writer: their account is gone, and no later
@@ -2404,10 +2710,18 @@ export async function groupWriterTrust(input: {
      */
     verified?: Map<string, boolean>;
 }): Promise<GroupWriterTrust> {
+    // As it is now: what the walks below wait for must not be asked of other keys or links than what follows them.
+    const input = {
+        ...given,
+        pinned: given.pinned && { ...given.pinned },
+        served: given.served && { ...given.served },
+        links: given.links && linkSnapshots(given.links),
+    };
     if (!Object.hasOwn(input.areas, input.workspaceId)) return { trust: 'outside' };
     if (input.reading.status === 'unavailable') return { trust: 'unchecked' };
     if (input.reading.status === 'fork') return { trust: 'outside' };
     const { chain } = input.reading;
+    const noted = (input.onlyVersion2 ?? []).map(copyOf);
     requireAccepted(chain);
     if (chain.groupId !== input.groupId) return { trust: 'unchecked' };
     const entry = rosterEntry(chain.roster, input.writerUserId);
@@ -2489,13 +2803,28 @@ export async function groupWriterTrust(input: {
     }
     const current = decode(lagging ? served!.signingPublicKey : entry.signingPublicKey, 32);
     // An upgrade keeps the Ed25519 key (docs/identity-v3-design.md 1): the key in use is never a replaced one.
-    const signer: TrustedSigner = {
+    const known = {
         current,
         retired: retired.filter((key) => encode(key) !== encode(current)),
     };
+    const signer: TrustedSigner = {
+        ...known,
+        onlyVersion2: [
+            ...noted,
+            ...(await provenOnlyVersion2(entry.userId, known, served, links ?? [], verified)),
+        ],
+    };
     // A former member still holds their keys, and a signature has no trustworthy date. Marked
     // before any personal pin is consulted: inside the group's areas, leaving is what matters.
-    if (entry.status === 'left') return { trust: 'former-member', signer, linksLoaded };
+    const keys = await identitiesOf(
+        entry,
+        known,
+        served,
+        links ?? [],
+        { walks: [toEntry, lag, fromPin], lag },
+        verified,
+    );
+    if (entry.status === 'left') return { trust: 'former-member', signer, linksLoaded, keys };
     const agrees = (
         keys: { encryptionPublicKey: string; signingPublicKey: string },
         digest: string,
@@ -2505,7 +2834,7 @@ export async function groupWriterTrust(input: {
         pinned.signingPublicKey === keys.signingPublicKey &&
         sameKeyDigest(pinned.mlDsaPublicKeyHash, digest);
     if (!pinned)
-        return { trust: 'roster', signer, via: chain.groupId, followed: null, linksLoaded };
+        return { trust: 'roster', signer, via: chain.groupId, followed: null, linksLoaded, keys };
     // The pin agrees with the entry (then follows a succession no roster has folded in yet), or
     // with that succession's identity already.
     // A pin trusted through a group is that group's word, not the reader's own check.
@@ -2517,9 +2846,10 @@ export async function groupWriterTrust(input: {
             via,
             followed: lagging ? served : null,
             linksLoaded,
+            keys,
         };
     if (served && lagging && agrees(served, (await mlDsaDigest(served.mlDsaPublicKey))!))
-        return { trust: 'roster', signer, via, followed: null, linksLoaded };
+        return { trust: 'roster', signer, via, followed: null, linksLoaded, keys };
     // Without what the pin needs checking against, nothing is known to disagree. For an account that is
     // gone nothing more will come: the pin and the entry disagree, never the entry's word instead.
     if (!served || !links) return { trust: gone ? 'key-conflict' : 'unchecked' };
@@ -2527,7 +2857,7 @@ export async function groupWriterTrust(input: {
     // ever vouch as retired.
     // (Keys only: the served version is unsigned here, so it never decides a conflict.)
     if (((await servedKeysAreEntry(served, entry)) || lagging) && fromPin)
-        return { trust: 'roster', signer, via: chain.groupId, followed: served, linksLoaded };
+        return { trust: 'roster', signer, via: chain.groupId, followed: served, linksLoaded, keys };
     return { trust: 'key-conflict' };
 }
 
@@ -2537,6 +2867,7 @@ export async function groupWriterTrust(input: {
  * what the server says of them. `keys` are all they have had along their verified chain: nobody signs a list again
  * because its signer has new keys or has left, and the file's entry names the very list. Null for somebody who was
  * never on the member list. `unchecked` when that, or their keys, can't be told now: nothing may be decided from it.
+ * Under a key that never signed version 1 (`trust.signer`'s `onlyVersion2`) no version 1 list holds.
  */
 export function pastKeySigner(
     reading: GroupReading,
@@ -2546,12 +2877,11 @@ export function pastKeySigner(
     if (reading.status !== 'accepted') return 'unchecked';
     if (!rosterEntry(reading.chain.roster, userId)) return null;
     if (trust.trust !== 'roster' && trust.trust !== 'former-member') return 'unchecked';
-    const { current, retired } = trust.signer;
-    return { keys: [current, ...retired], linksLoaded: trust.linksLoaded };
+    return listSignerOf(trust.signer, trust.linksLoaded);
 }
 
 /* A record's verdict inside a group's areas, beyond the personal ones: a key conflict, or a former member's. */
-export type GroupIntegrity = Integrity | 'key-conflict' | 'former-member';
+export type GroupIntegrity = RowVerdict | 'key-conflict' | 'former-member';
 
 /*
  * What a reader shows for one record in light of `trust` (groupWriterTrust):
@@ -2569,32 +2899,69 @@ export async function groupIntegrityOf(
     trust: GroupWriterTrust,
     personal: TrustedSigner | null,
 ): Promise<{ integrity: GroupIntegrity; via: string | null }> {
-    return groupVerdictOf(trust, personal, !!signature, (signer) =>
-        integrityOf(statements, signature, signer),
+    return groupVerdictOf(trust, !!signature, (by) =>
+        integrityOf(statements, signature, by ? by.signer : personal),
     );
 }
 
-/* groupIntegrityOf over any check of one signature under the keys it is given (Rust's group_integrity). */
-async function groupVerdictOf(
-    trust: GroupWriterTrust,
-    personal: TrustedSigner | null,
+/*
+ * The same for a row signed in version 2 (drive/row-verdict.ts), by the pair of keys its key version had. One in a
+ * form that came after this app blames nobody, whoever it names.
+ */
+export async function groupVersionTwoIntegrity(
+    ...given: [
+        row: Parameters<typeof versionTwoIntegrity>[0],
+        trust: GroupWriterTrust,
+        personal: Vouched | null,
+    ]
+): Promise<{ integrity: GroupIntegrity; via: string | null }> {
+    const [row, trust, personal] = structuredClone(given);
+    if ((await versionTwoIntegrity(row, null)) === 'newer-app')
+        return { integrity: 'newer-app', via: null };
+    return groupVerdictOf(trust, true, async (by) => {
+        const known = by ?? personal;
+        const integrity = await versionTwoIntegrity(
+            row,
+            known && {
+                writer:
+                    known.keys && row.signerId
+                        ? pairsIn(row.signerId, known.keys, known.signer.seen)
+                        : null,
+            },
+        );
+        const wrong = integrity === 'bad-signature';
+        return wrong && known?.keys && isClaimed(known.keys, namedVersion(row.signature))
+            ? 'unchecked'
+            : integrity;
+    });
+}
+/* Somebody a reader has keys for. `keys` null: which of them go with which key version isn't known. */
+export type Vouched = { signer: TrustedSigner; keys?: PersonKeys | null };
+
+/*
+ * groupIntegrityOf over any check of one signature under the keys it is given (Rust's group_integrity): the group's
+ * word for them, or null where it has none, and the reader's own keys count.
+ */
+export async function groupVerdictOf(
+    given: GroupWriterTrust,
     signed: boolean,
-    check: (signer: TrustedSigner | null) => Promise<Integrity>,
+    check: (by: Vouched | null) => Promise<RowVerdict>,
 ): Promise<{ integrity: GroupIntegrity; via: string | null }> {
     // No signature is unsigned whatever the roster says: an unloaded roster must not hide a stripped one.
     if (!signed) return { integrity: 'unsigned', via: null };
+    const trust = structuredClone(given);
     // Without the writer's served identity and links, a key their chain retired may be missing.
-    const unknown = (integrity: Integrity, linksLoaded: boolean): Integrity =>
+    const unknown = (integrity: RowVerdict, linksLoaded: boolean): RowVerdict =>
         integrity === 'bad-signature' && !linksLoaded ? 'unchecked' : integrity;
     switch (trust.trust) {
         case 'outside':
-            return { integrity: await check(personal), via: null };
+            return { integrity: await check(null), via: null };
         case 'unchecked':
             return { integrity: 'unchecked', via: null };
         case 'key-conflict':
             return { integrity: 'key-conflict', via: null };
         case 'former-member': {
-            const integrity = unknown(await check(trust.signer), trust.linksLoaded);
+            const integrity = unknown(await check(trust), trust.linksLoaded);
             const valid = ['verified', 'seen', 'saved-from-link', 'resealed', 'retired-key'];
             return {
                 integrity: valid.includes(integrity) ? 'former-member' : integrity,
@@ -2602,7 +2969,7 @@ async function groupVerdictOf(
             };
         }
         case 'roster': {
-            const integrity = unknown(await check(trust.signer), trust.linksLoaded);
+            const integrity = unknown(await check(trust), trust.linksLoaded);
             const vouched = integrity === 'verified' || integrity === 'saved-from-link';
             return { integrity, via: vouched ? trust.via : null };
         }
@@ -2657,16 +3024,11 @@ export async function groupRekeyedIntegrityOf(
         const checks = await rekeyedChecks(record, nodeKey);
         // Attested: the re-key signature verified under the current key the group's trust names for them.
         let attested = false;
-        const rekeyer = await groupVerdictOf(
-            trust.rekeyer,
-            trust.rekeyerPersonal,
-            checks.rekeySigned,
-            async (signer) => {
-                const integrity = await checks.rekeyer(signer);
-                attested = integrity === 'verified' || integrity === 'seen';
-                return integrity;
-            },
-        );
+        const rekeyer = await groupVerdictOf(trust.rekeyer, checks.rekeySigned, async (by) => {
+            const integrity = await checks.rekeyer(by ? by.signer : trust.rekeyerPersonal);
+            attested = integrity === 'verified' || integrity === 'seen';
+            return integrity;
+        });
         const bound = checks.bound(attested);
         if (bound === false)
             return { origin: { integrity: 'bad-signature', via: null }, rekeyer, bound };
@@ -2674,12 +3036,11 @@ export async function groupRekeyedIntegrityOf(
             return { origin: { integrity: 'unchecked', via: null }, rekeyer, bound };
         // With no origin signer named, no roster or pin speaks for anyone: judged under no keys at all.
         const origin = checks.originSignerGone
-            ? await groupVerdictOf({ trust: 'outside' }, null, checks.originSigned, checks.origin)
-            : await groupVerdictOf(
-                  trust.origin,
-                  trust.originPersonal,
-                  checks.originSigned,
-                  checks.origin,
+            ? await groupVerdictOf({ trust: 'outside' }, checks.originSigned, () =>
+                  checks.origin(null),
+              )
+            : await groupVerdictOf(trust.origin, checks.originSigned, (by) =>
+                  checks.origin(by ? by.signer : trust.originPersonal),
               );
         return { origin, rekeyer, bound };
     } catch {

@@ -134,22 +134,23 @@ extension Vault {
 
     private var owedPhotosKey: String { "photo-owed:\(session.userId)" }
     /*
-     * Where the notes are: the mirror. One that didn't open as this vault was made is opened again for them alone, at each use
-     * until it does: the drive's tree and the families' folders go on without it until the next launch.
+     * Where the notes are, and how often each family folder was let go of by any process (`folderStanding`): the mirror. One
+     * that didn't open as this vault was made is opened again for them alone, at each use until it does: the drive's tree and
+     * the families' folders go on without it until the next launch.
      */
-    func owedMirror() -> Mirror? {
+    func diskMirror() -> Mirror? {
         if let mirror { return mirror }
-        if owedNotes == nil { owedNotes = mirrorOnDisk?() }
-        return owedNotes
+        if laterMirror == nil { laterMirror = mirrorOnDisk?() }
+        return laterMirror
     }
-    func owedPhotos() -> [OwedPhoto] { OwedPhoto.read(owedMirror()?.document(owedPhotosKey)) }
+    func owedPhotos() -> [OwedPhoto] { OwedPhoto.read(diskMirror()?.document(owedPhotosKey)) }
     func owedPhotos(to file: NodeRef) -> [OwedPhoto] { owedPhotos().filter { $0.ref == file } }
     /*
      * Read and written in one step: the app and its extensions each note here. Throws where the disk
      * didn't take it: without the note nobody would hear of what is owed.
      */
     func change(owedPhotos change: ([OwedPhoto]) -> [OwedPhoto]) throws {
-        guard let mirror = owedMirror() else { throw Mirror.PhotosUnkept() }
+        guard let mirror = diskMirror() else { throw Mirror.PhotosUnkept() }
         try mirror.changeDocument(owedPhotosKey, gate: copyGate(familyWorkspace: nil)) { kept in
             let old = OwedPhoto.read(kept)
             let new = change(old)

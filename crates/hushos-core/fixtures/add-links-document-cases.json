@@ -1,0 +1,490 @@
+[
+    {
+        "why": "two links, as they are written",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"0190a8c0-2222-4222-8222-222222222222\":[\"0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\"]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            },
+            {
+                "linkId": "0190a8c0-2222-4222-8222-222222222222",
+                "nodeId": "0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                "seed": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU",
+                "blind": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+                "token": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+                "pin": "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+            }
+        ],
+        "written": true
+    },
+    {
+        "why": "none, as a key change writes one that opens for nobody",
+        "text": "{\"format\":1,\"links\":{}}",
+        "links": [],
+        "written": true
+    },
+    {
+        "why": "in another order, with spaces",
+        "text": "  {\"links\": {\"0190a8c0-2222-4222-8222-222222222222\":[\"0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\"],\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"]}, \"format\": 1.0 }  ",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            },
+            {
+                "linkId": "0190a8c0-2222-4222-8222-222222222222",
+                "nodeId": "0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                "seed": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU",
+                "blind": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+                "token": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+                "pin": "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+            }
+        ]
+    },
+    {
+        "why": "a field this app doesn't know is no reason to leave the links",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"]},\"note\":[1,{\"a\":null}]}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "My files' pin, and one from before there were pins",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            }
+        ],
+        "written": true
+    },
+    {
+        "why": "beside a good one, an entry with four fields",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"0190a8c0-2222-4222-8222-222222222222\":[\"0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "beside a good one, an entry with six fields",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"0190a8c0-2222-4222-8222-222222222222\":[\"0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\",\"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk\"]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "beside a good one, an entry that is no list",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"0190a8c0-2222-4222-8222-222222222222\":{\"seed\":\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\"}}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "beside a good one, an entry that is null",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"0190a8c0-2222-4222-8222-222222222222\":null}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "beside a good one, an entry with a folder that is no id",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"0190a8c0-2222-4222-8222-222222222222\":[\"Inbox\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\"]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "beside a good one, an entry with a folder's id in capitals",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"0190a8c0-2222-4222-8222-222222222222\":[\"0190A8C0-BBBB-4BBB-8BBB-BBBBBBBBBBBB\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\"]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "beside a good one, an entry with a short seed",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"0190a8c0-2222-4222-8222-222222222222\":[\"0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\"]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "beside a good one, an entry with a long blind",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"0190a8c0-2222-4222-8222-222222222222\":[\"0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\"]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "beside a good one, an entry with a padded token",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"0190a8c0-2222-4222-8222-222222222222\":[\"0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\"]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "beside a good one, an entry with a pin with bits left over",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"0190a8c0-2222-4222-8222-222222222222\":[\"0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAh\"]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "beside a good one, an entry with a number for a key",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"0190a8c0-2222-4222-8222-222222222222\":[\"0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",5,\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\"]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "beside a good one, an entry with a key that is null",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"0190a8c0-2222-4222-8222-222222222222\":[\"0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",null]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "beside a good one, an entry with a folder that is a number",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"0190a8c0-2222-4222-8222-222222222222\":[7,\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\"]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "beside a good one, an entry under no id",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"photos\":[\"0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\"]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "beside a good one, an entry under an id in capitals",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"0190A8C0-2222-4222-8222-222222222222\":[\"0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\"]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "beside a good one, an entry under empty",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"\":[\"0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\"]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "beside a good one, an entry under __proto__",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"__proto__\":[\"0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\"]}}",
+        "links": [
+            {
+                "linkId": "0190a8c0-1111-4111-8111-111111111111",
+                "nodeId": "0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+                "blind": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                "token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                "pin": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            }
+        ]
+    },
+    {
+        "why": "a newer app's: 2",
+        "text": "{\"format\":2,\"links\":\"as it likes\"}",
+        "later": true
+    },
+    {
+        "why": "a newer app's: 2.0",
+        "text": "{\"format\":2.0,\"links\":\"as it likes\"}",
+        "later": true
+    },
+    {
+        "why": "a newer app's: a hair past 2, which rounds to it",
+        "text": "{\"format\":2.00000000000000022,\"links\":\"as it likes\"}",
+        "later": true
+    },
+    {
+        "why": "a newer app's: 20e0",
+        "text": "{\"format\":20e0,\"links\":\"as it likes\"}",
+        "later": true
+    },
+    {
+        "why": "a newer app's: 9007199254740991",
+        "text": "{\"format\":9007199254740991,\"links\":\"as it likes\"}",
+        "later": true
+    },
+    {
+        "why": "no format of anybody's: 0",
+        "text": "{\"format\":0,\"links\":{}}",
+        "unreadable": true
+    },
+    {
+        "why": "no format of anybody's: -1",
+        "text": "{\"format\":-1,\"links\":{}}",
+        "unreadable": true
+    },
+    {
+        "why": "no format of anybody's: 1.5",
+        "text": "{\"format\":1.5,\"links\":{}}",
+        "unreadable": true
+    },
+    {
+        "why": "no format of anybody's: 2.5",
+        "text": "{\"format\":2.5,\"links\":{}}",
+        "unreadable": true
+    },
+    {
+        "why": "no format of anybody's: true",
+        "text": "{\"format\":true,\"links\":{}}",
+        "unreadable": true
+    },
+    {
+        "why": "no format of anybody's: null",
+        "text": "{\"format\":null,\"links\":{}}",
+        "unreadable": true
+    },
+    {
+        "why": "no format of anybody's: \"1\"",
+        "text": "{\"format\":\"1\",\"links\":{}}",
+        "unreadable": true
+    },
+    {
+        "why": "no format of anybody's: \"2\"",
+        "text": "{\"format\":\"2\",\"links\":{}}",
+        "unreadable": true
+    },
+    {
+        "why": "no format of anybody's: 9007199254740992",
+        "text": "{\"format\":9007199254740992,\"links\":{}}",
+        "unreadable": true
+    },
+    {
+        "why": "no format of anybody's: [1]",
+        "text": "{\"format\":[1],\"links\":{}}",
+        "unreadable": true
+    },
+    {
+        "why": "no format",
+        "text": "{\"links\":{}}",
+        "unreadable": true
+    },
+    {
+        "why": "no links",
+        "text": "{\"format\":1}",
+        "unreadable": true
+    },
+    {
+        "why": "links that are a list",
+        "text": "{\"format\":1,\"links\":[]}",
+        "unreadable": true
+    },
+    {
+        "why": "links that are null",
+        "text": "{\"format\":1,\"links\":null}",
+        "unreadable": true
+    },
+    {
+        "why": "no document: nothing",
+        "text": "",
+        "unreadable": true
+    },
+    {
+        "why": "no document: null",
+        "text": "null",
+        "unreadable": true
+    },
+    {
+        "why": "no document: []",
+        "text": "[]",
+        "unreadable": true
+    },
+    {
+        "why": "no document: \"x\"",
+        "text": "\"x\"",
+        "unreadable": true
+    },
+    {
+        "why": "no document: 7",
+        "text": "7",
+        "unreadable": true
+    },
+    {
+        "why": "no document: {\"format\":1,\"links\":{}",
+        "text": "{\"format\":1,\"links\":{}",
+        "unreadable": true
+    },
+    {
+        "why": "no document: {\"format\":1,\"links\":{}} x",
+        "text": "{\"format\":1,\"links\":{}} x",
+        "unreadable": true
+    },
+    {
+        "why": "no document: {'format':1}",
+        "text": "{'format':1}",
+        "unreadable": true
+    },
+    {
+        "why": "a link twice, which the two languages could read differently",
+        "text": "{\"format\":1,\"links\":{\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\"],\"0190a8c0-1111-4111-8111-111111111111\":[\"0190a8c0-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\",\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY\",\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\"]}}",
+        "unreadable": true
+    },
+    {
+        "why": "the format twice",
+        "text": "{\"format\":2,\"links\":{},\"format\":1}",
+        "unreadable": true
+    },
+    {
+        "why": "the same key twice, one of them escaped",
+        "text": "{\"format\":1,\"links\":{},\"\\u0066ormat\":1}",
+        "unreadable": true
+    },
+    {
+        "why": "half a character anywhere",
+        "text": "{\"format\":1,\"links\":{},\"note\":\"\\ud800\"}",
+        "unreadable": true
+    },
+    {
+        "why": "deeper than either reads alike",
+        "text": "{\"format\":1,\"links\":{},\"note\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+        "unreadable": true
+    },
+    {
+        "why": "a number past what one holds",
+        "text": "{\"format\":1e999,\"links\":{}}",
+        "unreadable": true
+    },
+    {
+        "why": "a newer app's with a key twice",
+        "text": "{\"format\":2,\"a\":1,\"a\":2}",
+        "unreadable": true
+    }
+]

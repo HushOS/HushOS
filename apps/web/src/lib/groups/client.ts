@@ -8,6 +8,7 @@ import {
     openIdentity,
     readSettingsForFamilies,
 } from '@/lib/trust/contacts';
+import { onThisDevice } from '@/lib/platform/no-answer';
 import { servedIdentities } from '@/lib/trust/served-identities';
 import { groupsApi } from './api';
 import { forgetCopies } from './forget-copies';
@@ -51,6 +52,7 @@ export function groupContext(userId: string): GroupContext {
         if (authClient.store.getState().unlockedUserId !== userId)
             throw new Error('Unlock your account first.');
     };
+    // This browser's storage, each failure of its own marked as such: it says nothing of a family.
     return {
         userId,
         api: groupsApi,
@@ -58,12 +60,12 @@ export function groupContext(userId: string): GroupContext {
             requireUnlocked();
             return authClient.rpc(operation, input);
         },
-        store: deviceStore(),
+        store: onThisDevice(deviceStore()),
         settings: {
             read: (options) => readSettingsForFamilies(userId, options),
             write: (version, settings) => compareAndSetSettings(userId, version, settings),
         },
-        guard: familyGuardOf(familyGuardStore, userId),
+        guard: onThisDevice(familyGuardOf(familyGuardStore, userId)),
         session: () => unlocks,
         lock: groupWriteLock,
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -75,13 +77,13 @@ export function groupContext(userId: string): GroupContext {
             (await import('./forget-folders')).forgetFolders(userId, workspaceIds),
         forgetCopies,
         mirrored: areaMirrors,
-        drafts: {
+        drafts: onThisDevice({
             read: () => draftEnds().read(userId),
             hold: (...held) => draftEnds().hold(userId, ...held),
             holds: () => draftEnds().holds(userId),
             letGo: (groupId) => draftEnds().letGo(userId, groupId),
             end: (workspaceIds, stay) => draftEnds().end(userId, workspaceIds, stay),
-        },
+        } satisfies GroupContext['drafts']),
         get rotations() {
             return rotations;
         },

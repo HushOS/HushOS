@@ -5,6 +5,7 @@ import { afterAll, expect, test, vi } from 'vitest';
 import type { GroupContext } from './context';
 import { drawable, keepAreas } from './kept-state';
 import { createFamily, stageChange } from './outbox';
+import { closesFamily, type FailedSync } from './refused';
 import { familyServer } from './server-testkit';
 import { createMemoryGroupStore } from './store';
 import { syncAll, syncGroup } from './sync';
@@ -86,10 +87,8 @@ test('a member list with a broken signature withdraws the family, and what a lau
         if (last) last.signature = { ...last.signature, ed25519: 'A'.repeat(86) };
         return page;
     };
-    expect((await syncAll(ctx, listed)).get(groupId)).toMatchObject({
-        status: 'failed',
-        refused: true,
-        error: expect.stringMatching(/not signed by the group key/),
-    });
+    const refused = (await syncAll(ctx, listed)).get(groupId);
+    expect(refused).toMatchObject({ error: expect.stringMatching(/not signed by the group key/) });
+    expect(closesFamily(refused as FailedSync)).toBe(true);
     expect(await drawable(ctx)).toEqual([]);
 });

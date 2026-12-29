@@ -37,9 +37,24 @@ import {
     topFolders,
     type ShareRecordInput,
 } from './family-shares';
+import { linkEnds } from '@hushos/crypto/identity-links';
 import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { SIZES } from '@hushos/crypto/sizes';
 import { mayDelete } from './deletes';
+import {
+    adoptEarlier,
+    clock,
+    countEarlier,
+    earlierVersions,
+    isEarlier,
+    keepsMore,
+    markReplaced,
+    MAX_EARLIER_VERSIONS,
+    newVersion,
+    pastCount,
+    toCompare,
+    type Saver,
+} from './earlier-versions';
 import {
     dropHistory,
     dropUnusedKeys,
@@ -95,6 +110,7 @@ import {
     driveObjects,
     driveRotations,
     driveShareEvents,
+    driveSentFiles,
     driveShares,
     driveSweeps,
     driveUploads,
@@ -940,6 +956,7 @@ export const PURGED_VERSION_ORIGIN = {
     droppedSignerId: null,
     originDroppedBy: null,
     writtenBy: null,
+    restoredBy: null,
 } as const;
 /*
  * Who wrote a record: the account id alone. A client names a signer from its
@@ -1107,14 +1124,29 @@ export type StoredSignature = {
 };
 /* A signer's keys, the present one first; those they replaced once they were needed. */
 export type SignerKeys = Map<string, { present: Uint8Array | null; earlier?: Uint8Array[] }>;
+/* Those of somebody with an account; else those kept of one who is gone, if any are (driveFormerSealers). */
+async function keysOfSigner(tx: Tx, signerId: string) {
+    const [signer] = await tx
+        .select({ key: accountIdentities.signingPublicKey })
+        .from(accountIdentities)
+        .where(eq(accountIdentities.userId, signerId));
+    if (signer) return { present: signer.key };
+    const [kept] = await tx
+        .select({ key: driveFormerSealers.signingPublicKey, links: driveFormerSealers.links })
+        .from(driveFormerSealers)
+        .where(eq(driveFormerSealers.userId, signerId));
+    if (!kept) return { present: null };
+    return {
+        present: kept.key,
+        earlier: kept.links.map((link) =>
+            Buffer.from(linkEnds(link).old.signingPublicKey, 'base64url'),
+        ),
+    };
+}
 async function formBySigner(tx: Tx, signerId: string, signed: SignedStatement, known: SignerKeys) {
     let keys = known.get(signerId);
     if (!keys) {
-        const [signer] = await tx
-            .select({ key: accountIdentities.signingPublicKey })
-            .from(accountIdentities)
-            .where(eq(accountIdentities.userId, signerId));
-        keys = { present: signer?.key ?? null };
+        keys = await keysOfSigner(tx, signerId);
         known.set(signerId, keys);
     }
     const form = keys.present && signedForm(keys.present, signed);
@@ -1133,8 +1165,8 @@ async function formBySigner(tx: Tx, signerId: string, signed: SignedStatement, k
 }
 /*
  * Whether its signer wrote it, for all the server can tell: by the record a key change kept of the
- * writer's, if one did, and under the signer's earlier keys as well. Only what can be told is held
- * against it.
+ * writer's, if one did, and under the signer's earlier keys as well, also those kept of somebody whose
+ * account is gone. Only what can be told is held against it.
  */
 export async function vouchedFor(
     tx: Tx,
@@ -1241,15 +1273,22 @@ async function versionVouchedFor(tx: Tx, versionId: string) {
     );
 }
 /*
- * Which of these a link brought. Any version of theirs says so, since only taking in sets it and
- * always on a new item; those rows are an index of their own, empty where nobody makes such links.
+ * Which of these a link brought: the item says so itself. One taken in before items did (`created_link`) has only
+ * its versions to say it, of which the one that came by the link stays for that when it is emptied (removeEmptied).
  */
 export async function broughtByLink(tx: Pick<Tx, 'select'>, nodeIds: string[]) {
     const rows = await tx
-        .select({ nodeId: fileVersions.nodeId })
-        .from(fileVersions)
-        .where(and(isNotNull(fileVersions.writerLink), inArray(fileVersions.nodeId, nodeIds)));
-    return new Set(rows.map(({ nodeId }) => nodeId));
+        .select({ id: driveNodes.id })
+        .from(driveNodes)
+        .where(
+            and(
+                inArray(driveNodes.id, nodeIds),
+                sql`(${driveNodes.createdLink} is not null or exists (
+                    select 1 from file_versions v
+                    where v.node_id = ${driveNodes.id} and v.writer_link is not null))`,
+            ),
+        );
+    return new Set(rows.map(({ id }) => id));
 }
 
 /* A node's name and its version's record as they are about to be stored, as both versions of a signature have them. */
@@ -3043,6 +3082,7 @@ async function beginUploadOnce(input: UploadBegin) {
                 // A move's copy may lose it again as it lands (settleMove).
                 writtenBy: input.userId,
                 status: 'pending',
+                ...newVersion(),
             })
             .onConflictDoNothing()
             .returning({ id: fileVersions.id });
@@ -3905,8 +3945,14 @@ async function stillAmendable(tx: Tx, row: UploadRow, signer: string | null) {
 }
 
 /*
- * `versionId` takes the present version's place: that one becomes the earlier version, and the ones before
- * it are purged, but one whose record a manager's device has yet to compare.
+ * `versionId`, whose row is there already, takes the present version's place, which becomes an earlier one.
+ *
+ * A file that keeps more versions (keepsMore) keeps the others too, for the worker to judge by their age
+ * (clear-versions.ts), and only what is over MAX_EARLIER_VERSIONS goes here. Not for a link, whose save deletes
+ * nothing: `full` says that there is no more room for one, and nothing is changed.
+ *
+ * Any other file has one earlier version: those before it are purged, but one whose record a manager's device has
+ * yet to compare.
  */
 export async function supersede(
     tx: Tx,
@@ -3915,10 +3961,39 @@ export async function supersede(
         nodeId: string;
         displacedId: string;
         versionId: string;
+        /* The time `versionId` has as its own (readyAt), by the database's clock. */
         at: Date;
+        saver: Saver;
+        /* The earlier version a restore has just taken the bytes of. */
+        restoredFrom?: string;
     },
-) {
-    const { workspaceId, nodeId, displacedId, versionId, at } = input;
+): Promise<'ok' | 'full'> {
+    const { workspaceId, nodeId, displacedId, versionId, at, saver, restoredFrom } = input;
+    if (await keepsMore(tx, nodeId)) {
+        const byLink = 'linkId' in saver;
+        const full = (await countEarlier(tx, nodeId)) >= MAX_EARLIER_VERSIONS;
+        if (full && byLink) return 'full';
+        await markReplaced(tx, { nodeId, displacedId, saver, at });
+        await tx
+            .update(fileVersions)
+            .set({ retained: true, ...(!byLink && { weigh: true }) })
+            .where(eq(fileVersions.id, versionId));
+        if (!full) return 'ok';
+        const surplus = pastCount(
+            await earlierVersions(tx, nodeId, versionId),
+            at.getTime(),
+            restoredFrom,
+        );
+        if (surplus.length)
+            await purgeVersions(
+                tx,
+                workspaceId,
+                nodeId,
+                sql`${fileVersions.id} = any(${uuids(surplus)})`,
+                'count',
+            );
+        return 'ok';
+    }
     await purgeVersions(
         tx,
         workspaceId,
@@ -3928,8 +4003,10 @@ export async function supersede(
             // Its record waits for a manager's device: the clean-up takes it once confirmed.
             sql`not ${toCompare(sql`${fileVersions}`)}`,
         )!,
+        'replaced',
     );
     await tx.update(fileVersions).set({ supersededAt: at }).where(eq(fileVersions.id, displacedId));
+    return 'ok';
 }
 
 /*
@@ -3946,7 +4023,7 @@ async function publishUpload(
     name: Awaited<ReturnType<typeof nameToPublish>> = null,
 ) {
     const changeSeq = await nextChangeSeq(tx, row.workspaceId);
-    const now = new Date();
+    const now = await clock(tx);
     await adjustStorage(tx, row.workspaceId, row.ciphertextSize!, -row.reservedBytes);
     await tx
         .update(driveObjects)
@@ -3960,7 +4037,16 @@ async function publishUpload(
         // An editing session's later save (docs/editing-design.md section 3): the version it
         // amends is purged here, its bytes given back and its object sent to the outbox in this
         // same transaction; the version before the session stays the earlier one, untouched.
-        await purgeVersions(tx, row.workspaceId, row.nodeId, eq(fileVersions.id, displacedId));
+        const keeps = await keepsMore(tx, row.nodeId);
+        const which = eq(fileVersions.id, displacedId);
+        await purgeVersions(tx, row.workspaceId, row.nodeId, which, 'person');
+        if (keeps) {
+            await adoptEarlier(tx, row.nodeId);
+            await tx
+                .update(fileVersions)
+                .set({ retained: true, weigh: true })
+                .where(eq(fileVersions.id, row.versionId));
+        }
     } else if (displacedId)
         await supersede(tx, {
             workspaceId: row.workspaceId,
@@ -3968,6 +4054,7 @@ async function publishUpload(
             displacedId,
             versionId: row.versionId,
             at: now,
+            saver: { userId: await uploaderOf(tx, row.versionId) },
         });
     await tx
         .update(driveNodes)
@@ -4738,14 +4825,27 @@ export async function signedNewFile(
 }
 export type SignedFile = NonNullable<Awaited<ReturnType<typeof signedNewFile>>>;
 
-/* Its rows, there for everyone at once; null when one of its ids is taken. The bytes are the caller's to count. */
+/*
+ * Its rows, there for everyone at once; null when one of its ids is taken. The bytes are the caller's to count.
+ *
+ * `forFamily`: what a link brought into a family's folder, which any member's device takes in. Nobody there
+ * wrote it, so it is no one's own to delete for good (deletes.ts), and its date is when it came whole.
+ */
 export async function publishNewFile(
     tx: Tx,
     { workspaceId, userId, node, version }: NewFile,
     signed: SignedFile,
-    at: { objectId: string; parent: Walk; changeSeq: number; writerLink?: string },
+    at: {
+        objectId: string;
+        parent: Walk;
+        changeSeq: number;
+        writerLink?: string;
+        forFamily?: { cameAt: Date };
+    },
 ) {
     const now = new Date();
+    const by = at.forFamily ? null : userId;
+    const came = at.forFamily?.cameAt ?? now;
     const [metadataSignature, signature] = await keepSignatures(tx, [signed.name, signed.version]);
     const [made] = await tx
         .insert(driveNodes)
@@ -4757,8 +4857,9 @@ export async function publishNewFile(
             ...node.envelopes,
             metadataSignature,
             metadataSignerId: userId,
-            createdBy: userId,
+            createdBy: by,
             createdLink: at.writerLink,
+            createdAt: came,
             changeSeq: at.changeSeq,
         })
         // The id only: any other clash is a bug to surface, never "already exists".
@@ -4776,10 +4877,12 @@ export async function publishNewFile(
             ...nameOfKey(version.keyId, node.envelopes.keyEpoch),
             signerId: userId,
             signature,
-            writtenBy: userId,
+            writtenBy: by,
             writerLink: at.writerLink,
             status: 'ready',
-            readyAt: now,
+            createdAt: came,
+            readyAt: came,
+            ...newVersion(),
         })
         .onConflictDoNothing()
         .returning({ id: fileVersions.id });
@@ -4791,6 +4894,41 @@ export async function publishNewFile(
     const { parent } = at;
     const { id, parent_id: parentId, key_epoch: keyEpoch } = parent.node;
     await raiseHeightBounds(tx, [...parent.ancestors, { id, parentId, keyEpoch }], 0);
+    const [row] = await selectNodes(tx, [node.id]);
+    return row!;
+}
+
+/*
+ * The same file sealed anew, under the same ids and in the same place, by whoever holds it: one that was
+ * published and opened for nobody (take-in.ts). The caller has seen that nothing has changed it since, a key
+ * change included, so there is nothing kept beside it to let go of.
+ */
+export async function sealFileAnew(
+    tx: Tx,
+    { userId, node, version }: NewFile,
+    signed: SignedFile,
+    changeSeq: number,
+) {
+    const [metadataSignature, signature] = await keepSignatures(tx, [signed.name, signed.version]);
+    await tx
+        .update(fileVersions)
+        .set({
+            contentKeyEnvelope: version.contentKeyEnvelope,
+            ...nameOfKey(version.keyId, node.envelopes.keyEpoch),
+            signerId: userId,
+            signature,
+        })
+        .where(eq(fileVersions.id, version.id));
+    await tx
+        .update(driveNodes)
+        .set({
+            ...node.envelopes,
+            metadataSignature,
+            metadataSignerId: userId,
+            changeSeq,
+            updatedAt: new Date(),
+        })
+        .where(eq(driveNodes.id, node.id));
     const [row] = await selectNodes(tx, [node.id]);
     return row!;
 }
@@ -4954,7 +5092,15 @@ export async function listHistory(input: {
         if (!holder && !access) return null;
         const writes = holder || (access !== null && atLeast(access.role, 'editor'));
         const whole = holder || seesEarlier(access, pastKeys);
-        const cursor = sql`select l.ready_at, l.id from file_versions l where l.id = ${after} and l.node_id = ${nodeId}`;
+        // Where the page before this one ended, looked up once: the row of a version that was deleted goes at last
+        // too (removeEmptied), and a page after it would be an empty one, which reads as the end of the list.
+        const ended = after
+            ? await tx.execute<{ at: string | null }>(sql`
+                  select ready_at::text as at from file_versions where id = ${after} and node_id = ${nodeId}`)
+            : null;
+        const endedAt = ended?.rows[0]?.at;
+        if (after && !endedAt) return null;
+        const cursor = sql`(${endedAt}::timestamptz, ${after}::uuid)`;
         const rows = await tx
             .select({
                 version: versionColumns,
@@ -4975,7 +5121,7 @@ export async function listHistory(input: {
                     eq(fileVersions.status, 'ready'),
                     whole ? undefined : isNull(fileVersions.supersededAt),
                     after
-                        ? sql`(${fileVersions.readyAt}, ${fileVersions.id}) < (${cursor})`
+                        ? sql`(${fileVersions.readyAt}, ${fileVersions.id}) < ${cursor}`
                         : undefined,
                 ),
             )
@@ -4993,7 +5139,7 @@ export async function listHistory(input: {
                               eq(fileVersions.nodeId, nodeId),
                               eq(fileVersions.status, 'ready'),
                               inArray(fileVersions.keyId, keyIds),
-                              sql`(${fileVersions.readyAt}, ${fileVersions.id}) >= (${cursor})`,
+                              sql`(${fileVersions.readyAt}, ${fileVersions.id}) >= ${cursor}`,
                           ),
                       )
                 : [];
@@ -5062,14 +5208,32 @@ export async function restoreVersion(workspaceId: string, versionId: string, wri
         // The swap seals nothing: once the file has past keys, it could make a record the present one that
         // opens for nobody who has the file's key (restoreAsNew seals it again).
         if (await hasPastKeys(tx, row.nodeId)) return { status: 'outdated' as const };
-        const now = new Date();
+        const now = await clock(tx);
+        const keeps = await keepsMore(tx, row.nodeId);
+        if (keeps)
+            await markReplaced(tx, {
+                nodeId: row.nodeId,
+                displacedId: node.currentVersionId,
+                saver: { userId: writer ?? null },
+                at: now,
+            });
+        else
+            await tx
+                .update(fileVersions)
+                .set({ supersededAt: now })
+                .where(eq(fileVersions.id, node.currentVersionId));
         await tx
             .update(fileVersions)
-            .set({ supersededAt: now })
-            .where(eq(fileVersions.id, node.currentVersionId));
-        await tx
-            .update(fileVersions)
-            .set({ supersededAt: null })
+            .set({
+                supersededAt: null,
+                monthKept: false,
+                // It is the file by this person's choice now, whoever wrote it (asReplaced). Its ready_at stays, so it
+                // counts as the file since then: longer than it was, never shorter.
+                restoredFrom: versionId,
+                restoredFromAt: sql`${fileVersions.readyAt}`,
+                restoredBy: writer ?? null,
+                ...(keeps && { weigh: true }),
+            })
             .where(eq(fileVersions.id, versionId));
         // A version restored is the file's again by choice, not an editing session's: no later save
         // of the session that made it may amend (and purge) it.
@@ -5134,7 +5298,8 @@ export async function discardVersion(
         // Someone who saved over a file must not be able to delete what they saved over.
         if (writer && version.writtenBy !== writer && !(await isHolder(tx, workspaceId, writer)))
             return { status: 'forbidden' as const, family: await isFamilys(tx, workspaceId) };
-        await purgeVersions(tx, workspaceId, version.nodeId, eq(fileVersions.id, versionId));
+        const which = eq(fileVersions.id, versionId);
+        await purgeVersions(tx, workspaceId, version.nodeId, which, 'person');
         return { status: 'ok' as const };
     });
 }
@@ -5193,7 +5358,7 @@ export async function discardHistory(input: {
             if (other)
                 return { status: 'not-theirs' as const, family: await isFamilys(tx, workspaceId) };
         }
-        const discarded = await purgeVersions(tx, workspaceId, nodeId, earlier);
+        const discarded = await purgeVersions(tx, workspaceId, nodeId, earlier, 'person');
         return { status: 'ok' as const, discarded };
     });
 }
@@ -5216,21 +5381,47 @@ const purgedVersion = (at: Date) => ({
  * their bytes go back from `used`, their objects to the outbox once nothing else references them, and the keys
  * only they were under go too. The same few statements however many there are: a file may have a thousand. How
  * many went.
+ *
+ * `why`: a person asked, the file itself goes, they are past their time, or one of the file's two limits. The
+ * database refuses an earlier version that is kept without one of these, or against what it promises
+ * (file_versions_retained), and with it the whole transaction. `replaced`, the rule of a file that keeps one
+ * earlier version, is none of them.
+ *
+ * What came through a link and hasn't been read back goes with the version that was made of it (take-in.ts),
+ * also where a copy of the file keeps the object: there is nothing left to seal anew.
  */
-async function purgeVersions(
+export async function purgeVersions(
     tx: Tx,
     workspaceId: string,
     nodeId: string,
     /* `with-item`: every one, with the file itself, whose kept records and past keys go together (purgeOne). */
     which: SQL | 'with-item',
+    why: 'person' | 'item' | 'age' | 'size' | 'count' | 'replaced',
 ) {
     const only = which === 'with-item' ? undefined : which;
+    await tx.execute(sql`select set_config('drive.version_reason', ${why}, true)`);
     const gone = await tx
         .update(fileVersions)
         .set(purgedVersion(new Date()))
         .where(and(eq(fileVersions.nodeId, nodeId), eq(fileVersions.status, 'ready'), only))
-        .returning({ id: fileVersions.id, objectId: fileVersions.objectId });
+        .returning({
+            id: fileVersions.id,
+            objectId: fileVersions.objectId,
+            writerLink: fileVersions.writerLink,
+        });
     if (!gone.length) return 0;
+    const brought = gone.filter((version) => version.writerLink !== null);
+    if (brought.length)
+        await tx.delete(driveSentFiles).where(
+            and(
+                inArray(driveSentFiles.linkId, [...new Set(brought.map((at) => at.writerLink!))]),
+                eq(driveSentFiles.status, 'taken'),
+                inArray(
+                    driveSentFiles.versionId,
+                    brought.map((version) => version.id),
+                ),
+            ),
+        );
     if (only) {
         await dropReplaced(
             tx,
@@ -5322,7 +5513,7 @@ async function purgeOne(
     if (!node || node.purgedAt) return false;
     if (node.kind === 'file') {
         await endUploads(tx, workspaceId, nodeId);
-        await purgeVersions(tx, workspaceId, nodeId, 'with-item');
+        await purgeVersions(tx, workspaceId, nodeId, 'with-item', 'item');
     }
     // Where it was when it went, for the share feeds: tombstones keep their parent, so
     // the walk reaches the root through any ancestor purged before it.
@@ -5858,64 +6049,32 @@ export async function purgeExpiredTrash(retentionDays: number, limit = 100) {
 }
 
 /*
- * Superseded versions past retention. A current version is never touched,
- * whatever its timestamps say: the check is on the node's pointer, not the row.
- */
-export async function purgeExpiredSupersededVersions(retentionDays: number, limit = 500) {
-    return (await purgeSupersededVersions({ retentionDays, limit })).purged;
-}
-
-/*
  * A person's: every earlier version in a drive now, a batch at a time, for who holds it (deletes.ts).
  * Asked again under the lock of each one's own transaction, so somebody who stops managing the family
- * or leaves it meanwhile deletes no more: `forbidden`, with what went before it gone.
+ * or leaves it meanwhile deletes no more: `forbidden`, with what went before it gone. A current version is
+ * never touched, whatever its timestamps say: the check is on the node's pointer, not the row.
  */
 export async function discardSupersededVersions(workspaceId: string, deleter: string, limit = 200) {
-    return purgeSupersededVersions({ limit, person: { workspaceId, deleter } });
-}
-
-/*
- * Whether a version's record is among what keepReplaced kept: the clean-up and a new version
- * (publishUpload) pass it over, as purgeExpiredTrash does.
- */
-const toCompare = (version: SQL) => sql`exists (
-    select 1 from drive_replaced_parts p
-    where p.node_id = ${version}.node_id and p.version_id = ${version}.id)`;
-
-async function purgeSupersededVersions({
-    retentionDays,
-    limit,
-    person,
-}: {
-    /* Left out: all of them. The time is the app's and `now()` the database's, so none is compared. */
-    retentionDays?: number;
-    limit: number;
-    person?: { workspaceId: string; deleter: string };
-}) {
     /* Whether `version` is one of them, asked as they are picked and again under the lock: it may have come back. */
-    const due = (version: SQL) => sql`(
-        ${version}.status = 'ready' and ${version}.superseded_at is not null
-        ${retentionDays === undefined ? sql`` : sql`and ${version}.superseded_at < now() - make_interval(days => ${retentionDays})`}
+    const there = (version: SQL) => sql`(
+        ${isEarlier(version)} and ${version}.workspace_id = ${workspaceId}
         and not exists (select 1 from drive_nodes n
-                        where n.id = ${version}.node_id and n.current_version_id = ${version}.id)
-        ${person ? sql`and ${version}.workspace_id = ${person.workspaceId}` : sql`and not ${toCompare(version)}`})`;
-    const { rows } = await db.execute<{ id: string; node_id: string; workspace_id: string }>(sql`
-        select v.id, v.node_id, v.workspace_id from file_versions v
-        where ${due(sql`v`)}
+                        where n.id = ${version}.node_id and n.current_version_id = ${version}.id))`;
+    const { rows } = await db.execute<{ id: string; node_id: string }>(sql`
+        select v.id, v.node_id from file_versions v
+        where ${there(sql`v`)}
         order by v.superseded_at
         limit ${limit}
     `);
-    // A file's together, in one transaction: the longest-ago replaced file first.
-    const files = grouped(rows);
     let purged = 0;
-    for (const [nodeId, versions] of files) {
-        const workspaceId = versions[0]!.workspace_id;
+    // A file's together, in one transaction: the longest-ago replaced file first.
+    for (const [nodeId, versions] of grouped(rows)) {
         const allowed = await db.transaction(async (tx) => {
-            await lockWorkspace(tx, workspaceId, person?.deleter);
-            if (person && !(await isHolder(tx, workspaceId, person.deleter))) return false;
+            await lockWorkspace(tx, workspaceId, deleter);
+            if (!(await isHolder(tx, workspaceId, deleter))) return false;
             const picked = uuids(versions.map((version) => version.id));
-            const which = sql`${fileVersions.id} = any(${picked}) and ${due(sql`${fileVersions}`)}`;
-            purged += await purgeVersions(tx, workspaceId, nodeId, which);
+            const which = sql`${fileVersions.id} = any(${picked}) and ${there(sql`${fileVersions}`)}`;
+            purged += await purgeVersions(tx, workspaceId, nodeId, which, 'person');
             return true;
         });
         if (!allowed) return { status: 'forbidden' as const, purged };
@@ -8149,6 +8308,8 @@ export type PutDocument = {
     limits: { kinds: number; bytes: number };
     /* A kind only a personal drive keeps (PERSONAL_DOCUMENT_KINDS): refused in a group area. */
     personalOnly?: boolean;
+    /* A kind only a family's folder keeps (FAMILY_DOCUMENT_KINDS): refused in a personal drive. */
+    familyOnly?: boolean;
 };
 export async function putWorkspaceDocument(input: PutDocument) {
     return db.transaction((tx) => putDocumentIn(tx, input));
@@ -8171,7 +8332,8 @@ export async function putDocumentIn(tx: Tx, input: PutDocument) {
     if (!workspace) throw new Error('Workspace not found.');
     if (input.writer)
         await requireStillWriter(tx, input.workspaceId, input.writer, workspace.groupId);
-    if (workspace.groupId && input.personalOnly) return { status: 'personal-only' as const };
+    if (workspace.groupId ? input.personalOnly : input.familyOnly)
+        return { status: 'not-kept-here' as const };
     if (workspace.groupId && input.keyVersion !== workspace.workspaceKeyVersion)
         return {
             status: 'key-changed' as const,

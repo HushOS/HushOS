@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import cases from '../../../../crates/hushos-core/fixtures/add-files-cases.json';
 import { encryptKey } from '../primitives/aead';
+import { deriveId } from '../primitives/ids';
+import { encode } from '../primitives/keys';
 import { UnopenedError } from '../primitives/errors';
 import { sealAnonymousV3 } from '../primitives/sealing-v3';
 import {
     addFilesKeys,
     addFilesPass,
+    addFilesPin,
     addFilesSecret,
     DROP_BODY_MAX_BYTES,
     DROP_BODY_MIN_BYTES,
@@ -14,11 +17,14 @@ import {
     openDrop,
     openLinkTitle,
     openMakerRecord,
+    openRecordsSeed,
     sealAddFilesBox,
     sealDrop,
     sealLinkTitle,
     sealMakerRecord,
+    sentFileIds,
 } from './add-files';
+import { sealRecordBefore } from './add-files-testkit';
 import { cleanLinkTitle, cleanSenderName } from './short-text';
 import { linkKeyFrom, passwordKey } from './links';
 
@@ -39,25 +45,62 @@ const ctx = {
 const other = '0190a8c0-9999-4999-8999-999999999999';
 const linkKey = random(32);
 
-async function link() {
+const family = {
+    groupId: '0190a8c0-7777-4777-8777-777777777777',
+    groupKeyVersion: 2,
+    groupKeyDigest: encode(random(32)),
+};
+async function link(of: typeof family | null = family) {
     const { seed, blind } = generateAddFilesSeed();
     const keys = await addFilesKeys(seed, ctx.linkId);
-    return { seed, blind, keys, secret: await addFilesSecret(blind, keys.publicKeys, ctx) };
+    const parts = { blind, pin: await addFilesPin(ctx.linkId, of) };
+    return { seed, parts, keys, secret: await addFilesSecret(parts, keys.publicKeys, ctx) };
 }
+
+it('names the family’s key in the address of a link to its folder, and nobody in another’s', async () => {
+    const said = statement(
+        'hushos/drive/request/renewer',
+        1,
+        ctx.linkId,
+        family.groupId,
+        family.groupKeyVersion,
+        family.groupKeyDigest,
+    );
+    const pin = await addFilesPin(ctx.linkId, family);
+    expect(pin).toEqual(new Uint8Array(await crypto.subtle.digest('SHA-256', said)));
+    expect(await addFilesPin(ctx.linkId, null)).toEqual(new Uint8Array(32));
+    // The same family's other links have others: two addresses say nothing of each other.
+    for (const [linkId, change] of [
+        [other, {}],
+        [ctx.linkId, { groupId: other }],
+        [ctx.linkId, { groupKeyVersion: 3 }],
+        [ctx.linkId, { groupKeyDigest: encode(random(32)) }],
+    ] as const)
+        expect(await addFilesPin(linkId, { ...family, ...change })).not.toEqual(pin);
+    await expect(
+        addFilesPin(ctx.linkId, { ...family, groupKeyDigest: encode(random(31)) }),
+    ).rejects.toThrow('group key digest');
+});
 
 describe('the box', () => {
     it('gives the public keys its address names, and refuses any other', async () => {
-        const { blind, keys, secret } = await link();
-        const box = await sealAddFilesBox(blind, keys.publicKeys, linkKey, ctx);
+        const { parts, keys, secret } = await link();
+        const box = await sealAddFilesBox(parts, keys.publicKeys, linkKey, ctx);
         expect(await openAddFilesBox(box, secret, linkKey, ctx)).toEqual(keys.publicKeys);
 
         // Whoever knows the address can seal a box: one with other keys is another address's.
         const swapped = (await link()).keys.publicKeys;
         for (const [what, from, held] of [
-            ['every public key', blind, swapped],
-            ['one bit of the X25519 key', blind, flipped(keys.publicKeys, 0)],
-            ['one bit of the ML-KEM key', blind, flipped(keys.publicKeys, 1599)],
-            ['the blind', random(32), keys.publicKeys],
+            ['every public key', parts, swapped],
+            ['one bit of the X25519 key', parts, flipped(keys.publicKeys, 0)],
+            ['one bit of the ML-KEM key', parts, flipped(keys.publicKeys, 1599)],
+            ['the blind', { ...parts, blind: random(32) }, keys.publicKeys],
+            ['no pin', { ...parts, pin: new Uint8Array(32) }, keys.publicKeys],
+            [
+                'another family’s pin',
+                { ...parts, pin: await addFilesPin(ctx.linkId, { ...family, groupId: other }) },
+                keys.publicKeys,
+            ],
         ] as const) {
             const forged = await sealAddFilesBox(from, held, linkKey, ctx);
             await expect(openAddFilesBox(forged, secret, linkKey, ctx), what).rejects.toThrow(
@@ -67,12 +110,12 @@ describe('the box', () => {
     });
 
     it('is of one link: the same keys sealed for another don’t answer to this address', async () => {
-        const { blind, keys, secret } = await link();
+        const { parts, keys, secret } = await link();
         for (const elsewhere of [
             { ...ctx, linkId: other },
             { ...ctx, workspaceId: other },
         ]) {
-            const box = await sealAddFilesBox(blind, keys.publicKeys, linkKey, elsewhere);
+            const box = await sealAddFilesBox(parts, keys.publicKeys, linkKey, elsewhere);
             await expect(openAddFilesBox(box, secret, linkKey, ctx)).rejects.toThrow(UnopenedError);
             // Nor there: the secret names the link and the space it was made for.
             await expect(openAddFilesBox(box, secret, linkKey, elsewhere)).rejects.toThrow(
@@ -81,9 +124,18 @@ describe('the box', () => {
         }
     });
 
+    it('is refused with a family’s pin where the address names none, in My files', async () => {
+        const { parts, keys, secret } = await link(null);
+        const right = await sealAddFilesBox(parts, keys.publicKeys, linkKey, ctx);
+        expect(await openAddFilesBox(right, secret, linkKey, ctx)).toEqual(keys.publicKeys);
+        const pinned = { ...parts, pin: await addFilesPin(ctx.linkId, family) };
+        const box = await sealAddFilesBox(pinned, keys.publicKeys, linkKey, ctx);
+        await expect(openAddFilesBox(box, secret, linkKey, ctx)).rejects.toThrow(UnopenedError);
+    });
+
     it('is refused changed, cut, or under another password', async () => {
-        const { blind, keys, secret } = await link();
-        const box = await sealAddFilesBox(blind, keys.publicKeys, linkKey, ctx);
+        const { parts, keys, secret } = await link();
+        const box = await sealAddFilesBox(parts, keys.publicKeys, linkKey, ctx);
         for (const bad of [flipped(box, 0), flipped(box, 700), box.slice(1), new Uint8Array()])
             await expect(openAddFilesBox(bad, secret, linkKey, ctx)).rejects.toThrow(UnopenedError);
         await expect(openAddFilesBox(box, secret, random(32), ctx)).rejects.toThrow(UnopenedError);
@@ -203,6 +255,7 @@ describe('the maker’s record', () => {
         blind: random(32),
         token: random(32),
         fromPassword: random(32),
+        pin: random(32),
     };
 
     it('gives its maker back what they sealed', async () => {
@@ -230,11 +283,82 @@ describe('the maker’s record', () => {
     });
 
     it('is not sealed with a key of another length', async () => {
-        for (const field of ['seed', 'blind', 'token', 'fromPassword'])
+        for (const field of ['seed', 'blind', 'token', 'fromPassword', 'pin'])
             await expect(
                 sealMakerRecord({ ...record, [field]: random(31) }, settingsKey, maker),
                 field,
             ).rejects.toThrow('Invalid link record.');
+    });
+
+    it('of an ended link from before there were pins opens what was sent, and is no record of now', async () => {
+        const old = await sealRecordBefore(record, settingsKey, maker);
+        expect(old.length).toBe(168);
+        const { fromPassword: _, ...seed } = record;
+        expect(await openRecordsSeed(old, settingsKey, maker)).toEqual({
+            ...seed,
+            pin: new Uint8Array(32),
+        });
+        // Of today's length it says its pin too.
+        const now = await sealMakerRecord(record, settingsKey, maker);
+        expect(await openRecordsSeed(now, settingsKey, maker)).toEqual(seed);
+        await expect(openMakerRecord(old, settingsKey, maker)).rejects.toThrow(UnopenedError);
+        // Not as another link's, nor padded to today's length or cut to the old one.
+        const elsewhere = { ...maker, linkId: other };
+        await expect(openRecordsSeed(old, settingsKey, elsewhere)).rejects.toThrow(UnopenedError);
+        const padded = new Uint8Array(200);
+        padded.set(old);
+        for (const bad of [padded, now.slice(0, 168), old.slice(1)])
+            await expect(openRecordsSeed(bad, settingsKey, maker)).rejects.toThrow(UnopenedError);
+    });
+});
+
+describe('the ids of a sent file', () => {
+    const objectId = '0190a8c0-6666-4666-8666-666666666666';
+
+    it('are the same on every device, and others for another link, object or seed', async () => {
+        const seed = random(32);
+        const ids = await sentFileIds(seed, { ...ctx, objectId });
+        // As two devices are told of them: one of them in capitals.
+        expect(
+            await sentFileIds(seed.slice(), {
+                workspaceId: ctx.workspaceId.toUpperCase(),
+                linkId: ctx.linkId.toUpperCase(),
+                objectId: objectId.toUpperCase(),
+            }),
+        ).toEqual(ids);
+        // What the server asks of an id: that its seed makes it, for its kind and its drive.
+        for (const kind of ['node', 'version'] as const) {
+            const { id, seed } = ids[kind];
+            expect(await deriveId(kind, ctx.workspaceId, seed)).toBe(id);
+        }
+        for (const [from, change] of [
+            [random(32), {}],
+            [seed, { linkId: other }],
+            [seed, { objectId: other }],
+        ] as const) {
+            const others = await sentFileIds(from, { ...ctx, objectId, ...change });
+            expect(others.node.id).not.toBe(ids.node.id);
+            expect(others.version.id).not.toBe(ids.version.id);
+        }
+    });
+
+    it('follow from the seed as the design writes it', async () => {
+        const seed = random(32);
+        const material = await crypto.subtle.importKey('raw', seed, 'HKDF', false, ['deriveBits']);
+        const { node, version } = await sentFileIds(seed, { ...ctx, objectId });
+        for (const [name, said] of [
+            ['node', node],
+            ['version', version],
+        ] as const) {
+            const info = statement('hushos/drive/request', 1, name, ctx.linkId, objectId);
+            const salt = utf8('hushos/drive/request/v1');
+            const bits = await crypto.subtle.deriveBits(
+                { name: 'HKDF', hash: 'SHA-256', salt, info },
+                material,
+                128,
+            );
+            expect(said.seed).toBe(encode(new Uint8Array(bits)));
+        }
     });
 });
 

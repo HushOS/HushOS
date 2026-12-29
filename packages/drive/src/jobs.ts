@@ -4,6 +4,7 @@ import {
     groupsRepository,
     reportsRepository,
     sentFilesRepository,
+    versionsRepository,
     withReplicaLock,
 } from '@hushos/db';
 import { sanitizeFailure } from '@hushos/logging';
@@ -15,7 +16,7 @@ import {
     within,
     type CopyOptions,
 } from './copy-object';
-import { TOMBSTONE_DAYS, TRASH_RETENTION_DAYS } from './protocol';
+import { EMPTIED_VERSION_DAYS, TOMBSTONE_DAYS, TRASH_RETENTION_DAYS } from './protocol';
 import type { ObjectStore } from './storage';
 
 /*
@@ -365,12 +366,15 @@ export async function sweepCopies(
 
 /*
  * The purge sweep: trash roots past retention, then the fan-out under every
- * purged node until it is exhausted, superseded versions past retention,
- * tombstones past their window, and family folders deleted longer ago than
- * the trash keeps things. Each part is bounded per pass.
+ * purged node until it is exhausted, earlier versions past their time or over
+ * their file's limit with the emptied rows of others, tombstones past their
+ * window, and family folders deleted longer ago than the trash keeps things.
+ * Each part is bounded per pass, the versions by time: a drive that is set to
+ * keep them shorter may have a million to go.
  */
-export async function purgeDue(options: { passes?: number } = {}) {
+export async function purgeDue(options: { passes?: number; versionsMs?: number } = {}) {
     const passes = options.passes ?? 20;
+    const versionsMs = options.versionsMs ?? 4 * 60 * 1000;
     const trash = await driveRepository.purgeExpiredTrash(TRASH_RETENTION_DAYS);
     let descendants = 0;
     for (let pass = 0; pass < passes; pass++) {
@@ -378,7 +382,8 @@ export async function purgeDue(options: { passes?: number } = {}) {
         descendants += purged;
         if (!purged) break;
     }
-    const versions = await driveRepository.purgeExpiredSupersededVersions(TRASH_RETENTION_DAYS);
+    const versions = await versionsRepository.clearEarlierVersions(versionsMs);
+    const emptied = await versionsRepository.removeEmptied(EMPTIED_VERSION_DAYS, versionsMs / 4);
     let tombstones = 0;
     for (let pass = 0; pass < passes; pass++) {
         const deleted = await driveRepository.deleteExpiredTombstones(TOMBSTONE_DAYS);
@@ -387,7 +392,7 @@ export async function purgeDue(options: { passes?: number } = {}) {
     }
     // Deleted family folders go whole after the same retention as the trash (groups design 2.10).
     const areas = await groupsRepository.purgeDeletedAreas(TRASH_RETENTION_DAYS);
-    return { trash, descendants, versions, tombstones, areas };
+    return { trash, descendants, versions, emptied, tombstones, areas };
 }
 
 /*

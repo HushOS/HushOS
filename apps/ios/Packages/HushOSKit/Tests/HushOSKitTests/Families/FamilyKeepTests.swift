@@ -1165,7 +1165,8 @@ extension OnFakeDrive {
         /*
          * Route 2 says accepted (not let in yet) and this phone has no record of the family, which it was in: a
          * list read before the join, or a lost record. The server still serves the member list, so nothing goes;
-         * its not-member for the family does it. Fails if the summary is taken for a removal.
+         * its not-member for the family does it, and is a removal like any other, one that couldn't finish too. Fails if
+         * the summary is taken for a removal, or if the screens aren't told of the real one: an editor would stay open.
          */
         @Test func aWaitingSummaryWithoutARecordIsNoRemoval() async throws {
             let kit = try kit()
@@ -1177,7 +1178,11 @@ extension OnFakeDrive {
                 #expect(kit.files == ["Beach.jpg", "Letter.txt"] && Offline.entries().count == 2)
                 #expect(Offline.takeRemovals().isEmpty)
                 kit.server.notMember = true
-                #expect(await phone.sync.sync(waiting) == .waiting)
+                try await locked {
+                    let found = await phone.sync.syncRevised(waiting)
+                    #expect(found.cause == .removal && phone.vault.familyEnded(kit.family.workspaceId, since: 0) && kit.files == ["Beach.jpg", "Letter.txt"])
+                }
+                #expect(await phone.sync.sync(waiting) == .wiped)
                 #expect(kit.files.isEmpty && Offline.entries().isEmpty)
             }
         }
