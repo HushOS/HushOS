@@ -37,6 +37,7 @@ import {
     topFolders,
     type ShareRecordInput,
 } from './family-shares';
+import { linkEnds } from '@hushos/crypto/identity-links';
 import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { SIZES } from '@hushos/crypto/sizes';
 import { mayDelete } from './deletes';
@@ -1107,14 +1108,29 @@ export type StoredSignature = {
 };
 /* A signer's keys, the present one first; those they replaced once they were needed. */
 export type SignerKeys = Map<string, { present: Uint8Array | null; earlier?: Uint8Array[] }>;
+/* Those of somebody with an account; else those kept of one who is gone, if any are (driveFormerSealers). */
+async function keysOfSigner(tx: Tx, signerId: string) {
+    const [signer] = await tx
+        .select({ key: accountIdentities.signingPublicKey })
+        .from(accountIdentities)
+        .where(eq(accountIdentities.userId, signerId));
+    if (signer) return { present: signer.key };
+    const [kept] = await tx
+        .select({ key: driveFormerSealers.signingPublicKey, links: driveFormerSealers.links })
+        .from(driveFormerSealers)
+        .where(eq(driveFormerSealers.userId, signerId));
+    if (!kept) return { present: null };
+    return {
+        present: kept.key,
+        earlier: kept.links.map((link) =>
+            Buffer.from(linkEnds(link).old.signingPublicKey, 'base64url'),
+        ),
+    };
+}
 async function formBySigner(tx: Tx, signerId: string, signed: SignedStatement, known: SignerKeys) {
     let keys = known.get(signerId);
     if (!keys) {
-        const [signer] = await tx
-            .select({ key: accountIdentities.signingPublicKey })
-            .from(accountIdentities)
-            .where(eq(accountIdentities.userId, signerId));
-        keys = { present: signer?.key ?? null };
+        keys = await keysOfSigner(tx, signerId);
         known.set(signerId, keys);
     }
     const form = keys.present && signedForm(keys.present, signed);
@@ -1133,8 +1149,8 @@ async function formBySigner(tx: Tx, signerId: string, signed: SignedStatement, k
 }
 /*
  * Whether its signer wrote it, for all the server can tell: by the record a key change kept of the
- * writer's, if one did, and under the signer's earlier keys as well. Only what can be told is held
- * against it.
+ * writer's, if one did, and under the signer's earlier keys as well, also those kept of somebody whose
+ * account is gone. Only what can be told is held against it.
  */
 export async function vouchedFor(
     tx: Tx,
