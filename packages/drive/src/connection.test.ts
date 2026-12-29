@@ -15,7 +15,12 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NodeChange, WorkspaceView } from './api';
 import { databaseExists } from './connection';
-import { createIndexedDbJournal, createIndexedDbRunJournal, type JournalEntry } from './journal';
+import {
+    createIndexedDbJournal,
+    createIndexedDbRunJournal,
+    type JournalEntry,
+    type QueuedEntry,
+} from './journal';
 import { createIndexedDbMirror, MirrorWiped } from './mirror';
 
 /*
@@ -115,6 +120,29 @@ describe('the upload journal', () => {
 
         expect(await deleteFromAnotherTab(name)).toBe('deleted');
         expect(await journal.listAll()).toEqual([]);
+    });
+
+    it('forgets both rows of an upload, or neither', async () => {
+        const journal = createIndexedDbJournal(`journal-${Math.random()}`);
+        const count = async () => {
+            const { entries, waiting } = await journal.get('a');
+            return [entries.length, waiting.length];
+        };
+        await journal.put(entry('a'));
+        await journal.putQueued(entry('a') as unknown as QueuedEntry);
+        // The disk gives out at the queued row.
+        const db = opened.at(-1)!;
+        const transaction = db.transaction.bind(db);
+        const asked = vi.spyOn(db, 'transaction').mockImplementation((stores, ...rest) => {
+            const tx = transaction(stores, ...rest);
+            if ([stores].flat().includes('queued')) queueMicrotask(() => tx.abort());
+            return tx;
+        });
+        await expect(journal.forget('a')).rejects.toThrow();
+        asked.mockRestore();
+        expect(await count()).toEqual([1, 1]);
+        await journal.forget('a');
+        expect(await count()).toEqual([0, 0]);
     });
 });
 

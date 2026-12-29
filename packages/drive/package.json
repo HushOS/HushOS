@@ -17,6 +17,7 @@
         "./client": "./src/client.ts",
         "./album": "./src/album.ts",
         "./colour": "./src/colour.ts",
+        "./copy-room": "./src/copy-room.ts",
         "./device-reader": "./src/device-reader.ts",
         "./transfers": "./src/transfers.ts",
         "./save-runs": "./src/save-runs.ts",
