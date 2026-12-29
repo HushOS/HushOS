@@ -87,6 +87,7 @@ const FAMILY_CHANGES = new Set([
     'POST /groups/:id/members/:userId/admit',
     'PATCH /groups/:id/members/:userId',
     'POST /groups/:id/members/:userId/remove',
+    'POST /groups/:id/takeover/finish',
     'POST /groups/:id/areas',
     'POST /groups/:id/areas/:workspaceId/grants',
     'POST /groups/:id/areas/:workspaceId/rotations',
