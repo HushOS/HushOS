@@ -1,0 +1,39 @@
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_68898385e50b97 854-855
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_d53cd6fa72b4bb 35,1413-1427,1429,2069-2070
+apps/web/src/lib/api/drive.server.ts
+  s_4677cab5ae2f49::t_ee9007796b0006 127,177-181,378-394,399-400
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_e61624a4ca7611 386-392
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_e222e1f5b97561 2460-2472
+packages/db/src/former-writers.test.ts
+  s_4677cab5ae2f49::t_c058097077775b 25,765-882
+packages/db/src/former-writers.ts
+  s_4677cab5ae2f49::t_15ba59305d4f8e 2,4,8,10,16-54,56-111,113-145
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_2ba7135e23509f 1048-1051,1053
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_a23bbfd7b94374 111-113
+packages/drive/src/server.former-writers.test.ts
+  s_4677cab5ae2f49::t_acfd9d9475e958 29,33-34,58,64,84-91,94-120
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_d00f902ab9f987 35,99-100,454-456,458-469,474-485,488,490,492
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2d8b7dae7376ebd8ee30873871cc6a085d1c6cb4",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
