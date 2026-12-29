@@ -56,6 +56,10 @@ export const linkWriter = (by: 'web' | 'core'): LinkWriterFixture =>
             ? 'crates/hushos-core/fixtures/web-link-writer.json'
             : 'packages/crypto/src/__fixtures__/core-link-writer.json',
     );
+/* crates/hushos-core/fixtures/history-cases.json: the lists of a file's past keys, in both versions. */
+export const historyCases = () => read('crates/hushos-core/fixtures/history-cases.json');
+/* crates/hushos-core/fixtures/files-v4-cases.json: records signed in version 2, with their keys and lattice halves. */
+export const filesV4Cases = () => read('crates/hushos-core/fixtures/files-v4-cases.json');
 /* crates/hushos-core/fixtures/link-writer-cases.json: which signatures of such a link count. */
 export const linkWriterCases = () => read('crates/hushos-core/fixtures/link-writer-cases.json');
 /* packages/crypto/src/__fixtures__/core-groups.json: the group history, seals and cases. */
