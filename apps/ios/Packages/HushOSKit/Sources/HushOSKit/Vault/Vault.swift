@@ -730,7 +730,7 @@ public actor Vault {
         // One read at a time: a caller arriving while it is under way (at launch, the first list and the live sync) waits
         // for it rather than fetching, opening and caching the workspace a second time.
         if let loadingWorkspace { return try await loadingWorkspace.value }
-        let task = Task { try await self.readWorkspace() }
+        let task = BackupTurn.apart { Task { try await self.readWorkspace() } }
         loadingWorkspace = task
         defer { if loadingWorkspace == task { loadingWorkspace = nil } }
         return try await task.value

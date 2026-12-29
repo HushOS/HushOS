@@ -45,6 +45,10 @@ private final class Store: @unchecked Sendable {
     var slow: Bool { get { waits.value } set { waits.value = newValue } }
     private let waits = Kept(false)
 
+    /* The server serves this version no more. */
+    var outdated: Bool { get { old.value } set { old.value = newValue } }
+    private let old = Kept(false)
+
     static let all = Mutexed()
     final class Mutexed: @unchecked Sendable {
         private let lock = NSLock()
@@ -74,10 +78,10 @@ private final class Store: @unchecked Sendable {
     func release() { for one in lock.withLock({ defer { held = [] }; return held }) { one() } }
 
     /* As the app makes it when it starts. */
-    func carrier(_ wake: PhotoCarrier.Wake = PhotoCarrier.Wake()) -> PhotoCarrier {
+    func carrier(_ wake: PhotoCarrier.Wake = PhotoCarrier.Wake(), quiet: TimeInterval = 0) -> PhotoCarrier {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [Wire.self]
-        return PhotoCarrier(root: root, configuration: configuration, signedIn: { [unowned self] in who }, wake: wake) { [unowned self] _, _, parts, _ in
+        return PhotoCarrier(root: root, configuration: configuration, signedIn: { [unowned self] in who }, wake: wake, quiet: quiet, outdated: { [unowned self] in outdated }) { [unowned self] _, _, parts, _ in
             while slow { try await Task.sleep(for: .milliseconds(10)) }
             guard let fresh = try renews(parts) else { throw URLError(.notConnectedToInternet) }
             return fresh
@@ -149,6 +153,128 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let next = store.carrier()
         try await until("sent") { await next.carried()?["a"] == .sent(["etag 1", "etag 2", "etag 3"]) }
         #expect(store.parts.filter { $0 == "1" }.count == 1)
+    }
+
+    /*
+     * Parts got through while the app was closed, and iOS tells of them only a moment after the start. Fails if they are sent
+     * again before that, if what it never had isn't sent once it is through, or if a start it has nothing to say to waits for good.
+     */
+    @Test(arguments: ["through", "in time", "started for it", "woken after"]) func whatGotThroughIsHeardOfFirst(_ how: String) async throws {
+        let store = Store(), first = store.carrier()
+        store.answers = { _ in nil }
+        try store.seal("a", 1 ... 2, first)
+        try await first.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
+        try await until("on their way") { store.requests.count == 2 }
+        store.answers = { _ in 200 }
+        let turn = try #require(await first.named().first?.split(separator: "|").dropFirst().first), wake = PhotoCarrier.Wake()
+        if how == "started for it" { wake.put {} }
+        let next = store.carrier(wake, quiet: 100), start = Date(), clock = Kept(start)
+        next.now = { clock.value }
+        // The app makes the carrier as it starts, before iOS says what it started it for.
+        if how == "woken after" { wake.put {} }
+        #expect(await next.carried() == ["a": .going])
+        await next.use(mobileData: false)
+        if ["started for it", "woken after"].contains(how) { clock.value = start.addingTimeInterval(200) }
+        #expect(await next.carried() == ["a": .going])
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(store.requests.count == 2)
+        await next.finished("a|\(turn)|1", from: store.url(1), status: 200, etag: "etag 1", error: nil)
+        if how == "in time" { clock.value = start.addingTimeInterval(101) } else { await next.allHeard() }
+        try await until("sent") { await next.carried()?["a"] == .sent(["etag 1", "etag 2"]) }
+        #expect(store.parts == ["1", "2", "2"])
+    }
+
+    /*
+     * A part failed at the store as iOS says what it sent, and the app is locked, so that nobody asks for it. Fails if it waits
+     * for somebody who does.
+     */
+    @Test(arguments: ["through", "in time"]) func whatHadToWaitGoesByItself(_ how: String) async throws {
+        let store = Store(), first = store.carrier()
+        store.answers = { _ in nil }
+        try store.seal("a", 1 ... 1, first)
+        try await first.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await until("on its way") { store.requests.count == 1 }
+        store.answers = { _ in 200 }
+        let turn = try #require(await first.named().first?.split(separator: "|").dropFirst().first)
+        let next = store.carrier(quiet: how == "through" ? 100 : 1)
+        await next.finished("a|\(turn)|1", from: store.url(1), status: 403, etag: nil, error: nil)
+        #expect(store.requests.count == 1)
+        store.renews = { parts in Dictionary(uniqueKeysWithValues: parts.map { ($0, store.url($0, "new/")) }) }
+        if how == "through" { await next.allHeard() }
+        try await until("sent") { store.requests.count == 2 }
+    }
+
+    /*
+     * The first parts of a large video are there, and the next are sealed at once, as the same upload. Fails if they wait for what
+     * iOS has to say of the first: it never had these, and stops the app with nothing to wake it for.
+     */
+    @Test func theNextWaveWaitsForNothing() async throws {
+        let store = Store(), first = store.carrier()
+        store.answers = { _ in nil }
+        try store.seal("a", 1 ... 1, first)
+        try await first.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await until("on its way") { store.requests.count == 1 }
+        let next = store.carrier(quiet: 100)
+        #expect(await next.carried() == ["a": .going])
+        await next.forget("a")
+        try store.seal("a", 2 ... 3, next)
+        try await next.carry("a", in: "s", urls: store.urls(2 ... 3), mobileData: false, for: "me")
+        try await until("the next") { store.parts == ["1", "2", "3"] }
+    }
+
+    /*
+     * iOS woke the app, forty uploads have to go again, and the server doesn't answer for new addresses. Fails if iOS isn't told
+     * in time that the app is through, counted from when it woke it, if the pass isn't told how long it has, or if iOS is asked
+     * what it has once for each.
+     */
+    @Test func oneWakeHasOneEnd() async throws {
+        let store = Store(), first = store.carrier()
+        store.answers = { _ in nil }
+        for id in 1 ... 40 {
+            try store.seal("n\(id)", 1 ... 1, first)
+            try await first.carry("n\(id)", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        }
+        try await until("on their way") { store.requests.count == 40 }
+        let names = await first.named(), wake = PhotoCarrier.Wake(), through = Kept<Date?>(nil), until = Kept<Date?>(nil)
+        let next = store.carrier(wake, quiet: 100), start = Date()
+        (next.limit, next.patience) = (1, 100)
+        next.whenHeard = { until.value = $0 }
+        wake.put { through.value = Date() }
+        store.slow = true
+        for name in names { await next.finished(name, from: store.url(1), status: 403, etag: nil, error: nil) }
+        #expect(next.asked.withLock { $0 } == 0)
+        try await Task.sleep(for: .milliseconds(400))
+        await next.allHeard()
+        #expect(next.asked.withLock { $0 } == 1)
+        #expect(try #require(through.value).timeIntervalSince(start) < 1.35)
+        #expect(abs(try #require(until.value).timeIntervalSince(start) - 1) < 0.2)
+        store.slow = false
+    }
+
+    /* The server serves this version no more, and addresses ran out. Fails if it is asked for new ones all the same, if the upload is given up, or if it doesn't go on once it is served again. */
+    @Test func anOldVersionAsksForNoAddress() async throws {
+        let store = Store(), carrier = store.carrier(), asked = Kept(0), clock = Kept(Date())
+        carrier.now = { clock.value }
+        store.outdated = true
+        store.answers = { $0.path.contains("new") ? 200 : 403 }
+        store.renews = { parts in
+            asked.change { $0 += 1 }
+            return Dictionary(uniqueKeysWithValues: parts.map { ($0, store.url($0, "new/")) })
+        }
+        try store.seal("a", 1 ... 2, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
+        try await until("refused") { store.requests.count == 2 }
+        for _ in 1 ... 50 {
+            clock.change { $0 += 1000 }
+            #expect(await carrier.carried() == ["a": .going])
+        }
+        #expect(asked.value == 0)
+        store.outdated = false
+        // The last question may only just have gone without its answer.
+        try await until("sent") {
+            clock.change { $0 += 1000 }
+            return await carrier.carried()?["a"] == .sent(["etag 1", "etag 2"])
+        }
     }
 
     /*
@@ -343,13 +469,14 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try store.seal("a", 1 ... 1, carrier)
         await carrier.use(mobileData: false)
         try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me")
-        try await until("on its way") { store.requests.count == 1 }
+        // Heard of, not only asked for: what is still on its way as the word changes goes again, and would be counted here.
+        try await until("sent") { await carrier.carried()?["a"] == .sent(["etag 1"]) }
         #expect(!store.requests[0].allowsCellularAccess)
         await carrier.use(mobileData: true)
         try store.seal("b", 1 ... 1, carrier)
         try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me")
-        try await until("on its way") { store.requests.count == 2 }
-        #expect(store.requests[1].allowsCellularAccess)
+        try await until("sent") { await carrier.carried()?["b"] == .sent(["etag 1"]) }
+        #expect(store.requests.count == 2 && store.requests[1].allowsCellularAccess)
 
         // The next account hasn't said anything of it.
         await carrier.use(mobileData: false)
@@ -652,7 +779,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
     @Test func iOSIsToldLast() async throws {
         let store = Store(), wake = PhotoCarrier.Wake(), carrier = store.carrier(wake)
         nonisolated(unsafe) var said: [String] = []
-        carrier.whenHeard = {
+        carrier.whenHeard = { _ in
             try? await Task.sleep(for: .milliseconds(50))
             said.append("heard")
         }
@@ -661,6 +788,109 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         #expect(said == ["heard", "done"])
         await carrier.allHeard()
         #expect(said == ["heard", "done", "heard"])
+    }
+
+    /* iOS wakes the app once more while it still deals with the last time. Fails if it never hears that the app is through with one of them. */
+    @Test func iOSHearsOfEachWake() async throws {
+        let store = Store(), wake = PhotoCarrier.Wake(), carrier = store.carrier(wake), said = Kept<[String]>([])
+        carrier.whenHeard = { _ in try? await Task.sleep(for: .milliseconds(100)) }
+        wake.put { said.change { $0.append("first") } }
+        async let first: Void = carrier.allHeard()
+        try await Task.sleep(for: .milliseconds(30))
+        wake.put { said.change { $0.append("second") } }
+        await first
+        #expect(said.value == ["first"])
+        await carrier.allHeard()
+        #expect(said.value == ["first", "second"])
+        wake.put { said.change { $0.append("third") } }
+        wake.put { said.change { $0.append("fourth") } }
+        await carrier.allHeard()
+        #expect(said.value.count == 4)
+    }
+
+    /* iOS wakes the app twice before it is through. Fails if the first wake waits as long as the second may: iOS gave it its time long before. */
+    @Test func theFirstWakeSaysHowLong() async throws {
+        let store = Store(), wake = PhotoCarrier.Wake(), carrier = store.carrier(wake, quiet: 5), ends = Kept<[Date]>([]), said = Kept(0)
+        carrier.whenHeard = { until in ends.change { $0.append(until) } }
+        let first = Date()
+        wake.put { said.change { $0 += 1 } }
+        try await Task.sleep(for: .milliseconds(600))
+        wake.put { said.change { $0 += 1 } }
+        await carrier.allHeard()
+        #expect(said.value == 2)
+        #expect(try #require(ends.value.first) < first.addingTimeInterval(carrier.limit + 0.5))
+        // Of both nothing is left for the next.
+        try await Task.sleep(for: .milliseconds(600))
+        let third = Date()
+        wake.put {}
+        await carrier.allHeard()
+        #expect(try #require(ends.value.last) >= third.addingTimeInterval(carrier.limit))
+    }
+
+    /* The addresses of a part ran out, and the app is locked by then, or the pass that gave it was stopped. Fails if nobody asks for new ones: what iOS has goes on. */
+    @Test func newAddressesComeBehindTheLock() async throws {
+        let store = Store(), carrier = store.carrier(), asked = Kept(0), online = Kept(false)
+        store.answers = { $0.path.contains("new") ? 200 : 403 }
+        store.renews = { parts in
+            asked.change { $0 += 1 }
+            try BackupTurn.current?.mayWork()
+            return online.value ? store.urls(parts[0] ... parts[parts.count - 1], "new/") : nil
+        }
+        try store.seal("a", 1 ... 2, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
+        try await until("nobody answered") { asked.value == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        // Asked once more by a pass that wants to know what became of them.
+        online.value = true
+        carrier.now = { Date(timeIntervalSinceNow: 60) }
+        try await BackupTurn.$current.withValue(BackupTurn { throw SessionOver(locked: true) }) {
+            try await until("sent") { await carrier.carried()?["a"] == .sent(["etag 1", "etag 2"]) }
+        }
+    }
+
+    /*
+     * The app still runs off the screen as the last part gets through: iOS doesn't wake it for that, and has nothing left to wake
+     * it for. Fails if nobody makes the next wave, or if each part before the last calls for one.
+     */
+    @Test func theLastPartIsHeardOf() async throws {
+        let store = Store(), carrier = store.carrier(), heard = Kept(0)
+        store.answers = { _ in nil }
+        carrier.whenHeard = { _ in heard.change { $0 += 1 } }
+        try store.seal("a", 1 ... 2, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
+        try await until("on their way") { store.requests.count == 2 }
+        store.answers = { _ in 200 }
+        try store.seal("b", 3 ... 3, carrier)
+        try await carrier.carry("b", in: "s", urls: store.urls(3 ... 3), mobileData: false, for: "me")
+        try await until("one through") { await carrier.carried()?["b"] == .sent(["etag 3"]) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(heard.value == 0)
+        store.release()
+        try await until("the last") { heard.value == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(heard.value == 1)
+    }
+
+    /* Forty uploads change their network, and are let go of. Fails if iOS is asked what it has once for each: that is most of the time it gives the app. */
+    @Test func oneLookAtWhatIOSHasDoesForAll() async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { _ in nil }
+        for id in 1 ... 40 {
+            try store.seal("n\(id)", 1 ... 1, carrier)
+            try await carrier.carry("n\(id)", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        }
+        try await until("on their way") { store.requests.count == 40 }
+        var before = carrier.asked.withLock { $0 }
+        await carrier.use(mobileData: true)
+        #expect(carrier.asked.withLock { $0 } - before <= 2)
+        try await until("anew") { store.requests.count == 80 }
+        before = carrier.asked.withLock { $0 }
+        await carrier.end()
+        try await until("stopped") { store.stopped == 80 }
+        // Each says that it was stopped.
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(carrier.asked.withLock { $0 } - before <= 2)
+        #expect(await carrier.carried() == [:])
     }
 
     /* Fails if a phone on power counts as low, one that doesn't say does, or one at a fifth doesn't. */

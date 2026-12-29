@@ -44,10 +44,13 @@ public protocol BackupCarrier: Sendable {
     func carry(_ uploadId: String, in space: String, urls: [Int: String], mobileData: Bool, for session: String) async throws
     /* Everything it has. One it can't say anything of just now is still `going`; nil where it can't say what it has. */
     func carried() async -> [String: BackupCarried]?
-    /* Lets go of its files, and stops sending them. */
-    func forget(_ uploadId: String) async
+    /* Lets go of their files, and stops sending them: all at once, for each time the system is asked what it has. */
+    func forget(_ uploadIds: [String]) async
     /* The person's word on mobile data, for everything it has: said at each start before anything else is asked of it, and as the word changes. */
     func use(mobileData: Bool) async
+}
+extension BackupCarrier {
+    public func forget(_ uploadId: String) async { await forget([uploadId]) }
 }
 
 /*
@@ -100,7 +103,6 @@ public struct BackupRan: Sendable {
 
 /*
  * One run of photo backup to one folder (docs/photos-design.md 3), from finding what isn't there to the last photo that landed.
- * Nothing starts it yet.
  *
  * A Live Photo is one photo here and two files in HushOS, with one name and one number between them. Neither goes up without the
  * other: if one can't be read, has changed, may not go or is given up, both wait. The picture becomes a file first, once every
@@ -149,7 +151,7 @@ public actor BackupRun {
     }
 
     private let vault: Vault
-    private let library: any PhotoLibrary
+    private let library: OpenLibrary
     private let place: BackupPlace
     private let phone: any BackupPhone
     private let carrier: any BackupCarrier
@@ -192,6 +194,7 @@ public actor BackupRun {
     private var videos: [PickedPhoto] = []
     /* Whether videos go too, as the person has it now. */
     private var videosToo: @Sendable () throws -> Bool = { true }
+    private var turn = BackupTurn()
     /* Those whose very bytes were on their way already, as another photo of the library: once these are there, they are too. */
     private var twins: Set<PhotoRef> = []
     /* Videos that wait at the server, and nobody could say whether their picture is still in HushOS. The next run asks again. */
@@ -212,7 +215,7 @@ public actor BackupRun {
     init(_ vault: Vault, _ library: any PhotoLibrary, to place: BackupPlace, phone: any BackupPhone, carrier: any BackupCarrier, key: Data?,
          waves: @escaping @Sendable (UInt64, UInt64) -> UInt64 = { backupWave(free: $0, left: $1) }, now: @escaping @Sendable () -> Date = { Date() }, thumbnail: @escaping @Sendable (URL, String, String?) async -> Data? = { _, _, _ in nil },
          rest: @escaping @Sendable () async throws -> Void) {
-        (self.vault, self.library, self.place, self.phone, self.carrier) = (vault, library, place, phone, carrier)
+        (self.vault, self.library, self.place, self.phone, self.carrier) = (vault, OpenLibrary(library), place, phone, carrier)
         (self.key, self.waves, self.now, self.thumbnail, self.rest) = (key, waves, now, thumbnail, rest)
     }
 
@@ -227,14 +230,19 @@ public actor BackupRun {
     /*
      * `photos`: those of the phone, read anew at each round. `newer`: whether some came since; the round begins again then, for
      * they go before the old ones. `told`: after every step, where those stand now that stood elsewhere before; nil for a photo
-     * that is gone from the phone. `videosToo`: asked before each is sent, and thrown where nobody can tell. Nil while another run goes on.
+     * that is gone from the phone. `videosToo`: asked before each is sent, and thrown where nobody can tell. `turn`: whose
+     * run it is. Nil while another run goes on.
      */
-    public func run(_ photos: @escaping @Sendable () async throws -> [PickedPhoto], newer: @escaping @Sendable () -> Bool = { false }, videosToo: @escaping @Sendable () throws -> Bool = { true },
-                    told: @escaping @Sendable ([PhotoRef: BackupStands?]) -> Void = { _ in }) async throws -> BackupRan? {
+    func run(_ photos: @escaping @Sendable () async throws -> [PickedPhoto], newer: @escaping @Sendable () -> Bool = { false }, videosToo: @escaping @Sendable () throws -> Bool = { true },
+                    turn: BackupTurn = BackupTurn(), told: @escaping @Sendable ([PhotoRef: BackupStands?]) -> Void = { _ in }) async throws -> BackupRan? {
         guard Self.begins() else { return nil }
         defer { Self.ended() }
         (silent, failed, made, withoutVideo, twins, unsaid) = (false, 0, nil, 0, [], [])
-        self.videosToo = videosToo
+        (self.videosToo, self.turn) = (videosToo, turn)
+        library.goes(by: turn)
+        return try await BackupTurn.$current.withValue(turn) { try await ran(photos, newer, told) }
+    }
+    private func ran(_ photos: @escaping @Sendable () async throws -> [PickedPhoto], _ newer: @escaping @Sendable () -> Bool, _ told: @escaping @Sendable ([PhotoRef: BackupStands?]) -> Void) async throws -> BackupRan {
         let ends: BackupEnds, watch = BackupWatch(try await list(), at: target, of: await library.source)
         let told: @Sendable ([PhotoRef: BackupStands?]) -> Void = { watch.told($0); told($0) }
         do {
@@ -263,7 +271,9 @@ public actor BackupRun {
     private func through(_ photos: @Sendable () async throws -> [PickedPhoto], _ newer: @Sendable () -> Bool, _ told: @Sendable ([PhotoRef: BackupStands?]) -> Void) async throws {
         choice = try await list().choice(of: target)
         try held()
-        for one in try await list().waiting() where one.left == true { try await drop(one) }
+        let left = try await list().waiting().filter { $0.left == true }
+        await carrier.forget(left.map(\.upload.id))
+        for one in left { try await letGo(one) }
         try await agreed()
         // Those of an earlier run first: their bytes are there, and they hold room.
         try await settle(all: true)
@@ -329,6 +339,8 @@ public actor BackupRun {
                     if try await !arrived(newer, told) { continue }
                 }
             }
+            // The charger may have been pulled in the middle of it.
+            if !phone.charging, try await finder().asksMore(since: began) { turn.needsPower() }
             if !standing([.compares], all).isEmpty { try held() }
             return
         }
@@ -384,7 +396,10 @@ public actor BackupRun {
         func name(_ one: PickedPhoto) -> String { "\(one.photo.id) \(one.photo.role)" }
         let left = all.filter { name($0) > upTo ?? "" }.sorted { name($0) < name($1) }
         for from in stride(from: 0, to: left.count, by: atOnce) {
-            guard phone.charging else { return true }
+            guard phone.charging else {
+                turn.needsPower()
+                return true
+            }
             let some = Array(left[from ..< min(from + atOnce, left.count)])
             let more = try await step(some, compareAll: true, newer, told)
             try list.keepReading(at: target, of: source, ended: ended, upTo: some.last.map(name))
@@ -408,8 +423,12 @@ public actor BackupRun {
     /* The system goes on by itself; this run doesn't wait for a Wi-Fi that isn't there. */
     private func look() async throws {
         try held()
+        turn.rests(true)
+        defer { turn.rests(false) }
         try await rest()
-        try Task.checkCancellation()
+        try await turn.goesOn()
+        // Hours may lie between: iOS stopped the app here, and woke it with its lock's time over.
+        try turn.mayWork()
     }
 
     private func turn(_ some: [PickedPhoto], _ compareAll: Bool, _ newer: @Sendable () -> Bool) async throws {
@@ -548,7 +567,7 @@ public actor BackupRun {
                     // Also after one that an earlier run left with the system.
                     first = false
                     try await settle()
-                    if let left = try await now()?.large, left.wave > 0 { try await rest() }
+                    if let left = try await now()?.large, left.wave > 0 { try await look() }
                 }
             }
             // The folder may have been taken out meanwhile, in another vault too: its row isn't among those that wait any more.
@@ -587,6 +606,8 @@ public actor BackupRun {
         }
         let sent = BackupFile(url: file.url, name: try await self.name(of: one), mime: photo.mime, thumbnail: small, fingerprint: goes.fingerprint,
                               modified: photo.modified, large: true)
+        // Its picture and its name took a while.
+        try held()
         let began = try await vault.beginBackup(in: place, audience: audience, [sent])
         withExtendedLifetime(file) {}
         switch began[0] {
@@ -624,8 +645,12 @@ public actor BackupRun {
             return false
         }
         do {
-            let urls = try await vault.sealLarge(row.upload, its, count, of: row.size, into: carrier.directory(for: id)) { [library] parts, each in
-                try await PhotoParts.read(its.photo, of: library, parts, size: row.size, each)
+            let urls = try await vault.sealLarge(row.upload, its, count, of: row.size, into: carrier.directory(for: id)) { [library, turn] parts, each in
+                try await PhotoParts.read(its.photo, of: library, parts, size: row.size) {
+                    // A wave is hundreds of megabytes, and comes out of a file that is open by then.
+                    try turn.mayWork()
+                    try each($0, $1)
+                }
             }
             try held()
             var row = row
@@ -738,7 +763,7 @@ public actor BackupRun {
                 stand(one.photo.photo, .noRoom)
                 continue
             }
-            try Task.checkCancellation()
+            try turn.mayWork()
             taken += 1
             let name = try await self.name(of: one)
             guard let its = try await copies(of: one, named: name, in: directory, as: "\(taken)", needs: needs) else { continue }
@@ -836,6 +861,7 @@ public actor BackupRun {
                 var count = 0
                 let some = left.prefix { count += $0.files.count; return count <= most }
                 left = left.dropFirst(some.count)
+                try held()
                 var answers = try await vault.beginBackup(in: place, audience: audience, some.flatMap { $0.files.map(\.file) })[...]
                 let before = ready.count
                 for (photo, files, beside) in some {
@@ -894,6 +920,8 @@ public actor BackupRun {
                 let id = one.row.upload.id
                 try held()
                 let upload = try await vault.sealBackup(one.begun, into: carrier.directory(for: id))
+                // The last part took a while, too, and what iOS has goes on behind the lock.
+                try turn.mayWork()
                 going[id] = (one.goes, one.all)
                 try await carrier.carry(id, in: upload.space, urls: upload.urls, mobileData: phone.mobileData, for: vault.api.session.tag)
             }
@@ -933,11 +961,14 @@ public actor BackupRun {
         let list = try await list()
         let rows = try await waiting()
         // The list lost its key, or was another account's.
-        for id in carried.keys where !rows.contains(where: { $0.upload.id == id }) { await carrier.forget(id) }
+        let known = Set(rows.map(\.upload.id))
+        await carrier.forget(carried.keys.filter { !known.contains($0) })
         if rows.isEmpty { return wholeSince = nil }
         // The phone may back up to several; the others' wait for a run of their own.
         var chosen: [BackupPlace]?
         var whole: [WaitingBackup] = []
+        // Their etags are written down. If the app is stopped before the system forgets them, the next look does it.
+        var through: [String] = []
         var left = 0
         for var one in rows {
             if !isHere(one) {
@@ -957,7 +988,7 @@ public actor BackupRun {
                     failed = 0
                     one.etags = etags
                     try list.wait(one)
-                    await carrier.forget(one.upload.id)
+                    through.append(one.upload.id)
                 default:
                     let its = going[one.upload.id] != nil
                     try await drop(one)
@@ -967,6 +998,7 @@ public actor BackupRun {
             }
             if isHere(one) { whole.append(one) }
         }
+        await carrier.forget(through)
         // Neither half of a Live Photo without the last byte of the other.
         let sent = Set(whole.map(\.upload.id))
         whole.removeAll { unsaid.contains($0.upload.id) || $0.other.map { !sent.contains($0) } ?? false }
@@ -1005,14 +1037,15 @@ public actor BackupRun {
     /*
      * Its row says so before the server is asked, so nothing finishes it from here on, also after the app was stopped. With no
      * answer it stays on the list, only to be let go of by the next run. Nor is anything more asked then: each question would wait
-     * out its time, and there may be two hundred. Except where it couldn't be written down.
+     * out its time, and there may be two hundred. Nor once the run was stopped, or behind the lock. Except where it couldn't be
+     * written down.
      */
     private func letGo(_ one: WaitingBackup) async throws {
         let list = try await list()
         var left = one
         left.left = true
-        let noted = (try? list.wait(left)) != nil
-        if silent, noted { return }
+        let noted = one.left == true || (try? list.wait(left)) != nil
+        if noted, silent || (try? turn.mayWork()) == nil { return }
         if await vault.dropBackup(one.upload) { try list.waited(one.upload.id) } else { silent = true }
     }
     private func waiting() async throws -> [WaitingBackup] { try await list().waiting().filter { $0.left != true } }
@@ -1122,10 +1155,14 @@ public actor BackupRun {
 
     // MARK: What it goes by
 
-    private func held() throws { if let hold = backupHeld(now: phone.now(), mobileData: phone.mobileData) { throw Stop(ends: .held(hold)) } }
+    private func held() throws {
+        try turn.mayWork()
+        if let hold = backupHeld(now: phone.now(), mobileData: phone.mobileData) { throw Stop(ends: .held(hold)) }
+    }
 
     /* Who may open the folder, as the person agreed to it by now, if it is still the one they chose. Nothing is begun or finished without. */
     private func agreed() async throws {
+        try turn.mayWork()
         let said: BackupCheck
         do { said = try await vault.backupCheck([spot]) } catch {
             try Task.checkCancellation()
@@ -1166,10 +1203,15 @@ public actor BackupRun {
     private func finder() async throws -> PhotoFinder {
         let open = !audience.isEmpty
         if let made, made.open == open { return made.finder }
-        let phone = phone
+        let phone = phone, turn = turn
         let finder = try await PhotoFinder(vault, library, PhotoTarget(space: place.space, folder: place.folder, open: open), key: key,
                                            mayRead: { backupHeld(now: phone.now(), mobileData: phone.mobileData) == nil },
-                                           again: { photoReadAgain(broken: UInt32($0), charging: phone.charging, hour: UInt32(phone.hour), asked: phone.now().asked) }, now: now)
+                                           again: { broken in
+            func may(_ charging: Bool) -> Bool { photoReadAgain(broken: UInt32(broken), charging: charging, hour: UInt32(phone.hour), asked: phone.now().asked) }
+            if may(phone.charging) { return true }
+            if may(true) { turn.needsPower() }
+            return false
+        }, now: now)
         made = (open, finder)
         return finder
     }
@@ -1197,11 +1239,44 @@ public actor BackupRun {
             return HeldPhoto.File(role: its.role, mark: mark, print: try await list().keyed(fingerprint), size: size, blanked: !whole)
         } catch {
             try Task.checkCancellation()
-            if error is CancellationError || error is PhotosClosed { throw error }
+            if error is CancellationError || error is PhotosClosed || Vault.endsPhotoLook(error) { throw error }
             if error is NoSuchPhoto, its == photo.photo { stand(its, nil) }
             if error is NoRoom { stand(photo.photo, .noRoom) }
             try? FileManager.default.removeItem(at: url)
             return nil
         }
+    }
+}
+
+/* The library as a run reads it: nothing comes out of it once the app is locked, in the middle of a batch or of a photo either. */
+private final class OpenLibrary: PhotoLibrary {
+    private let its: any PhotoLibrary
+    private let turn = Mutex(BackupTurn())
+    init(_ its: any PhotoLibrary) { self.its = its }
+    func goes(by its: BackupTurn) { turn.withLock { $0 = its } }
+
+    var era: String { get async { await its.era } }
+    var source: String { get async { await its.source } }
+    var exact: Bool { get async { await its.exact } }
+    func whole() async -> Bool { await its.whole() }
+    func mark(of photo: PhotoRef) async -> String? { await its.mark(of: photo) }
+    func unlisted() async -> [PhotoRef] { await its.unlisted() }
+    func loads(_ may: @escaping @Sendable () -> Bool) async { await its.loads(may) }
+    func read(_ photo: PhotoRef, into take: @escaping @Sendable (Data) throws -> Void) async throws {
+        let turn = turn.withLock { $0 }
+        // Before it is asked for, too: it may have to come down from iCloud first.
+        try turn.mayWork()
+        // Its pieces come on a thread of the library's, which hears by itself that this task is stopped.
+        try await its.read(photo) {
+            try turn.mayWork()
+            try take($0)
+        }
+    }
+    func file(of photo: PhotoRef) async throws -> PhotoFile? {
+        let turn = turn.withLock { $0 }
+        try turn.mayWork()
+        let file = try await its.file(of: photo)
+        try turn.mayWork()
+        return file
     }
 }

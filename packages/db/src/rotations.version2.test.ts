@@ -309,6 +309,15 @@ describe('an account on version 3 keys', () => {
     test('may not say it wrote what is nobody’s, and locks it again as it is', async () => {
         const nobodys = await family.file(top, 'Will', carol.userId);
         await deleteTestAccount(carol.userId);
+        // As a deletion left a family's records before they kept who had written them.
+        await db
+            .update(driveNodes)
+            .set({ metadataSignerId: null })
+            .where(eq(driveNodes.id, nobodys.id));
+        await db
+            .update(fileVersions)
+            .set({ signerId: null })
+            .where(eq(fileVersions.nodeId, nobodys.id));
         // Since her account is gone, another member's batch went wrong, and the item has another name.
         const run = await change(family, top, manager.userId);
         const above = await run.send(top, area);

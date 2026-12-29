@@ -115,15 +115,7 @@ async function envelopes(pen: writingV2.Pen, id: string, kind: 'folder' | 'file'
         metadataSignature: b64(await pen.name(statement, metadataEnvelope)),
     };
 }
-const wire = (sent: Awaited<ReturnType<ReturnType<typeof writingV2.penV2>['sent']>>) =>
-    ({
-        batches: sent.batches.map(({ count, signature }) => ({ count, signature: b64(signature) })),
-        records: sent.records.map(({ id, path, ...at }) => ({
-            ...at,
-            id: b64(id),
-            path: b64(path),
-        })),
-    }) satisfies SignatureHalves;
+const wire = (sent: Parameters<typeof writing.onWire>[0]): SignatureHalves => writing.onWire(sent);
 /* Three folders by Sam in one request, and the halves that go with it. */
 async function threeFolders() {
     const pen = writing.penV2(sam.userId);

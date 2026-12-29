@@ -28,6 +28,7 @@ import {
     driveReplicateLarge,
     driveTier,
     driveEndAddLinks,
+    driveEndEditLinks,
     reportsEvidence,
     reportsRequests,
 } from './jobs/drive';
@@ -232,6 +233,7 @@ const driveJobs: [string, string, (job: Job<unknown>, stop: AbortSignal) => Prom
     [queues.driveCleanHalves, '40 5 * * 0', driveCleanHalves],
     // Every minute, whether or not they are offered: one made while they were still ends on its date.
     [queues.driveEndAddLinks, '* * * * *', driveEndAddLinks],
+    [queues.driveEndEditLinks, '* * * * *', driveEndEditLinks],
     [queues.driveOrphanSweep, '30 5 * * *', driveOrphanSweep],
     // Reports: the evidence copy every five minutes, whether or not a store is configured.
     [queues.reportsEvidence, '*/5 * * * *', reportsEvidence],

@@ -1,7 +1,6 @@
 import '@/lib/server-only';
 import * as auth from '@hushos/auth/server';
 import { SIZES } from '@hushos/crypto/sizes';
-import { ADD_TICKET_LENGTH } from '@hushos/db';
 import * as addLinks from '@hushos/drive/add-links';
 import { LINK_TOKEN_HEADER, MAX_UPLOAD_BATCH } from '@hushos/drive/protocol';
 import * as sentFiles from '@hushos/drive/sent-files';
@@ -35,6 +34,7 @@ import {
     guards,
     idSeedSchema,
     linkHeadersSchema,
+    linkSpaceSchema,
     linkTokenSchema,
     nodeEnvelopesSchema,
     partSchema,
@@ -47,6 +47,7 @@ import {
     uploadBatchSize,
     uuidSchema,
     versionEnvelopeSchema,
+    visitTicketSchema,
 } from '@/lib/api/shared.server';
 
 const sealFields = {
@@ -57,14 +58,7 @@ const sealFields = {
     passHash: bytesSchema(32),
     hasPassword: t.Boolean(),
 };
-/* Bytes, as a decimal string; null for no limit of the link's own. */
-const spaceSchema = t.Nullable(t.String({ pattern: '^[0-9]{1,16}$' }));
 const endSchema = t.String({ format: 'date-time' });
-const ticketSchema = t.String({
-    minLength: ADD_TICKET_LENGTH,
-    maxLength: ADD_TICKET_LENGTH,
-    pattern: '^[A-Za-z0-9_-]+$',
-});
 /* 340 to 4,180 bytes in steps; the service checks the steps (DROP_BODY). */
 const dropBodySchema = t.String({ minLength: 454, maxLength: 5574, pattern: '^[A-Za-z0-9_-]+$' });
 
@@ -101,7 +95,7 @@ const routes = new Elysia()
         '/drive/add-links/visits',
         {
             headers: linkHeadersSchema,
-            body: t.Object({ pass: bytesSchema(32), ticket: t.Optional(ticketSchema) }),
+            body: t.Object({ pass: bytesSchema(32), ticket: t.Optional(visitTicketSchema) }),
             response: { 200: addVisitResponse },
         },
         ({ request, headers, body }) => {
@@ -120,7 +114,7 @@ const routes = new Elysia()
         {
             headers: linkHeadersSchema,
             body: t.Object({
-                ticket: ticketSchema,
+                ticket: visitTicketSchema,
                 id: uuidSchema,
                 objectId: uuidSchema,
                 objectIdSeed: idSeedSchema,
@@ -146,7 +140,7 @@ const routes = new Elysia()
             headers: linkHeadersSchema,
             params: t.Object({ id: uuidSchema }),
             body: t.Object({
-                ticket: ticketSchema,
+                ticket: visitTicketSchema,
                 from: t.Integer({ minimum: 1, maximum: 10_000 }),
                 count: t.Integer({ minimum: 1, maximum: 64 }),
             }),
@@ -166,7 +160,7 @@ const routes = new Elysia()
             headers: linkHeadersSchema,
             params: t.Object({ id: uuidSchema }),
             body: t.Object({
-                ticket: ticketSchema,
+                ticket: visitTicketSchema,
                 objectId: uuidSchema,
                 parts: t.Array(partSchema, { minItems: 1, maxItems: 10_000 }),
             }),
@@ -187,7 +181,7 @@ const routes = new Elysia()
         {
             headers: linkHeadersSchema,
             params: t.Object({ id: uuidSchema }),
-            body: t.Object({ ticket: ticketSchema }),
+            body: t.Object({ ticket: visitTicketSchema }),
             response: { 200: cancelledResponse },
         },
         ({ request, headers, params, body }) => {
@@ -206,7 +200,7 @@ const routes = new Elysia()
             headers: linkHeadersSchema,
             body: t.Object({
                 ...reportFieldsSchema,
-                ticket: ticketSchema,
+                ticket: visitTicketSchema,
                 title: sealFields.title,
             }),
             response: { 200: fileReportResponse },
@@ -237,7 +231,7 @@ const routes = new Elysia()
                         linkIdSeed: idSeedSchema,
                         token: linkTokenSchema,
                         ...sealFields,
-                        spaceLimit: spaceSchema,
+                        spaceLimit: linkSpaceSchema,
                         expiresAt: endSchema,
                     }),
                     response: { 200: addLinkResponse },
@@ -270,7 +264,7 @@ const routes = new Elysia()
                         seal: t.Optional(t.Object(sealFields)),
                         title: t.Optional(sealFields.title),
                         titleWas: t.Optional(sealFields.title),
-                        spaceLimit: t.Optional(spaceSchema),
+                        spaceLimit: t.Optional(linkSpaceSchema),
                         expiresAt: t.Optional(endSchema),
                     }),
                     response: { 200: addLinkResponse },

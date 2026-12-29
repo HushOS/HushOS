@@ -35,6 +35,7 @@ import {
     linkHeadersSchema,
     linkSaltSchema,
     linkSecretSchema,
+    linkSpaceSchema,
     linkTokenSchema,
     metadataEnvelopeSchema,
     frozenBatchSchema,
@@ -79,6 +80,7 @@ import {
     workspaceGrantsResponse,
     fileReportResponse,
     foldersResponse,
+    formerWritersResponse,
     copiesCheckedResponse,
     keptConfirmedResponse,
     replacedConfirmedResponse,
@@ -367,6 +369,25 @@ export const driveApi = new Elysia()
                 },
                 async ({ user, params, body }) =>
                     drive.signatureHalves(user.id, params.id, body.ids),
+            )
+            // Whom records this account can open name although their account is gone: up to 64 records at a time.
+            .post(
+                '/drive/workspaces/:id/former-writers',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({
+                        nodeIds: t.Array(uuidSchema, { maxItems: 64 }),
+                        versionIds: t.Array(uuidSchema, { maxItems: 64 }),
+                    }),
+                    response: { 200: formerWritersResponse },
+                },
+                async ({ user, params, body }) =>
+                    drive.formerWriters(
+                        user.id,
+                        params.id,
+                        body,
+                        storageEnv.DRIVE_PAST_KEYS_ENABLED,
+                    ),
             )
             .post(
                 '/drive/workspaces/:id/root',
@@ -1029,6 +1050,8 @@ export const driveApi = new Elysia()
                             t.Union([t.String({ format: 'date-time' }), t.Null()]),
                         ),
                         noteEnvelope: t.Optional(t.Union([bytesSchema(SIZES.linkNote), t.Null()])),
+                        // Only an edit link's.
+                        spaceLimit: t.Optional(linkSpaceSchema),
                     }),
                     response: { 200: linkResponse },
                 },
@@ -1240,7 +1263,7 @@ export const driveApi = new Elysia()
                 '/drive/nodes/:id/rotation/items',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    query: t.Object({ pastKeys: pastKeysQuery }),
+                    query: t.Object({ pastKeys: pastKeysQuery, linkRoles: linkRolesQuery }),
                     body: t.Object({
                         workspaceId: uuidSchema,
                         items: t.Array(uuidSchema, { minItems: 1, maxItems: 200 }),
@@ -1254,6 +1277,7 @@ export const driveApi = new Elysia()
                         params.id,
                         body.items,
                         query.pastKeys === '1',
+                        query.linkRoles?.split(','),
                     ),
             )
             .post(

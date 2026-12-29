@@ -1,4 +1,5 @@
 import type { DriveNode } from '@hushos/drive/client';
+import { COPY_ROOM_BYTES, createCopyRoom } from '@hushos/drive/copy-room';
 import { SignedOutError } from '@hushos/drive/transfers';
 import { RECORD_UNSURE } from '@hushos/drive/trust';
 import type { QueryClient } from '@tanstack/react-query';
@@ -23,14 +24,13 @@ const world = vi.hoisted(() => ({
     reachedSeal: false,
     /* What a source checks as now, or null while that can't be told. */
     checks: { metadata: 'verified', version: 'verified' } as Record<string, string> | null,
-    /* How many files were read, each this large; and what is in the queue. */
+    /* How many files were read, each this large; and the bytes of those in the queue. */
     reads: 0,
     size: null as number | null,
     /* The file as it is once its turn comes. */
     now: null as unknown,
     trashed: null as string | null,
-    uploads: [] as { id: string; status: string; needsFile: boolean }[],
-    hear: () => {},
+    queued: 0,
 }));
 type Store = StoreApi<{ unlockedUserId: string | null }>;
 const auth = vi.hoisted(() => ({ store: undefined as unknown as Store }));
@@ -50,14 +50,23 @@ vi.mock('@/lib/auth/auth-client', async () => {
         },
     };
 });
+type Input = { stash?: string; file: { size: number }; room: { release: () => void } };
 const enqueue = vi.hoisted(() =>
-    vi.fn((_inputs: { stash?: string }[], _from?: unknown) => ['upload-1']),
+    vi.fn((inputs: Input[], _from?: unknown) => {
+        for (const input of inputs) input.room.release();
+        return ['upload-1'];
+    }),
 );
+/* The app's own room, beside what the test says is in the queue. */
+const room = createCopyRoom({
+    limit: COPY_ROOM_BYTES,
+    held: () => ({ moving: world.queued, paused: 0, failed: 0 }),
+    ended: () => new SignedOutError(),
+});
 vi.mock('@/lib/drive/transfers/transfers', () => ({
     transfers: {
         enqueue,
-        getState: () => ({ uploads: world.uploads }),
-        subscribe: (listener: () => void) => void (world.hear = listener),
+        roomForCopy: (size: number, current: () => boolean) => room.roomForCopy(size, current),
     },
 }));
 vi.mock('@/lib/drive/drive', () => ({
@@ -255,22 +264,22 @@ describe('saving a copy across a sign-out', () => {
 /* Every copy and move out of a space reads its files here: a selection of videos would fill the tab. */
 test('a file is read only once the ones before it have made room', async () => {
     const size = 200 * 1024 * 1024;
-    Object.assign(world, { reads: 0, size, uploads: [] });
-    enqueue.mockImplementation(() => {
-        const id = `large-${world.uploads.length}`;
-        world.uploads = [...world.uploads, { id, status: 'queued', needsFile: false }];
-        return [id];
+    Object.assign(world, { reads: 0, size, queued: 0 });
+    enqueue.mockImplementation(([input]) => {
+        world.queued += input!.file.size;
+        input!.room.release();
+        return ['large'];
     });
     const large = { ...file, currentVersion: { plaintextSize: size } } as unknown as DriveNode;
     const saving = saveCopy(queryClient, [large, { ...large, id: 'g' }], destination, 'drive');
-    await vi.waitFor(() => expect(world.uploads).toHaveLength(1));
+    await vi.waitFor(() => expect(world.queued).toBe(size));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(world.reads).toBe(1);
-    world.uploads = [{ ...world.uploads[0]!, status: 'done' }];
-    world.hear();
+    world.queued = 0;
+    room.look();
     await saving;
     expect(world.reads).toBe(2);
-    Object.assign(world, { size: null, uploads: [] });
+    Object.assign(world, { size: null, queued: 0 });
 });
 
 /* Its bytes can be read from the Trash too: a copy of it would be there after all. */
@@ -301,10 +310,10 @@ test.each([
     ['larger by then', 200 * 1024 * 1024],
     ['of a size nobody knows', undefined],
 ])('one that is %s is read only once that much fits', async (_, plaintextSize) => {
-    const waits = { id: 'first', status: 'queued', needsFile: false };
-    Object.assign(world, { reads: 0, size: 100 * 1024 * 1024, uploads: [] });
-    enqueue.mockImplementation(() => {
-        world.uploads = [waits];
+    Object.assign(world, { reads: 0, size: 100 * 1024 * 1024, queued: 0 });
+    enqueue.mockImplementation(([input]) => {
+        world.queued += input!.file.size;
+        input!.room.release();
         return ['first'];
     });
     const first = { ...file, currentVersion: { plaintextSize: world.size } };
@@ -315,12 +324,12 @@ test.each([
     const saving = saveCopy(queryClient, [file], destination, 'drive');
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(world.reads).toBe(1);
-    world.uploads = [{ ...waits, status: 'done' }];
-    world.hear();
+    world.queued = 0;
+    room.look();
     await saving;
     expect(world.reads).toBe(2);
-    Object.assign(world, { size: null, uploads: [], now: null });
-    world.hear();
+    Object.assign(world, { size: null, queued: 0, now: null });
+    room.look();
 });
 
 describe('what a copy keeps of its source', () => {

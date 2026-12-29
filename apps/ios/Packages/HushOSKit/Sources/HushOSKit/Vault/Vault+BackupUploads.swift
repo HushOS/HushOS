@@ -91,26 +91,26 @@ extension Vault {
      * Begins the first of `files` in one folder, as many as one request takes, and answers for each of those in order: what it
      * begins is in the caller's hands before anything more is asked for. `audience`: who may open the folder as the person agreed
      * to it (`BackupDecision.go`). What is `ready` goes on the caller's list before its bytes are sealed: nothing else knows of it.
+     * So where some were begun they are answered whatever stopped the others, also a cancelled task or a lock, and it is the
+     * caller's next step that is stopped.
      */
     func beginBackup(in place: BackupPlace, audience: [String], _ files: [BackupFile]) async throws -> [BackupBegun] {
         let some = Array(files.prefix(Int(backupBatch(parts: files.map { _ in 1 }))))
         if some.isEmpty { return [] }
         // Read whole for their hashes, before the write's turn is taken. Not one that can't go up: that is hours of reading.
         var read: [PhotoSaid?] = []
-        for file in some { read.append(Self.goesUp(file) ? try await photoRead(of: .file(file.url), name: file.name, mime: file.mime, hash: file.large ? file.fingerprint : nil) : nil) }
+        for file in some {
+            try BackupTurn.current?.mayWork()
+            read.append(Self.goesUp(file) ? try await photoRead(of: .file(file.url), name: file.name, mime: file.mime, hash: file.large ? file.fingerprint : nil) : nil)
+        }
         var begun: [BackupBegun?] = read.map { $0 == nil ? .stopped(.tooLarge) : nil }
         if !begun.contains(where: { $0 == nil }) { return begun.compactMap(\.self) }
         do {
             try await writing { try await beginSome(some, read, in: place, digest: uploadAudienceDigest(audience: audience), &begun) }
         } catch {
-            do {
-                let why = try stopsAll(error)
-                return begun.map { $0 ?? .stopped(why) }
-            } catch {
-                // Nobody hears of these.
-                for case .ready(let nobodys)? in begun { await dropBackup(nobodys.upload) }
-                throw error
-            }
+            let some = begun.contains { if case .ready? = $0 { true } else { false } }
+            let why = try some ? (try? stopsAll(error)) ?? .later : stopsAll(error)
+            return begun.map { $0 ?? .stopped(why) }
         }
         return begun.map { $0 ?? .stopped(.later) }
     }
@@ -138,11 +138,12 @@ extension Vault {
         var failure: (any Error)?
         for at in files.indices {
             guard let photo = read[at] else { continue }
+            try BackupTurn.current?.mayWork()
             do {
                 sealed[at] = try await sealPhoto(files[at], photo, under: parent, keyEpoch: from.map { $0 + UInt64(at) } ?? 1, family: family)
             } catch is SourceChanged {
                 begun[at] = .stopped(.again)
-            } catch let error where !ErrorWords.isCancellation(error) && !endsSession(error) {
+            } catch let error where !ErrorWords.isCancellation(error) && !endsSession(error) && !Self.endsPhotoLook(error) {
                 failure = error
             }
         }
@@ -296,7 +297,10 @@ extension Vault {
         // What is behind its last byte only hides how long it is.
         let own = Int((size + PhotoParts.bytes - 1) / PhotoParts.bytes)
         try await read(parts.clamped(to: 0 ..< own), seal)
-        for index in parts where index >= own { try seal(index, Data()) }
+        for index in parts where index >= own {
+            try BackupTurn.current?.mayWork()
+            try seal(index, Data())
+        }
         try standing()
         return urls
     }
@@ -309,12 +313,13 @@ extension Vault {
 
     /*
      * Lets go of one, at any time before it lands, and answers whether it is: with no answer it may still hold room, so it stays
-     * on the caller's list and is let go of again. In a task of its own: the caller's may be cancelled, and is the reason then.
+     * on the caller's list and is let go of again. So it is where the caller's task was cancelled, or its pass may not work any more
+     * (`BackupTurn.mayWork`): then the server isn't asked.
      */
     @discardableResult
     func dropBackup(_ upload: BackupUpload) async -> Bool {
         if isFamilyWorkspace(upload.space) { areaLedger.forgetNodeKey(workspaceId: upload.space, nodeId: upload.nodeId) }
-        return await Task { [api] in !(await api.abortUploadFate(uploadId: upload.id, workspaceId: upload.space)).unsettled }.value
+        return await !api.abortUploadFate(uploadId: upload.id, workspaceId: upload.space).unsettled
     }
 
     /*
@@ -513,9 +518,8 @@ extension Vault {
     private func stopsAll(_ error: any Error) throws -> BackupStop {
         // Once the session is over nothing opens here any more, which is no photo's and no folder's doing.
         try standing()
-        if ErrorWords.isCancellation(error) || endsSession(error) { throw error }
+        if ErrorWords.isCancellation(error) || endsSession(error) || Self.endsPhotoLook(error) { throw error }
         switch error {
-        case DriveAPIError.server(426, _): throw error
         case let refused as BatchRefused: return refused.why
         case DriveAPIError.held: return .paused
         // The family's keys change, or it isn't open here yet.

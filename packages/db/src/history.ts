@@ -256,6 +256,26 @@ function entryOf(
                     },
     };
 }
+/* The entries the work has of these files, and of one the running change gave a key already those of before it. */
+function entriesServed(
+    rows: readonly EntryRow[],
+    changed: Changed,
+    epochs: ReadonlyMap<string, number> = new Map(),
+) {
+    const from = endedBefore(changed);
+    return {
+        now: rows.map((row) => entryOf(row, epochs)),
+        before: rows
+            .filter((row) => changed.has(row.node_id) && from(row))
+            .map((row) => entryOf(row, epochs, true)),
+    };
+}
+/* Whoever signed a list that the work of these files has. */
+export async function listSigners(tx: Tx, nodeIds: readonly string[], changed: Changed) {
+    if (!nodeIds.length) return [];
+    const { now, before } = entriesServed(await entriesOf(tx, nodeIds), changed);
+    return [...now, ...before].flatMap(({ closed }) => (closed ? [closed.signerId] : []));
+}
 /* What a key change needs of these files besides their present versions, by file; nothing for one without a past. */
 export async function historyWork(
     tx: Tx,
@@ -266,34 +286,20 @@ export async function historyWork(
     const out = new Map<string, HistoryWork>();
     if (!nodeIds.length) return out;
     const entries = await entriesOf(tx, nodeIds);
-    const from = endedBefore(changed);
-    const versions = grouped(await earlierOf(tx, nodeIds, entries.filter(from)));
+    const versions = grouped(await earlierOf(tx, nodeIds, entries.filter(endedBefore(changed))));
     const rows = grouped(entries);
     const epochs = await epochsOf(tx, [...rows.keys()]);
     for (const nodeId of new Set([...rows.keys(), ...versions.keys()])) {
         const [own, earlier] = [rows.get(nodeId) ?? [], versions.get(nodeId) ?? []];
         const unnamed = earlier.filter((version) => !version.key_id).map((version) => version.id);
-        const now = pastOf(
-            own.map((row) => entryOf(row, epochs)),
-            earlier,
-            listVersion,
-        );
+        const { now, before } = entriesServed(own, changed, epochs);
         const keyEpoch = changed.get(nodeId);
         out.set(nodeId, {
             ...(listVersion === 2 ? { list: 2 } : {}),
-            ...now,
+            ...pastOf(now, earlier, listVersion),
             unnamed,
             ...(keyEpoch !== undefined
-                ? {
-                      before: {
-                          keyEpoch,
-                          ...pastOf(
-                              own.filter(from).map((row) => entryOf(row, epochs, true)),
-                              earlier,
-                              listVersion,
-                          ),
-                      },
-                  }
+                ? { before: { keyEpoch, ...pastOf(before, earlier, listVersion) } }
                 : {}),
         });
     }

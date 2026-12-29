@@ -839,6 +839,28 @@ async function replacedOf(
     };
 }
 
+/*
+ * Whoever signed what is kept for these items, for who holds the drive: names moves and renames replaced (listKept),
+ * the one of before a key change (lookAt), and what one replaced with, beside it, the lists of the past keys (listReplaced).
+ */
+export async function keptSigners(tx: Tx, nodeIds: readonly string[]) {
+    const { rows } = await tx.execute<{ id: string | null }>(sql`
+        select unnest(array[metadata_signer, metadata_origin_signer]) as id from drive_kept_names
+        where node_id = any(${idList(nodeIds)})
+        union
+        select unnest(array[signer, origin_signer]) from drive_replaced_parts
+        where node_id = any(${idList(nodeIds)})
+        union
+        select h.signer from drive_history_keys h
+        where h.node_id = any(${idList(nodeIds)})
+          and exists (select 1 from drive_replaced_parts p where p.node_id = h.node_id)`);
+    const names = [...(await namesBefore(tx, nodeIds)).values()];
+    return [
+        ...rows.map(({ id }) => id),
+        ...names.flatMap(({ signerId, originSignerId }) => [signerId, originSignerId]),
+    ];
+}
+
 export type SettleRefusal = 'not-found' | 'stale' | 'yours' | 'unnamed' | 'past-keys';
 export type SettleOutcome =
     | { id: string; status: 'confirmed' }

@@ -35,12 +35,14 @@ import {
     vouchedFor,
 } from './drive';
 import { rekeyedFor } from '@hushos/crypto/rekeyed-scope';
+import { resealIn, type Resealed } from './edit-links';
 import {
     carriesPastKeys,
     dropPreviousEntries,
     hasPastKeys,
     countRead,
     historyWork,
+    listSigners,
     keepReplacedHistory,
     planRing,
     previousEntriesBack,
@@ -91,6 +93,7 @@ import {
     driveKeptKeys,
     driveKeptNames,
     driveKeptSteps,
+    driveLinkGenerations,
     driveLinks,
     driveNodes,
     driveObjects,
@@ -313,7 +316,18 @@ export type RotationWorkNode = NodeRow & {
         record: WorkRecord | null;
     }[];
     /* The edit links, to be sealed again (carriedEditLinks); absent when the asking device doesn't name the kind. */
-    editLinks?: { id: string; kdfVersion: number; record: WorkRecord | null }[];
+    editLinks?: {
+        id: string;
+        kdfVersion: number;
+        generation: number;
+        /* What opens it again (resealIn), and of which of the folder's keys, in a family folder. */
+        writerRecord: Buffer;
+        writerRecordKeyVersion: number | null;
+        /* Its present public keys, which whatever is opened has to make. */
+        signingPublicKey: Buffer;
+        mlDsaPublicKey: Buffer;
+        record: WorkRecord | null;
+    }[];
 };
 export type WorkRecord = { statement: Buffer; signature: Buffer; mlDsaKey: Buffer };
 
@@ -342,6 +356,18 @@ const changedAlready = (
         nodes.flatMap(({ id, prevKeyEnvelope, prevKeyEpoch }) =>
             prevKeyEnvelope && prevKeyEpoch !== null ? [[id, prevKeyEpoch]] : [],
         ),
+    );
+/* The same, of those among `ids`. */
+const changedOf = async (tx: Tx, ids: string[]) =>
+    changedAlready(
+        await tx
+            .select({
+                id: driveNodes.id,
+                prevKeyEnvelope: driveNodes.prevKeyEnvelope,
+                prevKeyEpoch: driveNodes.prevKeyEpoch,
+            })
+            .from(driveNodes)
+            .where(inArray(driveNodes.id, ids)),
     );
 async function workNodes(
     tx: Tx,
@@ -439,11 +465,23 @@ async function workNodes(
                   hasPassword: driveLinks.hasPassword,
                   secretEnvelope: driveLinks.secretEnvelope,
                   kdfVersion: driveLinks.kdfVersion,
+                  generation: driveLinks.generation,
+                  writerRecord: driveLinks.writerRecord,
+                  writerRecordKeyVersion: driveLinks.writerRecordKeyVersion,
+                  signingPublicKey: driveLinkGenerations.signingPublicKey,
+                  mlDsaPublicKey: driveLinkGenerations.mlDsaPublicKey,
                   record: driveLinks.record,
                   recordSignature: driveLinks.recordSignature,
                   recordMlDsaKey: driveLinks.recordMlDsaKey,
               })
               .from(driveLinks)
+              .leftJoin(
+                  driveLinkGenerations,
+                  and(
+                      eq(driveLinkGenerations.linkId, driveLinks.id),
+                      eq(driveLinkGenerations.generation, driveLinks.generation),
+                  ),
+              )
               .where(
                   and(
                       inArray(driveLinks.nodeId, ids),
@@ -535,6 +573,11 @@ async function workNodes(
                               .map((l) => ({
                                   id: l.id,
                                   kdfVersion: l.kdfVersion,
+                                  generation: l.generation,
+                                  writerRecord: l.writerRecord!,
+                                  writerRecordKeyVersion: l.writerRecordKeyVersion,
+                                  signingPublicKey: l.signingPublicKey!,
+                                  mlDsaPublicKey: l.mlDsaPublicKey!,
                                   record: recordOf(l),
                               })),
                       }
@@ -677,17 +720,7 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
 async function withinVersions(tx: Tx, rows: SubtreeRow[], most: number, pastKeys?: PastKeys) {
     if (!rows.length) return rows;
     const ids = rows.map((row) => row.id);
-    const nodes = pastKeys
-        ? await tx
-              .select({
-                  id: driveNodes.id,
-                  prevKeyEnvelope: driveNodes.prevKeyEnvelope,
-                  prevKeyEpoch: driveNodes.prevKeyEpoch,
-              })
-              .from(driveNodes)
-              .where(inArray(driveNodes.id, ids))
-        : null;
-    const read = await countRead(tx, ids, nodes && changedAlready(nodes));
+    const read = await countRead(tx, ids, pastKeys ? await changedOf(tx, ids) : null);
     let sum = 0;
     const past = rows.findIndex((row) => (sum += read.get(row.id) ?? 0) > most);
     return past === -1 ? rows : rows.slice(0, Math.max(past, 1));
@@ -711,32 +744,72 @@ function nameBefore(node: typeof driveNodes.$inferSelect) {
 }
 
 /*
+ * Those of the items the change on `rootId` covers: one outside it, or frozen, is left out, but for `thawed`, which it
+ * was started for. In the order asked, each once.
+ */
+async function coveredItems(
+    tx: Tx,
+    input: { workspaceId: string; rootId: string; itemIds: readonly string[] },
+    thawed: string | null = null,
+) {
+    const ids = [...new Set(input.itemIds.map((id) => id.toLowerCase()))];
+    const walks = await walkAll(tx, ids);
+    const rows: SubtreeRow[] = [];
+    for (const id of ids) {
+        const chain = walks.get(id) ?? null;
+        if (!changeable(chain, input.workspaceId)) continue;
+        const inside =
+            id === input.rootId || chain.ancestors.some(({ id: above }) => above === input.rootId);
+        if (inside && !(await inFrozen(tx, id, thawed))) rows.push({ id, depth: chain.depth });
+    }
+    return rows;
+}
+/*
+ * Whoever signed what the work of the change that runs has of these items beside their records of now: the name of
+ * before it (namesBefore), and the lists of a file's past keys (historyWork).
+ */
+export async function workSigners(
+    tx: Tx,
+    input: { workspaceId: string; itemIds: readonly string[] },
+) {
+    const running = await activeRotation(tx, input.workspaceId);
+    if (!running) return [];
+    const rows = await coveredItems(
+        tx,
+        { ...input, rootId: running.nodeId },
+        running.frozen ? running.nodeId : null,
+    );
+    const ids = rows.map(({ id }) => id);
+    const names = [...(await namesBefore(tx, ids)).values()];
+    return [
+        ...names.flatMap(({ signerId, originSignerId }) => [signerId, originSignerId]),
+        ...(await listSigners(tx, ids, await changedOf(tx, ids))),
+    ];
+}
+
+/*
  * Items of a running change as its work has them, whether or not they are work: a folder a member's
- * batch gave a dead key is at the target already, and only its children are. One outside the change, or
- * frozen, is left out. In the order asked, each once.
+ * batch gave a dead key is at the target already, and only its children are.
  */
 export async function rotationItems(input: {
     workspaceId: string;
     rootId: string;
     itemIds: readonly string[];
+    /* The kinds of link the asking device names (knownLinkRoles). */
+    linkRoles?: readonly string[];
     pastKeys?: PastKeys;
     /* As the work's. */
     askedBy?: string;
 }) {
-    return db.transaction(async (tx) => {
-        const ids = [...new Set(input.itemIds.map((id) => id.toLowerCase()))];
-        const walks = await walkAll(tx, ids);
-        const rows: SubtreeRow[] = [];
-        for (const id of ids) {
-            const chain = walks.get(id) ?? null;
-            if (!changeable(chain, input.workspaceId)) continue;
-            const inside =
-                id === input.rootId ||
-                chain.ancestors.some(({ id: above }) => above === input.rootId);
-            if (inside && !(await inFrozen(tx, id))) rows.push({ id, depth: chain.depth });
-        }
-        return workNodes(tx, rows, undefined, input.pastKeys, input.askedBy);
-    });
+    return db.transaction(async (tx) =>
+        workNodes(
+            tx,
+            await coveredItems(tx, input),
+            input.linkRoles,
+            input.pastKeys,
+            input.askedBy,
+        ),
+    );
 }
 
 /*
@@ -823,10 +896,11 @@ export type RotatedNodeInput = {
         shares: { id: string; shareEnvelope: Buffer; prevShareEnvelope?: Buffer | null }[];
         links: { id: string; linkEnvelope: Buffer; secretEnvelope: Buffer }[];
         /*
-         * The edit links it sealed again (carriedEditLinks). Their secret is nowhere under the item's key, so
-         * there is none to send: one sent among `links` isn't taken.
+         * The edit links it sealed again (carriedEditLinks), each for the generation it was handed, with in
+         * My files the maker's word for the item's new key (resealIn). Their secret is nowhere under the
+         * item's key, so there is none to send: one sent among `links` isn't taken.
          */
-        editLinks?: { id: string; linkEnvelope: Buffer }[];
+        editLinks?: (Resealed & { id: string; generation: number; linkEnvelope: Buffer })[];
         /*
          * Links the device could not re-seal: revoked, since nobody could open them anyway. An edit link
          * only from a device that names the kind.
@@ -1839,23 +1913,25 @@ export async function rotateNodeIn(
                     ),
                 ),
             );
-    for (const link of rotated.editLinks ?? [])
-        await tx
-            .update(driveLinks)
-            .set({
-                linkEnvelope: link.linkEnvelope,
-                secretEnvelope: null,
-                keyEpoch: epoch,
-                kdfVersion: LINK_KDF_VERSION,
-            })
+    // One at another generation by now, or sent without what has to go with it, is left as one the device
+    // said nothing of.
+    for (const link of rotated.editLinks ?? []) {
+        const [row] = await tx
+            .select({ id: driveLinks.id, generation: driveLinks.generation })
+            .from(driveLinks)
             .where(
                 and(
                     eq(driveLinks.id, link.id),
                     eq(driveLinks.nodeId, item.id),
+                    eq(driveLinks.generation, link.generation),
                     editLink,
                     isNull(driveLinks.revokedAt),
                 ),
-            );
+            )
+            .for('update');
+        const at = { nodeId: item.id, keyEpoch: epoch, behind: true };
+        if (row) await resealIn(tx, input.workspaceId, input.userId, { ...row, ...at }, link);
+    }
     if (rotated.unsealableLinks.length)
         await tx
             .update(driveLinks)

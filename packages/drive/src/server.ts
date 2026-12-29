@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
     authRepository,
     driveRepository,
+    editLinksRepository,
     halvesRepository,
     keyedHash,
     madeFor,
@@ -15,7 +16,12 @@ import {
     type UploadRow,
     type VersionRow,
 } from '@hushos/db';
-import { familySharesRepository, keptRepository, restoreRepository } from '@hushos/db';
+import {
+    familySharesRepository,
+    formerWritersRepository,
+    keptRepository,
+    restoreRepository,
+} from '@hushos/db';
 import { log, sanitizeFailure } from '@hushos/logging';
 import {
     documentPadStep,
@@ -26,7 +32,9 @@ import {
 } from '@hushos/crypto/drive';
 import { base64urlLength, SIZES } from '@hushos/crypto/sizes';
 import type {
+    FormerWriters,
     HistoryPage,
+    ResealedLink,
     KeptConfirmation,
     KeptPage,
     LookPage,
@@ -88,6 +96,8 @@ import {
     PERSONAL_DOCUMENT_KINDS,
     MAX_COPIES_CHECK,
     COPIES_CHECKS_PER_MINUTE,
+    MAX_FORMER_WRITER_RECORDS,
+    FORMER_WRITERS_PER_MINUTE,
     type Capabilities,
     type DriveErrorCode,
 } from './protocol';
@@ -129,6 +139,7 @@ export function capabilities(): Capabilities {
         // The larger keys and the signed form of files (docs/identity-v3-design.md 8): said only when on.
         ...(identityV3.identity ? { identityV3: true as const } : {}),
         ...(storageEnv.DRIVE_ADD_LINKS_ENABLED ? { addLinks: true as const } : {}),
+        ...(storageEnv.DRIVE_EDIT_LINKS_ENABLED ? { editLinks: true as const } : {}),
         ...(storageEnv.PHOTOS_ENABLED ? { photos: true as const } : {}),
     };
 }
@@ -439,6 +450,35 @@ function publicIdentity(i: {
     };
 }
 /*
+ * The keys of whoever is gone and is named by records the caller can open (FormerWriters in api.ts). Never asked by
+ * an account's id, which would tell anybody whether that account is still there.
+ */
+export async function formerWriters(
+    userId: string,
+    workspaceId: string,
+    records: { nodeIds: string[]; versionIds: string[] },
+    /* Whether this server keeps past keys: a viewer is told of a file's present version alone then, as in listHistory. */
+    pastKeys = false,
+): Promise<FormerWriters> {
+    const asked = records.nodeIds.length + records.versionIds.length;
+    if (asked < 1 || asked > MAX_FORMER_WRITER_RECORDS)
+        throw new DriveError(
+            'invalid',
+            `Ask about between 1 and ${MAX_FORMER_WRITER_RECORDS} items at a time.`,
+        );
+    await limited(`drive:former-writers:user:${userId}`, FORMER_WRITERS_PER_MINUTE, 60_000);
+    if (!(await driveRepository.canReadIn(userId, workspaceId))) throw noWorkspace();
+    const people = await formerWritersRepository.formerWriters({
+        ...records,
+        userId,
+        workspaceId,
+        pastKeys,
+    });
+    return {
+        people: people.map(({ id, links, ...keys }) => ({ id, ...publicIdentity(keys), links })),
+    };
+}
+/*
  * A share envelope as written now: suite 4 or 5, with the granter's hybrid signature; the
  * repository holds its form to the two people's keys. An older suite is a client that has not
  * updated, told so with 409; anything else is not a share envelope at all.
@@ -461,7 +501,7 @@ function anyVersionEnvelope(value: string) {
     return bytes;
 }
 /* The owner's sealed copy of a link's secret: 104 bytes before the password key was kept, 136 since. */
-function linkSecretEnvelope(value: string) {
+export function linkSecretEnvelope(value: string) {
     const bytes = decodeEnvelope(value, undefined, 136);
     if (bytes.length !== 104 && bytes.length !== 136)
         throw new DriveError('invalid', 'Invalid envelope.');
@@ -482,7 +522,7 @@ function paddedEnvelope(value: string, max: number, step: (length: number) => nu
 }
 const metadataEnvelope = (value: string) =>
     paddedEnvelope(value, 24 + 16 + METADATA_MAX_BYTES, () => METADATA_PAD_STEP);
-const documentEnvelope = (value: string) =>
+export const documentEnvelope = (value: string) =>
     paddedEnvelope(value, DOCUMENT_ENVELOPE_MAX_BYTES, documentPadStep);
 const DOCUMENT_KIND = /^[a-z][a-z0-9-]{0,31}$/;
 
@@ -520,9 +560,9 @@ export async function requireMember(userId: string, workspaceId: string) {
  * caller can already see the node.
  */
 type Access = NonNullable<Awaited<ReturnType<typeof driveRepository.authorize>>>;
-const forbidden = (message = 'You do not have permission to do that here.') =>
+export const forbidden = (message = 'You do not have permission to do that here.') =>
     new DriveError('forbidden', message, 403);
-async function requireAccess(
+export async function requireAccess(
     userId: string,
     workspaceId: string,
     nodeId: string,
@@ -618,9 +658,10 @@ export const notYours = () =>
         'Only whoever shared this, or a family manager, can change it.',
         403,
     );
-const badRecord = () => new DriveError('invalid', 'This item changed. Refresh and try again.', 400);
+export const badRecord = () =>
+    new DriveError('invalid', 'This item changed. Refresh and try again.', 400);
 /* A family share's or link's record as a client sends it (Base64url), or none. */
-function recordInput(record: ShareRecordView | null | undefined) {
+export function recordInput(record: ShareRecordView | null | undefined) {
     if (!record) return null;
     // The maker's key says which signature it goes with; a pair that doesn't fit is refused by its length.
     const larger =
@@ -1688,7 +1729,7 @@ function shareView(row: Awaited<ReturnType<typeof driveRepository.listNodeShares
     };
 }
 /* A share's or link's stored record as served, or null for one from before records. */
-function storedRecord(row: {
+export function storedRecord(row: {
     record?: Buffer | null;
     recordSignature?: Buffer | null;
     recordMlDsaKey?: Buffer | null;
@@ -1958,7 +1999,7 @@ export async function storageBreakdown(userId: string, workspaceId: string) {
  * Sealed workspace documents. Members only: a grantee holds node keys, never
  * the workspace key these are sealed under, so there is nothing to show them.
  */
-function documentView(row: driveRepository.DocumentRow): DocumentView {
+export function documentView(row: driveRepository.DocumentRow): DocumentView {
     return {
         kind: row.kind,
         version: row.version,
@@ -2003,32 +2044,36 @@ export async function putWorkspaceDocument(
         envelope: documentEnvelope(input.envelope),
         writer: userId,
         keyVersion: input.keyVersion,
-        limits: { kinds: WORKSPACE_DOCUMENT_KINDS, bytes: WORKSPACE_DOCUMENT_BYTES },
+        limits: DOCUMENT_LIMITS,
     });
-    if (result.status === 'personal-only') throw unknownDocumentKind();
+    if (result.status !== 'ok') throw documentRefused(result);
+    return { document: documentView(result.document) };
+}
+export const DOCUMENT_LIMITS = { kinds: WORKSPACE_DOCUMENT_KINDS, bytes: WORKSPACE_DOCUMENT_BYTES };
+export function documentRefused(
+    result: Exclude<
+        Awaited<ReturnType<typeof driveRepository.putWorkspaceDocument>>,
+        { status: 'ok' }
+    >,
+) {
+    if (result.status === 'personal-only') return unknownDocumentKind();
     if (result.status === 'key-changed')
-        throw new DriveError(
+        return new DriveError(
             'key-changed',
             'This folder’s keys changed. Check the family again, then try again.',
             409,
             { keyVersion: result.keyVersion },
         );
     if (result.status === 'stale')
-        throw stale({ document: result.document ? documentView(result.document) : null });
-    if (result.status === 'limit')
-        throw new DriveError(
-            'document-limit',
-            result.limit === 'kinds'
-                ? `A workspace keeps at most ${WORKSPACE_DOCUMENT_KINDS} kinds of settings.`
-                : 'This workspace’s settings are too large to save.',
-            409,
-            {
-                limit: result.limit,
-                kinds: WORKSPACE_DOCUMENT_KINDS,
-                bytes: WORKSPACE_DOCUMENT_BYTES,
-            },
-        );
-    return { document: documentView(result.document) };
+        return stale({ document: result.document ? documentView(result.document) : null });
+    return new DriveError(
+        'document-limit',
+        result.limit === 'kinds'
+            ? `A workspace keeps at most ${WORKSPACE_DOCUMENT_KINDS} kinds of settings.`
+            : 'This workspace’s settings are too large to save.',
+        409,
+        { limit: result.limit, ...DOCUMENT_LIMITS },
+    );
 }
 
 /*
@@ -3149,8 +3194,11 @@ async function presignDownload(workspaceId: string, versionId: string, ttl: numb
 export const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 export const hashToken = (token: string | Buffer) => createHash('sha256').update(token).digest();
 
-/* `viewerId`: whom it is served to. Only the link's maker is served its private note, or null for none. */
-function linkView(
+/*
+ * `viewerId`: whom it is served to. Only the link's maker is served its private note, or null for none.
+ * What opens an edit link again is a member's to see, as the list is: in My files, its maker's alone.
+ */
+export function linkView(
     row: Awaited<ReturnType<typeof driveRepository.listNodeLinks>>[number],
     viewerId: string,
 ) {
@@ -3172,6 +3220,37 @@ function linkView(
         sharedById: row.sharedById,
         recordDigest: recordDigestOf(row.record ?? null),
         record: storedRecord(row),
+        ...generationView(row),
+    };
+}
+/* What a family's managers have to choose for a link since somebody went, and since when (keepLink). */
+export const choiceView = (row: { choice: string | null; choiceSince: Date | null }) =>
+    row.choice && row.choiceSince
+        ? {
+              choice: {
+                  after: row.choice as 'left' | 'removed',
+                  since: row.choiceSince.toISOString(),
+              },
+          }
+        : {};
+/*
+ * What more there is to say of a link that lets people edit, and of one that did: the number its next
+ * keys go on from. Nothing of any other link, nor of any while DRIVE_EDIT_LINKS_ENABLED is off.
+ */
+function generationView(row: Awaited<ReturnType<typeof driveRepository.listNodeLinks>>[number]) {
+    if (!storageEnv.DRIVE_EDIT_LINKS_ENABLED || row.generation === 0) return {};
+    return {
+        generation: row.generation,
+        ...(row.role === 'editor'
+            ? {
+                  edit: {
+                      writerRecord: b64(row.writerRecord!),
+                      writerRecordKeyVersion: row.writerRecordKeyVersion,
+                      spaceLimit: row.spaceLimit?.toString() ?? null,
+                      ...choiceView(row),
+                  },
+              }
+            : {}),
     };
 }
 
@@ -3263,6 +3342,23 @@ export function linkExpiry(value: string | null | undefined) {
     return expiresAt;
 }
 
+/* An end date that must be there: of a link through which something comes in. */
+export function linkEndDate(value: string) {
+    const at = linkExpiry(value);
+    if (!at) throw noEndDate();
+    return at;
+}
+export const noEndDate = () => new DriveError('invalid', 'Choose an end date.');
+
+/* The least such a link may be given to use. There is no most: no link gets past the storage there is. */
+export const MIN_LINK_SPACE = 100n * 1024n * 1024n;
+export function linkSpace(value: string | null) {
+    if (value === null) return null;
+    const bytes = /^[0-9]{1,16}$/.test(value) ? BigInt(value) : 0n;
+    if (bytes < MIN_LINK_SPACE) throw new DriveError('invalid', 'Choose at least 100 MB.');
+    return bytes;
+}
+
 /*
  * Owners change a link's password (a fresh seal of the same secret) or expiry, and its maker what they
  * noted about it; the link stays the same.
@@ -3281,6 +3377,7 @@ export async function updateLink(
         };
         expiresAt?: string | null;
         noteEnvelope?: string | null;
+        spaceLimit?: string | null;
     },
 ) {
     await requireMember(userId, workspaceId);
@@ -3304,8 +3401,15 @@ export async function updateLink(
             typeof input.noteEnvelope === 'string'
                 ? decodeEnvelope(input.noteEnvelope, SIZES.linkNote)
                 : input.noteEnvelope,
+        spaceLimit:
+            input.spaceLimit === undefined || !storageEnv.DRIVE_EDIT_LINKS_ENABLED
+                ? undefined
+                : linkSpace(input.spaceLimit),
     });
     switch (result.status) {
+        // An app from before them, which would leave it a view link's password, or none of the end dates.
+        case 'other-kind':
+            throw new DriveError('unsupported', 'Update HushOS to change this link.', 426);
         case 'not-found':
             throw new DriveError('not-found', 'This link no longer exists.', 404);
         case 'frozen':
@@ -3439,6 +3543,15 @@ export async function openLink(token: string, address: string) {
     await limitLink(token, address);
     const resolved = await driveRepository.resolveLink(hashToken(token));
     if (!resolved) throw linkGone();
+    const edited =
+        storageEnv.DRIVE_EDIT_LINKS_ENABLED && resolved.link.role === 'editor'
+            ? await editLinksRepository.resolveEditLink({
+                  linkId: resolved.link.id,
+                  generation: resolved.link.generation,
+              })
+            : undefined;
+    // It ended, or went to the Trash, since the line above.
+    if (edited === null) throw linkGone();
     void driveRepository.touchLink(resolved.link.id).catch(() => {});
     return {
         link: {
@@ -3450,6 +3563,15 @@ export async function openLink(token: string, address: string) {
             linkSalt: b64(resolved.link.linkSalt),
             linkEnvelope: b64(resolved.link.linkEnvelope),
             expiresAt: resolved.link.expiresAt?.toISOString() ?? null,
+            // Which keys the page makes, where it lets people edit, and whether it only shows for now.
+            ...(edited
+                ? {
+                      edit: {
+                          generation: resolved.link.generation,
+                          ...(edited.edits ? {} : { paused: true as const }),
+                      },
+                  }
+                : {}),
         },
         node: visitorView(nodeView(resolved.node), resolved.node.id),
     };
@@ -4165,6 +4287,11 @@ export function rotationWorkView(row: RotationWorkRow) {
                   editLinks: row.editLinks.map((link) => ({
                       id: link.id,
                       kdfVersion: link.kdfVersion,
+                      generation: link.generation,
+                      writerRecord: b64(link.writerRecord),
+                      writerRecordKeyVersion: link.writerRecordKeyVersion,
+                      signingPublicKey: b64(link.signingPublicKey),
+                      mlDsaPublicKey: b64(link.mlDsaPublicKey),
                       record: recordView(link.record),
                   })),
               }
@@ -4360,6 +4487,7 @@ export async function rotationItems(
     nodeId: string,
     items: string[],
     knowsPastKeys = false,
+    linkRoles?: readonly string[],
 ) {
     await requireMember(userId, workspaceId);
     const pastKeys = pastKeysFor(knowsPastKeys);
@@ -4371,6 +4499,7 @@ export async function rotationItems(
         workspaceId,
         rootId: nodeId,
         itemIds: items,
+        linkRoles: servedLinkRoles(linkRoles),
         pastKeys,
         askedBy: userId,
     });
@@ -4411,7 +4540,7 @@ export type RotatedNodeWire = {
         shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
         links: { id: string; linkEnvelope: string; secretEnvelope: string }[];
         /* The edit links it sealed again, which have no secret under the item's key. */
-        editLinks?: { id: string; linkEnvelope: string }[];
+        editLinks?: (ResealedLink & { id: string; generation: number; linkEnvelope: string })[];
         unsealableLinks: string[];
         /* Something carried may open with a kept key that was out of reach: what is kept stays. */
         hold?: boolean;
@@ -4425,6 +4554,18 @@ export type RotatedNodeWire = {
         ring?: RingWire | null;
     } | null;
 };
+/* An edit link sealed again (Resealed in packages/db edit-links.ts). */
+export const resealedInput = ({ linkEnvelope, word, writerRecord }: ResealedLink) => ({
+    linkEnvelope:
+        linkEnvelope === undefined ? null : decodeEnvelope(linkEnvelope, SIZES.keyEnvelope),
+    word: word === undefined ? null : decodeEnvelope(word, SIZES.linkWriter.word),
+    writerRecord: writerRecord
+        ? {
+              envelope: decodeEnvelope(writerRecord.envelope, SIZES.linkWriter.record),
+              keyVersion: writerRecord.keyVersion,
+          }
+        : null,
+});
 export type RingWire = {
     keyId: string;
     entries: { keyId: string; keyEnvelope: string | null }[];
@@ -4529,7 +4670,9 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                       secretEnvelope: linkSecretEnvelope(link.secretEnvelope),
                   })),
                   editLinks: node.rotated.editLinks?.map((link) => ({
+                      ...resealedInput(link),
                       id: link.id,
+                      generation: link.generation,
                       linkEnvelope: decodeEnvelope(link.linkEnvelope, SIZES.keyEnvelope),
                   })),
                   unsealableLinks: node.rotated.unsealableLinks,

@@ -1349,8 +1349,7 @@ describe('the origin columns', () => {
         const { node, version } = await rekeyedFile();
         expect(node.metadataOriginSignerId).toBe(writer.userId);
         await db.delete(users).where(eq(users.id, writer.userId));
-        // A foreign key would have nulled it (and made the re-key statement unbuildable); the
-        // owner's decision is that a gone writer reads as someone unknown, the re-keyer verifying.
+        // The re-key statement names them: without the id nobody could check it.
         const after = await nodeRow(node.id);
         expect(after.metadataOriginSignerId).toBe(writer.userId);
         expect(after.metadataSignerId).toBe(owner.userId);

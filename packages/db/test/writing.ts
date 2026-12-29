@@ -135,6 +135,18 @@ export async function signRecord(
 const asSent = new WeakMap<RequestHalves, SentHalves>();
 /* What a request brings that these were read from. */
 export const sentOf = (halves: RequestHalves) => asSent.get(halves)!;
+/* The same as a request has them on the wire. */
+export const onWire = (sent: SentHalves) => ({
+    batches: sent.batches.map(({ count, signature }) => ({
+        count,
+        signature: signature.toString('base64url'),
+    })),
+    records: sent.records.map(({ id, path, ...at }) => ({
+        ...at,
+        id: id.toString('base64url'),
+        path: path.toString('base64url'),
+    })),
+});
 /* The halves of two batches as one request brings them. */
 export function bothHalves(one: RequestHalves, two: RequestHalves) {
     const [first, second] = [sentOf(one), sentOf(two)];

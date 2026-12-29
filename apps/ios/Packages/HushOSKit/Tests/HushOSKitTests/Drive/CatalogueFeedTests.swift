@@ -2017,6 +2017,24 @@ extension OnFakeDrive {
         #expect(await next.contentsFromDevice(of: server.root) == nil)
     }
 
+    /*
+     * A pass of photo backup is the first to need the drive, or its list, and is stopped as it does. Everybody waits for the one read of
+     * it. Fails if that ends with the pass: the screens would show a drive that can't be opened.
+     */
+    @Test(arguments: ["workspace", "catalogue"]) func whatEverybodyWaitsForOutlastsAPass(_ it: String) async throws {
+        let drive = try await openable()
+        answers(drive, refusedBy: nil)
+        let vault = try await launched(drive), turn = BackupTurn()
+        if it == "catalogue" { _ = try await vault.loadWorkspace() }
+        turn.stops()
+        let read = await BackupTurn.$current.withValue(turn) {
+            // The list, and what changed in it since.
+            if it == "catalogue" { return await vault.buildCatalogue() }
+            return (try? await vault.loadWorkspace()) != nil
+        }
+        #expect(read)
+    }
+
     /* Recent asks for the feed itself before the catalogue is built: a refusal it hears takes the copy too. Fails if only a sync's does. */
     @Test func aRefusalRecentHearsTakesTheCopyAway() async throws {
         let drive = try await openable()

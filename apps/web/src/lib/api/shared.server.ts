@@ -13,7 +13,7 @@ import {
 import * as billing from '@hushos/billing/server';
 import { SIZES, base64urlLength } from '@hushos/crypto/sizes';
 import { enqueue, queues } from '@hushos/jobs/client';
-import { driveRepository } from '@hushos/db';
+import { driveRepository, editLinksRepository, VISIT_TICKET_LENGTH } from '@hushos/db';
 import {
     CLIENT_HEADER,
     LINK_TOKEN_HEADER,
@@ -561,6 +561,13 @@ export const cursorSchema = t.Optional(uuidSchema);
 export const trashCursorSchema = t.Optional(
     t.String({ maxLength: 64, pattern: driveRepository.TRASH_CURSOR_PATTERN }),
 );
+/* What comes through a link may take this many bytes, as a decimal string; null for no limit of its own. */
+export const linkSpaceSchema = t.Nullable(t.String({ pattern: '^[0-9]{1,16}$' }));
+export const visitTicketSchema = t.String({
+    minLength: VISIT_TICKET_LENGTH,
+    maxLength: VISIT_TICKET_LENGTH,
+    pattern: '^[A-Za-z0-9_-]+$',
+});
 export const linkTokenSchema = t.String({
     minLength: 43,
     maxLength: 43,
@@ -851,6 +858,17 @@ const ringSchema = t.Object({
     ),
     fromBefore: t.Optional(t.Literal(true)),
 });
+/* An edit link sealed again (ResealedLink in @hushos/drive/api): in a key change, and outside one. */
+export const resealedFields = {
+    linkEnvelope: t.Optional(keyEnvelopeSchema),
+    word: t.Optional(bytesSchema(SIZES.linkWriter.word)),
+    writerRecord: t.Optional(
+        t.Object({
+            envelope: bytesSchema(SIZES.linkWriter.record),
+            keyVersion: t.Nullable(epochSchema),
+        }),
+    ),
+};
 /* A node of a rotation batch, and a group area root's rotation. */
 export const rotatedNodeSchema = t.Object({
     id: uuidSchema,
@@ -903,9 +921,15 @@ export const rotatedNodeSchema = t.Object({
             ),
             // The edit links, whose secret is not under the item's key.
             editLinks: t.Optional(
-                t.Array(t.Object({ id: uuidSchema, linkEnvelope: keyEnvelopeSchema }), {
-                    maxItems: driveRepository.MAX_LINKS_PER_NODE,
-                }),
+                t.Array(
+                    t.Object({
+                        ...resealedFields,
+                        id: uuidSchema,
+                        generation: epochSchema,
+                        linkEnvelope: keyEnvelopeSchema,
+                    }),
+                    { maxItems: editLinksRepository.MAX_EDIT_LINKS_PER_NODE },
+                ),
             ),
             unsealableLinks: t.Array(uuidSchema, {
                 maxItems: driveRepository.MAX_LINKS_PER_NODE,
