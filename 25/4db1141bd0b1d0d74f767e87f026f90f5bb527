@@ -1,0 +1,95 @@
+apps/web/src/components/drive/drive-shell.tsx
+  s_4677cab5ae2f49::t_80eca970aa2ba6 33,230
+apps/web/src/components/drive/tags/tag-view.test.tsx
+  s_4677cab5ae2f49::t_de40cc756bdfc3 82
+apps/web/src/components/families/family-page.tsx
+  s_4677cab5ae2f49::t_0e2a35b187a72c 78,336-339,619
+apps/web/src/components/families/family-space.test.tsx
+  s_4677cab5ae2f49::t_c5f281573f7c6d 11,20,35,63,69
+apps/web/src/components/families/family-space.tsx
+  s_4677cab5ae2f49::t_07fb289982ef01 24,28,84-87,120,164-167,205,207,237-239,257-259,271,294-302
+apps/web/src/lib/drive/move-across.test.ts
+  s_4677cab5ae2f49::t_0921bade15646a 92
+apps/web/src/lib/drive/move-across.ts
+  s_4677cab5ae2f49::t_da0c6c610463ca 17,59-60
+apps/web/src/lib/families/area-of.test.ts
+  s_4677cab5ae2f49::t_cc05a4317d4dd1 5,23,60,68-80
+apps/web/src/lib/families/device-family.test.ts
+  s_4677cab5ae2f49::t_b6e0dd19154a5c 85,93,97,140,149,151,158,163,165-166,168
+apps/web/src/lib/families/device-family.ts
+  s_4677cab5ae2f49::t_06e92bd8912e45 5,7,10,109
+apps/web/src/lib/families/families-keys.ts
+  s_4677cab5ae2f49::t_5b65defd283321 1-2,4,11,14-76,92-95,98-110,112-115,117-121
+apps/web/src/lib/families/families.one-check.test.tsx
+  s_4677cab5ae2f49::t_82650810709c4a 2,12,17-18,22-23,40-50,52,57-59,63,87,90-91,106,115,123,130,132-134,136-140,143,145-146
+apps/web/src/lib/families/families.removed.test.tsx
+  s_4677cab5ae2f49::t_13869fb074090f 51,159-160,235,247-248
+apps/web/src/lib/families/families.ts
+  s_4677cab5ae2f49::t_4abd145831c887 3-4,7-9,12-17,19,24,27,29-35,73-74,80-90,112-116,119-120,156-158,160-175,177-181,183-185,196-199,245-247,258-260,262-264,266-268,271-272,280-284,308-309,311,314-325,332-335,337,345-346,348,350-351,359,362-436
+apps/web/src/lib/families/families.unanswered.test.tsx
+  s_4677cab5ae2f49::t_6427c39d294f37 6,17-18,44-56,59-78,92,100,127,191-218
+apps/web/src/lib/families/families.walk-poll.test.tsx
+  s_4677cab5ae2f49::t_faa0c9f7428279 13,26,28,30,33-35,40
+apps/web/src/lib/families/family-index.ts
+  s_4677cab5ae2f49::t_9c68dfabe782b2 4,51
+apps/web/src/lib/families/family-word.test.tsx
+  s_4677cab5ae2f49::t_b766448fc74ab8 1-799
+apps/web/src/lib/families/family-work.test.ts
+  s_4677cab5ae2f49::t_b03f4955cd2e71 27-28,37,44-45,141-143,148,161-214
+apps/web/src/lib/families/family-work.ts
+  s_4677cab5ae2f49::t_daac69525b6434 5,27-30,33-40,61,72,74,79-80,83-84,93-94,104,116-117,122
+apps/web/src/lib/families/spaces.test.ts
+  s_4677cab5ae2f49::t_3795f8c9cd7b54 9-10,50-51,54-60,62-64,66,68-71,101-102,219-282,292-316
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_4f5c295aa930c6 40,44-50,62,74,287,305-326,330-331,333-338,340-341,343,345,348,392-394,397,446,449-451,453,460,517-520,697,712,792-794,880-885,922-924,929,934-935
+apps/web/src/lib/families/tag-places.ts
+  s_4677cab5ae2f49::t_1f73dd316e5609 11-12,76,113-115,124,147,163-164,172-175
+apps/web/src/lib/families/trash-place.test.ts
+  s_4677cab5ae2f49::t_37572d3eb1f67c 34,44-47,86
+apps/web/src/lib/families/trash-place.ts
+  s_4677cab5ae2f49::t_13e8a4ce160be6 2,6,27-28,31
+apps/web/src/lib/groups/client.ts
+  s_4677cab5ae2f49::t_64f15071b0281a 11,55,63,68,80,86
+apps/web/src/lib/groups/context.ts
+  s_4677cab5ae2f49::t_84961a011e4a67 15,17,242-247
+apps/web/src/lib/groups/family-end.test.ts
+  s_4677cab5ae2f49::t_c8df0c85d4a0e0 15-16,18,89,232,251-342
+apps/web/src/lib/groups/family-state.test.ts
+  s_4677cab5ae2f49::t_3863975db0c1b5 4,107-108,113
+apps/web/src/lib/groups/join.ts
+  s_4677cab5ae2f49::t_040d02174c9472 15,174,189-198,200-201,225,274
+apps/web/src/lib/groups/kept-state.ts
+  s_4677cab5ae2f49::t_d5925ad6dbb0ab 52-73
+apps/web/src/lib/groups/refused-worker.test.ts
+  s_4677cab5ae2f49::t_a8b13cd8d8cef4 8,90-92
+apps/web/src/lib/groups/refused.ts
+  s_4677cab5ae2f49::t_2e378f948d7d0d 1-3,25-49,53-56,58-59
+apps/web/src/lib/groups/sync.ts
+  s_4677cab5ae2f49::t_c1c0aac1518a5b 26,33,40,48,196-265,267-269,275,293,303,307,466-470,478,799-801,803-809,811,817-818,831-832,841,846-852,899-901,954-959,965,968,997-1005,1021,1031-1032,1035,1060,1100-1101,1122,1132,1135-1140,1154-1157,1195,1205,1221-1222,1227,1231-1242
+apps/web/src/lib/groups/test-harness.ts
+  s_4677cab5ae2f49::t_e604184e4fd2fc 429-465
+apps/web/src/lib/groups/told.test.ts
+  s_4677cab5ae2f49::t_f29ec24aa42eb8 1-349
+apps/web/src/routes/_authenticated/app/_drive/families/$groupId/join.tsx
+  s_4677cab5ae2f49::t_42988f1b248e58 23,142,148
+docs/family-fast-open-design.md
+  s_4677cab5ae2f49::t_c98b69e1f88d25 347
+e2e/family-end.spec.ts
+  s_4677cab5ae2f49::t_3ed68d48ccb972 7-11,203-204,209,214-223,227-228,230-233
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "254db1141bd0b1d0d74f767e87f026f90f5bb527",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
