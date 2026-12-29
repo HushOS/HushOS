@@ -19,10 +19,17 @@ vi.mock('@/lib/groups/client', () => ({
     groupContext: () => ctx.current,
     provideRotations: () => {},
 }));
+/* What this device's guard notes, how often it has moved, and whether it can be read. */
+const guard = vi.hoisted(() => ({ moved: 0, reads: true }));
 vi.mock('@/lib/trust/contacts', async (original) => {
     const contacts = {};
     return {
         ...(await original<typeof contactsModule>()),
+        guardRevision: () => guard.moved,
+        trustedSigners: async () => {
+            if (!guard.reads) throw new Error('The guard couldn’t be read.');
+            return {};
+        },
         contactPins: async () => contacts,
         familyCheckedOnAccount: async () => true,
     };
@@ -77,6 +84,7 @@ let client: ReturnType<typeof areaClient>;
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
     Object.assign(world, { listed: true, keys: true });
+    Object.assign(guard, { moved: 0, reads: true });
     asked = vi.spyOn(family.ctx.api, 'identities').mockImplementation(async (...input) => {
         if (!world.keys) throw noAnswer();
         return answer(...input);
@@ -143,6 +151,31 @@ test('while the keys don’t load, listings ask again after some seconds, and wh
     seconds(11);
     await listing();
     expect(asked).toHaveBeenCalledTimes(4);
+});
+
+test('what the guard notes of the members’ keys is read again once it moved, and soon where it couldn’t be', async () => {
+    await listing();
+    await listing();
+    expect(asked).toHaveBeenCalledTimes(1);
+    guard.moved++;
+    await client.checkToSign(record);
+    await listing();
+    expect(asked).toHaveBeenCalledTimes(2);
+    guard.moved++;
+    guard.reads = false;
+    // Without the notes it reads as it did before there were any, and signs as it did.
+    expect(await client.checkToSign(record)).toMatchObject({ metadata: 'verified' });
+    await listing();
+    expect(asked).toHaveBeenCalledTimes(3);
+    guard.reads = true;
+    await client.checkToSign(record);
+    expect(asked).toHaveBeenCalledTimes(4);
+    guard.moved++;
+    guard.reads = false;
+    await listing();
+    seconds(11);
+    await listing();
+    expect(asked).toHaveBeenCalledTimes(6);
 });
 
 test('a check for files waiting to go in opens the folder, which no page or index may have done', async () => {

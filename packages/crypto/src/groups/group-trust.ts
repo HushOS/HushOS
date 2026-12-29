@@ -56,9 +56,10 @@ import {
     type GroupPin,
     type PinHistory,
 } from '../trust/pins';
-import { pairsIn, type IdentityKeys, type PersonKeys } from '../trust/writer-keys';
+import { isClaimed, pairsIn, type IdentityKeys, type PersonKeys } from '../trust/writer-keys';
+import { namedVersion } from '../drive/record-signature';
 import { versionTwoIntegrity, type RowVerdict } from '../drive/row-verdict';
-import { remembered, replacementsOf, successionPath } from './succession-path';
+import { linkSnapshots, remembered, replacementsOf, successionPath } from './succession-path';
 import {
     decodeKemPublicKey,
     decodeMlDsaPublicKey,
@@ -2465,7 +2466,7 @@ async function statementHolds(
  * to say what `known` says, so nothing counts here that doesn't there. `lag`: those past the entry.
  *
  * The version is the member's own word wherever there is one, a followed link's or their keys statement's. Only
- * without either is it the list's, which is a manager's: a wrong one then names a pair that signed something else.
+ * without either is it the list's, which is a manager's, and `claimed`: under it nothing reads as wrong.
  */
 async function identitiesOf(
     entry: RosterMember,
@@ -2483,8 +2484,7 @@ async function identitiesOf(
     });
     const followed = walks
         .flatMap((walk) => walk ?? [])
-        .flatMap((link) => Object.values(linkEnds(link)).map(plain))
-        .filter(({ signingPublicKey }) => theirs.includes(signingPublicKey));
+        .flatMap((link) => Object.values(linkEnds(link)).map(plain));
     let mlDsaPublicKey: string | null = null;
     for (const key of [
         ...(served ? [served.mlDsaPublicKey] : []),
@@ -2501,6 +2501,7 @@ async function identitiesOf(
         keyVersion: entry.keyVersion,
         signingPublicKey,
         mlDsaPublicKey,
+        claimed: true,
     };
     const said = followed.find((keys) => same(keys, listed));
     if (said) listed = said;
@@ -2513,7 +2514,11 @@ async function identitiesOf(
     const current = lag ? plain(linkEnds(lag.at(-1)!).next) : listed;
     const retired: IdentityKeys[] = [];
     for (const keys of [listed, ...followed])
-        if (![current, ...retired].some((held) => same(held, keys))) retired.push(keys);
+        if (
+            theirs.includes(keys.signingPublicKey) &&
+            ![current, ...retired].some((held) => same(held, keys))
+        )
+            retired.push(keys);
     return { current, retired };
 }
 
@@ -2528,7 +2533,7 @@ async function identitiesOf(
  */
 export type WriterPin = PinnedKeys & { trustedVia: string | null };
 
-export async function groupWriterTrust(input: {
+export async function groupWriterTrust(given: {
     groupId: string;
     /* The group pin's areas: the workspaces a verified grant tied to this group. */
     areas: Record<string, number>;
@@ -2559,6 +2564,13 @@ export async function groupWriterTrust(input: {
      */
     verified?: Map<string, boolean>;
 }): Promise<GroupWriterTrust> {
+    // As it is now: what the walks below wait for must not be asked of other keys or links than what follows them.
+    const input = {
+        ...given,
+        pinned: given.pinned && { ...given.pinned },
+        served: given.served && { ...given.served },
+        links: given.links && linkSnapshots(given.links),
+    };
     if (!Object.hasOwn(input.areas, input.workspaceId)) return { trust: 'outside' };
     if (input.reading.status === 'unavailable') return { trust: 'unchecked' };
     if (input.reading.status === 'fork') return { trust: 'outside' };
@@ -2760,9 +2772,9 @@ export async function groupVersionTwoIntegrity(
     const [row, trust, personal] = structuredClone(given);
     if ((await versionTwoIntegrity(row, null)) === 'newer-app')
         return { integrity: 'newer-app', via: null };
-    return groupVerdictOf(trust, true, (by) => {
+    return groupVerdictOf(trust, true, async (by) => {
         const known = by ?? personal;
-        return versionTwoIntegrity(
+        const integrity = await versionTwoIntegrity(
             row,
             known && {
                 writer:
@@ -2771,6 +2783,10 @@ export async function groupVersionTwoIntegrity(
                         : null,
             },
         );
+        const wrong = integrity === 'bad-signature';
+        return wrong && known?.keys && isClaimed(known.keys, namedVersion(row.signature))
+            ? 'unchecked'
+            : integrity;
     });
 }
 /* Somebody a reader has keys for. `keys` null: which of them go with which key version isn't known. */

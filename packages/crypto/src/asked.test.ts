@@ -77,15 +77,18 @@ import {
 import {
     groupVerdictOf,
     groupVersionTwoIntegrity,
+    groupWriterTrust,
     nextRoster,
     type AcceptedRosters,
 } from './groups/group-trust';
 import { groupKeptIntegrity } from './groups/kept-records';
 import { remembered, replacementsOf } from './groups/succession-path';
 import {
+    acceptedOf,
     acceptedTo,
     AREA,
     areaKeyAt,
+    GROUP,
     history,
     NODE,
     OTHER_AREA,
@@ -93,6 +96,7 @@ import {
     rootKeyAt,
     type Person,
 } from './groups/group-testkit';
+import { replaceKeys, upgrade } from './groups/family-v3-testkit';
 import type { Roster } from './groups/groups';
 import { signIdentity, verifyIdentitySignature } from './primitives/identity-signatures';
 import { decode, encode } from './primitives/keys';
@@ -737,6 +741,32 @@ const TABLE: Record<string, Record<string, Asked>> = {
                     (said) => said.integrity === 'verified' && said,
                 );
         },
+        // Whose keys a record's writer has: by the list, a link past it and their own word for the keys.
+        groupWriterTrust: async () => {
+            const { next: upgraded, link: first } = await upgrade(friend);
+            const { next, link: step } = await replaceKeys(upgraded);
+            const family = await history();
+            await family.roster(maker, [maker.entry(['billing', 'members']), upgraded.entry([])]);
+            const input = {
+                groupId: GROUP,
+                areas: { [AREA]: 1 },
+                reading: {
+                    status: 'accepted' as const,
+                    chain: await acceptedOf(family, [maker, upgraded]),
+                },
+                workspaceId: AREA,
+                writerUserId: friend.userId,
+                pinned: null,
+                onlyVersion2: [random(32)],
+                served: next.served,
+                links: [first, step],
+            };
+            await ask(
+                groupWriterTrust,
+                [input],
+                (said) => said.trust === 'roster' && said.keys?.retired.length === 1 && said,
+            );
+        },
         // Each of what the next list is made of: who signs it, the people, a policy, whether the
         // stand-in is dropped, a new folder's keys and a deleted folder.
         nextRoster: async () => {
@@ -992,7 +1022,7 @@ const OWED: Record<string, string> = {
     'groups/entry-upgrade': 'entryAfterUpgrade entryBeforeUpgrade',
     'groups/group-trust-server': 'acceptStoredChain',
     'groups/group-trust':
-        'acceptKept acceptRosters acceptStored checkNextRoster checkNextSuccession firstRoster foldInEntry groupIntegrityOf groupRekeyedIntegrityOf groupWriterTrust joinCode newRosterEntry ownEntry ownRosterEntry pairCodeAt pairCodeOf pinAfter pinHistoryOf servedIsEntry trustAsGroupDoes',
+        'acceptKept acceptRosters acceptStored checkNextRoster checkNextSuccession firstRoster foldInEntry groupIntegrityOf groupRekeyedIntegrityOf joinCode newRosterEntry ownEntry ownRosterEntry pairCodeAt pairCodeOf pinAfter pinHistoryOf servedIsEntry trustAsGroupDoes',
     'groups/groups':
         'areaGrantHolds areaGrantStatement areaRows checkAreaRoot groupFingerprint groupKeyDigest groupKeyPair groupKeySealHolds groupKeySealStatement groupWords memberRecipient memberSigner nextAreaKey openAreaGrant openEarlierAreaGrant openGroupKey rosterDigest sealAreaGrant sealGroupKey signGroup signGroupSuccession signRoster verifyGroup verifyMemberSignature',
     'groups/invitation':

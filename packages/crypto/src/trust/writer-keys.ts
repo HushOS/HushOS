@@ -149,14 +149,22 @@ export function writerOf(
 
 /*
  * One person's identities as a reader knows them, each under its own key version, whichever version it signs:
- * `mlDsaPublicKey` null where the reader has that key by its digest alone, and nobody brought it.
+ * `mlDsaPublicKey` null where the reader has that key by its digest alone, and nobody brought it. `claimed`: the
+ * key version is what others say of them, and no word of their own.
  */
 export type IdentityKeys = {
     keyVersion: number;
     signingPublicKey: string;
     mlDsaPublicKey: string | null;
+    claimed?: boolean;
 };
 export type PersonKeys = { current: IdentityKeys; retired: readonly IdentityKeys[] };
+/*
+ * Whether that this version of theirs signed something rests on what others say. A signature that fails under it is
+ * then no sign of a wrong record: they may have signed with other keys, of the version that was really theirs.
+ */
+export const isClaimed = ({ current, retired }: PersonKeys, keyVersion: number | null) =>
+    [current, ...retired].some((keys) => keys.claimed && keys.keyVersion === keyVersion);
 
 /* Those a pin knows, with the pairs `served` lets it tell (pairsOf). Null for a pin without a key version. */
 export async function keysOfPin(

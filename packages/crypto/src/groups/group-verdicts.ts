@@ -99,7 +99,7 @@ export function recordVerdicts(input: VerdictInput) {
         };
     };
     /* This account as itself, anybody else by this person's own pin of them; null for nobody pinned. */
-    const personalOf = async (id: string): Promise<Vouched | null> => {
+    const ownWordFor = async (id: string): Promise<Vouched | null> => {
         const signer = trusted.get(id);
         if (!signer) return null;
         if (id === me) return { signer, keys: own ?? null };
@@ -110,6 +110,22 @@ export function recordVerdicts(input: VerdictInput) {
             links: writer?.links ?? [],
         };
         return { signer, keys: pin ? await keysOfPin(id, pin, served) : null };
+    };
+    /*
+     * Whoever a version 2 signature names, as the family has them, or, outside its word, as this person does. The
+     * latter checks links again: only where it counts, and once for all of somebody's records.
+     */
+    const pinnedKeys = new Map<string, Promise<Vouched | null>>();
+    const named = async (userId: string | null): Promise<NamedPerson> => {
+        const id = userId?.toLowerCase() ?? null;
+        const { trust } = await rekeyedTrustOf(id);
+        if (!id || trust.trust !== 'outside') return { trust, personal: null };
+        let personal = pinnedKeys.get(id);
+        if (!personal) {
+            personal = ownWordFor(id);
+            pinnedKeys.set(id, personal);
+        }
+        return { trust, personal: await personal };
     };
     /*
      * A re-keyed record's verdicts (design 2.8): its origin's, as its writer's
@@ -123,11 +139,6 @@ export function recordVerdicts(input: VerdictInput) {
     ) => {
         try {
             if (isKeptInVersion2(record)) {
-                const named = async (userId: string | null): Promise<NamedPerson> => {
-                    const id = userId?.toLowerCase() ?? null;
-                    const { trust } = await rekeyedTrustOf(id);
-                    return { trust, personal: id ? await personalOf(id) : null };
-                };
                 const [origin, by] = [await named(record.origin.signerId), await named(rekeyer)];
                 return await groupKeptIntegrity(
                     record,
@@ -182,18 +193,11 @@ export function recordVerdicts(input: VerdictInput) {
                     if (!(error instanceof CryptoError)) throw error;
                     return { integrity: 'bad-signature', via: null };
                 }
-                const outside = !id || id === me;
+                const { trust: writerTrust, personal } = await named(id);
                 return await groupVersionTwoIntegrity(
-                    {
-                        signed,
-                        signerId: id,
-                        signature: bytes,
-                        proof: proofOf(edHalf(bytes)),
-                    },
-                    outside
-                        ? { trust: 'outside' }
-                        : ((await trustOf(id)) ?? { trust: 'unchecked' }),
-                    id ? await personalOf(id) : null,
+                    { signed, signerId: id, signature: bytes, proof: proofOf(edHalf(bytes)) },
+                    writerTrust,
+                    personal,
                 );
             }
             if (!id || id === me)

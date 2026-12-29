@@ -15,6 +15,7 @@ import { isLeaving } from '@/lib/auth/auth-view';
 import {
     contactPins,
     familyCheckedOnAccount,
+    guardRevision,
     marksKeyReady,
     identityInUse,
     openIdentity,
@@ -127,29 +128,46 @@ function viewOf(state: AreaState): WorkspaceView {
  * since a member may replace their keys. Without the members' keys, their
  * request having failed, for seconds only, so a page of listings doesn't ask
  * again row by row. `sure`: a check something is signed by asks again at once.
+ * What this device's guard notes of their keys goes in too, so they are kept
+ * only while the guard stays as it was, and for those seconds only where it
+ * couldn't be read: then what a member wrote reads as it would without a note.
  */
 const WRITERS_FOR_MS = 60_000;
 const UNLOADED_FOR_MS = 10_000;
 type Judges = { writers: GroupWriter[]; loaded: boolean };
 const writers = new Map<
     string,
-    { contacts: Record<string, Pin>; at: number; unloaded: boolean; judges: Promise<Judges> }
+    {
+        contacts: Record<string, Pin>;
+        /* The guard's revision the notes are of; null while they are read, which itself may write to it. */
+        guard: number | null;
+        at: number;
+        unloaded: boolean;
+        judges: Promise<Judges>;
+    }
 >();
 async function judgesFor(userId: string, groupId: string, sure = false) {
     const contacts = await contactPins(userId);
     const held = writers.get(groupId);
     const keptFor = held?.unloaded ? (sure ? 0 : UNLOADED_FOR_MS) : WRITERS_FOR_MS;
-    if (held && held.contacts === contacts && Date.now() - held.at < keptFor) return held.judges;
-    // A guard that can't be read notes nothing, and what a member wrote reads as it would without a note.
+    const asBefore = held?.guard === null || held?.guard === guardRevision();
+    if (held && held.contacts === contacts && asBefore && Date.now() - held.at < keptFor)
+        return held.judges;
+    let unread = false;
+    const kept = { contacts, guard: null as number | null, at: Date.now(), unloaded: false };
     const judges = trustedSigners(userId)
-        .catch(() => ({}))
-        .then((noted) => groupWriters(familyContext(userId), groupId, contacts, noted));
-    const kept = { contacts, at: Date.now(), unloaded: false, judges };
-    writers.set(groupId, kept);
+        .catch(() => ((unread = true), {}))
+        .then((noted) => {
+            kept.guard = guardRevision();
+            return groupWriters(familyContext(userId), groupId, contacts, noted);
+        });
+    const entry = Object.assign(kept, { judges });
+    writers.set(groupId, entry);
     judges.then(
         // From when it failed, however long the request took to.
-        ({ loaded }) => loaded || Object.assign(kept, { unloaded: true, at: Date.now() }),
-        () => writers.get(groupId) === kept && writers.delete(groupId),
+        ({ loaded }) =>
+            (loaded && !unread) || Object.assign(kept, { unloaded: true, at: Date.now() }),
+        () => writers.get(groupId) === entry && writers.delete(groupId),
     );
     return judges;
 }

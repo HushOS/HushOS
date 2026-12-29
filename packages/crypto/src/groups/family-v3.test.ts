@@ -595,6 +595,10 @@ describe('a version 2 record in a family folder', () => {
         };
         expect(await read(row, replaced, { chain: left, links })).toBe('former-member');
         expect(await read(row, replaced, { chain: left, links, pinned })).toBe('unchecked');
+        // The same where the list has the old ones still, and only the link the new.
+        const lagging = await listOf(kim3.entry([]), kim3.entry([], 2, 'left'));
+        expect(await read(row, replaced, { chain: lagging, links })).toBe('former-member');
+        expect(await read(row, replaced, { chain: lagging, links, pinned })).toBe('unchecked');
         // Never tried under another pair than the one it names.
         const named = await signedBy2({ ...kim3, keyVersion: replaced.keyVersion });
         expect(await read(named, replaced, { chain, links })).toBe('bad-signature');
@@ -614,6 +618,80 @@ describe('a version 2 record in a family folder', () => {
         expect(await read(row, kim3, { chain: listed, served: lie })).toBe(
             'verified by the family',
         );
+    });
+
+    test('isn’t called wrong under a key version that only a manager gave', async () => {
+        const [row, other] = [await signedBy2(kim3), await signedBy2(kim3, 'saved')];
+        // Kim signed it with the keys she replaced. The list gives her new ones that version, and nobody her word.
+        const lie = { ...replaced.entry([]), keyVersion: kim3.keyVersion };
+        const served = { ...replaced.served, keysSignature: undefined };
+        expect(await read(row, replaced, { chain: await listOf(lie), served })).toBe('unchecked');
+        // Where it is hers, the same failure is one.
+        const chain = await listOf(kim3.entry([]));
+        const wrong = { ...row, proof: other.proof };
+        expect(await read(wrong, kim3, { chain })).toBe('bad-signature');
+        const unsaid = { ...kim3.served, keysSignature: undefined };
+        expect(await read(wrong, kim3, { chain, served: unsaid })).toBe('unchecked');
+        expect(await read(wrong, replaced, { chain, links: [link] })).toBe('bad-signature');
+    });
+
+    test('is read past a link that isn’t one, as version 1 is', async () => {
+        const [chain, lagging] = [await listOf(kim3.entry([])), await listOf(kim.entry([]))];
+        const old = {
+            row: await signStatement(
+                await metadataStatement(RECORD, ENVELOPE),
+                kim.signer.signingKey,
+            ),
+            proof: null as never,
+        };
+        const broken = [null, 'no link', { ...kimLink, newMlDsaPublicKey: 7 }] as never[];
+        for (const row of [old, await signedBy2(kim3)])
+            for (const reader of [
+                { chain, links: broken },
+                { chain: lagging, links: [...broken, kimLink] },
+            ])
+                expect(await read(row, kim3, reader)).toBe('verified by the family');
+    });
+
+    test('has a person’s own keys looked up only where the family says nothing, and once', async () => {
+        const row = await signedBy2(kim3);
+        const { keyVersion, served } = kim3;
+        const pin = {
+            keyVersion,
+            encryptionPublicKey: served.encryptionPublicKey,
+            signingPublicKey: served.signingPublicKey,
+            mlDsaPublicKeyHash: await servedKeyDigest(served.mlDsaPublicKey),
+        };
+        for (const [chain, times] of [
+            [await listOf(kim3.entry([])), 0],
+            [await listOf(sam.entry([])), 1],
+        ] as const) {
+            let looked = 0;
+            const personal = {
+                current: served.signingPublicKey,
+                retired: [],
+                get pin() {
+                    looked++;
+                    return pin;
+                },
+            };
+            const verdict = recordVerdicts({
+                groupId: GROUP,
+                workspaceId: AREA,
+                reading: { status: 'accepted', chain },
+                writers: [{ userId: kim.userId, pinned: null, served, links: [], personal }],
+                trusted: new Map([
+                    [kim.userId, { current: decode(served.signingPublicKey), retired: [] }],
+                ]),
+                me: maya.userId,
+                areas: { [AREA]: 1 },
+                proofOf: () => row.proof,
+            });
+            const one = () => verdict(statements, kim.userId, encode(row.row), () => NAME);
+            for (const said of [await one(), await one(), await one()])
+                expect(said.integrity).toBe('verified');
+            expect(looked).toBe(times);
+        }
     });
 
     test('accuses nobody where the keys can’t be told', async () => {
@@ -845,6 +923,36 @@ describe('a record locked again in a family folder', () => {
         expect(upgraded).toEqual(['verified', 'verified', true]);
         const since = await read(before, maya3, later, [maya3, replaced], [kimLink, link]);
         expect(since).toEqual(['retired-key', 'verified', true]);
+    });
+
+    test('isn’t called wrong under a key version that only a manager gave', async () => {
+        // As above: the list gives Kim's new keys the version of those she signed with.
+        const entry = { ...replaced.entry([]), keyVersion: kim3.keyVersion };
+        const over = { served: { ...replaced.served, keysSignature: undefined } };
+        const chain = await listOf(maya3, entry);
+        const people = [maya3, replaced];
+        const said = (record: RekeyedRecord, by: Person, of = chain, who = people) =>
+            read(record, by, of, who, [], over);
+        for (const inVersions of [
+            [2, 2],
+            [1, 2],
+        ] as const) {
+            const row = await lockedAgain(kim3, maya3, inVersions);
+            expect(await said(row, maya3)).toEqual(['unchecked', 'verified', true]);
+        }
+        const mixed = await lockedAgain(kim3, maya, [2, 1]);
+        const before = await said(mixed, maya, await listOf(maya, entry), [maya, replaced]);
+        expect(before).toEqual(['unchecked', 'verified', true]);
+        const hers = await lockedAgain(maya3, kim3);
+        expect((await said(hers, kim3)).slice(0, 2)).toEqual(['verified', 'unchecked']);
+        // Other content is, whosever keys: that is by the one who locked it.
+        const swapped = await lockedAgain(kim3, maya3, [2, 2], { envelope: await seal('x', key) });
+        expect(await said(swapped, maya3)).toEqual(['bad-signature', 'verified', false]);
+        // And so is one that fails under a version of Kim's own word.
+        const wrong = await lockedAgain({ ...replaced, keyVersion: kim3.keyVersion }, maya3);
+        const listed = await listOf(maya3, kim3.entry([]));
+        const reads = await read(wrong, maya3, listed, [maya3, kim3]);
+        expect(reads).toEqual(['bad-signature', 'verified', true]);
     });
 
     test('isn’t anybody’s in version 1 under a key that never signed it', async () => {

@@ -1,5 +1,5 @@
 import { SIGNED_CONTENT_SUITE } from '../drive/content-v4';
-import { readRecordSignature, rowWriter } from '../drive/record-signature';
+import { namedVersion, readRecordSignature, rowWriter } from '../drive/record-signature';
 import { edHalf, isLonger, type ProofOf } from '../drive/row-verdict';
 import {
     keptIntegrity,
@@ -11,7 +11,7 @@ import {
 import { CryptoError } from '../primitives/errors';
 import type { Writer } from '../primitives/signature-batch';
 import type { RekeyedRecord } from '../primitives/signatures';
-import { pairsIn, versionOnePair } from '../trust/writer-keys';
+import { isClaimed, pairsIn, versionOnePair } from '../trust/writer-keys';
 import {
     groupVerdictOf,
     type GroupRekeyedVerdict,
@@ -93,8 +93,23 @@ async function joined(
     if (!signature) return nothing('unchecked');
     const pairsOf = (userId: string | null, by: Vouched | null) =>
         userId && by?.keys ? pairsIn(userId, by.keys, by.signer.seen) : null;
-    if (!rekeySignature || !isLonger(rekeySignature))
-        return mixedIntegrity(
+    // A signature that fails under a key version only the list gives says nothing of whoever it names.
+    const held = (verdicts: OriginVerdicts, origin: number | null, rekeyer: number | null) => {
+        const told = (side: 'origin' | 'rekeyer', version: number | null) => {
+            const keys = known[side]?.keys;
+            const wrong = verdicts[side] === 'bad-signature';
+            return wrong && keys && isClaimed(keys, version) ? 'unchecked' : verdicts[side];
+        };
+        const { bound } = verdicts;
+        // What was swapped is wrong whoever wrote it.
+        return {
+            bound,
+            origin: bound ? told('origin', origin) : verdicts.origin,
+            rekeyer: told('rekeyer', rekeyer),
+        };
+    };
+    if (!rekeySignature || !isLonger(rekeySignature)) {
+        const verdicts = await mixedIntegrity(
             {
                 signed,
                 keyEpoch: record.keyEpoch,
@@ -105,6 +120,8 @@ async function joined(
             nodeKey,
             { rekeyer: known.rekeyer?.signer ?? null, origin: pairsOf(signerId, known.origin) },
         );
+        return held(verdicts, namedVersion(signature), null);
+    }
     let by, own;
     try {
         [by, own] = [readRecordSignature(rekeySignature), readRecordSignature(signature)];
@@ -142,7 +159,7 @@ async function joined(
     const form = own.is === 'v2' ? (own.form as Exclude<typeof own.form, 'rekeyed'>) : null;
     const { keys, signer } = known.origin ?? {};
     const inVersion1 = () => (keys && signer ? versionOnePair(origin.writer, keys, signer) : null);
-    return keptIntegrity(
+    const verdicts = await keptIntegrity(
         {
             signed,
             writer: rekeyer,
@@ -160,4 +177,5 @@ async function joined(
             origin: form ? pairsOf(signerId, known.origin) : inVersion1(),
         },
     );
+    return held(verdicts, version, by.version);
 }

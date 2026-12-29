@@ -165,6 +165,10 @@ function snapshot(link: MemberLink): MemberLink | null {
     return { kind: 'succession', ...both, ...signing, consent: link.consent ?? null };
 }
 
+/* Those of the served links that can be read, copied: one that isn't a link changes nothing about the others. */
+export const linkSnapshots = (links: readonly MemberLink[]) =>
+    links.map(snapshot).filter((link) => link !== null);
+
 /*
  * Whether a link can start at keys of version `known`: a version 2 identity's
  * version may have risen without new keys, a version 3 one's never does.
