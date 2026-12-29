@@ -29,7 +29,9 @@ import {
     ago,
     currentOf,
     earlierOf,
+    familyPays,
     manyMore,
+    personPays,
     saveOver,
     setVersion,
     versionRow,
@@ -38,7 +40,7 @@ import { account, driveOf, holdKey, rowOf, type Account, type Item } from '../te
 import { clearEarlierVersions, removeEmptied } from './clear-versions';
 import { db } from './client';
 import * as drive from './drive';
-import { setVersionTime, type VersionTime } from './earlier-versions';
+import { drivePlans, setVersionTime, type VersionTime } from './earlier-versions';
 import {
     driveObjectDeletions,
     driveOriginDrops,
@@ -314,6 +316,27 @@ describe('how long the monthly ones stay', () => {
     });
 });
 
+/* A plan that isn't renewed is over at its end, and one that is ended is as billing hears of it. */
+const ENDS = ['by itself', 'as billing ends it'] as const;
+
+test.each(ENDS)('a person’s plan that ends %s leaves the monthly ones 30 days', async (how) => {
+    const until = at(how === 'by itself' ? '2025-06-20' : '2026-06-01');
+    await personPays(owner.userId, { until, quotaBytes: 1n << 40n });
+    await replacedAt([at('2025-02-20')]);
+    await clear();
+    await setClock(at('2025-06-20'));
+    if (how !== 'by itself') await personPays(owner.userId, null);
+    for (const [day, count] of [
+        ['2025-06-21', 1],
+        ['2025-07-20', 1],
+        ['2025-07-22', 0],
+    ] as const) {
+        await setClock(at(day));
+        await clear();
+        expect((await left()).size, day).toBe(count);
+    }
+});
+
 describe('a family', () => {
     let member: Account;
     let family: { groupId: string; areaIds: string[] };
@@ -374,6 +397,102 @@ describe('a family', () => {
         await setClock(at('2025-07-18'));
         await clear();
         expect([(await left()).size, (await left(shared)).size]).toEqual([0, 0]);
+    });
+
+    describe.each(ENDS)('whose plan ends %s', (how) => {
+        const ends = async (day: string) => {
+            await setClock(at(day));
+            if (how !== 'by itself') await familyPays(family.groupId, null);
+        };
+        const starts = (end: string) =>
+            familyPays(family.groupId, {
+                until: at(how === 'by itself' ? end : '2026-06-01'),
+                quotaBytes: 1n << 40n,
+            });
+        const counts = async (day: string) => {
+            await setClock(at(day));
+            await clear();
+            return [(await left(shared)).size, (await left()).size];
+        };
+        beforeEach(async () => {
+            await pays(null);
+            await starts('2025-06-20');
+            await replacedAt(old.slice(2), shared);
+            await replacedAt(old.slice(2));
+            await clear();
+            await ends('2025-06-20');
+        });
+
+        test('keeps the monthly ones for 30 days more, in its folders and in what is its members’ own', async () => {
+            expect(await counts('2025-06-21')).toEqual([1, 1]);
+            expect(await counts('2025-07-20')).toEqual([1, 1]);
+            expect(await counts('2025-07-22')).toEqual([0, 0]);
+        });
+
+        test('and once more after another plan, though the worker never saw that one', async () => {
+            expect(await counts('2025-06-21')).toEqual([1, 1]);
+            await setClock(at('2025-07-10'));
+            await starts('2025-07-15');
+            await ends('2025-07-15');
+            expect(await counts('2025-07-25')).toEqual([1, 1]);
+            expect(await counts('2025-08-13')).toEqual([1, 1]);
+            expect(await counts('2025-08-16')).toEqual([0, 0]);
+        });
+    });
+
+    test('with a plan that billing can’t read isn’t judged, in its folders or its members’ own files', async () => {
+        await pays(null);
+        await familyPays(family.groupId, { until: at('2025-06-20'), quotaBytes: 1n << 40n });
+        await familyPays(family.groupId, null);
+        await familyPays(family.groupId, {
+            until: at('2026-06-01'),
+            quotaBytes: 1n << 40n,
+            unread: true,
+        });
+        // Two of one month among them.
+        for (const item of [shared, file]) await replacedAt([...old, at('2025-02-19')], item);
+        // Saved over as well, so that the worker does look at each, for its size.
+        await db.update(fileVersions).set({ weigh: true });
+        for (const day of ['2025-06-20', '2025-09-01']) {
+            await setClock(at(day));
+            expect(await clear()).toBe(0);
+        }
+        await familyPays(family.groupId, null);
+        await clear();
+        await setClock(at('2025-10-05'));
+        await clear();
+        expect([(await left(shared)).size, (await left()).size]).toEqual([0, 0]);
+    });
+
+    test('has the space that uploads are checked against, on a plan, after it and without billing', async () => {
+        await db.update(workspaceStorage).set({ baseQuotaBytes: 5n });
+        await plan(null, 'referral');
+        await plan(at('2025-06-17'), 'admin');
+        const drives = [own.workspaceId, member.workspaceId, ...family.areaIds];
+        const seen: string[] = [];
+        const same = async () => {
+            const plans = await drivePlans(db, drives);
+            const [spaces, allowed] = [[], []] as [bigint[], bigint[]];
+            for (const id of drives) {
+                spaces.push(plans.get(id)!.space);
+                allowed.push((await drive.getStorage(id))!.allowance);
+            }
+            seen.push(spaces.join());
+            // An ended plan’s space is nobody’s, but a family’s folders say what it was: only `live` asks for it.
+            for (const [i, id] of drives.entries())
+                if (plans.get(id)!.live)
+                    expect(spaces[i], `${id} of ${drives.join(', ')}`).toBe(allowed[i]);
+        };
+        await familyPays(family.groupId, { until: at('2025-06-20'), quotaBytes: 7n });
+        await same();
+        await setClock(at('2025-06-16'));
+        await familyPays(family.groupId, null);
+        await same();
+        await setClock(at('2025-06-18'));
+        await same();
+        setting.billing = 'none';
+        await same();
+        expect(new Set(seen).size).toBeGreaterThan(2);
     });
 
     test('that somebody left leaves them 30 days for their own', async () => {
@@ -452,9 +571,34 @@ describe('what a file’s earlier versions take', () => {
         expect(await left()).toEqual(new Set([ids[0], ids[1], ids[4]]));
     });
 
+    test('a plan whose first payment isn’t in gives no space, and nothing goes for it', async () => {
+        const ids = await five();
+        await db.delete(storageEntitlements);
+        const { groupId } = await createTestFamily({ organizerId: owner.userId, pooled: true });
+        const until = at('2026-06-01');
+        await familyPays(groupId, { until, quotaBytes: 30n * SIZE, unpaid: true });
+        expect((await drive.getStorage(own.workspaceId))!.allowance).toBe(0n);
+        expect(await clear()).toBe(0);
+        expect(await left()).toEqual(new Set(ids));
+        // Paid, and saved over again.
+        await familyPays(groupId, { until, quotaBytes: 30n * SIZE });
+        await db.update(fileVersions).set({ weigh: true });
+        expect(await clear()).toBe(2);
+    });
+
+    test('a plan that is over by this server’s clock and not by the database’s: its space, not none', async () => {
+        const ids = await five();
+        await db.update(storageEntitlements).set({ expiresAt: at('2025-06-15') });
+        await db.execute(sql`update clock.behind set by = by + interval '1 hour'`);
+        expect((await drive.getStorage(own.workspaceId))!.allowance).toBe(0n);
+        expect(await clear()).toBe(2);
+        expect(await left()).toEqual(new Set(ids.slice(2)));
+    });
+
     test('never more than 50 GB, and without a plan no limit but age', async () => {
         const ids = await five();
         await db.update(storageEntitlements).set({ quotaBytes: 1n << 60n });
+        await db.update(workspaceStorage).set({ baseQuotaBytes: 30n * SIZE });
         const big = async (id: string) =>
             db.execute(sql`update drive_objects set ciphertext_size = ${String(20n << 30n)}::bigint
                            where id = ${(await versionRow(id)).objectId}`);
@@ -564,6 +708,17 @@ describe('beside somebody else at the same drive', () => {
         });
         expect(done).toEqual({ purged: 0, failed: 0 });
         expect(await left()).toEqual(new Set([first]));
+    });
+
+    test('a plan that ends: nothing goes for the space it gave', async () => {
+        await personPays(owner.userId, { until: at('2026-06-01'), quotaBytes: 30n * SIZE });
+        await db.update(workspaceStorage).set({ baseQuotaBytes: 0n });
+        await db.update(fileVersions).set({ retained: true });
+        for (let i = 0; i < 5; i++) await saveOver(own, file);
+        // On a connection of its own, as billing writes it: it asks for no lock of the drive’s.
+        const done = await behind(() => personPays(owner.userId, null));
+        expect(done).toEqual({ purged: 0, failed: 0 });
+        expect((await left()).size).toBe(5);
     });
 
     test('a longer time chosen: from the moment it is saved, nothing goes by the shorter one', async () => {

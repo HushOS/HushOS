@@ -33,6 +33,13 @@ export async function startClock() {
             sql.raw(`create function clock.${name}() returns timestamptz language sql stable as
                 'select pg_catalog.${name}() - (select by from clock.behind)'`),
         );
+    // A column's default is the real time: a grant would begin after it ends.
+    await db.execute(
+        sql.raw(`create function clock.starts() returns trigger language plpgsql as
+            'begin new.starts_at := least(new.starts_at, clock.now()); return new; end'`),
+    );
+    await db.execute(sql`create trigger clock_starts before insert on storage_entitlements
+        for each row execute function clock.starts()`);
     globalThis.Date = Shifted as unknown as DateConstructor;
 }
 /* It is this moment now, and time goes on from there. */

@@ -14,7 +14,6 @@ import {
     type VersionTime,
 } from './earlier-versions';
 import { uuids } from './kept';
-import { storageFigures } from './pool';
 import { driveNodes, fileVersions } from './schema';
 
 /*
@@ -76,7 +75,7 @@ async function clearBySize(
     tx: Tx,
     workspaceId: string,
     nodeId: string,
-    { live, now }: { live: boolean; now: number },
+    { space, now }: { space: bigint | null; now: number },
 ) {
     const weighed = and(eq(fileVersions.nodeId, nodeId), eq(fileVersions.weigh, true));
     const [asked] = await tx
@@ -86,14 +85,13 @@ async function clearBySize(
         .limit(1);
     if (!asked) return 0;
     let purged = 0;
-    const figures = live ? await storageFigures(tx, workspaceId, { lock: false }) : null;
     const [present] = await tx
         .select({ id: fileVersions.id, objectId: fileVersions.objectId })
         .from(driveNodes)
         .innerJoin(fileVersions, eq(fileVersions.id, driveNodes.currentVersionId))
         .where(eq(driveNodes.id, nodeId));
-    if (figures && present) {
-        const tenth = figures.allowance / 10n;
+    if (space !== null && present) {
+        const tenth = space / 10n;
         const gone = pastSize(
             await earlierVersions(tx, nodeId, present.id),
             now,

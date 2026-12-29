@@ -196,6 +196,7 @@ describe('how long a drive keeps the monthly ones', () => {
         known: true,
         live: false,
         endedAt: null,
+        space: 0n,
         goneAt: null,
         monthly: false,
         keep: '10 years',

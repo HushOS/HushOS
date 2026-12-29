@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { openVersion, sealVersion } from '@hushos/crypto/drive';
 import { historyKeyId } from '@hushos/crypto/history';
 import { eq, sql, type SQL } from 'drizzle-orm';
+import { applyCustomerState, applyGroupState, readingStamp } from '../src/billing';
 import { db } from '../src/client';
 import { restoreAsNew } from '../src/restore';
 import { fileVersions } from '../src/schema';
@@ -96,3 +97,51 @@ export async function manyMore(like: string, count: number, at: (index: number) 
     return rows.map((each) => each.id);
 }
 export const ago = (time: string) => sql`now() - ${time}::interval`;
+
+/*
+ * What billing writes as it reads that a family, or a person, has this one plan now: until then and with so much
+ * space, or none any more (null). `unpaid`: its first payment isn't in yet. `unread`: of a product it can't read.
+ */
+type Plan = { until: Date; quotaBytes: bigint; unpaid?: boolean; unread?: boolean };
+const subscription = ({ until, quotaBytes, unpaid }: Plan) => ({
+    id: randomUUID(),
+    productId: 'prod_test',
+    productName: 'A plan',
+    status: 'active',
+    recurringInterval: 'month',
+    amount: 1500,
+    currency: 'usd',
+    units: 6,
+    paidUnits: 6,
+    pendingUnits: null,
+    pendingProductId: null,
+    paidTier: unpaid ? null : { productId: 'prod_test', quotaBytes },
+    includedMembers: 6,
+    quotaBytes,
+    currentPeriodStart: new Date(Math.min(Date.now(), until.getTime()) - 1000),
+    currentPeriodEnd: until,
+    cancelAtPeriodEnd: false,
+    endedAt: null,
+});
+const reading = async () =>
+    ({ readingFrom: await readingStamp(), provider: 'polar', graceMs: 0 }) as const;
+export async function familyPays(groupId: string, plan: Plan | null) {
+    const plans = plan ? [subscription(plan)] : [];
+    const done = await applyGroupState({
+        ...(await reading()),
+        groupId,
+        customerId: `customer of ${groupId}`,
+        subscriptions: plan?.unread ? [] : plans,
+        ...(plan?.unread && { unread: plans, keepIds: plans.map(({ id }) => id) }),
+    });
+    if (done.outcome !== 'applied') throw new Error(done.outcome);
+}
+export async function personPays(userId: string, plan: Plan | null) {
+    const done = await applyCustomerState({
+        ...(await reading()),
+        userId,
+        customerId: `customer of ${userId}`,
+        subscriptions: plan ? [subscription(plan)] : [],
+    });
+    if (done !== 'applied') throw new Error(done);
+}
