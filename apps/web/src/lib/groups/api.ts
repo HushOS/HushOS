@@ -3,7 +3,7 @@ import type { GroupErrorCode } from '@hushos/groups/protocol';
 import { apiClient } from '@/lib/platform/api-client';
 
 /*
- * The group routes (docs/groups-server.md 4, routes 1 to 29), typed from the
+ * The group routes (docs/groups-server.md 4, routes 1 to 33), typed from the
  * server through Eden. Every answer that is not a
  * success becomes a GroupApiError carrying what the outbox decides on: the
  * HTTP status, the refusal's code and its data. A request that never got an
@@ -218,6 +218,8 @@ export function createGroupsApi(client = () => apiClient()) {
         /* 29 */
         areaRoot: (groupId: string, workspaceId: string) =>
             answer(groups(groupId).areas({ workspaceId }).root.get()),
+        /* 32: a stand-in's take-over ends. From a manager: the stand-in's own call takes theirs back. */
+        stopTakeover: (groupId: string) => answer(groups(groupId).takeover.stop.post({})),
     };
 }
 

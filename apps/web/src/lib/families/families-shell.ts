@@ -71,6 +71,8 @@ export const pendingQueryOptions = (userId: string, groupId: string) =>
         retry: 1,
     });
 
+export const firstName = (name: string) => name.trim().split(/\s+/)[0] || name;
+
 export function canManage(roles: readonly string[] | undefined) {
     return Boolean(roles?.includes('members'));
 }

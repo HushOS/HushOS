@@ -163,6 +163,15 @@ export function FamilyPage({
     useEffect(() => {
         if (listed !== undefined && listed < newest) void askAgain();
     }, [listed, newest, askAgain]);
+    // And once the list of families, which is asked for more often, tells otherwise of a stand-in's
+    // take-over than the answer held here.
+    const told = summary.takeover?.readyAt;
+    const held = detail.data?.takeover?.readyAt;
+    useEffect(() => {
+        if (listed !== undefined && told !== held) void askAgain();
+        // Once for each thing the list tells: the family's own answer is the word on it.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [told, askAgain]);
     const work = useFamilyWork(groupId);
     const manager = canManage(summary.roles);
     const pending = useQuery({
@@ -633,6 +642,7 @@ export function FamilyPeople({ checkoutId }: { checkoutId?: string }) {
                     names={names}
                     needsCheck={needsCheck}
                     checking={sync.isPlaceholderData}
+                    takeover={detail.data.takeover}
                     footer={
                         <div className="flex flex-col gap-1 pt-3 empty:hidden">
                             {places && (

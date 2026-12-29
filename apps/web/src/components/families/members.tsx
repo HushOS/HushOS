@@ -44,6 +44,8 @@ import {
     type Invitation,
     type PendingPerson,
 } from '@/lib/families/families';
+import { readTakeoverAgain } from '@/lib/families/here';
+import { takeoverDay } from '@/lib/families/takeover-time';
 import { removeBlocker } from '@/lib/families/family-leave';
 import {
     continueChecked,
@@ -53,7 +55,7 @@ import {
     memberStandings,
     type MemberStanding,
 } from '@/lib/families/family-trust';
-import { GroupApiError, groupsApi } from '@/lib/groups/api';
+import { GroupApiError, groupsApi, type GroupDetail } from '@/lib/groups/api';
 import { errorCopy, leftDueCopy, namesInWords, outcomeCopy } from '@/lib/groups/copy';
 import {
     dropKeptAdmission,
@@ -178,12 +180,17 @@ function Row({
     );
 }
 
-/* A member's role in words, as a small badge: "Organizer", "Manages the family", or nothing. */
-function RoleBadges({ roles }: { roles: readonly string[] }) {
-    if (!roles.includes('billing') && !roles.includes('members')) return null;
+/*
+ * A member's role in words, as a small badge: "Organizer", "Manages the family", or nothing; and
+ * "Stand-in" for whom the member list names as that.
+ */
+function RoleBadges({ roles, standIn }: { roles: readonly string[]; standIn: boolean }) {
+    const role = roles.includes('billing') || roles.includes('members');
+    if (!role && !standIn) return null;
     return (
         <span className="flex flex-wrap gap-1" data-roles>
-            <Badge variant="secondary">{rolesLine(roles)}</Badge>
+            {role && <Badge variant="secondary">{rolesLine(roles)}</Badge>}
+            {standIn && <Badge variant="secondary">Stand-in</Badge>}
         </span>
     );
 }
@@ -820,12 +827,15 @@ export function MemberList({
     names,
     needsCheck = [],
     checking = false,
+    takeover,
     footer,
 }: {
     userId: string;
     groupId: string;
     family: string;
     members: FamilyMember[];
+    /* The stand-in's take-over that runs, as the server last said. */
+    takeover?: GroupDetail['takeover'];
     /* What ends the list: the places taken. */
     footer?: ReactNode;
     view: GroupView | null;
@@ -932,6 +942,35 @@ export function MemberList({
         }
     }
 
+    /*
+     * A stand-in's take-over ended by hand. This app ends it by itself as a manager opens it (here.ts),
+     * so this is left where it got no answer. Not for somebody
+     * whose keys the list no longer names: they can't manage the family, and the stand-in is there for that.
+     */
+    const mayStop = () => manager && !view?.ownEntryWrongAt.includes(view.rosterVersion);
+    async function stopTakeover(member: FamilyMember) {
+        setBusy(true);
+        try {
+            const { stopped } = await groupsApi.stopTakeover(groupId);
+            if (!stopped) return;
+            cue('success');
+            toast.add({
+                type: 'success',
+                title: `${firstName(member.name)}’s takeover was stopped`,
+            });
+        } catch (cause) {
+            cue('error');
+            toast.add({
+                type: 'error',
+                title: 'Couldn’t stop that',
+                description: errorCopy(cause, { family, person: firstName(member.name), names }),
+            });
+        } finally {
+            setBusy(false);
+            void readTakeoverAgain(queryClient, userId, groupId);
+        }
+    }
+
     /* A role change, built on the member list this device checked. */
     async function apply(change: RoleChange, at: GroupView | null = view) {
         const ctx = familyContext(userId);
@@ -997,6 +1036,8 @@ export function MemberList({
                 const self = member.userId === userId;
                 const who = firstName(member.name);
                 const verified = standingOf(member) === 'verified';
+                const accountChanged = !self && changed(member);
+                const takesOver = takeover?.userId === member.userId ? takeover : null;
                 return (
                     <Row
                         key={member.userId}
@@ -1005,8 +1046,26 @@ export function MemberList({
                         seed={member.userId}
                         data={{ 'data-member': member.email ?? member.userId }}
                         line={member.email ?? ''}
-                        badges={<RoleBadges roles={roles} />}
-                        note={!self && changed(member) ? 'Account changed' : undefined}
+                        badges={
+                            <RoleBadges
+                                roles={roles}
+                                standIn={view?.policies.standIn === member.userId}
+                            />
+                        }
+                        note={
+                            (accountChanged || takesOver) && (
+                                <>
+                                    {accountChanged && (
+                                        <span className="block">Account changed</span>
+                                    )}
+                                    {takesOver && (
+                                        <span className="block" data-takes-over>
+                                            Takes over on {takeoverDay(takesOver.readyAt)}
+                                        </span>
+                                    )}
+                                </>
+                            )
+                        }
                     >
                         {!self && (
                             <CheckedLabel
@@ -1086,6 +1145,13 @@ export function MemberList({
                                                         Make them the organizer
                                                     </DropdownMenuItem>
                                                 )}
+                                            {takesOver && mayStop() && (
+                                                <DropdownMenuItem
+                                                    onClick={() => void stopTakeover(member)}
+                                                >
+                                                    Stop the takeover
+                                                </DropdownMenuItem>
+                                            )}
                                         </DropdownMenuGroup>
                                         {manager && (
                                             <>

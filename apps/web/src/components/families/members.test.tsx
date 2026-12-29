@@ -204,6 +204,8 @@ const ORGANIZER = ['billing', 'guardian', 'members'];
 function viewWith(managers: string[]): GroupView {
     return {
         rosterDigest: `digest-${managers.join()}`,
+        policies: { sharing: 'off', standIn: null },
+        ownEntryWrongAt: [],
         members: [
             { userId: ALICE, status: 'active', roles: ORGANIZER },
             { userId: SAM, status: 'active', roles: managers.includes(SAM) ? ['members'] : [] },

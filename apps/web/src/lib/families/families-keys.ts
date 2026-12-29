@@ -38,6 +38,8 @@ const words = new Map<string, Word>();
 let told = 0;
 export const toldSoFar = () => told;
 
+/* The family's latest word, whatever it was. */
+export const wordNow = (groupId: string) => words.get(groupId)?.result;
 /* What stands for the family: its latest word, if that accepted it. */
 export const standing = (groupId: string): Accepted | null => {
     const result = words.get(groupId)?.result;
