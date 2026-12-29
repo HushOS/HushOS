@@ -1,23 +1,38 @@
 import type { GroupRole } from '@hushos/crypto';
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { authClient } from '@/lib/auth/auth-client';
 import { useAuthView } from '@/lib/auth/auth-view';
 import {
-    checkingFamily,
+    acceptedSince,
+    type Accepted,
+    familiesStanding,
     familiesSyncAllKey,
-    checksAnnounced,
     familySynced,
+    onFamilySynced,
+    sessionNow,
+    standing,
+    stands,
+    toldSoFar,
+    useWord,
 } from '@/lib/families/families-keys';
-import { canManage, familyKeys } from '@/lib/families/families-shell';
+import { canManage, familiesQueryOptions, familyKeys } from '@/lib/families/families-shell';
 import { groupsApi, type GroupDetail, type GroupSummary } from '@/lib/groups/api';
 import { groupContext } from '@/lib/groups/client';
 import type { GroupContext, GroupNotice } from '@/lib/groups/context';
 import { dropHeldBack, resumeOutbox } from '@/lib/groups/outbox';
+import { useDeviceFamily } from '@/lib/families/device-family-state';
 import { documentsCleared, waitsForContinue } from '@/lib/families/family-work-state';
 import { familyIndexed, familyIndexing } from '@/lib/families/family-index-state';
-import type { FailedSync } from '@/lib/groups/refused';
+import { closesFamily, failedSync } from '@/lib/groups/refused';
 import { keepAreas } from '@/lib/groups/kept-state';
-import { listFamilies, syncAll, syncGroup, type SyncResult } from '@/lib/groups/sync';
+import {
+    checkGroup,
+    hearOtherTabs,
+    listFamilies,
+    syncAll,
+    type SyncResult,
+} from '@/lib/groups/sync';
 import { familyWalkEndings, walkPollDelay } from '@/lib/groups/walks';
 
 /*
@@ -55,11 +70,23 @@ export function familyContext(userId: string) {
     let ctx = contexts.get(userId);
     if (!ctx) {
         // Onto the context itself: what gives folders new keys is loaded later and read through it.
-        ctx = Object.assign(groupContext(userId), { documentsCleared, waitsForContinue });
+        const heard = familySynced;
+        ctx = Object.assign(groupContext(userId), { documentsCleared, heard, waitsForContinue });
         contexts.set(userId, ctx);
     }
     return ctx;
 }
+
+/*
+ * A check here got no answer, whoever made it: another tab may have had one since, about any family that
+ * stands. Read next in line at each one's lock.
+ */
+onFamilySynced((_groupId, result) => {
+    const userId = authClient.store.getState().unlockedUserId;
+    if (!userId || result.status !== 'failed' || closesFamily(result)) return;
+    for (const id of familiesStanding())
+        void hearOtherTabs(familyContext(userId), id).catch(() => {});
+});
 
 /* Route 12: open invitations, for those who manage the family. */
 export const invitationsQueryOptions = (userId: string, groupId: string) =>
@@ -82,16 +109,15 @@ export function useUnlocked(userId: string) {
     return useAuthView((state) => state.unlockedUserId === userId);
 }
 
-export type FamiliesSync = {
-    results: Map<string, SyncResult | FailedSync>;
-    notices: GroupNotice[];
-    /* The checks of each family announced before this pass asked anything (`checksAnnounced`). */
-    checksBefore: ReadonlyMap<string, number>;
-};
+/*
+ * What each family came to is its word (families-keys.ts), never kept here. `toldBefore`: how many
+ * words were told as the pass began.
+ */
+export type FamiliesSync = { notices: GroupNotice[]; toldBefore: number };
 
 /*
- * An accepted family's folders opened for search and Recent (spaces.ts openForSearch). Its turn is
- * taken with the check itself, so a later check that refuses the family is never undone by it.
+ * An accepted family's folders opened for search and Recent (spaces.ts openForSearch, which asks for
+ * each whether it still stands).
  */
 function indexFolders(
     userId: string,
@@ -127,35 +153,39 @@ export async function syncFamilies(
     } = {},
 ): Promise<FamiliesSync> {
     const ctx = familyContext(userId);
-    const checksBefore = checksAnnounced();
-    const { resumed, groups, results } = await checkingFamily(null, async () => {
-        const resumed = await resumeOutbox(ctx);
+    const toldBefore = toldSoFar();
+    const pass = async () => {
+        const { notices } = await resumeOutbox(ctx);
         const groups = await listFamilies(ctx);
-        return { resumed, groups, results: await syncAll(ctx, groups) };
-    });
-    const notices = [...resumed.notices];
-    for (const [groupId, result] of results) {
-        if ('notices' in result) notices.push(...result.notices);
-        // Family folders' clients follow it, and a family gone from this device takes them along.
-        familySynced(groupId, result);
-        // What is due, and the walks, in the background, wherever Drive is open: a departure is
-        // marked left and a walk finished without anyone opening the family's pages, and members
-        // walk too, so a waiting upload does not hang on a manager's device.
-        const summary = groups.find((group) => group.id === groupId);
-        if (result.status === 'accepted' && summary?.state === 'active') {
-            void import('@/lib/families/family-work').then(({ startFamilyWork }) =>
-                startFamilyWork(userId, groupId, result, {
-                    manager: canManage(summary.roles),
-                    family: summary.name,
-                    onChanged: options.onChanged ?? (() => {}),
-                }),
-            );
+        // Told as each is judged (lib/groups/sync.ts); this is once its lock is let go of, so what is
+        // begun here first asks whether the answer still stands.
+        const results = await syncAll(ctx, groups, (groupId, result) => {
+            const summary = groups.find((group) => group.id === groupId);
+            if (summary?.state !== 'active') return;
+            if (result.status !== 'accepted' || !stands(groupId, result)) return;
             // Its folders in search and Home's Recent, opened in the background once one's own
             // files are in (lib/families/spaces.ts openForSearch).
             indexFolders(userId, groupId, summary.name, result.areas);
             keepForLaunch(ctx, groupId, summary.name, result.areas);
-        }
-    }
+        });
+        return { notices, groups, results };
+    };
+    const { notices, groups, results } = await pass().catch((error: unknown) => {
+        familySynced(null, failedSync(error));
+        throw error;
+    });
+    // What is due, and the walks, in the background, wherever Drive is open: a departure is
+    // marked left and a walk finished without anyone opening the family's pages, and members
+    // walk too, so a waiting upload does not hang on a manager's device.
+    for (const { id, name, roles, state } of groups)
+        if (state === 'active' && standing(id))
+            void import('@/lib/families/family-work').then(({ startFamilyWork }) =>
+                startFamilyWork(userId, id, {
+                    manager: canManage(roles),
+                    family: name,
+                    onChanged: options.onChanged ?? (() => {}),
+                }),
+            );
     // Never for one still listed: reading the list again would change nothing, and start this over.
     if (
         [...results].some(
@@ -163,7 +193,10 @@ export async function syncFamilies(
         )
     )
         options.onGone?.();
-    return { results, notices, checksBefore };
+    const said = [...results.values()].flatMap((result) =>
+        'notices' in result ? result.notices : [],
+    );
+    return { notices: [...notices, ...said], toldBefore };
 }
 /*
  * Folders this family's member list names that aren't its own (the worker's area ledger,
@@ -209,11 +242,9 @@ export const familiesSyncQueryOptions = (userId: string) =>
  * reload, a link): both ask the server the same questions, the page's own only once the pass lets
  * go of the family's lock, so a folder waited for two whole checks. Only the page's first answer:
  * what is asked again later is asked because something changed, and a pass under way may have
- * looked before it did. And only a pass that accepted the family, at the member list the page
- * knows of or a later one, with no other check of it announced here since the pass began (an
- * upload's, a walk's: it may have found this person removed after the pass had asked); anything else, and the page checks for
- * itself. The pass has told the folders' clients, started what is due and holds its own notices,
- * so none of it is done twice.
+ * looked before it did. And only while the family stands as accepted since that pass began, at the
+ * member list the page knows of or a later one; anything else, and the page checks for itself. The
+ * pass has started what is due and holds its own notices, so none of it is done twice.
  */
 async function fromPass(queryClient: QueryClient, userId: string, summary: GroupSummary) {
     const synced = queryClient.getQueriesData({
@@ -224,28 +255,21 @@ async function fromPass(queryClient: QueryClient, userId: string, summary: Group
         queryKey: familiesSyncKey(userId),
     });
     if (pass?.state.fetchStatus !== 'fetching') return null;
-    return answerFor((await pass.promise?.catch(() => null)) ?? undefined, summary);
+    const passed = await pass.promise?.catch(() => null);
+    const result = passed ? acceptedSince(summary.id, passed.toldBefore) : null;
+    return result && covers(result, summary) ? result : null;
 }
-/* What a pass found of the family, if it stands: accepted at that member list, and no check of it since. */
-function answerFor(pass: FamiliesSync | undefined, summary: GroupSummary) {
-    const result = pass?.results.get(summary.id);
-    const since =
-        (checksAnnounced().get(summary.id) ?? 0) - (pass?.checksBefore.get(summary.id) ?? 0);
-    return result?.status === 'accepted' &&
-        since === 1 &&
-        summary.state === 'active' &&
-        result.view.rosterVersion >= summary.rosterVersion
-        ? result
-        : null;
-}
+const covers = (result: Accepted, summary: GroupSummary) =>
+    summary.state === 'active' && result.view.rosterVersion >= summary.rosterVersion;
+
 /*
- * A family as a page's check found it. `fromPass`: the page's own hasn't answered yet, and this is
- * what the app-wide pass found before the page was opened. To draw from alone: until the page's own
- * check lands nothing is offered on it, neither managing, sharing nor writing.
+ * A family as it stands, for its page. `fromPass`: the page's own check hasn't answered yet, and this is
+ * what another check here found before. To draw from alone: until the page's own check lands nothing is
+ * offered on it, neither managing, sharing nor writing.
  */
 type FamilyChecked = { result: SyncResult; notices: GroupNotice[]; fromPass?: true };
-/* How long a finished pass's answer is drawn from: as long as a page's own is kept. */
-const PASS_KEPT_MS = 5 * 60_000;
+/* How soon a check that got no answer is made again while its page is in front, as often as the list is read. */
+const AGAIN_MS = 30_000;
 
 /*
  * One family synced (after the outbox), keyed by its state and member list
@@ -253,6 +277,11 @@ const PASS_KEPT_MS = 5 * 60_000;
  * one of its folders (a family space does, so its pages see the walk end;
  * nothing refused meanwhile is retried on its own). `index: false` leaves opening its
  * folders for search to the app-wide pass (a page of one folder alone, a tag's).
+ *
+ * The family itself is the word on it (families-keys.ts), whichever check here told it: the query holds
+ * only what this page's own check has to say beside it, and that it has answered. A check without an
+ * answer is the query's error and changes no word, so the page goes on as it was. Once one closes the
+ * family, `data` is that (not a member, a fork), or it is gone and `error` says why.
  */
 export function useFamilySync(
     userId: string,
@@ -276,31 +305,36 @@ export function useFamilySync(
             familyWalkEndings.subscribe(groupId, () => void afterFamilyChange(queryClient, userId)),
         [groupId, queryClient, userId],
     );
-    const signature = summary ? `${summary.state}:${summary.rosterVersion}` : null;
-    return useQuery({
+    const signature = summary ? `${sessionNow()}:${summary.state}:${summary.rosterVersion}` : null;
+    const query = useQuery({
         queryKey: familyKeys.familySync(userId, groupId, signature ?? ''),
-        queryFn: async (): Promise<FamilyChecked> => {
+        queryFn: async (): Promise<GroupNotice[]> => {
             const ctx = familyContext(userId);
             const passed = summary ? await fromPass(queryClient, userId, summary) : null;
-            const { dropped, resumed, result } = await checkingFamily(groupId, async () => ({
-                dropped: await dropHeldBack(ctx, groupId),
-                resumed: passed ? { notices: [] } : await resumeOutbox(ctx),
-                result: passed ?? (await syncGroup(ctx, groupId, { state: summary?.state })),
-            }));
-            if (!passed) familySynced(groupId, result);
-            const walking =
-                result.status === 'accepted' &&
-                result.areas.some((area) => area.view.rotation !== null);
+            const [dropped, resumed] = await beforeCheck(ctx, groupId, passed !== null);
+            // One that closes the family is an answer, which the word holds; the rest is thrown on.
+            const result =
+                passed ??
+                (await checkGroup(ctx, groupId, { state: summary?.state }).catch(
+                    (error: unknown) => {
+                        if (!closesFamily(failedSync(error))) throw error;
+                        return null;
+                    },
+                ));
+            const accepted = result?.status === 'accepted' ? result : null;
+            const walking = accepted?.areas.some((area) => area.view.rotation !== null);
             const now = Date.now();
             walkingSince.current = walking ? (walkingSince.current ?? now) : null;
             nextCheck.current =
                 walkingSince.current !== null && options.pollWhileWalking
                     ? walkPollDelay(walkingSince.current, now, options.pollWhileWalking)
                     : false;
-            // What is due, and the walks, in the background (lib/families/family-work.ts, family pages only).
-            if (!passed && result.status === 'accepted' && summary?.state === 'active') {
+            // The family's lock is let go of by now: what is begun here first asks whether the answer
+            // still stands, and asks again as it goes. What is due, and the walks, in the background
+            // (lib/families/family-work.ts, family pages only).
+            if (!passed && accepted && summary?.state === 'active' && stands(groupId, accepted)) {
                 void import('@/lib/families/family-work').then(({ startFamilyWork }) =>
-                    startFamilyWork(userId, groupId, result, {
+                    startFamilyWork(userId, groupId, {
                         manager: canManage(summary.roles),
                         family: summary.name,
                         onChanged: () => void afterFamilyChange(queryClient, userId),
@@ -308,45 +342,98 @@ export function useFamilySync(
                 );
                 // A folder made or let go of since the app-wide pass reaches search and Recent now.
                 if (options.index !== false)
-                    indexFolders(userId, groupId, summary.name, result.areas);
-                keepForLaunch(ctx, groupId, summary.name, result.areas);
+                    indexFolders(userId, groupId, summary.name, accepted.areas);
+                keepForLaunch(ctx, groupId, summary.name, accepted.areas);
             }
-            const notices = [
+            return [
                 ...dropped,
-                ...resumed.notices.filter(
-                    (notice) => !('groupId' in notice) || notice.groupId === groupId,
-                ),
-                ...(!passed && 'notices' in result ? result.notices : []),
+                ...resumed.filter((notice) => !('groupId' in notice) || notice.groupId === groupId),
+                ...(!passed && result && 'notices' in result ? result.notices : []),
             ];
-            return { result, notices };
         },
         enabled: unlocked && signature !== null,
-        // A new member list version is a new key: until its sync answers, the page goes on
-        // showing the family as last synced, never a blank one that drops the folder open in
-        // it (a removal's sync can wait on a key change). Never another family's or account's.
-        // `isPlaceholderData` says so meanwhile: the pages say the family is being checked, and
-        // nothing built from the last member list (a role change) is offered.
-        // A page opened after the app-wide pass has answered draws from that meanwhile, so a folder
-        // opened from Home is there at once; `fromPass` says it is only drawn.
-        placeholderData: (previous, previousQuery): FamilyChecked | undefined => {
-            const same = familyKeys
-                .family(userId, groupId)
-                .every((part, index) => previousQuery?.queryKey[index] === part);
-            if (same && previous) return previous;
-            const pass = queryClient.getQueryState<FamiliesSync>(familiesSyncKey(userId));
-            if (!unlocked || !summary || !pass || Date.now() - pass.dataUpdatedAt > PASS_KEPT_MS)
-                return undefined;
-            const result = answerFor(pass.data, summary);
-            // The pass shows its own notices.
-            return result ? { result, notices: [], fromPass: true } : undefined;
-        },
         staleTime: 0,
         refetchOnWindowFocus: true,
         // From `pollWhileWalking`, twice as long for each doubling of the time the walk has run,
         // up to 10 min, as the last sync worked it out: the same answer at every render.
-        refetchInterval: () => nextCheck.current,
+        refetchInterval: ({ state }) => (state.status === 'error' ? AGAIN_MS : nextCheck.current),
         retry: false,
     });
+
+    // What this page's own check said last, why the latest had no answer, and whether the family is drawn
+    // here: a member list that moved on is another query, which knows none of it until it is through.
+    // Never another family's or account's.
+    const of = unlocked ? `${userId}:${groupId}` : null;
+    const [last, setLast] = useState<{
+        of: string | null;
+        notices?: GroupNotice[];
+        error: Error | null;
+        drawn: boolean;
+    }>({ of, error: null, drawn: false });
+    const held: typeof last = last.of === of ? last : { of, error: null, drawn: false };
+    const notices = query.data ?? held.notices;
+    const missed = query.error ?? (query.isPending ? held.error : null);
+    const word = useWord(groupId);
+    const answer = unlocked && summary ? word?.result : undefined;
+    let data: FamilyChecked | undefined;
+    if (answer && answer.status !== 'failed') {
+        if (notices) data = { result: answer, notices };
+        else if (answer.status === 'accepted' && (held.drawn || covers(answer, summary!)))
+            data = { result: answer, notices: [], fromPass: true };
+    }
+    const accepted = data?.result.status === 'accepted';
+    if (
+        last.of !== of ||
+        last.notices !== notices ||
+        last.error !== missed ||
+        last.drawn !== accepted
+    )
+        setLast({ of, notices, error: missed, drawn: accepted });
+    // A page opened since the family was closed waits for its own first answer.
+    const closing = notices && answer?.status === 'failed' ? answer : null;
+    const error = closing ? asError(closing.cause, closing.error) : missed;
+
+    // No network to ask over, or no list of families: no check tells of either, so what another tab
+    // heard is read from here, as it is for a copy this device drew before any check.
+    const list = useQuery({ ...familiesQueryOptions(userId), enabled: false });
+    const waits = query.isPaused || list.isPaused;
+    const failures = `${query.errorUpdatedAt}:${list.errorUpdatedAt}`;
+    const drawn = useDeviceFamily(userId)?.groupId === groupId;
+    const unheard = waits || list.isError || (drawn && query.isError);
+    const open = drawn || answer?.status === 'accepted';
+    useEffect(() => {
+        if (!unlocked || !open || !unheard) return;
+        hearOtherTabs(familyContext(userId), groupId).catch(() => {});
+    }, [unlocked, open, unheard, waits, failures, userId, groupId]);
+
+    return {
+        data,
+        error,
+        isError: error !== null,
+        isPending: data === undefined && error === null,
+        isPaused: query.isPaused,
+        fetchStatus: query.fetchStatus,
+        // Not this page's own check at this member list: the pages say the family is being checked, and
+        // nothing built from the last one (a role change) is offered.
+        isPlaceholderData: data !== undefined && query.data === undefined,
+        refetch: query.refetch,
+    };
+}
+const asError = (cause: unknown, words: string) =>
+    cause instanceof Error ? cause : new Error(words);
+/*
+ * What goes before a page's check, not yet under its lock. A failure here is of a change waiting to be
+ * sent, of this family or another: it says nothing of the family, which goes on as it was.
+ */
+async function beforeCheck(ctx: GroupContext, groupId: string, passed: boolean) {
+    try {
+        const dropped = await dropHeldBack(ctx, groupId);
+        // The pass has sent the rest again.
+        return [dropped, passed ? [] : (await resumeOutbox(ctx)).notices] as const;
+    } catch (error) {
+        familySynced(groupId, { ...failedSync(error), unanswered: true });
+        throw error;
+    }
 }
 
 /* After any change: route 2, the family and its sync read again. */

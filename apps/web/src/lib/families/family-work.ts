@@ -2,7 +2,7 @@ import { folderWalkLock } from '@/lib/drive/folder-walk-lock';
 import { keptFirst } from '@/lib/drive/kept-items';
 import { familyContext } from '@/lib/families/families';
 import { continueRemovals, replaceKeys, runDue } from '@/lib/groups/removal';
-import type { SyncResult } from '@/lib/groups/sync';
+import { standing, standingFolder } from '@/lib/families/families-keys';
 import {
     openArea,
     seeFamilyShares,
@@ -24,7 +24,19 @@ export { useFamilyWork, type FamilyWork } from '@/lib/families/family-work-state
  * every key change still walking a folder, in the background. One pass per
  * family at a time; the latest sync that came while one ran starts the next.
  * Loaded with the family pages only.
+ *
+ * It takes no answer along: a pass may start long after the check that asked for it, and goes on for
+ * long, so what stands for the family (families-keys.ts) is asked as it starts and before each step.
+ * Once an answer closes the family, nothing more of it is begun.
  */
+
+/* The family's folders, each as it stands when its turn comes; one let go of meanwhile is passed over. */
+function* folders(groupId: string) {
+    for (const { workspaceId } of standing(groupId)?.areas ?? []) {
+        const now = standingFolder(groupId, workspaceId);
+        if (now) yield now;
+    }
+}
 
 const passes = new Map<string, Promise<void>>();
 /* A sync that came while a pass ran: the next pass starts from it once this one ends. */
@@ -38,7 +50,6 @@ const queued = new Map<string, () => void>();
 export function startFamilyWork(
     userId: string,
     groupId: string,
-    result: SyncResult,
     options: {
         manager: boolean;
         /* The family's name, for what a removal that goes on here says. */
@@ -46,9 +57,8 @@ export function startFamilyWork(
         onChanged: () => void;
     },
 ) {
-    if (result.status !== 'accepted') return;
     if (passes.has(groupId)) {
-        queued.set(groupId, () => startFamilyWork(userId, groupId, result, options));
+        queued.set(groupId, () => startFamilyWork(userId, groupId, options));
         return;
     }
     const ctx = familyContext(userId);
@@ -59,16 +69,19 @@ export function startFamilyWork(
         try {
             // Before any folder's keys change: what members' moves there replaced, put right first.
             if (options.manager)
-                for (const area of result.areas)
+                for (const area of folders(groupId))
                     if (area.write === 'writable') await keptFirst(area.workspaceId);
+            if (!standing(groupId)) return;
             // A removal confirmed here that stopped part way goes on, before anything else that is due.
             // Asked on every device: one kept by someone who doesn't manage the family now is let go of.
             const removed = await continueRemovals(ctx, groupId, options.family);
             if (removed) options.onChanged();
+            const now = standing(groupId);
+            if (!now) return;
             const report = await runDue(ctx, groupId, {
                 manager: options.manager,
-                areas: result.areas,
-                largerKeyWaits: result.view.largerKeyWaits === true,
+                areas: now.areas,
+                largerKeyWaits: now.view.largerKeyWaits === true,
                 onLanded: () => (untold = true),
             });
             setFamilyWork(groupId, { error: null, needsCheck: report.needsCheck });
@@ -77,7 +90,8 @@ export function startFamilyWork(
             // What is shared now, seen at every check, on every member's device: any of them may walk
             // the key change after someone leaves, and carries what that person shared only if it
             // saw it listed while they were here.
-            await seeFamilyShares(userId, groupId, result.view);
+            const after = standing(groupId);
+            if (after) await seeFamilyShares(userId, groupId, after.view);
         } catch (error) {
             setFamilyWork(groupId, {
                 error: error instanceof Error ? error.message : 'Please try again.',
@@ -87,7 +101,7 @@ export function startFamilyWork(
         }
         // A share or link this browser ended whose record a folder's list still holds (its write
         // failed) comes off it now, before a walk carries shares by that list.
-        for (const area of result.areas) {
+        for (const area of folders(groupId)) {
             if (area.write !== 'writable' || readPending(userId, area.workspaceId).length === 0)
                 continue;
             try {
@@ -99,12 +113,13 @@ export function startFamilyWork(
         }
         // Everyone walks what is running (the server lets any member): a walk resumes from the
         // server's state at every sync, one tab per folder.
-        walkPending(userId, groupId, result.areas, { manager: options.manager });
+        const areas = standing(groupId)?.areas;
+        if (areas) walkPending(userId, groupId, areas, { manager: options.manager });
         // A manager's device gives new keys to every item whose family share ended and that
         // still has none (the device that ended it may have stopped, or a setting ended many):
         // a Drive key change each, and the top folder's through Replace keys.
         if (options.manager)
-            for (const area of result.areas) {
+            for (const area of folders(groupId)) {
                 if (area.write !== 'writable') continue;
                 const rotation = area.view.rotation;
                 // An item's key change that stopped part way holds every later one: finished

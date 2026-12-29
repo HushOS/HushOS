@@ -20,12 +20,12 @@ import { useDeviceFamily, type DeviceFamily } from '@/lib/families/device-family
 import type { GroupSummary } from '@/lib/groups/api';
 import { errorCopy } from '@/lib/groups/copy';
 import {
-    areaClient,
     FamilySpaceProvider,
+    followFamily,
     maySharePer,
-    pruneAreas,
     type FamilySpace,
 } from '@/lib/families/spaces';
+import { neverAnswered, unreadable } from '@/lib/platform/no-answer';
 import { cn } from '@/lib/utils';
 
 /*
@@ -81,7 +81,10 @@ export function FamilySpaceScope({
     const device = kept?.groupId === groupId ? kept : null;
 
     // Before the server says how the account stands, the folders as this device last kept them.
-    if (device && !families.data && capabilities.data?.groups !== false)
+    const served = capabilities.data
+        ? capabilities.data.groups !== false
+        : neverAnswered(capabilities);
+    if (device && neverAnswered(families) && served)
         return (
             <FamilySpaceView
                 userId={userId}
@@ -114,7 +117,7 @@ export function FamilySpaceScope({
                 body="This HushOS server doesn’t offer families."
             />
         );
-    if (families.isError)
+    if (unreadable(families))
         return (
             <EmptyState
                 icon={UsersIcon}
@@ -158,8 +161,10 @@ export function FamilySpaceScope({
 /*
  * The space itself, over what a page already read of the family. `alerts: false` leaves the
  * family's checking line and its warnings to the page (the family's own says them above its
- * tabs' content): while one stands, nothing is listed here, but for folders drawn from the device
- * (`device`), which stay under a check that got no answer.
+ * tabs' content). A check that got no answer leaves what is listed (useFamilySync): folders this
+ * page checked go on as they are, and those only drawn, from the device (`device`) or the app-wide
+ * pass, stay under the words that it couldn't be checked. A family that ended or was refused lists
+ * nothing.
  */
 export function FamilySpaceView({
     userId,
@@ -197,17 +202,9 @@ export function FamilySpaceView({
     const areas = useMemo(() => (result?.status === 'accepted' ? result.areas : []), [result]);
 
     // Each folder's client follows the latest sync: what may be written, and the running key
-    // change. A folder the server stopped listing (or a family gone from this device) goes. The
-    // app-wide pass told them of its own.
+    // change. A folder the server stopped listing (or a family gone from this device) goes.
     useEffect(() => {
-        if (!result || unchecked) return;
-        if (result.status === 'wiped') pruneAreas(groupId, []);
-        if (result.status !== 'accepted') return;
-        for (const state of result.areas) areaClient(userId, groupId, state);
-        pruneAreas(
-            groupId,
-            result.areas.map((state) => state.workspaceId),
-        );
+        if (result && !unchecked) followFamily(userId, groupId);
     }, [result, unchecked, userId, groupId]);
 
     const recheck = useCallback(
@@ -237,7 +234,9 @@ export function FamilySpaceView({
     const family = summary?.name ?? device?.family ?? 'your family';
     if (
         !alerts &&
-        (result?.status === 'wiped' || result?.status === 'fork' || (sync.isError && !drawn))
+        (result?.status === 'wiped' ||
+            result?.status === 'fork' ||
+            (sync.isError && !result && !drawn))
     )
         return null;
     if (result?.status === 'wiped')
@@ -255,8 +254,9 @@ export function FamilySpaceView({
                 <ForkAlert family={family} fork={result.fork} />
             </div>
         );
-    const couldntCheck = unanswered.isError && (
-        <div className={cn('px-5 sm:px-8', drawn && 'pb-2')}>
+    const listed = drawn !== null || areas.length > 0;
+    const couldntCheck = unanswered.isError && (!result || unchecked) && (
+        <div className={cn('px-5 sm:px-8', listed && 'pb-2')}>
             <Alert variant="warning">
                 <AlertTitle>Couldn’t check {family}</AlertTitle>
                 <AlertDescription>{errorCopy(unanswered.error, { family })}</AlertDescription>
@@ -268,8 +268,7 @@ export function FamilySpaceView({
             </Alert>
         </div>
     );
-    if (couldntCheck && !drawn) return couldntCheck;
-    if ((!result && !drawn) || (unchecked && !areas.length)) return waiting;
+    if ((!result && !drawn) || (unchecked && !areas.length)) return couldntCheck || waiting;
 
     const space: FamilySpace = {
         userId,
@@ -292,11 +291,15 @@ export function FamilySpaceView({
     return (
         <FamilySpaceProvider value={space}>
             {alerts && couldntCheck}
-            {alerts && !unchecked && sync.isPlaceholderData && result?.status === 'accepted' && (
-                <div className="px-5 pb-2 sm:px-8">
-                    <CheckingLine family={family} />
-                </div>
-            )}
+            {alerts &&
+                !unchecked &&
+                sync.isPlaceholderData &&
+                !sync.isError &&
+                result?.status === 'accepted' && (
+                    <div className="px-5 pb-2 sm:px-8">
+                        <CheckingLine family={family} />
+                    </div>
+                )}
             {children}
         </FamilySpaceProvider>
     );

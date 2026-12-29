@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useSyncExternalStore } from 'react';
 import type { FamiliesSync } from '@/lib/families/families';
-import { familiesSyncAllKey } from '@/lib/families/families-keys';
+import { familiesSyncAllKey, standing } from '@/lib/families/families-keys';
 import {
     activeFamily,
     capabilitiesQueryOptions,
@@ -48,7 +48,7 @@ export function useFamilyIndex(userId: string): FamilyIndex {
         pass.fetchStatus === 'idle' &&
         endedAt > 0 &&
         families.dataUpdatedAt > endedAt &&
-        pass.data?.results.get(familyId)?.status !== 'accepted';
+        !standing(familyId);
     useEffect(() => {
         if (missed) void queryClient.refetchQueries({ queryKey: familiesSyncAllKey(userId) });
     }, [missed, queryClient, userId]);

@@ -89,7 +89,7 @@ vi.mock('@/lib/drive/drive', () => ({
     nextName: (name: string) => name,
 }));
 vi.mock('@/lib/auth/auth-client', () => ({
-    authClient: { store: { getState: () => ({ unlockedUserId: 'maya' }) } },
+    authClient: { store: { getState: () => ({ unlockedUserId: 'maya' }), subscribe: () => {} } },
 }));
 vi.mock('@/lib/account/device-session', () => ({
     deviceSession: {
