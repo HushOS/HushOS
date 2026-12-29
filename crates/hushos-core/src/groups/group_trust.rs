@@ -645,6 +645,12 @@ struct Held {
 #[derive(Clone)]
 struct Verified {
     last_roster_version: u64,
+    /*
+     * The earliest list that a change out of the key it brought may be tied to: the list it is tied
+     * to itself, since that key may have signed none. A take-over's key signed the list after that
+     * one, always, so there it is that list.
+     */
+    earliest_out: u64,
     digest: String,
     signer_user_id: String,
 }
@@ -1058,6 +1064,9 @@ fn check_cache(group_id: &str, cache: GroupChainCache) -> CoreResult<Cached> {
     checked().map_err(|_| bad())
 }
 
+/* A change of the group key that holds: its statement's digest, what it says, and the digest of the key it brings. */
+type Change = (String, GroupKeySuccession, String);
+
 /*
  * What acceptance carries from roster to roster: the group keys so far with
  * the successions that reached them, the chain's rosters held so far, the
@@ -1104,6 +1113,10 @@ impl<'a> State<'a> {
                     index as u64 + 1,
                     Verified {
                         last_roster_version: at.last_roster_version,
+                        // Whether a take-over brought it isn't kept, and needn't be: the list that came
+                        // with it is in the cache too, and a change taken from here on is tied to the
+                        // cache's last list or a later one (admissible_succession, `held`).
+                        earliest_out: at.last_roster_version,
                         digest: at.digest.clone(),
                         signer_user_id: at.signer_user_id.clone(),
                     },
@@ -1137,10 +1150,11 @@ impl<'a> State<'a> {
      * The succession from key `old_version` if it holds: it names the chain's
      * key there, one copy is signed by that key and by its signer, active with
      * Members on the roster it is tied to (held, by digest), and it is tied no
-     * earlier than the succession into it. Otherwise why not. Acceptance takes
-     * a succession as soon as the roster it is tied to is held, before any
-     * later roster, so one tied before the last roster under the old key is
-     * never taken in time: that later roster is refused as under a replaced key.
+     * earlier than the change into it allows (Verified, `earliest_out`).
+     * Otherwise why not. Acceptance takes a succession as soon as the roster it
+     * is tied to is held, before any later roster, so one tied before the last
+     * roster under the old key is never taken in time: that later roster is
+     * refused as under a replaced key.
      */
     fn admissible_succession(
         &self,
@@ -1165,7 +1179,7 @@ impl<'a> State<'a> {
         if self
             .verified
             .get(&(old_version - 1))
-            .is_some_and(|into| succession.last_roster_version < into.last_roster_version)
+            .is_some_and(|into| succession.last_roster_version < into.earliest_out)
         {
             return Err(input(OUT_OF_ORDER));
         }
@@ -1196,16 +1210,44 @@ impl<'a> State<'a> {
     }
 
     /*
-     * The succession from the current key, or none yet: of the served ones
-     * that hold now, the one a group key mark names, or the only one. Ones
-     * that do not hold are ignored (why is kept). Two that hold with no mark to
-     * choose are the server's to resolve: refused. Ones a mark does not name
-     * wait (roster_rules).
+     * Of the changes from the current key that hold, successions or take-overs, the one taken: the
+     * one a group key mark names, or the only one. Several that hold with no mark to choose are the
+     * server's to resolve: refused, never decided by an order. None where a mark names another key
+     * than any of them.
      */
-    fn next_succession(&mut self) -> Result<Option<(String, GroupKeySuccession)>, Stop> {
+    fn choose(&self, valid: &[Change]) -> CoreResult<Option<Change>> {
+        match self.key_marks.get(&(self.current() + 1)) {
+            Some(mark) => Ok(valid.iter().find(|(_, _, key_digest)| *key_digest == mark.digest).cloned()),
+            None if valid.len() > 1 => {
+                Err(input("The server served more than one group key succession from one key."))
+            }
+            None => Ok(valid.first().cloned()),
+        }
+    }
+
+    /* The next key by `change`, out of which nothing tied to a list before `earliest_out` leads. */
+    fn take(&mut self, (digest, change, _): Change, earliest_out: u64) {
+        self.verified.insert(
+            self.current(),
+            Verified {
+                last_roster_version: change.last_roster_version,
+                earliest_out,
+                digest,
+                signer_user_id: change.signer_user_id.clone(),
+            },
+        );
+        self.keys.push(change.new_key());
+    }
+
+    /*
+     * The succession from the current key, or none yet: of the served ones
+     * that hold now, the one `choose` gives. Ones that do not hold are ignored
+     * (why is kept). Ones a mark does not name wait (roster_rules).
+     */
+    fn next_succession(&mut self) -> Result<Option<Change>, Stop> {
         let old_version = self.current();
         let served = self.candidates.get(&old_version).cloned().unwrap_or_default();
-        let mut valid: Vec<(String, GroupKeySuccession, String)> = vec![];
+        let mut valid: Vec<Change> = vec![];
         let mut reason: Option<CoreError> = None;
         for at in &served {
             match self.admissible_succession(at, old_version) {
@@ -1218,58 +1260,28 @@ impl<'a> State<'a> {
                 }
             }
         }
-        let mark = self.key_marks.get(&(old_version + 1)).cloned();
-        let chosen = match &mark {
-            Some(mark) => {
-                let chosen = valid.iter().find(|(_, _, key_digest)| *key_digest == mark.digest).cloned();
-                // Valid successions the mark does not name wait: the one it names may be tied to a
-                // roster not reached yet. They are the warning only if a roster needing the next
-                // key holds under one of them (a holder-signed history the person's mark
-                // contradicts).
-                if chosen.is_none() && !valid.is_empty() {
-                    let rivals = valid
-                        .iter()
-                        .map(|(_, s, key_digest)| {
-                            let side = MarkSide {
-                                digest: key_digest.clone(),
-                                from: vec![MarkSource::Served],
-                                signer_user_id: Some(s.signer_user_id.clone()),
-                            };
-                            (side, s.new_key())
-                        })
-                        .collect();
-                    self.waiting.insert(old_version, rivals);
-                }
-                chosen
+        let chosen = self.choose(&valid)?;
+        if chosen.is_none() {
+            // Valid successions the mark does not name wait: the one it names may be tied to a
+            // roster not reached yet. They are the warning only if a roster needing the next
+            // key holds under one of them (a holder-signed history the person's mark
+            // contradicts).
+            if !valid.is_empty() {
+                let rivals = valid.iter().map(|change| (side_of(change), change.1.new_key())).collect();
+                self.waiting.insert(old_version, rivals);
             }
-            None if valid.len() > 1 => {
-                return Err(input("The server served more than one group key succession from one key.").into())
-            }
-            None => valid.first().cloned(),
-        };
-        match chosen {
-            Some((statement_digest, succession, _)) => Ok(Some((statement_digest, succession))),
-            None => {
-                self.refused.insert(old_version, reason.unwrap_or_else(|| input(NO_SUCCESSION)));
-                Ok(None)
-            }
+            self.refused.insert(old_version, reason.unwrap_or_else(|| input(NO_SUCCESSION)));
         }
+        Ok(chosen)
     }
 
     /* Takes the succession from the current key, as next_succession chose it. */
     fn establish_next(&mut self) -> Result<bool, Stop> {
-        let Some((statement_digest, succession)) = self.next_succession()? else {
+        let Some(succession) = self.next_succession()? else {
             return Ok(false);
         };
-        self.verified.insert(
-            self.current(),
-            Verified {
-                last_roster_version: succession.last_roster_version,
-                digest: statement_digest,
-                signer_user_id: succession.signer_user_id.clone(),
-            },
-        );
-        self.keys.push(succession.new_key());
+        let tied = succession.1.last_roster_version;
+        self.take(succession, tied);
         Ok(true)
     }
 
@@ -1289,14 +1301,17 @@ impl<'a> State<'a> {
      * read. It holds if `last` names its signer the stand-in; it replaces the chain's current key by
      * one the group never had; one copy is signed by that new key and by the stand-in with the keys
      * `last` gives them; and `next` is, byte for byte, the one list they may sign (takeover_roster),
-     * signed likewise. Of several, that is the one whose key signed `next`. Whether the person's
-     * marks agree is judged after the chain, as for any list.
+     * signed likewise. A list names its key's version and not the key, so one list can be signed
+     * under several new keys and each of them hold: `choose` decides between them, as between
+     * successions. Where a mark names another key than any that holds it is the warning, since the
+     * list stands under them.
      */
-    fn take_over(&mut self, next: &Served<Roster>, last: &Held) -> CoreResult<bool> {
+    fn take_over(&mut self, next: &Served<Roster>, last: &Held) -> Result<bool, Stop> {
         let old_version = self.current();
         if next.value.group_key_version != old_version + 1 {
             return Ok(false);
         }
+        let mut valid: Vec<Change> = vec![];
         for served in self.takeovers.get(&old_version).cloned().unwrap_or_default() {
             let takeover = &served.value;
             let key = takeover.new_key();
@@ -1321,18 +1336,19 @@ impl<'a> State<'a> {
                 self.refused.insert(old_version, input(NOT_A_TAKEOVER));
                 continue;
             }
-            self.verified.insert(
-                old_version,
-                Verified {
-                    last_roster_version: takeover.last_roster_version,
-                    digest: served.digest.clone(),
-                    signer_user_id: takeover.signer_user_id.clone(),
-                },
-            );
-            self.keys.push(key);
+            valid.push((served.digest.clone(), takeover.clone(), group_key_digest_of(&key)?));
+        }
+        if let Some(takeover) = self.choose(&valid)? {
+            self.take(takeover, next.value.roster_version);
             return Ok(true);
         }
-        Ok(false)
+        match self.key_marks.get(&(old_version + 1)) {
+            Some(mark) if !valid.is_empty() => {
+                let all = [mark.clone()].into_iter().chain(valid.iter().map(side_of)).collect();
+                Err(Stop::Fork(ForkOf::GroupKey, old_version + 1, sides(all)))
+            }
+            _ => Ok(false),
+        }
     }
 
     /* Whether one copy of `served` carries both `key`'s signature and that of `user_id`, with the keys `roster` gives them. */
@@ -1476,6 +1492,15 @@ impl<'a> State<'a> {
         }
         check_areas(&self.areas, previous.map(|previous| &previous.roster), roster)?;
         Ok(())
+    }
+}
+
+/* The key that a served change brings, as a side of the warning. */
+fn side_of((_, change, key_digest): &Change) -> MarkSide {
+    MarkSide {
+        digest: key_digest.clone(),
+        from: vec![MarkSource::Served],
+        signer_user_id: Some(change.signer_user_id.clone()),
     }
 }
 

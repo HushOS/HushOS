@@ -1001,6 +1001,14 @@ type State = {
     mlDsaKeys: Record<string, string>;
     keys: GroupPublicKey[];
     verified: Map<number, Verified>;
+    /*
+     * By the key replaced, the earliest list that a change out of the next key may be tied to: the
+     * list the change into it is tied to itself, since that key may have signed none. A take-over's
+     * key signed the list after that one, always, so there it is that list. A chain's cache doesn't
+     * keep which it was, and needn't: the list that came with a take-over is in the cache too, and a
+     * change taken from there on is tied to the cache's last list or a later one (`held`).
+     */
+    earliestOut: Map<number, number>;
     held: Held[];
     candidates: Map<number, Served<GroupKeySuccession>[]>;
     /* The served take-overs by the key they replace: taken only with the list that needs one (takeOver). */
@@ -1027,6 +1035,7 @@ function stateOf(groupId: string, mlDsaKeys: Record<string, string>, cached: Cac
         mlDsaKeys,
         keys: cached ? cached.groupKeys.map((key) => ({ ...key })) : [],
         verified,
+        earliestOut: new Map([...verified].map(([at, into]) => [at, into.lastRosterVersion])),
         held: cached
             ? [
                   {
@@ -1074,10 +1083,10 @@ async function byDigest<T>(signed: SignedGroupStatement[], parse: (statement: Ui
  * The succession from key `oldVersion` if it holds: it names the chain's key
  * there, one copy is signed by that key and by its signer, active with
  * `members` on the roster it is tied to (held, by digest), and it is tied no
- * earlier than the succession into it. Otherwise why not. Acceptance takes a
- * succession as soon as the roster it is tied to is held, before any later
- * roster, so one tied before the last roster under the old key is never
- * taken in time: that later roster is refused as under a replaced key.
+ * earlier than the change into it allows (`earliestOut`). Otherwise why not.
+ * Acceptance takes a succession as soon as the roster it is tied to is held,
+ * before any later roster, so one tied before the last roster under the old key
+ * is never taken in time: that later roster is refused as under a replaced key.
  */
 async function admissibleSuccession(
     state: State,
@@ -1102,8 +1111,7 @@ async function admissibleSuccession(
     if (state.keys.some((key) => sameGroupKey(key, next))) return new CryptoError(NOT_NEW_KEY);
     const last = state.held.find((at) => at.roster.rosterVersion === succession.lastRosterVersion);
     if (!last || last.digest !== succession.lastRosterDigest) return new CryptoError(NOT_TIED);
-    const into = state.verified.get(oldVersion - 1);
-    if (into && succession.lastRosterVersion < into.lastRosterVersion)
+    if (succession.lastRosterVersion < (state.earliestOut.get(oldVersion - 1) ?? 0))
         return new CryptoError(OUT_OF_ORDER);
     if (!activeWith(rosterEntry(last.roster, succession.signerUserId), 'members'))
         return new CryptoError(NOT_HOLDER);
@@ -1124,78 +1132,81 @@ async function admissibleSuccession(
     return new CryptoError(verdict === 'not-member' ? NOT_MEMBER : NOT_BY_OLD_KEY);
 }
 
+/* A change of the group key that holds: what it says, the key it brings, and that key's digest. */
+type Change = { served: Served<GroupKeySuccession>; key: GroupPublicKey; keyDigest: string };
+async function changeOf(served: Served<GroupKeySuccession>): Promise<Change> {
+    const key = {
+        ed25519PublicKey: served.value.newEd25519PublicKey,
+        mlDsaPublicKey: served.value.newMlDsaPublicKey,
+    };
+    return { served, key, keyDigest: await groupKeyDigest(key) };
+}
+/* The key it brings, as a side of the warning. */
+const sideOf = ({ served, keyDigest }: Change): MarkSide => ({
+    digest: keyDigest,
+    from: ['served'],
+    signerUserId: served.value.signerUserId,
+});
+
+/*
+ * Of the changes from the current key that hold, successions or take-overs, the
+ * one taken: the one a group key mark names, or the only one. Several that hold
+ * with no mark to choose are the server's to resolve: refused, never decided by
+ * an order. None where a mark names another key than any of them.
+ */
+function choose(state: State, valid: Change[]): Change | undefined {
+    const mark = state.keyMarks.get(state.keys.length + 1);
+    if (mark) return valid.find(({ keyDigest }) => keyDigest === mark.digest);
+    if (valid.length > 1)
+        throw new CryptoError('The server served more than one group key succession from one key.');
+    return valid[0];
+}
+
+/* The next key by `change`, out of which nothing tied to a list before `earliestOut` leads. */
+function take(state: State, { served, key }: Change, earliestOut: number) {
+    state.verified.set(state.keys.length, {
+        lastRosterVersion: served.value.lastRosterVersion,
+        digest: served.digest,
+        signerUserId: served.value.signerUserId,
+    });
+    state.earliestOut.set(state.keys.length, earliestOut);
+    state.keys.push(key);
+}
+
 /*
  * The succession from the current key, or none yet: of the served ones that
- * hold now, the one a group key mark names, or the only one. Ones that do not
- * hold are ignored (why is kept, for checkNextSuccession). Two that hold with
- * no mark to choose are the server's to resolve: refused. Ones a mark does not
- * name wait (rosterRules).
+ * hold now, the one `choose` gives. Ones that do not hold are ignored (why is
+ * kept, for checkNextSuccession). Ones a mark does not name wait (rosterRules).
  */
 async function nextSuccession(state: State) {
     const oldVersion = state.keys.length;
-    const served = [...(state.candidates.get(oldVersion) ?? [])].sort((x, y) =>
-        x.digest < y.digest ? -1 : 1,
-    );
-    const valid: [Served<GroupKeySuccession>, GroupKeySuccession, string][] = [];
+    const valid: Change[] = [];
     let reason: CryptoError | null = null;
-    for (const at of served) {
-        const result = await admissibleSuccession(state, at, oldVersion);
+    for (const served of state.candidates.get(oldVersion) ?? []) {
+        const result = await admissibleSuccession(state, served, oldVersion);
         if (result instanceof CryptoError) reason ??= result;
-        else
-            valid.push([
-                at,
-                result,
-                await groupKeyDigest({
-                    ed25519PublicKey: result.newEd25519PublicKey,
-                    mlDsaPublicKey: result.newMlDsaPublicKey,
-                }),
-            ]);
+        else valid.push(await changeOf(served));
     }
-    const mark = state.keyMarks.get(oldVersion + 1);
-    let chosen = valid[0];
-    if (mark) {
-        chosen = valid.find(([, , keyDigest]) => keyDigest === mark.digest);
+    const chosen = choose(state, valid);
+    if (!chosen) {
         // Valid successions the mark does not name wait: the one it names may be tied to a roster
         // not reached yet. They are the warning only if a roster needing the next key holds under
         // one of them (a holder-signed history the person's mark contradicts).
-        if (!chosen && valid.length > 0)
+        if (valid.length > 0)
             state.waiting.set(
                 oldVersion,
-                valid.map(([, s, keyDigest]) => ({
-                    side: {
-                        digest: keyDigest,
-                        from: ['served' as const],
-                        signerUserId: s.signerUserId,
-                    },
-                    key: {
-                        ed25519PublicKey: s.newEd25519PublicKey,
-                        mlDsaPublicKey: s.newMlDsaPublicKey,
-                    },
-                })),
+                valid.map((change) => ({ side: sideOf(change), key: change.key })),
             );
-    } else if (valid.length > 1)
-        throw new CryptoError('The server served more than one group key succession from one key.');
-    if (!chosen) {
         state.refused.set(oldVersion, reason ?? new CryptoError(NO_SUCCESSION));
-        return null;
     }
     return chosen;
 }
 
 /* Takes the succession from the current key, as nextSuccession chose it. */
 async function establishNext(state: State) {
-    const next = await nextSuccession(state);
-    if (!next) return false;
-    const [served, succession] = next;
-    state.verified.set(state.keys.length, {
-        lastRosterVersion: succession.lastRosterVersion,
-        digest: served.digest,
-        signerUserId: succession.signerUserId,
-    });
-    state.keys.push({
-        ed25519PublicKey: succession.newEd25519PublicKey,
-        mlDsaPublicKey: succession.newMlDsaPublicKey,
-    });
+    const succession = await nextSuccession(state);
+    if (!succession) return false;
+    take(state, succession, succession.served.value.lastRosterVersion);
     return true;
 }
 
@@ -1206,18 +1217,18 @@ async function establishNext(state: State) {
  * It holds if `last` names its signer the stand-in; it replaces the chain's current key by one the
  * group never had; one copy is signed by that new key and by the stand-in with the keys `last` gives
  * them; and `next` is, byte for byte, the one list they may sign (takeoverRoster), signed likewise.
- * Of several, that is the one whose key signed `next`. Whether the person's marks agree is judged
- * after the chain, as for any list.
+ * A list names its key's version and not the key, so one list can be signed under several new keys
+ * and each of them hold: `choose` decides between them, as between successions. Where a mark names
+ * another key than any that holds it is the warning, since the list stands under them.
  */
 async function takeOver(state: State, next: Served<Roster>, last: Held) {
     const oldVersion = state.keys.length;
     if (next.value.groupKeyVersion !== oldVersion + 1) return false;
+    const valid: Change[] = [];
     for (const served of state.takeovers.get(oldVersion) ?? []) {
         const takeover = served.value;
-        const key = {
-            ed25519PublicKey: takeover.newEd25519PublicKey,
-            mlDsaPublicKey: takeover.newMlDsaPublicKey,
-        };
+        const change = await changeOf(served);
+        const { key } = change;
         if (
             takeover.groupId !== state.groupId ||
             !sameGroupKey(state.keys[oldVersion - 1]!, {
@@ -1241,14 +1252,21 @@ async function takeOver(state: State, next: Served<Roster>, last: Held) {
             state.refused.set(oldVersion, new CryptoError(NOT_A_TAKEOVER));
             continue;
         }
-        state.verified.set(oldVersion, {
-            lastRosterVersion: takeover.lastRosterVersion,
-            digest: served.digest,
-            signerUserId: takeover.signerUserId,
-        });
-        state.keys.push(key);
+        valid.push(change);
+    }
+    const chosen = choose(state, valid);
+    if (chosen) {
+        take(state, chosen, next.value.rosterVersion);
         return true;
     }
+    const mark = state.keyMarks.get(oldVersion + 1);
+    if (mark && valid.length > 0)
+        throw new Fork({
+            status: 'fork',
+            of: 'group-key',
+            version: oldVersion + 1,
+            sides: sides([mark, ...valid.map(sideOf)]),
+        });
     return false;
 }
 
@@ -1576,7 +1594,8 @@ async function acceptWith(input: Accepting, judging: { served: boolean }) {
     const state = stateOf(groupId, input.mlDsaKeys, extending ? cached : null);
     if (!extending) state.keys.push(firstKeys);
     for (const [version, all] of keyMarkSides) state.keyMarks.set(version, sides(all)[0]!);
-    for (const at of successions.values()) {
+    // By their digests, never in the order served.
+    for (const at of [...successions.values()].sort((x, y) => (x.digest < y.digest ? -1 : 1))) {
         const into = at.value.takeover ? state.takeovers : state.candidates;
         into.set(at.value.oldVersion, [...(into.get(at.value.oldVersion) ?? []), at]);
     }

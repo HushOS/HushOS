@@ -145,7 +145,7 @@ The signer must be active with `members` on the roster before (version 1: on its
 
 ## I9. Group key succession
 
-- A succession is taken only if it names the chain's current key, is signed by that key and by an active `members` holder of the roster it is tied to (held, by digest), and is tied no earlier than the succession into its key.
+- A succession is taken only if it names the chain's current key, is signed by that key and by an active `members` holder of the roster it is tied to (held, by digest), and is tied no earlier than the succession into its key. After a take-over that is no earlier than the list that came with it, which its key always signed.
 - Its new key must be new: not the old key, nor any earlier one (k1 → k2 → k1 is refused).
 - The roster that drops a holder is the last under its key: a succession must follow, and no roster after that succession may be signed by the old key.
 - Two successions from one key that are both valid at the same roster, with no mark to choose, are refused. Two tied to different rosters are never both valid at once: the earlier-tied one is taken when its roster is reached, and if it was not the real one the chain then stalls (the real one's rosters are refused as under a replaced key). A denial, never a forgery.
@@ -155,11 +155,12 @@ The signer must be active with `members` on the roster before (version 1: on its
     - The list before names its signer as `standIn`. It names the chain's current key, is tied to that list by version and digest, and brings a key the group never had.
     - The statement and its list each have one copy signed by the new key and by the stand-in, with the keys the list before gives them.
     - The list is, byte for byte, the list before with these changes: the next version, the new key, `members` on the signer's own entry, no `standIn`, and no folder's row. The keys on that entry are a claim, as on any entry (I10).
+    - One list can be signed under several new keys, since it names the key's version only. Take-overs that hold beside each other are decided as two successions at one roster are: a mark chooses, without one they are refused, and a mark that names another key is the warning. Never an order.
     - It is excused from two rules and no other: that a signer holds `members` before (I8), and that only `members` changes a policy.
     - It has a name of its own (`hushos/group/key-takeover`), so neither statement reads as the other. A device's marks are judged after it, as for any list.
 
-- **TS:** `group-trust.ts:admissibleSuccession`, `nextSuccession`, `establishNext`, `takeOver`, `signedOnce`, `rosterRules`, `checkNextSuccession`, `checkNextTakeover`; `policies.ts:takeoverRoster`; `groups.ts:parseGroupTakeover`, `parseSuccessionOrTakeover`.
-- **Rust:** `group_trust.rs:State::admissible_succession`, `State::next_succession`, `State::establish_next`, `State::take_over`, `State::signed_once`, `State::roster_rules`, `group_succession_check_next`, `group_takeover_check_next`; `policies.rs:takeover_roster`; `groups.rs:parse_takeover`, `parse_succession_or_takeover`.
+- **TS:** `group-trust.ts:admissibleSuccession`, `nextSuccession`, `choose`, `take`, `establishNext`, `takeOver`, `signedOnce`, `rosterRules`, `checkNextSuccession`, `checkNextTakeover`; `policies.ts:takeoverRoster`; `groups.ts:parseGroupTakeover`, `parseSuccessionOrTakeover`.
+- **Rust:** `group_trust.rs:State::admissible_succession`, `State::next_succession`, `State::choose`, `State::take`, `State::establish_next`, `State::take_over`, `State::signed_once`, `State::roster_rules`, `group_succession_check_next`, `group_takeover_check_next`; `policies.rs:takeover_roster`; `groups.rs:parse_takeover`, `parse_succession_or_takeover`.
 - **Tests:**
     - TS: "two successions from one key that both hold…", "a succession that does not hold is ignored…", "P4: a former holder of an old key gets nothing…", "a roster signed by a key after its succession is refused", "a roster after a `members` holder's removal without a succession is refused", "successions are tied in order…", "F4: checkNextSuccession refuses…", "round 8 › Opus 5: a succession back to any earlier group key is refused…".
     - Rust: their twins (`r8_opus_5_…`).

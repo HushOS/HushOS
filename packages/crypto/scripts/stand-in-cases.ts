@@ -2,6 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import { signedJson } from '../src/groups/family-v3-fixture-testkit';
 import {
     acceptedOf,
+    AREA,
     groupKeyAt,
     history,
     mlDsaKeysOf,
@@ -16,6 +17,7 @@ import {
     groupTakeoverStatement,
     rosterDigest,
     signGroup,
+    signGroupSuccession,
     signRoster,
     type GroupKeyPair,
     type GroupKeySuccession,
@@ -43,6 +45,8 @@ const MANAGER: GroupRole[] = ['billing', 'members'];
 const NOT_A_STAND_IN = 'The stand-in has to be a member who doesn’t manage the family.';
 const BAD_CACHE = 'Invalid member list cache.';
 const NOT_HOLDER = 'This was not signed by a member who holds the group key.';
+const OUT_OF_ORDER = 'This group key succession is out of order.';
+const MORE_THAN_ONE = 'The server served more than one group key succession from one key.';
 const BAD_POLICY = 'Invalid group policy.';
 const UNKNOWN = 'Update HushOS to change these settings.';
 /* A policy no app knows, in the place the list's order gives it. */
@@ -324,12 +328,16 @@ type Takeover = {
     successions: string[];
     /* Served beside them: other copies of the same statements, or others the chain doesn't take. */
     also?: { rosters?: string[]; successions?: string[] };
+    /* The chain's take-over and its list hold without what is served beside them. */
+    alone?: true;
     pin?: GroupPin;
     /* What the chain comes to, where it holds. */
     managers?: string[];
     organizers?: string[];
     keyVersion?: number;
     standIn?: string | null;
+    /* How many keys each folder's rows have named by then. */
+    folders?: Record<string, number>;
     refused?: string;
     fork?: { of: 'roster' | 'group-key'; version: number };
 };
@@ -492,6 +500,16 @@ await h.roster(maya, [maya.entry(MANAGER), sam.entry([]), kim.entry([])]);
 await takesOver({ h });
 await tookOver('where a manager who stopped managing left the key to be replaced', h, SAMS);
 
+h = await history('family', { format: 3 });
+h.policies = [named(sam.userId)];
+await h.roster(maya, [maya.entry(MANAGER), sam.entry([]), kim.entry(['members'])]);
+await h.roster(maya, [maya.entry(MANAGER), sam.entry([]), kim.entry([], 1, 'left')]);
+await takesOver({ h });
+await tookOver('where a manager who left had the folder’s key replaced, but not the family’s', h, {
+    ...SAMS,
+    folders: { [AREA]: 2 },
+});
+
 h = await family([first]);
 h.groupKeySet = 'ml-dsa-87';
 await takesOver({ h });
@@ -612,11 +630,11 @@ await tookOver('its list lets somebody else take over, signed by both', h, {
     refused: NOT_A_TAKEOVER,
 });
 
-/* Two take-overs of the same list by the stand-in: the one whose key signed the next list is it. */
+/* Two take-overs of the same list by the stand-in: only the one whose key signed the next list holds. */
 const [spoken, unused] = [await family([first]), await family([first])];
 await takesOver({ h: spoken });
 const digestOf = (at: History) => rosterDigest(at.successions[0]!.statement);
-// Rust looks at them in the order of their digests: this one comes first there, as it is served first.
+// Both languages look at them in the order of their digests: this one comes first there.
 for (let n = 20; unused.successions.length === 0; n++) {
     await takesOver({ h: unused, key: await groupKeyAt(n), without: 'list' });
     if ((await digestOf(unused)) > (await digestOf(spoken))) {
@@ -730,6 +748,143 @@ await tookOver('this device saw another family key there', h, {
     fork: { of: 'group-key', version: 2 },
 });
 
+/*
+ * A list names the version of its key and not the key, so the stand-in can sign one list under two
+ * new ones. Both take-overs hold then, and a mark of this device decides between them, never an order.
+ */
+const [one, another] = [await family([first]), await family([first])];
+await takesOver({ h: one });
+await takesOver({ h: another, key: other });
+if (encode(one.rosters[1]!.statement) !== encode(another.rosters[1]!.statement))
+    throw new Error('these are two lists');
+rosters['the same list under another key of theirs'] = signedJson(another.rosters[1]!);
+successions['their take-over with another key'] = signedJson(another.successions[0]!);
+const both = {
+    rosters: ['the same list under another key of theirs'],
+    successions: ['their take-over with another key'],
+};
+await tookOver('one list under two new keys', one, {
+    also: both,
+    alone: true,
+    refused: MORE_THAN_ONE,
+});
+for (const [name, seen] of [
+    ['one of two new keys, which this device saw', one],
+    ['the other of two new keys, which this device saw', another],
+] as const)
+    await tookOver(name, one, { ...SAMS, also: both, pin: await pinOf(seen) });
+const seen9 = await family([first]);
+await takesOver({ h: seen9, key: await groupKeyAt(9) });
+await tookOver('two new keys, neither of which this device saw', one, {
+    also: both,
+    pin: await pinOf(seen9),
+    fork: { of: 'group-key', version: 2 },
+});
+
+/* A manager's new key tied to the same list, and the next list signed under both keys, both times by the stand-in. */
+h = await family([first]);
+await h.succession(maya);
+const managers = h.successions[0]!;
+const theirs = await family([first]);
+await takesOver({ h: theirs, key: other });
+rosters['the stand-in’s list under the manager’s new key'] = signedJson({
+    ...theirs.rosters[1]!,
+    signature: await signGroup(theirs.rosters[1]!.statement, h.keys[1]!),
+});
+successions['the manager’s new key, tied to the same list'] = signedJson(managers);
+const beside = {
+    rosters: ['the stand-in’s list under the manager’s new key'],
+    successions: ['the manager’s new key, tied to the same list'],
+};
+await tookOver('beside a manager’s new key, with the list under both', theirs, {
+    also: beside,
+    alone: true,
+    refused: NOT_HOLDER,
+});
+await tookOver('beside a manager’s new key this device saw', theirs, {
+    also: beside,
+    pin: await pinOf(h),
+    alone: true,
+    refused: NOT_HOLDER,
+});
+await tookOver('beside a manager’s new key, by a device that saw the take-over', theirs, {
+    ...SAMS,
+    also: beside,
+    pin: await pinOf(theirs),
+});
+
+/*
+ * What may come after one: the key it brought always signed its list, so a new key out of it is tied
+ * to that list or a later one, never to the list before.
+ */
+async function newKeyTiedTo(at: History, version: number, from: number, next: GroupKeyPair) {
+    const old = at.keys[from - 1]!;
+    return signGroupSuccession(
+        {
+            groupId: at.groupId,
+            oldVersion: from,
+            newVersion: from + 1,
+            oldEd25519PublicKey: old.publicKey.ed25519PublicKey,
+            oldMlDsaPublicKey: old.publicKey.mlDsaPublicKey,
+            newEd25519PublicKey: next.publicKey.ed25519PublicKey,
+            newMlDsaPublicKey: next.publicKey.mlDsaPublicKey,
+            lastRosterVersion: version,
+            lastRosterDigest: await rosterDigest(at.rosters[version - 1]!.statement),
+            signerUserId: maya.userId,
+        },
+        old,
+        maya.signer,
+    );
+}
+h = await family([first]);
+await takesOver({ h });
+h.successions.push(await newKeyTiedTo(h, 1, 2, other));
+await tookOver('a new key after it, tied to the list before it, changes nothing', h, SAMS);
+await h.roster(maya, h.statements.at(-1)!.members);
+await tookOver('nor where the family’s next list is under the key the take-over brought', h, SAMS);
+
+h = await family([first]);
+await takesOver({ h });
+h.successions.push(await newKeyTiedTo(h, 1, 2, other));
+h.keys.push(other);
+await h.roster(maya, h.statements.at(-1)!.members);
+await tookOver('nor does it bring a list under that new key', h, { refused: OUT_OF_ORDER });
+
+h = await family([first]);
+await takesOver({ h });
+h.successions.push(await newKeyTiedTo(h, 1, 2, await groupKeyAt(9)));
+h.successions.push(await newKeyTiedTo(h, 2, 2, other));
+h.keys.push(other);
+await h.roster(maya, h.statements.at(-1)!.members);
+await tookOver('beside it, one tied to the take-over’s own list is taken', h, {
+    ...SAMS,
+    keyVersion: 3,
+});
+
+/* The check of a manager's next new key, on the family as the stand-in's take-over left it. */
+const nextKeys = [
+    {
+        name: 'tied to the list before the take-over',
+        succession: 'a new key after it, tied to the list before it, changes nothing key 2',
+        refused: 'This group key succession is not tied to a roster on the member list.',
+    },
+    {
+        name: 'tied to the list that came with it',
+        succession: 'beside it, one tied to the take-over’s own list is taken key 3',
+    },
+];
+
+h = await family([first]);
+await h.succession(maya);
+await h.succession(maya);
+await h.roster(maya, h.statements.at(-1)!.members);
+await tookOver('a manager’s two new keys tied to one list are both taken', h, {
+    managers: managing(maya),
+    organizers: managing(maya),
+    keyVersion: 3,
+    standIn: sam.userId,
+});
+
 /* The statement's bytes, and which of the two readers takes them. */
 const key = async (n: number, set?: 'ml-dsa-87') => {
     const { ed25519PublicKey, mlDsaPublicKey } = (await groupKeyAt(n, set)).publicKey;
@@ -816,6 +971,7 @@ await writeFile(
             successions,
             takeovers,
             checks,
+            nextKeys,
             statements,
         },
         null,

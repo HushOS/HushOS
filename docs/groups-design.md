@@ -1823,6 +1823,10 @@ Taking over is that statement and the next list, in one call. A device accepts t
 
 Condition 4 is the one exception to two rules, and only for a list that comes with a valid take-over statement: its signer needn't hold `members` on the list before (2.4), and `standIn` goes to `none` although only `members` may change it (`checkPolicyChange`).
 
+A list names the version of its key and not the key, so one list can be signed under two new keys and both take-overs hold. It is decided as between two successions from one key: the person's mark at that version chooses, and without one the family's lists are refused. No device ever goes by an order, so no two end on different keys.
+
+What comes after a take-over is tied to its list or a later one. After a succession the next one may be tied to the same list, since the key between them may have signed none. The key of a take-over always signed list `n+1`, so a succession out of it that is tied to list `n` is ignored.
+
 A take-over statement without its list is ignored. A succession signed by a manager and tied to the same list goes first. A manager's own next list that was never answered is no mark, so it raises no warning either: their app reads the family's list and says that the change has to be made again. The person's marks are compared as for any other list, so a device that knows another family key at that version raises the warning.
 
 The new key is sealed to everybody who holds `members` on list `n+1` and is still in the family, the absent managers too.
