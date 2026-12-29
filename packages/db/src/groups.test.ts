@@ -45,6 +45,7 @@ import {
     groupKeySuccessions,
     groupHolds,
     groupMemberships,
+    groupStorage,
     groupRosters,
     groups as groupsTable,
     users,
@@ -1806,11 +1807,22 @@ describe('departures', () => {
             status: 'invalid',
             reason: 'succession-required',
         });
+        const plan = { quotaBytes: 7n, expiresAt: new Date(Date.now() + 3600_000) };
+        await db
+            .insert(groupStorage)
+            .values({ groupId: group.groupId, ...plan })
+            .onConflictDoUpdate({ target: groupStorage.groupId, set: plan });
         const removed = await okHead(
             await groups.appendChain({ ...base, roster: removal, succession: withRemoval }),
         );
         expect(removed).toMatchObject({ groupKeyVersion: 2 });
-        expect((await membership(group.groupId, leaver.userId))!.state).toBe('removed');
+        // With what the family's plan gave them, for their own files (earlier-versions.ts).
+        expect(await membership(group.groupId, leaver.userId)).toMatchObject({ state: 'removed' });
+        const own = await db
+            .select({ until: workspaceStorage.familyUntil, space: workspaceStorage.familySpace })
+            .from(workspaceStorage)
+            .where(eq(workspaceStorage.workspaceId, leaver.workspaceId));
+        expect(own).toEqual([{ until: expect.any(Date), space: 7n }]);
         expect(await isMember(leaver.userId, group.areaId)).toBe(false);
         expect(
             await db.select().from(areaGrants).where(eq(areaGrants.granteeUserId, leaver.userId)),

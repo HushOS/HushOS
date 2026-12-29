@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { addLinksRepository, driveRepository, sentFilesRepository } from '@hushos/db';
+import { addLinksRepository, db, driveRepository, sentFilesRepository } from '@hushos/db';
 import { afterAll, beforeEach, expect, test, vi } from 'vitest';
 
 const setting = vi.hoisted(() => ({ on: false }));
@@ -28,6 +28,7 @@ import {
     signerFor,
 } from '../../db/test/helpers';
 import { file, folder, member, minted, root, uploadInput, type Account } from '../test/fixtures';
+import { DriveApiError, passing } from './api';
 import * as server from './server';
 import { takeIn } from './take-in';
 
@@ -78,9 +79,9 @@ function version(nodeId: string, objectId: string, form?: StatementForm) {
         ),
     };
 }
-async function save(named: Named) {
+async function begins(named: Named) {
     const object = minted('object', owner.workspaceId);
-    const { upload } = await server.beginUpload(owner.userId, owner.workspaceId, {
+    return server.beginUpload(owner.userId, owner.workspaceId, {
         node: {
             existing: true,
             id: target.id,
@@ -97,6 +98,9 @@ async function save(named: Named) {
         ciphertextSize: SIZE.toString(),
         ...named,
     });
+}
+async function save(named: Named) {
+    const { upload } = await begins(named);
     await driveRepository.startCompleting(owner.workspaceId, upload.id);
     const done = await driveRepository.finishCompleting(owner.workspaceId, upload.id, SIZE);
     expect(done.status).toBe('published');
@@ -123,7 +127,8 @@ async function restore(named: Named) {
             ...named,
         },
     ]);
-    expect(results).toMatchObject([{ status: 'restored' }]);
+    const [result] = results;
+    if (result?.status !== 'restored') throw new Error(result?.reason);
 }
 
 test.each([
@@ -141,6 +146,56 @@ test.each([
         message: 'Update HushOS to save this.',
     });
     await make(named);
+});
+
+test('in a drive that holds twice its space each way to ask is told to come back, and one that has none is told that', async () => {
+    setting.on = true;
+    const named = { keyId: b64(randomBytes(16)) };
+    for (let i = 0; i < 3; i++) await save(named);
+    const space = (bytes: bigint) =>
+        db.execute(`update workspace_storage set base_quota_bytes = ${bytes}`);
+    // The file, and the three it was before.
+    await space(2n * SIZE);
+    const later = {
+        status: 503,
+        code: 'unavailable',
+        message: 'Making room. Try again in a few minutes.',
+        data: { retryInSeconds: 60 },
+    };
+    await expect(begins(named)).rejects.toMatchObject(later);
+    await expect(copy(named)).rejects.toMatchObject(later);
+    const refused = await begins(named).catch((error: unknown) =>
+        server.uploadRefused('it', error),
+    );
+    expect(refused).toEqual({
+        id: 'it',
+        status: 'refused',
+        code: 'unavailable',
+        message: 'Making room. Try again in a few minutes.',
+        data: { retryInSeconds: 60 },
+    });
+    // What an app does with it: it asks again, and not before it was told to.
+    const heard = new DriveApiError(later.message, 'unavailable', later.status, later.data);
+    expect(passing(heard)).toEqual({ unanswered: false, waitMs: 60_000 });
+    await space(SIZE);
+    await expect(begins(named)).rejects.toMatchObject({ status: 402, code: 'over-quota' });
+});
+
+test('a restore that the drive’s files have no room for says so', async () => {
+    setting.on = true;
+    const named = { keyId: b64(randomBytes(16)) };
+    await save(named);
+    const { before } = await versions();
+    await db.execute(
+        `update drive_objects set ciphertext_size = ${3n * SIZE} where id = '${before!.objectId}'`,
+    );
+    await db.execute(
+        `update workspace_storage set base_quota_bytes = ${2n * SIZE}, used_bytes = ${4n * SIZE}`,
+    );
+    await expect(restore(named)).rejects.toThrow('over-quota');
+    await expect(
+        server.restoreVersion(owner.userId, owner.workspaceId, before!.id),
+    ).rejects.toMatchObject({ status: 402, code: 'over-quota' });
 });
 
 test('a file from a link is taken in without its key’s name, also while more are kept', async () => {

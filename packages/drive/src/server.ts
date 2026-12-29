@@ -114,9 +114,9 @@ import {
 
 export class DriveError extends Error {
     constructor(
-        readonly code: DriveErrorCode,
+        readonly code: DriveErrorCode | 'unavailable',
         message: string,
-        readonly status: 400 | 402 | 403 | 404 | 409 | 410 | 413 | 423 | 426 | 429 = 400,
+        readonly status: 400 | 402 | 403 | 404 | 409 | 410 | 413 | 423 | 426 | 429 | 503 = 400,
         readonly data?: unknown,
     ) {
         super(message);
@@ -1327,12 +1327,23 @@ export async function purgeNode(userId: string, workspaceId: string, nodeId: str
  * there is no room, so a refusal does not tell them how full the owner's
  * drive is.
  */
-async function overQuota(userId: string, workspaceId: string, free: bigint, message: string) {
+async function overQuota(userId: string, workspaceId: string, free: bigint) {
     const data = (await driveRepository.isMember(userId, workspaceId))
         ? { freeBytes: free.toString() }
         : undefined;
-    return new DriveError('over-quota', message, 402, data);
+    return new DriveError('over-quota', NOT_ENOUGH, 402, data);
 }
+// Clients read "Not enough storage" in this sentence (Android): keep it.
+const NOT_ENOUGH = 'Not enough storage. Free some up or upgrade your plan.';
+
+/*
+ * The drive holds twice its space for now, most of it earlier versions, and the worker is clearing them. Every app
+ * asks again by itself after a 503, and after as long as it is told to wait.
+ */
+const makingRoom = () =>
+    new DriveError('unavailable', 'Making room. Try again in a few minutes.', 503, {
+        retryInSeconds: 60,
+    });
 
 export const unavailable = () =>
     new DriveError('conflict', 'This file’s data couldn’t be found on the server.', 409);
@@ -1405,13 +1416,9 @@ export async function copyNode(
         case 'invalid':
             throw new DriveError('invalid', 'The envelope does not match how this file is stored.');
         case 'over-quota':
-            throw await overQuota(
-                userId,
-                workspaceId,
-                result.free,
-                // Clients read "Not enough storage" in this sentence (Android): keep it.
-                'Not enough storage. Free some up or upgrade your plan.',
-            );
+            throw await overQuota(userId, workspaceId, result.free);
+        case 'making-room':
+            throw makingRoom();
         case 'not-found':
             throw notFound();
         case 'trashed':
@@ -1520,6 +1527,7 @@ const restoreVersionRefusals = {
         new DriveError('invalid', 'The envelope does not match how this file is stored.'),
     'bad-signature': () => badSignature(),
     conflict: () => new DriveError('conflict', 'This version already exists.', 409),
+    'over-quota': () => new DriveError('over-quota', NOT_ENOUGH, 402),
 };
 type Restored = Awaited<ReturnType<typeof restoreRepository.restoreAsNew>>;
 /*
@@ -1615,6 +1623,8 @@ export async function restoreVersion(userId: string, workspaceId: string, versio
             throw trashed();
         case 'not-superseded':
             throw new DriveError('conflict', 'This is already the current version.', 409);
+        case 'over-quota':
+            throw new DriveError('over-quota', NOT_ENOUGH, 402);
         case 'outdated':
             throw new DriveError('unsupported', 'Update HushOS to restore this version.', 426);
         case 'unavailable':
@@ -2438,13 +2448,9 @@ async function reserveUpload(input: driveRepository.UploadBegin) {
     if (result.status !== 'ok') {
         switch (result.status) {
             case 'over-quota':
-                throw await overQuota(
-                    userId,
-                    workspaceId,
-                    result.free,
-                    // Clients read "Not enough storage" in this sentence (Android): keep it.
-                    'Not enough storage. Free some up or upgrade your plan.',
-                );
+                throw await overQuota(userId, workspaceId, result.free);
+            case 'making-room':
+                throw makingRoom();
             case 'not-found':
                 throw notFound();
             case 'forbidden':

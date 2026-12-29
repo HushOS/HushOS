@@ -23,6 +23,7 @@ import {
     driveDeleteObjects,
     driveExpireUploads,
     driveOrphanSweep,
+    driveMakeRoom,
     drivePurge,
     driveReplicate,
     driveReplicateLarge,
@@ -208,7 +209,8 @@ if (billingEnabled()) {
 
 /*
  * Drive: uploads past their expiry hourly, the deletion outbox and replication
- * every five minutes (large objects beside the small, every minute), the purge sweep every fifteen, the accounting and object
+ * every five minutes (large objects beside the small, every minute), room for
+ * uploads every minute, the purge sweep every fifteen, the accounting and object
  * audits and tiering nightly, the replica audit weekly, and the orphan sweep a
  * bounded page of the bucket every night. Each also runs once at start so a
  * backlog after downtime clears.
@@ -226,6 +228,8 @@ const driveJobs: [string, string, (job: Job<unknown>, stop: AbortSignal) => Prom
     [queues.driveExpireUploads, '7 * * * *', driveExpireUploads],
     [queues.driveDeleteObjects, '*/5 * * * *', driveDeleteObjects],
     [queues.drivePurge, '*/15 * * * *', drivePurge],
+    // An upload may be waiting for it.
+    [queues.driveMakeRoom, '* * * * *', driveMakeRoom],
     [queues.driveAuditUsage, '45 3 * * *', driveAuditUsage],
     [queues.driveAuditObjects, '20 4 * * *', driveAuditObjects],
     [queues.driveTier, '10 5 * * *', driveTier],

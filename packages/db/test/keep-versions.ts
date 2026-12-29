@@ -38,9 +38,10 @@ export async function saveOver(
     by = drives.owner,
     editSession?: { id: string; amends: string | null },
     between: () => void = () => {},
+    size?: bigint,
 ) {
     const keyId = buffer(await historyKeyId(item.key));
-    const begun = await drives.upload({ onto: item, keyId, editSession }, by);
+    const begun = await drives.upload({ onto: item, keyId, editSession, size }, by);
     between();
     await begun.finish();
     return currentOf(item);

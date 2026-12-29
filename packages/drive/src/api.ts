@@ -887,6 +887,8 @@ export type UploadRefusedView = {
         conflicted?: boolean;
         currentVersionId?: string | null;
         freeBytes?: string;
+        /* `unavailable`, and when to ask again: earlier versions are making room. */
+        retryInSeconds?: number;
         /* `bad-signature`, because the account has moved to version 3 keys: sign again with those. */
         identity?: 'upgraded';
     };
@@ -980,7 +982,9 @@ export type RestoreVersionRefusal =
     | 'unavailable'
     | 'invalid'
     | 'bad-signature'
-    | 'conflict';
+    | 'conflict'
+    /* It is bigger than the file is now, and the drive's files have no room for that. */
+    | 'over-quota';
 export type RestoreVersionResult =
     | { id: string; status: 'restored'; node: NodeView }
     | {
