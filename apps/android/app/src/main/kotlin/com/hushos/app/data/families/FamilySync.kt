@@ -12,6 +12,7 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.drive.noAnswer
 import com.hushos.app.data.editor.DraftStore
 import com.hushos.app.data.editor.removeDrafts
 import com.hushos.app.data.platform.FamilyMarks
@@ -1302,20 +1303,12 @@ class FamilySync(
         }
 
         /*
-         * No answer, by one list for all that asks about a family (the web's `noAnswer`): no connection, none in time, or a server
-         * that can't for now (`busy`). Nothing is known then that wasn't, so what is open stays, and a retry may pass. Anything
-         * else the server said is its answer, one this app doesn't know included. So is a 501. A refusal without HushOS's own code
-         * is from something in front of it (a proxy, a hotel's sign-in page), and none.
+         * No answer, by one list for all that asks about a family (as the web's): no connection, none in time, or a server
+         * that can't for now (`noAnswer`). Nothing is known then that wasn't, so what is open stays, and a retry may pass. Anything
+         * else the server said is its answer, one this app doesn't know included. A refusal without HushOS's own code is from
+         * something in front of it (a proxy, a hotel's sign-in page), and none.
          */
-        fun transient(error: Throwable): Boolean = unanswered(error) || when (error) {
-            is FamilyFailure -> error.unanswered
-            is GroupsApiError -> com.hushos.app.data.drive.busy(error.status) || (error.status in 400..499 && error.code == null)
-            is ApiError -> com.hushos.app.data.drive.busy(error.status) || error.silent
-            is com.hushos.app.data.drive.NotFound -> error.silent
-            // The account's settings and its own identities are read by the sign-in's routes, whose refusals have words, not always a code.
-            is com.hushos.app.data.account.AuthFailure -> com.hushos.app.data.drive.busy(error.status) || (error.status in 400..499 && error.silent)
-            else -> false
-        }
+        fun transient(error: Throwable): Boolean = unanswered(error) || noAnswer(error)
 
         /* A request that got no answer: nothing was refused, so nothing is taken away. */
         fun unanswered(error: Throwable): Boolean = when (error) {

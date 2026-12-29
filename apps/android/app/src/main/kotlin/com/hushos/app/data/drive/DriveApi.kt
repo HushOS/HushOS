@@ -21,11 +21,8 @@ import java.net.URLEncoder
 
 class NotAuthenticated : Exception("Sign in to HushOS to see your files.")
 /* `data`: the structured part of the server's refusal (its `data`), e.g. a completion's `conflicted` and `currentVersionId`. */
-/* A server that is there and can't answer for now: busy, or something of its own failed. A 501 is its answer. */
-internal fun busy(status: Int): Boolean = status == 408 || status == 429 || (status >= 500 && status != 501)
-
 open class ApiError(val status: Int, message: String, val code: String? = null, val data: JSONObject? = null) : Exception(message) {
-    /* Of something in front of the server (a proxy's page, a hotel's sign-in page): neither its words nor its code. No answer. */
+    /* No answer, whatever its number: a server that can't for now, or a page of something in between (`noAnswer`). Never one the app made itself. */
     internal var silent = false
     /* This server's own word, with its code, that something isn't this account's, or that it has no such route. The same status from anything in front of it isn't. */
     val notServed: Boolean get() = (status == 403 && code == "forbidden") || (status == 501 && code == "unsupported")
@@ -53,7 +50,7 @@ class KeyChangeConflict(conflict: ApiError) : ApiError(conflict.status, conflict
  * without the route) says nothing of the item asked for.
  */
 open class NotFound(message: String, val said: Boolean = false) : Exception(message) {
-    /* As `ApiError.silent`. */
+    /* A page of something in between, as `ApiError.silent`. */
     internal var silent = false
     /* True as the server's own answer; any other 404 is none, and throws as one that didn't come. What is kept goes only on this. */
     fun answered(): Boolean = said || throw Unreachable()

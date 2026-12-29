@@ -200,7 +200,8 @@ class FamiliesModelRacesTest {
     fun aRefusedListClosesWhatIsShownAndAGoodOneOpensIt() {
         family.storePin(family.pin(listOf(family.r1, family.r2)))
         val host = Host(vault())
-        val model = FamiliesModel(host)
+        var at = 0L
+        val model = FamiliesModel(host, now = { at })
         runBlocking { model.refreshFamilies(); model.refreshFolder(family.rootId) }
         fun open() = host.state.value.folders.containsKey(family.rootId) && model.states[family.groupId] is FamilyState.Accepted
         assertTrue(open())
@@ -228,7 +229,8 @@ class FamiliesModelRacesTest {
             assertFalse("$answer: an editor saves on", sync.saves(family.groupId))
             assertNotNull("$answer", sync.records.read(family.member.id, family.groupId))
             // By itself: the live sync asks on, though the server said it has no families, and shows it again.
-            runBlocking { repeat(6) { model.tick() }; model.refreshFamilies(maxAgeMs = 0) }
+            at += 2 * FAMILY_TICK_AGE_MS
+            runBlocking { repeat(6) { model.tick() } }
             assertTrue("$answer: not opened again, ${model.states[family.groupId]}", open() && sync.saves(family.groupId))
         }
         // And at once by the folder's own Try again, which asks for the list too.
