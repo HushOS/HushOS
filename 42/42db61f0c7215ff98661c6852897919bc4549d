@@ -1,0 +1,93 @@
+apps/web/src/lib/api/notifications-responses.server.ts
+  s_4677cab5ae2f49::t_71555639508942 87-111
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_dc87e8d04bb14e 20
+packages/jobs/src/client.ts
+  s_4677cab5ae2f49::t_77ab060e7d7dd4 36,74,209-217
+compose.yaml
+  s_4677cab5ae2f49::t_ad6334f6ed1bf1 194-196,198-199
+packages/db/src/takeover-notices.migration.test.ts
+  s_4677cab5ae2f49::t_6631e57c06445e 1-133
+apps/web/src/lib/account/web-push.ts
+  s_4677cab5ae2f49::t_4f3aa5e4babcb7 370-380
+packages/db/src/takeover-notices.ts
+  s_4677cab5ae2f49::t_ee105529acd208 1-504
+packages/db/src/family-shares.ts
+  s_4677cab5ae2f49::t_83adcf27918514 3,106-115
+packages/groups/src/server.ts
+  s_4677cab5ae2f49::t_eb7f48c2d3f321 128
+packages/db/src/groups.ts
+  s_4677cab5ae2f49::t_62985221e0053e 27,31,46,54,1768-1771,1782-1783,2611-2613,2663-2664,3149
+packages/groups/src/server.takeover.test.ts
+  s_4677cab5ae2f49::t_f772370bae5aa6 7,46-63
+packages/db/src/schema/notifications.ts
+  s_4677cab5ae2f49::t_09dfab86f805c9 59-68,78-79,116-125,133-137,139,158-165
+packages/emails/src/takeover.ts
+  s_4677cab5ae2f49::t_7db571aa1dff46 1-79
+packages/db/drizzle/20261229185504_takeover_notices/migration.sql
+  s_4677cab5ae2f49::t_1f5ebee25eea61 1-56
+packages/db/src/schema/groups.ts
+  s_4677cab5ae2f49::t_1b375e576fc1ac 14,431-432,436-439,453,460-504
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_816c4c87f52bef 14
+packages/emails/src/templates/family-takeover.tsx
+  s_4677cab5ae2f49::t_e1b3dd505daaa8 1-334
+packages/jobs/src/jobs/takeover-notices.test.ts
+  s_4677cab5ae2f49::t_500c220e3d2d20 1-239
+packages/emails/package.json
+  s_4677cab5ae2f49::t_658c9292a95360 8-9
+packages/db/drizzle/20261229185504_takeover_notices/snapshot.json
+  s_4677cab5ae2f49::t_6a60c4488f9f22 1-612
+packages/auth/src/push.ts
+  s_4677cab5ae2f49::t_a42ad6a2d75840 1-81
+packages/groups/src/server.takeover-notices.test.ts
+  s_4677cab5ae2f49::t_cef9cb982e3624 1-771
+packages/emails/src/service.ts
+  s_4677cab5ae2f49::t_8f7c43fc9e34ae 101-110,144,153-154,160,165
+apps/web/src/lib/api/takeover.db.test.ts
+  s_4677cab5ae2f49::t_bb21e0afdc91d8 118-145
+docs/groups-server.md
+  s_4677cab5ae2f49::t_2657b7db005dcd 24-37,60-61,63-64,82-116,141
+packages/auth/src/notifications.ts
+  s_4677cab5ae2f49::t_2f12929e4db81b 1,7-8,11,55-56
+packages/emails/src/rendered/family-takeover.ts
+  s_4677cab5ae2f49::t_ef7eefd1f1e843 1-27
+packages/groups/test/takeovers.ts
+  s_4677cab5ae2f49::t_60b5542ac1e5e6 1-209
+packages/jobs/src/jobs/takeover-notices.ts
+  s_4677cab5ae2f49::t_640ca62daa6bab 1-100
+packages/auth/package.json
+  s_4677cab5ae2f49::t_0b4fd524cb2333 18-19
+packages/db/src/auth.delete-account.test.ts
+  s_4677cab5ae2f49::t_6b62ed1409a73c 41,630-639
+docs/groups-design.md
+  s_4677cab5ae2f49::t_0161da2a48bf9b 1777,1868-1873,1877,1911-1929
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_060ba87ae6ad90 149,151,156,165,2728-2734
+packages/db/src/takeovers.ts
+  s_4677cab5ae2f49::t_ff4012ff7cc6ad 6-14,28-36,41-42,49-51,55,58,79,83,87-89,91-92,97,100-112,115-117,122-127,130-140,143,146-147,184
+packages/jobs/src/worker.ts
+  s_4677cab5ae2f49::t_634e58e3dcd125 15,154-167
+packages/emails/scripts/render.tsx
+  s_4677cab5ae2f49::t_2eff1ebaa620d0 5,292-330
+packages/db/src/notifications.ts
+  s_4677cab5ae2f49::t_e394709546a09a 142-146,318,320
+docs/devices-design.md
+  s_4677cab5ae2f49::t_0dab167efac60d 468
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4242db61f0c7215ff98661c6852897919bc4549d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
