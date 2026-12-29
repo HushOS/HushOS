@@ -396,7 +396,10 @@ fn the_check_of_the_next_take_over_is_acceptance_itself() {
         let of =
             |of: &str, list: &str| signed(&cases[of][case[list][count(case, list) - 1].as_str().unwrap()]);
         let (takeover, roster) = (of("successions", "successions"), of("rosters", "rosters"));
-        if parse_takeover(&takeover.statement).is_err() {
+        // Nor where another list came after the one it brought its key for.
+        let previous = signed(&cases["rosters"][s(&case["rosters"][lists - 2])]);
+        let under = |list: &SignedGroupStatement| parse_roster(&list.statement).unwrap().group_key_version;
+        if parse_takeover(&takeover.statement).is_err() || under(&roster) <= under(&previous) {
             continue;
         }
         // Without what is served beside them, which may be of the last list already.

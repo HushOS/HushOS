@@ -301,7 +301,9 @@ const NEXT = NAMED.filter(([, { fork, successions, rosters, standIn }]) => {
     const last = successions.at(-1);
     if (fork || !last || (standIn ?? null) !== null) return false;
     const read = parseSuccessionOrTakeover(decode(cases.successions[last]!.statement));
-    return read.takeover && rosters.length > 1;
+    // No list came after the one it brought its key for.
+    const [before, list] = rosters.slice(-2).map((name) => versionOf(name).groupKeyVersion);
+    return read.takeover && list !== undefined && list > before!;
 });
 test.each(NEXT)('the next take-over: %s', async (_, given) => {
     const [last, takeover] = [given.rosters.at(-1)!, given.successions.at(-1)!];

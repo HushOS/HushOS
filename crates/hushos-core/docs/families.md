@@ -159,7 +159,7 @@ The model: every device verifies the roster chain from version 1, or continues f
     - `accept_rosters_joining(.., join_mark, pair_marks: Vec<PairMark>)`. `accept_rosters` is it with neither.
 - Verify first, decide second.
     - The chain is the one ending at the latest roster served, linked by `previous_roster_digest` to version 1 (or the cache's last roster).
-    - The chain is verified in full before any mark is compared. So a server alone gets refusals, never the warning.
+    - The chain is verified in full before any mark is compared. So a server alone gets refusals, never the warning. One exception: a rival group key a list holds under (Marks, below).
 - Refusals:
     - Two rosters at the latest version.
     - A link that does not reach.
@@ -188,6 +188,8 @@ The model: every device verifies the roster chain from version 1, or continues f
     - Its sides are the SHA-256 of the Ed25519 key and the ML-DSA digest.
 - A group key mark no valid succession meets waits. Rivals are kept in `waiting` with their keys.
     - It is the warning only if a roster needing the next key holds under a rival key, signed by a `Members` holder, and the departure rules hold.
+        - That is the one warning given before the rest of the chain is verified: at the first list that holds under the rival, whatever follows it. A stand-in's take-over that brings another key than a mark names is the same, at the list that came with it.
+        - It is true whatever comes after. A list under another new key than the marked one, with both of its signatures, is only made by somebody who may sign the family's lists, never by a server.
     - A roster under the real (withheld) key, with only rivals served, is refused (`NO_SUCCESSION`).
     - A mark still unmet at the end is a rollback, refused.
 

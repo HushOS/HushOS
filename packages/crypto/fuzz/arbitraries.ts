@@ -1,4 +1,5 @@
 import fc from 'fast-check';
+import { takeoverInputs } from './fixtures';
 import { acceptDocument, rosterDocument } from './jazzer';
 import { documents } from './seeds';
 import type { Target } from './verdicts';
@@ -142,33 +143,15 @@ function parsed(seed: Uint8Array) {
     }
 }
 
-/* The same history, its rosters and successions served in another order. */
-function shuffle(document: unknown, order: number[]) {
-    const served = document as Record<string, unknown>;
-    for (const key of ['rosters', 'successions']) {
-        const list = served[key];
-        if (!Array.isArray(list)) continue;
-        for (let last = list.length - 1; last > 0; last--) {
-            const at = order[last % order.length]! % (last + 1);
-            [list[last], list[at]] = [list[at], list[last]];
-        }
-    }
-}
-
 /* A seed document with up to three edits; JSON documents stay compact JSON. */
 function edited(target: Target, all: Uint8Array[]) {
     // Some seeds are junk on purpose (a case's planted statement): only JSON ones are edited as JSON.
     const seeds = all.filter((seed) => parsed(seed) !== undefined);
     return (
         fc
-            .record({
-                seed: fc.nat(seeds.length - 1),
-                edits: fc.array(edit, { maxLength: 3 }),
-                order: fc.array(fc.nat(), { minLength: 8, maxLength: 8 }),
-            })
-            .map(({ seed, edits, order }) => {
+            .record({ seed: fc.nat(seeds.length - 1), edits: fc.array(edit, { maxLength: 3 }) })
+            .map(({ seed, edits }) => {
                 const document = parsed(seeds[seed]!);
-                if (target === 'accept') shuffle(document, order);
                 for (const e of edits) applyEdit(document, e);
                 return utf8(JSON.stringify(document));
             })
@@ -231,6 +214,23 @@ const structured = (target: 'accept' | 'roster_build') =>
         target,
         data: (target === 'accept' ? acceptDocument : rosterDocument)(Buffer.from(bytes)),
     }));
+
+/* A known history as it is, its rosters and its changes of the group key served in any order. */
+const shuffled = (histories: ReturnType<typeof takeoverInputs>) => {
+    const anyOrder = <T>(list: T[]) =>
+        fc.shuffledSubarray(list, { minLength: list.length, maxLength: list.length });
+    return fc.constantFrom(...histories).chain((history) =>
+        fc
+            .record({
+                rosters: anyOrder(history.rosters),
+                successions: anyOrder(history.successions),
+            })
+            .map((served) => ({
+                target: 'accept' as Target,
+                data: utf8(JSON.stringify({ ...history, ...served })),
+            })),
+    );
+};
 
 /*
  * Step sequences for the family write rules, drawn from the vocabulary both
@@ -428,6 +428,7 @@ const phrases = (seeds: Uint8Array[]) =>
 
 export function inputs(target: Target): fc.Arbitrary<{ target: Target; data: Uint8Array }> {
     const seeds = documents(target);
+    const takeovers = takeoverInputs();
     switch (target) {
         case 'canonical':
             return fc.oneof(
@@ -449,9 +450,14 @@ export function inputs(target: Target): fc.Arbitrary<{ target: Target; data: Uin
         case 'chunk':
             return flipped(target, seeds);
         case 'accept':
-            // Histories only as the entry point builds them: an edit could break the shape the
-            // case readers of both twins assume (they read fixtures, not hostile JSON).
-            return structured(target);
+            // Histories only as the entry point builds them, or known ones in another order: an edit
+            // could break the shape the case readers of both twins assume (they read fixtures, not
+            // hostile JSON). The take-overs have a draw of their own: the entry point starts from none.
+            return fc.oneof(
+                structured(target),
+                shuffled(seeds.map((seed) => parsed(seed) as (typeof takeovers)[number])),
+                shuffled(takeovers),
+            );
         case 'roster_build':
             return fc.oneof(structured(target), edited(target, seeds));
         case 'area_ledger':

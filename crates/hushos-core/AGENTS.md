@@ -594,7 +594,7 @@ It covers the statement grammar, group keys and seals, the roster formats and po
 Rules that hold wherever you are:
 
 - Apps write family folders only through `AreaLedger`, and no folder key leaves it.
-- A chain is verified in full before any mark is compared, and commits only through `accept_served` and the join and creation paths.
+- A chain is verified in full before any mark is compared (one exception, a rival group key a list holds under: families.md, Marks), and commits only through `accept_served` and the join and creation paths.
 - Marks, floors, guards and the roster format never go down.
 - Guardian seals (docs/groups-design.md 2.9) were removed for milestone 1. Do not reintroduce them without the design's review.
 

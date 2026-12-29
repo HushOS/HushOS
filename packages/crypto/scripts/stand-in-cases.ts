@@ -45,6 +45,7 @@ const MANAGER: GroupRole[] = ['billing', 'members'];
 const NOT_A_STAND_IN = 'The stand-in has to be a member who doesn’t manage the family.';
 const BAD_CACHE = 'Invalid member list cache.';
 const NOT_HOLDER = 'This was not signed by a member who holds the group key.';
+const NOT_GROUP_SIGNED = 'This roster is not signed by the group key.';
 const OUT_OF_ORDER = 'This group key succession is out of order.';
 const MORE_THAN_ONE = 'The server served more than one group key succession from one key.';
 const BAD_POLICY = 'Invalid group policy.';
@@ -860,6 +861,39 @@ await tookOver('beside it, one tied to the take-over’s own list is taken', h, 
     ...SAMS,
     keyVersion: 3,
 });
+
+/*
+ * The warning of another family key is given as soon as one list holds under that key: somebody who
+ * may sign the family's lists made both, whatever follows. So a later list that is broken changes
+ * nothing about it, after a manager's new key and after a take-over alike. Without a mark it is that
+ * later list that is refused.
+ */
+async function thenBroken(at: History, by: Person) {
+    await at.roster(by, at.statements.at(-1)!.members);
+    const last = at.rosters.at(-1)!;
+    const ed25519 = Uint8Array.from(last.signature.ed25519);
+    ed25519[0]! ^= 1;
+    at.rosters[at.rosters.length - 1] = {
+        ...last,
+        signature: { ...last.signature, ed25519 },
+    };
+}
+const seenKey = await family([first]);
+seenKey.successions.push(await newKeyTiedTo(seenKey, 1, 1, await groupKeyAt(9)));
+const pinned = { pin: await pinOf(seenKey), fork: { of: 'group-key', version: 2 } } as const;
+h = await family([first]);
+await h.succession(maya);
+await h.roster(maya, h.statements.at(-1)!.members);
+await tookOver('a manager’s new key, where this device saw another', h, pinned);
+await thenBroken(h, maya);
+await tookOver('the same, and a later list is broken', h, pinned);
+await tookOver('a manager’s new key, and a later list is broken', h, { refused: NOT_GROUP_SIGNED });
+h = await family([first]);
+await takesOver({ h });
+await tookOver('a take-over, where this device saw another key', h, pinned);
+await thenBroken(h, sam);
+await tookOver('the same take-over, and a later list is broken', h, pinned);
+await tookOver('a take-over, and a later list is broken', h, { refused: NOT_GROUP_SIGNED });
 
 /* The check of a manager's next new key, on the family as the stand-in's take-over left it. */
 const nextKeys = [

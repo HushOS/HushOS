@@ -29,7 +29,7 @@ A key a holder wrote into an entry later never starts a path. Links count only i
 
 ## I2. The hard warning fires only when the person's own marks conflict
 
-`RosterChain::Fork` / `{ status: 'fork' }` is returned only when the person's marks (their pins and their device's cache) disagree with each other, or when a chain that verified in full does not pass through a mark. A side names a signer only for a statement that verified. A server alone gets refusals, never the warning:
+`RosterChain::Fork` / `{ status: 'fork' }` is returned only when the person's marks (their pins and their device's cache) disagree with each other, or when a chain that verified in full does not pass through a mark. One warning comes earlier: a mark names another group key than the one a verified list is under, by a succession or a take-over. It is given at that list, whatever follows it. A side names a signer only for a statement that verified. A server alone gets refusals, never the warning:
 
 - statements nobody signed are refused;
 - the marks are compared with each other before anything served is parsed, so served junk refuses but never hides the warning;
