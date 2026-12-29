@@ -407,8 +407,9 @@ export async function checkedList(
         return verifySignature(by.signingPublicKey, statement(1), signature)
             ? inVersion1(signature)
             : null;
-    const read = listSignature(signature, by.keyVersion);
-    if (read?.version !== 2) return null;
+    // One with a good head, or none: listSignature throws for a wrong one, and takes one without as version 1's.
+    const read = recordSignature(signature) && listSignature(signature, by.keyVersion);
+    if (!read) return null;
     const message = statement(2);
     if (!verifySignature(by.signingPublicKey, message, read.signature)) return null;
     const half = await by.halves.covering(message, read.signature, by.whole);

@@ -227,8 +227,9 @@ export type NodeView = {
     /* Nothing opened its key as the keys around it changed (isFrozen). A member's alone to see. */
     frozen?: true;
 };
-function droppedView(signerId: string | null, by: string | null): DroppedView | null {
-    return signerId && by ? { by: { id: by } } : null;
+/* There since who dropped it is known. Whose it was isn't always: a link has no account to name. */
+function droppedView(by: string | null): DroppedView | null {
+    return by ? { by: { id: by } } : null;
 }
 
 /* A record's origin columns as served, or null when no rotation kept one. */
@@ -292,7 +293,7 @@ function versionView(version: VersionRow | null | undefined): VersionView | null
         signer: version.signer,
         signature: version.signature ? b64(version.signature) : null,
         rekey: versionRekey(version),
-        originDropped: droppedView(version.droppedSignerId, version.originDroppedBy),
+        originDropped: droppedView(version.originDroppedBy),
         ...(version.unopened ? { unopened: true as const } : {}),
         ...(version.writerLink ? { byLink: true as const } : {}),
     };
@@ -329,10 +330,7 @@ export function nodeView(node: NodeRow & { currentVersion?: VersionRow | null })
             signature: node.metadataOriginSignature,
             rekeySignature: node.metadataRekeySignature,
         }),
-        metadataOriginDropped: droppedView(
-            node.metadataDroppedSignerId,
-            node.metadataOriginDroppedBy,
-        ),
+        metadataOriginDropped: droppedView(node.metadataOriginDroppedBy),
         ...(node.metadataUnopened ? { metadataUnopened: true as const } : {}),
         ...(node.frozen ? { frozen: true as const } : {}),
     };

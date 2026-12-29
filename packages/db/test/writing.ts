@@ -1,5 +1,4 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import {
     packRecordSignature,
     readRecordSignature,
@@ -25,12 +24,11 @@ import {
     fileVersions,
 } from '../src/schema';
 import { metadataStatement, versionStatement, type StatementForm } from '../src/signatures';
-import { signerFor } from './helpers';
+import { latticeOf, signerFor } from './helpers';
 
 /* Records signed as a device signs them, in version 1 or in version 2 with both halves. */
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest();
-const latticeOf = (userId: string) => ml_dsa87.keygen(sha256(Buffer.from(`lattice:${userId}`)));
 
 /* Moves an account createTestIdentity gave its keys to version 3, with the lattice key it signs with here. */
 export async function onSigningVersion3(userId: string, keyVersion = 2) {
@@ -137,6 +135,23 @@ export async function signRecord(
 const asSent = new WeakMap<RequestHalves, SentHalves>();
 /* What a request brings that these were read from. */
 export const sentOf = (halves: RequestHalves) => asSent.get(halves)!;
+/* The halves of two batches as one request brings them. */
+export function bothHalves(one: RequestHalves, two: RequestHalves) {
+    const [first, second] = [sentOf(one), sentOf(two)];
+    const sent = {
+        batches: [...first.batches, ...second.batches],
+        records: [
+            ...first.records,
+            ...second.records.map((each) => ({
+                ...each,
+                batch: each.batch + first.batches.length,
+            })),
+        ],
+    };
+    const halves = new RequestHalves(sent);
+    asSent.set(halves, sent);
+    return halves;
+}
 /* The lattice half over all of `signed`, by `userId`'s key, in one batch. */
 export async function halvesOver(userId: string, writer: Writer, signed: readonly Signed[]) {
     const sent = await sentHalves(userId, writer, signed);
