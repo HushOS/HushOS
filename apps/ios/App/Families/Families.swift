@@ -174,9 +174,21 @@ extension DriveStore {
     }
 
     /* The folder's write verdict from the family's accepted check; nil without one, or where the folder didn't open. */
-    func familyWrite(workspace: String) -> AreaWrite? {
+    func familyWrite(workspace: String) -> AreaWrite? { familyArea(workspace: workspace).flatMap { $0.openable ? $0.write : nil } }
+
+    /* The family folder as its family's last check has it: nil without an accepted one. */
+    func familyArea(workspace: String) -> FamilyArea? {
         guard let group = familyAreaGroups[workspace.lowercased()], case .accepted(let view)? = familyStates[group] else { return nil }
-        return view.areas.first { $0.workspaceId.lowercased() == workspace.lowercased() && $0.openable }?.write
+        return view.areas.first { $0.workspaceId.lowercased() == workspace.lowercased() }
+    }
+
+    /*
+     * Whether the folder's family stands by the sync's own last check, which a save goes by: what the screens show may be older (no
+     * screen shows the check a save asked for while it waited out a key change).
+     */
+    func familyStands(workspace: String) -> Bool {
+        _ = familyStandings
+        return familyAreaGroups[workspace.lowercased()].map { listenedFamilies?.lastCheckAccepted($0) == true } ?? false
     }
 
     func familyWritable(_ item: Opened) -> Bool { familyWritable(workspace: item.node.workspaceId) }
@@ -803,12 +815,16 @@ extension DriveStore {
         listenedFamilies?.detach()
         guard let families = FamilySync.shared(for: vault) else { return }
         listenedFamilies = families
+        let vault = vault
         let session = vault.api.session
         // Handed the sync on each post, never holding it: a replaced session's sync and vault go with it.
         families.onReleases { [weak self] families in Task { @MainActor [weak self] in self?.applyReleases(families) } }
         families.familyWork.set { wanted in Task { @MainActor in FamilyWalkTasks.wanted(wanted, session: session) } }
+        families.standing.listen { [weak self, weak vault] in Task { @MainActor [weak self] in if let self, let vault, self.vault === vault { self.familyStandings += 1 } } }
+        vault.familyEnds.listen { [weak self, weak vault] in Task { @MainActor [weak self] in if let self, let vault, self.vault === vault { self.followEnds() } } }
         // Anything posted before the store listened (a background pass that ran first).
         applyReleases(families)
+        followEnds()
         if sharesEndingListener == nil {
             sharesEndingListener = NotificationCenter.default.addObserver(forName: FamilySharesEnding.notice, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in await self?.sayEnding() }
@@ -838,17 +854,20 @@ extension DriveStore {
     func applyReleases(_ families: FamilySync) {
         guard FamilySync.shared(for: vault) === families, let session = beginSession() else { return }
         for release in families.releases.take() {
-            let groupId = release.groupId
-            if let summary = familyList?.first(where: { $0.id.lowercased() == groupId.lowercased() }) {
+            let revised = release.revised
+            if let summary = familyList?.first(where: { $0.id.lowercased() == release.groupId.lowercased() }) {
                 // Its own work, never under a pass this was reached from.
-                FamilySync.taskOutsidePass {
-                    await self.adopt(release.revised.state, of: summary, revision: release.revised.revision, session: session)
-                }
-            } else if case .wiped = release.revised.state {
-                removed(groupId)
-            } else if case .failed(let words) = release.revised.state {
-                couldntRemove(groupId, words)
-            }
+                FamilySync.taskOutsidePass { await self.adopt(revised.state, of: summary, revision: revised.revision, session: session) }
+            } else { landUnlisted(release.groupId, revised) }
+        }
+    }
+
+    /* What came of a family the list doesn't name. */
+    private func landUnlisted(_ groupId: String, _ revised: FamilySync.Revised) {
+        switch revised.state {
+        case .wiped: removed(groupId)
+        case .failed(let words): couldntRemove(groupId, words)
+        default: break
         }
     }
 
@@ -910,11 +929,7 @@ extension DriveStore {
      * the family's pool and plan stop showing.
      */
     private func landLeave(_ groupId: String, _ removed: FamilySync.Revised) async {
-        if case .wiped = removed.state {
-            self.removed(groupId)
-        } else if case .failed(let words) = removed.state {
-            couldntRemove(groupId, words)
-        }
+        landUnlisted(groupId, removed)
         familyWalks[groupId] = nil
         familyPlans[groupId] = nil
         forgetPlan()
@@ -2058,11 +2073,8 @@ struct DangerCapsuleStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.body.weight(.semibold))
-                .multilineTextAlignment(.center)
                 .foregroundStyle(enabled ? Alpine.onPrimary : Theme.offInk)
-                .padding(.horizontal, 20)
-                .frame(minHeight: Theme.control)
+                .capsuleLabel(Theme.control)
                 .background(enabled ? Alpine.danger.opacity(configuration.isPressed ? 0.85 : 1) : Theme.quiet, in: Capsule())
         }
     }

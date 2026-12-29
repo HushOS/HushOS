@@ -109,7 +109,7 @@ import Testing
      * only shows the file, nothing else says that Save makes a new one.
      */
     @Test func theShareItWasEditedThroughOutlivesAFailedRead() {
-        let left = KeptEditor(ref: notes, image: true, unsaved: true, offered: false, grant: "g")
+        let left = KeptEditor(ref: notes, image: true, unsaved: true, offered: false, grant: "g", ends: 0)
         var waiting: KeptEditor? = left
         #expect(KeptEditor.take(&waiting, for: other, earlier: nil) == nil && waiting == left)
         let first = KeptEditor.take(&waiting, for: notes, earlier: nil)
@@ -117,6 +117,25 @@ import Testing
         let again = KeptEditor.take(&waiting, for: notes, earlier: first)
         let listing = [EditAccess.Grant(id: "g", role: "viewer", opened: true)]
         #expect(EditAccess.share(grant: again?.grant, listing: listing, unsaved: true) == .viewOnly)
+    }
+
+    /*
+     * The image editor goes before its picture was open. Fails if a screen torn down forgets that it is to be presented again; or if one
+     * of a family that ended opens again, also where the editor never came.
+     */
+    @Test func anEditorNotYetOpenComesBackUnlessItsFamilyIsGone() {
+        let left = KeptEditor(ref: notes, image: true, unsaved: true, offered: false, grant: nil, ends: 0)
+        var waiting: KeptEditor?
+        KeptEditor.left(&waiting, left, ended: { _ in false })
+        #expect(waiting == left)
+        KeptEditor.left(&waiting, nil, ended: { _ in false })
+        #expect(waiting == left)
+        KeptEditor.follow(&waiting, ended: { $0.ref == other })
+        #expect(waiting == left)
+        KeptEditor.follow(&waiting, ended: { $0.ref == notes })
+        #expect(waiting == nil)
+        KeptEditor.left(&waiting, left, ended: { $0.ref == notes })
+        #expect(waiting == nil)
     }
 
     /*
@@ -227,7 +246,7 @@ import Testing
     /* Open theirs empties the box and reads their version: a rebuild meanwhile reads it again, never the old baseline. */
     @Test func afterOpenTheirsARebuildReadsTheirVersionNotTheOldBaseline() {
         let mine = file("notes")
-        let parked = ParkedEdit<Work, String>(file: mine, box: Work(""))
+        let parked = ParkedEdit<Work, String>(file: mine, box: Work(""), ends: 0)
         parked.remember("baseline of my version")
         guard case .adopt(let state) = parked.restore else { Issue.record("expected the state"); return }
         #expect(state == "baseline of my version")
@@ -267,7 +286,7 @@ import Testing
     @Test func aRestoredCopyIsAdoptedNotReadAgain() {
         let original = file("notes")
         let copy = file("notes-copy")
-        let parked = ParkedEdit<Work, String>(file: original, box: Work("typed after Open theirs"))
+        let parked = ParkedEdit<Work, String>(file: original, box: Work("typed after Open theirs"), ends: 0)
         parked.remember("editing the copy")
         parked.reload(from: copy)
         guard case .read(let reading) = parked.restore else { Issue.record("expected their read"); return }
@@ -312,7 +331,7 @@ import Testing
         let parking = EditorParking<Session, ParkedEdit<Work, String>>()
         let session = Session()
         let family = file("notes", workspace: "family-area")
-        let parked = ParkedEdit<Work, String>(file: family, box: Work("typed after the copy, not saved"))
+        let parked = ParkedEdit<Work, String>(file: family, box: Work("typed after the copy, not saved"), ends: 0)
         parking.hold(parked, key: family.ref, owner: session)
         let access: (NodeRef, ParkedEdit<Work, String>) -> EditAccess = { _, work in
             work.target.node.workspaceId == "family-area" ? .family(removed: true, write: nil) : .allowed
@@ -372,5 +391,11 @@ import Testing
         #expect(EditAccess.family(removed: false, write: nil) == .uncertain)
         #expect(EditAccess.family(removed: false, write: .keysChanged) == .uncertain)
         #expect(EditAccess.family(removed: false, write: .readOnly) == .viewOnly)
+        // A save on its way: a folder waiting for its new keys, or that didn't open, stops none that began before it did.
+        #expect(EditAccess.familyWhileSaving(removed: false, accepted: true, write: .keysChanged) == .allowed)
+        #expect(EditAccess.familyWhileSaving(removed: false, accepted: true, write: nil) == .allowed)
+        #expect(EditAccess.familyWhileSaving(removed: false, accepted: true, write: .readOnly) == .viewOnly)
+        #expect(EditAccess.familyWhileSaving(removed: false, accepted: false, write: nil) == .uncertain)
+        #expect(EditAccess.familyWhileSaving(removed: true, accepted: false, write: nil) == .lost)
     }
 }

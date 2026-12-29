@@ -199,6 +199,10 @@ public actor Vault {
      * listing): a share never refills one. This session's own, never another account's or session's.
      */
     var letGoWorkspaces: Set<String> = []
+    /* The process's, whichever vault found the end: an editor that waits out a lock comes back under the next one. */
+    public nonisolated var familyEnds: FamilyEnds { copySession.account.familyEnds }
+    /* Whether the family of this folder ended since `count` (`FamilyEnds.count`). */
+    public nonisolated func familyEnded(_ workspaceId: String, since count: Int) -> Bool { familyEnds.ended(workspaceId, of: session.userId, since: count) }
     /* How often this vault let go of each, whether or not the mirror took it: half of `FolderStanding`. */
     var letGoCounts: [String: Int] = [:]
     /* Rows this vault let go of with their workspace (a proof, a forget), for the screens to drop with their pictures. */

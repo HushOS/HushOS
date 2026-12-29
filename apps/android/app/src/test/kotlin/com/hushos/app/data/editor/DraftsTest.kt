@@ -148,9 +148,64 @@ class DraftsTest {
         val family = "2c2c2c2c-0000-4000-8000-000000000002"
         store().write(draft("family"), place.copy(workspaceId = family), key)
         store().write(draft("mine"), place, key)
-        store().removeWorkspace(place.userId, family, key)
+        assertTrue(store().removeWorkspace(place.userId, family, key))
         assertNull(store().read(place.copy(workspaceId = family), key).draft)
         assertEquals("mine", store().read(place, key).draft?.text)
+    }
+
+    /*
+     * The family ends between an editor's open and its write. Fails if the text or the picture is kept; if a folder that didn't end loses
+     * its write; or if somebody invited back into the same family can't keep a draft there again.
+     */
+    @Test
+    fun anEndVoidsWhatWasAskedBeforeItAndNothingAfter() {
+        val other = place.copy(workspaceId = "2c2c2c2c-0000-4000-8000-000000000002")
+        val asked = store().generation
+        assertTrue(store().removeWorkspace(place.userId.uppercase(), place.workspaceId.uppercase(), key))
+        assertFalse(store().write(draft("late"), place, key, asked))
+        assertFalse(store().writePicture(work, "late".toByteArray(), place, key, asked))
+        assertEquals(emptyList<File>(), files())
+        assertTrue(store().write(draft("its own"), other, key, asked))
+        val back = store().generation
+        assertTrue(store().write(draft("invited back"), place, key, back))
+        // Another folder's end since is nothing to it.
+        assertTrue(store().removeWorkspace(other.userId, other.workspaceId, key))
+        assertTrue(store().write(draft("and again"), place, key, back))
+        assertEquals("and again", store().read(place, key).draft?.text)
+    }
+
+    /*
+     * The phone can't look into the folder just now. Fails if what can't be seen is said to be absent, or to be gone, or a cap takes the
+     * picture whose record can't be seen beside it.
+     */
+    @Test
+    fun whatCantBeSeenIsNeverTakenForNothing() {
+        assertTrue(store().write(draft("mine"), place, key) && store().writePicture(work, "a".toByteArray(), place, key))
+        val theirs = records().first().parentFile!!
+        fun mode(mode: String) = Files.setPosixFilePermissions(theirs.toPath(), java.nio.file.attribute.PosixFilePermissions.fromString(mode))
+        for (unseen in listOf("---------", "rw-------")) {
+            mode(unseen)
+            try {
+                assertEquals(DraftLookup.Unavailable, store().read(place, key))
+                assertEquals(PictureLookup.Unavailable, store().readPicture(place, key))
+                assertFalse(store().removePicture(place, key))
+                assertFalse(store().removeWorkspace(place.userId, place.workspaceId, key))
+            } finally { mode("rwx------") }
+        }
+        assertEquals("mine", store().read(place, key).draft?.text)
+        assertTrue(store().readPicture(place, key) is PictureLookup.Found)
+    }
+
+    /* The disk refuses. Fails if the end is taken for done: its record would go, and the draft stay for good. */
+    @Test
+    fun anEndThatCouldntTakeThemSaysSo() {
+        store().write(draft("mine"), place, key)
+        val theirs = records().first().parentFile!!
+        assertTrue(theirs.setWritable(false))
+        try { assertFalse(store().removeWorkspace(place.userId, place.workspaceId, key)) } finally { theirs.setWritable(true) }
+        assertEquals("mine", store().read(place, key).draft?.text)
+        assertTrue(store().removeWorkspace(place.userId, place.workspaceId, key))
+        assertEquals(0, store().count)
     }
 
     @Test
@@ -287,7 +342,7 @@ class DraftsTest {
     @Test
     fun noPictureStaysPastAWipeItsAgeItsFamilyOrTheCaps() {
         val a = "a".toByteArray()
-        assertFalse(store().writePicture(work, a, place, key, asked = store().generation + 1))
+        assertFalse(store().writePicture(work, a, place, key, asked = store().generation.also { DraftStore.deleteAll(folder.parentFile!!) }))
         assertEquals(emptyList<File>(), files())
         store().writePicture(work, a, place, key)
         assertNull(store(now + draftLimits().maxAgeMs.toLong() + 1).found())

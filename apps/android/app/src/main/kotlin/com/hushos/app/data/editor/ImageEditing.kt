@@ -490,15 +490,8 @@ object ImageSave {
      */
     fun version(bytes: ByteArray, thumbnail: ByteArray?, mime: String, file: Opened, folder: Opened, startedFrom: String?,
                 start: TextSave.Start, stillOn: () -> Boolean = { true }, pause: (Int) -> Unit = { Thread.sleep(250L * it) },
-                session: EditSessionSave? = null): TextSaved {
-        if (!stillOn()) throw TextEditing.SessionEnded()
-        val run = start.run(listOf(file), listOf(PlannedResult.Known(bytes.size.toULong(), thumbnail != null)))
-        if (!stillOn()) {
-            TextSave.end(run, pause = pause)
-            throw TextEditing.SessionEnded()
-        }
-        // Its completion asks the session too: an edit whose editor went while its bytes went up never lands.
-        run.holdTo(stillOn)
+                session: EditSessionSave? = null, confirmed: () -> Boolean = { true }): TextSaved {
+        val run = TextSave.begun(stillOn, confirmed, pause) { start.run(listOf(file), listOf(PlannedResult.Known(bytes.size.toULong(), thumbnail != null))) }
         val saved = run.version(bytes, file, folder, startedFrom, SaveSources.OwnWriting, mime, thumbnail, editSession = session)
         TextSave.end(run, pause = pause)
         return when (saved) {
@@ -515,16 +508,10 @@ object ImageSave {
      * untouched. One that lands after the editor went is removed by the run's clean-up: nothing stays of a save stopped.
      */
     fun newFile(bytes: ByteArray, thumbnail: ByteArray?, name: String, mime: String, folder: Opened, sources: SaveSources,
-                start: TextSave.Start, stillOn: () -> Boolean = { true }, pause: (Int) -> Unit = { Thread.sleep(250L * it) }): TextCopy {
-        if (!stillOn()) throw TextEditing.SessionEnded()
-        val run = start.run(listOf(folder), listOf(PlannedResult.Known(bytes.size.toULong(), thumbnail != null)))
-        if (!stillOn()) {
-            TextSave.end(run, pause = pause)
-            throw TextEditing.SessionEnded()
-        }
+                start: TextSave.Start, stillOn: () -> Boolean = { true }, pause: (Int) -> Unit = { Thread.sleep(250L * it) }, confirmed: () -> Boolean = { true }): TextCopy {
+        val run = TextSave.begun(stillOn, confirmed, pause) { start.run(listOf(folder), listOf(PlannedResult.Known(bytes.size.toULong(), thumbnail != null))) }
         val minted = java.util.concurrent.atomic.AtomicReference<String?>(null)
         try {
-            run.holdTo(stillOn)
             val made = run.file(bytes, name, mime, sources, thumbnail, folder, minted)
             if (!stillOn()) throw StoppedAfterLanding()
             TextSave.end(run, pause = pause)
@@ -541,10 +528,10 @@ object ImageSave {
      */
     fun replaceAndPurge(bytes: ByteArray, thumbnail: ByteArray?, mime: String, file: Opened, folder: Opened, startedFrom: String?,
                         start: TextSave.Start, versions: ImageVersions, stillOn: () -> Boolean = { true },
-                        pause: (Int) -> Unit = { Thread.sleep(250L * it) }, session: EditSessionSave? = null): ImageSaved {
-        val saved = version(bytes, thumbnail, mime, file, folder, startedFrom, start, stillOn, pause, session)
+                        pause: (Int) -> Unit = { Thread.sleep(250L * it) }, session: EditSessionSave? = null, confirmed: () -> Boolean = { true }): ImageSaved {
+        val saved = version(bytes, thumbnail, mime, file, folder, startedFrom, start, stillOn, pause, session, confirmed)
         if (saved !is TextSaved.Saved) return ImageSaved(saved)
-        return ImageSaved(saved, purgeEarlier(saved.versionId, versions, stillOn))
+        return ImageSaved(saved, purgeEarlier(saved.versionId, versions) { stillOn() && confirmed() })
     }
 
     /*

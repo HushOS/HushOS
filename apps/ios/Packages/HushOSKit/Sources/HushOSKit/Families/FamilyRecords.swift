@@ -84,10 +84,11 @@ public struct FamilyRecords: Sendable {
     /*
      * Writes `row` unless a record at a later roster version is stored, comparing under the
      * lock. False when it kept the later one; throws when the lock or the write failed, since a
-     * record that may not be on disk must not be followed by a settings pin.
+     * record that may not be on disk must not be followed by a settings pin. Never over an end that isn't finished, nor against
+     * `standing`: both are asked first, under the lock a wipe's delete takes too, and `Ended` is thrown.
      */
     @discardableResult
-    public func put(userId: String, groupId: String, _ row: Row) throws -> Bool {
+    public func put(userId: String, groupId: String, _ row: Row, standing: () -> Bool = { true }) throws -> Bool {
         guard let url = file(userId, groupId) else { throw RecordsError.busy }
         // Out of backups like the rest of `local`, made again if a sign-out removed it.
         Unbacked.folder(folder)
@@ -95,11 +96,12 @@ public struct FamilyRecords: Sendable {
         // An ended session writes nothing: the record there now may be the next session's.
         guard whileOpen({
             FileLock.withLock(lockPath, activity: activity) {
-                if let stored = read(userId: userId, groupId: groupId), stored.rosterVersion > row.rosterVersion {
-                    outcome = .success(false)
-                    return
-                }
                 do {
+                    guard try endLeft(userId, groupId) == nil, standing() else { throw Ended() }
+                    if let stored = read(userId: userId, groupId: groupId), stored.rosterVersion > row.rosterVersion {
+                        outcome = .success(false)
+                        return
+                    }
                     try JSONEncoder().encode(row).write(to: url, options: .atomic)
                     outcome = .success(true)
                 } catch {
@@ -137,14 +139,92 @@ public struct FamilyRecords: Sendable {
         case joins, holds
     }
 
-    private func file(_ userId: String, _ groupId: String, _ kept: Kept) -> URL? {
+    private func file(_ userId: String, _ groupId: String, _ kept: Kept) -> URL? { file(userId, groupId, kept.rawValue) }
+
+    private func file(_ userId: String, _ groupId: String, _ suffix: String) -> URL? {
         guard Self.valid(userId.lowercased()), Self.valid(groupId) else { return nil }
-        return folder.appendingPathComponent("\(userId.lowercased())_\(groupId).\(kept.rawValue)")
+        return folder.appendingPathComponent("\(userId.lowercased())_\(groupId).\(suffix)")
     }
 
     public func read(_ kept: Kept, userId: String, groupId: String) -> String? {
         guard let url = file(userId, groupId, kept), let data = try? Data(contentsOf: url) else { return nil }
         return String(data: data, encoding: .utf8).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /*
+     * The family ended, and what is unsaved in these folders isn't deleted yet (`FamilySync.end`): noted beside the record, folder ids
+     * in the clear as the record's. Only where the phone won't write that, the process holds it, for as long as the session lasts.
+     * Nil when there is none. Throws when the phone can't say, which is no proof that there is none, and once the session ended.
+     */
+    func end(userId: String, groupId: String) throws -> [String]? {
+        guard let left = try whileOpen({ Result { try endLeft(userId, groupId) } }) else { throw RecordsError.busy }
+        return try left.get()
+    }
+
+    /* `end`, under the locks its caller holds. */
+    private func endLeft(_ userId: String, _ groupId: String) throws -> [String]? {
+        guard let url = file(userId, groupId, "end") else { return nil }
+        let held = stillHeld(url, userId, groupId)?.workspaces
+        if try DraftStore.missing(url) { return held }
+        guard let data = try? Data(contentsOf: url) else { throw RecordsError.busy }
+        return Set((held ?? []) + String(decoding: data, as: UTF8.self).split(separator: " ").map(String.init)).sorted()
+    }
+
+    /* An end only this process remembers, and the family's record as it was then. */
+    struct EndLeft {
+        let workspaces: [String]
+        let record: Written?
+    }
+
+    /* One writing of a file: each puts a new one in its place. */
+    struct Written: Equatable {
+        let file: Int?
+        let at: Date?
+    }
+
+    private func recordWritten(_ userId: String, _ groupId: String) -> Written? {
+        guard let path = file(userId, groupId)?.path, let now = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
+        return Written(file: now[.systemFileNumber] as? Int, at: now[.modificationDate] as? Date)
+    }
+
+    /*
+     * What the process holds of an end, under the copies' lock. Nothing once the record was written since: this process writes none over
+     * an end it holds, so another one accepted the family, and what is unsaved in it now may be newer than the end. Whether that one
+     * finished it, or what the record was, may not be known: in doubt nothing is deleted.
+     */
+    private func stillHeld(_ note: URL, _ userId: String, _ groupId: String) -> EndLeft? {
+        guard let account = session?.account, let held = account.endsLeft[note.path] else { return nil }
+        guard let now = recordWritten(userId, groupId), now != held.record else { return held }
+        account.endsLeft[note.path] = nil
+        return nil
+    }
+
+    /*
+     * Held by the process only while the phone won't write it, and written with the next try to finish it: another process that finishes
+     * the end deletes the note, and could tell nobody else. Nothing for an ended session: its own next check finds the end.
+     */
+    func noteEnd(userId: String, groupId: String, _ workspaces: [String]) {
+        guard let url = file(userId, groupId, "end") else { return }
+        Unbacked.folder(folder)
+        _ = whileOpen {
+            var written = false
+            FileLock.withLock(lockPath, activity: activity) {
+                written = (try? Data(workspaces.joined(separator: " ").utf8).write(to: url, options: .atomic)) != nil
+            }
+            let record = if let before = stillHeld(url, userId, groupId) { before.record } else { recordWritten(userId, groupId) }
+            session?.account.endsLeft[url.path] = written ? nil : EndLeft(workspaces: workspaces, record: record)
+        }
+    }
+
+    /* The end is finished: nothing remembers it any more. False when its note is still there, or the phone can't say. */
+    func endFinished(userId: String, groupId: String) -> Bool {
+        guard let url = file(userId, groupId, "end") else { return true }
+        return whileOpen {
+            if !FileLock.withLock(lockPath, activity: activity, { try? FileManager.default.removeItem(at: url) }) { try? FileManager.default.removeItem(at: url) }
+            guard (try? DraftStore.missing(url)) == true else { return false }
+            session?.account.endsLeft[url.path] = nil
+            return true
+        } ?? false
     }
 
     /* Throws when the lock or the write failed: a joins record that may not be on disk must not be followed by its acceptance. */
@@ -180,6 +260,9 @@ public struct FamilyRecords: Sendable {
             }
         }
     }
+
+    /* The family's end was found while a check asked, or isn't finished: an older answer is not kept. */
+    struct Ended: Error {}
 
     enum RecordsError: Error, LocalizedError {
         case busy

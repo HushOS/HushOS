@@ -713,13 +713,14 @@ public enum ImageSave {
      */
     public static func version(_ edited: ImageEditing.Edited, of file: Opened, in folder: Opened, startedFrom: String?,
                                start: TextSave.Start, session: EditSessionSave? = nil,
-                               stillOn: @Sendable () async -> Bool = { true }) async throws -> TextSaved {
+                               stillOn: @escaping @Sendable () async -> Bool = { true }) async throws -> TextSaved {
         guard await stillOn() else { throw TextEditing.SessionEnded() }
         let run = try await start([file], [.known(size: UInt64(edited.bytes.count), thumbnail: edited.thumbnail != nil)])
         guard await stillOn() else {
             await TextSave.end(run)
             throw TextEditing.SessionEnded()
         }
+        run.hold(to: stillOn)
         let saved: VersionSaved
         do {
             saved = try await run.version(edited.bytes, of: file, in: folder, startedFrom: startedFrom, sources: .ownWriting,
@@ -738,13 +739,14 @@ public enum ImageSave {
 
     /* A new file beside `file` named `name` (the next free one there), signed as its source (`sources`). */
     public static func file(_ edited: ImageEditing.Edited, named name: String, in folder: Opened, sources: SaveSources,
-                            start: TextSave.Start, stillOn: @Sendable () async -> Bool = { true }) async throws -> TextCopy {
+                            start: TextSave.Start, stillOn: @escaping @Sendable () async -> Bool = { true }) async throws -> TextCopy {
         guard await stillOn() else { throw TextEditing.SessionEnded() }
         let run = try await start([folder], [.known(size: UInt64(edited.bytes.count), thumbnail: edited.thumbnail != nil)])
         guard await stillOn() else {
             await TextSave.end(run)
             throw TextEditing.SessionEnded()
         }
+        run.hold(to: stillOn)
         let minted = MintedVersion()
         let made: Opened
         do {
@@ -790,7 +792,7 @@ public enum ImageSave {
     public static func replace(_ render: @Sendable () async throws -> RenderedEdit, of file: Opened, in folder: Opened, startedFrom: String?,
                                start: TextSave.Start, session: EditSessionSave? = nil,
                                confirm: @Sendable () async -> Bool, history: History,
-                               stillOn: @Sendable () async -> Bool = { true }) async throws -> (saved: TextSaved, purge: ImagePurge?) {
+                               stillOn: @escaping @Sendable () async -> Bool = { true }) async throws -> (saved: TextSaved, purge: ImagePurge?) {
         guard await confirm() else { throw CancellationError() }
         let rendered = try await render()
         defer { rendered.release() }

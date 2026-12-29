@@ -100,13 +100,14 @@ import Foundation
 
 /*
  * An editor open as the app locked, for the unlock. `offered`: a draft was offered and not answered. `grant`: the share it was edited
- * through, which nothing tells any more once that share only shows the file.
+ * through, which nothing tells any more once that share only shows the file. `ends`: how many families had ended when it opened
+ * (`FamilyEnds.count`), which goes on counting over the lock.
  */
 public struct KeptEditor: Equatable, Sendable {
-    public let ref: NodeRef, image: Bool, unsaved: Bool, offered: Bool, grant: String?
+    public let ref: NodeRef, image: Bool, unsaved: Bool, offered: Bool, grant: String?, ends: Int
 
-    public init(ref: NodeRef, image: Bool, unsaved: Bool, offered: Bool, grant: String?) {
-        (self.ref, self.image, self.unsaved, self.offered, self.grant) = (ref, image, unsaved, offered, grant)
+    public init(ref: NodeRef, image: Bool, unsaved: Bool, offered: Bool, grant: String?, ends: Int) {
+        (self.ref, self.image, self.unsaved, self.offered, self.grant, self.ends) = (ref, image, unsaved, offered, grant, ends)
     }
 
     /* What the image editor of `ref` takes from `waiting`, once: what it took is still its own (`earlier`) at the next try, where a read failed. */
@@ -114,6 +115,20 @@ public struct KeptEditor: Equatable, Sendable {
         guard let at = waiting, at.image, at.ref == ref else { return earlier }
         waiting = nil
         return at
+    }
+
+    /*
+     * An image editor went before its picture was open. Its screen was only torn down: it waits as `waiting`, to be presented
+     * again; not once its family ended (`ended`).
+     */
+    public static func left(_ waiting: inout KeptEditor?, _ taken: KeptEditor?, ended: (KeptEditor) -> Bool) {
+        waiting = taken ?? waiting
+        follow(&waiting, ended: ended)
+    }
+
+    /* A family ended with an editor of one of its files still to be opened again: what it had unsaved went with the family. */
+    public static func follow(_ waiting: inout KeptEditor?, ended: (KeptEditor) -> Bool) {
+        if let at = waiting, ended(at) { waiting = nil }
     }
 }
 
@@ -132,12 +147,15 @@ public struct KeptEditor: Equatable, Sendable {
     public private(set) var target: Opened
     /* The share that lets this person edit `target` (its id), taken as the editor took the file up; nil for their own file or a family's. */
     public private(set) var grant: String?
+    /* How many families had ended when the editor opened (`FamilyEnds.count`): one of its file's since closes it, whatever holds now. */
+    public let ends: Int
     public private(set) var state: State?
     public private(set) var reloadFrom: Opened?
 
-    public init(file: Opened, box: Box, grant: String? = nil) {
+    public init(file: Opened, box: Box, grant: String? = nil, ends: Int) {
         self.file = file
         self.box = box
+        self.ends = ends
         self.target = file
         self.grant = grant
     }
@@ -246,5 +264,15 @@ public enum EditAccess: Sendable, Equatable {
         case .readOnly?: return .viewOnly
         case .keysChanged?, nil: return .uncertain
         }
+    }
+
+    /*
+     * The same for a save on its way, asked again before its bytes go and before the version is made. `accepted`: the family's last
+     * check. A folder that waits for its new keys stops no save that began before it did: the save waits them out itself.
+     */
+    public static func familyWhileSaving(removed: Bool, accepted: Bool, write: AreaWrite?) -> EditAccess {
+        if removed { return .lost }
+        guard accepted else { return .uncertain }
+        return write == .readOnly ? .viewOnly : .allowed
     }
 }

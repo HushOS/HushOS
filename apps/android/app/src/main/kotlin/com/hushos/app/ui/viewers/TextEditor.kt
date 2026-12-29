@@ -16,6 +16,7 @@ import android.widget.TextView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -124,6 +125,7 @@ object EditorWords {
     const val SAVING = "Saving"
     const val SAVED = "Saved"
     fun savedCopy(name: String) = "Saved as “$name”"
+    const val ACCESS_UNSURE = "Your access couldn’t be checked, so you can’t save yet."
     const val SAVE_FAILED = "This couldn’t be saved. Try again."
 
     /* What went wrong with a save. A run's "nothing was kept" speaks of files it made; here the work is still in the editor. */
@@ -191,7 +193,11 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                private val refused: (com.hushos.app.data.drive.Shared.Session?) -> Unit = {},
                private val drafts: DraftStore = DraftStore.of(context),
                /* Opened again after the app lock: what was unsaved comes back without a question. */
-               private var resumed: Boolean = false) {
+               private var resumed: Boolean = false,
+               /* Whether a save of the file may go (FamiliesModel.saves): asked as it starts, before its bytes go and before the version is made. */
+               private val saves: (Opened) -> () -> Boolean = { { true } },
+               /* How many families had ended when it was opened (FamilyEnds.count): one of its file's since closes it, whatever holds now. */
+               val ends: Long = com.hushos.app.data.families.FamilyEnds.count.value) {
     /* The account session this editor opened under: a 401 ends it only while it is still the one in use (refused). */
     private val signedIn = com.hushos.app.data.drive.Shared.session(context)
 
@@ -263,7 +269,17 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
     private var folderGone by mutableStateOf(false)
     /* Why the file can't be changed where it is, by what the server listed last; null `may` leaves it as it was (it can't be told now). */
     var unchangeable by mutableStateOf<String?>(null); private set
-    fun mayChange(may: Boolean?, why: String?) { if (may != null) unchangeable = why.takeIf { !may } }
+    fun mayChange(may: Boolean?, why: String?, unsure: Boolean = false, said: Boolean = unsure) {
+        if (may != null) unchangeable = why.takeIf { !may }
+        this.unsure = unsure
+        unsureSaid = said
+    }
+    /* Its family couldn't be checked, was refused, or isn't checked yet: Save is off; the changes stay. */
+    var unsure by mutableStateOf(false); private set
+    /* A notice says why, with Try again: not while the first check is only on its way. */
+    private var unsureSaid by mutableStateOf(false)
+    val saysUnsure: Boolean get() = !savable && unsureSaid
+    val savable: Boolean get() = !unsure || toMine
     /* The text, edited in place by the EditText: never copied per keystroke, never put in a Bundle. */
     val buffer = SpannableStringBuilder()
     var edited by mutableStateOf(false); private set
@@ -420,6 +436,8 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
     var draftNotKept by mutableStateOf(false); private set
     /* A draft was looked for: once, at the first open that reached the text (never after Open theirs). */
     private var draftAsked = false
+    /* The drafts' generation as this editor opened: after a wipe since, or its family's end, nothing of it is kept. */
+    private val asked = drafts.generation
     /* The write turn waiting to run; draft writes and removals run one at a time, in the order asked. */
     private var draftTurn: Job? = null
     private val draftLane = Dispatchers.IO.limitedParallelism(1)
@@ -694,6 +712,8 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         if (onTopOf == null && !changed()) return
         // The session it starts in: the vault the editor opened with and its journal, never a replacement's.
         val token = session.take() ?: return
+        val confirmed = saves(target)
+        if (!confirmed()) { failure = null; return }
         val vault = token.owner
         // The text as it is now, taken here; written out in the file's format off the main thread.
         val text = buffer.toString()
@@ -720,7 +740,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                     val listed = found?.second
                     bytes to (if (listed == null) TextSaved.Stale(null)
                     else TextSave.version(bytes, listed, found.first, from, TextSave.runs(writer, SaveRunJournal.of(context)),
-                        stillOn = { session.live(token) }, session = send))
+                        stillOn = { session.live(token) }, session = send, confirmed = confirmed))
                 }
             }
             if (sessionRefused(result.exceptionOrNull())) {
@@ -755,7 +775,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                         saved(done.item.node.parentId)
                     }
                 }
-            }.onFailure { failure = failureWords(it) }
+            }.onFailure { failure = if (confirmed()) failureWords(it) else null }
             settledSave(result.getOrNull()?.second is TextSaved.Saved)
         }
     }
@@ -763,13 +783,16 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
     fun saveCopy() {
         if (saving) return
         val token = session.take() ?: return
+        val mine = toMine
+        // Into the person's own files nothing of the family is asked.
+        val confirmed = if (mine) ({ true }) else saves(target)
+        if (!confirmed()) { failure = null; return }
         val vault = token.owner
         val text = buffer.toString()
         val state = saveState ?: return
         val dialect = table?.dialect
         val file = target
         val from = source
-        val mine = toMine
         saving = true
         underWay.began(over = false)
         failure = null
@@ -787,7 +810,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                     gone = folder == null
                     if (folder == null) null else bytes to TextSave.copy(bytes, file, folder, writer.copySources(from, named = file, contentKnown = sourceKnown), TextSave.runs(writer, SaveRunJournal.of(context)),
                         // In full, as the row opened is: the next copy may be signed as this one.
-                        stillOn = { session.live(token) }).let { made -> made.copy(file = listOf(made.file).whole().single()) }
+                        stillOn = { session.live(token) }, confirmed = confirmed).let { made -> made.copy(file = listOf(made.file).whole().single()) }
                 }
             }
             if (sessionRefused(result.exceptionOrNull())) {
@@ -825,7 +848,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 flushDraft()
                 status = EditorWords.savedCopy(made.file.name)
                 saved(made.file.node.parentId)
-            }.onFailure { failure = failureWords(it) }
+            }.onFailure { failure = if (confirmed()) failureWords(it) else null }
             settledSave(result.getOrNull() != null)
         }
     }
@@ -877,7 +900,6 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
             DraftRules.Step.WRITE -> {
                 val draft = drafted() ?: return
                 // Asked now: a sign-out's wipe before it lands keeps nothing of it.
-                val asked = drafts.generation
                 inOrder {
                     val written = withContext(draftLane) { vault.writeDraft(drafts, draft, file, asked) }
                     draftNotKept = !written
@@ -956,7 +978,6 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         if (puttingAway) return false
         puttingAway = true
         val file = target
-        val asked = drafts.generation
         inOrder {
             val written = try { withContext(draftLane) { vault.writeDraft(drafts, draft, file, asked) } } finally { puttingAway = false }
             draftNotKept = !written
@@ -1082,7 +1103,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
  * on the phone. Save in the bar; Back and Close ask first when there are changes.
  */
 @Composable
-fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Opened) -> Unit = {}) {
+fun TextEditorScreen(edit: TextEdit, close: () -> Unit, checkAgain: () -> Unit = {}, marks: @Composable (Opened) -> Unit = {}) {
     val alpine = Alpine.colors
     // Source and preview side by side when the window is wide (Adaptive.kt editorSideBySide), the switch when narrow.
     val (widthDp, heightDp) = windowDp()
@@ -1144,7 +1165,7 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Open
                     DestinationBar(edit.marked.name, onBack = tryClose) {
                         if (edit.phase == TextEdit.Phase.Editing) {
                             if (edit.saving) CircularProgressIndicator(Modifier.padding(horizontal = AlpineSpace.S4).size(22.dp), color = alpine.primary, strokeWidth = 2.5.dp)
-                            else TextButton(enabled = edit.edited, onClick = { if (edit.toMine) edit.saveCopy() else edit.save() }) {
+                            else TextButton(enabled = edit.edited && edit.savable, onClick = { if (edit.toMine) edit.saveCopy() else edit.save() }) {
                                 Text(if (edit.toMine) EditorWords.TO_MINE else EditorWords.SAVE)
                             }
                         }
@@ -1196,7 +1217,6 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Open
                     TextEdit.Phase.Editing -> {
                         val line = if (edit.closing) EditorWords.FINISHING else edit.failure ?: edit.status.takeIf { !edit.edited }
                         line?.let { Note(it, failed = !edit.closing && edit.failure != null) }
-                        edit.unchangeable?.let { Note(it) }
                         if (edit.previewTooLong && !side) Note(EditorWords.PREVIEW_TOO_LONG)
                         if (edit.table != null && !edit.tableShowable) Note(TableEditing.TOO_LARGE)
                         // A table that keeps its breaks writes each one as it was: nothing is rewritten.
@@ -1204,7 +1224,7 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Open
                         if (edit.draftNotKept) Note(EditorWords.DRAFT_NOT_KEPT)
                         val tableShown = edit.showTable && edit.tableShowable
                         // The EditText stays while the preview or the table shows (out of sight, focus and TalkBack): it holds the text.
-                        Box(Modifier.fillMaxSize()) {
+                        Box(Modifier.fillMaxWidth().weight(1f)) {
                             SourceAndPreview(side) {
                                 PlainText(text = null, buffer = edit.buffer, onEdit = edit::textTyped, scroll = scroll, hidden = (edit.previewing && !side) || tableShown)
                                 if (side || edit.previewing) MarkdownPreview(edit.preview, listState, divided = side, unavailable = edit.previewTooLong)
@@ -1214,6 +1234,8 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Open
                             if (tableShown && doc != null && format != null) TableGrid(doc, edit.tableRevision, editable = edit.offer == null && !edit.saving, format = format,
                                 cellEdit = edit.cellEdit, onCellEdit = { edit.cellEdit = it }, onEdit = edit::tableEdit, onRefused = edit::moveRefused)
                         }
+                        // Under the text: it comes by itself, and above it the text would move under a finger.
+                        edit.unchangeable?.let { Note(it) } ?: if (edit.saysUnsure) AccessUnsure(checkAgain) else Unit
                     }
                 }
             }
@@ -1285,6 +1307,16 @@ fun EditorMarks(model: DriveViewModel, state: DriveState, row: Opened, contentUn
     Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2)) {
         UnverifiedMark(model, state, row, contentUnknown)
         line?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted) }
+    }
+}
+
+/* Saves are off while the file's family isn't accepted: said once, with Try again. Both editors'. */
+@Composable
+internal fun AccessUnsure(checkAgain: () -> Unit) {
+    val alpine = Alpine.colors
+    Row(Modifier.fillMaxWidth().background(alpine.surface).padding(start = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
+        Text(EditorWords.ACCESS_UNSURE, Modifier.weight(1f).padding(vertical = AlpineSpace.S2), style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
+        TextButton(onClick = checkAgain) { Text(EditorWords.TRY_AGAIN) }
     }
 }
 

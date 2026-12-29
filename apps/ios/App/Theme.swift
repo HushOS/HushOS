@@ -286,6 +286,16 @@ struct EmptyStateView<Actions: View>: View {
     }
 }
 
+extension View {
+    /* Scrolls where it doesn't fit (large text), rather than cut its line; centred as it is where it does. */
+    func scrollsWhenTall() -> some View {
+        ViewThatFits(in: .vertical) {
+            self
+            ScrollView { self }
+        }
+    }
+}
+
 extension EmptyStateView where Actions == EmptyView {
     init(title: String, message: String? = nil) {
         self.init(title: title, message: message) { EmptyView() }
@@ -346,7 +356,7 @@ struct SecondaryCapsuleStyle: ButtonStyle {
     }
 }
 
-private extension View {
+extension View {
     /* As tall as its text asks for: large text never touches the capsule's edge, one line or two. `height` is the least. */
     func capsuleLabel(_ height: CGFloat) -> some View {
         font(.body.weight(.semibold)).multilineTextAlignment(.center)

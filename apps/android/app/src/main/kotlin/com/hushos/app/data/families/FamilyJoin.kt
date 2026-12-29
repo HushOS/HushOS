@@ -108,6 +108,8 @@ data class InvitationNotice(val note: Note?, val canAccept: Boolean) {
  */
 fun FamilySync.joinStatus(groupId: String): JoinOutcome {
     if (!FamilyRecords.valid(groupId)) throw FamilyFailure("Please try again.")
+    // First of all: it needs no answer from the server, and what follows does.
+    exclusive(groupId) { finishEnd(groupId) }
     val summary = list().firstOrNull { it.id == groupId && it.state == "active" } ?: return JoinOutcome.Waiting
     vault.prepareLedger()
     // Kept before acceptance: a relaunch finishes from it.
@@ -129,7 +131,11 @@ private fun FamilySync.firstUse(groupId: String, served: ServedChain): JoinOutco
             is FirstUseJoin.RecordUnreadable -> dropRecord(groupId)
             // Active on route 2 but not on the member list it serves yet: still waiting.
             is FirstUseJoin.NotAdmitted -> return JoinOutcome.Waiting
-            is FirstUseJoin.Fork -> return JoinOutcome.Fork(FamilySync.fork(joined.of, joined.version, joined.sides))
+            is FirstUseJoin.Fork -> {
+                // A fork is the family's end wherever it is met.
+                refuse(groupId, fork = true)
+                return JoinOutcome.Fork(FamilySync.fork(joined.of, joined.version, joined.sides))
+            }
             is FirstUseJoin.Ready -> {
                 // Kept before acceptance: a relaunch between the two finishes from here, over the same served chain.
                 records.putJoins(userId, groupId, joined.matched.record())
@@ -146,6 +152,7 @@ private fun FamilySync.firstUse(groupId: String, served: ServedChain): JoinOutco
  * from a clean session. Null when the join goes on.
  */
 private fun FamilySync.finishedBefore(summary: GroupSummary): JoinOutcome? {
+    finishEnd(summary.id)
     if (records.read(userId, summary.id) == null) {
         if (!forgetInCore(summary.id)) throw FamilyFailure("The family could not be checked. Try again.")
         return null
@@ -205,7 +212,10 @@ private fun FamilySync.acceptJoin(groupId: String, first: ServedChain, matched: 
                 throw FamilyFailure("The family could not be checked. Try again.")
             }
             is JoinAcceptance.NotAdmitted -> return JoinOutcome.Waiting
-            is JoinAcceptance.Fork -> return JoinOutcome.Fork(FamilySync.fork(result.of, result.version, result.sides))
+            is JoinAcceptance.Fork -> {
+                refuse(groupId, fork = true)
+                return JoinOutcome.Fork(FamilySync.fork(result.of, result.version, result.sides))
+            }
             is JoinAcceptance.Accepted -> {
                 // Its folders held for the barrier before the guard is stored, as a sync's acceptance holds them: a guard
                 // that can't be stored keeps writes into them (a share mounted there) refused. Never a family folder by it.

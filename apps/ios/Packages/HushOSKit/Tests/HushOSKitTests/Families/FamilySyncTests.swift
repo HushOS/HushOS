@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import HushOSCore
+import os
 import Synchronization
 import Testing
 @testable import HushOSKit
@@ -142,6 +143,11 @@ extension OnFakeDrive {
             server.heldRelease.signal()
             try await goes.value
             #expect(phone.vault.areaLedger.isArea(workspaceId: family.workspaceId) && said.withLock { $0 } == 0)
+
+            // A pass that is over as it asks for the list: an open editor of the family goes on saving.
+            #expect(sync.lastCheckAccepted(id))
+            await #expect(throws: (any Error).self) { try await BackupTurn.$current.withValue(second) { _ = try await sync.list() } }
+            #expect(sync.lastCheckAccepted(id))
         }
 
         /*
@@ -448,6 +454,512 @@ extension OnFakeDrive {
             let area = try #require(view.areas.first)
             #expect(area.name == nil && !area.openable && area.write == .readOnly)
             #expect(server.selfGrant == nil)
+        }
+
+        private static let version = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+
+        /* What editors of `ref` had unsaved, to its picture and its text, kept as they keep it (`asked`: as they opened). Whether it was. */
+        @discardableResult
+        private func keep(_ family: FamilyFixture, _ phone: FamilyFixture.Phone, _ ref: NodeRef, asked: DraftGeneration? = nil) async throws -> Bool {
+            let asked = asked ?? phone.drafts.generation
+            let (key, place) = (try await phone.vault.unlockAccount(), DraftPlace(userId: family.member.userId, workspaceId: ref.workspaceId, nodeId: ref.nodeId))
+            let work = PictureWork(base: Self.version, source: Self.version, parent: nil, saved: ImageEdit([]), changes: ImageEdit([.rotate(turns: 1)]), known: [:], photo: "a.jpg", apart: false)
+            let typed = Draft(frame: DraftFrame(baseVersionId: Self.version, format: TextFormat(encoding: .utf8, lineEnding: .lf, mixed: false), savedAt: UInt64(Date().timeIntervalSince1970 * 1000)),
+                              text: "mine", selection: DraftSelection(from: 0, to: 0), sourceVersionId: Self.version)
+            let picture = phone.drafts.write(work, of: Data("picture".utf8), at: place, key: key, asked: asked)
+            let text = phone.drafts.write(typed, at: place, key: key, asked: asked)
+            #expect(picture == text)
+            return text
+        }
+
+        /* How much of it is on the phone: the picture's, the text's. */
+        private func held(_ phone: FamilyFixture.Phone, _ ref: NodeRef) async -> Int {
+            let picture = await phone.vault.holdsDraft(at: ref, picture: true, store: phone.drafts)
+            let text = await phone.vault.holdsDraft(at: ref, picture: false, store: phone.drafts)
+            return (picture ? 1 : 0) + (text ? 1 : 0)
+        }
+
+        /* What the screens do with an editor of `ref` opened when `opened` families had ended: one waiting to come back, one still loading, and an open one. */
+        @MainActor private func screens(_ vault: Vault, _ ref: NodeRef, opened: Int = 0) -> (waits: Bool, open: EditAccess) {
+            let at = KeptEditor(ref: ref, image: true, unsaved: true, offered: false, grant: nil, ends: opened)
+            let ended = { (editor: KeptEditor) in vault.familyEnded(editor.ref.workspaceId, since: editor.ends) }
+            var (waiting, loading) = (KeptEditor?.some(at), KeptEditor?.none)
+            KeptEditor.follow(&waiting, ended: ended)
+            KeptEditor.left(&loading, at, ended: ended)
+            return (waiting == at && loading == at, .family(removed: ended(at), write: nil))
+        }
+
+        /* Counts what a phone does, from whatever thread it does it on. */
+        private final class Tally: Sendable {
+            private let state = OSAllocatedUnfairLock(initialState: [String]())
+            func add(_ name: String) { state.withLock { $0.append(name) } }
+            var names: [String] { state.withLock { $0 } }
+        }
+
+        /*
+         * The server says not-member with no editor of the family open and nothing on the screens that names its files. Fails if what was
+         * unsaved in its folders stays, on the phone where nothing would delete it any more; if the account's own goes; if the screens
+         * aren't told; if an editor that was open writes it again; if one stays because they were let in again before the screens looked; or
+         * if somebody invited back can't edit there again.
+         */
+        @Test func aFamilysEndTakesWhatIsUnsavedInItsFolders() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let id = "5f0c1d2e-3a4b-4c5d-9e6f-7a8b9c0d1e2f"
+            let (theirs, own) = (NodeRef(workspaceId: family.workspaceId, nodeId: id), NodeRef(workspaceId: family.personal, nodeId: id))
+            let opened = phone.drafts.generation
+            for ref in [theirs, own] { #expect(try await keep(family, phone, ref)) }
+            let told = Tally()
+            phone.vault.familyEnds.listen { told.add("ended") }
+            server.notMember = true
+            #expect(await phone.sync.sync(family.summary) == .wiped)
+            #expect(await held(phone, theirs) == 0)
+            #expect(await held(phone, own) == 2)
+            #expect(told.names == ["ended"] && phone.vault.familyEnded(family.workspaceId.uppercased(), since: 0) && !phone.vault.familyEnded(family.personal, since: 0))
+            #expect(try await !keep(family, phone, theirs, asked: opened))
+            server.notMember = false
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted again"); return }
+            let (before, after) = (await screens(phone.vault, theirs), await screens(phone.vault, theirs, opened: phone.vault.familyEnds.count))
+            #expect(!before.waits && before.open == .lost)
+            #expect(after.waits && after.open == .uncertain)
+            #expect(try await keep(family, phone, theirs, asked: phone.drafts.generation))
+            #expect(await held(phone, theirs) == 2)
+        }
+
+        /*
+         * What a version before 2.0.0 left straight in the store, of a file this phone lists: known by the rows open in this process, or
+         * only by the change feed's on the disk. Fails if the family ends with it left, or if its rows are forgotten before it is looked for.
+         */
+        @Test(arguments: [true, false]) func aFamilysEndTakesWhatAnEarlierVersionKept(listed: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            server.lock.withLock { server.rotations.feedBySequence = true }
+            var phone = try await family.phone(server)
+            defer { phone.done() }
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
+            if !listed { await phone.vault.useMirror(try #require(Mirror(url: file)), page: 50) }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            if listed { _ = try await phone.vault.children(of: family.rootId) } else {
+                await phone.vault.buildCatalogue()
+                await phone.vault.indexFamilyAreas([family.workspaceId])
+                // As the app's next start finds it: nothing of the folder was opened yet.
+                phone = try await family.phone(server, records: phone.records, guards: phone.guards)
+                await phone.vault.useMirror(try #require(Mirror(url: file)), page: 50)
+            }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            try await keep(family, phone, ref)
+            let spot = try phone.drafts.spot(DraftPlace(userId: family.member.userId, workspaceId: ref.workspaceId, nodeId: ref.nodeId), key: try await phone.vault.unlockAccount())
+            let (from, slot) = (spot.now.deletingLastPathComponent(), spot.now.lastPathComponent)
+            for name in try FileManager.default.contentsOfDirectory(atPath: from.path) where name.hasPrefix(slot) {
+                try FileManager.default.moveItem(at: from.appendingPathComponent(name), to: phone.drafts.folder.appendingPathComponent(name))
+            }
+            #expect(await held(phone, ref) == 2)
+            server.notMember = true
+            #expect(await phone.sync.sync(family.summary) == .wiped)
+            #expect(await held(phone, ref) == 0)
+            #expect(phone.drafts.names().isEmpty)
+        }
+
+        enum Unsettled: CaseIterable { case tooMany, busy, noAnswer, signedOut, refusedList, unreadableRecord, brokenRecord }
+
+        /*
+         * The first check after the lock fails for now, the member list is refused, which may be this version's fault or the server's, or this
+         * phone's own record can't be read: the unsaved changes stay, an open editor only stops saving, and once the family is accepted they
+         * are still there. Fails if a check that settled nothing so much as asks for somebody's work to be deleted.
+         */
+        @Test(arguments: Unsettled.allCases) func aFamilyThatCantBeCheckedKeepsWhatIsUnsaved(_ answer: Unsettled) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let first = try await family.phone(server)
+            guard case .accepted = await first.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            first.done()
+            let phone = try await family.phone(server, records: first.records, guards: first.guards)
+            defer { phone.done() }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            try await keep(family, phone, ref)
+            let steps = Tally()
+            await phone.sync.stop { steps.add($0) }
+            let record = phone.records.folder.appendingPathComponent("\(family.member.userId.lowercased())_\(family.groupId).json")
+            #expect(FileManager.default.fileExists(atPath: record.path))
+            switch answer {
+            case .tooMany: (server.rostersFail, server.rostersFailStatus) = (true, 429)
+            case .busy: (server.rostersFail, server.rostersFailStatus) = (true, 503)
+            case .noAnswer: (server.rostersFail, server.rostersFailStatus) = (true, 0)
+            case .signedOut: server.unauthorized = true
+            case .refusedList: server.serve(chain: [family.r1, family.r3], ignoringAfter: true)
+            case .unreadableRecord:
+                try JSONEncoder().encode(FamilyRecords.Row(envelope: "AAAA", rosterVersion: 2, areas: [family.workspaceId], areasProven: true)).write(to: record)
+            case .brokenRecord: try Data("{".utf8).write(to: record)
+            }
+            let found = await phone.sync.syncRevised(family.summary)
+            let ofTheRecord = answer == .unreadableRecord || answer == .brokenRecord
+            if case .failed = found.state { #expect(found.cause != nil && found.cause != .removal) } else if !ofTheRecord { Issue.record("\(found.state)") }
+            #expect((found.cause == .refusal) == (answer == .refusedList) || ofTheRecord)
+            #expect(steps.names.isEmpty && !phone.vault.familyEnded(family.workspaceId, since: 0))
+            let shown = await screens(phone.vault, ref)
+            #expect(shown.waits && shown.open == .uncertain)
+            #expect(await held(phone, ref) == 2)
+            // A session that ended stays over: they sign in again.
+            if answer == .signedOut { return }
+            server.rostersFail = false
+            server.serve(chain: [family.r1, family.r2])
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted again"); return }
+            #expect(await held(phone, ref) == 2)
+        }
+
+        /*
+         * The family's first check after the lock finds a fork, before any screen knows which folders are its own; or the server says
+         * not-member and the wipe can't finish. Fails if the changes stay, to come back in a family that ended; or if a refused list
+         * later is taken for another end.
+         */
+        @Test(arguments: [true, false]) func aFamilyThatEndedTakesWhatIsUnsaved(fork: Bool) async throws {
+            let family = try FamilyFixture()
+            let writes = GuardSwitch()
+            let chain = fork ? [family.r1, family.r2, family.r3] : [family.r1, family.r2]
+            let server = family.server(chain: chain, pin: try family.pin(through: [family.r1, family.r2]))
+            var phone = try await family.phone(server, guards: familyGuards(family.member, writes: writes))
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            if fork {
+                phone = try await family.phone(server, records: phone.records, guards: phone.guards)
+                server.serve(chain: [family.r1, family.r2, family.r3Fork, family.r4Fork])
+            } else {
+                server.serve(chain: [family.r1, family.r2, family.r3])
+                writes.writable = false
+                server.notMember = true
+            }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            try await keep(family, phone, ref)
+            let found = await phone.sync.syncRevised(family.summary)
+            if fork { guard case .fork = found.state else { Issue.record("\(found.state)"); return } } else {
+                guard case .failed = found.state else { Issue.record("\(found.state)"); return }
+                #expect(found.cause == .removal && found.letsFilesGo)
+            }
+            let shown = await screens(phone.vault, ref)
+            #expect(!shown.waits && shown.open == .lost)
+            #expect(await held(phone, ref) == 0)
+            guard fork else { return }
+            let steps = Tally()
+            await phone.sync.stop { steps.add($0) }
+            await phone.sync.refuse(family.groupId)
+            #expect(steps.names.isEmpty)
+        }
+
+        /*
+         * HushOS is stopped before one step of a family's end, and starts again over the same disk. Fails if the family's record goes before
+         * what it names, so that nothing finds the rest any more: the next check has to finish the end.
+         */
+        @Test(arguments: ["end", "drafts"].map { ($0, true) } + ["end", "drafts", "note", "core", "folders", "kept", "calls", "record"].map { ($0, false) })
+        func aStopAnywhereInAnEndIsFinishedByTheNextCheck(at: String, fork: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2, family.r3], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            try await keep(family, phone, ref)
+            let (steps, userId) = (Tally(), family.member.userId)
+            await phone.sync.stop { name in
+                steps.add(name)
+                if name == at { await withUnsafeContinuation { (_: UnsafeContinuation<Void, Never>) in } }
+            }
+            if fork { server.serve(chain: [family.r1, family.r2, family.r3Fork, family.r4Fork]) } else { server.notMember = true }
+            Task { [sync = phone.sync, summary = family.summary] in _ = await sync.sync(summary) }
+            for _ in 0..<1000 where !steps.names.contains(at) { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(steps.names.contains(at))
+            #expect(phone.records.read(userId: userId, groupId: family.groupId) != nil)
+            #expect(await held(phone, ref) == (at == "end" || at == "drafts" ? 2 : 0))
+            let next = try await family.phone(server, records: phone.records, guards: phone.guards)
+            defer { next.done() }
+            let state = await next.sync.sync(family.summary)
+            if fork { guard case .fork = state else { Issue.record("\(state)"); return } } else { #expect(state == .wiped) }
+            #expect(await held(next, ref) == 0)
+            #expect(next.vault.familyEnded(family.workspaceId, since: 0))
+            #expect((next.records.read(userId: userId, groupId: family.groupId) != nil) == fork)
+        }
+
+        /*
+         * The disk refuses to let what is unsaved go, or HushOS is stopped before it did, and by the next check the person was let in again.
+         * Fails if the family opens with it still there; if nothing remembers it over a restart; or if what they write after it goes too.
+         */
+        @Test(arguments: [true, false]) func anEndIsFinishedThoughTheyWereLetInAgain(stopped: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            try await keep(family, phone, ref)
+            let folder = phone.drafts.folder.appendingPathComponent(try #require(phone.drafts.names().first)).deletingLastPathComponent().path
+            server.notMember = true
+            if stopped {
+                let steps = Tally()
+                await phone.sync.stop { name in
+                    steps.add(name)
+                    if name == "drafts" { await withUnsafeContinuation { (_: UnsafeContinuation<Void, Never>) in } }
+                }
+                Task { [sync = phone.sync, summary = family.summary] in _ = await sync.sync(summary) }
+                for _ in 0..<1000 where !steps.names.contains("drafts") { try await Task.sleep(for: .milliseconds(10)) }
+            }
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+            if !stopped { guard case .failed = await phone.sync.sync(family.summary) else { Issue.record("done"); return } }
+            server.notMember = false
+            let next = try await family.phone(server, records: phone.records, guards: phone.guards)
+            defer { next.done() }
+            guard case .failed = await next.sync.sync(family.summary) else { Issue.record("opened over what is left"); return }
+            #expect(await held(next, ref) == 2)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+            guard case .accepted = await next.sync.sync(family.summary) else { Issue.record("not accepted again"); return }
+            #expect(await held(next, ref) == 0)
+            #expect(try await keep(family, next, ref))
+            guard case .accepted = await next.sync.sync(family.summary) else { Issue.record("not accepted a third time"); return }
+            #expect(await held(next, ref) == 2)
+        }
+
+        /* Fails if a note of an unfinished end that can't be read just now counts as none: the family would open with what is unsaved still there. */
+        @Test func anUnfinishedEndThatCantBeReadIsNoAnswer() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            try await keep(family, phone, ref)
+            phone.records.noteEnd(userId: family.member.userId, groupId: family.groupId, [family.workspaceId])
+            let files = try FileManager.default.contentsOfDirectory(at: phone.records.folder, includingPropertiesForKeys: nil)
+            let note = try #require(files.first { $0.pathExtension == "end" }).path
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: note)
+            guard case .failed = await phone.sync.sync(family.summary) else { Issue.record("opened"); return }
+            #expect(await held(phone, ref) == 2)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: note)
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted again"); return }
+            #expect(await held(phone, ref) == 0 && !FileManager.default.fileExists(atPath: note))
+        }
+
+        /*
+         * The Files extension finds the family's end while this check waits for an answer the server gave before it. Fails if that answer is
+         * taken: the record it deleted would be back, and the family open.
+         */
+        @Test(arguments: [true, false]) func anAnswerOlderThanAnEndElsewhereIsAskedForAgain(letIn: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let (key, asks) = (try await phone.vault.unlockAccount(), Tally())
+            server.afterRosters = { [drafts = phone.drafts, records = phone.records, member = family.member.userId, area = family.workspaceId, group = family.groupId] in
+                #expect(DraftStore(folder: drafts.folder).removeWorkspace(area, userId: member, files: { [] }, key: key))
+                records.delete(userId: member, groupId: group)
+                if !letIn { server.notMember = true }
+            }
+            server.onRosters = { asks.add("rosters") }
+            let state = await phone.sync.sync(family.summary)
+            // Not-member is counted by what comes of it below: the stub gives that answer before it counts.
+            #expect(asks.names.count > 1 || !letIn)
+            if letIn { guard case .accepted = state else { Issue.record("\(state)"); return } } else { #expect(state == .wiped) }
+            #expect((phone.records.read(userId: family.member.userId, groupId: family.groupId) != nil) == letIn)
+        }
+
+        /*
+         * The Files extension finds the family's end while this check waits for its answer, and can't delete what is unsaved, or is stopped
+         * before it did; the server says they are in it again. Fails if the family opens over what is left, or if the next check takes what
+         * was written since.
+         */
+        @Test(arguments: [true, false]) func anEndLeftUnfinishedWhileACheckAsksIsFinishedFirst(stuck: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            try await keep(family, phone, ref)
+            let folder = phone.drafts.folder.appendingPathComponent(try #require(phone.drafts.names().first)).deletingLastPathComponent().path
+            server.afterRosters = { [records = phone.records, member = family.member.userId, area = family.workspaceId, group = family.groupId] in
+                records.noteEnd(userId: member, groupId: group, [area])
+                if stuck { try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder) }
+            }
+            let state = await phone.sync.sync(family.summary)
+            if stuck {
+                guard case .failed = state else { Issue.record("opened over what is left"); return }
+                #expect(await held(phone, ref) == 2)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+                guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted again"); return }
+            } else { guard case .accepted = state else { Issue.record("\(state)"); return } }
+            #expect(await held(phone, ref) == 0)
+            #expect(try await keep(family, phone, ref))
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted a third time"); return }
+            #expect(await held(phone, ref) == 2)
+        }
+
+        /*
+         * The phone deletes nothing of what is unsaved and won't write that it is still to go either, and by the next check they were let in
+         * again. Fails if the family opens over it while HushOS still runs, if it is never noted once the phone writes again, or if it is
+         * remembered into the next session, which would lose what is written there.
+         */
+        @Test(arguments: [false, true]) func anEndThePhoneCantNoteIsRememberedWhileHushOSRuns(signedOut: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let account = CopyEpoch()
+            let phone = try await family.phone(server, account: account)
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            try await keep(family, phone, ref)
+            let folder = phone.drafts.folder.appendingPathComponent(try #require(phone.drafts.names().first)).deletingLastPathComponent().path
+            func may(_ mode: Int, _ path: String) throws { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: path) }
+            func noted() throws -> Bool { try FileManager.default.contentsOfDirectory(atPath: phone.records.folder.path).contains { $0.hasSuffix(".end") } }
+            server.notMember = true
+            try may(0o500, folder)
+            try may(0o500, phone.records.folder.path)
+            guard case .failed = await phone.sync.sync(family.summary) else { Issue.record("done"); return }
+            try may(0o700, phone.records.folder.path)
+            #expect(try !noted())
+            server.notMember = false
+            // Locked, the session lasts: it is remembered over that.
+            TemporaryCopies.endAccount(account, locked: !signedOut)
+            if signedOut { try may(0o700, folder) }
+            let next = try await family.phone(server, records: phone.records, guards: phone.guards, account: account)
+            defer { next.done() }
+            if !signedOut {
+                guard case .failed = await next.sync.sync(family.summary) else { Issue.record("opened over what is left"); return }
+                #expect(try await held(next, ref) == 2 && noted())
+                try may(0o700, folder)
+            }
+            guard case .accepted = await next.sync.sync(family.summary) else { Issue.record("not accepted again"); return }
+            #expect(try await held(next, ref) == (signedOut ? 2 : 0) && !noted())
+        }
+
+        /*
+         * This process can't finish an end, whether the phone took its note or not. The Files extension does, and they are let in again and
+         * write there. Fails if this process still goes by the end it met: what they wrote since would go.
+         */
+        @Test(arguments: [true, false]) func anEndAnotherProcessFinishedTakesNothingNewer(noted: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            try await keep(family, phone, ref)
+            let folder = phone.drafts.folder.appendingPathComponent(try #require(phone.drafts.names().first)).deletingLastPathComponent().path
+            func may(_ mode: Int, _ path: String) throws { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: path) }
+            server.notMember = true
+            try may(0o500, folder)
+            if !noted { try may(0o500, phone.records.folder.path) }
+            guard case .failed = await phone.sync.sync(family.summary) else { Issue.record("done"); return }
+            try may(0o700, phone.records.folder.path)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: phone.records.folder.path).contains { $0.hasSuffix(".end") } == noted)
+            try may(0o700, folder)
+            let other = try await family.phone(server, records: phone.records, guards: phone.guards, account: CopyEpoch())
+            #expect(await other.sync.sync(family.summary) == .wiped)
+            server.notMember = false
+            guard case .accepted = await other.sync.sync(family.summary) else { Issue.record("not accepted there"); return }
+            #expect(await held(other, ref) == 0)
+            #expect(try await keep(family, other, ref))
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted here"); return }
+            #expect(await held(phone, ref) == 2)
+        }
+
+        /*
+         * Somebody signs out, or the app locks, once an end is finished and before the screens are told. Fails if whoever signs in next is
+         * told of it, or if an editor that waits to open again after the lock never hears.
+         */
+        @Test(arguments: [true, false]) func anEndIsToldToItsOwnSessionOnly(locked: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let account = CopyEpoch()
+            let phone = try await family.phone(server, account: account)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let steps = Tally()
+            await phone.sync.stop { name in
+                steps.add(name)
+                if name == "told" { TemporaryCopies.endAccount(account, locked: locked) }
+            }
+            server.notMember = true
+            _ = await phone.sync.sync(family.summary)
+            #expect(steps.names.contains("told") && phone.vault.familyEnded(family.workspaceId, since: 0) == locked)
+        }
+
+        /*
+         * An end isn't finished, HushOS starts again, and the server gives a check no answer for the account's keys, or the join screen none
+         * for the families. Fails if what is unsaved waits for that answer: deleting it needs none.
+         */
+        @Test(arguments: [false, true]) func anEndIsFinishedWithNoAnswer(joining: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            try await keep(family, phone, ref)
+            phone.records.noteEnd(userId: family.member.userId, groupId: family.groupId, [family.workspaceId])
+            let next = try await family.phone(server, records: phone.records, guards: phone.guards)
+            defer { next.done() }
+            await next.vault.forgetIdentity()
+            server.lock.withLock { if joining { server.groupsFail = true } else { server.identityAnswer = (503, ["message": "No."]) } }
+            if joining { await #expect(throws: (any Error).self) { _ = try await next.sync.joinStatus(family.groupId) } } else {
+                guard case .failed = await next.sync.sync(family.summary) else { Issue.record("answered"); return }
+            }
+            #expect(await held(next, ref) == 0 && next.vault.familyEnded(family.workspaceId, since: 0))
+        }
+
+        /*
+         * A save waits out a key change and has the family checked itself, which gets no answer: no screen shows that check. Fails if the
+         * save goes on by the acceptance before it, or if nobody hears that the family no longer stands.
+         */
+        @Test func aCheckASaveAskedForItselfCounts() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            func goes() -> Bool { EditAccess.familyWhileSaving(removed: false, accepted: phone.sync.lastCheckAccepted(family.groupId), write: .writable) == .allowed }
+            #expect(!goes())
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            #expect(goes())
+            let told = Tally()
+            phone.sync.standing.listen { told.add("moved") }
+            (server.rostersFail, server.rostersFailStatus) = (true, 503)
+            await phone.sync.recheck(family.workspaceId)
+            #expect(!goes() && told.names == ["moved"])
+            server.rostersFail = false
+            await phone.sync.recheck(family.workspaceId)
+            #expect(goes() && told.names.count == 2)
+        }
+
+        /*
+         * The list says accepted, not let in yet, and this phone has nothing of the family. The server still serves its member list, or gives
+         * no answer: it waits. Its not-member is an end. Fails if somebody turned down waits for good, or a busy server ends it.
+         */
+        @Test func somebodyTurnedDownWhileWaitingWaitsNoMore() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            let s = family.summary
+            let waiting = GroupSummary(id: s.id, kind: s.kind, name: s.name, roles: [], state: "accepted", rosterVersion: s.rosterVersion, groupKeyVersion: s.groupKeyVersion)
+            #expect(await phone.sync.sync(waiting) == .waiting)
+            for status in [429, 503, 0] {
+                (server.rostersFail, server.rostersFailStatus) = (true, status)
+                #expect(await phone.sync.sync(waiting) == .waiting)
+            }
+            server.rostersFail = false
+            server.notMember = true
+            #expect(await phone.sync.sync(waiting) == .wiped)
+        }
+
+        /* The same look answers that the session ended. Fails if the app never hears it, and goes on as signed in. */
+        @Test func aSessionThatEndedWhileWaitingIsHandedOn() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            let s = family.summary
+            let waiting = GroupSummary(id: s.id, kind: s.kind, name: s.name, roles: [], state: "accepted", rosterVersion: s.rosterVersion, groupKeyVersion: s.groupKeyVersion)
+            #expect(await phone.sync.sync(waiting) == .waiting)
+            #expect(await phone.sync.takeEnded() == nil)
+            server.unauthorized = true
+            _ = await phone.sync.sync(waiting)
+            #expect(await phone.sync.takeEnded().map { endsSession($0) } == true)
         }
 
         /* Only 404 `not-member` wipes: the record, the ledger's keys and the opened folders go; the settings pin stays. */
@@ -1281,8 +1793,10 @@ struct FamilyFixture {
         held.key = server.guardKey
         // Opened copies in a folder of the test's own, beside the guard: a relaunch passing the same guard finds them.
         let temporary = guards.folder.deletingLastPathComponent().appendingPathComponent(guards.folder.lastPathComponent + "-tmp", isDirectory: true)
-        return Phone(vault: vault, sync: FamilySync(vault: vault, api: GroupsAPI(drive: api), records: store, temporary: temporary, filesDomains: filesDomains),
-                     records: store, guards: guards, held: held, temporary: temporary)
+        // The editors' unsaved changes too, never the app group's.
+        let drafts = DraftStore(folder: guards.folder.deletingLastPathComponent().appendingPathComponent(guards.folder.lastPathComponent + "-drafts", isDirectory: true))
+        return Phone(vault: vault, sync: FamilySync(vault: vault, api: GroupsAPI(drive: api), records: store, temporary: temporary, drafts: drafts, filesDomains: filesDomains),
+                     records: store, guards: guards, held: held, temporary: temporary, drafts: drafts)
     }
 
     struct Phone {
@@ -1293,6 +1807,7 @@ struct FamilyFixture {
         /* The same store under the settings key the phone seals it with: what a test reads it through. */
         let held: FamilyGuardStore
         let temporary: URL
+        let drafts: DraftStore
         func done() { Auth.testSession = nil; Auth.testTransport = nil; FamilyServer.current = nil }
     }
 }
