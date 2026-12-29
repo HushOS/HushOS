@@ -839,6 +839,13 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
 - Nobody takes `members` from themselves, and someone active always keeps `billing`.
 - Test: `members_is_given_with_no_check_first_and_seals_the_familys_key_to_their_entry`.
 
+### Taking over as the stand-in
+
+- `takeover_body(me, identity, group, revision, kems, left, links, history)` is the worker's `groupTakeover` (docs/groups-design.md 3.7, "Making one"): the statement, the list and the seals as one JSON body. Not an outbox entry; nothing is kept.
+    - `NOT_THE_STAND_IN` for anybody the committed list doesn't name.
+    - `NOT_THE_LISTED_KEYS` when the entry names earlier keys that `links` don't lead from; `EARLIER_KEYS_NEEDED` when `history` lacks them.
+    - `KEYS_MISSING` for a manager without an ML-KEM key in `kems`; a key the entry doesn't name is refused by the seal.
+
 ### Members' new keys
 
 - `new_keys_body(me, identity, history, group, revision, members, continued, left, rotations, account_key_version, kems)` is the worker's `groupStage` kind `foldIn` (docs/groups-server.md, route 7).

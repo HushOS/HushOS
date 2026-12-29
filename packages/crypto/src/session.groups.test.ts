@@ -12,6 +12,7 @@ import {
     groupKeyDigest,
     groupKeyPair,
     newGroupSeed,
+    parseGroupTakeover,
     parseRoster,
     rosterDigest,
     signGroup,
@@ -5172,6 +5173,90 @@ describe('one’s own identity', () => {
             ).rejects.toThrow();
         },
     );
+
+    /* Bob, whom Alice's list names as the stand-in, with the keys it names or the ones he has since. */
+    async function standIn() {
+        const f = await family();
+        const { alice, bob, groupId, server, marks } = f;
+        const kems = { [ALICE]: alice.served.kemPublicKey };
+        await f.sync(bob, marks.bob);
+        const takeOver = (over: Partial<CryptoRequests['groupTakeover']> = {}, who = bob) =>
+            who.call('groupTakeover', { groupId, kems, ...over });
+        await expect(takeOver()).rejects.toThrow('You aren’t the stand-in');
+        const named = await alice.call('groupStage', {
+            groupId,
+            expectedRevision: 2,
+            op: { kind: 'policies', policies: { standIn: BOB } },
+            kems: { [BOB]: bob.served.kemPublicKey },
+        });
+        if (named.outboxId === null) throw new Error('nothing staged');
+        await alice.call('groupDrop', { outboxId: named.outboxId });
+        server.store(named.body);
+        await server.signer(bob);
+        await f.sync(alice, marks.alice);
+        await f.sync(bob, marks.bob);
+        return { ...f, takeOver };
+    }
+
+    test('the stand-in takes over with the call they make, and the others go on under its key', async () => {
+        const { alice, bob, groupId, server, marks, sync, takeOver } = await standIn();
+        await expect(takeOver({}, alice)).rejects.toThrow('You aren’t the stand-in');
+        const made = await takeOver();
+        server.successions.push(made.takeover);
+        server.rosters.push(made.roster);
+        const { view } = await sync(alice, marks.alice);
+        expect(view).toMatchObject({ rosterVersion: 4, groupKeyVersion: 2, successionDue: false });
+        for (const [who, at] of [
+            [alice, 0],
+            [bob, 1],
+        ] as const) {
+            if (who === bob) await sync(bob, marks.bob);
+            await who.call('groupOpenSeal', {
+                groupId,
+                seal: { ...made.seals[at]!, sealerUserId: BOB },
+                sealerMlDsaPublicKey: bob.served.mlDsaPublicKey,
+            });
+        }
+        const next = await bob.call('groupStage', {
+            groupId,
+            expectedRevision: 4,
+            op: { kind: 'roles', userId: ALICE, roles: ['billing'] },
+            kems: { [ALICE]: alice.served.kemPublicKey },
+        });
+        if (next.outboxId === null) throw new Error('nothing staged');
+        server.store(next.body);
+        expect((await sync(alice, marks.alice)).view).toMatchObject({
+            rosterVersion: 5,
+            groupKeyVersion: 3,
+        });
+    });
+
+    test('the stand-in signs with the keys the list names, and their newer ones go into it', async () => {
+        const { alice, bob, server, marks, sync, takeOver } = await standIn();
+        const up = await upgraded(bob);
+        await sync(bob, marks.bob);
+        const { links } = up;
+        await expect(takeOver({ history: [up.old] })).rejects.toThrow('names other keys of yours');
+        await expect(takeOver({ links })).rejects.toThrow('earlier keys are needed');
+        const made = await takeOver({ links, history: [up.old] });
+        server.successions.push(made.takeover);
+        server.rosters.push(made.roster);
+        const { view } = await sync(alice, marks.alice);
+        expect(view).toMatchObject({ rosterVersion: 4, groupKeyVersion: 2 });
+        const list = parseRoster(decode(made.roster.statement));
+        expect(list.members.find((entry) => entry.userId === BOB)).toMatchObject({
+            encryptionPublicKey: up.served.encryptionPublicKey,
+            keyVersion: up.served.keyVersion,
+            roles: ['members'],
+        });
+        // With keys of the larger size the family's becomes one too, sealed to each under the keys they have.
+        const { newMlDsaPublicKey } = parseGroupTakeover(decode(made.takeover.statement));
+        expect(decode(newMlDsaPublicKey)).toHaveLength(2592);
+        expect(made.seals.map((seal) => [seal.holderUserId, seal.holderKeyVersion])).toEqual([
+            [ALICE, 1],
+            [BOB, 2],
+        ]);
+    });
 
     test('after an upgrade, one’s entry takes the new keys, signed with the old ones, and they sign what follows', async () => {
         const f = await family();

@@ -99,6 +99,8 @@ const KEY_NOT_TAKEN: &str = "The family’s new key would not be taken.";
 const SUCCESSION_WITH_IT: &str = "The family’s key must be replaced in the same change.";
 const STALE_ENTRY: &str =
     "Your entry on the family’s member list is not your current keys. Fold in your new keys first.";
+const NOT_THE_STAND_IN: &str = "You aren’t the stand-in for this family.";
+const NOT_THE_LISTED_KEYS: &str = "The family’s member list names other keys of yours.";
 const EARLIER_KEYS_NEEDED: &str = "Your earlier keys are needed to sign this. Unlock again and retry.";
 /* The worker's words for RosterCall::OpenKeyFirst, where there is no other answer to give. */
 const NO_SEED: &str = "Open the family’s key first.";
@@ -2269,6 +2271,7 @@ thread_local! {
 
 pub(crate) mod larger_key;
 mod removal;
+mod takeover;
 pub use removal::*;
 
 #[cfg(test)]
