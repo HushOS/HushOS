@@ -654,7 +654,9 @@ describe('a record signed in version 2', () => {
             const drops = await db.select().from(driveOriginDrops);
             expect(drops).toHaveLength(2);
             const evidence = (rows: (Buffer | null)[][]) =>
-                rows.map((row) => row.map((each) => each!.toString('hex')).join()).toSorted();
+                rows
+                    .map((row) => row.map((each) => each!.toString('hex')).join())
+                    .sort((a, b) => a.localeCompare(b));
             expect(
                 evidence(drops.map((drop) => [drop.originSignature, drop.previousRekeySignature])),
             ).toEqual(evidence(before.map(({ written, over }) => [written, over])));
