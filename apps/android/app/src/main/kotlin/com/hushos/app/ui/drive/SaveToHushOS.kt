@@ -106,6 +106,8 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
 
     private var vault: Vault? = null
     private var targets: com.hushos.app.data.transfers.SaveTargets? = null
+    /* The names queued from here, by folder (SaveTargets). */
+    private val given = HashMap<String, MutableSet<String>>()
     private val dir = File(context.cacheDir, "share/${UUID.randomUUID()}")
     /* The items the queue took, by their place in `items`: a copy that isn't there any more says nothing of it, Android empties the cache too. */
     private val queued = mutableStateMapOf<Int, Unit>()
@@ -269,7 +271,7 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
             com.hushos.app.data.transfers.attempt {
                 val vault = vault?.takeUnless { it.closed } ?: Vault.fromShared(context)?.also { runCatching { it.buildCatalogue() }; vault = it } ?: throw com.hushos.app.data.transfers.SaveTargets.SessionEnded()
                 if (waits != null && !com.hushos.app.data.account.Auth.stillSignedIn(vault.api.session, waits.session)) throw com.hushos.app.data.transfers.SaveTargets.SessionEnded()
-                val saving = targets?.takeIf { it.stands() } ?: com.hushos.app.data.transfers.SaveTargets(vault, vault.jobFamilies) { Shared.session(context) }.also { targets = it }
+                val saving = targets?.takeIf { it.stands() } ?: com.hushos.app.data.transfers.SaveTargets(vault, vault.jobFamilies, given) { Shared.session(context) }.also { targets = it }
                 val top = try { Places.Folder(vault.rootId, "Files") } catch (error: Exception) { if (waits != null) return@attempt waits.folder else throw error }
                 withContext(Dispatchers.Main) { if (look == looks && !shut) root = top }
                 if (waits != null) return@attempt waits.folder

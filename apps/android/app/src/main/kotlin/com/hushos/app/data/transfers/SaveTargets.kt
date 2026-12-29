@@ -29,7 +29,10 @@ import java.io.File
  * in the family's own words, nothing queued. The queued upload is the app's family upload (TransferQueue's family, its
  * job opening the family again before it seals).
  */
-class SaveTargets(private val vault: Vault, private val families: FamilySync, private val session: () -> Shared.Session?) {
+class SaveTargets(private val vault: Vault, private val families: FamilySync,
+                  /* The names queued into each folder: the sheet's, which opens another drive after a lock and may still have some to save. */
+                  private val given: MutableMap<String, MutableSet<String>> = HashMap(),
+                  private val session: () -> Shared.Session?) {
     /* A family as the picker lists it: its name, then its folders by name. */
     data class Family(val groupId: String, val name: String, val folders: List<Places.Folder>)
 
@@ -111,9 +114,6 @@ class SaveTargets(private val vault: Vault, private val families: FamilySync, pr
         requireStands()
         return children
     }
-
-    /* The names queued into each folder. */
-    private val given = HashMap<String, MutableSet<String>>()
 
     /* One thing to queue: the sheet's copy, the name it goes under (made free in `save`), its type. */
     data class Outgoing(val copy: File, val name: String, val mime: String?)

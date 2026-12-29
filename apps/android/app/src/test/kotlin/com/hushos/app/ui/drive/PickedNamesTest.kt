@@ -641,7 +641,7 @@ class PickedNamesTest {
     }
 
     /*
-     * One.txt shared to a sheet while App lock is on, in `body`. What a lock closes on another thread is closed where `body` runs
+     * `names`, One.txt alone if none, shared to a sheet while App lock is on, in `body`. What a lock closes on another thread is closed where `body` runs
      * `closing`, so it comes as late as a slow phone would have it; `unlock` is the phone's check, passed.
      */
     private inner class SharedUnderLock(val sheet: SaveViewModel, val closing: ArrayList<() -> Unit>, val unlock: () -> Unit) {
@@ -654,7 +654,7 @@ class PickedNamesTest {
         fun settled() = eventually("nothing under way") { sheet.viewModelScope.coroutineContext.job.children.count() == 1 }
         fun saved() = sheet.phase == SaveViewModel.Phase.DONE || sheet.phase == SaveViewModel.Phase.ASK
     }
-    private fun sharedUnderLock(body: SharedUnderLock.() -> Unit) {
+    private fun sharedUnderLock(vararg names: String = arrayOf("One.txt"), body: SharedUnderLock.() -> Unit) {
         val lock = com.hushos.app.data.account.AppLock
         val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
         val key = com.hushos.core.randomBytes(32u)
@@ -666,7 +666,7 @@ class PickedNamesTest {
         lock.aside = { closing += it }
         val sheet = SaveViewModel(app)
         try {
-            sheet.start(android.content.Intent(android.content.Intent.ACTION_SEND).putExtra(android.content.Intent.EXTRA_STREAM, picked("One.txt")))
+            sheet.start(android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, ArrayList(names.map { picked(it) })))
             SharedUnderLock(sheet, closing) { assertTrue(lock.unlock(app, name, key)) }.body()
         } finally {
             server.beforeAnswer = null
@@ -738,6 +738,33 @@ class PickedNamesTest {
         settled()
         assertEquals(done, sheet.phase)
         assertEquals(listOf("One.txt"), queued())
+    }
+
+    /*
+     * Two files of one name: the first is queued, and as the app locks the disk refuses the second, which goes on after the unlock.
+     * Fails if it is queued under the first one's name, which the folder doesn't show yet.
+     */
+    @Test
+    fun aSecondFileOfOneNameKeepsItsOwnOverALock() = sharedUnderLock("One.txt", "One.txt") {
+        opened()
+        settled()
+        val refused = java.util.concurrent.atomic.AtomicBoolean()
+        // The sheet notes each file as the queue has it, before it hands over the next.
+        val watch = androidx.compose.runtime.snapshots.Snapshot.registerGlobalWriteObserver {
+            if (!refused.get() && queued().size == 1 && refused.compareAndSet(false, true)) { queue.setWritable(false); lock() }
+        }
+        try {
+            sheet.save()
+            settled()
+        } finally {
+            watch.dispose()
+            queue.setWritable(true)
+        }
+        assertEquals(SaveViewModel.Phase.LOCKED to listOf("One.txt"), sheet.phase to queued())
+        close()
+        unlock()
+        eventually("saved") { saved() }
+        assertEquals(listOf("One (2).txt", "One.txt"), queued())
     }
 
     /* The app locks right before the folder that was found is shown. Fails if a locked phone has it, for however short. */
