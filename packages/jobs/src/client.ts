@@ -34,6 +34,7 @@ export const queues = {
     reportsRequests: 'reports.requests',
     groupsPurgeDissolved: 'groups.purge-dissolved',
     groupsDissolveNotices: 'groups.dissolve-notices',
+    groupsTakeoverNotices: 'groups.takeover-notices',
     releaseIndexNow: 'release.indexnow',
 } as const;
 
@@ -72,6 +73,7 @@ export type JobPayloads = {
     [queues.reportsRequests]: Record<string, never>;
     [queues.groupsPurgeDissolved]: { batchSize?: number };
     [queues.groupsDissolveNotices]: Record<string, never>;
+    [queues.groupsTakeoverNotices]: Record<string, never>;
     // The release's commit (HUSHOS_RELEASE_SHA), 40 hex characters.
     [queues.releaseIndexNow]: { release: string };
 };
@@ -199,6 +201,15 @@ export async function ensureQueues(boss: PgBoss) {
      * again by the next run). One at a time is enough.
      */
     await boss.createQueue(queues.groupsDissolveNotices, {
+        policy: 'singleton',
+        retryLimit: 3,
+        retryDelay: 30,
+        retryBackoff: true,
+        expireInSeconds: 5 * 60,
+        retentionSeconds: 7 * 24 * 60 * 60,
+    });
+    // What a family's stand-in taking over owes (jobs/takeover-notices.ts): the same way.
+    await boss.createQueue(queues.groupsTakeoverNotices, {
         policy: 'singleton',
         retryLimit: 3,
         retryDelay: 30,

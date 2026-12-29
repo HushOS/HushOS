@@ -1,5 +1,6 @@
+import { sha256 } from '@noble/hashes/sha2.js';
 import { CryptoError } from '../primitives/errors';
-import { copyOf } from '../primitives/keys';
+import { copyOf, decode, encode } from '../primitives/keys';
 import { proofCopy, sameWriter, type BatchProof } from '../primitives/signature-batch';
 import type { Integrity } from '../primitives/signatures';
 import { SIZES } from '../primitives/sizes';
@@ -24,10 +25,48 @@ export type RowVerdict = Integrity | 'newer-app';
  */
 export const isLonger = (signature: Uint8Array) => signature.length > SIZES.writerSignature[1];
 
+/* A row's signature where it is more than that; null for one in version 1, none, or one that isn't readable. */
+export function longerSignature(signature: string | null) {
+    const bytes = signature ? bytesOf(signature) : null;
+    return bytes && isLonger(bytes) ? bytes : null;
+}
+
 /* The lattice half that goes with the 64 bytes of an Ed25519 one; null where it isn't here. */
 export type ProofOf = (signature: Uint8Array) => BatchProof | null;
 /* The Ed25519 half of a row's signature, whichever version it is in: what the lattice half is asked for by. */
 export const edHalf = (signature: Uint8Array) => signature.slice(-SIZES.ed25519.signature);
+
+/*
+ * The lattice halves as the server hands them out (POST /drive/workspaces/:id/signature-halves). `id` is the SHA-256
+ * of the record's Ed25519 half, `batch` its batch's place in `batches`.
+ */
+export type ServedHalves = {
+    batches: readonly { count: number; signature: string }[];
+    records: readonly { id: string; batch: number; index: number; path: string }[];
+};
+/*
+ * Those halves by the signature each goes with: the one place where what is served becomes a proof. One that can't be
+ * read is as one that isn't here, for the server garbled it and not the writer.
+ */
+export function proofsIn(halves: ServedHalves | null | undefined): ProofOf {
+    const proofs = new Map<string, BatchProof>();
+    const signatures = (halves?.batches ?? []).map(({ signature }) => bytesOf(signature));
+    for (const { id, batch, index, path } of halves?.records ?? []) {
+        const signature = signatures[batch];
+        // A batch of one record has no path.
+        const steps = path === '' ? new Uint8Array() : bytesOf(path);
+        if (signature && steps)
+            proofs.set(id, { count: halves!.batches[batch]!.count, index, path: steps, signature });
+    }
+    return (signature) => proofs.get(encode(sha256(signature))) ?? null;
+}
+function bytesOf(value: string) {
+    try {
+        return decode(value);
+    } catch {
+        return null;
+    }
+}
 
 /*
  * Who wrote a row signed in version 2, by both halves. `known`: what this person trusts for the account the row

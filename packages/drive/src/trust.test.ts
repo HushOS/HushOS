@@ -5,6 +5,7 @@ import type { ServedIdentity } from './api';
 import {
     comparePin,
     copySignatureForms,
+    formToSignAgain,
     granterKeysOf,
     integrityIssues,
     pinOfServed,
@@ -516,6 +517,27 @@ describe('what a copy, a rename or a recreated folder is signed with', () => {
         // Unverified, Couldn't check, re-sealed, retired keys, never checked: re-sealed.
         for (const prior of [...issues, null, undefined])
             expect(signatureFormFor(prior)).toBe('resealed');
+    });
+
+    test('what a person asks for is refused where a version 2 record can’t be checked, and version 1 is as ever', () => {
+        const [one, two] = [lattice(64, 1), lattice(70, 1)];
+        const kept = (rekey: string, origin: string | null) => ({
+            signature: rekey,
+            rekey: { signature: rekey, origin: { signature: origin } },
+        });
+        for (const prior of ['unchecked', 'newer-app'] as const) {
+            for (const row of [{ signature: two }, kept(two, one), kept(one, two)])
+                expect(() => formToSignAgain(prior, row)).toThrow('couldn’t check who wrote this');
+            for (const row of [{ signature: one }, { signature: null }, {}, kept(one, one)])
+                expect(formToSignAgain(prior, row)).toBe('resealed');
+        }
+        // What was found out goes by what it is, in either version.
+        for (const signature of [one, two]) {
+            expect(formToSignAgain('verified', { signature })).toBe('ordinary');
+            expect(formToSignAgain('saved-from-link', { signature })).toBe('saved');
+            for (const prior of ['bad-signature', 'unknown-signer', 'retired-key', null] as const)
+                expect(formToSignAgain(prior, { signature })).toBe('resealed');
+        }
     });
 
     test('a file’s two records are chosen apart, so a verified name never covers unverified content', () => {

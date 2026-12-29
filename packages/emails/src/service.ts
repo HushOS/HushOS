@@ -142,7 +142,7 @@ function fillTemplate(template: string, values: Record<string, string>, html: bo
  * of its own: Gmail folds the end of a message behind "•••" when it matches an
  * earlier one in the same thread, and in two notices that end was the button.
  */
-function compose(
+export function compose(
     to: string,
     subject: string,
     template: { html: string; text: string },
@@ -151,18 +151,19 @@ function compose(
     const filled = { ...values, marker: randomUUID() };
     return {
         to,
-        subject,
+        // A person's name is only trimmed where it is stored: a line break in it ends here.
+        subject: subject.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' '),
         html: fillTemplate(template.html, filled, true),
         text: fillTemplate(template.text, filled, false),
     };
 }
 
-async function deliver(message: EmailMessage) {
+export async function deliver(message: EmailMessage) {
     adapter ??= createEmailAdapter();
     await adapter.send(message);
 }
 
-const logoUrl = (base: string) => new URL('/email/hushos-logo-square.png', base).href;
+export const logoUrl = (base: string) => new URL('/email/hushos-logo-square.png', base).href;
 
 export function composeVerificationEmail(
     to: string,

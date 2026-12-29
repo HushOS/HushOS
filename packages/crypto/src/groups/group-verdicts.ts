@@ -52,6 +52,11 @@ export type VerdictInput = {
     own?: PersonKeys;
     /* The lattice halves at hand. None is at hand by itself: a version 2 record is unchecked without. */
     proofOf?: ProofOf;
+    /*
+     * Something is signed by what this says. A record in version 1 is then signed again as it was before the keys of
+     * people who are gone were kept, whatever is said of it on screen since.
+     */
+    signs?: boolean;
 };
 
 /*
@@ -61,14 +66,19 @@ export type VerdictInput = {
  */
 export function recordVerdicts(input: VerdictInput) {
     const { groupId, workspaceId, reading, writers, trusted, areas, verified, own } = input;
-    const { proofOf = () => null } = input;
+    const { proofOf = () => null, signs = false } = input;
     const me = input.me.toLowerCase();
     const byId = new Map(writers.map((writer) => [writer.userId.toLowerCase(), writer]));
     const trust = new Map<string, Promise<GroupWriterTrust | null>>();
-    const trustOf = (userId: string) => {
-        let held = trust.get(userId);
+    /* `version`: which one the record is signed in (`signs`). `rekeyer`: they are asked for as whoever changed its keys. */
+    const trustOf = (userId: string, version: 1 | 2 = 1, rekeyer = false) => {
+        const writer = byId.get(userId);
+        const without = signs && version === 1 && writer?.gone === true;
+        // Their keys may still come. That can't be said of a change of keys, whose mark would go by it (asRekeyer).
+        const gone = writer?.gone && (without || rekeyer || writer.kept !== 'no answer');
+        const asked = `${without}:${gone}:${userId}`;
+        let held = trust.get(asked);
         if (!held) {
-            const writer = byId.get(userId);
             held = groupWriterTrust({
                 groupId,
                 areas,
@@ -77,24 +87,26 @@ export function recordVerdicts(input: VerdictInput) {
                 writerUserId: userId,
                 pinned: writer?.pinned ?? null,
                 onlyVersion2: trusted.get(userId)?.onlyVersion2,
-                served: writer?.served ?? null,
-                links: writer?.links ?? null,
-                gone: writer?.gone,
+                served: without ? null : (writer?.served ?? null),
+                links: without ? null : (writer?.links ?? null),
+                gone,
                 verified,
             }).catch(() => null);
-            trust.set(userId, held);
+            trust.set(asked, held);
         }
         return held;
     };
     /* Whose keys a re-keyed record's signer is judged under: their roster trust, or this account's own. */
     const rekeyedTrustOf = async (
         userId: string | null,
+        version: 1 | 2 = 1,
+        rekeyer = false,
     ): Promise<{ trust: GroupWriterTrust; personal: TrustedSigner | null }> => {
         const id = userId?.toLowerCase() ?? null;
         if (!id) return { trust: { trust: 'outside' }, personal: null };
         if (id === me) return { trust: { trust: 'outside' }, personal: trusted.get(id) ?? null };
         return {
-            trust: (await trustOf(id)) ?? { trust: 'unchecked' },
+            trust: (await trustOf(id, version, rekeyer)) ?? { trust: 'unchecked' },
             personal: trusted.get(id) ?? null,
         };
     };
@@ -116,16 +128,18 @@ export function recordVerdicts(input: VerdictInput) {
      * latter checks links again: only where it counts, and once for all of somebody's records.
      */
     const pinnedKeys = new Map<string, Promise<Vouched | null>>();
-    const named = async (userId: string | null): Promise<NamedPerson> => {
+    const named = async (userId: string | null, rekeyer = false): Promise<NamedPerson> => {
         const id = userId?.toLowerCase() ?? null;
-        const { trust } = await rekeyedTrustOf(id);
+        const { trust } = await rekeyedTrustOf(id, 2, rekeyer);
         if (!id || trust.trust !== 'outside') return { trust, personal: null };
         let personal = pinnedKeys.get(id);
         if (!personal) {
             personal = ownWordFor(id);
             pinnedKeys.set(id, personal);
         }
-        return { trust, personal: await personal };
+        const kept = byId.get(id)?.kept;
+        const came = { nothingKept: kept === 'nothing', noAnswer: kept === 'no answer' };
+        return { trust: { ...trust, ...came }, personal: await personal };
     };
     /*
      * A re-keyed record's verdicts (design 2.8): its origin's, as its writer's
@@ -139,7 +153,10 @@ export function recordVerdicts(input: VerdictInput) {
     ) => {
         try {
             if (isKeptInVersion2(record)) {
-                const [origin, by] = [await named(record.origin.signerId), await named(rekeyer)];
+                const [origin, by] = [
+                    await named(record.origin.signerId),
+                    await named(rekeyer, true),
+                ];
                 return await groupKeptIntegrity(
                     record,
                     nodeKey,
@@ -149,7 +166,7 @@ export function recordVerdicts(input: VerdictInput) {
                 );
             }
             const origin = await rekeyedTrustOf(record.origin.signerId);
-            const by = await rekeyedTrustOf(rekeyer);
+            const by = await rekeyedTrustOf(rekeyer, 1, true);
             return await groupRekeyedIntegrityOf(record, nodeKey, {
                 origin: origin.trust,
                 originPersonal: origin.personal,
@@ -242,13 +259,17 @@ export function judgeWith(verdict: RecordVerdicts): RecordJudge {
             // Bytes that do not bind to the writer's record (a broken wrap, the wrong epoch,
             // a key this device does not hold): the copy is re-sealed, never vouched for.
             // One in a form that came after this app is refused below: what it is can't be told.
+            // Nor is one kept in version 2 that couldn't be checked: that may be for want of a half.
             integrity = checked.origin.integrity;
-            if (checked.bound !== true && integrity !== 'newer-app') return 'resealed';
-        } else
-            integrity = (await verdict(record.statements, record.signer, record.signature))
-                .integrity;
+            const untold =
+                integrity === 'newer-app' ||
+                (integrity === 'unchecked' && isKeptInVersion2(record.rekeyed.record));
+            if (checked.bound !== true && !untold) return 'resealed';
+        } else {
+            const { statements, signer, signature, signed } = record;
+            integrity = (await verdict(statements, signer, signature, signed)).integrity;
+        }
         if (integrity === 'key-conflict' || integrity === 'former-member') return 'resealed';
-        // In a form that came after this app: nobody can say what it is, so it isn't signed again.
-        return resealForm(integrity === 'newer-app' ? 'unchecked' : integrity);
+        return resealForm(integrity === 'untold' ? 'unchecked' : integrity);
     };
 }

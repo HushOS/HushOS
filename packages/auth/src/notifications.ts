@@ -1,21 +1,14 @@
-import { authRepository, notificationsRepository, recordLinkNotices } from '@hushos/db';
+import { notificationsRepository, recordLinkNotices } from '@hushos/db';
 import type { NotificationData, NotificationKind } from '@hushos/db/schema';
 import { notificationsEnv } from '@hushos/env/notifications';
-import { log as serverLog } from '@hushos/logging';
 import { authEnv } from '@hushos/env/auth';
 import { allEnded } from './after-reply';
 import { hash } from './internal';
-import { pingRelay, RELAY_HANDLE_PATTERN } from './relay';
+import { pingDevices, vapidKeysOnce } from './push';
+import { RELAY_HANDLE_PATTERN } from './relay';
 import { getSession } from './server';
 import { AuthError } from './tokens';
-import {
-    isPushEndpoint,
-    isSubscriptionKey,
-    makeVapidKeys,
-    sendWebPush,
-    vapidKeys,
-    type VapidKeys,
-} from './webpush';
+import { isPushEndpoint, isSubscriptionKey } from './webpush';
 
 /*
  * Notifications (docs/devices-design.md 5). Each event is a row; a push only names it, and the
@@ -59,64 +52,8 @@ export async function pingStored(userId: string, id: string, kind: NotificationK
     return ping({ id, class: 'security', ...targets }, kind);
 }
 
-/* Pings the devices an event is for. One that isn't reached finds it with the rest as it wakes. */
-async function ping(recorded: notificationsRepository.RecordedEvent, kind: NotificationKind) {
-    const [pinged, pushed] = await allEnded([
-        pingRelay(recorded.handles, recorded.id, recorded.class),
-        pushToBrowsers(recorded.webPush, recorded.id, recorded.class),
-    ]);
-    // The counts only: a relay or push service that answers badly is the operator's to see.
-    if (pinged.failed || pushed.failed)
-        serverLog.warn({
-            message: 'Some notification pings failed.',
-            notifications: { kind, relay: pinged, webPush: pushed },
-        });
-    return { id: recorded.id, ...pinged, webPush: pushed };
-}
-
-let vapid: Promise<VapidKeys> | undefined;
-/* This server's VAPID keys, made and stored at first use (docs/devices-design.md 5). */
-function vapidKeysOnce() {
-    vapid ??= authRepository
-        .ensureServerSecret('webpush-vapid', () => JSON.stringify(makeVapidKeys()))
-        .then((stored) =>
-            vapidKeys(JSON.parse(stored) as { privateKey: string; publicKey: string }),
-        )
-        .catch((error: unknown) => {
-            vapid = undefined;
-            throw error;
-        });
-    return vapid;
-}
-
-/* Pushes the event id to each browser; a subscription its push service dropped is deleted. */
-async function pushToBrowsers(
-    targets: notificationsRepository.WebPushTarget[],
-    id: string,
-    eventClass: 'security' | 'other',
-) {
-    if (!targets.length) return { sent: 0, failed: 0, gone: 0 };
-    const keys = await vapidKeysOnce();
-    const outcomes = await allEnded(
-        targets.map(async (target) => {
-            const outcome = await sendWebPush(
-                keys,
-                authEnv.APP_ORIGIN,
-                target,
-                id,
-                eventClass === 'security' ? 'high' : 'normal',
-            );
-            if (outcome === 'gone')
-                await notificationsRepository.dropWebSubscription(target.deviceId, target.endpoint);
-            return outcome;
-        }),
-    );
-    return {
-        sent: outcomes.filter((o) => o === 'delivered').length,
-        failed: outcomes.filter((o) => o === 'failed').length,
-        gone: outcomes.filter((o) => o === 'gone').length,
-    };
-}
+const ping = (recorded: notificationsRepository.RecordedEvent, kind: NotificationKind) =>
+    pingDevices(recorded, kind, authEnv.APP_ORIGIN);
 
 /* GET /api/notifications/web-push-key: the public key a browser subscribes with. */
 export async function getWebPushKey(sessionToken: string | null) {

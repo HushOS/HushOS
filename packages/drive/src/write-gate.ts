@@ -187,6 +187,7 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     shareChanges: read,
     document: read,
     rekeysDue: read,
+    writers: read,
     workspaceGrants: read,
     reportOperators: read,
     kept: read,

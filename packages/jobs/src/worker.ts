@@ -12,6 +12,7 @@ import { groupsEnv } from '@hushos/env/groups';
 import { evidenceConfigured, replicaConfigured } from '@hushos/env/storage';
 import { cleanupExpired } from './jobs/cleanup-expired';
 import { groupsDissolveNotices, groupsPurgeDissolved } from './jobs/groups';
+import { groupsTakeoverNotices } from './jobs/takeover-notices';
 import { twoStepReseal } from './jobs/two-step';
 import { driveVersionNotices } from './jobs/version-notices';
 import { folderPingsOn, pingChangedFolders } from '@hushos/auth/folder-pings';
@@ -151,7 +152,20 @@ if (groupsEnv.GROUPS_ENABLED) {
             if (job) await groupsDissolveNotices(job);
         },
     );
-} else await boss.unschedule(queues.groupsDissolveNotices);
+    // Every minute too: who is told of a family's stand-in, and the reminders before one can take over.
+    await boss.schedule(queues.groupsTakeoverNotices, '* * * * *', {}, { tz: 'UTC' });
+    await boss.send(queues.groupsTakeoverNotices, {});
+    await boss.work<JobPayloads[typeof queues.groupsTakeoverNotices]>(
+        queues.groupsTakeoverNotices,
+        { batchSize: 1, pollingIntervalSeconds: 10 },
+        async ([job]) => {
+            if (job) await groupsTakeoverNotices(job);
+        },
+    );
+} else {
+    await boss.unschedule(queues.groupsDissolveNotices);
+    await boss.unschedule(queues.groupsTakeoverNotices);
+}
 
 // Once a day, and once now: a delivery missed during downtime is caught before its grace ends.
 if (billingEnabled()) {

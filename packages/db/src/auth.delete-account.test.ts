@@ -38,6 +38,7 @@ import {
     groupHolds,
     groupInvitations,
     groupMemberships,
+    groupTakeoverNotices,
     groupTakeovers,
     referrals,
     storageEntitlements,
@@ -626,6 +627,16 @@ test('is deleted however it is named: every key that leaves a row behind can los
         beganAt: new Date(),
         readyAt: new Date(Date.now() + 30 * DAY),
     });
+    // What they are still owed about it, and what somebody else is about them.
+    await db.insert(groupTakeoverNotices).values(
+        [leaver, organizer].map(({ userId }) => ({
+            groupId,
+            userId,
+            standInUserId: leaver.userId,
+            kind: 'named' as const,
+            channel: 'push' as const,
+        })),
+    );
     await db.insert(groupBillingCustomers).values({
         groupId,
         provider: 'polar',

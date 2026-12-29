@@ -34,6 +34,7 @@
         "./tags": "./src/tags.ts",
         "./backup": "./src/backup.ts",
         "./trust": "./src/trust.ts",
+        "./named-records": "./src/named-records.ts",
         "./downloads": "./src/downloads.ts",
         "./jobs": "./src/jobs.ts",
         "./write-gate": "./src/write-gate.ts"

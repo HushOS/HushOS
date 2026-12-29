@@ -115,3 +115,31 @@ test('an old app that is refused where it asks has still been there', async () =
     expect((await ask('POST', `${at}/rosters`, maya, older, call)).status).toBe(426);
     expect(await runs(fam.groupId)).toBe(false);
 });
+
+test('every notice about a stand-in reaches a device as it was recorded', async () => {
+    const { fam, maya, sam } = await walker();
+    const { notificationsRepository } = await import('@hushos/db');
+    const groupId = fam.groupId;
+    const theirs = { groupId, standInUserId: sam.userId };
+    const when = { ...theirs, readyAt: '2027-01-27T10:14:00.000Z' };
+    const notices = [
+        { kind: 'stand-in-named', data: { groupId } },
+        { kind: 'takeover-asked', data: when },
+        { kind: 'takeover-asked-family', data: when },
+        { kind: 'takeover-soon', data: when },
+        { kind: 'takeover-stopped', data: theirs },
+        { kind: 'takeover-ready', data: { groupId } },
+        { kind: 'takeover-done', data: theirs },
+        { kind: 'takeover-done-family', data: theirs },
+    ] as const;
+    for (const notice of notices) {
+        const { id } = (await notificationsRepository.recordEvent({
+            userId: maya.userId,
+            ...notice,
+        }))!;
+        expect(await ask('GET', `/notifications/${id}`, maya)).toMatchObject({
+            status: 200,
+            body: { notification: notice },
+        });
+    }
+});

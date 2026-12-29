@@ -382,6 +382,8 @@ const serverApi: DriveApi = {
         unwrapDrive(
             api().workspaces({ id: workspaceId }).replaced.confirm.post({ items, pastKeys: true }),
         ),
+    writers: (workspaceId, records) =>
+        unwrapDrive(api().workspaces({ id: workspaceId }).writers.post(records)),
     rekeysDue: (workspaceId) => unwrapDrive(api().workspaces({ id: workspaceId }).rekeys.get()),
     workspaceGrants: (workspaceId) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).grants.get()),

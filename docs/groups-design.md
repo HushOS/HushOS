@@ -1107,11 +1107,14 @@ From a member's first keys up to their entry's, the walk follows a link only whe
 - A signature none of the member's known keys holds is:
     - a bad signature when their served identity and succession links loaded;
     - `unchecked` when either did not, since the key it needs may be one their chain retired.
-- When the server answered and has no identity for the member (`gone`), as after their account was deleted, no later answer brings links. They then count as loaded, and only that changes:
-    - a signature none of the known keys holds is a bad signature, so a copy or a move of it goes on, marked re-sealed, instead of being refused for good;
-    - a reader's pin the entry's keys disagree with is `key-conflict`: the pin can't be followed any more, and the entry's word is never taken instead of it;
+- When the server answered that the member's account is gone (`gone`), no later answer brings links. What it kept of their keys and links (docs/identity-v3-design.md, "What a row keeps") is held to the member list and the reader's pin as anybody's is. Where it kept nothing, no later answer helps, and only that changes:
+    - whose a signature is that none of the known keys holds can't be told, and nobody is accused. A record in version 1 reads `unknown-signer`, so a copy or a move of it goes on, marked re-sealed, instead of being refused for good. One in version 2 reads `untold`, and so does one that names a guest by a pin of whom nothing is kept;
+    - a reader's pin the entry's keys disagree with, with no links that join the two, is `untold`: the pin can't be followed any more, the entry's word is never taken instead of it, and nobody is accused. A record in version 1 reads `unknown-signer`. Said of somebody who is there, `gone` can hide a `key-conflict` that way; it never gives a name;
+    - whoever changed a record's keys is judged as if they were there: a mark on the change must not go because somebody is said to be gone. Its line names nobody;
     - what verified before still verifies.
 - Only an explicit null says `gone`. An identity left out or malformed is no answer for that member: they wait, and nothing is signed by such a check.
+- The kept keys are asked for by the records on screen or in the act. An answer that leaves out somebody asked about says that nothing is kept of them, for the records it was asked with: one may name somebody else by then, so any other record of theirs is asked about too. A request that fails, one that is refused, or an answer that can't be read is no answer: the listing says that it couldn't check, and a later one asks again.
+- What is signed by a verdict (a copy, a rename, a name put back) goes on for a record in version 1 as without the kept keys, whatever the listing says of it. One in version 2 that can't be told is refused there, never sealed again as re-sealed.
 - `gone` is read from each answer and kept nowhere. It drops no pin and marks nobody as left. Said wrongly, it lasts until the next answer. Withheld links make a rename, a folder's colour and a copy wait; `gone` lets them go on, signed as re-sealed, and what was written meanwhile keeps that mark. It never makes a record read as verified.
 
 ### 2.9 Guardian seals (child accounts)
@@ -1774,7 +1777,7 @@ The payer changes tiers, between tiers billed the same way.
 
 ### 3.7 When nobody who manages the family comes back
 
-**Agreed 28 December 2026.** Built so far: the policy that names a stand-in, making and checking a take-over in both cores, and the server's part except for the notices ("Who is told"). All of it waits for a switch that is off (`identityV3.identity`): the server takes no list that names a stand-in, and nobody can ask or take over. No app offers it yet.
+**Agreed 28 December 2026.** Built so far: the policy that names a stand-in, making and checking a take-over in both cores, and the server's part with its notices ("Who is told"). The apps don't say those notices in their own words yet. All of it waits for a switch that is off (`identityV3.identity`): the server takes no list that names a stand-in, and nobody can ask or take over. No app offers it yet.
 
 A member list is signed by somebody who holds `members` on the list before it (2.4). So a family whose only manager is gone for good goes on opening and changing its files, and can never again invite, let in, remove or change who manages it.
 
@@ -1865,18 +1868,23 @@ The other members are the better check: they are told at the start, and they kno
 
 #### Asking, waiting, taking over
 
-| Step          | What happens                                                                                                                                                                                                                                                                                         |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Ask**       | The stand-in asks. The server notes the time and tells people (below). One runs at a time for a family, and the next can start 30 days after the last one did                                                                                                                                        |
-| **Wait**      | 30 days from the asking. Nothing on the list changes                                                                                                                                                                                                                                                 |
-| **Stop**      | A manager opens HushOS, the stand-in takes it back, or a list no longer names them. Leaving, removal, a suspended account and a deleted one end it too                                                                                                                                               |
-| **Take over** | From day 30 the stand-in's device can send the call, as long as nothing has stopped it. The server checks all of it again under the family's lock: still the stand-in on the newest list, still an active member, still running, the time past. Stopping takes the same lock, so one of the two wins |
+| Step          | What happens                                                                                                                                                                                                                                                                                                                |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Ask**       | The stand-in asks. The server notes the time and tells people (below). One runs at a time for a family, and the next can start 30 days after the last one did                                                                                                                                                               |
+| **Wait**      | 30 days from the asking. Nothing on the list changes                                                                                                                                                                                                                                                                        |
+| **Stop**      | A manager opens HushOS, the stand-in takes it back, or a list no longer names them. Leaving, removal, a suspended account and a deleted one end it too                                                                                                                                                                      |
+| **Take over** | From day 30 the stand-in's device can send the call, as long as nothing has stopped it. The server checks all of it again under the family's lock: still the stand-in on the newest list, still an active member, still running, the last reminder out, the time past. Stopping takes the same lock, so one of the two wins |
 
 - **The 30 days are fixed,** in the server's code. A family that could choose would need the choice explained, and a short one is a tool in a quarrel.
 - **They run from the asking,** not from when a manager was last seen. The managers are told on the first day and have the whole time, and the server has to work out nothing about anybody's past.
+- **Nobody takes over before the last reminder was sent out, almost a day earlier.** It goes a day before the end. If it is late, the end moves to 23 hours after it is out. Until then every app and every notice shows the earliest time it can be.
+    - **It is out** once the mail provider has taken at least one of its mails and every other one was tried. So a mailbox that is gone keeps nobody out, and a provider that takes no mail does, just as a server without mail settings. Mail is the one thing that reaches a manager who never opens the app.
+    - It goes by mail to the stand-in as well. When the only manager's mailbox is gone, theirs shows that mail goes out at all. A stand-in whose own address refuses mail too has to correct it first.
+    - Whoever manages the family by then counts: somebody who began to in the meantime is mailed first. Once it is out, a new manager moves nothing.
+    - What failed is still tried again until the end. When the next asking may begin stays as it was: 30 days after this one did.
 - **Somebody who left while no manager was there** is still active on the list. A take-over doesn't wait for that (`left-due`), since it could never be done. Marking them `left` with new folder keys is the new manager's next list, as after any departure.
 - **Folder keys that somebody is still owed** don't hold it up either.
-- **While a manager has paused the stand-in's changes** (route 27), they can't ask or take over. A pause ends by itself after 15 minutes. One that began before it goes on, and can be finished afterwards.
+- **While a manager has paused the stand-in's changes** (route 27), they can't ask or take over. A pause ends by itself after 15 minutes. One that began before it goes on, and can be finished afterwards. The notice that it can be waits until then too.
 - **A suspension that is lifted** doesn't bring back what it ended. The stand-in asks again.
 - **With the switch off again,** what runs can be stopped and not finished. A family that has a stand-in goes on changing its list, with the same name on it or none.
 - **At most 99 managers.** One call carries 100 seals (`MAX_SEALS_PER_CALL`), one of them for the stand-in. The server refuses a list that names a stand-in beside more managers than that. Only a very large self-hosted group could reach it.
@@ -1907,17 +1915,27 @@ The other members are the better check: they are told at the start, and they kno
 
 #### Who is told
 
-| When                    | Who                                                | How                             | What it says                                                         |
-| ----------------------- | -------------------------------------------------- | ------------------------------- | -------------------------------------------------------------------- |
-| Named                   | The stand-in                                       | Push, app                       | You're the stand-in for Walker.                                      |
-| Asked                   | Everybody who manages                              | Mail, push. Can't be turned off | Sam asked to take over Walker. Open HushOS by 27 January to stop it. |
-| Asked                   | The stand-in, on every device                      | Mail, push. Can't be turned off | You asked to take over Walker.                                       |
-| Asked                   | Everybody else in the family                       | Push, app                       | Sam asked to take over Walker.                                       |
-| 7 days and 1 day before | Everybody who manages                              | Mail, push. Can't be turned off | The same, with the date                                              |
-| Stopped                 | The stand-in, and the manager whose opening did it | Push, app                       | Sam's takeover was stopped.                                          |
-| Day 30                  | The stand-in                                       | Mail, push                      | You can take over Walker now.                                        |
-| Taken over              | Everybody in the family. Managers by mail too      | Push, app                       | Sam now manages Walker.                                              |
+| When                                                             | Who                                                      | How                             | What it says                                                                              |
+| ---------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------- |
+| Named                                                            | The stand-in                                             | Push, app                       | You're the stand-in for Walker.                                                           |
+| Asked                                                            | Everybody who manages                                    | Mail, push. Can't be turned off | Sam asked to take over Walker. Open HushOS to stop this, with the time from which Sam can |
+| Asked                                                            | The stand-in, on every device                            | Mail, push. Can't be turned off | You asked to take over Walker, with that time                                             |
+| Asked                                                            | Everybody else in the family                             | Push, app                       | Sam asked to take over Walker.                                                            |
+| 7 days and 1 day before                                          | Everybody who manages                                    | Mail, push. Can't be turned off | The same as they were told at the asking                                                  |
+| 1 day before                                                     | The stand-in                                             | Mail. Can't be turned off       | You can take over Walker, with the time                                                   |
+| Stopped by a manager                                             | The stand-in, and the manager whose doing it was         | Push, app                       | Sam's takeover was stopped.                                                               |
+| Ended without one: taken back, the stand-in left or is suspended | Everybody who manages, and the stand-in who took it back | Push, app                       | Sam's takeover was stopped.                                                               |
+| Day 30                                                           | The stand-in                                             | Mail, push                      | You can take over Walker now.                                                             |
+| Taken over                                                       | Everybody who manages, Sam too                           | Mail, push. Can't be turned off | Sam now manages Walker.                                                                   |
+| Taken over                                                       | Everybody else in the family                             | Push, app                       | Sam now manages Walker.                                                                   |
 
+- What can be turned off is under the setting for family notices. Mail can't be turned off.
+- Each says what is so when it goes. Nobody hears of an asking that has ended, and nobody who left, was removed, is suspended or deleted their account hears anything. A stand-in's account that is deleted takes with it what was still to be said about them.
+- Each goes once. It is written down with what it tells of and sent within minutes. What fails is tried again for 30 days.
+- After a time in which nothing could be sent only the later of the two reminders goes.
+- That the stand-in can take over now waits while a manager has paused them (route 27).
+- A time is given with the hour, in UTC, since a day alone can be over already where somebody reads it.
+- The names in a mail are the ones people typed. They are cut to one short line in which nothing can be tapped, and the family's name is never in a subject.
 - The mail to the stand-in is what a thief with their phone can't hide.
 - The mail has a button that opens HushOS and none that stops it. Somebody who only reads the mailbox isn't the manager.
 - "Stopped" doesn't say who opened the app or when. Where there is one manager, the stand-in can tell all the same.

@@ -1,4 +1,11 @@
-import { copySignatureForms, RECORD_UNSURE, type ResultSource } from '@hushos/drive/trust';
+import {
+    copySignatureForms,
+    formToSignAgain,
+    nameRow,
+    RECORD_UNSURE,
+    type NodeIntegrity,
+    type ResultSource,
+} from '@hushos/drive/trust';
 import type { DriveNode } from '@hushos/drive/client';
 import { clientFor } from '@/lib/drive/drive';
 
@@ -6,13 +13,19 @@ import { clientFor } from '@/lib/drive/drive';
  * What a copy, a move or a tool's result is signed by: what its sources check as now, not what
  * their rows last said (someone may have been removed, or replaced a key, since they were listed).
  * Each throws RECORD_UNSURE where the check can't run now, before anything is made: asking again is
- * cheap, and a re-sealed copy would keep the mark for good. The editors' Save as a copy is the one
- * that goes on without (lib/editor/text-save.ts), since what was typed there would be lost.
+ * cheap, and a re-sealed copy would keep the mark for good. The same goes for one of its records in
+ * version 2 that can't be told (formToSignAgain). The editors' Save as a copy is the one that goes on
+ * without (lib/editor/text-save.ts), since what was typed there would be lost.
  */
+function refuseUntold(node: DriveNode, integrity: NodeIntegrity | null) {
+    formToSignAgain(integrity?.metadata, nameRow(node));
+    if (node.currentVersion) formToSignAgain(integrity?.version, node.currentVersion);
+}
 
 /* How a copy of this one item is signed. */
 export async function signedAs(node: DriveNode) {
     const integrity = await clientFor(node.workspaceId).checkToSign(node);
+    refuseUntold(node, integrity);
     return copySignatureForms({ kind: node.kind, integrity }, 'drive');
 }
 
@@ -26,10 +39,11 @@ export async function checkedNodes(nodes: readonly DriveNode[]): Promise<DriveNo
         for (let at = 0; at < own.length; at += CHECKED_AT_ONCE) {
             const some = own.slice(at, at + CHECKED_AT_ONCE);
             const now = await clientFor(workspaceId).checkNow(some);
-            for (const { id } of some) {
-                const integrity = now.get(id);
+            for (const node of some) {
+                const integrity = now.get(node.id);
                 if (!integrity) throw new Error(RECORD_UNSURE);
-                checked.set(id, integrity);
+                refuseUntold(node, integrity);
+                checked.set(node.id, integrity);
             }
         }
     }
