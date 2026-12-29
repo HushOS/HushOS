@@ -1,12 +1,23 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { createIdentity, type IdentityEnvelopeV2 } from '@hushos/crypto/identity';
-import { replaceIdentityV3, upgradeToV3 } from '@hushos/crypto/identity-v3';
+import { createIdentity, rewrapIdentity, type IdentityEnvelopeV2 } from '@hushos/crypto/identity';
+import {
+    createIdentityV3,
+    replaceIdentityV3,
+    rewrapIdentityV3,
+    upgradeToV3,
+} from '@hushos/crypto/identity-v3';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { registration } from '../test/accounts';
 import { closeDatabase, createTestAccount, resetDatabase } from '../test/helpers';
 import * as auth from './auth';
 import { db } from './client';
-import { accountIdentities, accountIdentityHistory, opaqueCredentials } from './schema';
+import {
+    accountIdentities,
+    accountIdentityHistory,
+    accountRecoveryKeys,
+    opaqueCredentials,
+} from './schema';
 
 /*
  * An account's way to version 3 keys as the repository stores it
@@ -265,7 +276,7 @@ describe('an account on version 3', () => {
         const smaller = row(await createIdentity(root, user.id, 3));
         expect(
             await auth.succeedIdentity({ ...as, identity: smaller, signature: randomBytes(3373) }),
-        ).toEqual({ status: 'not-upgraded' });
+        ).toEqual({ status: 'stale' });
         expect((await auth.upgradeIdentity({ ...as, identity: smaller })).status).toBe('stale');
         expect(await stored(user.id)).toMatchObject(made.identity);
     });
@@ -279,6 +290,40 @@ describe('an account on version 3', () => {
         });
         expect(await auth.upgradeToV3({ ...as, ...next })).toEqual({ status: 'stale' });
         expect(await stored(as.userId)).toMatchObject(made.identity);
+    });
+
+    test('keeps its keys and their version when the master key changes', async () => {
+        const { user, root, old, as, made } = await upgraded();
+        await db
+            .insert(accountRecoveryKeys)
+            .values({ ...registration().recovery, userId: user.id });
+        const nextRoot = crypto.getRandomValues(new Uint8Array(32));
+        const earlier = await rewrapIdentity(root, nextRoot, user.id, old);
+        const change = async (identity: ReturnType<typeof row>) =>
+            auth.changeAccountSecurity({
+                ...as,
+                action: 'master-key',
+                registrationRecord: 'record-2',
+                envelope: { ...registration().envelope, keyVersion: 2 },
+                recovery: { ...registration().recovery, keyVersion: 2, recoveryVersion: 2 },
+                identity,
+                identityHistory: [row(earlier as IdentityEnvelopeV2)],
+                workspaces: [],
+            });
+        const next = row(await rewrapIdentityV3(root, nextRoot, user.id, made.envelope));
+        const smaller = row(await createIdentity(nextRoot, user.id, next.keyVersion));
+        const others = row(await createIdentityV3(nextRoot, user.id, next.keyVersion));
+        const before = await stored(user.id);
+        // A whole version 2 identity, then other keys of the right version, then its own keys called version 2.
+        for (const wrong of [smaller, others, { ...next, version: 2 as const }]) {
+            expect(await change(wrong)).toBe(false);
+            expect(await stored(user.id)).toEqual(before);
+        }
+        expect(await change(next)).toBe(true);
+        expect(await stored(user.id)).toMatchObject(next);
+        expect((await auth.listIdentityHistory(user.id)).map(({ version }) => version)).toEqual([
+            2,
+        ]);
     });
 });
 
