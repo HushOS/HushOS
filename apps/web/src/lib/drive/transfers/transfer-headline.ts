@@ -19,6 +19,11 @@ export function waitsForKeyChange(item: Pick<UploadItem, 'status' | 'waitingFor'
     );
 }
 
+/* A paused one whose bytes are being opened or checked: it goes on by itself, so it waits. */
+export function opensByItself(item: Pick<UploadItem, 'status' | 'opening'>) {
+    return item.status === 'paused' && item.opening === true;
+}
+
 export type HeadlineMode =
     | 'offline'
     | 'moving'
@@ -44,7 +49,7 @@ export function transferHeadline({
     downloadsActive,
     offline,
 }: {
-    uploads: readonly Pick<UploadItem, 'status' | 'waitingFor'>[];
+    uploads: readonly Pick<UploadItem, 'status' | 'waitingFor' | 'opening'>[];
     downloads: readonly Pick<DownloadItem, 'status'>[];
     /* The downloads engine's own count of those moving. */
     downloadsActive: number;
@@ -62,7 +67,8 @@ export function transferHeadline({
     const count = (status: string) =>
         uploads.filter((item) => item.status === status).length +
         downloads.filter((item) => item.status === status).length;
-    const paused = count('paused');
+    const opening = uploads.filter(opensByItself).length;
+    const paused = count('paused') - opening;
     const failed = count('failed');
     const doneUploads = uploads.filter((item) => item.status === 'done').length;
     const doneDownloads = downloads.filter((item) => item.status === 'done').length;
@@ -81,8 +87,8 @@ export function transferHeadline({
     if (waiting) return out(`${plural(waiting, 'file')} waiting for a folder update`, 'waiting');
     if (paused) return out(`${paused} paused`, 'paused');
     if (failed) return out(`${plural(failed, 'transfer')} didn’t finish`, 'failed');
-    // Copies taken up again, with others still being read before them.
-    const queued = count('queued');
+    // Copies taken up again: being opened, or with others before them.
+    const queued = count('queued') + opening;
     if (queued) return out(`${plural(queued, 'file')} waiting`, 'waiting');
     const cancelled = count('cancelled');
     if (cancelled && doneUploads + doneDownloads === 0)

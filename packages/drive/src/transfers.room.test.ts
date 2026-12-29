@@ -744,7 +744,85 @@ describe('one the server no longer knows', () => {
         expect(h.item(id)).toMatchObject({ status: 'failed', error: GONE });
         expect(h.server.begins).toEqual([]);
     });
+
+    test('still finishing, and its bytes don’t match: Retry checks them again, and sends nothing', async () => {
+        const stash = fakeStash();
+        const before = tab({ stash, completeHold: () => new Promise(() => {}) });
+        const id = await copy(before, 'one');
+        await before.land();
+        before.server.uploads.get('up-1')!.status = 'completing';
+        stash.bytes.get('one')!.fill(8);
+        const h = reloaded({ before, stash, journal: before.journal });
+        await h.manager.restore('ws');
+        await settle(1_000);
+        expect(h.item(id).error).toBe('This upload is still finishing. Retry in a moment.');
+        h.server.uploads.clear();
+        await h.manager.retry(id);
+        for (let n = 0; n < 3; n++) await h.land();
+        expect(h.item(id)).toMatchObject({ status: 'failed', error: GONE });
+        expect(h.server.begins).toEqual([]);
+    });
 });
+
+test('one being opened, and then checked, says that it goes on by itself; one paused doesn’t', async () => {
+    const from = await left();
+    await from.before.manager.cancel(from.ids[1]!);
+    from.journal.entries.clear();
+    const id = from.ids[0]!;
+    const open = from.stash.open.bind(from.stash);
+    let read!: () => void;
+    const reading = new Promise<void>((resolve) => (read = resolve));
+    from.stash.open = async (name, file) => {
+        await reading;
+        return open(name, file);
+    };
+    let answer!: () => void;
+    const looked = new Promise<void>((resolve) => (answer = resolve));
+    const h = reloaded(from, {
+        openNodes: async () => {
+            await looked;
+            return { parent: node('root', null) };
+        },
+    });
+    await h.manager.restore('ws');
+    await settle(100);
+    expect(h.item(id)).toMatchObject({ status: 'paused', opening: true });
+    read();
+    await settle(100);
+    expect(h.item(id)).toMatchObject({ status: 'paused', opening: true });
+    answer();
+    await settle(100);
+    expect(h.item(id).status).toBe('uploading');
+    await h.manager.pause(id);
+    expect(h.item(id).status).toBe('paused');
+    expect(h.item(id).opening).toBeUndefined();
+});
+
+test.each(['its stash can’t be read just now', 'the account locks as its folder is looked up'])(
+    '%s: whoever watches sees it paused again, to be resumed',
+    async (how) => {
+        const from = await left();
+        await from.before.manager.cancel(from.ids[1]!);
+        from.journal.entries.clear();
+        if (how.startsWith('its stash'))
+            from.stash.open = async () => {
+                throw new Error('The disk is busy.');
+            };
+        const h = reloaded(from, {
+            openNodes: async () => {
+                throw new Error('Your account was locked. Please try again.');
+            },
+        });
+        // As the panel does: it looks only as it is told of something.
+        let shown = h.state();
+        h.manager.subscribe(() => (shown = h.state()));
+        await h.manager.restore('ws');
+        await settle(1_000);
+        expect(shown.uploads).toHaveLength(1);
+        expect(shown.uploads[0]).toMatchObject({ status: 'paused' });
+        expect(shown.uploads[0]!.opening).toBeUndefined();
+    },
+);
 
 describe('a move that waits', () => {
     async function moving() {

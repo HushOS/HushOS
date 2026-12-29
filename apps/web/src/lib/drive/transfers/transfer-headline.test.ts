@@ -36,6 +36,10 @@ describe('the transfers headline', () => {
             transferHeadline({ uploads, downloads: [], downloadsActive: 0, offline: false }).title;
         expect(title([up('queued'), up('queued'), up('done')])).toBe('2 files waiting');
         expect(title([up('queued'), up('paused')])).toBe('1 paused');
+        // Its bytes being opened, it isn't paused: there is nothing to resume.
+        const opening = { ...up('paused'), opening: true };
+        expect(title([opening, up('queued')])).toBe('2 files waiting');
+        expect(title([opening, up('paused')])).toBe('1 paused');
     });
 
     test('what moves beside a waiting upload leads, counted without it', () => {

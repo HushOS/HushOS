@@ -49,6 +49,7 @@ import { formatTimeLeft } from '@/lib/drive/transfers/progress';
 import { useOffline } from '@/lib/platform/use-offline';
 import {
     doneLine,
+    opensByItself,
     transferHeadline,
     waitsForKeyChange,
     WAITING_FOR_CONNECTION as WAITING,
@@ -85,6 +86,7 @@ function statusLine(item: UploadItem, offline: boolean) {
             if (offline) return `${WAITING} · ${sent}`;
             return item.bytesPerSecond ? `${sent} · ${formatRate(item.bytesPerSecond)}` : sent;
         case 'paused':
+            if (opensByItself(item)) return 'Waiting';
             // A copy has no file to choose: its bytes come back from this device.
             if (!item.needsFile || item.origin === 'copy') return `Paused · ${sent}`;
             // Came back after a reload: what the store already has, or nothing yet.
@@ -309,6 +311,8 @@ function UploadRow({ item, offline }: { item: UploadItem; offline: boolean }) {
         !item.shared;
     // Waiting out a key change: nothing moves, so no bar, and the reason is read whole.
     const waiting = waitsForKeyChange(item);
+    // Nothing to resume or to choose while it goes on by itself.
+    const paused = item.status === 'paused' && !opensByItself(item);
     return (
         <Row
             name={item.name}
@@ -323,7 +327,7 @@ function UploadRow({ item, offline }: { item: UploadItem; offline: boolean }) {
                     ? 'failed'
                     : item.status === 'done'
                       ? 'done'
-                      : item.status === 'paused'
+                      : paused
                         ? 'paused'
                         : 'active'
             }
@@ -348,9 +352,9 @@ function UploadRow({ item, offline }: { item: UploadItem; offline: boolean }) {
                             icon={PauseIcon}
                             onClick={() => void transfers.pause(item.id)}
                         />
-                    ) : item.status === 'paused' && item.needsFile ? (
+                    ) : paused && item.needsFile ? (
                         <AttachFile item={item} />
-                    ) : item.status === 'paused' ? (
+                    ) : paused ? (
                         <IconAction
                             label={`Resume ${item.name}`}
                             icon={PlayIcon}
@@ -371,7 +375,7 @@ function UploadRow({ item, offline }: { item: UploadItem; offline: boolean }) {
                             icon={XIcon}
                             onClick={() => transfers.remove(item.id)}
                         />
-                    ) : item.status === 'paused' && item.needsFile ? (
+                    ) : paused && item.needsFile ? (
                         <IconAction
                             label={`Discard ${item.name}`}
                             icon={XIcon}

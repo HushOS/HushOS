@@ -95,6 +95,8 @@ export type UploadItem = {
      * While queued: a copy taken up again that only the person can make room for.
      */
     waitingFor?: string | null;
+    /* While paused: its bytes are being opened or checked, after which it goes on by itself. */
+    opening?: boolean;
     error: string | null;
     /* The server's reason when it refused, so the app can offer a way out (over-quota). */
     errorCode: DriveErrorCode | 'unavailable' | null;
@@ -1091,7 +1093,11 @@ export function createTransferManager(options: TransferManagerOptions) {
 
     function getState(): TransfersState {
         if (dirty) {
-            const items = order.map((id) => ({ ...uploads.get(id)!.item }));
+            const items = order.map((id) => {
+                const { item, opening, checking } = uploads.get(id)!;
+                const opens = item.status === 'paused' && (opening || checking !== null);
+                return { ...item, ...(opens && { opening: true }) };
+            });
             let active = 0;
             let bytesPerSecond = 0;
             for (const u of uploads.values())
@@ -3896,6 +3902,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         let hold: CopyHold | null = null;
         let checked: Promise<unknown> | undefined;
         u.opening = true;
+        emit();
         try {
             hold = await room.take({
                 size: u.item.size,
@@ -3934,6 +3941,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.opening = false;
             // Counted as the upload's from here on (`checking`), or gone.
             hold?.release();
+            emit();
         }
         await checked;
     }
@@ -4029,7 +4037,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         } finally {
             if (u.checking === file) u.checking = null;
             checks.delete(file);
-            room.look();
+            emit();
         }
     }
     /* The file is proven: what the upload sends from now on. */
@@ -4104,8 +4112,9 @@ export function createTransferManager(options: TransferManagerOptions) {
             // Nor is one that may have finished sent again unasked where its bytes don't match.
             state = same || gone === 'gone' ? await standing(u, opened && same, gone) : 'restart';
             if (over()) return unknown;
-            // Still finishing under keys that are gone: nothing was proven, so Retry checks again.
-            if (state === 'gone' || (!opened && state === 'completing')) {
+            // Still finishing, with keys that are gone or bytes that don't match: nothing was proven, so
+            // Retry checks again.
+            if (state === 'gone' || (!(opened && same) && state === 'completing')) {
                 await settleReconciled(u, state);
                 return { ok: false as const, reason: 'failed' as const };
             }
