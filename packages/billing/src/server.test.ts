@@ -1507,6 +1507,35 @@ describe('reconcileCustomer', () => {
         );
     });
 
+    test('a past-due plan whose period and grace days are over: its delivery is taken, and its payment’s gives the space back', async () => {
+        const { userId } = await createTestAccount();
+        const sub = subscribe(userId, { id: 'sub_late' });
+        await billing.reconcileCustomer(userId);
+        const deliver = async () =>
+            billing.handleWebhook(
+                await signedWebhook({
+                    type: 'subscription.updated',
+                    data: { id: sub.id, customer: { external_id: userId } },
+                }),
+            );
+        sub.status = 'past_due';
+        sub.current_period_end = new Date(Date.now() - 4 * DAY).toISOString();
+        expect((await deliver()).status).toBe(200);
+        expect((await authRepository.getStorageAllowance(userId))?.quotaBytes).toBe(GIB.toString());
+        // Still the current plan, with the payment overdue.
+        expect((await billingRepository.getBillingSummary(userId)).subscription).toMatchObject({
+            id: sub.id,
+            status: 'past_due',
+            endedAt: null,
+        });
+        sub.status = 'active';
+        sub.current_period_end = new Date(Date.now() + 26 * DAY).toISOString();
+        expect((await deliver()).status).toBe(200);
+        expect((await authRepository.getStorageAllowance(userId))?.quotaBytes).toBe(
+            (501n * GIB).toString(),
+        );
+    });
+
     test('revokes the allowance when the subscription has ended', async () => {
         const { userId } = await createTestAccount();
         const sub = subscribe(userId, { id: 'sub_c' });
