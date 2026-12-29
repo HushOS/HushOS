@@ -1604,6 +1604,16 @@ export const driveReportItems = pgTable(
         // evidence keeps who wrote it, not only who last locked it (decision D10, the minimum).
         metadataOriginSignerId: uuid('metadata_origin_signer'),
         versionOriginSignerId: uuid('version_origin_signer'),
+        // The rest of that, whole as the record's row has it: what they signed, the key that opens it, and
+        // the re-keyer's signature, which ties it to the present record. Not in reports from before it was kept.
+        metadataOriginEnvelope: bytea('metadata_origin_envelope'),
+        metadataOriginKeyEnvelope: bytea('metadata_origin_key_envelope'),
+        metadataOriginSignature: recordSignature('metadata_origin_signature'),
+        metadataRekeySignature: recordSignature('metadata_rekey_signature'),
+        versionOriginEnvelope: bytea('version_origin_envelope'),
+        versionOriginKeyEnvelope: bytea('version_origin_key_envelope'),
+        versionOriginSignature: recordSignature('version_origin_signature'),
+        versionRekeySignature: recordSignature('version_rekey_signature'),
         // A key change carried the name, or the version, as it was: no key is tried on it.
         metadataUnopened: boolean('metadata_unopened').notNull().default(false),
         versionUnopened: boolean('version_unopened').notNull().default(false),
@@ -1631,6 +1641,15 @@ export const driveReportItems = pgTable(
         check(
             'drive_report_items_signatures_valid',
             sql`(${table.metadataSignature} is null or ${anySignature(table.metadataSignature)}) and (${table.versionSignature} is null or ${anySignature(table.versionSignature)})`,
+        ),
+        // Each is there whole or not at all, and gone with the rest of the content.
+        check(
+            'drive_report_items_metadata_origin_valid',
+            sql`(${table.metadataOriginEnvelope} is null and ${table.metadataOriginKeyEnvelope} is null and ${table.metadataOriginSignature} is null and ${table.metadataRekeySignature} is null) or (${table.metadataEnvelope} is not null and ${table.metadataOriginEnvelope} is not null and ${table.metadataOriginKeyEnvelope} is not null and ${table.metadataOriginSignature} is not null and ${table.metadataRekeySignature} is not null and octet_length(${table.metadataOriginEnvelope}) between 42 and 4136 and octet_length(${table.metadataOriginKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${writerSignature(table.metadataOriginSignature)} and ${originSigner(table.metadataOriginSignerId, table.metadataOriginSignature)} and ${rekeySignature(table.metadataRekeySignature)})`,
+        ),
+        check(
+            'drive_report_items_version_origin_valid',
+            sql`(${table.versionOriginEnvelope} is null and ${table.versionOriginKeyEnvelope} is null and ${table.versionOriginSignature} is null and ${table.versionRekeySignature} is null) or (${table.contentKeyEnvelope} is not null and ${table.versionOriginEnvelope} is not null and ${table.versionOriginKeyEnvelope} is not null and ${table.versionOriginSignature} is not null and ${table.versionRekeySignature} is not null and octet_length(${table.versionOriginEnvelope}) in (${bytes(SIZES.versionEnvelope[1])}, ${bytes(SIZES.versionEnvelope[3])}) and octet_length(${table.versionOriginKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${writerSignature(table.versionOriginSignature)} and ${originSigner(table.versionOriginSignerId, table.versionOriginSignature)} and ${rekeySignature(table.versionRekeySignature)})`,
         ),
         check(
             'drive_report_items_valid',

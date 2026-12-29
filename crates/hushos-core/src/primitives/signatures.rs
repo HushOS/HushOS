@@ -828,7 +828,7 @@ fn rekeyed_tail(key_epoch: u64, envelope: &[u8], origin: &RecordOrigin) -> CoreR
     ])
 }
 
-fn metadata_rekeyed_message(
+pub(crate) fn metadata_rekeyed_message(
     statement: &MetadataStatement,
     key_epoch: u64,
     envelope: &[u8],
@@ -846,7 +846,7 @@ fn metadata_rekeyed_message(
     Ok(context(&parts))
 }
 
-fn version_rekeyed_message(
+pub(crate) fn version_rekeyed_message(
     statement: &VersionStatement,
     key_epoch: u64,
     envelope: &[u8],
@@ -1255,26 +1255,35 @@ impl Rekeyed {
      * current key (Verified), the retired ones (RetiredKey), else BadSignature.
      */
     pub(crate) fn rekeyer(&self, trusted: Option<&TrustedKeys>) -> Integrity {
-        let Some(signature) = &self.rekey_signature else {
-            return Integrity::Unsigned;
-        };
-        let Some(trusted) = trusted else {
-            return Integrity::UnknownSigner;
-        };
-        let Some(message) = &self.rekeyed else {
-            return Integrity::Unchecked;
-        };
-        let Ok(message) = message else {
-            return Integrity::BadSignature;
-        };
-        if verify(&trusted.current, message, signature) {
-            return if trusted.seen { Integrity::Seen } else { Integrity::Verified };
-        }
-        if trusted.retired.iter().any(|key| verify(key, message, signature)) {
-            return Integrity::RetiredKey;
-        }
-        Integrity::BadSignature
+        rekeyer_verdict(self.rekey_signature.as_deref(), trusted, self.rekeyed.as_ref())
     }
+}
+
+/* `message`: the rekeyed statement, none when the origin's signer is gone. */
+pub(crate) fn rekeyer_verdict(
+    signature: Option<&[u8]>,
+    trusted: Option<&TrustedKeys>,
+    message: Option<&CoreResult<Vec<u8>>>,
+) -> Integrity {
+    let Some(signature) = signature else {
+        return Integrity::Unsigned;
+    };
+    let Some(trusted) = trusted else {
+        return Integrity::UnknownSigner;
+    };
+    let Some(message) = message else {
+        return Integrity::Unchecked;
+    };
+    let Ok(message) = message else {
+        return Integrity::BadSignature;
+    };
+    if verify(&trusted.current, message, signature) {
+        return if trusted.seen { Integrity::Seen } else { Integrity::Verified };
+    }
+    if trusted.retired.iter().any(|key| verify(key, message, signature)) {
+        return Integrity::RetiredKey;
+    }
+    Integrity::BadSignature
 }
 
 const UNCHECKED: RekeyedVerdict =

@@ -37,6 +37,7 @@ import {
     topFolders,
     type ShareRecordInput,
 } from './family-shares';
+import { linkEnds } from '@hushos/crypto/identity-links';
 import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { SIZES } from '@hushos/crypto/sizes';
 import { mayDelete } from './deletes';
@@ -1107,14 +1108,29 @@ export type StoredSignature = {
 };
 /* A signer's keys, the present one first; those they replaced once they were needed. */
 export type SignerKeys = Map<string, { present: Uint8Array | null; earlier?: Uint8Array[] }>;
+/* Those of somebody with an account; else those kept of one who is gone, if any are (driveFormerSealers). */
+async function keysOfSigner(tx: Tx, signerId: string) {
+    const [signer] = await tx
+        .select({ key: accountIdentities.signingPublicKey })
+        .from(accountIdentities)
+        .where(eq(accountIdentities.userId, signerId));
+    if (signer) return { present: signer.key };
+    const [kept] = await tx
+        .select({ key: driveFormerSealers.signingPublicKey, links: driveFormerSealers.links })
+        .from(driveFormerSealers)
+        .where(eq(driveFormerSealers.userId, signerId));
+    if (!kept) return { present: null };
+    return {
+        present: kept.key,
+        earlier: kept.links.map((link) =>
+            Buffer.from(linkEnds(link).old.signingPublicKey, 'base64url'),
+        ),
+    };
+}
 async function formBySigner(tx: Tx, signerId: string, signed: SignedStatement, known: SignerKeys) {
     let keys = known.get(signerId);
     if (!keys) {
-        const [signer] = await tx
-            .select({ key: accountIdentities.signingPublicKey })
-            .from(accountIdentities)
-            .where(eq(accountIdentities.userId, signerId));
-        keys = { present: signer?.key ?? null };
+        keys = await keysOfSigner(tx, signerId);
         known.set(signerId, keys);
     }
     const form = keys.present && signedForm(keys.present, signed);
@@ -1133,8 +1149,8 @@ async function formBySigner(tx: Tx, signerId: string, signed: SignedStatement, k
 }
 /*
  * Whether its signer wrote it, for all the server can tell: by the record a key change kept of the
- * writer's, if one did, and under the signer's earlier keys as well. Only what can be told is held
- * against it.
+ * writer's, if one did, and under the signer's earlier keys as well, also those kept of somebody whose
+ * account is gone. Only what can be told is held against it.
  */
 export async function vouchedFor(
     tx: Tx,
@@ -1253,7 +1269,7 @@ export async function broughtByLink(tx: Pick<Tx, 'select'>, nodeIds: string[]) {
 }
 
 /* A node's name and its version's record as they are about to be stored, as both versions of a signature have them. */
-function metadataSigned(
+export function metadataSigned(
     workspaceId: string,
     nodeId: string,
     kind: NodeKind,
@@ -1349,8 +1365,8 @@ export type CreateRootInput = {
     id: string;
     envelopes: NodeEnvelopes;
     halves?: RequestHalves;
-    /* With a member list, whose request goes again byte for byte (checkRecords). */
-    resent?: boolean;
+    /* With a member list, whose request goes again byte for byte: the key it is signed with (signingAccount). */
+    listKey?: Buffer;
 };
 export async function createRoot(input: CreateRootInput) {
     return db.transaction((tx) => createRootIn(tx, input));
@@ -1368,8 +1384,8 @@ export async function createRootIn(tx: Tx, input: CreateRootInput) {
     if (!(await epochWasAllocated(tx, input.workspaceId, input.envelopes.keyEpoch)))
         return { status: 'stale' as const };
     const record = metadataSigned(input.workspaceId, input.id, 'folder', 1, input.envelopes);
-    const { halves, resent } = input;
-    const [name] = (await checkRecords(tx, input.userId, [record], halves, { resent })) ?? [];
+    const { halves, listKey } = input;
+    const [name] = (await checkRecords(tx, input.userId, [record], halves, listKey)) ?? [];
     if (!name) return { status: 'bad-signature' as const };
     const changeSeq = await nextChangeSeq(tx, input.workspaceId);
     const [metadataSignature] = await keepSignatures(tx, [name]);

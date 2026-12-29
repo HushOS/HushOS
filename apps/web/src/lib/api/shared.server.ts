@@ -828,7 +828,7 @@ export const workspaceSetupSchema = t.Object({ id: workspaceIdSchema, grant: wor
 /* A re-keyed record's part of a rotation: the origin's wrapped key and the rekeyed statement's signature. */
 export const rekeySchema = t.Object({
     originKeyEnvelope: keyEnvelopeSchema,
-    signature: signatureSchema,
+    signature: recordSignatureSchema,
 });
 /*
  * The kinds of link the asking device knows, `viewer,editor`. A device that names none knows view
@@ -848,7 +848,7 @@ const ringSchema = t.Object({
         }),
         pastKeys,
     ),
-    closes: t.Array(t.Object({ keyId: keyNameSchema, signature: signatureSchema }), pastKeys),
+    closes: t.Array(t.Object({ keyId: keyNameSchema, signature: recordSignatureSchema }), pastKeys),
     named: t.Array(
         t.Object({
             versionId: uuidSchema,
@@ -886,14 +886,14 @@ export const rotatedNodeSchema = t.Object({
             // Its key wrapped as it should have been before: a holder's, for a child put right.
             prevKeyEnvelope: t.Optional(keyEnvelopeSchema),
             // Optional beside a re-key (docs/integrity-design.md, "Re-keyed records").
-            metadataSignature: t.Optional(t.Nullable(signatureSchema)),
+            metadataSignature: t.Optional(t.Nullable(recordSignatureSchema)),
             metadataRekey: t.Optional(t.Nullable(rekeySchema)),
             metadataDropOrigin: t.Optional(t.Boolean()),
             versions: t.Array(
                 t.Object({
                     id: uuidSchema,
                     contentKeyEnvelope: t.Optional(t.Nullable(anyVersionEnvelopeSchema)),
-                    signature: t.Optional(t.Nullable(signatureSchema)),
+                    signature: t.Optional(t.Nullable(recordSignatureSchema)),
                     rekey: t.Optional(t.Nullable(rekeySchema)),
                     dropOrigin: t.Optional(t.Boolean()),
                     fromReplaced: t.Optional(t.Boolean()),
@@ -1013,6 +1013,7 @@ export const rotationSchema = t.Object({
     toVersion: versionSchema,
     targetEpoch: epochSchema,
     root: rotatedNodeSchema,
+    halves: halvesSchema(1),
     // The root's old key under the new area key (docs/groups-server.md 8).
     previousRootKeyEnvelope: keyEnvelopeSchema,
     selfGrant: workspaceKeySchema,

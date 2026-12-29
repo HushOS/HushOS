@@ -32,7 +32,7 @@ import {
 } from '@hushos/crypto/drive';
 import { base64urlLength, SIZES } from '@hushos/crypto/sizes';
 import type {
-    FormerWriters,
+    RecordWriters,
     HistoryPage,
     ResealedLink,
     KeptConfirmation,
@@ -96,7 +96,8 @@ import {
     PERSONAL_DOCUMENT_KINDS,
     MAX_COPIES_CHECK,
     COPIES_CHECKS_PER_MINUTE,
-    MAX_FORMER_WRITER_RECORDS,
+    MAX_WRITER_RECORDS,
+    WRITERS_PER_MINUTE,
     FORMER_WRITERS_PER_MINUTE,
     type Capabilities,
     type DriveErrorCode,
@@ -238,8 +239,9 @@ export type NodeView = {
     /* Nothing opened its key as the keys around it changed (isFrozen). A member's alone to see. */
     frozen?: true;
 };
-function droppedView(signerId: string | null, by: string | null): DroppedView | null {
-    return signerId && by ? { by: { id: by } } : null;
+/* There since who dropped it is known. Whose it was isn't always: a link has no account to name. */
+function droppedView(by: string | null): DroppedView | null {
+    return by ? { by: { id: by } } : null;
 }
 
 /* A record's origin columns as served, or null when no rotation kept one. */
@@ -303,7 +305,7 @@ function versionView(version: VersionRow | null | undefined): VersionView | null
         signer: version.signer,
         signature: version.signature ? b64(version.signature) : null,
         rekey: versionRekey(version),
-        originDropped: droppedView(version.droppedSignerId, version.originDroppedBy),
+        originDropped: droppedView(version.originDroppedBy),
         ...(version.unopened ? { unopened: true as const } : {}),
         ...(version.writerLink ? { byLink: true as const } : {}),
     };
@@ -340,10 +342,7 @@ export function nodeView(node: NodeRow & { currentVersion?: VersionRow | null })
             signature: node.metadataOriginSignature,
             rekeySignature: node.metadataRekeySignature,
         }),
-        metadataOriginDropped: droppedView(
-            node.metadataDroppedSignerId,
-            node.metadataOriginDroppedBy,
-        ),
+        metadataOriginDropped: droppedView(node.metadataOriginDroppedBy),
         ...(node.metadataUnopened ? { metadataUnopened: true as const } : {}),
         ...(node.frozen ? { frozen: true as const } : {}),
     };
@@ -382,8 +381,6 @@ export function signature(value: string) {
         throw new DriveError('invalid', 'Invalid envelope.');
     return bytes;
 }
-/* One in a key change, which is made in version 1 alone. */
-const signatureV1 = (value: string) => decodeEnvelope(value, SIZES.writerSignature[1]);
 /* A request's lattice halves, read once: all it writes is looked up in the same ones. */
 export function requestHalves(sent?: SignatureHalves) {
     if (!sent) return undefined;
@@ -454,30 +451,45 @@ function publicIdentity(i: {
     };
 }
 /*
- * The keys of whoever is gone and is named by records the caller can open (FormerWriters in api.ts). Never asked by
- * an account's id, which would tell anybody whether that account is still there.
+ * The keys of whoever is named by records the caller can open (RecordWriters in api.ts): everybody but the caller, or
+ * only those who are gone. Never asked by an account's id, which would tell anybody whether that account is still
+ * there, and the server whose keys a device already has.
  */
-export async function formerWriters(
+export const recordWriters = (...asked: AskedWriters) =>
+    writersOf(asked, `drive:writers:user:${asked[0]}`, WRITERS_PER_MINUTE, (records) =>
+        formerWritersRepository.recordWriters(records),
+    );
+export const formerWriters = (...asked: AskedWriters) =>
+    writersOf(
+        asked,
+        `drive:former-writers:user:${asked[0]}`,
+        FORMER_WRITERS_PER_MINUTE,
+        (records) => formerWritersRepository.formerWriters(records),
+    );
+type AskedWriters = [
     userId: string,
     workspaceId: string,
     records: { nodeIds: string[]; versionIds: string[] },
     /* Whether this server keeps past keys: a viewer is told of a file's present version alone then, as in listHistory. */
-    pastKeys = false,
-): Promise<FormerWriters> {
-    const asked = records.nodeIds.length + records.versionIds.length;
-    if (asked < 1 || asked > MAX_FORMER_WRITER_RECORDS)
+    pastKeys?: boolean,
+];
+async function writersOf(
+    [userId, workspaceId, { nodeIds, versionIds }, pastKeys = false]: AskedWriters,
+    limit: string,
+    perMinute: number,
+    find: (
+        records: Parameters<typeof formerWritersRepository.recordWriters>[0],
+    ) => ReturnType<typeof formerWritersRepository.recordWriters>,
+): Promise<RecordWriters> {
+    const asked = nodeIds.length + versionIds.length;
+    if (asked < 1 || asked > MAX_WRITER_RECORDS)
         throw new DriveError(
             'invalid',
-            `Ask about between 1 and ${MAX_FORMER_WRITER_RECORDS} items at a time.`,
+            `Ask about between 1 and ${MAX_WRITER_RECORDS} items at a time.`,
         );
-    await limited(`drive:former-writers:user:${userId}`, FORMER_WRITERS_PER_MINUTE, 60_000);
+    await limited(limit, perMinute, 60_000);
     if (!(await driveRepository.canReadIn(userId, workspaceId))) throw noWorkspace();
-    const people = await formerWritersRepository.formerWriters({
-        ...records,
-        userId,
-        workspaceId,
-        pastKeys,
-    });
+    const people = await find({ nodeIds, versionIds, userId, workspaceId, pastKeys });
     return {
         people: people.map(({ id, links, ...keys }) => ({ id, ...publicIdentity(keys), links })),
     };
@@ -4305,6 +4317,7 @@ export function rotationWorkView(row: RotationWorkRow) {
 /* A file's past keys, and the lists its key change closes (packages/db history.ts). */
 type HistoryWork = NonNullable<RotationWorkRow['history']>;
 const historyWorkView = (history: HistoryWork) => ({
+    ...(history.list ? { list: history.list } : {}),
     ...pastWorkView(history),
     unnamed: history.unnamed,
     ...(history.before
@@ -4465,6 +4478,7 @@ export async function rotationWork(
         after: cursor ? { depth: Number(cursor[1]), id: cursor[2]! } : null,
         linkRoles: servedLinkRoles(linkRoles),
         pastKeys,
+        askedBy: userId,
     });
     if (!work.nodes.length && !after) {
         const finished = await rotationsRepository.finishRotation({
@@ -4503,6 +4517,7 @@ export async function rotationItems(
         itemIds: items,
         linkRoles: servedLinkRoles(linkRoles),
         pastKeys,
+        askedBy: userId,
     });
     return { nodes: nodes.map(rotationWorkView) };
 }
@@ -4585,7 +4600,7 @@ const ringInput = (ring: RingWire) => ({
     })),
     closes: ring.closes.map((close) => ({
         keyId: keyName(close.keyId),
-        signature: signatureV1(close.signature),
+        signature: signature(close.signature),
     })),
     named: ring.named.map(({ versionId, key }) => ({
         versionId,
@@ -4598,7 +4613,7 @@ function rekeyInput(rekey: RekeyWire | null | undefined) {
     return rekey
         ? {
               originKeyEnvelope: keyEnvelope(rekey.originKeyEnvelope),
-              signature: signatureV1(rekey.signature),
+              signature: signature(rekey.signature),
           }
         : null;
 }
@@ -4643,7 +4658,7 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                       ? { prevKeyEnvelope: keyEnvelope(node.rotated.prevKeyEnvelope) }
                       : {}),
                   metadataSignature: node.rotated.metadataSignature
-                      ? signatureV1(node.rotated.metadataSignature)
+                      ? signature(node.rotated.metadataSignature)
                       : null,
                   metadataRekey: rekeyInput(node.rotated.metadataRekey),
                   metadataDropOrigin: node.rotated.metadataDropOrigin === true,
@@ -4653,7 +4668,7 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                       contentKeyEnvelope: v.contentKeyEnvelope
                           ? anyVersionEnvelope(v.contentKeyEnvelope)
                           : null,
-                      signature: v.signature ? signatureV1(v.signature) : null,
+                      signature: v.signature ? signature(v.signature) : null,
                       rekey: rekeyInput(v.rekey),
                       dropOrigin: v.dropOrigin === true,
                       fromReplaced: v.fromReplaced === true,
@@ -4695,26 +4710,37 @@ export async function rotateNodes(
     nodeId: string,
     nodes: RotatedNodeWire[],
     knowsPastKeys = false,
+    halves?: SignatureHalves,
 ) {
     await requireMember(userId, workspaceId);
     const pastKeys = pastKeysFor(knowsPastKeys);
     const rotation = await rotationsRepository.getRotation(workspaceId, nodeId);
     if (!rotation) throw noRotation();
-    const results = await rotationsRepository.rotateNodes({
+    const landed = await rotationsRepository.rotateNodes({
         workspaceId,
         rootId: nodeId,
         targetEpoch: rotation.targetEpoch,
         userId,
         pastKeys,
+        halves: requestHalves(halves),
         nodes: nodes.map(rotatedNodeInput),
     });
+    const newer = { identity: 'upgraded' as const };
+    const results = landed.map(({ id, status, upgraded: v3 }) => ({
+        id,
+        status,
+        ...(v3 ? newer : {}),
+    }));
     // Each node is its own transaction: the ones before a refused one stand, and say so.
     const some = (status: string) => results.some((result) => result.status === status);
     // Never answered for the one node: on this error the web and Android open the account's keys again,
     // which may have been replaced on another device, and the next try is signed by those. A 200 with it
     // on the node would leave them signing with the old ones, and every node of theirs refused. Looked
     // at first: a device told to wait would sign with the same keys when it comes back.
-    if (some('bad-signature')) throw badSignature({ results });
+    // `identity` on the nodes that were signed in version 1 by an account with version 3 keys, and beside them, where
+    // every other write has it (upgraded, above).
+    if (some('bad-signature'))
+        throw badSignature({ results, ...(landed.some((each) => each.upgraded) ? newer : {}) });
     // A manager's device is putting something back in this change: anybody's again when it is done, or
     // left it.
     if (some('repair')) throw rotatingElsewhere({ results });

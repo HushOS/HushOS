@@ -246,6 +246,7 @@ export type RotationInput = {
     toVersion: number;
     targetEpoch: number;
     root: RotatedNodeInput;
+    halves?: RequestHalves;
     previousRootKeyEnvelope: Buffer;
     selfGrant: SelfGrantInput;
     documents: RotationDocumentInput[];
@@ -844,7 +845,14 @@ async function upsertGrants(
 }
 
 /* A new area of the group: its workspace, its starting quota and the creator's self-grant. */
-async function insertArea(tx: Tx, groupId: string, uploader: string, area: AreaInput) {
+async function insertArea(
+    tx: Tx,
+    groupId: string,
+    uploader: string,
+    area: AreaInput,
+    /* What the member list in the same request is signed with (signingAccount). */
+    listKey?: Buffer,
+) {
     if (!madeFor('workspace', groupId, area.workspaceId, area.idSeed)) invalid('area-id');
     if (
         area.selfGrant.workspaceKeyVersion !== undefined &&
@@ -891,7 +899,7 @@ async function insertArea(tx: Tx, groupId: string, uploader: string, area: AreaI
             id: area.root.id,
             envelopes: area.root.envelopes,
             halves: area.root.halves,
-            resent: true,
+            listKey,
         });
         if (created.status !== 'created') invalid(`area-root-${created.status}`);
     }
@@ -943,7 +951,14 @@ async function retireArea(tx: Tx, groupId: string, workspaceId: string) {
  * `toVersion` and no longer due, and the uploader's self-grant at the new
  * version. Called after lockAreas.
  */
-async function applyRotation(tx: Tx, groupId: string, uploader: string, rotation: RotationInput) {
+async function applyRotation(
+    tx: Tx,
+    groupId: string,
+    uploader: string,
+    rotation: RotationInput,
+    /* What the member list that commits to the new key is signed with (signingAccount). */
+    listKey?: Buffer,
+) {
     const [area] = await tx
         .select({ version: workspaces.workspaceKeyVersion })
         .from(workspaces)
@@ -1052,6 +1067,8 @@ async function applyRotation(tx: Tx, groupId: string, uploader: string, rotation
             targetEpoch: rotation.targetEpoch,
             userId: uploader,
             byRoster: true,
+            halves: rotation.halves,
+            listKey,
         },
         rotation.root,
         false, // a folder, which no link brings
@@ -1455,7 +1472,10 @@ export async function createGroup(input: {
                 await upsertSeals(tx, input.id, input.creatorUserId, true, 1, [input.keySeal]);
                 if (input.pooled)
                     await tx.insert(groupStorage).values({ groupId: input.id, quotaBytes: 0n });
-                if (input.area) await insertArea(tx, input.id, input.creatorUserId, input.area);
+                if (input.area) {
+                    const listKey = input.roster.signerMlDsaPublicKey;
+                    await insertArea(tx, input.id, input.creatorUserId, input.area, listKey);
+                }
                 await upsertGrants(tx, input.id, input.creatorUserId, true, input.grants ?? []);
                 await writeCache(tx, input.id, 1, input.cache);
                 return { status: 'created' as const, head: headOf(group) };
@@ -1714,12 +1734,14 @@ export async function appendChain(input: {
                     head = { ...head, groupKeyVersion: succession.newVersion };
                     successionDue = false;
                 }
-                if (route.kind === 'area') await insertArea(tx, groupId, uploader, route.area);
+                const listKey = roster?.signerMlDsaPublicKey;
+                if (route.kind === 'area')
+                    await insertArea(tx, groupId, uploader, route.area, listKey);
                 if (route.kind === 'retire') await retireArea(tx, groupId, route.workspaceId);
                 if ((input.rotations?.length ?? 0) > 0 && !roster) invalid('rotation-roster');
                 await checkRotationDocuments(tx, groupId, input.rotations ?? []);
                 for (const rotation of input.rotations ?? [])
-                    await applyRotation(tx, groupId, uploader, rotation);
+                    await applyRotation(tx, groupId, uploader, rotation, listKey);
                 await upsertSeals(
                     tx,
                     groupId,

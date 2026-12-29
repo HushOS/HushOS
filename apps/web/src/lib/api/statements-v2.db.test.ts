@@ -3,6 +3,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vit
 import type { driveRepository } from '@hushos/db';
 import type { SignatureHalves } from '@hushos/drive/api';
 import type * as dbHelpers from '../../../../../packages/db/test/helpers';
+import type * as historyDevice from '../../../../../packages/db/test/history-device';
+import type * as keptDevice from '../../../../../packages/db/test/kept-device';
 import type * as signedWrites from '../../../../../packages/db/test/signed';
 import type * as writingV2 from '../../../../../packages/db/test/writing';
 import { loadEdge, type Edge } from '@/test/auth-edge.server';
@@ -29,6 +31,8 @@ let drive: typeof driveRepository;
 let helpers: typeof dbHelpers;
 let signed: typeof signedWrites;
 let writing: typeof writingV2;
+let devices: typeof historyDevice;
+let kept: typeof keptDevice;
 
 type Person = { userId: string; cookie: string };
 let sam: Person;
@@ -44,6 +48,8 @@ beforeAll(async () => {
     helpers = await import('../../../../../packages/db/test/helpers');
     signed = await import('../../../../../packages/db/test/signed');
     writing = await import('../../../../../packages/db/test/writing');
+    devices = await import('../../../../../packages/db/test/history-device');
+    kept = await import('../../../../../packages/db/test/kept-device');
 });
 beforeEach(async () => {
     await edge.resetDatabase();
@@ -109,15 +115,7 @@ async function envelopes(pen: writingV2.Pen, id: string, kind: 'folder' | 'file'
         metadataSignature: b64(await pen.name(statement, metadataEnvelope)),
     };
 }
-const wire = (sent: Awaited<ReturnType<ReturnType<typeof writingV2.penV2>['sent']>>) =>
-    ({
-        batches: sent.batches.map(({ count, signature }) => ({ count, signature: b64(signature) })),
-        records: sent.records.map(({ id, path, ...at }) => ({
-            ...at,
-            id: b64(id),
-            path: b64(path),
-        })),
-    }) satisfies SignatureHalves;
+const wire = (sent: Parameters<typeof writing.onWire>[0]): SignatureHalves => writing.onWire(sent);
 /* Three folders by Sam in one request, and the halves that go with it. */
 async function threeFolders() {
     const pen = writing.penV2(sam.userId);
@@ -422,5 +420,230 @@ describe('an app that signs with the keys from before the upgrade', () => {
                 node: { id: nodeId, currentVersion: { id: versionId } },
             })),
         );
+    });
+});
+
+describe('a key change', () => {
+    /* A batch as its request says it. */
+    const said = (value: unknown): unknown =>
+        value instanceof Uint8Array
+            ? b64(value)
+            : Array.isArray(value)
+              ? value.map(said)
+              : value && typeof value === 'object'
+                ? Object.fromEntries(
+                      // What is false is left out, as the apps do.
+                      Object.entries(value).flatMap(([key, each]) =>
+                          each === false ? [] : [[key, said(each)]],
+                      ),
+                  )
+                : value;
+    /* A folder of Maya's with two files, the first with an earlier version, whose key `by` changes. */
+    async function changing(by: Person) {
+        const drives = kept.driveOf(ws, maya.userId);
+        const parent = { id: top.id, key: randomBytes(32), epoch: top.keyEpoch };
+        const folder = await drives.folder(parent);
+        const [file, other] = [await drives.file(folder), await drives.file(folder)];
+        await devices.older(drives, file, maya.userId);
+        const run = await devices.change(drives, folder, by.userId);
+        const above = await run.send(folder, parent);
+        expect(above.status).toBe('ok');
+        const work = async (who: Person) => {
+            const path = `/nodes/${folder.id}/rotation/work?workspaceId=${ws}&pastKeys=1`;
+            const reply = await edge.call('GET', path, undefined, {
+                cookie: who.cookie,
+                api: '/api/drive',
+                headers: { 'hushos-client': 'web/99.0.0' },
+            });
+            expect(reply.status).toBe(200);
+            return (reply.body.nodes as { id: string; history?: { list?: number } }[]).find(
+                ({ id }) => id === file.id,
+            )!;
+        };
+        const send = ({ nodes, halves }: historyDevice.Batch) =>
+            post(by, `/nodes/${folder.id}/rotation/nodes?pastKeys=1`, {
+                workspaceId: ws,
+                nodes: said(nodes),
+                halves: halves && wire(writing.sentOf(halves)),
+            });
+        return { drives, parent, folder, file, other, run, above: above.now, work, send };
+    }
+
+    test('brings the halves of its records and lists, and hears which list its keys sign', async () => {
+        const { drives, file, run, above, work, send } = await changing(sam);
+        expect((await work(sam)).history!.list).toBe(2);
+        expect((await work(maya)).history).not.toHaveProperty('list');
+        const asked = await post(sam, `/nodes/${run.rootId}/rotation/items?pastKeys=1`, {
+            workspaceId: ws,
+            items: [file.id],
+        });
+        expect(asked.body.nodes).toMatchObject([{ id: file.id, history: { list: 2 } }]);
+        const batch = await devices.batchOf(
+            run,
+            file,
+            above,
+            devices.signs(drives, file, sam.userId),
+        );
+        const reply = await send(batch);
+        expect(reply).toMatchObject({
+            status: 200,
+            body: { results: [{ id: file.id, status: 'ok' }] },
+        });
+        expect(await rowOf(file.id)).toMatchObject({
+            metadataSignerId: sam.userId,
+            metadataOriginSignerId: maya.userId,
+        });
+        const [entry] = await devices.entriesOf(file.id);
+        expect(entry!.signature).toHaveLength(76);
+        // Its folder's and its own, two of them, and the list's.
+        expect(await writing.wholeSignatures()).toEqual({ held: 4, bare: 0, halves: 4 });
+        // The answer was lost, and the same bytes come again.
+        const again = await send(batch);
+        expect(again.body.results ?? again.body.data.results).toEqual([
+            { id: file.id, status: 'stale' },
+        ]);
+    });
+
+    test('signed before the upgrade is refused item by item, and says why', async () => {
+        const { file, other, run, above, send } = await changing(maya);
+        const [first, late] = [
+            await devices.batchOf(run, other, above),
+            await devices.batchOf(run, file, above),
+        ];
+        expect((await send(first)).status).toBe(200);
+        await writing.onSigningVersion3(maya.userId);
+        const reply = await send({ ...first, nodes: [...first.nodes, ...late.nodes] });
+        expect(reply).toMatchObject({
+            status: 400,
+            body: {
+                code: 'bad-signature',
+                data: {
+                    identity: 'upgraded',
+                    results: [
+                        { id: other.id, status: 'stale' },
+                        { id: file.id, status: 'bad-signature', identity: 'upgraded' },
+                    ],
+                },
+            },
+        });
+    });
+
+    test('with something that is no signature is refused for that item alone', async () => {
+        const { drives, file, other, run, above, send } = await changing(sam);
+        const batch = (of: keptDevice.Item) =>
+            devices.batchOf(run, of, above, devices.signs(drives, of, sam.userId));
+        const signature = (length: number, ...head: number[]) => {
+            const bytes = randomBytes(length);
+            bytes.set([...head, ...Buffer.alloc(12 - head.length)]);
+            return bytes;
+        };
+        // Under no key version, by a link without its id, and in a form nobody has.
+        const wrong = [
+            [2, 1, 1],
+            [2, 1, 2, 0, 0, 0, 0, 2],
+            [2, 9, 1, 0, 0, 0, 0, 2],
+        ].map((head) => signature(76, ...head));
+        type Rotated = NonNullable<historyDevice.Batch['nodes'][number]['rotated']>;
+        const places: Record<string, (rotated: Rotated, bytes: Buffer) => void> = {
+            closes: ({ ring }, bytes) => void (ring!.closes[0]!.signature = bytes),
+            rekey: ({ versions }, bytes) => void (versions[0]!.rekey!.signature = bytes),
+            signature: (rotated, bytes) => {
+                rotated.metadataRekey = null;
+                rotated.metadataSignature = bytes;
+            },
+        };
+        const second = await batch(other);
+        // Of a link's length it is no such request: nothing of it is looked at.
+        const stood = [await rowOf(file.id), await rowOf(other.id)];
+        for (const put of Object.values(places)) {
+            const first = await batch(file);
+            put(first.nodes[0]!.rotated!, signature(92, 2, 1, 2, 0, 0, 0, 0, 2));
+            const nodes = [...second.nodes, ...first.nodes];
+            const halves = writing.bothHalves(second.halves!, first.halves!);
+            expect(await send({ ...first, nodes, halves })).toMatchObject({
+                status: 400,
+                body: { code: 'invalid' },
+            });
+        }
+        expect([await rowOf(file.id), await rowOf(other.id)]).toEqual(stood);
+        let landed = 'ok';
+        for (const [place, put] of Object.entries(places))
+            for (const [at, bytes] of wrong.entries()) {
+                const first = await batch(file);
+                put(first.nodes[0]!.rotated!, bytes);
+                const halves = writing.bothHalves(first.halves!, second.halves!);
+                const reply = await send({
+                    ...first,
+                    nodes: [...first.nodes, ...second.nodes],
+                    halves,
+                });
+                const results = [
+                    { id: file.id, status: 'bad-signature' },
+                    { id: other.id, status: landed },
+                ];
+                expect(reply, `${place}, ${at}`).toMatchObject({
+                    status: 400,
+                    body: { code: 'bad-signature', data: { results } },
+                });
+                // What came after it is there already from the first time on.
+                landed = 'stale';
+            }
+        expect((await send(await batch(file))).body.results).toEqual([
+            { id: file.id, status: 'ok' },
+        ]);
+    });
+
+    test('that drops what a link signed says who dropped it, also after the next one', async () => {
+        const { drives, folder, parent, other, run, above, file } = await changing(sam);
+        await writing.writtenInVersion2(other.id, { link: randomUUID(), holder: maya.userId });
+        const shown = async () => {
+            const reply = await edge.call(
+                'GET',
+                `/nodes/${folder.id}/children?workspaceId=${ws}`,
+                undefined,
+                {
+                    cookie: maya.cookie,
+                    api: '/api/drive',
+                    headers: { 'hushos-client': 'web/99.0.0' },
+                },
+            );
+            expect(reply.status).toBe(200);
+            const { metadataOriginDropped, currentVersion } = (
+                reply.body.children as {
+                    id: string;
+                    metadataOriginDropped: unknown;
+                    currentVersion: { originDropped: unknown };
+                }[]
+            ).find(({ id }) => id === other.id)!;
+            return [metadataOriginDropped, currentVersion.originDropped];
+        };
+        const signs = (of: keptDevice.Item) => devices.signs(drives, of, sam.userId);
+        // It is kept first, and can be dropped only from there.
+        const once = await run.send(other, above);
+        const beside = await run.send(file, above, signs(file));
+        expect([once.status, beside.status, await run.finish()]).toEqual(['ok', 'ok', true]);
+        expect(await shown()).toEqual([null, null]);
+
+        const next = await devices.change(drives, above, sam.userId);
+        const above2 = await next.send(above, parent);
+        const dropped = await next.send(once.now, above2.now, {
+            over: async (key) => ({
+                metadataDropOrigin: true,
+                versions: (await drives.resealed(once.now, key)).map((version) => ({
+                    ...version,
+                    dropOrigin: true,
+                })),
+            }),
+        });
+        expect(dropped.status).toBe('ok');
+        const bySam = { by: { id: sam.userId } };
+        expect(await shown()).toEqual([bySam, bySam]);
+
+        const last = await next.send(beside.now, above2.now, signs(beside.now));
+        expect([last.status, await next.finish()]).toEqual(['ok', true]);
+        const after = await devices.change(drives, above2.now, maya.userId);
+        const above3 = await after.send(above2.now, parent);
+        expect((await after.send(dropped.now, above3.now)).status).toBe('ok');
+        expect(await shown()).toEqual([bySam, bySam]);
     });
 });

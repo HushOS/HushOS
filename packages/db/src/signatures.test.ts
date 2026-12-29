@@ -563,27 +563,33 @@ describe('the lists that close a file’s past keys', () => {
     const maybe = (value: string | null) => (value === null ? null : bytes(value));
 
     test('a version has the clients’ 32 bytes, and one nobody signed has none', () => {
-        const taken = cases.versions.filter(
-            (each: { refused: boolean; listVersion: number }) =>
-                !each.refused && each.listVersion === 1,
-        );
-        expect(taken.length).toBeGreaterThan(3);
-        expect(taken.some((each: { listed: string | null }) => each.listed === null)).toBe(true);
-        for (const { name, version, listed } of taken) {
-            const made = listedVersion({
+        const made = ({ listVersion, version }: any) =>
+            listedVersion(listVersion, {
                 ...version,
                 contentKeyEnvelope: bytes(version.contentKeyEnvelope),
-                signerId: version.writer[1],
+                signerId: version.signer,
                 signature: maybe(version.signature),
                 rekeySignature: maybe(version.rekeySignature),
             });
-            expect(made?.toString('base64url') ?? null, name).toBe(listed);
+        for (const listVersion of [1, 2]) {
+            const of = cases.versions.filter((each: any) => each.listVersion === listVersion);
+            const taken = of.filter((each: any) => !each.refused);
+            expect(taken.length).toBeGreaterThan(6);
+            expect(taken.some((each: any) => each.listed === null)).toBe(true);
+            for (const each of taken)
+                expect(made(each)?.toString('base64url') ?? null, each.name).toBe(each.listed);
+            // What no such list has words for. Ids and suites come from the database's own columns.
+            const wordless = of.filter(
+                (each: any) => each.refused && /link|after this app|suite 4/.test(each.name),
+            );
+            expect(wordless.length).toBeGreaterThan(1);
+            for (const each of wordless) expect(() => made(each), each.name).toThrow();
         }
     });
 
     test('a list is signed over the same bytes, and nothing but them', () => {
         const statementOf = ({ list, listed }: { list: any; listed: string }) =>
-            historyListStatement({
+            historyListStatement(list.version, {
                 workspaceId: list.workspaceId,
                 nodeId: list.nodeId,
                 keyId: bytes(list.closes[1]),
@@ -602,6 +608,8 @@ describe('the lists that close a file’s past keys', () => {
                 each.name,
             ).toBe(true);
         }
+        const inV2 = cases.listsV2.find((each: any) => each.statement);
+        expect(statementOf(inV2).toString()).toBe(inV2.statement);
         const others = cases.refusedLists.filter(
             ({ list }: { list: any }) => list.version === 1 && list.closes[0] === 'key',
         );

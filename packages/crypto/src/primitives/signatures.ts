@@ -908,15 +908,21 @@ export async function rekeyedChecks(
  * longer does), a statement that does not build `bad-signature`; then the
  * current key (`verified`), the retired ones (`retired-key`), else bad.
  */
-async function rekeyerIntegrityOf(
+export async function rekeyerIntegrityOf(
     statement: () => Promise<Uint8Array>,
-    signature: Uint8Array | null,
-    trusted: TrustedSigner | null | undefined,
+    given: Uint8Array | null,
+    known: TrustedSigner | null | undefined,
     signerGone: boolean,
 ): Promise<Integrity> {
-    if (!signature) return 'unsigned';
-    if (!trusted) return 'unknown-signer';
+    if (!given) return 'unsigned';
+    if (!known) return 'unknown-signer';
     if (signerGone) return 'unchecked';
+    const signature = copyOf(given);
+    const trusted = {
+        current: copyOf(known.current),
+        retired: known.retired.map(copyOf),
+        seen: known.seen,
+    };
     let bytes: Uint8Array;
     try {
         bytes = await statement();

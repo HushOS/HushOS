@@ -93,6 +93,8 @@ export type RotationWire = {
     toVersion: number;
     targetEpoch: number;
     root: RotatedNodeWire;
+    /* Of the root's record, where it is signed in version 2. */
+    halves?: SignatureHalves;
     previousRootKeyEnvelope: string;
     selfGrant: SelfGrantWire;
     documents: RotationDocumentWire[];

@@ -6,7 +6,7 @@ import { SIZES } from '@hushos/crypto/sizes';
 import { mlDsa87Keypair } from '../../crypto/src/primitives/pq-v3';
 import { db } from '../src/client';
 import { accountIdentities, driveLinkGenerations, driveLinks } from '../src/schema';
-import { onVersion3, signingKeyFromSeed } from './helpers';
+import { latticeOf, onVersion3, signingKeyFromSeed } from './helpers';
 
 const bytes = (of: Uint8Array) => new Uint8Array(of);
 
@@ -28,9 +28,14 @@ export function hybridKeys(label: string) {
 }
 export type HybridKeys = ReturnType<typeof hybridKeys>;
 
-/* An account createTestIdentity gave its keys, on version 3 with ones the test holds. */
+/* An account createTestIdentity gave its keys, on version 3 with the ones it signs its records with. */
 export async function signsLinks(userId: string) {
-    const keys = hybridKeys(`hushos-test-signing:${userId}`);
+    const { signer, publicKeys } = hybridKeys(`hushos-test-signing:${userId}`);
+    const lattice = latticeOf(userId);
+    const keys = {
+        signer: { ...signer, mlDsaSecretKey: lattice.secretKey },
+        publicKeys: { ...publicKeys, mlDsaPublicKey: Buffer.from(lattice.publicKey) },
+    };
     await onVersion3(userId);
     const [now] = await db
         .update(accountIdentities)

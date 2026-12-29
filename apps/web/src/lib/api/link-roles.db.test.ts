@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vit
 import type * as editLinkRows from '../../../../../packages/db/test/edit-link';
 import type * as dbHelpers from '../../../../../packages/db/test/helpers';
 import type * as signedWrites from '../../../../../packages/db/test/signed';
+import type * as writingV2 from '../../../../../packages/db/test/writing';
 import { loadEdge, type Edge } from '@/test/auth-edge.server';
 
 /*
@@ -34,7 +35,7 @@ type ServedNode = {
 type Sealed = { id: string; linkEnvelope: string; secretEnvelope: string };
 type Records = {
     metadataEnvelope: string;
-    metadataSignature: string;
+    metadataSignature: string | null;
     links: Sealed[];
     unsealableLinks: string[];
 };
@@ -74,6 +75,7 @@ let drive: typeof driveRepository;
 let helpers: typeof dbHelpers;
 let signed: typeof signedWrites;
 let rows: typeof editLinkRows;
+let writing: typeof writingV2;
 
 async function load(env?: Record<string, string>) {
     edge = await loadEdge(env);
@@ -82,6 +84,7 @@ async function load(env?: Record<string, string>) {
     helpers = await import('../../../../../packages/db/test/helpers');
     signed = await import('../../../../../packages/db/test/signed');
     rows = await import('../../../../../packages/db/test/edit-link');
+    writing = await import('../../../../../packages/db/test/writing');
 }
 beforeAll(() => load({ DRIVE_EDIT_LINKS_ENABLED: 'true' }));
 beforeEach(() => edge.resetDatabase());
@@ -204,31 +207,6 @@ async function folderWithLinks() {
                 editLinks: string[] = [],
                 worded = true,
             ) {
-                const metadataEnvelope = randomBytes(296);
-                const rotated = RELEASED[app]({
-                    metadataEnvelope: b64(metadataEnvelope),
-                    metadataSignature: b64(
-                        helpers.signerFor(who.userId).sign(
-                            Buffer.from(
-                                await metadataStatement(
-                                    {
-                                        workspaceId,
-                                        nodeId: node.id,
-                                        kind: 'folder',
-                                        metadataVersion: 1,
-                                    },
-                                    metadataEnvelope,
-                                ),
-                            ),
-                        ),
-                    ),
-                    links: links.map((id) => ({
-                        id,
-                        linkEnvelope: b64(randomBytes(72)),
-                        secretEnvelope: b64(randomBytes(136)),
-                    })),
-                    unsealableLinks,
-                });
                 const named = {
                     linkRoles,
                     editLinks: await Promise.all(
@@ -240,6 +218,65 @@ async function folderWithLinks() {
                         })),
                     ),
                 };
+                const keyEnvelope = randomBytes(72);
+                const metadataEnvelope = randomBytes(296);
+                // In version 2 from version 3 keys, which whoever gives their word for a link's is on.
+                const batch =
+                    maker &&
+                    (await signed.signedBatch({
+                        workspaceId,
+                        rootId: folder.id,
+                        targetEpoch: target,
+                        userId: who.userId,
+                        nodes: [
+                            {
+                                id: node.id,
+                                changeSeq: node.changeSeq,
+                                parentKeyEpoch: node.parentKeyEpoch,
+                                keyEnvelope,
+                                rotated: {
+                                    metadataEnvelope,
+                                    versions: [],
+                                    shares: [],
+                                    links: [],
+                                    unsealableLinks: [],
+                                },
+                            },
+                        ],
+                    }));
+                const metadataRekey = batch?.nodes[0]!.rotated!.metadataRekey;
+                const rotated = RELEASED[app]({
+                    metadataEnvelope: b64(metadataEnvelope),
+                    metadataSignature: batch
+                        ? null
+                        : b64(
+                              helpers.signerFor(who.userId).sign(
+                                  Buffer.from(
+                                      await metadataStatement(
+                                          {
+                                              workspaceId,
+                                              nodeId: node.id,
+                                              kind: 'folder',
+                                              metadataVersion: 1,
+                                          },
+                                          metadataEnvelope,
+                                      ),
+                                  ),
+                              ),
+                          ),
+                    links: links.map((id) => ({
+                        id,
+                        linkEnvelope: b64(randomBytes(72)),
+                        secretEnvelope: b64(randomBytes(136)),
+                    })),
+                    unsealableLinks,
+                });
+                const rekey = metadataRekey
+                    ? {
+                          originKeyEnvelope: b64(metadataRekey.originKeyEnvelope),
+                          signature: b64(metadataRekey.signature),
+                      }
+                    : null;
                 const { status, body } = await edge.call(
                     'POST',
                     `${path}/nodes`,
@@ -250,10 +287,15 @@ async function folderWithLinks() {
                                 id: node.id,
                                 changeSeq: node.changeSeq,
                                 parentKeyEpoch: node.parentKeyEpoch,
-                                keyEnvelope: b64(randomBytes(72)),
-                                rotated: linkRoles ? { ...rotated, ...named } : rotated,
+                                keyEnvelope: b64(keyEnvelope),
+                                rotated: linkRoles
+                                    ? { ...rotated, ...named, metadataRekey: rekey }
+                                    : rotated,
                             },
                         ],
+                        ...(batch?.halves
+                            ? { halves: writing.onWire(writing.sentOf(batch.halves)) }
+                            : {}),
                     },
                     as,
                 );

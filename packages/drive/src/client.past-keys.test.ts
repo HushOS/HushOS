@@ -462,7 +462,7 @@ describe('a file that a member’s app gave a dead key comes back with its past 
         // The folder as well, with the other file still to go: that is how a walk meets dead keys.
         const above = await run.send(await at(plans.id), await at(f.top.id), { by, dead: true });
         const { keyId, listed } = closed!;
-        const statement = historyListStatement({
+        const statement = historyListStatement(1, {
             workspaceId: f.ws,
             nodeId: id,
             keyId,

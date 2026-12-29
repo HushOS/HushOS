@@ -3,6 +3,7 @@ import { decode } from '../primitives/keys';
 import type { BatchProof, Writer } from '../primitives/signature-batch';
 import type {
     KeptForm,
+    MixedRow,
     OriginVerdicts,
     RekeyedRow,
     SignedAs,
@@ -42,6 +43,13 @@ export const cases = JSON.parse(
     kept: {
         name: string;
         row: Json<RekeyedRow> & { form: KeptForm };
+        nodeKey: string | null;
+        trust: { rekeyer: Trust; origin: Trust } | null;
+        expected: OriginVerdicts;
+    }[];
+    mixed: {
+        name: string;
+        row: Json<MixedRow>;
         nodeKey: string | null;
         trust: { rekeyer: Trust; origin: Trust } | null;
         expected: OriginVerdicts;
@@ -105,5 +113,30 @@ export const keptOf = ({ row, nodeKey, trust }: (typeof cases)['kept'][number]) 
                   },
     };
     const by = trust && { rekeyer: trusted(trust.rekeyer), origin: trusted(trust.origin) };
+    return [served, bytes(nodeKey), by] as const;
+};
+/* Whoever locked it is a member on version 2: a reader goes by their Ed25519 keys, whichever version those had. */
+export const mixedOf = ({ row, nodeKey, trust }: (typeof cases)['mixed'][number]) => {
+    const served: MixedRow = {
+        ...row,
+        signed: recordOf(row.signed),
+        signature: bytes(row.signature),
+        origin: {
+            ...row.origin,
+            envelope: decode(row.origin.envelope),
+            signature: decode(row.origin.signature),
+            keyEnvelope: decode(row.origin.keyEnvelope),
+        },
+        proof: row.proof === 'not asked' ? row.proof : proofOf(row.proof),
+    };
+    const rekeyer = trust && trusted(trust.rekeyer);
+    const by = trust && {
+        rekeyer: rekeyer && {
+            current: rekeyer.current.signingPublicKey,
+            retired: rekeyer.retired.map((keys) => keys.signingPublicKey),
+            seen: rekeyer.seen,
+        },
+        origin: trusted(trust.origin),
+    };
     return [served, bytes(nodeKey), by] as const;
 };

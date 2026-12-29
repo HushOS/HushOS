@@ -317,16 +317,16 @@ export async function opensUnder(
     opened?.fill(0);
     return opened !== null;
 }
-/* A version's line on a list, as the server has the version. */
+/* A version's line on a list, as the server has the version. Null: signed by nobody who can be named, and on no list. */
 export async function lineOf(version: UnnamedVersion) {
-    // Signed by nobody who can be named: on no list, and never read as better than unsigned.
-    if (!version.signer) return null;
     return listedVersion(LIST_VERSION, {
         versionId: version.id,
         objectId: version.objectId,
         contentSuite: version.contentSuite,
         contentKeyEnvelope: decode(version.contentKeyEnvelope),
-        writer: { kind: 'account', userId: version.signer },
+        // A line of version 1 has no word for them.
+        bytes: 'unread',
+        signerId: version.signer || null,
         signature: version.signature ? decode(version.signature) : null,
         rekeySignature: version.rekey ? decode(version.rekey.signature) : null,
     });

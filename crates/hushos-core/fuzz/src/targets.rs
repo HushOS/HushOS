@@ -46,6 +46,7 @@ pub const TARGETS: &[&str] = &[
     "ring",
     "past",
     "link_writer",
+    "signed_v2",
 ];
 
 /// The verdict of `target` on `data`; `None` for a target this crate does not have.
@@ -77,6 +78,7 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "ring" => with_json(data, ring),
         "past" => with_json(data, past),
         "link_writer" => with_json(data, link_writer),
+        "signed_v2" => with_json(data, signed_v2),
         // Not in TARGETS: its twin is the web's archive reader, compared by
         // apps/web/src/lib/archives/differential.ts rather than packages/crypto.
         "archive" => archive(data),
@@ -1836,6 +1838,235 @@ pub fn link_writer(value: &Value) -> Option<Value> {
     }
 }
 
+/// What is signed in version 2 around a key change (history.rs, signed_records.rs). A document is a shared case as its
+/// file has it, `op` added:
+/// - `list`: a list of version 2 by the pair and the lattice half that come with it. Invariants: it holds only as a
+///   fixture signed it, and what holds with its lattice half holds by its Ed25519 half alone, never the other way;
+/// - `stored`: which version of a list a stored signature is over. Invariant: its Ed25519 half is the end of it;
+/// - `line`: a version's place on a list of either version;
+/// - `mixed`: a version 2 record locked again in version 1, its keys and lattice signature by their names in the file.
+///   Invariants: nothing is said of who wrote it unless it is bound, and nothing at all without a key or trust.
+pub fn signed_v2(value: &Value) -> Option<Value> {
+    match text(value, "op")?.as_str() {
+        "list" => signed_list(value),
+        "stored" => {
+            let stored = shape::bytes(value, "stored")?;
+            let read = history_list_signature(stored.clone(), number(value, "keyVersion")?);
+            Some(either(read, |read| match read {
+                Some((version, signature)) => {
+                    let whole = if version == 1 { stored.len() } else { stored.len() - 12 };
+                    assert_eq!((signature.len(), whole), (64, 64), "a list's signature of another length");
+                    assert!(stored.ends_with(&signature), "a list's signature that isn't the stored one");
+                    json!([version, encoded(&signature)])
+                }
+                None => Value::Null,
+            }))
+        }
+        "line" => {
+            let version = value.get("version")?;
+            let nullable = |key: &str| match version.get(key) {
+                None | Some(Value::Null) => Some(None),
+                Some(_) => shape::bytes(version, key).map(Some),
+            };
+            let line = ListedVersion {
+                version_id: text(version, "versionId")?,
+                object_id: text(version, "objectId")?,
+                content_suite: shape::small(version, "contentSuite")?,
+                content_key_envelope: shape::bytes(version, "contentKeyEnvelope")?,
+                bytes: stored_bytes(version)?,
+                signer_id: shape::optional_text(version, "signer")?,
+                signature: nullable("signature")?,
+                rekey_signature: nullable("rekeySignature")?,
+            };
+            Some(either(history_listed_version(shape::small(value, "listVersion")?, line), |line| {
+                assert!(line.as_ref().is_none_or(|line| line.len() == 32), "a line of another length");
+                json!(line.map(|line| encoded(&line)))
+            }))
+        }
+        "mixed" => mixed_record(value),
+        _ => None,
+    }
+}
+
+fn stored_bytes(value: &Value) -> Option<StoredBytes> {
+    match value.get("bytes")? {
+        Value::String(said) if said == "unread" => Some(StoredBytes::Unread),
+        said => Some(StoredBytes::Root { root: text(said, "root")? }),
+    }
+}
+
+/* A lattice half: none, not asked for, or one whose signature `read` finds. */
+type Half = Option<Option<BatchProof>>;
+fn half(value: &Value, read: impl Fn(&Value) -> Option<Vec<u8>>) -> Option<Half> {
+    match value.get("proof")? {
+        Value::Null => Some(Some(None)),
+        Value::String(said) if said == "not asked" => Some(None),
+        proof => {
+            let place = BatchPlace {
+                count: shape::small(proof, "count")?,
+                index: shape::small(proof, "index")?,
+                path: shape::bytes(proof, "path")?,
+            };
+            Some(Some(Some(BatchProof { signature: read(proof)?, place })))
+        }
+    }
+}
+fn asked(half: &Half) -> Asked<'_> {
+    half.as_ref().map_or(Asked::Not, |proof| Asked::Proof(proof.as_ref()))
+}
+
+fn signed_list(value: &Value) -> Option<Value> {
+    let (list, keys) = (value.get("list")?, value.get("keys")?);
+    let closes = list.get("closes")?;
+    let signer = list.get("signer")?;
+    let list = HistoryList {
+        version: shape::small(list, "version")?,
+        workspace_id: text(list, "workspaceId")?,
+        node_id: text(list, "nodeId")?,
+        closes: match closes.get(0)?.as_str()? {
+            "key" => HistoryCloses::Key { key_id: shape::bytes(&json!({ "id": closes.get(1)? }), "id")? },
+            "upgrade" => HistoryCloses::Upgrade,
+            _ => return None,
+        },
+        signer_id: text(signer, "userId")?,
+        signer_key_version: number(signer, "keyVersion")?,
+    };
+    let pair = WriterKeys {
+        writer: RecordWriter::Account {
+            user_id: text(keys, "userId")?,
+            key_version: number(keys, "keyVersion")?,
+        },
+        signing_public_key: shape::bytes(keys, "signingPublicKey")?,
+        ml_dsa_public_key: shape::bytes(keys, "mlDsaPublicKey")?,
+    };
+    let (listed, signature) = (shape::bytes(value, "listed")?, shape::bytes(value, "signature")?);
+    let half = half(value, |proof| shape::bytes(proof, "signature"))?;
+    let held = |asked| history_checked_list_v2(&list, &listed, &signature, asked, &pair);
+    let (whole, by_one) = (held(asked(&half)), held(Asked::Not));
+    match &whole {
+        ListHeld::By(digest) => {
+            let signed = fixtures::history()["listsV2"].as_array().unwrap();
+            assert!(
+                signed.iter().any(|case| case["expected"] == encoded(digest)),
+                "a list held that nobody signed"
+            );
+            assert_eq!(whole, by_one, "a list held by its lattice half alone");
+        }
+        ListHeld::Unchecked => {
+            assert!(matches!(half, Some(None)), "a list unchecked with all there was to ask");
+            assert_ne!(by_one, ListHeld::No, "a list unchecked that nobody signed");
+        }
+        ListHeld::No => assert!(!matches!(half, Some(None)) || by_one == ListHeld::No),
+    }
+    Some(ok(match whole {
+        ListHeld::By(digest) => json!(encoded(&digest)),
+        ListHeld::Unchecked => json!("unchecked"),
+        ListHeld::No => Value::Null,
+    }))
+}
+
+fn mixed_record(value: &Value) -> Option<Value> {
+    let cases = fixtures::files_v4();
+    let (row, signed) = (value.get("row")?, value.get("row")?.get("signed")?);
+    let (origin, statement) = (row.get("origin")?, signed.get("statement")?);
+    let envelope = shape::bytes(signed, "envelope")?;
+    let nullable = |of: &Value, key: &str| match of.get(key)? {
+        Value::Null => Some(None),
+        _ => shape::bytes(of, key).map(Some),
+    };
+    let served = MixedRow {
+        record: match text(signed, "record")?.as_str() {
+            "metadata" => {
+                SignedRecord::Metadata { statement: shape::metadata_statement(statement)?, envelope }
+            }
+            "version" => SignedRecord::Version {
+                statement: shape::version_statement(statement)?,
+                envelope,
+                bytes: stored_bytes(signed)?,
+            },
+            _ => return None,
+        },
+        key_epoch: number(row, "keyEpoch")?,
+        signature: nullable(row, "signature")?,
+        origin_envelope: shape::bytes(origin, "envelope")?,
+        origin_signer_id: shape::optional_text(origin, "signerId")?,
+        origin_signature: shape::bytes(origin, "signature")?,
+        origin_key_envelope: shape::bytes(origin, "keyEnvelope")?,
+    };
+    let half = half(row, |proof| {
+        let at = number(proof, "signature")? as usize;
+        Some(base64url_decode(cases["latticeSignatures"].get(at)?.as_str()?.into()).unwrap())
+    })?;
+    let keys = |name: &Value| {
+        let of = cases["keys"].get(name.as_str()?)?;
+        let by = &of["writer"];
+        Some(WriterKeys {
+            writer: match text(by, "linkId") {
+                Some(link_id) => RecordWriter::Link { link_id, generation: number(by, "generation")? },
+                None => RecordWriter::Account {
+                    user_id: text(by, "userId")?,
+                    key_version: number(by, "keyVersion")?,
+                },
+            },
+            signing_public_key: shape::bytes(of, "signingPublicKey")?,
+            ml_dsa_public_key: shape::bytes(of, "mlDsaPublicKey")?,
+        })
+    };
+    let trusted = |of: &Value| {
+        if of.is_null() {
+            return Some(None);
+        }
+        Some(Some(TrustedWriter {
+            current: keys(of.get("current")?)?,
+            retired: of.get("retired")?.as_array()?.iter().map(keys).collect::<Option<_>>()?,
+            seen: of.get("seen")?.as_bool()?,
+        }))
+    };
+    let trust = match value.get("trust")? {
+        Value::Null => None,
+        trust => Some(MixedTrust {
+            rekeyer: trusted(trust.get("rekeyer")?)?.map(|by| TrustedKeys {
+                current: by.current.signing_public_key,
+                retired: by.retired.into_iter().map(|keys| keys.signing_public_key).collect(),
+                seen: by.seen,
+            }),
+            origin: trusted(trust.get("origin")?)?,
+        }),
+    };
+    let node_key = nullable(value, "nodeKey")?;
+    let blind = node_key.is_none() || trust.is_none();
+    let found = mixed_integrity(served, asked(&half), node_key, trust);
+    let (origin, rekeyer) = (signed_word(found.origin), signed_word(found.rekeyer));
+    if found.bound != Some(true) {
+        let says_nothing = ["unchecked", "newer-app", "bad-signature"].contains(&origin);
+        assert!(says_nothing, "a writer named for a record that isn't bound to theirs");
+    }
+    if blind {
+        assert!(["unchecked", "newer-app"].contains(&rekeyer) && origin == rekeyer, "a verdict on nothing");
+    }
+    assert!(!["by-link", "rekeyed"].contains(&origin), "a link's record vouched for by nobody");
+    Some(ok(json!({ "origin": origin, "rekeyer": rekeyer, "bound": found.bound })))
+}
+
+fn signed_word(verdict: SignedVerdict) -> &'static str {
+    match verdict {
+        SignedVerdict::ByLink => "by-link",
+        SignedVerdict::Rekeyed => "rekeyed",
+        SignedVerdict::NewerApp => "newer-app",
+        SignedVerdict::Of(of) => match of {
+            Integrity::Verified => "verified",
+            Integrity::Seen => "seen",
+            Integrity::SavedFromLink => "saved-from-link",
+            Integrity::Resealed => "resealed",
+            Integrity::RetiredKey => "retired-key",
+            Integrity::UnknownSigner => "unknown-signer",
+            Integrity::BadSignature => "bad-signature",
+            Integrity::Unsigned => "unsigned",
+            Integrity::Unchecked => "unchecked",
+        },
+    }
+}
+
 /// The sealed `photo` value (photo.rs). Starting with a printable byte, or empty: the value's own text, a
 /// character a byte. Anything else is a body, cut or filled with zeros to its 131 bytes, sealed as a writer
 /// would and opened. Nothing is skipped. Invariants: whatever the body says, it
@@ -3228,6 +3459,33 @@ mod tests {
                 let got = verdict["out"].as_array().unwrap().iter().find(|got| got["id"] == wanted["id"]);
                 assert_eq!(got.unwrap()["do"], wanted["do"], "{}", case["name"]);
             }
+        }
+    }
+
+    /* Every shared case of what is signed in version 2 around a key change through its target, its answer as stated by hand. */
+    #[test]
+    fn the_verdicts_on_version_2_hold_to_every_case() {
+        let judge = |op: &str, case: &Value, more: Value| {
+            let mut document = case.clone();
+            document["op"] = json!(op);
+            document.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            signed_v2(&document).unwrap_or_else(|| panic!("{} is not the target's shape", case["name"]))
+        };
+        let (history, files) = (fixtures::history(), fixtures::files_v4());
+        let each = |of: &'static Value, list: &str| of[list].as_array().unwrap().iter();
+        for case in each(history, "listsV2") {
+            assert_eq!(judge("list", case, json!({})), ok(case["expected"].clone()), "{}", case["name"]);
+        }
+        for case in each(history, "listSignatures") {
+            let is = if case["is"].is_null() { Value::Null } else { json!([case["is"], case["signature"]]) };
+            assert_eq!(judge("stored", case, json!({ "keyVersion": 4 })), ok(is), "{}", case["name"]);
+        }
+        for case in each(history, "versions") {
+            let is = if case["refused"] == true { refused() } else { ok(case["listed"].clone()) };
+            assert_eq!(judge("line", case, json!({})), is, "{}", case["name"]);
+        }
+        for case in each(files, "mixed") {
+            assert_eq!(judge("mixed", case, json!({})), ok(case["expected"].clone()), "{}", case["name"]);
         }
     }
 
