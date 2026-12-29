@@ -7,6 +7,7 @@ import {
 import { describe, expect, test } from 'vitest';
 import {
     COULDNT_CHECK,
+    NEWER_APP,
     REKEY_UNATTESTED,
     REKEY_UNCONFIRMED,
     changedByLabel,
@@ -92,6 +93,12 @@ describe('integrity lines', () => {
             { text: COULDNT_CHECK, action: { kind: 'retry' } },
         ]);
         expect(markLabel(both)).toBe('Couldn’t check');
+        // One signed in a way that came later: a reload is the way out, and nobody is named.
+        const later = [issue('newer-app', null), issue('newer-app', null, 'version')];
+        expect(issueLines(later, names)).toEqual([{ text: NEWER_APP, action: null }]);
+        expect(NEWER_APP).toBe('Reload the page to see who changed this.');
+        expect(changedByWords(later[0]!, names)).toBe('Not checked');
+        expect(markLabel([later[0]!, both[1]!])).toBe('Couldn’t check');
         // Anything that did get checked and failed is Unverified, whatever else could not run.
         expect(markLabel([issue('bad-signature', MAYA), issue('unchecked', MAYA, 'version')])).toBe(
             'Unverified',

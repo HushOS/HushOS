@@ -7,6 +7,7 @@ import {
     type IdentityEnvelopeV2,
 } from './account/identity';
 import {
+    createIdentityV3,
     openIdentityV3,
     publicIdentityV3,
     upgradeToV3,
@@ -14,8 +15,13 @@ import {
     type AnyIdentityEnvelope,
     type IdentityEnvelopeV3,
 } from './account/identity-v3';
+import { packRecordSignature } from './drive/record-signature';
+import { recordStatement } from './drive/signed-records';
 import { createWorkspaceGrant } from './drive/workspace';
+import { decode, encode } from './primitives/keys';
+import { metadataStatement, signStatement } from './primitives/signatures';
 import { createCryptoSession, type CryptoRequests, type CryptoResults } from './session';
+import { pinKeysOfServed } from './trust/pins';
 
 /*
  * An account whose own identity is on version 3, on a device that did not make
@@ -222,5 +228,208 @@ describe('an account’s own version 3 identity', () => {
         await expect(
             call('identitySucceed', { userId: OWNER, identity: old as IdentityEnvelope }),
         ).rejects.toThrow();
+    });
+});
+
+/* What somebody else wrote, as this person's device reads it: by a pin, and by the keys the server hands out. */
+describe('names signed in either version', () => {
+    const envelope = encode(crypto.getRandomValues(new Uint8Array(80)));
+    const statement = {
+        workspaceId: WS,
+        nodeId: FOLDER,
+        kind: 'folder' as const,
+        metadataVersion: 1,
+    };
+    const row = (metadataSigner: string | null, signature: Uint8Array) => ({
+        id: FOLDER,
+        kind: 'folder' as const,
+        metadataVersion: 1,
+        metadataEnvelope: envelope,
+        metadataSigner,
+        metadataSignature: encode(signature),
+        versions: [],
+    });
+    type Who = Awaited<ReturnType<typeof account>>;
+    const signingKey = async (who: Who, identity: IdentityEnvelopeV3) =>
+        (await openIdentityV3(who.root, who.userId, identity)).signingKey;
+    const inOne = async (who: Who, identity: IdentityEnvelopeV3) =>
+        row(
+            who.userId,
+            await signStatement(
+                await metadataStatement(statement, decode(envelope)),
+                await signingKey(who, identity),
+            ),
+        );
+    /* `by`: whose key signs it, the writer's own unless it is forged. */
+    const inTwo = async (
+        who: Who,
+        identity: IdentityEnvelopeV3,
+        by: { who: Who; identity: IdentityEnvelopeV3 } = { who, identity },
+    ) => {
+        const writer = {
+            kind: 'account' as const,
+            userId: who.userId,
+            keyVersion: identity.keyVersion,
+        };
+        const signed = {
+            record: 'metadata' as const,
+            statement,
+            envelope: decode(envelope),
+        };
+        const message = await recordStatement(signed, { form: 'written', writer });
+        return row(
+            who.userId,
+            packRecordSignature({
+                form: 'written',
+                writer: 'account',
+                version: identity.keyVersion,
+                linkId: null,
+                originVersion: null,
+                held: false,
+                signature: await signStatement(message, await signingKey(by.who, by.identity)),
+            }),
+        );
+    };
+    /* A pin of these keys, as signersFromPins hands it on. */
+    const pinned = async (identity: IdentityEnvelope | IdentityEnvelopeV3) => ({
+        current: identity.signingPublicKey,
+        retired: [],
+        pin: await pinKeysOfServed(
+            (identity.version === 3 ? publicIdentityV3 : publicIdentity)(
+                identity as never,
+            ) as never,
+            'verified',
+        ),
+    });
+    /* An account that began on version 3. */
+    async function beginner(userId: string) {
+        const who = await account(userId);
+        const now = await createIdentityV3(who.root, userId);
+        return { ...who, now };
+    }
+    const read = async (
+        call: Call,
+        node: Awaited<ReturnType<typeof inTwo>>,
+        signers: CryptoRequests['driveVerify']['signers'] = {},
+        writers?: CryptoRequests['driveVerify']['writers'],
+    ) =>
+        (await call('driveVerify', { workspaceId: WS, signers, nodes: [node], writers })).nodes[0]!
+            .metadata;
+
+    test('version 2 is held to the pair of keys a pin and a checked link give, and never good by one half', async () => {
+        const [owner, guest] = await Promise.all([account(OWNER), account(GUEST)]);
+        const call = await guest.open(guest.now, [guest.old]);
+        const signers = { [OWNER]: await pinned(owner.old) };
+        const writers = [
+            {
+                id: OWNER,
+                mlDsaPublicKey: owner.now.mlDsa.publicKey,
+                links: [{ kind: 'upgrade' as const, ...owner.link }],
+            },
+        ];
+        const [good, forged] = [
+            await inTwo(owner, owner.now),
+            await inTwo(owner, owner.now, { who: guest, identity: guest.now }),
+        ];
+        expect(await read(call, good, signers, writers)).toBe('unchecked');
+        expect(await read(call, forged, signers, writers)).toBe('bad-signature');
+        // Without the owner's keys neither is told from the other, and nobody is accused.
+        expect(await read(call, forged, signers)).toBe('unchecked');
+        expect(await read(call, forged, signers, [{ ...writers[0]!, links: [] }])).toBe(
+            'unchecked',
+        );
+        // The server's word for the keys of somebody nobody here knows is no reason to trust them.
+        expect(await read(call, good, {}, writers)).toBe('unknown-signer');
+        // What an upgraded person signed before goes on as it was.
+        expect(await read(call, await inOne(owner, owner.now), signers, writers)).toBe('verified');
+    });
+
+    test('one’s own are read by the keys open here, the server’s answer about oneself never', async () => {
+        const [me, other] = await Promise.all([account(OWNER), account(GUEST)]);
+        const call = await me.open(me.now, [me.old]);
+        const { identity } = await call('identitySucceed', { userId: OWNER, identity: me.now });
+        const next = identity as IdentityEnvelopeV3;
+        await call('identityOpen', {
+            userId: OWNER,
+            identity: next,
+            history: [me.old, me.now],
+            refresh: true,
+        });
+        const signers = { [OWNER]: await pinned(other.now) };
+        const lies = [{ id: OWNER, mlDsaPublicKey: other.now.mlDsa.publicKey, links: [] }];
+        for (const [keys, forger] of [
+            [next, me.now],
+            [me.now, next],
+        ] as const) {
+            expect(await read(call, await inTwo(me, keys), signers, lies)).toBe('unchecked');
+            expect(
+                await read(
+                    call,
+                    await inTwo(me, keys, { who: me, identity: forger }),
+                    signers,
+                    lies,
+                ),
+            ).toBe('bad-signature');
+        }
+        // The replacement never signed version 1, and the keys before it did.
+        expect(await read(call, await inOne(me, next))).toBe('bad-signature');
+        expect(await read(call, await inOne(me, me.now))).toBe('retired-key');
+    });
+
+    test('version 1 under the name of somebody who began on version 3 isn’t theirs, once that is known', async () => {
+        const [him, guest] = await Promise.all([beginner(OWNER), account(GUEST)]);
+        const call = await guest.open(guest.now, [guest.old]);
+        const signers = { [OWNER]: await pinned(him.now) };
+        const writers = [{ id: OWNER, mlDsaPublicKey: him.now.mlDsa.publicKey, links: [] }];
+        const old = await inOne(him, him.now);
+        expect(await read(call, old, signers, writers)).toBe('bad-signature');
+        // A helper is told whose keys those are, and reads the same.
+        const self = await call('driveOwnSigner', { workspaceId: WS, signers, writers });
+        const helper = createCryptoSession();
+        const asked = (nodes: unknown[]) =>
+            helper.handle({
+                id: 1,
+                operation: 'driveVerifyAs',
+                input: { workspaceId: WS, signers, self, nodes: nodes as never },
+            }) as Promise<CryptoResults['driveVerifyAs']>;
+        expect((await asked([old])).nodes[0]!.metadata).toBe('bad-signature');
+        // One cut short is no reason to refuse the rest: it is wrong, as it always was.
+        const cut = { ...old, metadataSignature: old.metadataSignature.slice(0, 40) };
+        expect((await asked([cut])).nodes[0]!.metadata).toBe('bad-signature');
+        // It knows no pairs, so it answers nothing about version 2.
+        await expect(asked([await inTwo(him, him.now)])).rejects.toThrow(/version 2/);
+        // Until somebody has said so, it reads as it always did.
+        expect(await read(call, old, signers)).toBe('verified');
+        // The pin says so by itself, and then nobody is asked, here or in a helper.
+        const noted = {
+            [OWNER]: { ...signers[OWNER]!, onlyVersion2: [him.now.signingPublicKey] },
+        };
+        expect(await read(call, old, noted)).toBe('bad-signature');
+        const alone = await call('driveOwnSigner', { workspaceId: WS, signers: noted });
+        const { nodes } = (await helper.handle({
+            id: 2,
+            operation: 'driveVerifyAs',
+            input: { workspaceId: WS, signers: noted, self: alone, nodes: [old] },
+        })) as CryptoResults['driveVerifyAs'];
+        expect(nodes[0]!.metadata).toBe('bad-signature');
+        // What the server's keys show is added to what the pin notes, and takes nothing away.
+        const former = await createIdentityV3(him.root, OWNER);
+        const keys = { ...signers[OWNER]!, retired: [former.signingPublicKey] };
+        const both = { [OWNER]: { ...keys, onlyVersion2: [former.signingPublicKey] } };
+        const byFormer = await inOne(him, former);
+        expect(await read(call, byFormer, { [OWNER]: keys }, writers)).toBe('retired-key');
+        expect(await read(call, byFormer, both, writers)).toBe('bad-signature');
+        expect(await read(call, old, both, writers)).toBe('bad-signature');
+    });
+
+    test('one a later app signed is said to be that, whoever it names', async () => {
+        const [owner, guest] = await Promise.all([account(OWNER), account(GUEST)]);
+        const call = await guest.open(guest.now, [guest.old]);
+        const one = await inTwo(owner, owner.now);
+        const signature = decode(one.metadataSignature);
+        signature[0] = 3;
+        const later = { ...one, metadataSignature: encode(signature) };
+        expect(await read(call, later, { [OWNER]: await pinned(owner.now) })).toBe('newer-app');
+        expect(await read(call, later)).toBe('newer-app');
     });
 });

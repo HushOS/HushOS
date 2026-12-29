@@ -22,6 +22,7 @@ import {
     metadataRekeyedStatement,
     rekeyedChecks,
     rekeyedIntegrityOf,
+    rekeyerIntegrityOf,
     versionRekeyedStatement,
     type RekeyedRecord,
     metadataResealedStatement,
@@ -836,4 +837,30 @@ describe('re-keyed records', () => {
             expect(compatForm(prior, false), prior).toBe('resealed');
         }
     });
+});
+
+test('nothing of version 1 holds under a key that never signed it, present or replaced', async () => {
+    const [now, before] = [await keyPair(), await keyPair()];
+    const statement = { workspaceId: WS, nodeId: NODE, kind: 'file' as const, metadataVersion: 1 };
+    const envelope = new Uint8Array(80).fill(7);
+    const forms = () => metadataStatements(statement, envelope);
+    const trusted = { current: now.publicKey, retired: [before.publicKey] };
+    const said = (await forms()).ordinary;
+    for (const [pair, verdict] of [
+        [now, 'verified'],
+        [before, 'retired-key'],
+    ] as const) {
+        const signature = await signStatement(said, pair.privateKey);
+        const onlyVersion2 = [pair.publicKey];
+        expect(await integrityOf(forms, signature, trusted)).toBe(verdict);
+        expect(await integrityOf(forms, signature, { ...trusted, onlyVersion2 })).toBe(
+            'bad-signature',
+        );
+        // Whoever changed the keys of an item, likewise.
+        const change = async () => said;
+        expect(await rekeyerIntegrityOf(change, signature, trusted, false)).toBe(verdict);
+        expect(
+            await rekeyerIntegrityOf(change, signature, { ...trusted, onlyVersion2 }, false),
+        ).toBe('bad-signature');
+    }
 });
