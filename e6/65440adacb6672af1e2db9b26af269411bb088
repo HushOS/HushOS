@@ -1,0 +1,71 @@
+apps/web/src/lib/api.server.ts
+  s_4677cab5ae2f49::t_8d70d8755dd8f1 10,14,30,118,272-308
+apps/web/src/lib/api/groups-responses.server.ts
+  s_4677cab5ae2f49::t_9d85d6a6ec968c 72-74,89,111,147-148,155,164,168-171
+apps/web/src/lib/api/groups-responses.test.ts
+  s_4677cab5ae2f49::t_3776dc2dbe839e 28-29,87-88,157,280,295,317,367,609-624,819-821
+apps/web/src/lib/api/groups.server.ts
+  s_4677cab5ae2f49::t_1544e678dae168 65-66,383-412
+apps/web/src/lib/api/guards.test.ts
+  s_4677cab5ae2f49::t_b0a409dc8bce06 90
+apps/web/src/lib/api/list-bodies.db.test.ts
+  s_4677cab5ae2f49::t_a107c93f7431da 1-88
+apps/web/src/lib/api/takeover.db.test.ts
+  s_4677cab5ae2f49::t_dc578c17119045 1-117
+apps/web/src/lib/groups/group-requests.test.ts
+  s_4677cab5ae2f49::t_d66ac8137b9ce9 76,161-200,429-454
+apps/web/src/lib/groups/group-requests.ts
+  s_4677cab5ae2f49::t_19f99ea10ca168 37,44-45,58,60-63,79-81,89,92-96,98,136-138,175,193,195-196
+apps/web/src/lib/groups/group-write-floor.test.ts
+  s_4677cab5ae2f49::t_93d4ec9bf30b32 2-6,10,80-99
+apps/web/src/lib/groups/group-write-floor.ts
+  s_4677cab5ae2f49::t_a1e02ac1f8f556 1-12,80-93
+docs/groups-design.md
+  s_4677cab5ae2f49::t_2479871c0dde67 1777,1832,1879-1881,1888-1890
+docs/groups-server.md
+  s_4677cab5ae2f49::t_05a28918352896 35,59-62,80-114,137-139,167,169-175,212-213,218-226
+packages/db/drizzle/20261229160808_takeovers/migration.sql
+  s_4677cab5ae2f49::t_ed8a8b3f0b37ef 1-39
+packages/db/drizzle/20261229160808_takeovers/snapshot.json
+  s_4677cab5ae2f49::t_05f408becc3f5d 1-247
+packages/db/drizzle/20261229183316_versions_setting/snapshot.json
+  s_4677cab5ae2f49::t_5fa83968d064e8 5,7
+packages/db/src/auth.delete-account.test.ts
+  s_4677cab5ae2f49::t_64427577f99cb8 41,622-628
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_e13d6419e05c36 29-30,1021-1022,2653-2656,2658-2694,2696
+packages/db/src/family-shares.ts
+  s_4677cab5ae2f49::t_888e4eabdb607d 98
+packages/db/src/groups.ts
+  s_4677cab5ae2f49::t_9530b72f17e689 23-34,89,301-306,387-390,1538,1545-1547,1550-1551,1585-1592,1608-1609,1696-1699,1703-1729,1732-1733,1737,1760,1767,1787,1796,1850-1851,1864-1865,1897,1918-1919,2023-2030,2278,2554-2669,3139-3140,3144
+packages/db/src/schema/groups.ts
+  s_4677cab5ae2f49::t_99500160cb948e 427-456
+packages/db/src/takeovers.migration.test.ts
+  s_4677cab5ae2f49::t_bb64fb3c4fc928 1-107
+packages/db/src/takeovers.ts
+  s_4677cab5ae2f49::t_7765d461013965 1-159
+packages/groups/src/protocol.ts
+  s_4677cab5ae2f49::t_bde99d2b248c85 56-59,207-212
+packages/groups/src/server.takeover.test.ts
+  s_4677cab5ae2f49::t_191f3f92a4c6ad 1-1163
+packages/groups/src/server.ts
+  s_4677cab5ae2f49::t_a8372b994599ac 5,19,25,63,124-131,520-525,540-541,548,560,577-583,586-588,622-634,669,678-687,690-691,700,702-738,1089-1092,1281-1284,1288,1299-1300,1305-1311,1411,1414,1427,1687-1689,1694-1698,1726-1727,1780,1851-1860,1867-1869,1875-1878,1896,2021-2173,2870,3030,3159-3163,3167,3172,3175-3187
+packages/logging/src/privacy.ts
+  s_4677cab5ae2f49::t_700824f5482596 289-291
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e665440adacb6672af1e2db9b26af269411bb088",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
