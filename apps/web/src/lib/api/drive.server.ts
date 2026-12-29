@@ -34,6 +34,7 @@ import {
     linkHeadersSchema,
     linkSaltSchema,
     linkSecretSchema,
+    linkSpaceSchema,
     linkTokenSchema,
     metadataEnvelopeSchema,
     frozenBatchSchema,
@@ -1028,6 +1029,8 @@ export const driveApi = new Elysia()
                             t.Union([t.String({ format: 'date-time' }), t.Null()]),
                         ),
                         noteEnvelope: t.Optional(t.Union([bytesSchema(SIZES.linkNote), t.Null()])),
+                        // Only an edit link's.
+                        spaceLimit: t.Optional(linkSpaceSchema),
                     }),
                     response: { 200: linkResponse },
                 },

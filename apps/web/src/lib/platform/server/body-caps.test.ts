@@ -249,7 +249,7 @@ describe('every other write', () => {
         expect(await boundBody(send('POST', path, body), signedIn)).toBeInstanceOf(Request);
         await refused(await boundBody(send('POST', path, body), signedOut), 401);
         // On a server that doesn't restore this way yet, no more than for a route it doesn't have.
-        const off = bodyCaps({ addLinks: true, pastKeys: false });
+        const off = bodyCaps({ addLinks: true, editLinks: true, pastKeys: false });
         for (const session of [signedIn, signedOut])
             await refused(await boundBody(send('POST', path, body), session, off), 413);
     });

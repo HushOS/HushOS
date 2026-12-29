@@ -173,6 +173,8 @@ export type Capabilities = {
     identityV3?: true;
     /* Links that let people add files (docs/editable-links-design.md 3) are offered. Absent while off. */
     addLinks?: true;
+    /* So are links that let people edit (sections 4 to 6). Absent while off. */
+    editLinks?: true;
     /* The Photos page is offered (docs/photos-design.md). Absent while off. */
     photos?: true;
 };
@@ -234,7 +236,14 @@ export type DriveErrorCode =
      * earlier try whose answer was lost. Never a folder they can't open or an unknown id, which
      * stay `not-found`.
      */
-    | 'ended';
+    | 'ended'
+    /* A link that lets people edit, on a family folder's top. */
+    | 'top-folder'
+    /*
+     * A family folder is owed new keys, since somebody left or was removed: a link there gets no new
+     * password or address until it has them.
+     */
+    | 'folder-owed-keys';
 
 /* ------------------------------------------------------------------------- */
 /* The client header                                                          */

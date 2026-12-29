@@ -1,6 +1,18 @@
 export { db, endPools } from './client';
 export * as adminRepository from './admin';
 export * as addLinksRepository from './add-links';
+export * as editLinksRepository from './edit-links';
+export { endExpiredEditLinks } from './edit-links';
+export {
+    askEditChallenge,
+    EDIT_CHALLENGE_LENGTH,
+    EDIT_CHALLENGE_MS,
+    openEditChallenge,
+    openEditTicket,
+    sealEditTicket,
+    visitOfEditTicket,
+} from './edit-ticket';
+export { VISIT_TICKET_LENGTH, VISIT_TICKET_MS } from './visit-ticket';
 export * as sentFilesRepository from './sent-files';
 export * as takeInRepository from './take-in';
 export * as undoLinkRepository from './undo-link';

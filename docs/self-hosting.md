@@ -2698,6 +2698,13 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### Links that let people edit, not offered yet (`20261228230000_edit_links`)
+
+- Adds columns to `drive_links`, empty for every link there is, and the table `drive_link_generations`. Nothing writes to either unless `DRIVE_EDIT_LINKS_ENABLED=true`. Leave it unset: such a link’s visitors can’t save anything yet.
+- It locks `drive_links` while it reads the table once for a new index, and holds off writes to `workspaces` and `users`, until the migration commits. It takes the three locks together and tries for about 30 seconds. Not had in time, it fails with nothing applied. Run it again.
+- The worker has a new job, `drive.end-edit-links`, once a minute. It clears up such links once their end date has passed. The web server refuses them from that moment, whether or not the worker runs.
+- Rolling back can leave the columns, the table and the trigger’s new function while the switch was never on: the previous release reads none of them.
+
 #### Room for a new form of signatures (`20261228164421_statements_v2`)
 
 - Lets the columns that hold signatures of files and folders take a longer form as well, and adds two tables for its second half, `drive_signature_batches` and `drive_signature_halves`. No account writes that form yet, so both stay empty.

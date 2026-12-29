@@ -210,6 +210,10 @@ export const familySharesResponse = t.Object({
                     granterMlDsaPublicKey: t.String(),
                 }),
             ),
+            // Only of one that lets people edit.
+            edit: t.Optional(
+                t.Object({ generation: t.Integer(), spaceLimit: t.Nullable(t.String()) }),
+            ),
         }),
     ),
 });
