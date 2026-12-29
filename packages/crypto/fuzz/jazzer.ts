@@ -22,6 +22,7 @@ const plain = (target: Target) => async (data: Buffer) => {
 export const canonical = plain('canonical');
 export const roster = plain('roster');
 export const group_succession = plain('group_succession');
+export const group_takeover = plain('group_takeover');
 export const statements = plain('statements');
 export const identity = plain('identity');
 export const succession = plain('succession');
@@ -172,7 +173,7 @@ export function acceptDocument(data: Buffer) {
         const rosters = input.rosters;
         const successions = input.successions;
         const cache = input.cache;
-        switch (p.consumeIntegralInRange(0, 17)) {
+        switch (p.consumeIntegralInRange(0, 18)) {
             case 0: {
                 const i = index(p, rosters.length);
                 if (i >= 0) rosters.splice(i, 1);
@@ -255,6 +256,11 @@ export function acceptDocument(data: Buffer) {
                 const keys = Object.keys(input.mlDsaKeys);
                 const i = index(p, keys.length);
                 if (i >= 0) delete input.mlDsaKeys[keys[i]!];
+                break;
+            }
+            case 17: {
+                const [a, b] = [index(p, successions.length), index(p, successions.length)];
+                if (a >= 0) [successions[a], successions[b]] = [successions[b]!, successions[a]!];
                 break;
             }
             default: {

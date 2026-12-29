@@ -1995,6 +1995,7 @@ Servers that run families refuse family changes from web tabs that follow older 
 - The web sends the rules it follows as a number in the `HushOS-Group-Write` header. It is bumped only when they change (`GROUP_WRITE_PROTOCOL` in `packages/groups/src/protocol.ts`).
 - So an upgrade that leaves them alone refuses no open tab, whatever the release version says.
 - A tab that sends no number counts as old. Phones aren't asked for it.
+- Once a stand-in has taken over a family, a tab from before 2.0.0 isn't sent its member lists either, since it can't read them. It gets the same answer. Phones that old are held back by `DRIVE_CLIENT_MINIMUMS`.
 - The number is built in and needs nothing set. Raise `GROUP_WRITE_CLIENT_MINIMUMS` to hold back particular client versions as well.
 
 ### One family per account

@@ -6,10 +6,11 @@ import { CLIENT_HEADER, parseClientHeader } from '@hushos/drive/protocol';
 import * as groups from '@hushos/groups/server';
 import {
     GROUP_WRITE_HEADER,
+    GROUP_WRITE_TAKEOVER,
     MAX_GRANTS_PER_CALL,
     MAX_SEALS_PER_CALL,
 } from '@hushos/groups/protocol';
-import { groupWriteNumber } from '@/lib/groups/group-write-floor';
+import { followsGroupWrites, groupWriteNumber } from '@/lib/groups/group-write-floor';
 import {
     areaParams,
     areaSchema,
@@ -127,7 +128,14 @@ export const groupsApi = new Elysia()
                     }),
                     response: { 200: rostersResponse },
                 },
-                async ({ user, params, query }) => groups.getRosters(user.id, params.id, query),
+                async ({ user, client, request, params, query }) =>
+                    groups.getRosters(user.id, params.id, query, {
+                        readsTakeovers: followsGroupWrites(
+                            client.name,
+                            request.headers.get(GROUP_WRITE_HEADER),
+                            GROUP_WRITE_TAKEOVER,
+                        ),
+                    }),
             )
             .get(
                 '/groups/:id/identities',

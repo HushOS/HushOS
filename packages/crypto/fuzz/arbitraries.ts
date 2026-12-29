@@ -1,4 +1,5 @@
 import fc from 'fast-check';
+import { takeoverInputs } from './fixtures';
 import { acceptDocument, rosterDocument } from './jazzer';
 import { documents } from './seeds';
 import type { Target } from './verdicts';
@@ -214,6 +215,23 @@ const structured = (target: 'accept' | 'roster_build') =>
         data: (target === 'accept' ? acceptDocument : rosterDocument)(Buffer.from(bytes)),
     }));
 
+/* A known history as it is, its rosters and its changes of the group key served in any order. */
+const shuffled = (histories: ReturnType<typeof takeoverInputs>) => {
+    const anyOrder = <T>(list: T[]) =>
+        fc.shuffledSubarray(list, { minLength: list.length, maxLength: list.length });
+    return fc.constantFrom(...histories).chain((history) =>
+        fc
+            .record({
+                rosters: anyOrder(history.rosters),
+                successions: anyOrder(history.successions),
+            })
+            .map((served) => ({
+                target: 'accept' as Target,
+                data: utf8(JSON.stringify({ ...history, ...served })),
+            })),
+    );
+};
+
 /*
  * Step sequences for the family write rules, drawn from the vocabulary both
  * twins read (area-ledger-testkit.ts): chains, area keys, listings under
@@ -410,6 +428,7 @@ const phrases = (seeds: Uint8Array[]) =>
 
 export function inputs(target: Target): fc.Arbitrary<{ target: Target; data: Uint8Array }> {
     const seeds = documents(target);
+    const takeovers = takeoverInputs();
     switch (target) {
         case 'canonical':
             return fc.oneof(
@@ -419,6 +438,7 @@ export function inputs(target: Target): fc.Arbitrary<{ target: Target; data: Uin
             );
         case 'roster':
         case 'group_succession':
+        case 'group_takeover':
             // A statement is a JSON list: edit it as JSON (fields, kinds, order), or as bytes.
             return fc.oneof(edited(target, seeds), flipped(target, seeds));
         case 'share_open':
@@ -430,9 +450,14 @@ export function inputs(target: Target): fc.Arbitrary<{ target: Target; data: Uin
         case 'chunk':
             return flipped(target, seeds);
         case 'accept':
-            // Histories only as the entry point builds them: an edit could break the shape the
-            // case readers of both twins assume (they read fixtures, not hostile JSON).
-            return structured(target);
+            // Histories only as the entry point builds them, or known ones in another order: an edit
+            // could break the shape the case readers of both twins assume (they read fixtures, not
+            // hostile JSON). The take-overs have a draw of their own: the entry point starts from none.
+            return fc.oneof(
+                structured(target),
+                shuffled(seeds.map((seed) => parsed(seed) as (typeof takeovers)[number])),
+                shuffled(takeovers),
+            );
         case 'roster_build':
             return fc.oneof(structured(target), edited(target, seeds));
         case 'area_ledger':
