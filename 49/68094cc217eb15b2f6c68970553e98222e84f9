@@ -1,0 +1,63 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_b11fdb48827ee3 720-730
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Answers.kt
+  s_4677cab5ae2f49::t_340f9994f3def5 1-95
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/AreaIndex.kt
+  s_4677cab5ae2f49::t_022b0bcabf34d2 140,166
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Catalogue.kt
+  s_4677cab5ae2f49::t_7b20077d7e9deb 50,61,86,90,94-98
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DecryptedCopies.kt
+  s_4677cab5ae2f49::t_c7c27b65a6e184 80-99
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_0877aa60d96a8c 25-26,53-54,96-97,467-471,479,486,488-500,502-504,517,520-521,528,532,540-541,547,616-617,619,680-684,687-693,1155-1156,1169-1174
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/FamilyMirror.kt
+  s_4677cab5ae2f49::t_96a5a03ec4ee91 157
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/ItemsSaid.kt
+  s_4677cab5ae2f49::t_ad1d62960a301f 1-323
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Mirror.kt
+  s_4677cab5ae2f49::t_2e07d23b01c025 39-40,43-45,64,178-184,197,216,220-222,422,424-426,433-434
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_27b5a00186c3b9 15,206-207,209-213,346,518,522,539,541
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_4677cab5ae2f49::t_fa20ed7b375697 366-377,402-405,407-409,596
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_45049267578759 483-484,520-521,778,3191-3192,3195,3241
+apps/android/app/src/main/kotlin/com/hushos/app/files/HushOSDocumentsProvider.kt
+  s_4677cab5ae2f49::t_8ec27c79ecb4df 18-22,129,243,593,604-633,721-722,725-790,794-816,818-843,862,866,939,954-955,993,1079-1080
+apps/android/app/src/main/kotlin/com/hushos/app/files/ProviderFamilies.kt
+  s_4677cab5ae2f49::t_ae8c0fa4a35de8 21,23-24,120-121,148,152-156,168,172,177,189,206,241-242,246,248-251,501-502,504,507-509,511,514-515,517,524-546,548,553,555,558,576,578,581-582,609
+apps/android/app/src/main/kotlin/com/hushos/app/files/WithoutAnswer.kt
+  s_4677cab5ae2f49::t_61d2d65395493b 1-103
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_4677cab5ae2f49::t_ea7bc994f15685 227
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_4e73bbd130e850 1525,2019,2151,2186
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_9d870010486b6d 1350-1353
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/ItemsSaidTest.kt
+  s_4677cab5ae2f49::t_03c854aa0c76cb 1-347
+apps/android/app/src/test/kotlin/com/hushos/app/files/FilesSaveOrderTest.kt
+  s_4677cab5ae2f49::t_0e1063ad4c802d 1314-1315,1317
+apps/android/app/src/test/kotlin/com/hushos/app/files/ProviderFamiliesTest.kt
+  s_4677cab5ae2f49::t_4d8d4981f30a19 12,75-76,326-329,338,340-341,383-384,392-611
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/FilesKeptTest.kt
+  s_4677cab5ae2f49::t_463b95b3363114 1-398
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_c2e118988d5afa 247,249,680
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4968094cc217eb15b2f6c68970553e98222e84f9",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
