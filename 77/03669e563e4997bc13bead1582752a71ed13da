@@ -1,0 +1,47 @@
+apps/web/src/lib/trust/contacts.upgrade.test.ts
+  s_4677cab5ae2f49::t_617ffc5164d2f8 23-29,532-536,580-678
+packages/crypto/src/asked.test.ts
+  s_4677cab5ae2f49::t_4725f582e01775 104,395-408,847
+packages/crypto/src/drive/history.test.ts
+  s_4677cab5ae2f49::t_3a4ebcaef599c6 10,205-224
+packages/crypto/src/drive/history.ts
+  s_4677cab5ae2f49::t_b55d7d0a65020a 6-13,302-310
+packages/crypto/src/groups/group-trust.ts
+  s_4677cab5ae2f49::t_5ca863f8aa2e3a 46,2579
+packages/crypto/src/groups/group-verdicts.ts
+  s_4677cab5ae2f49::t_898f61a4899504 10,149
+packages/crypto/src/primitives/signatures.ts
+  s_4677cab5ae2f49::t_a7ac737500f73c 110
+packages/crypto/src/session.drive.test.ts
+  s_4677cab5ae2f49::t_bfa770b36ac05e 2288,2294,2426-2460
+packages/crypto/src/trust/pins.ts
+  s_4677cab5ae2f49::t_4502b597222261 184-185,187-193,195,691-692,694-700
+packages/drive/src/trust.ts
+  s_4677cab5ae2f49::t_f4bb3c805fcedf 6,236,325,334,357
+packages/crypto/src/session.ts
+  s_42a1f000eaf2f9::t_388ccb3cbf5527 227,2555,4337
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7703669e563e4997bc13bead1582752a71ed13da",
+  "prompts": {},
+  "sessions": {
+    "s_42a1f000eaf2f9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a17a44f5f1659f2eb",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
