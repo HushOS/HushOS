@@ -146,13 +146,14 @@ What the worker needs:
 - **Optional:** the `STORAGE_REPLICA_*` and `STORAGE_EVIDENCE_*` settings.
 - **With billing enabled:** `APP_ORIGIN`, `BILLING_PROVIDER`, `POLAR_ACCESS_TOKEN`, `POLAR_ENVIRONMENT` and `BILLING_GRACE_DAYS`. Never the webhook secret.
 - **With families on:** `GROUPS_ENABLED`, which the worker reads as the web service does. Give both the same value.
-- **For the HushOS folder on a Mac:** `NOTIFICATIONS_ENABLED` and `PUSH_RELAY_URL`, the same as the web service's when you set them there.
+- **For the HushOS folder on a Mac, and with families on:** `NOTIFICATIONS_ENABLED` and `PUSH_RELAY_URL`, the same as the web service's when you set them there.
 - **For two-step sign-in:** the same `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` (or their `_FILE` forms) as the web service, and `OPAQUE_SERVER_SETUP` when you keep the setup in the environment. The worker re-seals authenticator secrets after a key rotation. See [Two-step sign-in](#two-step-sign-in).
-- **With families on, for email:** `APP_ORIGIN` and the same `EMAIL_*` settings as the web service, plus the `SMTP_*`, `RESEND_API_KEY` or `AWS_*` ones its adapter uses.
+- **With families on, for email and for pushes to browsers:** `APP_ORIGIN` and the same `EMAIL_*` settings as the web service, plus the `SMTP_*`, `RESEND_API_KEY` or `AWS_*` ones its adapter uses.
 
 What the worker emails, with families on:
 
 - a dissolved family's last member, and whoever was still joining it;
+- whoever manages a family whose stand-in is taking it over, and the stand-in;
 - with billing on too, the family's payer when it sets their plan to end;
 - with billing on too, the payer of a family plan who is no longer in the family, when it sets that plan to end.
 
@@ -161,6 +162,7 @@ Without the email settings:
 - The plan is still set to end.
 - The worker logs `Plan ending email not sent` or `Family dissolved emails not sent` each time it tries.
 - The dissolved family emails wait a week for settings that work, then are left unsent.
+- No stand-in can take a family over: the people who manage it have to be told by email first. The same holds while your email provider takes no email at all. One address that refuses email doesn't matter. Once a day the worker logs `Mails about a family’s take-over are not going out`, with how many families wait. The same line comes when the settings are there and an email hasn't got through for a day.
 
 `compose.yaml` passes them to both services.
 
@@ -2725,6 +2727,13 @@ To roll back to the previous release:
 
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
+
+#### Who is told when a family's stand-in takes over (`20261229201652_takeover_notices`)
+
+- Adds the table `group_takeover_notices`, the column `group_takeovers.reminded`, and eight kinds to the check on `notification_events.kind`. No row changes. Nobody can name a stand-in yet, so nothing is sent.
+- `notification_events` and `group_takeovers` are locked, reads included, and writes of `users` and `groups` wait, until the migration commits: milliseconds, in which it reads the notifications once (30 days of them at most). An autovacuum of one of them is ended for it. It takes the locks together or not at all and tries again for 30 seconds. Not had in time, the migration fails with nothing applied. Run it again.
+- The worker has a new job, `groups.takeover-notices`, once a minute while `GROUPS_ENABLED=true`. It sends pushes too: give it `APP_ORIGIN`, `NOTIFICATIONS_ENABLED` and `PUSH_RELAY_URL` as the web service has them. `compose.yaml` does. Without them it starts and runs all the same.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 
 #### A family's links for adding files go on without their maker (`20261229102310_add_links_family`)
 

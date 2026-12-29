@@ -125,7 +125,7 @@ const paused = () => new GroupError('held', 'Another manager paused your changes
 const takeoverNotDue = (readyAt: Date | null) =>
     new GroupError(
         'takeover-not-due',
-        readyAt ? 'The 30 days aren’t over yet.' : 'Ask to take over first, then wait 30 days.',
+        readyAt ? 'You can’t take over yet.' : 'Ask to take over first, then wait 30 days.',
         409,
         { readyAt: readyAt?.toISOString() ?? null },
     );

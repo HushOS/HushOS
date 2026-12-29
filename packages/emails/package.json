@@ -5,7 +5,8 @@
     "license": "AGPL-3.0-only",
     "type": "module",
     "exports": {
-        "./server": "./src/service.ts"
+        "./server": "./src/service.ts",
+        "./takeover": "./src/takeover.ts"
     },
     "scripts": {
         "typecheck": "tsc --noEmit",
