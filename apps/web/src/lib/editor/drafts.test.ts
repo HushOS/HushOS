@@ -21,12 +21,17 @@ import {
 } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
+    answerLate,
     createDraftStore,
     createDraftWriter,
     DRAFT_WRITE_DELAY_MS,
     draftWhen,
+    LATE_SAID_AFTER_MS,
     lookUpDraft,
+    notKept,
     savesSettled,
+    type LateEditor,
+    type StoredDraft,
     type DraftSealer,
     type DraftSnapshot,
 } from './drafts';
@@ -530,5 +535,154 @@ describe('when a draft was written', () => {
         expect(later).toBe('Nov 20, 2:14 PM');
         const nextYear = draftWhen(at, new Date(2027, 0, 2, 9, 0).getTime(), 'en-US');
         expect(nextYear).toBe('Nov 20, 2026, 2:14 PM');
+    });
+});
+
+/*
+ * An answer that comes after the editor stopped waiting. Whatever it finds, the wait ends one way: until
+ * it does nothing typed is kept, and an end nobody hears of loses the text without a word.
+ */
+/* Fails if one reason’s end takes back what is said for the other, or an old file’s follows the text into a copy. */
+test('unsaved text is said not to be kept until each reason for it is over', () => {
+    const none = { unread: null, failed: false };
+    const both = notKept(notKept(none, { unread: 'the file' }), { failed: true });
+    expect(both).toEqual({ unread: 'the file', failed: true });
+    expect(notKept(both, { unread: null })).toEqual({ unread: null, failed: true });
+    expect(notKept(both, { failed: false })).toEqual({ unread: 'the file', failed: false });
+    expect(notKept(both, { writingTo: 'a copy' })).toEqual({ unread: null, failed: true });
+    expect(notKept(both, { writingTo: 'the file' })).toEqual(both);
+});
+
+describe('a lookup that answers late', () => {
+    const stored: StoredDraft = { draft: draft('typed before'), owner: THEIRS };
+    /* An editor whose first text comes when `show` says so, and what became of the answer. */
+    function late(editor: LateEditor = 'open') {
+        const ends: string[] = [];
+        let show = () => {};
+        const shown = new Promise<void>((resolve) => (show = resolve));
+        const at = {
+            text: null as string | null,
+            editor,
+            settled: async () => {},
+            weigh: (found: StoredDraft | null) => {
+                // Weighed before there is a text, nothing is known of it.
+                if (at.text === null) throw new Error('No text yet.');
+                return found && found.draft.text !== at.text ? found.draft.text : null;
+            },
+        };
+        return {
+            at,
+            ends,
+            show: (text: string) => {
+                at.text = text;
+                show();
+            },
+            answers: (later: Promise<StoredDraft | null>) =>
+                answerLate(later, {
+                    shown,
+                    settled: () => at.settled(),
+                    editor: () => at.editor,
+                    weigh: (found) => at.weigh(found),
+                    offer: (text) => void ends.push(`offers ${text}`),
+                    resume: () => void ends.push('goes on'),
+                    said: (notKept) => void ends.push(notKept ? 'says so' : 'takes it back'),
+                }),
+        };
+    }
+    const turn = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+    test.each([
+        ['offers the draft', stored, 'the file', 'offers typed before'],
+        ['goes on where there is none', null, 'the file', 'goes on'],
+        ['goes on where the file holds it', stored, 'typed before', 'goes on'],
+    ])('before the text is on screen waits for it, and then %s', async (_, found, text, end) => {
+        const { answers, ends, show } = late();
+        const done = answers(Promise.resolve(found));
+        await turn();
+        expect(ends).toEqual([]);
+        show(text);
+        await done;
+        expect(ends).toEqual([end]);
+    });
+
+    test.each<[string, LateEditor, StoredDraft | null, string[]]>([
+        ['a draft, and the file opened again as others saved it', 'reopened', stored, ['says so']],
+        ['none, and the file opened again as others saved it', 'reopened', null, ['goes on']],
+        ['a draft of a file no longer written to', 'elsewhere', stored, ['goes on']],
+        ['a draft, and nobody there any more', 'gone', stored, []],
+    ])('finds %s', async (_, editor, found, expected) => {
+        const { answers, ends, show } = late(editor);
+        show('the file');
+        await answers(Promise.resolve(found));
+        expect(ends).toEqual(expected);
+    });
+
+    test('is weighed against what a save on its way leaves', async () => {
+        const { at, answers, ends, show } = late();
+        show('the file');
+        at.settled = async () => {
+            await turn();
+            at.text = 'typed before';
+        };
+        await answers(Promise.resolve(stored));
+        expect(ends).toEqual(['goes on']);
+    });
+
+    test.each<[string, StoredDraft | null, string]>([
+        ['a draft', stored, 'offers typed before'],
+        ['none', null, 'goes on'],
+    ])(
+        'still out after ten seconds is said, and taken back once it finds %s',
+        async (_, found, end) => {
+            vi.useFakeTimers();
+            try {
+                const { answers, ends, show } = late();
+                let answer = (_found: StoredDraft | null) => {};
+                const done = answers(new Promise((resolve) => (answer = resolve)));
+                // Counted from the text: a file that is slow to come says so itself.
+                await vi.advanceTimersByTimeAsync(60_000);
+                expect(ends).toEqual([]);
+                show('the file');
+                await vi.advanceTimersByTimeAsync(LATE_SAID_AFTER_MS - 1);
+                expect(ends).toEqual([]);
+                await vi.advanceTimersByTimeAsync(1);
+                expect(ends).toEqual(['says so']);
+                answer(found);
+                await done;
+                await vi.advanceTimersByTimeAsync(60_000);
+                expect(ends).toEqual(['says so', 'takes it back', end]);
+            } finally {
+                vi.useRealTimers();
+            }
+        },
+    );
+
+    const broken = async () => {
+        throw new Error('broken');
+    };
+    test.each<[string, (l: ReturnType<typeof late>) => Promise<StoredDraft | null>]>([
+        ['couldn’t be read', () => broken()],
+        [
+            'can’t be weighed',
+            (l) => {
+                l.at.weigh = () => {
+                    throw new Error('broken');
+                };
+                return Promise.resolve(stored);
+            },
+        ],
+        ['meets a save that breaks', (l) => ((l.at.settled = broken), Promise.resolve(stored))],
+    ])('says so when it %s, and nothing to an editor that is gone', async (_, breaks) => {
+        for (const [editor, expected] of [
+            ['open', ['says so']],
+            ['elsewhere', ['goes on']],
+            ['gone', []],
+        ] as const) {
+            const l = late(editor);
+            const later = breaks(l);
+            l.show('the file');
+            await l.answers(later);
+            expect(l.ends).toEqual(expected);
+        }
     });
 });
