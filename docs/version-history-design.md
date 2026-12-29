@@ -1,6 +1,6 @@
 # Version history
 
-Status: **decided, 22 December 2026** (section 12). Of section 11, step 1 (#733, without 1b) and step 2 (#679) are built, and nothing else. Read against main at `0e23a1387`, PR #679 at `9f51854b3` (its branch on this Mac, ahead of what is pushed), `docs/editable-links-design.md` (PR #686) at `fe6f94981` and `docs/identity-v3-design.md` (PR #690) at `0991f6dee`.
+Status: **decided, 22 December 2026** (section 12). Of section 11, steps 1 (#733, without 1b), 2 (#679) and 3 are built, and of step 4 the rule: sections 1 and 2 on the server, without the replica's 3 days, behind `DRIVE_KEEP_VERSIONS_ENABLED`, which is off. Nothing of section 3 is built, nor the setting's API or a screen, and the switch waits for them. Read against main at `0e23a1387`, PR #679 at `9f51854b3` (its branch on this Mac, ahead of what is pushed), `docs/editable-links-design.md` (PR #686) at `fe6f94981` and `docs/identity-v3-design.md` (PR #690) at `0991f6dee`.
 
 The weakest parts, first:
 
@@ -35,7 +35,7 @@ Ours is a different promise from "200 versions": a busy file can use up 200 vers
 2. After that, the last one replaced in each calendar month (UTC) stays, and the others go.
 3. At the end of the drive's setting (30 days, 1 year or 10 years) that one goes too.
 
-The rule reads one date in the row, `superseded_at`, and nothing else. A month that ended over 30 days ago can't gain a version, so its last one never changes: the worker can run late, twice or in any order and comes to the same answer. There is no local midnight to store, no record of when a version was the file, and no end date to work out again when the setting changes.
+The rule reads one date in the row, `superseded_at`. Only versions past their 30 days are compared with each other, so while a month is turning 30 days old its last one changes: the one replaced on the 1st stays until the one of the 20th is that old too. Each time a file is judged, the one kept for a month is judged with it. The worker can run late or twice and comes to the same answer. Nor can a month end up with none because its last one was deleted by hand or at a limit before the others turned 30 days old. There is no local midnight to store, no record of when a version was the file, and no end date to work out again when the setting changes.
 
 **What we compared it with** is what other backups do: keep what was the file at each hour (a week), midnight (a month), Monday (a year) and first of the month. What a person has under each:
 
@@ -65,7 +65,7 @@ Programs that save by themselves through the Mac app have no session, and each s
 **Which go first at a limit** (this one, and the space limit in section 2):
 
 1. Those written through a link that nobody has taken as theirs.
-2. Those that stood for the shortest time, that is, whose replacing came soonest after the one before. So what is left is spread over the month, and a burst of saves loses to a version that stood for a week.
+2. Those that were the file for the shortest time, from when they became it (`ready_at`) to when they were replaced. The version before may be long gone, so the time between two that are left would say something else. So what is left is spread over the month, and a burst of saves loses to a version that stood for a week.
 3. Those of the last 24 hours only when nothing else is left, protected ones (below) after them, and the newest earlier version never.
 
 ### When somebody else saves over it
@@ -99,12 +99,23 @@ Earlier versions of one file that is worked on all the time, with the setting at
 
 The last row is a mail archive or a virtual machine in a synced folder. One such file would fill a Plus drive. So:
 
-- **One file's earlier versions take at most a tenth of the drive's space, and at most 50 GB.** Past that they go in the order of section 1. The newest earlier version always stays, however big, **and so does every protected one**: they stand over the limit, and only a drive that is itself too full takes them (section 3). A 12 GB file that an editor saves over twice keeps the owner's version, though its history is then 24 GB on Plus. On Plus the last row stops near 20 GB, $0.51, as long as one person saves it.
+- **On a paid plan one file's earlier versions take at most a tenth of the drive's space, and at most 50 GB.** On Free there is no such limit, and age alone decides: a tenth of its space is little, and "every version of the last 30 days" is to hold there. Past that they go in the order of section 1. The newest earlier version always stays, however big, **and so does every protected one**: they stand over the limit, and only a drive that is itself too full takes them (section 3). A 12 GB file that an editor saves over twice keeps the owner's version, though its history is then 24 GB on Plus. On Plus the last row stops near 20 GB, $0.51, as long as one person saves it.
 - **A version that goes because of a limit leaves the replica after 3 days, not 30.** Otherwise the limit saves nothing on the replica: 720 GB of leftovers, $5 a month beside the $0.51. With 3 days it is 72 GB, $0.50. Three days are enough to notice a fault in the clearing, and everything else keeps its 30.
 
 Versions use the space of the plan, so nobody can store more than their plan holds, but for the week in section 3. A person with 20 busy documents adds 7 GB, or 23 cents a month with the leftovers. Large files saved often add far more; the limit is there for them. It is also why the setting isn't "until space runs out".
 
-Rows: I estimate 0.7 KB a version in Postgres, and about 1 KB after the identity upgrade, which keeps its large signatures out of the rows. The emptied row of a deleted version stays today for as long as its file does. With this many, they are to be removed after 90 days.
+Rows: I estimate 0.7 KB a version in Postgres, and about 1 KB after the identity upgrade, which keeps its large signatures out of the rows. The emptied row of a deleted version stays today for as long as its file does. With this many, they are removed after 90 days, unless something still names one: an upload that isn't over or that its sender may ask about, a report, or what waits for a manager's device.
+
+### How the rule is built
+
+- **Which files:** a version is marked (`file_versions.retained`) as it is begun or restored while the switch is on, and a save marks the file's earlier ones. From then on the file goes by the new rule for good, whatever the switch says and in the worker too, which isn't told it. A file without a mark keeps one earlier version for 30 days, as before.
+- **A save deletes nothing by age.** It writes whose the replaced version was, how long it was the file, and until when it is guarded, all by the database's clock. Only what is over 1,000 goes there. A link's save deletes nothing: at 1,000 `supersede` answers `full`.
+- **The worker does the rest** (`clear-versions.ts`), one file in one transaction under the drive's lock, where everything is asked again. The limit of space is looked at once after a person's save, so a smaller plan alone deletes nothing.
+- **The database asks for a reason.** A trigger refuses to have a marked earlier version deleted by a statement that doesn't say why. For its age it refuses one that was replaced less than 30 days ago or is guarded, whatever the statement says. So a server from before the rule fails at such a file and loses nothing.
+- **In doubt it stays:** a version whose writer isn't known is somebody else's. One that waits for a manager's device is left out of every clean-up. A drive whose owner or plan isn't known isn't judged by month or size.
+- **How long the monthly ones stay** is one row for each drive or family (`drive_version_settings`), a year without one. A shorter time counts a day after it was chosen, a longer one at once. Once a plan ends, what it said holds for 30 more days, from its end or from when the worker first saw that, whichever is later. A server without billing is as on a paid plan.
+- **What an operator granted** is a plan for as long as it runs. What invitations brought is not.
+- **Every save, copy and restore names its key** (`key_id`). While the switch is on, an app that doesn't is told to update. Only a file taken in from an "add files" link is still made without: its one version is named by the next key change, and the next save over it names its own.
 
 ## 3. Whose space, and when it runs out
 
@@ -405,7 +416,7 @@ The owner agreed to all of these.
 3. **Space:** earlier versions use only space that is left, and make room by themselves. An upload never fails because of them.
 4. **A full drive** keeps last week's good versions all the same, over the plan's size. This saves someone from ransomware, and costs us at most about $1.20 for a full Plus drive, once.
 5. **When somebody else saves over a person's version,** another member or a link, it stays 30 days. That ends only in a drive that is a whole plan over its size, or at 1,000 versions of one file, and never because of a link.
-6. **One file's versions:** at most 1,000, a tenth of the plan's space, and 50 GB. Their replica copies go after 3 days.
+6. **One file's versions:** at most 1,000, a tenth of the plan's space, and 50 GB. Their replica copies go after 3 days. Changed on 28 December 2026 towards keeping more: on Free, no tenth.
 7. **Who deletes:** only the owner or a family manager deletes earlier versions and empties a family folder's Trash. Others delete only what is theirs alone. Built in #733.
 8. **People who can only view** see the present version, not the past ones. The security page will say that this is the server's rule.
 9. **Put a folder back to a day** comes in the second release. The first already keeps what it needs.

@@ -330,6 +330,29 @@ export const fileVersions = pgTable(
         keyEpoch: integer('key_epoch'),
         // Named, or left without a name, by a member's batch that no manager's device has compared yet.
         keyIdWaits: boolean('key_id_waits').notNull().default(false),
+        /*
+         * The rule of docs/version-history-design.md 1 (earlier-versions.ts, clear-versions.ts). `retained`: this
+         * version goes by it, whatever the server is set to by then. The database refuses to have such a version
+         * deleted, once it was replaced, by anything that doesn't say why (a trigger, file_versions_retained).
+         */
+        retained: boolean().notNull().default(false),
+        // Until when nothing deletes it but a person, or the 1,000 a file keeps: set as it is replaced, only ever later.
+        guardUntil: timestamp('guard_until', { withTimezone: true }),
+        // As it was replaced: written through a link, with nobody having made it theirs. And: a link's save replaced it.
+        linkOwn: boolean('link_own').notNull().default(false),
+        linkReplaced: boolean('link_replaced').notNull().default(false),
+        // The last one replaced in its month, of those past 30 days: judged again with each later one of the month.
+        monthKept: boolean('month_kept').notNull().default(false),
+        // A person's save made it: the worker has still to ask what the file's earlier versions take.
+        weigh: boolean().notNull().default(false),
+        /*
+         * Restored: the version it has the bytes of and when that one was made, and who restored it. An old restore,
+         * which swaps two versions, names the version itself. Plain ids: `restored_from` may be deleted, and a
+         * version whose restorer isn't known any more is treated as somebody else's.
+         */
+        restoredFrom: uuid('restored_from'),
+        restoredFromAt: timestamp('restored_from_at', { withTimezone: true }),
+        restoredBy: uuid('restored_by'),
         status: text().notNull().$type<'pending' | 'ready' | 'purged'>().default('pending'),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         readyAt: timestamp('ready_at', { withTimezone: true }),
@@ -347,12 +370,28 @@ export const fileVersions = pgTable(
         index('file_versions_written_by_idx')
             .on(table.writtenBy)
             .where(sql`written_by is not null`),
+        index('file_versions_restored_by_idx')
+            .on(table.restoredBy)
+            .where(sql`restored_by is not null`),
         index('file_versions_writer_link_idx')
             .on(table.writerLink)
             .where(sql`writer_link is not null`),
         index('file_versions_superseded_idx')
             .on(table.workspaceId, table.supersededAt)
             .where(sql`superseded_at is not null and purged_at is null`),
+        // What the worker goes through (clear-versions.ts): by age, the monthly ones by drive, and what was saved over.
+        index('file_versions_aging_idx')
+            .on(table.supersededAt, table.id)
+            .where(sql`superseded_at is not null and purged_at is null and not month_kept`),
+        index('file_versions_monthly_idx')
+            .on(table.workspaceId, table.supersededAt, table.id)
+            .where(sql`month_kept and purged_at is null`),
+        index('file_versions_weigh_idx')
+            .on(table.nodeId)
+            .where(sql`weigh and purged_at is null`),
+        index('file_versions_emptied_idx')
+            .on(table.purgedAt, table.id)
+            .where(sql`purged_at is not null and retained`),
         check(
             'file_versions_key_id_valid',
             sql`(${table.keyId} is null) = (${table.keyEpoch} is null) and (${table.keyId} is null or (octet_length(${table.keyId}) = 16 and ${table.keyEpoch} >= 1))`,

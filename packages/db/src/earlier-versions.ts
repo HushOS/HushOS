@@ -1,0 +1,458 @@
+import { and, eq, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { billingEnv } from '@hushos/env/billing';
+import { versionsEnv } from '@hushos/env/versions';
+import type { db } from './client';
+import type { Tx } from './drive';
+import { uuids } from './kept';
+import {
+    driveNodes,
+    driveVersionSettings,
+    fileVersions,
+    personalWorkspaces,
+    VERSION_TIMES,
+    workspaces,
+} from './schema';
+
+/*
+ * How long a file's earlier versions stay (docs/version-history-design.md 1 to 3): what is written of one as it is
+ * replaced, which go first where there are too many, and how long the drive it is in keeps them. What a save does
+ * with it is `supersede` (drive.ts), what the worker does is in clear-versions.ts.
+ *
+ * In doubt a version stays: one whose writer isn't known is somebody else's, one whose drive has no known plan
+ * isn't judged, and what waits for a manager's device is left out of everything but the count.
+ */
+
+/* Every version of so many days is kept, whatever the plan. */
+export const EVERY_VERSION_DAYS = 30;
+/* The most earlier versions a file has. */
+export const MAX_EARLIER_VERSIONS = 1_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/* Whose save it is. A link's never deletes a version, whatever there is too much of. */
+export type Saver = { userId: string | null } | { linkId: string };
+
+/* An earlier version that is still there. */
+export const isEarlier = (version: SQL) =>
+    sql`(${version}.status = 'ready' and ${version}.superseded_at is not null)`;
+/* Whether a version's record is among what keepReplaced kept, for a manager's device to compare. */
+export const toCompare = (version: SQL) => sql`exists (
+    select 1 from drive_replaced_parts p
+    where p.node_id = ${version}.node_id and p.version_id = ${version}.id)`;
+/*
+ * That, or its key's name is one that nobody who may has compared. Whatever deletes without a person asking leaves
+ * such a version out, as purgeExpiredTrash does its file.
+ */
+export const waits = (version: SQL) => sql`(${version}.key_id_waits or ${toCompare(version)})`;
+const guarded = (version: SQL) => sql`coalesce(${version}.guard_until > now(), false)`;
+
+/* The database's clock, once the drive's lock is held: what is compared with its `now()` is written by it too. */
+export async function clock(tx: Tx) {
+    const { rows } = await tx.execute<{ at: string }>(
+        sql`select floor(extract(epoch from clock_timestamp()) * 1000)::text as at`,
+    );
+    return new Date(Number(rows[0]!.at));
+}
+
+/* What a new version is written with: whoever finishes it needn't know what this server is set to. */
+export const newVersion = () => ({ retained: versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED });
+
+/*
+ * Whether this file keeps more than one earlier version: this server is set to, or one of its versions was made
+ * or kept by one that was. That is never taken back.
+ */
+export async function keepsMore(tx: Tx, nodeId: string) {
+    if (versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED) return true;
+    const [marked] = await tx
+        .select({ id: fileVersions.id })
+        .from(fileVersions)
+        .where(
+            and(
+                eq(fileVersions.nodeId, nodeId),
+                eq(fileVersions.status, 'ready'),
+                eq(fileVersions.retained, true),
+            ),
+        )
+        .limit(1);
+    return marked !== undefined;
+}
+
+/*
+ * What is written of a version as `saver` replaces it. It is guarded for 30 days if it is somebody else's, and for
+ * a week if it had been the file for a day. Whose it is: whoever restored it, or whoever wrote it. What came
+ * through a link is nobody's until somebody has done something to the file, which only a file that a link made can
+ * tell (`others_seq`); any other counts as somebody's.
+ */
+export function asReplaced(
+    version: {
+        readyAt: Date | null;
+        writtenBy: string | null;
+        writerLink: string | null;
+        restoredFrom: string | null;
+        restoredBy: string | null;
+    },
+    file: { createdLink: string | null; othersSeq: number | null },
+    saver: Saver,
+    at: Date,
+) {
+    const linkOwn =
+        version.writerLink !== null &&
+        version.restoredFrom === null &&
+        file.createdLink === version.writerLink &&
+        file.othersSeq === null;
+    const whose = version.restoredFrom ? version.restoredBy : version.writtenBy;
+    const own = 'userId' in saver && whose !== null && whose === saver.userId;
+    const stood = version.readyAt ? at.getTime() - version.readyAt.getTime() : Infinity;
+    const days = !linkOwn && !own ? EVERY_VERSION_DAYS : stood >= DAY_MS ? 7 : 0;
+    return { linkOwn, guardUntil: days ? new Date(at.getTime() + days * DAY_MS) : null };
+}
+
+/* The present version replaced: an earlier one from now, with what the rule goes by. The others there are marked too. */
+export async function markReplaced(
+    tx: Tx,
+    input: { nodeId: string; displacedId: string; saver: Saver; at: Date },
+) {
+    const { nodeId, displacedId, saver, at } = input;
+    const [row] = await tx
+        .select({
+            readyAt: fileVersions.readyAt,
+            writtenBy: fileVersions.writtenBy,
+            writerLink: fileVersions.writerLink,
+            restoredFrom: fileVersions.restoredFrom,
+            restoredBy: fileVersions.restoredBy,
+            createdLink: driveNodes.createdLink,
+            othersSeq: driveNodes.othersSeq,
+        })
+        .from(fileVersions)
+        .innerJoin(driveNodes, eq(driveNodes.id, fileVersions.nodeId))
+        .where(eq(fileVersions.id, displacedId));
+    const { linkOwn, guardUntil } = asReplaced(row!, row!, saver, at);
+    await tx
+        .update(fileVersions)
+        .set({
+            supersededAt: at,
+            retained: true,
+            linkOwn,
+            // Only ever later, and `greatest` passes over a null.
+            guardUntil: sql`greatest(${fileVersions.guardUntil}, ${guardUntil?.toISOString() ?? null}::timestamptz)`,
+            ...('linkId' in saver && { linkReplaced: true }),
+        })
+        .where(eq(fileVersions.id, displacedId));
+    // Those from before the file kept more: from here on they go by the same rule.
+    await tx
+        .update(fileVersions)
+        .set({ retained: true })
+        .where(
+            and(
+                eq(fileVersions.nodeId, nodeId),
+                eq(fileVersions.status, 'ready'),
+                isNotNull(fileVersions.supersededAt),
+                eq(fileVersions.retained, false),
+            ),
+        );
+}
+
+export async function countEarlier(tx: Tx, nodeId: string) {
+    const { rows } = await tx.execute<{ count: number }>(sql`
+        select count(*)::int as count from file_versions v where v.node_id = ${nodeId} and ${isEarlier(sql`v`)}`);
+    return rows[0]!.count;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Which go first                                                             */
+/* ------------------------------------------------------------------------- */
+
+export type EarlierVersion = {
+    id: string;
+    objectId: string;
+    bytes: bigint;
+    readyAt: number;
+    supersededAt: number;
+    guarded: boolean;
+    waits: boolean;
+    linkOwn: boolean;
+    linkReplaced: boolean;
+};
+
+/* All of a file's but `present`, whatever that one's times say. */
+export async function earlierVersions(
+    tx: Tx,
+    nodeId: string,
+    present: string,
+): Promise<EarlierVersion[]> {
+    const { rows } = await tx.execute<{
+        id: string;
+        object_id: string;
+        bytes: string;
+        ready_at: number;
+        superseded_at: number;
+        guarded: boolean;
+        waits: boolean;
+        link_own: boolean;
+        link_replaced: boolean;
+    }>(sql`
+        select v.id, v.object_id, coalesce(o.ciphertext_size, 0)::text as bytes,
+               extract(epoch from coalesce(v.ready_at, v.created_at))::float8 * 1000 as ready_at,
+               extract(epoch from v.superseded_at)::float8 * 1000 as superseded_at,
+               ${guarded(sql`v`)} as guarded, ${waits(sql`v`)} as waits, v.link_own, v.link_replaced
+        from file_versions v join drive_objects o on o.id = v.object_id
+        where v.node_id = ${nodeId} and v.id <> ${present} and ${isEarlier(sql`v`)}`);
+    return rows.map((row) => ({
+        id: row.id,
+        objectId: row.object_id,
+        bytes: BigInt(row.bytes),
+        readyAt: row.ready_at,
+        supersededAt: row.superseded_at,
+        guarded: row.guarded,
+        waits: row.waits,
+        linkOwn: row.link_own,
+        linkReplaced: row.link_replaced,
+    }));
+}
+
+const byTime = (a: EarlierVersion, b: EarlierVersion) =>
+    a.supersededAt - b.supersededAt || (a.id < b.id ? -1 : 1);
+const newestOf = (versions: readonly EarlierVersion[]) => [...versions].sort(byTime).at(-1);
+
+/*
+ * The order at a limit: a link's own, then those that were the file for the shortest time, those replaced in the
+ * last day only after the others, and guarded ones last.
+ */
+const goesFirst = (now: number) => {
+    const last = (v: EarlierVersion) =>
+        v.guarded ? 3 : v.linkOwn ? 0 : now - v.supersededAt < DAY_MS ? 2 : 1;
+    const stood = (v: EarlierVersion) => v.supersededAt - v.readyAt;
+    return (a: EarlierVersion, b: EarlierVersion) =>
+        last(a) - last(b) || stood(a) - stood(b) || byTime(a, b);
+};
+
+/*
+ * What goes for a file to have MAX_EARLIER_VERSIONS: as many as there are too many, or fewer where the rest may
+ * not go. Those are the newest, the one a restore just took its bytes from, and what a link's save replaced, for
+ * as long as it is guarded.
+ */
+export function pastCount(
+    versions: readonly EarlierVersion[],
+    now: number,
+    restoredFrom: string | null = null,
+) {
+    const over = versions.length - MAX_EARLIER_VERSIONS;
+    if (over <= 0) return [];
+    const newest = newestOf(versions);
+    return versions
+        .filter(
+            (v) =>
+                v !== newest && v.id !== restoredFrom && !v.waits && !(v.guarded && v.linkReplaced),
+        )
+        .sort(goesFirst(now))
+        .slice(0, over)
+        .map((v) => v.id);
+}
+
+/*
+ * What goes for a file's earlier versions to take `limit` bytes. The newest and guarded ones never do, so they may
+ * still take more. A file is charged once for bytes that several of its versions have, and not for them as earlier
+ * ones where the present version, whose object is `present`, is one of those. So such versions go together or not
+ * at all, when the last of them would.
+ */
+export function pastSize(
+    versions: readonly EarlierVersion[],
+    now: number,
+    limit: bigint,
+    present: string | null,
+) {
+    const newest = newestOf(versions);
+    const objects = new Map<string, EarlierVersion[]>();
+    for (const v of versions)
+        if (v.objectId !== present)
+            objects.set(v.objectId, [...(objects.get(v.objectId) ?? []), v]);
+    let used = [...objects.values()].reduce((sum, [v]) => sum + v!.bytes, 0n);
+    const order = goesFirst(now);
+    const may = [...objects.values()]
+        .filter((those) => those.every((v) => v !== newest && !v.waits && !v.guarded))
+        .map((those) => ({ those, last: [...those].sort(order).at(-1)! }))
+        .sort((a, b) => order(a.last, b.last));
+    const gone: string[] = [];
+    for (const { those, last } of may) {
+        if (used <= limit) break;
+        used -= last.bytes;
+        gone.push(...those.map((v) => v.id));
+    }
+    return gone;
+}
+
+/* ------------------------------------------------------------------------- */
+/* How long a drive keeps them                                                */
+/* ------------------------------------------------------------------------- */
+
+export type VersionTime = (typeof VERSION_TIMES)[number];
+const longer = (a: VersionTime, b: VersionTime) =>
+    VERSION_TIMES.indexOf(a) >= VERSION_TIMES.indexOf(b) ? a : b;
+
+export type Setting = {
+    keep: VersionTime;
+    before: VersionTime | null;
+    changedAt: number | null;
+};
+/* What a setting comes to now: a shorter time begins to count a day after it was chosen, a longer one at once. */
+export function settingNow({ keep, before, changedAt }: Setting, now: number) {
+    return before !== null && changedAt !== null && now < changedAt + DAY_MS
+        ? longer(keep, before)
+        : keep;
+}
+
+/* A drive as its time is worked out from it. Times in milliseconds. */
+export type DrivePlan = Setting & {
+    now: number;
+    /* Whose it is and that they have, or had, a plan is known. */
+    known: boolean;
+    live: boolean;
+    /* When the last plan there was ended. */
+    endedAt: number | null;
+    /* Since when the worker found none, and whether it has kept monthly versions here, which only a plan does. */
+    goneAt: number | null;
+    monthly: boolean;
+};
+/*
+ * How long a drive keeps its monthly versions, null where that isn't known, and since when it has no plan. Without
+ * one they stay for another 30 days, from the day it ended or the day that was first seen, whichever is later.
+ */
+export function timeOf(drive: DrivePlan): { keep: VersionTime | null; goneAt: number | null } {
+    if (!drive.known) return { keep: null, goneAt: drive.goneAt };
+    if (drive.live) return { keep: settingNow(drive, drive.now), goneAt: null };
+    const had = drive.endedAt !== null || drive.monthly;
+    const goneAt = drive.goneAt ?? (had ? drive.now : null);
+    if (goneAt === null) return { keep: '30 days', goneAt };
+    const until = Math.max(goneAt, drive.endedAt ?? 0) + EVERY_VERSION_DAYS * DAY_MS;
+    return { keep: drive.now < until ? settingNow(drive, drive.now) : '30 days', goneAt };
+}
+
+const ms = (at: SQL) => sql`(extract(epoch from ${at}) * 1000)::float8`;
+/*
+ * These drives' plans, by their id. A plan: a family's, for its folders and for each member's own files while they
+ * are in it; or a person's own, an operator's grant included and what invitations brought not. A server without
+ * billing has nothing to sell, so every drive on it is as on one. A family that never had a plan isn't known.
+ */
+export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly string[]) {
+    const billed = billingEnv.BILLING_PROVIDER !== 'none';
+    const { rows } = await tx.execute<{
+        id: string;
+        known: boolean;
+        live: boolean | null;
+        ended_at: number | null;
+        now: number;
+        keep: VersionTime | null;
+        before: VersionTime | null;
+        changed_at: number | null;
+        gone_at: number | null;
+        monthly: boolean;
+    }>(sql`
+        select w.id, ${ms(sql`now()`)} as now,
+               case when ${billed} and w.group_id is not null then family.expires_at is not null
+                    else w.group_id is not null or p.user_id is not null end as known,
+               not ${billed} or family.expires_at > now() or own.live or member.live as live,
+               ${ms(sql`greatest(family.expires_at, own.ended_at, member.ended_at)`)} as ended_at,
+               s.keep, s.before, ${ms(sql`s.changed_at`)} as changed_at, ${ms(sql`s.plan_gone_at`)} as gone_at,
+               exists (select 1 from file_versions v
+                       where v.workspace_id = w.id and v.month_kept and v.purged_at is null)
+               or exists (select 1 from workspaces o join file_versions v on v.workspace_id = o.id
+                          where o.group_id = w.group_id and v.month_kept and v.purged_at is null) as monthly
+        from workspaces w
+        left join personal_workspaces p on p.workspace_id = w.id
+        left join drive_version_settings s on s.group_id = w.group_id or (w.group_id is null and s.workspace_id = w.id)
+        left join group_storage family on family.group_id = w.group_id
+        left join lateral (
+            select bool_or(e.revoked_at is null and (e.expires_at is null or e.expires_at > now())) as live,
+                   max(least(e.revoked_at, e.expires_at)) as ended_at
+            from storage_entitlements e
+            where e.workspace_id = w.id and w.group_id is null and e.source <> 'referral' and e.starts_at <= now()
+        ) own on true
+        left join lateral (
+            select bool_or(m.state = 'active' and g.expires_at > now()) as live,
+                   max(least(m.left_at, g.expires_at)) as ended_at
+            from group_memberships m join group_storage g on g.group_id = m.group_id
+            where m.user_id = p.user_id and m.group_kind = 'family' and m.admitted_at is not null
+        ) member on true
+        where w.id = any(${uuids(workspaceIds)})`);
+    return new Map<string, DrivePlan>(
+        rows.map((row) => [
+            row.id,
+            {
+                now: row.now,
+                known: row.known,
+                live: row.live ?? false,
+                endedAt: row.ended_at,
+                keep: row.keep ?? '1 year',
+                before: row.before,
+                changedAt: row.changed_at,
+                goneAt: row.gone_at,
+                monthly: row.monthly,
+            },
+        ]),
+    );
+}
+
+/* Whose setting a drive's is: its family's, for a family's folder, or its own. */
+async function settingOf(tx: Tx, workspaceId: string) {
+    const [drive] = await tx
+        .select({ groupId: workspaces.groupId, userId: personalWorkspaces.userId })
+        .from(workspaces)
+        .leftJoin(personalWorkspaces, eq(personalWorkspaces.workspaceId, workspaces.id))
+        .where(eq(workspaces.id, workspaceId));
+    if (drive?.groupId)
+        return {
+            owner: { groupId: drive.groupId },
+            its: eq(driveVersionSettings.groupId, drive.groupId),
+        };
+    return drive?.userId
+        ? { owner: { workspaceId }, its: eq(driveVersionSettings.workspaceId, workspaceId) }
+        : null;
+}
+/*
+ * Held while versions are deleted by a drive's setting, shared, and while it is changed, alone: once somebody was
+ * told that their versions stay longer, none goes by what held before. Taken after the drive's own lock.
+ */
+const SETTING_LOCK = 0x76657273;
+const lockSetting = (tx: Tx, owner: { groupId?: string; workspaceId?: string }, alone: boolean) =>
+    tx.execute(sql`select ${sql.raw(alone ? 'pg_advisory_xact_lock' : 'pg_advisory_xact_lock_shared')}(
+        ${SETTING_LOCK}::int, hashtext(${owner.groupId ?? owner.workspaceId ?? ''}))`);
+
+/*
+ * How long this drive keeps its monthly versions, for whoever then deletes some in the same transaction, and
+ * whether it is on a plan. Writes down that a plan is gone, or is there again.
+ */
+export async function driveTime(tx: Tx, workspaceId: string) {
+    const setting = await settingOf(tx, workspaceId);
+    if (!setting) return { keep: null, live: false, now: 0 };
+    await lockSetting(tx, setting.owner, false);
+    const plan = (await drivePlans(tx, [workspaceId])).get(workspaceId)!;
+    const { keep, goneAt } = timeOf(plan);
+    if (goneAt !== plan.goneAt) {
+        await tx.insert(driveVersionSettings).values(setting.owner).onConflictDoNothing();
+        await tx
+            .update(driveVersionSettings)
+            .set({ planGoneAt: goneAt === null ? null : new Date(goneAt) })
+            .where(setting.its);
+    }
+    return { keep, live: plan.live, now: plan.now };
+}
+
+/*
+ * The time chosen for a drive's monthly versions, for all of a family's folders at once where it is one of them.
+ * Whoever may choose is asked by the caller. Null where the drive is nobody's.
+ */
+export async function setVersionTime(tx: Tx, workspaceId: string, keep: VersionTime) {
+    const setting = await settingOf(tx, workspaceId);
+    if (!setting) return null;
+    await lockSetting(tx, setting.owner, true);
+    await tx.insert(driveVersionSettings).values(setting.owner).onConflictDoNothing();
+    const [row] = await tx.select().from(driveVersionSettings).where(setting.its);
+    const now = await clock(tx);
+    const is = { ...row!, changedAt: row!.changedAt?.getTime() ?? null };
+    // The same again changes nothing, or it would put off a shorter time that is on its way.
+    if (row!.keep !== keep)
+        await tx
+            .update(driveVersionSettings)
+            .set({ keep, before: settingNow(is, now.getTime()), changedAt: now })
+            .where(setting.its);
+    return { keep };
+}

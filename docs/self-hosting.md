@@ -1733,6 +1733,7 @@ Browsers upload to and download from the bucket directly, through presigned URLs
 | `DRIVE_MAX_FILE_BYTES`                                                                                                                                                                   | Per-file upload limit; default 32 GiB, at most just under 78 GiB                                                                                                                                                      |
 | `DRIVE_CLIENT_MINIMUMS`                                                                                                                                                                  | Optional. The oldest client version the Drive API still serves, per client name, as product versions. See [Client minimums](#client-minimums).                                                                        |
 | `DRIVE_PAST_KEYS_ENABLED`                                                                                                                                                                | Optional, off by default. Leave it off: not every app is ready for it, and it stays on once it was on. See [Earlier versions in a key change](#earlier-versions-in-a-key-change).                                     |
+| `DRIVE_KEEP_VERSIONS_ENABLED`                                                                                                                                                            | Optional, off by default. Leave it off: it is being built, and it stays on once it was on. See [Keeping more earlier versions](#keeping-more-earlier-versions).                                                       |
 | `STORAGE_REPLICA_ENDPOINT`, `STORAGE_REPLICA_REGION`, `STORAGE_REPLICA_BUCKET`, `STORAGE_REPLICA_ACCESS_KEY_ID`, `STORAGE_REPLICA_SECRET_ACCESS_KEY`, `STORAGE_REPLICA_FORCE_PATH_STYLE` | Optional second bucket the worker copies every object to; set all or none. Only the worker receives these settings. Before you change them, see [Changing or removing the replica](#changing-or-removing-the-replica) |
 | `STORAGE_COLD_CLASS`                                                                                                                                                                     | Optional. The provider's infrequent-access storage class as the S3 API spells it (`STANDARD_IA` on R2 and AWS). Worker only. See [Cold storage](#cold-storage).                                                       |
 | `DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL`                                                                                                                                                        | Optional ISO timestamp. Until then the worker skips the orphan sweep. Worker only. See [After restoring the database](#after-restoring-the-database-from-a-backup).                                                   |
@@ -1805,6 +1806,27 @@ When someone loses access to a folder, the folder and all in it get new keys. As
 
     ```sql
     select count(distinct node_id) from drive_history_keys;
+    ```
+
+#### Keeping more earlier versions
+
+A file has one earlier version, for 30 days. With `DRIVE_KEEP_VERSIONS_ENABLED=true` it keeps every version of the last 30 days, and then the last one of each month for a year.
+
+**Leave it off for now.** No screen shows more than one earlier version yet, and all of them count towards the space a person has: files that change often can fill a drive, and uploads are refused then.
+
+**Once you have turned it on, go forward, not back:** leave it on, and don't go back to a release that doesn't have it.
+
+- **It needs `DRIVE_PAST_KEYS_ENABLED=true`.** The server doesn't start with this one alone. Read [Earlier versions in a key change](#earlier-versions-in-a-key-change) first.
+- **Only the web container is told.** The worker goes by what each file says of itself.
+- **What there is at most:** 1,000 earlier versions of a file. On a server with billing, 30 days is all without a plan, and with one a file's earlier versions take a tenth of the drive's space or 50 GB, whichever is less. A server without billing goes by the rules of a plan: a year, a tenth and 50 GB. The newest earlier version always stays, and so do those that are protected, such as one that somebody else saved over, for 30 days.
+- **An app that doesn't say which key a new version is under** is refused (426, "Update HushOS to save this."). Every app from 2.0.0 on says so.
+- **If it is turned off again,** files that kept more versions go on doing so. Every other file has one earlier version again.
+- **If you go back to an earlier release anyway,** the database doesn't let it delete the versions such a file has kept. Until you go forward again nobody can save over the file or delete it for good there, and that release's clean-up of old versions and of the Trash fails (500, and errors in the worker's log). Nothing is lost.
+
+    How many files that concerns; with none, you can go back as from any release:
+
+    ```sql
+    select count(distinct node_id) from file_versions where retained;
     ```
 
 #### Cold storage
@@ -2697,6 +2719,12 @@ To roll back to the previous release:
 
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
+
+#### Keeping more earlier versions (`20261229021614_keep_versions`)
+
+- Adds nine columns and five indexes to `file_versions`, a trigger that refuses to have a kept version deleted without a reason, and the table `drive_version_settings`. Nothing uses them until you turn on [`DRIVE_KEEP_VERSIONS_ENABLED`](#keeping-more-earlier-versions), which is off.
+- No row is rewritten. `file_versions` is locked, reads included, and writes of `workspaces` and `groups` wait, until the migration commits: under a second with 1.3 million versions. It takes the three locks together or not at all and tries again for 30 seconds. Not had in time, the migration fails with nothing applied. Run it again.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 
 #### Who wrote a family's files, after their account is deleted (`20261228230500_former_writers`)
 
