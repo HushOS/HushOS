@@ -1,0 +1,66 @@
+packages/billing/src/endings.ts
+  s_4677cab5ae2f49::t_858ee4eb6e92bd 1717-1718,1720-1728,1760
+  s_4677cab5ae2f49::t_35491fd0a9a672 1663-1664
+packages/db/drizzle/20261229231650_affiliate_tree/snapshot.json
+  s_4677cab5ae2f49::t_872638bde6dbc4 5-1376,1379-1382
+packages/db/src/growth.ts
+  s_4677cab5ae2f49::t_635e1cb4e8eaa3 486,621,740,796,800-821,826-829,835,837-840,842-843,865-866,872,1133-1135,1138-1139,1142,1145-1146,1148-1149
+  s_e07ec5a012edaa::t_91ac95e1a356d7 699
+  s_e07ec5a012edaa::t_7e7271ac9b0c3e 437-438,460-469,473,541,544-549,583,588-591,599,609,644,671,723,729,734,777,1150-1154,1162,1165,1183-1184,1216-1219,1221,1251
+packages/db/drizzle/20261229231650_affiliate_tree/migration.sql
+  s_4677cab5ae2f49::t_d9b624444659a6 2-78
+packages/billing/src/growth.ts
+  s_4677cab5ae2f49::t_d46a834dacce6d 394,439,524-541,544-545,553
+  s_4677cab5ae2f49::t_0e1fb67b5b161b 483-484
+  s_4677cab5ae2f49::t_6391dffb83a5aa 379,453,485,500-508,521-523,554
+packages/db/src/billing.ts
+  s_4677cab5ae2f49::t_8d181c3017d96e 2462-2463,2568,2577
+  s_4677cab5ae2f49::t_b97fb3a265718b 2460-2461,2602
+packages/db/src/schema/billing.ts
+  s_4677cab5ae2f49::t_edf76a9c44d505 507-508
+packages/db/src/schema/growth.ts
+  s_4677cab5ae2f49::t_80c83bf1d42956 81-83,112,173-174,289-292,294-304
+packages/db/src/affiliate-tree.test.ts
+  s_3cfedee1197535::t_3e933a2018bd76 203,267-283,508-535,632,659-682
+  s_3cfedee1197535::t_7609ac341fb9de 9-14,190-202,204-212,214-251,683-684
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_cb3be3a791dae0 14
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_8d908c11ba13b2 2269
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_5aef702ecd009f 3332-3364,3618-3622,3628-3634,12176-12181,12185
+packages/billing/src/server.ts
+  s_e07ec5a012edaa::t_8e4cc3e51fc2fe 1066,1069
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1e4f78db20849021cc9292dfbca05a3a8ab49d53",
+  "prompts": {},
+  "sessions": {
+    "s_3cfedee1197535": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c416-efb6-74a3-941f-98cf04c6020f",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_e07ec5a012edaa": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2d139e05-2285-4203-ac08-22eb88e207b3",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
