@@ -1,0 +1,27 @@
+apps/web/src/lib/api/newest-keys.db.test.ts
+  s_2c669c58fc0c7a::t_ae0451b105939e 1-255
+docs/devices-design.md
+  s_2c669c58fc0c7a::t_1a4390c13b046e 205-206
+docs/identity-v3-design.md
+  s_2c669c58fc0c7a::t_27b6bea2c5add2 664,679
+packages/db/src/auth.ts
+  s_2c669c58fc0c7a::t_624569e049a286 2064-2065,2093-2095
+packages/db/src/auth.v3.test.ts
+  s_2c669c58fc0c7a::t_052329d1ef02b0 2-8,11,15-20,279,294-327
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e7719d80a5339d5eff137bb01328c26308858f3a",
+  "prompts": {},
+  "sessions": {
+    "s_2c669c58fc0c7a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a7d2c5f4b562a9555",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
