@@ -7,7 +7,7 @@ import {
     STORED_ACCEPTANCE,
 } from '../trust/accepted';
 import { NOTHING_LISTED, RETIRED, rowsAfter } from './area-keys';
-import { checkPolicyChange, nextPolicies } from './policies';
+import { checkPolicyChange, checkStandIn, nextPolicies, withoutLostStandIn } from './policies';
 import { ascending, bytesOf, digestOf, integer, uuid } from '../primitives/canonical';
 import { CryptoError, refusedChain } from '../primitives/errors';
 import {
@@ -39,13 +39,14 @@ import {
     type GroupRole,
     groupMlDsaKey,
     type Roster,
+    type RosterArea,
     type RosterMember,
     type SignedGroupStatement,
 } from './groups';
 import type { ListSigner } from '../drive/history';
 import { type PinnedKeys, type ServedKeys } from '../account/identity';
 import { linkEnds, verifyServedIdentity, type MemberLink } from '../account/identity-v3';
-import { decode, encode } from '../primitives/keys';
+import { copyOf, decode, encode } from '../primitives/keys';
 import { SPLIT_CHAIN } from '../protocol';
 import { checkGroupPin, checkTime, pinTrust, type GroupPin, type PinHistory } from '../trust/pins';
 import { successionPath } from './succession-path';
@@ -824,6 +825,8 @@ async function checkCache(groupId: string, value: unknown, server: boolean) {
         if (typeof cache.statement !== 'string') throw bad();
         const statement = decode(cache.statement);
         const roster = parseRoster(statement);
+        // An app that didn't know the policy kept a list acceptance now refuses: read from version 1.
+        checkStandIn(roster);
         if (
             roster.groupId !== groupId ||
             roster.rosterVersion !== rosterDigests.length ||
@@ -1261,6 +1264,8 @@ async function rosterRules(
         throw new CryptoError(NO_HOLDER);
     // A policy (format 3) is changed only by a signer holding the role the registry names.
     checkPolicyChange(previous?.roster, roster);
+    // Whoever is named the stand-in is an active member who doesn't manage the group (3.7).
+    checkStandIn(roster);
     if (copies) {
         const key = state.keys[roster.groupKeyVersion - 1]!;
         let groupSigned = false;
@@ -2179,20 +2184,46 @@ export async function nextRoster(
          * change is made at all (UNKNOWN_POLICY).
          */
         policies?: Readonly<Record<string, string>>;
+        /*
+         * Names nobody the stand-in any more: they are let back in under keys nothing vouches for
+         * (groupStage's foldIn). One the new list takes off or lets manage is cleared without it.
+         */
+        dropStandIn?: boolean;
     },
 ): Promise<Roster> {
     requireAccepted(chain);
+    // Everything that is read after the first await is taken now, and the keys' copies wiped.
+    const entries = members.map((member) => ({ ...member, roles: [...member.roles].sort() }));
+    const policyChanges = options.policies && { ...options.policies };
+    const { signerUserId, dropStandIn } = options;
+    const retire = options.retireAreas && [...options.retireAreas];
     const latest = rosterFormat(chain.roster);
-    const changing = options.policies !== undefined && Object.keys(options.policies).length > 0;
+    const changing = policyChanges !== undefined && Object.keys(policyChanges).length > 0;
     const format = rosterFormat({
         format: options.format ?? (changing ? (Math.max(latest, 3) as RosterFormat) : latest),
     });
     if (changing && format < 3) throw new CryptoError(DOWNGRADE);
     if (format < latest) throw new CryptoError(DOWNGRADE);
-    const areas = await areaRows(chain, options.areaKeys ?? [], {
-        format,
-        retire: options.retireAreas,
-    });
+    const areaKeys = (options.areaKeys ?? []).map((key) => ({
+        workspaceId: key.workspaceId,
+        workspaceKey: copyOf(key.workspaceKey),
+        ...(key.rootKey === undefined ? {} : { rootKey: copyOf(key.rootKey) }),
+    }));
+    let areas: RosterArea[];
+    try {
+        areas = await areaRows(chain, areaKeys, { format, retire });
+    } finally {
+        for (const key of areaKeys) {
+            key.workspaceKey.fill(0);
+            key.rootKey?.fill(0);
+        }
+    }
+    // A stand-in named in this very change is refused where the list doesn't allow them, never
+    // quietly left out.
+    const asked = nextPolicies(chain.roster, policyChanges);
+    const policies = Object.hasOwn(policyChanges ?? {}, 'standIn')
+        ? asked
+        : withoutLostStandIn(asked, entries, dropStandIn === true);
     const version = chain.roster.rosterVersion + 1;
     const roster: Roster = {
         groupId: chain.groupId,
@@ -2200,11 +2231,10 @@ export async function nextRoster(
         rosterVersion: version,
         previousRosterDigest: chain.rosterDigest,
         groupKeyVersion: chain.groupKeyVersion,
-        signerUserId: options.signerUserId,
-        members: members
-            .map((member) => {
-                const entry = { ...member, roles: [...member.roles].sort() };
-                const before = rosterEntry(chain.roster, member.userId);
+        signerUserId,
+        members: entries
+            .map((entry) => {
+                const before = rosterEntry(chain.roster, entry.userId);
                 return {
                     ...entry,
                     sinceVersion:
@@ -2214,7 +2244,7 @@ export async function nextRoster(
             .sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0)),
         areas,
         ...(format !== 1 ? { format } : {}),
-        ...(format === 3 ? { policies: nextPolicies(chain.roster, options.policies) } : {}),
+        ...(format === 3 ? { policies } : {}),
     };
     const statement = rosterStatement(roster);
     // The very rules acceptance applies, from the chain's cache, signatures aside.

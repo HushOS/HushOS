@@ -11,6 +11,7 @@ import {
     deleteTestAccount,
     holdOwnWorkspace,
     insertLegacyShare,
+    replacedVersion2,
     resetDatabase,
     setTestAdmin,
     unchecked,
@@ -37,6 +38,7 @@ import {
     type Item,
 } from '../test/kept-device';
 import {
+    bothHalves,
     halvesOver,
     keysOf,
     onSigningVersion3,
@@ -408,6 +410,64 @@ describe('an account on version 3 keys', () => {
         const [name] = await recordsOf(start);
         expect(saysOf(name!.alone)).toEqual(['resealed', 2, null]);
     });
+
+    /* What becomes of Carol's keys before her account goes. */
+    const inPlaceOf: [string, () => Promise<unknown> | void][] = [
+        ['the key she had last', () => onSigningVersion3(carol.userId)],
+        ['a key she had replaced', () => replacedVersion2(carol.userId)],
+        ['a key nobody kept', () => {}],
+    ];
+    test.each([
+        ['locked again', ...inPlaceOf[0]!, 'resealed', 'unsupported'],
+        ['locked again', ...inPlaceOf[1]!, 'resealed', 'unsupported'],
+        // Nobody can tell any more.
+        ['locked again', ...inPlaceOf[2]!, 'resealed', 'ok'],
+        ['wrote', ...inPlaceOf[0]!, 'ordinary', 'ok'],
+        ['wrote', ...inPlaceOf[1]!, 'ordinary', 'ok'],
+    ] as const)(
+        'nor a name that somebody whose account is gone %s, by %s',
+        async (_, __, replaced, name, status) => {
+            const start = await family.file(top, 'Will', carol.userId);
+            await family.rename(start, carol.userId, 'Will', undefined, { name });
+            await replaced();
+            expect(await deletesAccount(carol.userId)).toBe(true);
+            const run = await change(family, top, manager.userId);
+            const above = await run.send(top, area);
+            const wrong = await run.send(start, above.now, {
+                by: dan.userId,
+                over: async () => ({ metadataEnvelope: garbage(296) }),
+            });
+            expect([wrong.status, await run.finish()]).toEqual(['ok', true]);
+            const another = { name: 'resealed' } as const;
+            await family.rename(wrong.now, manager.userId, 'Another', undefined, another);
+            await onSigningVersion3(manager.userId);
+
+            const next = await change(family, above.now, manager.userId);
+            const above2 = await next.send(above.now, area);
+            const { metadataVersion } = await rowOf(start.id);
+            const claims = alone('written', { metadataVersion: metadataVersion + 1 });
+            const claimed = await next.send(wrong.now, above2.now, {
+                over: async (key: Uint8Array) => ({
+                    metadataEnvelope: await family.named(
+                        start.id,
+                        key,
+                        metadataVersion + 1,
+                        'Will',
+                    ),
+                    metadataFromReplaced: 2,
+                }),
+                sent: async (batch) => {
+                    const ofVersion = batch.halves!;
+                    await claims(batch, { owner: manager.userId });
+                    batch.halves = bothHalves(ofVersion, batch.halves!);
+                },
+            });
+            expect(claimed.status).toBe(status);
+            const [now] = await recordsOf(start);
+            if (status === 'ok') expect(saysOf(now!.alone)).toEqual(['written', 2, null]);
+            else expect((await rowOf(start.id)).metadataVersion).toBe(metadataVersion);
+        },
+    );
 
     test('has what it signed before the upgrade refused one by one, and what had landed answered so', async () => {
         const { owner, own, root, folder, file } = await personal();

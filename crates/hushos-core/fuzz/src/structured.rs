@@ -247,8 +247,8 @@ const KEYS: &[&str] = &[
 const KINDS: &[&str] = &["family", "org", "Family"];
 const ROLES: &[&str] = &["billing", "data_admin", "guardian", "members", "recovery", "owner"];
 const STATUSES: &[&str] = &["active", "left", "gone"];
-const POLICIES: &[&str] = &["downloads", "sharing", "sharing", "zones", "Sharing"];
-const POLICY_VALUES: &[&str] = &["everyone", "managers", "off", "none", "Off"];
+const POLICIES: &[&str] = &["downloads", "sharing", "sharing", "standIn", "zones", "Sharing"];
+const POLICY_VALUES: &[&str] = &["everyone", "managers", "off", "none", "Off", USERS[0]];
 
 fn version(u: &mut Unstructured) -> arbitrary::Result<Value> {
     Ok(match u.int_in_range(0..=5u8)? {

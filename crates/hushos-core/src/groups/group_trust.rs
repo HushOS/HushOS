@@ -27,7 +27,8 @@ use crate::groups::groups::{
     SignedGroupStatement,
 };
 use crate::groups::policies::{
-    check_policy_change, may_share_policy, next_policies, policies_of, GroupPolicies,
+    check_policy_change, check_stand_in, may_share_policy, next_policies, policies_of, without_lost_stand_in,
+    GroupPolicies,
 };
 use crate::groups::succession_path::{leads_to, succession_path, SuccessionPath, VerifiedLinks};
 use crate::primitives::bytes::{decode, encode};
@@ -938,6 +939,8 @@ fn check_cache(group_id: &str, cache: GroupChainCache) -> CoreResult<Cached> {
         }
         let statement = decode("statement", &cache.statement, None)?;
         let roster = parse_roster(&statement)?;
+        // An app that didn't know the policy kept a list acceptance now refuses: read from version 1.
+        check_stand_in(&roster)?;
         let through = cache.roster_digests.len() as u64;
         if roster.group_id != group_id
             || roster.roster_version != through
@@ -1355,6 +1358,8 @@ impl<'a> State<'a> {
         }
         // A policy (format 3) is changed only by a signer holding the role the registry names.
         check_policy_change(previous.map(|at| &at.roster), roster)?;
+        // Whoever is named the stand-in is an active member who doesn't manage the group (3.7).
+        check_stand_in(roster)?;
         if let Some(copies) = copies {
             let key = &self.keys[version_index(roster.group_key_version)];
             let mut group_signed = false;
@@ -2443,7 +2448,8 @@ pub fn roster_first(
 /// 1): the roster moves to format 3 if it is not there yet. Every other policy
 /// the chain lists is carried unchanged, a name this core does not know
 /// included; with one of those listed, no change is made at all
-/// ([`crate::UNKNOWN_POLICY`]).
+/// ([`crate::UNKNOWN_POLICY`]). A stand-in the new list takes off or lets
+/// manage is no longer named on it, without being asked, that case included.
 #[cfg_attr(feature = "uniffi", uniffi::export(default(policies = None)))]
 pub fn roster_next(
     chain: Arc<AcceptedRosters>,
@@ -2454,6 +2460,24 @@ pub fn roster_next(
     format: Option<u8>,
     policies: Option<HashMap<String, String>>,
 ) -> CoreResult<Roster> {
+    roster_after(&chain, members, signer_user_id, area_keys, retire_areas, format, policies, false)
+}
+
+/*
+ * roster_next, and with `drop_stand_in` a list that names nobody the stand-in any more: they are let
+ * back in under keys nothing vouches for (Continue).
+ */
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn roster_after(
+    chain: &Arc<AcceptedRosters>,
+    members: Vec<RosterMember>,
+    signer_user_id: String,
+    area_keys: Option<Vec<crate::groups::groups::AreaKey>>,
+    retire_areas: Option<Vec<String>>,
+    format: Option<u8>,
+    policies: Option<HashMap<String, String>>,
+    drop_stand_in: bool,
+) -> CoreResult<Roster> {
     // The chain's latest format unless a higher one is asked for (design 2.10); never a lower
     // one; and format 3 the first time a policy is set.
     let changing = policies.as_ref().is_some_and(|policies| !policies.is_empty());
@@ -2463,8 +2487,14 @@ pub fn roster_next(
         return Err(input(DOWNGRADE));
     }
     // Formats 1 and 2 carry no policies; format 3 carries the chain's, changed as asked.
-    let policies =
-        if format == 3 { next_policies(&chain.roster.policies, policies.as_ref())? } else { vec![] };
+    // A stand-in named in this very change is refused where the list doesn't allow them, never
+    // quietly left out.
+    let named = policies.as_ref().is_some_and(|asked| asked.contains_key("standIn"));
+    let policies = match format {
+        3 => next_policies(&chain.roster.policies, policies.as_ref())?,
+        _ => vec![],
+    };
+    let policies = if named { policies } else { without_lost_stand_in(policies, &members, drop_stand_in) };
     let version = chain.roster.roster_version + 1;
     let mut members: Vec<RosterMember> = members
         .into_iter()
@@ -2482,7 +2512,7 @@ pub fn roster_next(
     // removal needs): the rows are computed here, and refused when a key is any of the group's
     // earlier ones, so a client cannot hand in a row of its own making.
     let areas = crate::groups::groups::area_rows(
-        &chain,
+        chain,
         area_keys.unwrap_or_default(),
         format,
         retire_areas.unwrap_or_default(),
