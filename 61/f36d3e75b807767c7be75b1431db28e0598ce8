@@ -1,0 +1,37 @@
+apps/web/src/lib/api/billing-responses.server.ts
+  s_936f6591c94c13::t_ea90ef87e3c1d8 210-217,234-249,266
+apps/web/src/lib/api/billing-responses.test.ts
+  s_936f6591c94c13::t_2dd9b54d5a8445 297-311,493,505,612-618
+apps/web/src/routes/_authenticated/app/_drive/referrals.tsx
+  s_936f6591c94c13::t_e72dbf00744597 1,405,443,451,469
+docs/self-hosting.md
+  s_936f6591c94c13::t_cffed0682d2422 1609-1610,1644
+packages/billing/src/api.ts
+  s_936f6591c94c13::t_01a7466823e1c2 238,263-280
+packages/billing/src/endings.ts
+  s_936f6591c94c13::t_22e8a1cfc87f07 1404-1405
+packages/billing/src/growth.ts
+  s_936f6591c94c13::t_545536ff4b723a 7,98-116,139
+packages/billing/src/server.test.ts
+  s_936f6591c94c13::t_d8d62fa2e56158 1510-1575,2747-2769,3058-3062
+packages/db/src/billing.test.ts
+  s_936f6591c94c13::t_51edd48125093b 1,547-675,701-723
+packages/db/src/billing.ts
+  s_936f6591c94c13::t_dee88fefaee8a7 130-133,186-192,241-250,292-293,301-303,330-333,339,342,352,362-366,380
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "61f36d3e75b807767c7be75b1431db28e0598ce8",
+  "prompts": {},
+  "sessions": {
+    "s_936f6591c94c13": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c416-f257-7a13-8da8-9d376cb5799d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
