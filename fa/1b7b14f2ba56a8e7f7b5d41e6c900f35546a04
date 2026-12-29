@@ -1,0 +1,107 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_0d67641cb796bd 254,476
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Catalogue.kt
+  s_4677cab5ae2f49::t_fd658695307985 525
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/NodeCache.kt
+  s_4677cab5ae2f49::t_b7fa667dd02e57 29,35-37,39-43,54-56,58,66,70-71,87,101,104,115,123,127,176,181,184-187,189-190,196,200-210,216-217,247
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Batch.kt
+  s_4677cab5ae2f49::t_a98217fef1545d 125,177-180,185-189
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_a8a5b5a1127acc 2430,2765,2771-2777,2898,2910,2959-2961,2963,2966-2971,2974,2980-2982,2985,2988-2992,3320-3343,3390,3568-3570,4409
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultFamilies.kt
+  s_4677cab5ae2f49::t_c0c6758cf8d508 472-473
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_ae7de0d9c567d4 5046-5047,5049,5052-5057,5066,5523,6082,6086
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/DeviceFirstTest.kt
+  s_4677cab5ae2f49::t_21ceb537bf3f5a 168-190
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/NodeCacheTest.kt
+  s_4677cab5ae2f49::t_964404d56992d5 77-103
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySyncTest.kt
+  s_4677cab5ae2f49::t_6c379ee7d1663a 29,32,583-660
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/DamagedItemTest.kt
+  s_4677cab5ae2f49::t_78ee49761f33c1 37-38,157,227-280
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/SharedTextEditTest.kt
+  s_4677cab5ae2f49::t_364ae3af2083fc 41,385-476
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_ebf520e2e41a89 47-48
+apps/web/src/lib/api.server.ts
+  s_4677cab5ae2f49::t_4c87b9fd78996b 23,59
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_672c54b132d559 832,1370-1385
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_41910130ceb133 36,111,1376,1845-1853,1859-1879,2158-2159
+apps/web/src/lib/api/drive.server.ts
+  s_4677cab5ae2f49::t_c65aacaa4ced2a 1326-1327,1330-1331
+apps/web/src/lib/api/version-time.db.test.ts
+  s_4677cab5ae2f49::t_8e060c1acb6a4d 1-85
+apps/web/src/lib/api/version-time.server.ts
+  s_4677cab5ae2f49::t_c570fb390bf66b 1-36
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_cb655eba2a75f3 1824,2758-2764
+docs/version-history-design.md
+  s_4677cab5ae2f49::t_d8f1c05cd70305 3,119-122,172
+packages/db/drizzle/20261229183316_versions_setting/migration.sql
+  s_4677cab5ae2f49::t_44f31deb1a2b41 1-49
+packages/db/drizzle/20261229183316_versions_setting/snapshot.json
+  s_4677cab5ae2f49::t_fd3603b2ae2258 1-95
+packages/db/drizzle/20261229201652_takeover_notices/snapshot.json
+  s_4677cab5ae2f49::t_d6d80a26432034 5-6
+packages/db/src/clear-versions.test.ts
+  s_4677cab5ae2f49::t_5c8aaef5194732 2,51,802-830
+packages/db/src/clear-versions.ts
+  s_4677cab5ae2f49::t_402187b10d94de 14,18,193-194,197,201,210,215-238
+packages/db/src/discard-up-to.test.ts
+  s_4677cab5ae2f49::t_48005224f2792a 1-154
+packages/db/src/drive.purge.test.ts
+  s_4677cab5ae2f49::t_9f77cafba22998 629,633
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_b48af13a6027e2 2634,6105-6106,6108-6112,6115,6178-6193,6199-6201,6213,6215,6232-6233,6241,6253-6255,6266,6270-6286
+packages/db/src/earlier-versions.ts
+  s_4677cab5ae2f49::t_4b4931cff81d10 311-313,338-339,341-346,349-353,355,575
+packages/db/src/groups.purge.test.ts
+  s_4677cab5ae2f49::t_8d4a62d46dc0cc 563-573
+packages/db/src/groups.ts
+  s_4677cab5ae2f49::t_765b9db67807d2 86,4060-4061
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_669d54d76bd9a5 45
+packages/db/src/rounds.test.ts
+  s_4677cab5ae2f49::t_9ad8b14e604cf4 1-85
+packages/db/src/rounds.ts
+  s_4677cab5ae2f49::t_f554dcd7b053fa 1-54
+packages/db/src/schema/storage.ts
+  s_4677cab5ae2f49::t_5e9558dd837331 100-101,117-125
+packages/db/src/version-time.test.ts
+  s_4677cab5ae2f49::t_00e7a894f6c7aa 1-215
+packages/db/src/version-time.ts
+  s_4677cab5ae2f49::t_823fa291eddcc4 1-56
+packages/db/src/versions-setting.migration.test.ts
+  s_4677cab5ae2f49::t_3dc68c200cc64f 1-166
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_1c54b2e0b64f35 5,1526-1545
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_8175717127fd9d 193-194,197-199
+packages/drive/src/server.capabilities.test.ts
+  s_4677cab5ae2f49::t_d505da0b69941a 38-45
+packages/drive/src/server.deletes.test.ts
+  s_4677cab5ae2f49::t_a7555a12300687 84
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_ddfad2c5af4c8a 24,50,108,150,2039,2043-2075,2161-2167,2171-2172,2177,2179-2180,2185,2188-2189
+packages/drive/src/server.version-time.test.ts
+  s_4677cab5ae2f49::t_791c1bcf8bff2b 1-107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fa1b7b14f2ba56a8e7f7b5d41e6c900f35546a04",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
