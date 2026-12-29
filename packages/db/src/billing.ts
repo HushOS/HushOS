@@ -22,7 +22,7 @@ import {
 } from './schema';
 
 // past_due keeps its allowance through the retry window; the entitlement's own expiry bounds it.
-const LIVE_STATUSES = new Set(['active', 'trialing', 'past_due']);
+export const LIVE_STATUSES: ReadonlySet<string> = new Set(['active', 'trialing', 'past_due']);
 /*
  * Polar still holds the plan, but it gives nothing: its retries ran out, its first payment
  * never went through, or it is paused. Named, so a status Polar adds later is never revoked.

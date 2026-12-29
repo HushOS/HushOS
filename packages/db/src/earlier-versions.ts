@@ -1,6 +1,7 @@
 import { and, eq, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { billingEnv } from '@hushos/env/billing';
 import { versionsEnv } from '@hushos/env/versions';
+import { LIVE_STATUSES } from './billing';
 import type { db } from './client';
 import type { Tx } from './drive';
 import { uuids } from './kept';
@@ -318,11 +319,11 @@ export type DrivePlan = Setting & {
     /* Whose it is and that they have, or had, a plan is known. */
     known: boolean;
     live: boolean;
-    /* When the last plan there was ended. */
+    /* When the last plan there stopped giving anything: a subscription may be closed long after. */
     endedAt: number | null;
     /*
-     * Whether a subscription there isn't over, live or not: its card may be charged again, or somebody resumes it, or
-     * billing has yet to hear that it ended.
+     * Whether billing has a subscription there that is live, though its time may have run out: its card is being
+     * charged again, or nobody has heard yet that it ended.
      */
     open: boolean;
     /*
@@ -349,8 +350,8 @@ const goneSince = ({ goneAt, endedAt, now }: DrivePlan) =>
 
 /*
  * When a plan that ended stops counting here, for how long versions stay and for space alike: 30 days after everybody
- * who is to know was told, or after its end if that was later. Null where there is a plan, where its subscription
- * isn't over, and for as long as somebody is still to be told. Never by time alone.
+ * who is to know was told, or after its end if that was later. Null where there is a plan, where its subscription is
+ * live still, and for as long as somebody is to be told. Never by time alone.
  */
 export function letGoAt(drive: DrivePlan) {
     const { known, live, open, toldAt, endedAt } = drive;
@@ -363,8 +364,8 @@ const hasLetGo = (drive: DrivePlan) => {
     return at !== null && drive.now >= at;
 };
 /*
- * Whether a plan has ended here that somebody is still to be told of. Not before its subscription has: its time may
- * run out days before a late payment comes in, or before billing hears of the end.
+ * Whether a plan has ended here that somebody is still to be told of. Not while its subscription is live: its time
+ * may run out days before a late payment comes in, or before billing hears of the end.
  */
 export const owesNotice = (drive: DrivePlan) =>
     drive.known && !drive.open && timeOf(drive).goneAt !== null && letGoAt(drive) === null;
@@ -404,16 +405,24 @@ export function spaceKept(drive: DrivePlan, allowance: bigint) {
     return most > 0n ? most : null;
 }
 
+/* A subscription that gives what was paid for, or is about to again, by what billing goes by. */
+const isLive = (subscription: SQL) =>
+    sql`(${subscription}.ended_at is null and ${subscription}.status in (${sql.join(
+        [...LIVE_STATUSES].map((status) => sql`${status}`),
+        sql`, `,
+    )}))`;
 const ms = (at: SQL) => sql`(extract(epoch from ${at}) * 1000)::float8`;
 /*
  * A family's plan, for its folders and its members' own files alike: whether there is one now and with how much
  * space, and when the last one ended. Billing empties the family's storage as a plan ends, so that is asked of the
  * plans it had: one that never served it (`served_until`) is none. `unsure`: it has one that billing can't read.
- * `had`: what the last one gave, null where that isn't known. `open`: a subscription of its isn't over.
+ * `had`: what the last one gave, null where that isn't known. `open`: a subscription of its is live. `stopped_at`:
+ * when the last one stopped giving anything, which one that isn't paid does before it is closed.
  */
 const familyPlan = (groupId: SQL, at: SQL) => sql`(
     select coalesce(g.expires_at > ${at}, false) as live, g.quota_bytes,
            greatest(g.expires_at, had.ended_at) as ended_at,
+           greatest(g.expires_at, had.served_until) as stopped_at,
            not coalesce(g.expires_at > ${at}, false) and had.unread as unsure, had.open,
            coalesce(nullif(g.quota_bytes, 0), had.quota_bytes) as had
     from group_storage g, lateral (
@@ -422,8 +431,9 @@ const familyPlan = (groupId: SQL, at: SQL) => sql`(
                           order by least(b.served_until, b.ended_at) desc)
                 filter (where b.served_until is not null))[1] as quota_bytes,
                max(greatest(b.served_until, b.ended_at)) filter (where b.served_until is not null) as ended_at,
+               max(b.served_until) as served_until,
                coalesce(bool_or(b.product_unread and b.ended_at is null), false) as unread,
-               coalesce(bool_or(b.ended_at is null), false) as open
+               coalesce(bool_or(${isLive(sql`b`)}), false) as open
         from group_billing_subscriptions b where b.group_id = g.group_id
     ) had
     where g.group_id = ${groupId})`;
@@ -465,10 +475,10 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
                     when w.group_id is not null then family.ended_at is not null and not family.unsure
                     else p.user_id is not null and not coalesce(member.unsure, false) end as known,
                not ${billed} or family.live or own.live or member.live as live,
-               ${ms(sql`greatest(family.ended_at, own.ended_at, member.ended_at, u.family_until)`)} as ended_at,
+               ${ms(sql`greatest(family.stopped_at, own.ended_at, member.stopped_at, u.family_until)`)} as ended_at,
                coalesce(family.open, member.open, false) or exists (
                    select 1 from billing_subscriptions b
-                   where b.user_id = p.user_id and b.ended_at is null) as open,
+                   where b.user_id = p.user_id and ${isLive(sql`b`)}) as open,
                (case when ${billed} and w.group_id is not null then family.quota_bytes
                      when ${billed} and member.live then member.quota_bytes
                      else coalesce(u.base_quota_bytes, 0) + own.quota_bytes end)::text as space,
@@ -505,7 +515,7 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
         ) own on true
         left join lateral (
             select bool_or(f.live) as live, bool_or(f.unsure) as unsure, bool_or(f.open) as open,
-                   max(f.quota_bytes) as quota_bytes, max(f.ended_at) as ended_at,
+                   max(f.quota_bytes) as quota_bytes, max(f.stopped_at) as stopped_at,
                    max(f.ended_at) filter (where f.ended_at <= clock.at) as over_at,
                    max(f.had) filter (where f.ended_at <= clock.at) as had,
                    bool_or(f.had is null) filter (where f.ended_at <= clock.at) as had_unknown

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { emailEnv, validateEmailAdapter } from '@hushos/env/email';
+import { emailEnv, logsMailInUse, validateEmailAdapter } from '@hushos/env/email';
 import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
 import nodemailer from 'nodemailer';
 import { Resend } from 'resend';
@@ -100,12 +100,11 @@ function createEmailAdapter(): EmailAdapter {
 let adapter: EmailAdapter | undefined;
 
 /*
- * Throws when the settings can't send anybody a mail, for a job that must know it before it begins. The log of a
- * server that people use reaches none of them either.
+ * Throws when the settings can't send anybody a mail, for a job that must know it before it begins. A log reaches
+ * nobody either, unless it is a developer's own.
  */
 export function checkEmailSettings() {
-    if (emailEnv.EMAIL_ADAPTER === 'log' && process.env.NODE_ENV === 'production')
-        throw new Error('EMAIL_ADAPTER=log sends no mail.');
+    if (logsMailInUse()) throw new Error('EMAIL_ADAPTER=log sends no mail.');
     validateEmailAdapter();
 }
 

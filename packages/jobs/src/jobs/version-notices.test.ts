@@ -80,15 +80,27 @@ test.each([
     },
 );
 
-test('the log of a server that people use sends nobody any: they are still to be told', async () => {
+test.each([
+    ['production', 'production'],
+    ['no NODE_ENV, as started from its source', undefined],
+])('%s: a log sends nobody any, and they are still to be told', async (_, mode) => {
     settings(true);
-    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('NODE_ENV', mode);
     owed.push({ kind: 'own', email: 'ana@example.test', deletedFrom: new Date() });
     await run();
     const said = lines.join('\n');
     expect(said).not.toContain('ana@example.test');
     expect(said).toContain('Emails about older versions not sent');
     expect(owed).toHaveLength(1);
+});
+
+test('in development a log is where a developer reads it', async () => {
+    settings(true);
+    vi.stubEnv('NODE_ENV', 'development');
+    owed.push({ kind: 'own', email: 'ana@example.test', deletedFrom: new Date() });
+    await run();
+    expect(lines.join('\n')).toContain('To: ana@example.test');
+    expect(owed).toEqual([]);
 });
 
 test('without email settings it says so once a day, and only while somebody is to be told', async () => {

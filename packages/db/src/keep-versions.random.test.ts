@@ -198,6 +198,11 @@ async function run(seed: number, kind: Kind, steps: number) {
     await setClock(new Date(now));
     /* When the clock was set to `now`: it goes on from there. */
     let set = Date.now();
+    async function goOn(time: number) {
+        now += time;
+        await setClock(new Date(now));
+        set = Date.now();
+    }
     const own = kind.endsWith('own drive');
     const before = kind.startsWith('from before');
     setting.on = !before;
@@ -551,9 +556,7 @@ async function run(seed: number, kind: Kind, steps: number) {
             }
             // Nobody saves for a while: what a session took along, or didn't, is as old as it needs to be.
             if (before && below(2)) {
-                now += 40 * DAY;
-                await setClock(new Date(now));
-                set = Date.now();
+                await goOn(40 * DAY);
                 await actions.worker();
             }
         },
@@ -591,8 +594,7 @@ async function run(seed: number, kind: Kind, steps: number) {
             await drive.discardVersion(workspaceId, one.id, first.userId);
             await check([one]);
         },
-        async choose() {
-            const keep = pick(['30 days', '1 year', '10 years'] as const);
+        async choose(keep: Keep = pick(['30 days', '1 year', '10 years'] as const)) {
             log.push(`keeps ${keep}`);
             await db.transaction((tx) => setVersionTime(tx, workspaceId, keep));
             if (chosen.at(-1)!.keep !== keep) chosen.push({ keep, at: now });
@@ -615,6 +617,16 @@ async function run(seed: number, kind: Kind, steps: number) {
             await check([]);
             // The job comes every quarter of an hour, so it has seen a plan that was never paid for.
             if (!paid) await actions.mail();
+            // A short one, seen to its end: nobody is told before billing hears of it.
+            if (until! > now && until! - now <= 10 * DAY && below(2)) {
+                if (!below(3)) await actions.choose('30 days');
+                await goOn(until! - now + HOUR);
+                log.push('it is over');
+                for (let i = 0; i < 3; i++) {
+                    await actions.mail(i > 0);
+                    await goOn(HOUR + below(DAY));
+                }
+            }
             if (below(2)) await actions.worker();
         },
         async again() {
@@ -669,10 +681,11 @@ async function run(seed: number, kind: Kind, steps: number) {
             log.push('worker');
             await judged(clearEarlierVersions(120_000));
         },
-        async mail() {
+        async mail(hears = !below(2)) {
             const down = !below(3);
-            if (!planned() && below(2)) {
-                await billingHears();
+            if (!planned() && hears) {
+                // Closed, or not paid: it is over either way. And closed later, which changes nothing.
+                await billingHears(pick(['ended', 'unpaid']));
                 heard = true;
             }
             const out: VersionNotice[] = [];
@@ -711,9 +724,7 @@ async function run(seed: number, kind: Kind, steps: number) {
             await check([]);
             // A full drive never waits long, but here it does: until what the plan gave counts no more.
             if (full && own && told !== null && !below(3)) {
-                now += 31 * DAY;
-                await setClock(new Date(now));
-                set = Date.now();
+                await goOn(31 * DAY);
                 log.push('31 days on');
                 await check([]);
             }
@@ -785,9 +796,7 @@ async function run(seed: number, kind: Kind, steps: number) {
         ...(full ? ofRoom : []),
     ];
     for (let step = 0; step < steps; step++) {
-        now += wait() + 5_000;
-        await setClock(new Date(now));
-        set = Date.now();
+        await goOn(wait() + 5_000);
         log.push(new Date(now).toISOString());
         await actions[pick(all)]();
         // What a step took is time gone by in the database as well.

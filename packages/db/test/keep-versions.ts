@@ -158,19 +158,26 @@ export async function personPays(userId: string, plan: Plan | null) {
     if (done !== 'applied') throw new Error(done);
 }
 
-/* Billing hears that the subscriptions whose time has run out ended with it. */
-export async function billingHears() {
-    const heard = <Row extends { currentPeriodEnd: Date; status: string }>(row: Row) =>
-        row.currentPeriodEnd.getTime() > Date.now()
-            ? { ...row, endedAt: null }
-            : { ...row, status: 'canceled', endedAt: row.currentPeriodEnd };
+/*
+ * Billing hears of the subscriptions whose time has run out: that they ended with it, or that they are `unpaid`. Of
+ * one that was already, that it is closed as of now.
+ */
+export async function billingHears(what: 'ended' | 'unpaid' = 'ended') {
+    const isOver = (row: { currentPeriodEnd: Date }) =>
+        row.currentPeriodEnd.getTime() <= Date.now();
+    const heard = <Row extends { currentPeriodEnd: Date; status: string }>(row: Row) => {
+        if (!isOver(row)) return { ...row, endedAt: null };
+        if (row.status === 'unpaid') return { ...row, endedAt: new Date() };
+        if (what === 'unpaid') return { ...row, status: what, endedAt: null };
+        return { ...row, status: 'canceled', endedAt: row.currentPeriodEnd };
+    };
     const own = await db
         .select()
         .from(billingSubscriptions)
         .where(isNull(billingSubscriptions.endedAt));
     for (const userId of new Set(own.map((row) => row.userId))) {
         const subscriptions = own.filter((row) => row.userId === userId).map(heard);
-        if (!subscriptions.some((one) => one.endedAt)) continue;
+        if (!subscriptions.some(isOver)) continue;
         await applyCustomerState({
             ...(await reading()),
             userId,
@@ -191,7 +198,7 @@ export async function billingHears() {
         const subscriptions = families
             .filter((row) => row.groupId === groupId)
             .map((row) => ({ ...heard(row), paidTier: undefined }));
-        if (!subscriptions.some((one) => one.endedAt)) continue;
+        if (!subscriptions.some(isOver)) continue;
         await applyGroupState({
             ...(await reading()),
             groupId,

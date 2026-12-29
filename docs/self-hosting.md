@@ -167,8 +167,9 @@ Without the email settings:
 - The plan is still set to end.
 - The worker logs `Plan ending email not sent` or `Family dissolved emails not sent` each time it tries.
 - The dissolved family emails wait a week for settings that work, then are left unsent.
-- No older version is deleted because a plan ended, however long that takes. The worker logs `Emails about older versions not sent` once a day while somebody is to be told. The same goes for `EMAIL_ADAPTER=log`, which sends nobody anything.
+- No older version is deleted because a plan ended, however long that takes. The worker logs `Emails about older versions not sent` once a day while somebody is to be told.
 - No stand-in can take a family over: the people who manage it have to be told by email first. The same holds while your email provider takes no email at all. One address that refuses email doesn't matter. Once a day the worker logs `Mails about a family’s take-over are not going out`, with how many families wait. The same line comes when the settings are there and an email hasn't got through for a day.
+- With `EMAIL_ADAPTER=log` the last two are the same: a log tells nobody. See [the `log` adapter](#the-log-adapter).
 
 `compose.yaml` passes them to both services.
 
@@ -524,7 +525,8 @@ Unset, `OPAQUE_SERVER_SETUP` is made on first start and kept in the database (`s
 
 - `EMAIL_ADAPTER=log` writes each message to the web service's log instead of sending it.
 - It is the template's default, for a first run. Never use it for an instance other people use.
-- The code and the link of a sign-up are both in it. Anyone who can read that log can finish another person's sign-up, so a production instance using it warns at start.
+- The code and the link of a sign-up are both in it. Anyone who can read that log can finish another person's sign-up, so an instance using it warns at start.
+- The worker doesn't take what it logs for sent where somebody has to be told first: older versions stay after a plan ended, and no stand-in takes a family over. Only with `NODE_ENV` set to `development` or `test` does it. `bun run dev` sets that; the images set `production`, and `bun run worker` nothing.
 
 ### Mail in development and production
 
@@ -1831,7 +1833,7 @@ A file has one earlier version, for 30 days. With `DRIVE_KEEP_VERSIONS_ENABLED=t
 - **`A drive’s storage was counted wrongly and is set right.`** in a log is an error in HushOS, not in your setup. No version was deleted by the wrong number. Please report it.
 - **What there is at most:** 1,000 earlier versions of a file. On a server with billing, 30 days is all without a plan, and with one a file's earlier versions take a tenth of the drive's space or 50 GB, whichever is less. A server without billing goes by the rules of a plan: a year, a tenth and 50 GB. The newest earlier version always stays, and so do those that are protected, such as one that somebody else saved over, for 30 days.
 - **When a plan ends** (servers with billing), nothing is deleted for it until the worker has emailed the person, or every manager of the family, and 30 days have gone by. So the worker needs [its email settings](#settings). The job is `drive.version-notices`, every fifteen minutes. An address that takes no mail counts as told after a week, but only if others got theirs between its failures. Where few of these are sent that can take very long, and nothing is deleted until then.
-- **A plan that isn't over yet** is waited for: nobody is told and nothing is deleted while Polar has the subscription as `past_due`, `unpaid`, `incomplete` or `paused`. `unpaid` and `paused` can stay so until the person does something, or you end the subscription in Polar.
+- **A failed card** is waited for: nobody is told and nothing is deleted while Polar has the subscription as `past_due`. Once it is `unpaid`, or while it is `paused`, it gives nothing, so it counts as ended.
 - **An app that doesn't say which key a new version is under** is refused (426, "Update HushOS to save this."). Every app from 2.0.0 on says so.
 - **If it is turned off again,** files that kept more versions go on doing so. Every other file has one earlier version again.
 - **If you go back to an earlier release anyway,** the database doesn't let it delete the versions such a file has kept. Until you go forward again nobody can save over the file or delete it for good there, and that release's clean-up of old versions and of the Trash fails (500, and errors in the worker's log). Nothing is lost.

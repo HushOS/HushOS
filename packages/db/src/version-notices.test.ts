@@ -30,7 +30,7 @@ import { familyWith, fileOf, GIB, MIB, person, save, thereIs, type Place } from 
 import { clearEarlierVersions } from './clear-versions';
 import { db } from './client';
 import { lockWorkspace } from './drive';
-import { drivePlans, spaceKept } from './earlier-versions';
+import { drivePlans, letGoAt, spaceKept, timeOf } from './earlier-versions';
 import { driveVersionNotices, driveVersionSettings, users, workspaces } from './schema';
 import { tellOfEndedPlans, type VersionNotice } from './version-notices';
 
@@ -363,6 +363,16 @@ describe('a family', () => {
             expect(await leaves('2025-08-01', file)).toBe(2);
             expect((await settings(family.folder))!.toldAt).toBeNull();
         });
+        test('a day since 30 days was chosen: no version goes for the plan, so it is settled', async () => {
+            await db.update(driveVersionSettings).set({
+                keep: '30 days',
+                before: '1 year',
+                changedAt: at('2025-06-01T12:01:00Z'),
+            });
+            await between(() => setClock(at('2025-06-02T12:02:00Z')));
+            expect((await settings(family.folder))!.toldAt).not.toBeNull();
+            expect(await tell()).toMatchObject({ to: [], unsent: 0 });
+        });
         test('somebody who manages it no more: nobody waits for them', async () => {
             await between((other) => manages(other, false));
             await setClock(at('2025-06-03'));
@@ -565,7 +575,7 @@ describe('an address that takes no mail', () => {
     });
 });
 
-describe('a subscription that isn’t over', () => {
+describe('a subscription at billing', () => {
     /* Of Ana's own files and of a family's folders: with this plan, or none any more. */
     async function whose(kind: 'own' | 'family') {
         const { ana, folder, groupId } = await familyWith(10n * GIB);
@@ -605,28 +615,116 @@ describe('a subscription that isn’t over', () => {
         },
     );
 
-    test.each(
+    test.each(['own', 'family'] as const)(
+        'a card is being charged again: nobody is told, and none is where that works, in %s',
+        async (kind) => {
+            const { file, pays, email } = await whose(kind);
+            const id = `sub_${kind}`;
+            await pays({ ...plan('2025-06-01'), id });
+            await setClock(at('2025-05-31'));
+            await pays({ ...plan('2025-06-01'), id, status: 'past_due' });
+            await setClock(at('2025-06-02'));
+            expect(await job()).toEqual([]);
+            expect(await leaves('2025-08-01', file)).toBe(2);
+            await pays({ ...plan('2025-08-20'), id });
+            expect(await job()).toEqual([]);
+            await setClock(at('2025-08-19'));
+            await pays({ ...plan('2025-08-20'), id, status: 'past_due' });
+            await setClock(at('2025-08-21'));
+            expect(await job()).toEqual([]);
+            await pays(null);
+            expect(await job()).toEqual([email]);
+        },
+    );
+
+    describe.each(
         (['own', 'family'] as const).flatMap((kind) =>
-            ['past_due', 'unpaid', 'paused', 'incomplete'].map((status) => [status, kind] as const),
+            // Not paid and not tried again, resumed on a date or never, and never paid at all.
+            ['unpaid', 'paused', 'incomplete'].map((status) => [status, kind] as const),
         ),
-    )('it is %s: nobody is told until it ends, in %s', async (status, kind) => {
-        const { file, pays, email } = await whose(kind);
-        const id = `sub_${kind}`;
-        await pays({ ...plan('2025-06-01'), id });
-        await setClock(at('2025-05-31'));
-        await pays({ ...plan('2025-06-01'), id, status });
-        await setClock(at('2025-06-02'));
+    )('one that is %s gives nothing: that is the end of the plan, in %s', (status, kind) => {
+        let one: Awaited<ReturnType<typeof whose>>;
+        /* What it is as of that day, in the middle of what was paid for. */
+        const is = async (day: string, now: string, until = '2025-12-01') => {
+            await setClock(at(day));
+            await one.pays({ ...plan(until), id: `sub_${kind}`, status: now });
+        };
+        beforeEach(async () => {
+            one = await whose(kind);
+            await is('2025-05-20', 'active');
+            await is('2025-05-25', status);
+            expect(await job()).toEqual([one.email]);
+        });
+
+        test('30 days from the mail, and one mail, though it is closed later', async () => {
+            await setClock(at('2025-06-10'));
+            await one.pays(null);
+            expect(await job()).toEqual([]);
+            expect(await leaves('2025-06-23', one.file)).toBe(2);
+            expect(await job()).toEqual([]);
+            expect(await leaves('2025-06-25', one.file)).toBe(0);
+        });
+
+        test('paid again on the 29th day: nothing goes, and its next end is told anew', async () => {
+            await is('2025-06-23', 'active');
+            expect(await job()).toEqual([]);
+            expect(await leaves('2025-08-01', one.file)).toBe(2);
+            await is('2025-08-02', status);
+            expect(await job()).toEqual([one.email]);
+            expect(await leaves('2025-08-31', one.file)).toBe(2);
+        });
+
+        test('paid for two days while the worker was away: told anew', async () => {
+            await is('2025-06-10', 'active');
+            await is('2025-06-12', status);
+            expect(await leaves('2025-06-26', one.file)).toBe(2);
+            expect(await job()).toEqual([one.email]);
+            expect(await leaves('2025-07-25', one.file)).toBe(2);
+            expect(await leaves('2025-07-27', one.file)).toBe(0);
+        });
+    });
+
+    test.each(['own', 'family'] as const)(
+        'a checkout that somebody opens later and doesn’t pay changes nothing, in %s',
+        async (kind) => {
+            const { place, pays } = await whose(kind);
+            await pays(plan('2025-06-01'));
+            await setClock(at('2025-06-02'));
+            await pays(null);
+            expect(await job()).toHaveLength(1);
+            const says = async () => {
+                const drive = (await drivePlans(db, [place.workspaceId])).get(place.workspaceId)!;
+                return [timeOf(drive), spaceKept(drive, GIB), letGoAt(drive)];
+            };
+            // While the 30 days run, and long after: nothing is as on the old plan again, and nothing ends with it.
+            for (const [day, kept] of [
+                ['2025-06-20', '10 years'],
+                ['2025-08-01', '30 days'],
+            ] as const) {
+                await setClock(at(day));
+                const before = await says();
+                expect(before[0]).toMatchObject({ keep: kept });
+                const id = `checkout ${day}`;
+                const later = { until: at('2025-12-01'), quotaBytes: 100n * GIB, unpaid: true, id };
+                for (const status of ['incomplete', 'incomplete_expired']) {
+                    await pays({ ...later, status });
+                    expect(await says()).toEqual(before);
+                    expect(await job()).toEqual([]);
+                }
+            }
+        },
+    );
+
+    test('a member’s own files: a family’s plan that is closed later is no second end', async () => {
+        const { ben, groupId } = await familyWith(10n * GIB);
+        await history(ben);
+        await familyPays(groupId, { ...plan('2025-12-01'), id: 'sub_theirs' });
+        await setClock(at('2025-05-25'));
+        await familyPays(groupId, { ...plan('2025-12-01'), id: 'sub_theirs', status: 'unpaid' });
+        expect(await job()).toEqual([await emailOf(ben)]);
+        await setClock(at('2025-06-10'));
+        await familyPays(groupId, null);
         expect(await job()).toEqual([]);
-        expect(await leaves('2025-08-01', file)).toBe(2);
-        // Paid after all: nobody ever heard of it.
-        await pays({ ...plan('2025-08-20'), id });
-        expect(await job()).toEqual([]);
-        await setClock(at('2025-08-19'));
-        await pays({ ...plan('2025-08-20'), id, status });
-        await setClock(at('2025-08-21'));
-        expect(await job()).toEqual([]);
-        await pays(null);
-        expect(await job()).toEqual([email]);
     });
 
     test('a member’s own files wait for the family’s, and those of somebody who left don’t', async () => {

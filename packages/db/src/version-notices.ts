@@ -9,6 +9,7 @@ import {
     owesNotice,
     settingOf,
     timeOf,
+    type DrivePlan,
 } from './earlier-versions';
 import { goRound } from './rounds';
 import {
@@ -157,7 +158,7 @@ async function settle(workspaceId: string) {
                         eq(driveVersionSettings.planGoneAt, row.planGoneAt!),
                     ),
                 );
-        if (!rows[0]!.marked || timeOf(plan).keep === '30 days') {
+        if (!rows[0]!.marked || goesAnyway(plan)) {
             await told();
             return;
         }
@@ -189,6 +190,8 @@ async function settle(workspaceId: string) {
         if (!open) await told();
     });
 }
+/* 30 days is all that counts here by what was chosen: no version goes because the plan ended. */
+const goesAnyway = (plan: DrivePlan) => timeOf(plan).keep === '30 days';
 /* Whether an email is out, or can't be. */
 const done = sql`(${driveVersionNotices.sentAt} is not null
     or (${driveVersionNotices.refused} >= ${REFUSALS}
@@ -299,6 +302,11 @@ async function stillOwed(row: typeof driveVersionNotices.$inferSelect) {
     if (!plan) return null;
     if (!plan.known) return 'unknown' as const;
     if (!owesNotice(plan) || timeOf(plan).goneAt !== plan.goneAt) return null;
+    // Chosen a day ago by now, though not when the round passed here.
+    if (goesAnyway(plan)) {
+        await settle(of.workspaceId);
+        return null;
+    }
     const people = await whoIsTold(db, of.workspaceId, of.groupId);
     if (!people.includes(row.userId)) return null;
     const notice: VersionNotice = {
