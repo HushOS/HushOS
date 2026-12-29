@@ -1,0 +1,56 @@
+apps/web/src/lib/families/families-dropped.ts
+  s_4677cab5ae2f49::t_39a5dfa68efd83 1-35
+docs/editing-design.md
+  s_4677cab5ae2f49::t_5d1decd7d12c2e 187
+apps/web/src/lib/groups/family-end.test.ts
+  s_4677cab5ae2f49::t_bf7f85b3fdfc12 17,251-287
+  s_4677cab5ae2f49::t_11beb240eeea3d 288-289
+apps/web/src/lib/families/families.ts
+  s_4677cab5ae2f49::t_43c9ae77f200ec 203-205
+  s_4677cab5ae2f49::t_a008021d4bb8b7 202
+  s_ce22981c87a41b::t_3794783022835a 206
+  s_4677cab5ae2f49::t_4abd145831c887 30
+  s_4677cab5ae2f49::t_3988bfb11c96c6 207-209
+apps/web/src/components/drive/drive-shell.tsx
+  s_4677cab5ae2f49::t_e99b59e95ab5b6 33,209
+apps/web/src/lib/groups/told.test.ts
+  s_4677cab5ae2f49::t_6eebe5db73032c 218
+  s_4677cab5ae2f49::t_70cd05fd811ad5 9
+apps/web/src/lib/groups/sync.ts
+  s_ce22981c87a41b::t_a764dca2820910 206-207
+  s_4677cab5ae2f49::t_f397ddebc8b50c 1209-1216
+  s_4677cab5ae2f49::t_2205cc5e763a8a 1217-1218
+apps/web/src/lib/families/families-dropped.test.tsx
+  s_4677cab5ae2f49::t_34734684ebceb4 34
+  s_4677cab5ae2f49::t_173e56f20dfa75 88-91
+  s_4677cab5ae2f49::t_87d01910445402 1-33,35-87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "05379bae901b92c04efae2ab562782ab569af207",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  },
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_ce22981c87a41b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a5e69205a57e6a945",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
