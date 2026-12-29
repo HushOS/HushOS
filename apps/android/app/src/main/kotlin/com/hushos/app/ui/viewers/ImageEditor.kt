@@ -225,7 +225,11 @@ fun imageSharingIn(place: FolderPlace, own: () -> ImageEditing.Sharing): ImageEd
 class ImageEdit(val item: Opened, private val context: Context, private val scope: CoroutineScope, opening: Vault,
                 current: () -> Vault?, private val sharing: suspend (Vault, Opened) -> ImageEditing.Sharing, private val saved: (parentId: String?) -> Unit,
                 private val lane: com.hushos.app.data.editor.DraftLane,
-                private val refused: (com.hushos.app.data.drive.Shared.Session?) -> Unit = {}, private val resumed: Boolean = false) {
+                private val refused: (com.hushos.app.data.drive.Shared.Session?) -> Unit = {}, private val resumed: Boolean = false,
+                /* Whether a save of the file may go, as the text editor's (TextEdit.saves). */
+                private val saves: (Opened) -> () -> Boolean = { { true } },
+                /* As the text editor's (TextEdit.ends). */
+                val ends: Long = com.hushos.app.data.families.FamilyEnds.count.value) {
     private val drafts = DraftStore.of(context)
     /* The drafts' generation as this editor opened: after a wipe since, nothing of it is kept. */
     private val asked = drafts.generation
@@ -277,7 +281,17 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     private var folderGone by mutableStateOf(false)
     /* Why the file can't be changed where it is, by what the server listed last; null `may` leaves it as it was (it can't be told now). */
     var unchangeable by mutableStateOf<String?>(null); private set
-    fun mayChange(may: Boolean?, why: String?) { if (may != null) unchangeable = why.takeIf { !may } }
+    fun mayChange(may: Boolean?, why: String?, unsure: Boolean = false, said: Boolean = unsure) {
+        if (may != null) unchangeable = why.takeIf { !may }
+        this.unsure = unsure
+        unsureSaid = said
+    }
+    /* Its family couldn't be checked, or was refused: Save is off and a notice says why, with Try again; the changes stay. */
+    var unsure by mutableStateOf(false); private set
+    private var unsureSaid by mutableStateOf(false)
+    val savable: Boolean get() = !unsure || toMine
+    /* Not over a crop: nothing is saved from there, and a line that comes by itself could move its handles. */
+    val saysUnsure: Boolean get() = !savable && unsureSaid && !cropping
     private var startedFrom: String? = item.node.currentVersion?.id
     private var saveSession = SaveSession()
     /* The row the bytes were read from: a new file is signed as it is. */
@@ -647,16 +661,16 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         return false
     }
 
-    /* What a lock put away of it goes: saved, given up, or undone. Only what this session made or took back: one not read yet stays. */
-    fun dropKept() {
-        if (putAway == null && !puttingAway) return
+    /* What a lock put away of it goes: saved, given up, or undone. Only what this session made or took back: one not read yet stays, unless its family is `gone`. */
+    fun dropKept(gone: Boolean = false) {
+        if (!gone && putAway == null && !puttingAway) return
         val vault = session.take()?.owner ?: return
         val file = target
         puttingAway = true
         inOrder {
-            val gone = try { withContext(Dispatchers.IO) { vault.removePicture(drafts, file) } } finally { puttingAway = false }
+            val removed = try { withContext(Dispatchers.IO) { vault.removePicture(drafts, file) } } finally { puttingAway = false }
             // Still there, it is still this editor's, and the next lock asks again.
-            if (!gone) return@inOrder
+            if (!removed) return@inOrder
             putAway = null
             com.hushos.app.data.account.AppLock.putAwayAgain(context)
         }
@@ -708,6 +722,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
 
     fun save() {
         if (!edited || marking?.list?.held != null) return
+        if (!toMine && !saves(target)()) { failure = null; return }
         decide(mine = toMine)
     }
 
@@ -833,6 +848,13 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     private fun perform(plan: ImageEditing.Plan, onTopOf: String? = null, edit: PictureEdit, mine: Boolean = false) {
         if (phase != Phase.Editing || busy) return
         val token = session.take() ?: return
+        // Whatever was asked and confirmed before: no save starts without it but one into the person's own files.
+        val confirmed = if (mine) ({ true }) else saves(target)
+        if (!confirmed()) {
+            failure = null
+            marking?.release()
+            return
+        }
         val vault = token.owner
         val source = bytes ?: return
         val kind = kind ?: return
@@ -882,19 +904,19 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                         when (plan) {
                             ImageEditing.Plan.Version ->
                                 Result(ImageSaved(if (listed == null) TextSaved.Stale(null)
-                                    else ImageSave.version(rendered.bytes, rendered.thumbnail, mime, listed, folder, from, start, stillOn, session = send)), null, null)
+                                    else ImageSave.version(rendered.bytes, rendered.thumbnail, mime, listed, folder, from, start, stillOn, session = send, confirmed = confirmed)), null, null)
                             is ImageEditing.Plan.NewFile -> {
                                 // Signed as the row read and the row its name comes from (a renamed row a save adopted).
                                 val (name, namer) = ImageEditing.copyName(signedBy, file, kind, plan.mark, photo)
                                 val made = ImageSave.newFile(rendered.bytes, rendered.thumbnail, name, mime, folder,
-                                    writer.copySources(signedBy, named = namer, contentKnown = !unknown), start, stillOn)
+                                    writer.copySources(signedBy, named = namer, contentKnown = !unknown), start, stillOn, confirmed = confirmed)
                                 // In full, as the row opened is: the next new file may be signed as this one.
                                 Result(ImageSaved(TextSaved.Saved(made.file, made.versionId)), made.file.name, listOf(made.file).whole().single())
                             }
                             is ImageEditing.Plan.ReplaceAndPurge -> {
                                 if (listed == null) Result(ImageSaved(TextSaved.Stale(null)), null, null)
                                 else Result(ImageSave.replaceAndPurge(rendered.bytes, rendered.thumbnail, mime, listed, folder, from, start,
-                                    versionsOf(vault, listed), stillOn, session = send), null, null)
+                                    versionsOf(vault, listed), stillOn, session = send, confirmed = confirmed), null, null)
                             }
                         }
                     } finally {
@@ -951,7 +973,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                 }
             }.onFailure { error ->
                 status = null
-                failure = failureWords(error)
+                failure = if (confirmed()) failureWords(error) else null
             }
             settledSave(result.getOrNull()?.saved?.saved is TextSaved.Saved)
         }
@@ -1014,7 +1036,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
  * Redo and the overflow (More) in the bar. Back and Close with changes ask first.
  */
 @Composable
-fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Opened) -> Unit = {}) {
+fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, checkAgain: () -> Unit = {}, marks: @Composable (Opened) -> Unit = {}) {
     val alpine = Alpine.colors
     var leaving by remember { mutableStateOf(false) }
     var confirmTheirs by remember { mutableStateOf(false) }
@@ -1064,13 +1086,13 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Op
                             if (edit.busy) CircularProgressIndicator(Modifier.padding(horizontal = AlpineSpace.S4).size(22.dp), color = alpine.primary, strokeWidth = 2.5.dp)
                             // Return is a line break: Done is how a text is finished, Save again once it is.
                             else if (edit.marking?.typing != null) TextButton(onClick = { edit.marking?.finishTyping() }) { Text(ImageEditorWords.DONE) }
-                            else TextButton(enabled = edit.edited && !edit.cropping, onClick = edit::save) { Text(if (edit.toMine) EditorWords.TO_MINE else EditorWords.SAVE) }
+                            else TextButton(enabled = edit.edited && !edit.cropping && edit.savable, onClick = edit::save) { Text(if (edit.toMine) EditorWords.TO_MINE else EditorWords.SAVE) }
                         }
                     }
                     marks(edit.marked)
                 }
             },
-            bottomBar = { if (edit.phase == ImageEdit.Phase.Editing) Tools(edit, wide) },
+            bottomBar = { if (edit.phase == ImageEdit.Phase.Editing) Tools(edit, wide, checkAgain) },
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
                 when (val phase = edit.phase) {
@@ -1203,13 +1225,14 @@ private fun More(edit: ImageEdit, tools: Boolean) {
  * one line over it, so the image keeps its room.
  */
 @Composable
-private fun Tools(edit: ImageEdit, wide: Boolean) {
+private fun Tools(edit: ImageEdit, wide: Boolean, checkAgain: () -> Unit) {
     val alpine = Alpine.colors
     Box(Modifier.fillMaxWidth().background(alpine.surface).windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).let { if (edit.cropping) it.union(WindowInsets.ime) else it }.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
         val low = androidx.compose.ui.platform.LocalWindowInfo.current.containerDpSize.height < 480.dp
         Column {
             val said = edit.failure ?: edit.status ?: edit.unchangeable
-            if (!low || said != null) Note(said ?: "", failed = edit.failure != null)
+            if (edit.saysUnsure) AccessUnsure(checkAgain)
+            else if (!low || said != null) Note(said ?: "", failed = edit.failure != null)
             Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
                 val marking = edit.marking
                 when {

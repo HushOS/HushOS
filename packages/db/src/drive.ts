@@ -113,6 +113,7 @@ import {
     driveObjects,
     driveRotations,
     driveShareEvents,
+    driveSentFiles,
     driveShares,
     driveSweeps,
     driveUploads,
@@ -4861,14 +4862,27 @@ export async function signedNewFile(
 }
 export type SignedFile = NonNullable<Awaited<ReturnType<typeof signedNewFile>>>;
 
-/* Its rows, there for everyone at once; null when one of its ids is taken. The bytes are the caller's to count. */
+/*
+ * Its rows, there for everyone at once; null when one of its ids is taken. The bytes are the caller's to count.
+ *
+ * `forFamily`: what a link brought into a family's folder, which any member's device takes in. Nobody there
+ * wrote it, so it is no one's own to delete for good (deletes.ts), and its date is when it came whole.
+ */
 export async function publishNewFile(
     tx: Tx,
     { workspaceId, userId, node, version }: NewFile,
     signed: SignedFile,
-    at: { objectId: string; parent: Walk; changeSeq: number; writerLink?: string },
+    at: {
+        objectId: string;
+        parent: Walk;
+        changeSeq: number;
+        writerLink?: string;
+        forFamily?: { cameAt: Date };
+    },
 ) {
     const now = new Date();
+    const by = at.forFamily ? null : userId;
+    const came = at.forFamily?.cameAt ?? now;
     const [metadataSignature, signature] = await keepSignatures(tx, [signed.name, signed.version]);
     const [made] = await tx
         .insert(driveNodes)
@@ -4880,8 +4894,9 @@ export async function publishNewFile(
             ...node.envelopes,
             metadataSignature,
             metadataSignerId: userId,
-            createdBy: userId,
+            createdBy: by,
             createdLink: at.writerLink,
+            createdAt: came,
             changeSeq: at.changeSeq,
         })
         // The id only: any other clash is a bug to surface, never "already exists".
@@ -4899,10 +4914,11 @@ export async function publishNewFile(
             ...nameOfKey(version.keyId, node.envelopes.keyEpoch),
             signerId: userId,
             signature,
-            writtenBy: userId,
+            writtenBy: by,
             writerLink: at.writerLink,
             status: 'ready',
-            readyAt: now,
+            createdAt: came,
+            readyAt: came,
             ...newVersion(),
         })
         .onConflictDoNothing()
@@ -4915,6 +4931,41 @@ export async function publishNewFile(
     const { parent } = at;
     const { id, parent_id: parentId, key_epoch: keyEpoch } = parent.node;
     await raiseHeightBounds(tx, [...parent.ancestors, { id, parentId, keyEpoch }], 0);
+    const [row] = await selectNodes(tx, [node.id]);
+    return row!;
+}
+
+/*
+ * The same file sealed anew, under the same ids and in the same place, by whoever holds it: one that was
+ * published and opened for nobody (take-in.ts). The caller has seen that nothing has changed it since, a key
+ * change included, so there is nothing kept beside it to let go of.
+ */
+export async function sealFileAnew(
+    tx: Tx,
+    { userId, node, version }: NewFile,
+    signed: SignedFile,
+    changeSeq: number,
+) {
+    const [metadataSignature, signature] = await keepSignatures(tx, [signed.name, signed.version]);
+    await tx
+        .update(fileVersions)
+        .set({
+            contentKeyEnvelope: version.contentKeyEnvelope,
+            ...nameOfKey(version.keyId, node.envelopes.keyEpoch),
+            signerId: userId,
+            signature,
+        })
+        .where(eq(fileVersions.id, version.id));
+    await tx
+        .update(driveNodes)
+        .set({
+            ...node.envelopes,
+            metadataSignature,
+            metadataSignerId: userId,
+            changeSeq,
+            updatedAt: new Date(),
+        })
+        .where(eq(driveNodes.id, node.id));
     const [row] = await selectNodes(tx, [node.id]);
     return row!;
 }
@@ -5383,6 +5434,9 @@ const isLimit = (why: string): why is Limit => ['size', 'count', 'room', 'crowde
  * database refuses an earlier version that is kept without one of these, or against what it promises
  * (file_versions_retained), and with it the whole transaction. `replaced`, the rule of a file that keeps one
  * earlier version, is none of them.
+ *
+ * What came through a link and hasn't been read back goes with the version that was made of it (take-in.ts),
+ * also where a copy of the file keeps the object: there is nothing left to seal anew.
  */
 export async function purgeVersions(
     tx: Tx,
@@ -5398,8 +5452,24 @@ export async function purgeVersions(
         .update(fileVersions)
         .set(purgedVersion(new Date()))
         .where(and(eq(fileVersions.nodeId, nodeId), eq(fileVersions.status, 'ready'), only))
-        .returning({ id: fileVersions.id, objectId: fileVersions.objectId });
+        .returning({
+            id: fileVersions.id,
+            objectId: fileVersions.objectId,
+            writerLink: fileVersions.writerLink,
+        });
     if (!gone.length) return 0;
+    const brought = gone.filter((version) => version.writerLink !== null);
+    if (brought.length)
+        await tx.delete(driveSentFiles).where(
+            and(
+                inArray(driveSentFiles.linkId, [...new Set(brought.map((at) => at.writerLink!))]),
+                eq(driveSentFiles.status, 'taken'),
+                inArray(
+                    driveSentFiles.versionId,
+                    brought.map((version) => version.id),
+                ),
+            ),
+        );
     if (only) {
         await dropReplaced(
             tx,
@@ -8258,6 +8328,8 @@ export type PutDocument = {
     limits: { kinds: number; bytes: number };
     /* A kind only a personal drive keeps (PERSONAL_DOCUMENT_KINDS): refused in a group area. */
     personalOnly?: boolean;
+    /* A kind only a family's folder keeps (FAMILY_DOCUMENT_KINDS): refused in a personal drive. */
+    familyOnly?: boolean;
 };
 export async function putWorkspaceDocument(input: PutDocument) {
     return db.transaction((tx) => putDocumentIn(tx, input));
@@ -8280,7 +8352,8 @@ export async function putDocumentIn(tx: Tx, input: PutDocument) {
     if (!workspace) throw new Error('Workspace not found.');
     if (input.writer)
         await requireStillWriter(tx, input.workspaceId, input.writer, workspace.groupId);
-    if (workspace.groupId && input.personalOnly) return { status: 'personal-only' as const };
+    if (workspace.groupId ? input.personalOnly : input.familyOnly)
+        return { status: 'not-kept-here' as const };
     if (workspace.groupId && input.keyVersion !== workspace.workspaceKeyVersion)
         return {
             status: 'key-changed' as const,

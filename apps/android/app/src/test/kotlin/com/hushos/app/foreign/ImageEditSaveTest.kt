@@ -468,6 +468,20 @@ class ImageEditSaveTest {
         assertEquals(listOf(photo.id), server.children(trip).map { it.id })
     }
 
+    /*
+     * The family can't be checked while a crop is open. Fails if the line about it comes under the crop, whose handles it could move under
+     * a finger, if it is never said once the crop is closed, or if the changes may be saved meanwhile.
+     */
+    @Test
+    fun aCropIsNotMovedByTheLineAboutAccess() {
+        val edit = editing()
+        edit.crop(true)
+        edit.mayChange(null, null, unsure = true)
+        assertFalse(edit.saysUnsure || edit.savable)
+        edit.crop(false)
+        assertTrue(edit.saysUnsure && !edit.savable)
+    }
+
     private val drafts get() = DraftStore.of(RuntimeEnvironment.getApplication())
 
     /*

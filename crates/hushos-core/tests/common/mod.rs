@@ -9,3 +9,4 @@ pub mod removal_calls;
 pub mod roster_calls;
 pub mod rotations;
 pub mod settings_areas;
+pub mod takeovers;

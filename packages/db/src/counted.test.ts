@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('@hushos/env/versions', () => ({ versionsEnv: { DRIVE_KEEP_VERSIONS_ENABLED: true } }));
@@ -8,12 +8,15 @@ vi.mock('@hushos/env/billing', async (importOriginal) => ({
     billingEnv: { BILLING_PROVIDER: 'polar' },
 }));
 
+import { linksOf } from '../test/family-links';
 import { closeDatabase, resetDatabase } from '../test/helpers';
 import { change } from '../test/history-device';
-import { currentOf, restore, saveOver } from '../test/keep-versions';
-import type { Item } from '../test/kept-device';
+import { currentOf, familyPays, restore, saveOver } from '../test/keep-versions';
+import { driveOf, type Item } from '../test/kept-device';
+import { familyOf } from '../test/sharing-family';
 import * as signed from '../test/signed';
 import {
+    DAY,
     familyWith,
     fileOf,
     GIB,
@@ -28,10 +31,10 @@ import {
 } from '../test/space';
 import { driveWithInbox, MB } from '../test/taking';
 import { getStorageAllowance } from './auth';
-import { countDrives } from './counted';
+import { countDrives, liveBytes } from './counted';
 import { db } from './client';
 import * as drive from './drive';
-import { driveNodes, fileVersions } from './schema';
+import { driveNodes, driveSentFiles, fileVersions } from './schema';
 
 /*
  * What a drive's files are now, in bytes, kept beside what it holds in all (`present_bytes`). After whatever changes
@@ -136,6 +139,33 @@ describe('what the files are now', () => {
         await inbox.takenIn(sent);
         await holds(own, 3, 3);
         expect(await free()).toBe(String(7n * MIB));
+    });
+    test('has one that a family’s link brought once, also while the device that took it in reads it back', async () => {
+        const f = await familyOf('everyone');
+        const end = new Date(Date.now() + 100 * DAY);
+        await familyPays(f.groupId, { until: end, quotaBytes: 10n * GIB });
+        const [links, by] = [linksOf(f), f.creator.userId];
+        const folder = { ...driveOf(f.areaId, by), userId: by };
+        const base = { ...f.root, epoch: f.root.keyEpoch, key: randomBytes(32) };
+        await fileOf({ ...folder, base }, [5n * MIB, 2n * MIB]);
+        const sent = await links.sent(await links.made(f.creator), { size: 3n * MIB });
+        const live = async () => {
+            const { rows } = await db.execute<{ live: string }>(sql`
+                select ${liveBytes(sql`s`)} as live from workspace_storage s
+                where s.workspace_id = ${folder.workspaceId}`);
+            return Number(BigInt(rows[0]!.live) / MIB);
+        };
+        await holds(folder, 10, 2);
+        expect(await live()).toBe(5);
+        const { input } = await links.takenIn(f.creator, sent, true);
+        expect(await db.select().from(driveSentFiles)).toMatchObject([{ status: 'taken' }]);
+        await holds(folder, 10, 5);
+        expect(await live()).toBe(5);
+        const taken = { workspaceId: folder.workspaceId, nodeId: input.node.id, writer: by };
+        expect((await drive.trashNode(taken)).status).toBe('ok');
+        expect((await drive.purgeNode(taken)).status).toBe('ok');
+        await holds(folder, 7, 2);
+        expect(await db.select().from(driveSentFiles)).toEqual([]);
     });
 });
 

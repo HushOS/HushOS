@@ -1032,6 +1032,52 @@ fn a_staged_chain_is_never_committed_cached_or_a_mark() {
     }
 }
 
+/*
+ * A manager comes back after a take-over (docs/groups-design.md 3.7), and their device had made the
+ * next member list itself: never sent, or sent with the answer lost. It was never a mark, so the family
+ * opens as anybody's does, and never as a fork.
+ */
+#[test]
+fn a_manager_s_own_next_list_unanswered_is_no_fork_after_a_take_over() {
+    let mut f = family_in(History { format: 3, ..History::new() }, &[GroupRole::Members], &[]);
+    f.h.policies = vec![RosterPolicy { name: "standIn".into(), value: f.p[1].user_id.clone() }];
+    let members = f.chain().roster.members.clone();
+    f.h.roster_with(&f.p[0], members, None, Some(vec![]));
+    // One list that keeps the family's key, and one with a new key of its own: the two forms a change has.
+    for replaces_key in [false, true] {
+        let ledger = f.ledger(true, true);
+        let own = staged(if replaces_key {
+            f.roles(&ledger, 3, MembersRole::Take)
+        } else {
+            f.admit(&ledger, 4, vec![])
+        })
+        .unwrap();
+        let mut h = f.h.clone();
+        h.take_over(&f.p[1], &f.p[1]);
+        let mut served = f.served(h.rosters.clone());
+        served.successions = h.successions.clone();
+        match ledger
+            .accept_served(f.me(), GROUP.into(), None, served, FamilyGuard::Absent, CHECKED.into())
+            .unwrap()
+        {
+            ServedAcceptance::Accepted { chain, pin, .. } => {
+                assert_eq!((chain.roster.roster_version, chain.roster.group_key_version), (4, 2));
+                assert_eq!(pin.roster_digest, chain.roster_digest);
+                for who in &f.p[..3] {
+                    let entry = chain.roster.entry(&who.user_id).unwrap();
+                    assert!(entry.roles.contains(&GroupRole::Members), "{}", who.user_id);
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+        // The list they made follows one that is no longer the last: it is never sent as it is.
+        assert_eq!(
+            f.open(&ledger, &own).unwrap(),
+            OutboxCall::Superseded { outbox_id: own.outbox_id.clone(), route: own.route.clone() }
+        );
+    }
+}
+
 #[test]
 fn a_kept_call_whose_roster_the_family_now_holds_reads_as_landed() {
     let f = family();
@@ -1088,6 +1134,17 @@ fn a_lock_another_account_or_a_commit_while_signing_keeps_nothing() {
     let moved = f.admit(&ledger, 4, vec![]);
     set(None);
     assert_eq!(moved.unwrap(), RosterCall::SyncFirst);
+    // Only the family's key replaced meanwhile: the list made is signed with the one before it.
+    let ledger = f.ledger(true, true);
+    let ff = Arc::clone(&f);
+    set(Some(Box::new(move |ledger: &AreaLedger| {
+        let mut replaced = ff.h.clone();
+        replaced.succession(&ff.p[0]);
+        ledger.commit(accepted_of(&replaced, &ff.people())).unwrap();
+    })));
+    let replaced = f.admit(&ledger, 4, vec![]);
+    set(None);
+    assert_eq!(replaced.unwrap(), RosterCall::SyncFirst);
 }
 
 #[test]
@@ -3272,3 +3329,4 @@ fn nobody_marks_their_own_departure() {
 }
 
 mod larger_key;
+mod takeover;

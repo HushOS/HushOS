@@ -1,9 +1,9 @@
 import '@/lib/platform/zod-config';
-import { QueryClient } from '@tanstack/react-query';
 import { createRouter } from '@tanstack/react-router';
 import { setupRouterSsrQueryIntegration } from '@tanstack/react-router-ssr-query';
 import { createIsomorphicFn } from '@tanstack/react-start';
 
+import { appQueryClient } from '@/lib/platform/query-client';
 import { routeTree } from '@/routeTree.gen';
 
 /*
@@ -21,9 +21,7 @@ const cspNonce = createIsomorphicFn()
 
 export async function getRouter() {
     // Each SSR request gets its own cache; the browser keeps its router instance.
-    const queryClient = new QueryClient({
-        defaultOptions: { queries: { staleTime: 30_000, retry: 1 } },
-    });
+    const queryClient = appQueryClient();
     const nonce = await cspNonce();
     /*
      * The component playground (/dev/components), in development only. Vite replaces

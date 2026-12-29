@@ -263,12 +263,19 @@ private func word(_ ending: LineEnding) -> String {
     }
 }
 
+/* Answers yes so many times, then no. */
+actor Asks {
+    private var left: Int
+    init(_ yes: Int) { left = yes }
+    func next() -> Bool { left -= 1; return left >= 0 }
+}
+
 /* A folder the way the server keeps it for a save: each file's versions in order, a version refused stale when the file moved on. */
 actor TextBench: SaveRunWriter {
     /* Never asked: nothing here streams. */
     func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
-                        attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
-                        onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
+                        attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) async throws -> Void,
+                        onCompleting: @escaping @Sendable (String) async throws -> Void) async throws -> Opened {
         throw DriveAPIError.transport("Not streamed here.")
     }
     var versions: [String: [(id: String, bytes: Data)]] = [:]
@@ -322,8 +329,8 @@ actor TextBench: SaveRunWriter {
     }
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
                       signing: (metadata: Signing, version: Signing), attributes: [String: String], editSession: EditSessionSave?,
-                      onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
-                      onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
+                      onBegun: @escaping @Sendable (Vault.BegunIds) async throws -> Void,
+                      onCompleting: @escaping @Sendable (String) async throws -> Void) async throws -> Opened {
         count += 1
         signed.append(signing)
         if let refused = refusedAs { throw DriveAPIError.notAuthenticated(session: refused) }
@@ -335,8 +342,8 @@ actor TextBench: SaveRunWriter {
                 throw SaveStale(currentVersionId: list.last!.id)
             }
             let minted = "v\(count)"
-            try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(count)", nodeId: replacing.id, versionId: minted))
-            try onCompleting("up-\(count)")
+            try await onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(count)", nodeId: replacing.id, versionId: minted))
+            try await onCompleting("up-\(count)")
             // An amend replaces the session's version and keeps the earlier one; a plain save keeps what it displaces.
             if editSession?.amends != nil {
                 versions[replacing.id]!.removeLast()
@@ -352,8 +359,8 @@ actor TextBench: SaveRunWriter {
             return file(replacing.id)
         }
         let id = "n\(count)"
-        try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(count)", nodeId: id, versionId: "v\(count)"))
-        try onCompleting("up-\(count)")
+        try await onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: "up-\(count)", nodeId: id, versionId: "v\(count)"))
+        try await onCompleting("up-\(count)")
         names[id] = name
         versions[id] = [("v\(count)", bytes)]
         return file(id)
@@ -565,6 +572,32 @@ actor TextBench: SaveRunWriter {
         }
         #expect(await bench.names.count == 1)
         #expect(rows.list().isEmpty)
+    }
+
+    /*
+     * Access to the file can't be confirmed any more somewhere on a save's way: asked before the run starts, after it, before the upload
+     * begins, once it has and before the version is made. Fails if either ask is left out: a version made, or bytes sent, for a family that isn't accepted.
+     */
+    @Test(arguments: 0 ... 5) func aSaveWhoseAccessGoesOnTheWayMakesNothing(_ yes: Int) async throws {
+        for copy in [false, true] {
+            let bench = TextBench()
+            let file = await bench.add("notes.txt", "a")
+            let asks = Asks(yes)
+            var made = false
+            do {
+                if copy {
+                    _ = try await TextSave.copy(Data("b".utf8), of: file, in: opened("f"), sources: .ownWriting, start: start(bench), stillOn: { await asks.next() })
+                } else {
+                    _ = try await TextSave.version(Data("b".utf8), of: file, in: opened("f"), startedFrom: file.node.currentVersion?.id, start: start(bench),
+                                                   stillOn: { await asks.next() })
+                }
+                made = true
+            } catch {}
+            #expect(made == (yes == 5))
+            #expect(await bench.signed.count == (yes < 3 ? 0 : 1), "begun")
+            #expect(await bench.versions[file.id]?.count == (yes == 5 && !copy ? 2 : 1))
+            #expect(await bench.names.count == (yes == 5 && copy ? 2 : 1))
+        }
     }
 
     @Test func aSaveAfterSomeoneElsesIsStaleAndPublishesNothing() async throws {

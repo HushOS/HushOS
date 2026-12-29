@@ -12,8 +12,9 @@ import { askPersistentStorage, type FamilyGuardStore } from '@/lib/trust/contact
 import type { EndsRead } from '@/lib/editor/draft-ends';
 import type { LoadedSettings } from '@/lib/trust/contacts';
 import type { GroupsApi } from './api';
+import type { FailedSync } from './refused';
 import type { GroupStore } from './store';
-import type { AreaState } from './sync';
+import type { AreaState, SyncResult } from './sync';
 
 /*
  * What the families data layer runs on, gathered so each module takes it as
@@ -238,6 +239,12 @@ export type GroupContext = {
         end(workspaceIds: readonly string[], stay: string): Promise<void>;
     };
     rotations: RotationSource | null;
+    /*
+     * What a check found, told to this tab while the family's lock is still held (sync.ts `tell`, which
+     * says who tells what). Called in one step: whoever hears it starts what it likes and is waited for
+     * by nobody, so one that asks for this same lock gets it after the check has let go.
+     */
+    heard?: (groupId: string, result: SyncResult | FailedSync) => void;
     /*
      * A removal kept on this device ended with nobody waiting on it, in its words, said wherever the
      * person is. `removed`: they're out; else it stopped for good, and only a new press removes them.

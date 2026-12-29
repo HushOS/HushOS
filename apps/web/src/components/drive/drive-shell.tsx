@@ -30,7 +30,8 @@ import {
     onSpaceForgotten,
     watchOutgoing,
 } from '@/lib/drive/drive';
-import { familiesSyncAllKey } from '@/lib/families/families-keys';
+import { useDroppedFamilies } from '@/lib/families/families-dropped';
+import { familiesSyncAllKey, keyChangeRunning } from '@/lib/families/families-keys';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import { forgetSpaceReads } from '@/lib/drive/forget-space';
 import { useChangeFeed } from '@/lib/drive/feed';
@@ -205,6 +206,7 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
         ...capabilitiesQueryOptions,
         enabled: workspaceId !== undefined,
     });
+    useDroppedFamilies(user.id, unlocked);
     /* Polls in a row that still found a key change walking: each waits longer. */
     const walkPolls = useRef(0);
     useQuery({
@@ -227,15 +229,7 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
         // While a key change walks a family folder, checked again every so often: a walk that
         // stopped resumes, and pages see it end.
         refetchInterval: (query) => {
-            const results = query.state.data?.results;
-            const walking =
-                results !== undefined &&
-                [...results.values()].some(
-                    (result) =>
-                        'areas' in result &&
-                        result.areas.some((area) => area.view.rotation !== null),
-                );
-            if (!walking) {
+            if (query.state.data === undefined || !keyChangeRunning()) {
                 walkPolls.current = 0;
                 return false;
             }

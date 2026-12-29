@@ -70,7 +70,7 @@ async function made(node: Folder, over: Partial<links.CreateAddLink> = {}) {
 const listed = async (node: Folder) =>
     (await links.listAddLinks(owner.workspaceId, node.id, owner.userId)).map(({ id }) => id);
 const opens = async (link: links.CreateAddLink) =>
-    (await links.resolveAddLink(link.tokenHash))?.id === link.id;
+    (await links.resolveAddLink(link.tokenHash)).link?.id === link.id;
 const past = (link: links.CreateAddLink) =>
     db
         .update(driveAddLinks)
@@ -100,17 +100,21 @@ describe('making one', () => {
         const link = await made(inbox);
         expect(await listed(inbox)).toEqual([link.id]);
         expect(await links.resolveAddLink(link.tokenHash)).toEqual({
-            id: link.id,
-            workspaceId: owner.workspaceId,
-            nodeId: inbox.id,
-            makerUserId: owner.userId,
-            spaceLimit: link.spaceLimit,
-            generation: 1,
-            hasPassword: true,
-            salt: link.salt,
-            box: link.box,
-            title: link.title,
-            passHash: link.passHash,
+            status: 'ok',
+            link: {
+                id: link.id,
+                workspaceId: owner.workspaceId,
+                nodeId: inbox.id,
+                makerUserId: owner.userId,
+                titleBy: owner.userId,
+                spaceLimit: link.spaceLimit,
+                generation: 1,
+                hasPassword: true,
+                salt: link.salt,
+                box: link.box,
+                title: link.title,
+                passHash: link.passHash,
+            },
         });
     });
 
@@ -129,7 +133,7 @@ describe('making one', () => {
             (await links.listAddLinksByMaker(userId)).map(({ id, node, maker }) => [
                 id,
                 node.id,
-                maker.generation,
+                maker?.generation,
             ]);
         // Newest first.
         const both = [
@@ -230,9 +234,12 @@ describe('changing one', () => {
         const seal = { ...addLinkSeal(), hasPassword: false };
         expect(await change(link, { seal })).toMatchObject({
             status: 'ok',
-            link: { generation: 2, makerRecord: seal.makerRecord, hasPassword: false },
+            link: {
+                hasPassword: false,
+                maker: { generation: 2, makerRecord: seal.makerRecord },
+            },
         });
-        expect(await links.resolveAddLink(link.tokenHash)).toMatchObject({
+        expect((await links.resolveAddLink(link.tokenHash)).link).toMatchObject({
             id: link.id,
             generation: 2,
             salt: seal.salt,
@@ -249,7 +256,10 @@ describe('changing one', () => {
         const [title, seal] = [randomBytes(442), addLinkSeal()];
         await change(link, { title });
         expect(await change(link, { seal, titleWas: link.title })).toEqual({ status: 'stale' });
-        expect(await links.resolveAddLink(link.tokenHash)).toMatchObject({ generation: 1, title });
+        expect((await links.resolveAddLink(link.tokenHash)).link).toMatchObject({
+            generation: 1,
+            title,
+        });
         expect(await change(link, { seal, titleWas: title })).toMatchObject({ status: 'ok' });
     });
 
@@ -260,9 +270,12 @@ describe('changing one', () => {
         await change(link, { title });
         await change(link, { expiresAt });
         expect(await change(link, { spaceLimit: null })).toMatchObject({
-            link: { generation: 1, title, expiresAt, spaceLimit: null, salt: link.salt },
+            link: { expiresAt, spaceLimit: null, maker: { generation: 1, title, salt: link.salt } },
         });
-        expect(await links.resolveAddLink(link.tokenHash)).toMatchObject({ box: link.box, title });
+        expect((await links.resolveAddLink(link.tokenHash)).link).toMatchObject({
+            box: link.box,
+            title,
+        });
     });
 
     test('one past its end date is over: no new date brings it back', async () => {

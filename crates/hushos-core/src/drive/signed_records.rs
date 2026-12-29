@@ -203,12 +203,14 @@ pub struct WriterKeys {
 }
 
 /// The keys a reader trusts for one writer: the present ones and those they replaced. `seen`: nobody compared words,
-/// as for [`crate::TrustedKeys`].
+/// as for [`crate::TrustedKeys`]. `only_version2`: those of the Ed25519 keys that never signed version 1, under which a
+/// kept version 1 signature isn't valid. The pins read here don't note them yet, so whoever reads by one gives none.
 #[derive(Debug, Clone)]
 pub struct TrustedWriter {
     pub current: WriterKeys,
     pub retired: Vec<WriterKeys>,
     pub seen: bool,
+    pub only_version2: Vec<Vec<u8>>,
 }
 
 /*
@@ -610,13 +612,14 @@ fn origin_bound(
 /*
  * The kept record's verdict by a version 1 signature, tried as each of its three forms under the one pair of keys the
  * statement of the key change names. It says nothing of a file's bytes, so it is none for a file in suite 4, and no
- * link ever signed in it.
+ * link ever signed in it, nor anybody under a key that came after it.
  */
 fn version_one(kept: &SignedRecord, origin: &KeptOrigin, trusted: Option<&TrustedWriter>) -> Integrity {
     let Some((keys, retired)) = keys_of(&origin.writer, trusted) else {
         return Integrity::UnknownSigner;
     };
-    if is_link(&origin.writer) {
+    let after = |never: &Vec<u8>| *never == keys.signing_public_key;
+    if is_link(&origin.writer) || trusted.is_some_and(|by| by.only_version2.iter().any(after)) {
         return Integrity::BadSignature;
     }
     let messages = match kept {

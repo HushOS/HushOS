@@ -7,6 +7,7 @@ import { upgrade } from '../../crypto/src/groups/family-v3-testkit';
 import { person, type Person } from '../../crypto/src/groups/group-testkit';
 import { db } from '../src/client';
 import * as drive from '../src/drive';
+import type { AddLinkAnswers } from '../src/family-shares';
 import * as groups from '../src/groups';
 import { scopedId } from '../src/ids';
 import { workspaceKeys, type GroupRole } from '../src/schema';
@@ -41,15 +42,21 @@ export type Family = Awaited<ReturnType<typeof familyOf>>;
 /*
  * A family made by a manager (person 1), with a plain member (person 2)
  * admitted at roster 2 under `sharing`, a folder with a root in it, and an
- * outsider to share with. `next` writes the next roster with these policies.
+ * outsider to share with. `next` writes the next roster with these policies. `people`: these three, who
+ * have a test identity already.
  */
-export async function familyOf(sharing: string, { plainUpgraded = false } = {}) {
-    const [creator, member, outsider] = [
+type Account = Awaited<ReturnType<typeof createTestAccount>>;
+export async function familyOf(
+    sharing: string,
+    { plainUpgraded = false, people }: { plainUpgraded?: boolean; people?: Account[] } = {},
+) {
+    const [creator, member, outsider] = (people ?? [
         await createTestAccount(),
         await createTestAccount(),
         await createTestAccount(),
-    ];
-    for (const account of [creator, member, outsider]) await createTestIdentity(account.userId);
+    ]) as [Account, Account, Account];
+    if (!people)
+        for (const account of [creator, member, outsider]) await createTestIdentity(account.userId);
     const manager = await keysOf(1, creator.userId);
     const before = await keysOf(2, member.userId);
     const plain = plainUpgraded ? (await upgrade(before)).next : before;
@@ -202,11 +209,17 @@ export async function familyOf(sharing: string, { plainUpgraded = false } = {}) 
     /*
      * The next roster: these policies, the same members; `expectedRevision` to force a stale one,
      * `left` to mark the plain member as gone, which the first one after they went has to, or 'removed'
-     * to remove them.
+     * to remove them, with what the manager said of their links for adding files. `alsoLeft`: others who
+     * went since, which it has to say too.
      */
     const next = async (
         policies: RosterPolicy[],
-        options: { expectedRevision?: number; left?: true | 'removed' } = {},
+        options: {
+            expectedRevision?: number;
+            left?: true | 'removed';
+            addLinks?: AddLinkAnswers;
+            alsoLeft?: string[];
+        } = {},
     ) => {
         const version = head.rosterVersion + 1;
         if (options.left) plainEntry = plain.entry([], version, 'left');
@@ -217,12 +230,14 @@ export async function familyOf(sharing: string, { plainUpgraded = false } = {}) 
             expectedRevision: options.expectedRevision ?? head.revision,
             route:
                 options.left === 'removed'
-                    ? { kind: 'remove', userId: member.userId }
+                    ? { kind: 'remove', userId: member.userId, addLinks: options.addLinks }
                     : { kind: 'roster' },
             roster: parsed(
                 statement,
                 version,
-                options.left ? [{ userId: member.userId, status: 'left', roles: [] }] : [],
+                [...(options.left ? [member.userId] : []), ...(options.alsoLeft ?? [])].map(
+                    (userId) => ({ userId, status: 'left' as const, roles: [] }),
+                ),
             ),
             cache: {},
         });

@@ -601,7 +601,7 @@ class ImageEditingTest {
         val file = bench.add("photo.png", "original")
         val files = bench.versions.keys.toSet()
         // On through the checks before and after the run starts, gone by the time it would complete.
-        fun goneAfterStart(): () -> Boolean { var asked = 0; return { ++asked <= 2 } }
+        fun goneAfterStart(): () -> Boolean { var asked = 0; return { ++asked <= 3 } }
         assertThrows(Exception::class.java) {
             ImageSave.version(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), goneAfterStart())
         }
@@ -623,6 +623,34 @@ class ImageEditingTest {
         }
         assertEquals(planned, bench.planned.size)
         assertTrue(bench.discarded.isEmpty())
+    }
+
+    /*
+     * As a text's save, for a version, a new file, and Replace and delete, whose deletions stop too (the last ask is the first deletion's).
+     * A new file that landed stays, though access went just then. Fails if anything is made or deleted for a family that isn't accepted.
+     */
+    @Test fun anImageSaveWhoseAccessGoesOnTheWayMakesAndDeletesNothing() {
+        for (yes in 0..5) for (how in 0..2) {
+            val bench = Bench()
+            val file = bench.add("photo.png", "original")
+            val files = bench.versions.size
+            var asked = 0
+            val confirmed = { ++asked <= yes }
+            val from = file.node.currentVersion?.id
+            val done = runCatching {
+                when (how) {
+                    0 -> ImageSave.version(png, thumb, "image/png", file, folder, from, start(bench), confirmed = confirmed)
+                    1 -> ImageSave.newFile(png, thumb, "b.png", "image/png", folder, SaveSources.OwnWriting, start(bench), confirmed = confirmed)
+                    else -> ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, from, start(bench), bench.versionsOf(file), confirmed = confirmed)
+                }
+            }
+            val at = "$yes $how"
+            assertEquals(at, yes == 5, done.isSuccess)
+            if (how == 2 && yes == 5) assertEquals(Purged.SOME_LEFT, (done.getOrThrow() as ImageSaved).purged)
+            assertEquals(at, if (yes == 5 && how != 1) 2 else 1, bench.contents(file.id).size)
+            assertEquals(at, if (yes == 5 && how == 1) files + 1 else files, bench.versions.size)
+            assertTrue(at, bench.discarded.isEmpty())
+        }
     }
 
     /* A replacement's deletion stops when the editor goes: the versions not yet deleted stay, and the person is told. */

@@ -561,17 +561,20 @@ extension DraftStore {
     }
 
     @Test @MainActor func aWipeBetweenAnEditorsOpenAndItsFlushKeepsNothingItWrites() {
-        let session = DraftSession()
-        session.opened(store())
+        let (session, ends) = (DraftSession(), FamilyEnds())
+        session.opened(store(), ends: ends)
         // Another account signed in from the Files sheet while the app was away: the account's drafts wiped.
         DraftStore(folder: folder).wipe()
         // The editor's next turn (a flush as the app comes back) asks under the generation it opened with, though its file is read again.
-        session.opened(store())
+        ends.post([place.workspaceId], of: place.userId)
+        session.opened(store(), ends: ends)
+        #expect(session.ends == 0, "a family that ended since would keep it open")
         #expect(!store().write(draft("the last account's text"), at: place, key: key, asked: session.generation!))
         #expect(store().count == 0)
         // A new editor, opened after the wipe, writes.
         let next = DraftSession()
-        next.opened(store())
+        next.opened(store(), ends: ends)
+        #expect(next.ends == 1)
         #expect(DraftSession().generation == nil)
         #expect(store().write(draft("this account's"), at: place, key: key, asked: next.generation!))
     }

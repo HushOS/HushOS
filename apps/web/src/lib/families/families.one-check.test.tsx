@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { GroupContext } from '@/lib/groups/context';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -9,15 +9,18 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
  * takes that answer rather than asking the same again after it (useFamilySync). Never one that
  * could show the family as it was before a change, or after the server refused this person.
  */
+type After = (groupId: string, result: unknown) => void;
 type Result = { status: string; view?: { rosterVersion: number }; [key: string]: unknown };
 const world = vi.hoisted(() => ({
     /* The app-wide pass's answer, given when the test says so. */
     pass: null as unknown as { promise: Promise<Result>; resolve: (result: Result) => void },
+    /* What the pass still asks once it is through with this family. */
+    rest: Promise.resolve() as Promise<unknown>,
     /* The answer to a check the page makes itself, and how many it made. */
     own: null as unknown as Result,
     asked: 0,
-    /* The answers a key change's walk and what is due were started for. */
-    started: [] as unknown[],
+    /* How often a key change's walk and what is due were started. */
+    started: 0,
 }));
 vi.mock('@/lib/auth/auth-view', () => ({
     useAuthView: (select: (state: { unlockedUserId: string }) => unknown) =>
@@ -34,19 +37,30 @@ vi.mock('@/lib/groups/outbox', () => ({
 }));
 vi.mock('@/lib/groups/sync', () => ({
     listFamilies: async (ctx: GroupContext) => (await ctx.api.listGroups()).groups,
-    syncAll: async () => new Map([['g1', await world.pass.promise]]),
-    syncGroup: async () => {
+    // As the real ones: each family's result told as it is judged.
+    syncAll: async (_ctx: unknown, _groups: unknown, after: After) => {
+        const { familySynced } = await import('./families-keys');
+        const result = await world.pass.promise;
+        familySynced('g1', result as never);
+        after('g1', result);
+        await world.rest;
+        return new Map([['g1', result]]);
+    },
+    checkGroup: async () => {
+        const { familySynced } = await import('./families-keys');
         world.asked++;
+        familySynced('g1', world.own as never);
         return world.own;
     },
 }));
 vi.mock('@/lib/families/family-work', () => ({
-    startFamilyWork: (_user: string, _group: string, result: unknown) =>
-        void world.started.push(result),
+    startFamilyWork: () => {
+        world.started++;
+    },
 }));
 vi.mock('@/lib/families/spaces', () => ({ openForSearch: () => {} }));
 const { familiesSyncQueryOptions, useFamilySync } = await import('./families');
-const { familySynced, onFamilySynced } = await import('./families-keys');
+const { familySynced, forgetWords, onFamilySynced, standing } = await import('./families-keys');
 
 const accepted = (rosterVersion: number, by: string): Result => ({
     status: 'accepted',
@@ -70,9 +84,11 @@ beforeEach(() => {
     let resolve!: (result: Result) => void;
     const promise = new Promise<Result>((done) => (resolve = done));
     world.pass = { promise, resolve };
+    world.rest = Promise.resolve();
     world.own = accepted(3, 'the page’s own');
     world.asked = 0;
-    world.started = [];
+    world.started = 0;
+    forgetWords();
     client = new QueryClient();
 });
 afterEach(() => client.clear());
@@ -87,7 +103,7 @@ test('a page opened during the pass shows the pass’s answer, without a check o
     expect(page.result.current.data!.result).toMatchObject({ areas: [{ name: 'the pass' }] });
     expect(world.asked).toBe(0);
     // Said to the folders' clients, and what is due started, by the pass alone.
-    await vi.waitFor(() => expect(world.started).toEqual([answer]));
+    await vi.waitFor(() => expect(world.started).toBe(1));
     expect(heard).toEqual([answer]);
     stop();
     // The family page shows the pass's notices beside the page's own: not the same one twice.
@@ -96,7 +112,7 @@ test('a page opened during the pass shows the pass’s answer, without a check o
 
 test.each([
     ['the server refused this person', { status: 'wiped' }],
-    ['the pass got no answer', { status: 'failed', error: 'offline' }],
+    ['the pass got no answer', { status: 'failed', error: 'offline', unanswered: true }],
     ['it saw an older member list than the page knows of', accepted(2, 'the pass')],
 ])('the page checks for itself when %s', async (_why, answer) => {
     const page = opened();
@@ -104,24 +120,30 @@ test.each([
     await waitFor(() => expect(page.result.current.data).toBeDefined());
     expect(page.result.current.data!.result).toBe(world.own);
     expect(world.asked).toBe(1);
-    await vi.waitFor(() => expect(world.started).toContain(world.own));
+    await vi.waitFor(() => expect(world.started).toBeGreaterThan(0));
 });
 
 test.each([
     ['before the page opened', true],
     ['while the page waited', false],
 ])(
-    'a check that found this person removed %s is never undone by a pass that asked before it',
+    'a check that found this person removed %s is never undone by what a pass accepted before it',
     async (_when, early) => {
+        // The pass is through with this family, and goes on with the next one.
+        let done = () => {};
+        world.rest = new Promise<void>((resolve) => (done = resolve));
         void client.prefetchQuery(familiesSyncQueryOptions('u1'));
-        // An upload's own check of the family, after the pass had its answer and before it is given.
-        const removed = () => familySynced('g1', { status: 'wiped' });
-        if (early) removed();
+        world.pass.resolve(accepted(3, 'the pass'));
+        await vi.waitFor(() => expect(standing('g1')).not.toBeNull());
+        // An upload's own check of the family meanwhile.
+        const removed = () => act(async () => familySynced('g1', { status: 'wiped' }));
+        if (early) await removed();
         const page = opened();
         await waitFor(() => expect(page.result.current.fetchStatus).toBe('fetching'));
-        if (!early) removed();
+        if (!early) await removed();
         world.own = { status: 'wiped' };
-        world.pass.resolve(accepted(3, 'the pass'));
+        expect(world.asked).toBe(0);
+        done();
         await waitFor(() => expect(page.result.current.data).toBeDefined());
         expect(page.result.current.data!.result).toEqual({ status: 'wiped' });
         expect(world.asked).toBe(1);

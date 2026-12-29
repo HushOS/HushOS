@@ -79,8 +79,7 @@ const sync = {
     data: { result: { status: 'accepted', areas: [area('house'), area('photos')] } },
 };
 vi.mock('@/lib/families/spaces', () => ({
-    areaClient: () => {},
-    pruneAreas: () => {},
+    followFamily: () => {},
     openArea: async (_user: string, _group: string, state: { workspaceId: string }) => {
         world.opened.push(state.workspaceId);
         return { client: client(state.workspaceId) };

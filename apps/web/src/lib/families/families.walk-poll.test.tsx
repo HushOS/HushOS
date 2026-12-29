@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
  * not push its next check further out: a manager's device that stopped walking (a batch cut
  * off by the client's timeout) waits on that check to walk again, and uploads wait on the walk.
  */
-const syncs = vi.hoisted(() => ({ count: 0 }));
+const syncs = vi.hoisted(() => ({ count: 0, tell: (_groupId: string, _result: never) => {} }));
 vi.mock('@/lib/auth/auth-view', () => ({
     useAuthView: (select: (state: { unlockedUserId: string }) => unknown) =>
         select({ unlockedUserId: 'u1' }),
@@ -23,17 +23,21 @@ vi.mock('@/lib/groups/outbox', () => ({
 vi.mock('@/lib/groups/sync', () => ({
     syncAll: async () => new Map(),
     // A key change still walking one of the family's folders, at every sync.
-    syncGroup: async () => {
+    checkGroup: async (_ctx: unknown, groupId: string) => {
         syncs.count++;
-        return {
+        const result = {
             status: 'accepted',
+            view: { rosterVersion: 3 },
             areas: [{ workspaceId: 'w1', view: { rotation: { id: 'r1' } } }],
             notices: [],
-        };
+        } as never;
+        syncs.tell(groupId, result);
+        return result;
     },
 }));
 vi.mock('@/lib/families/family-work', () => ({ startFamilyWork: () => {} }));
 const { useFamilySync } = await import('./families');
+syncs.tell = (await import('./families-keys')).familySynced;
 
 const POLL = 15_000;
 const summary = { id: 'g1', state: 'active', rosterVersion: 3, roles: [] } as never;

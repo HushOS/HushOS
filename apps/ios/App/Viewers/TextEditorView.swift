@@ -189,7 +189,6 @@ struct TextEditorScreen: View {
         // names another file: adopting parked work changes nothing this task is keyed on.
         // Its family removed, or its share ended with nothing unsaved (DriveStore.checkEditorWork): the editor ends, its text gone.
         .onChange(of: store.editorAccessEnded) { _, _ in
-            if let target { store.dropFamilyDraft(of: target) }
             draftTimer.cancel()
             ending = true
             session.close()
@@ -382,7 +381,6 @@ struct TextEditorScreen: View {
                 // A table that keeps its breaks writes each one as it was: nothing is rewritten.
                 if table?.dialect.breaksKept != true, let mixed = format.flatMap(TextEditing.mixedNote) { note(mixed) }
                 if draftNotKept { note(EditorWords.draftNotKept) }
-                if let line = EditorWords.ended(access, name: shown.name) { note(line) } else if access == .uncertain { accessNote }
                 // The text view stays while the preview or the table shows: it holds the text and its undo.
                 ZStack {
                     sourceAndPreview(PlainTextView(box: editor, text: editor.opening, editable: draft == nil, onChange: {
@@ -399,6 +397,8 @@ struct TextEditorScreen: View {
                                       format: format, edit: { tableEdit($0) }, refused: { failure = TableEditing.moveTooLarge }, typing: typing)
                     }
                 }
+                // Under the text: it comes by itself, and above it the text would move under a finger.
+                if let line = EditorWords.ended(access, name: shown.name) { note(line) } else if access == .uncertain { AccessUnsureNote(file: item) }
             }
         }
     }
@@ -610,24 +610,6 @@ struct TextEditorScreen: View {
      */
     private var toMine: Bool { refused || access == .ended || access == .viewOnly }
 
-    /* Saves are off while access is unconfirmed: said once, with Try again (the shares' listing or the family's check). */
-    private var accessNote: some View {
-        HStack(spacing: Alpine.Space.s3) {
-            Text(EditorWords.accessUnsure)
-                .font(Theme.Text.footnote)
-                .foregroundStyle(Alpine.inkMuted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button(EditorWords.tryAgain) {
-                let file = item
-                Task { await store.recheckEditorAccess(file) }
-            }
-            .font(Theme.Text.footnote)
-            .tint(Alpine.primary)
-        }
-        .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s2)
-        .background(Alpine.surface)
-    }
-
     private func note(_ text: String, failed: Bool = false) -> some View {
         Text(text)
             .font(Theme.Text.footnote)
@@ -694,9 +676,11 @@ struct TextEditorScreen: View {
                                 askingLeave: confirmLeave, draft: draft, draftSession: draftSession, textSource: textSource,
                                 table: table, showingTable: showTable)
         // The share that let this person edit, recorded once: a later listing says whether that grant itself went.
-        let work = heldWork() ?? EditorWork(file: item, box: editor, grant: store.editGrant(for: item) ?? resumedGrant ?? store.resumeEditor.flatMap { $0.ref == item.ref ? $0.grant : nil })
+        let work = heldWork() ?? EditorWork(file: item, box: editor, grant: store.editGrant(for: item) ?? resumedGrant ?? store.resumeEditor.flatMap { $0.ref == item.ref ? $0.grant : nil }, ends: draftSession.ends ?? 0)
         work.remember(state)
         store.editorWork.hold(work, key: item.ref, owner: store.vault)
+        // Its family may have ended while the text was read, with nothing held here to close.
+        store.checkEditorWork()
     }
 
     /* This editor's work as the store holds it (the same text box), if it does. */
@@ -782,7 +766,8 @@ struct TextEditorScreen: View {
         let from = loadFrom ?? item
         // Read under the vault this editor opened with, and shown only while its session lasts.
         guard let token = session.take(store.vault) else { return }
-        draftSession.opened()
+        draftSession.opened(ends: store.vault.familyEnds)
+        if let at = store.resumeEditor, !at.image, at.ref == item.ref { draftSession.resumed(at) }
         let vault = token.owner
         do {
             // The row in the file's own folder and workspace, and its bytes read for that row's version in that
@@ -886,6 +871,14 @@ struct TextEditorScreen: View {
         session.live(token, current: store.vault)
     }
 
+    /* The same for a save on its way, asked again before its bytes go and before the version is made: and the file may still be changed. */
+    private func goes(_ token: EditSession<Vault>.Token, mine: Bool = false) -> Bool {
+        stillOn(token) && (mine || heldWork().map { store.editAccess($0, saving: true) == .allowed } ?? true)
+    }
+
+    /* While access can't be confirmed the notice says why nothing was saved. */
+    private func failed(_ error: Error) { failure = access == .uncertain ? nil : EditorWords.saveFailure(error) }
+
     /* Save, and Save on top (`onTopOf`: the version current now). */
     private func save(onTopOf: String? = nil) async {
         guard phase == .editing, !saving, access == .allowed, let file = target else { return }
@@ -921,7 +914,7 @@ struct TextEditorScreen: View {
             let (using, send) = saveSession.save(from: from, at: Date())
             let saved = try await TextSave.version(bytes, of: listed, in: folder, startedFrom: from,
                                                    start: TextSave.runs(vault), session: send,
-                                                   stillOn: { @MainActor in stillOn(token) })
+                                                   stillOn: { @MainActor in goes(token) })
             guard stillOn(token) else { return }
             underWay.known()
             switch saved {
@@ -953,7 +946,7 @@ struct TextEditorScreen: View {
         } catch {
             if sessionRefused(error) { return }
             guard stillOn(token) else { return }
-            failure = EditorWords.saveFailure(error)
+            failed(error)
         }
     }
 
@@ -984,7 +977,7 @@ struct TextEditorScreen: View {
             let sources = try await vault.copySources(of: from, named: file, contentKnown: textSource.known)
             guard stillOn(token) else { return }
             let made = try await TextSave.copy(bytes, of: file, in: folder, sources: sources, start: TextSave.runs(vault),
-                                               stillOn: { @MainActor in stillOn(token) })
+                                               stillOn: { @MainActor in goes(token, mine: mine) })
             guard stillOn(token) else { return }
             // From here on the editor writes the copy, by the run's own row and version; the file someone else saved
             // stays theirs.
@@ -1011,7 +1004,7 @@ struct TextEditorScreen: View {
         } catch {
             if sessionRefused(error) { return }
             guard stillOn(token) else { return }
-            failure = EditorWords.saveFailure(error)
+            failed(error)
         }
     }
 
@@ -1107,7 +1100,8 @@ extension TextEditorScreen {
         if let at = store.resumeEditor, !at.image, at.ref == (target ?? item).ref { store.keptAtLock = at; return true }
         // Undone while a save was out that may have landed: no less.
         let unsaved = changed() || underWay.unsure
-        store.keptAtLock = .init(ref: (target ?? item).ref, image: false, unsaved: unsaved || draft != nil, offered: draft != nil, grant: heldWork()?.grant ?? store.editGrant(for: target ?? item))
+        store.keptAtLock = .init(ref: (target ?? item).ref, image: false, unsaved: unsaved || draft != nil, offered: draft != nil, grant: heldWork()?.grant ?? store.editGrant(for: target ?? item),
+                                 ends: draftSession.ends ?? store.vault.familyEnds.count)
         guard unsaved else { return !awaited() }
         // The file may not open again to give these back: only from here do they go into a new one. And what was typed before an older
         // draft was found (`lookAgain`) is in none: that one's answer comes first.
@@ -1282,6 +1276,43 @@ struct EditorState {
     /* The table's dialect, found when the file opened (TableEditing), and whether the Table tab showed. */
     let table: TableOpened?
     let showingTable: Bool
+}
+
+/* Saves are off while access is unconfirmed: said once, with Try again (the shares' listing or the family's check). Both editors'. */
+struct AccessUnsureNote: View {
+    let file: Opened
+    @Environment(DriveStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /* Nothing has failed while the first check is on its way: only one that takes this long is worth a word. */
+    @State private var waited = false
+
+    var body: some View {
+        VStack(spacing: 0) { if waited || !store.accessAwaited(file) { line } }
+            .task {
+                try? await Task.sleep(for: .seconds(5))
+                if !Task.isCancelled { waited = true }
+            }
+    }
+
+    @ViewBuilder private var line: some View {
+        // At the largest sizes the button stands below: beside it the line was cut before it said that nothing is saved.
+        let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Alpine.Space.s2)) : AnyLayout(HStackLayout(spacing: Alpine.Space.s3))
+        row {
+            Text(EditorWords.accessUnsure)
+                .font(Theme.Text.footnote)
+                .foregroundStyle(Alpine.inkMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(EditorWords.tryAgain) {
+                let file = file
+                Task { await store.recheckEditorAccess(file) }
+            }
+            .font(Theme.Text.footnote)
+            .tint(Alpine.primary)
+        }
+        .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s2)
+        .background(Alpine.surface)
+    }
 }
 
 /* The editor's words, the web's (text-editor.tsx editorWords). */

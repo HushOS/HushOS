@@ -12,8 +12,13 @@ import { groupMemberships, workspaceKeys, workspaces } from './schema';
  * nothing through it. isMember and Drive's authorization walk both ask this.
  */
 export async function holdsWorkspace(tx: Tx | typeof db, userId: string, workspaceId: string) {
-    const [row] = await tx
-        .select({ userId: workspaceKeys.userId })
+    const [row] = await heldBy(tx, userId, eq(workspaceKeys.workspaceId, workspaceId));
+    return row !== undefined;
+}
+/* Every workspace `userId` is a member of, or of those `which` names: a query, for another one's condition too. */
+export function heldBy(tx: Tx | typeof db, userId: string, which?: SQL) {
+    return tx
+        .select({ workspaceId: workspaceKeys.workspaceId })
         .from(workspaceKeys)
         .innerJoin(workspaces, eq(workspaces.id, workspaceKeys.workspaceId))
         .leftJoin(
@@ -25,14 +30,13 @@ export async function holdsWorkspace(tx: Tx | typeof db, userId: string, workspa
         )
         .where(
             and(
-                eq(workspaceKeys.workspaceId, workspaceId),
+                which,
                 eq(workspaceKeys.userId, userId),
                 or(eq(workspaces.ownerKind, 'personal'), eq(groupMemberships.state, 'active')),
                 // A deleted family folder is no one's (docs/groups-design.md 2.10).
                 isNull(workspaces.deletedAt),
             ),
         );
-    return row !== undefined;
 }
 
 /*

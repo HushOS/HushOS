@@ -1025,7 +1025,20 @@ impl GroupKeySuccession {
     }
 }
 
-const SUCCESSION_DOMAIN: &str = "hushos/group/key-succession";
+/* What a statement that brings a group key is named by, and called in a refusal. */
+#[derive(Clone, Copy)]
+struct KeyChange {
+    domain: &'static str,
+    noun: &'static str,
+}
+const SUCCESSION: KeyChange =
+    KeyChange { domain: "hushos/group/key-succession", noun: "group key succession" };
+/*
+ * A stand-in's take-over (docs/groups-design.md 3.7): the fields of a succession, in the same two
+ * versions, under a name of its own, so neither passes for the other. Its group signature is the new
+ * key's: the stand-in never held the old one.
+ */
+const TAKEOVER: KeyChange = KeyChange { domain: "hushos/group/key-takeover", noun: "take-over" };
 
 /// `["hushos/group/key-succession",1,groupId,oldVersion,newVersion,oldEd25519PublicKey,oldMlDsaPublicKey,newEd25519PublicKey,newMlDsaPublicKey,lastRosterVersion,lastRosterDigest,signerUserId]`;
 /// `new_version` is always `old_version + 1`. A key of ML-DSA-87 is taken over
@@ -1038,6 +1051,15 @@ pub fn group_succession_statement(succession: GroupKeySuccession) -> CoreResult<
 }
 
 pub(crate) fn succession_bytes(succession: &GroupKeySuccession) -> CoreResult<Vec<u8>> {
+    key_change_bytes(SUCCESSION, succession)
+}
+
+/* `["hushos/group/key-takeover",1,groupId,...]` with a succession's fields, and its version 2 form. */
+pub(crate) fn takeover_bytes(takeover: &GroupKeySuccession) -> CoreResult<Vec<u8>> {
+    key_change_bytes(TAKEOVER, takeover)
+}
+
+fn key_change_bytes(kind: KeyChange, succession: &GroupKeySuccession) -> CoreResult<Vec<u8>> {
     let old_version = integer(succession.old_version, "group key version")?;
     if integer(succession.new_version, "group key version")? != old_version + 1 {
         return Err(input("Invalid group key version."));
@@ -1049,7 +1071,7 @@ pub(crate) fn succession_bytes(succession: &GroupKeySuccession) -> CoreResult<Ve
     }
     let larger = new_set == GroupKeySet::MlDsa87;
     let mut parts = vec![
-        json!(SUCCESSION_DOMAIN),
+        json!(kind.domain),
         json!(if larger { 2 } else { 1 }),
         json!(uuid(&succession.group_id, "group id")?),
         json!(old_version),
@@ -1077,10 +1099,26 @@ pub fn group_succession_parse(statement: Vec<u8>) -> CoreResult<GroupKeySuccessi
 }
 
 pub(crate) fn parse_succession(statement: &[u8]) -> CoreResult<GroupKeySuccession> {
-    let mut parts = parse_statement(statement, "group key succession")?;
+    parse_key_change(SUCCESSION, statement)
+}
+
+/* The take-over a statement's bytes hold, by the same rule. */
+pub(crate) fn parse_takeover(statement: &[u8]) -> CoreResult<GroupKeySuccession> {
+    parse_key_change(TAKEOVER, statement)
+}
+
+/* What stands among the served successions: one of either name, and whether it is a take-over. */
+pub(crate) fn parse_succession_or_takeover(statement: &[u8]) -> CoreResult<(GroupKeySuccession, bool)> {
+    let named = parse_statement(statement, SUCCESSION.noun)?;
+    let takeover = named.first() == Some(&json!(TAKEOVER.domain));
+    Ok((parse_key_change(if takeover { TAKEOVER } else { SUCCESSION }, statement)?, takeover))
+}
+
+fn parse_key_change(kind: KeyChange, statement: &[u8]) -> CoreResult<GroupKeySuccession> {
+    let mut parts = parse_statement(statement, kind.noun)?;
     let larger = parts.get(1) == Some(&json!(2));
-    if parts.len() != if larger { 14 } else { 12 } || parts[0] != json!(SUCCESSION_DOMAIN) {
-        return Err(input("Invalid group key succession."));
+    if parts.len() != if larger { 14 } else { 12 } || parts[0] != json!(kind.domain) {
+        return Err(input(format!("Invalid {}.", kind.noun)));
     }
     // The sets a version 2 statement names are held to the keys by the encoding below, as its version is.
     if larger {
@@ -1098,7 +1136,7 @@ pub(crate) fn parse_succession(statement: &[u8]) -> CoreResult<GroupKeySuccessio
         last_roster_digest: text(&parts[10], "roster digest")?.into(),
         signer_user_id: text(&parts[11], "user id")?.into(),
     };
-    require_canonical(statement, &succession_bytes(&succession)?, "group key succession")?;
+    require_canonical(statement, &key_change_bytes(kind, &succession)?, kind.noun)?;
     Ok(succession)
 }
 
@@ -1117,6 +1155,20 @@ pub fn group_succession_sign(
         return Err(input("This is not the group key being replaced."));
     }
     sign_group_statement(statement, &old_seed, set, &signer)
+}
+
+/* Signs a take-over: the group signature with the new key (its seed), and the stand-in's own. */
+pub(crate) fn takeover_sign(
+    takeover: &GroupKeySuccession,
+    new_seed: &[u8],
+    signer: &IdentityKeys,
+) -> CoreResult<SignedGroupStatement> {
+    let statement = takeover_bytes(takeover)?;
+    let set = GroupKeySet::of(&takeover.new_key())?;
+    if group_public_key_of(new_seed, set)? != takeover.new_key() {
+        return Err(input("This is not the group key taking over."));
+    }
+    sign_group_statement(statement, new_seed, set, signer)
 }
 
 /* Seals (2.3, 2.6; guardian seals, 2.9, are not in milestone 1) */
@@ -2438,6 +2490,42 @@ pub(crate) mod tests {
                     .unwrap(),
             );
             self.seeds.push(next);
+        }
+
+        /*
+         * The stand-in the latest list names takes over (docs/groups-design.md 3.7): the statement
+         * and its list, signed with `stand_in`'s keys, their entry under `now`'s.
+         */
+        pub(crate) fn take_over(&mut self, stand_in: &Person, now: &Person) {
+            let from = self.seeds.len() as u64;
+            let next = group_seed_at(from + 1);
+            let (old, new) = (self.key(from), group_public_key_of(&next, self.set(from + 1)).unwrap());
+            let last = self.statements.last().unwrap().clone();
+            let takeover = GroupKeySuccession {
+                group_id: GROUP.into(),
+                old_version: from,
+                new_version: from + 1,
+                old_ed25519_public_key: old.ed25519_public_key,
+                old_ml_dsa_public_key: old.ml_dsa_public_key,
+                new_ed25519_public_key: new.ed25519_public_key,
+                new_ml_dsa_public_key: new.ml_dsa_public_key,
+                last_roster_version: last.roster_version,
+                last_roster_digest: digest(&self.rosters.last().unwrap().statement),
+                signer_user_id: stand_in.user_id.clone(),
+            };
+            self.successions.push(takeover_sign(&takeover, &next, &stand_in.keys).unwrap());
+            self.seeds.push(next);
+            for policy in self.policies.iter_mut().filter(|policy| policy.name == "standIn") {
+                policy.value = "none".into();
+            }
+            let members = last.members.into_iter().map(|entry| {
+                if entry.user_id != stand_in.user_id {
+                    return entry;
+                }
+                let roles = [entry.roles, vec![GroupRole::Members]].concat();
+                RosterMember { user_id: entry.user_id, ..now.entry(&roles, 1, MemberStatus::Active) }
+            });
+            self.roster_with(stand_in, members.collect(), None, Some(vec![]));
         }
     }
 

@@ -20,6 +20,7 @@ import {
 } from '@/lib/families/families';
 import type { RosterFork } from '@hushos/crypto';
 import { errorCopy } from '@/lib/groups/copy';
+import { unreadable } from '@/lib/platform/no-answer';
 import { joinStatus, type JoinOutcome } from '@/lib/groups/join';
 import { cue } from '@/lib/platform/sounds';
 
@@ -138,13 +139,13 @@ function JoinFamily() {
     }, [step.kind === 'waiting' ? step.n : 0]);
 
     if (families.isPending) return <SkeletonRows rows={3} />;
-    if (families.isError || !summary)
+    if (unreadable(families) || !summary)
         return (
             <EmptyState
                 icon={UsersIcon}
                 title="This family couldn’t be opened"
                 body={
-                    families.isError
+                    unreadable(families)
                         ? errorCopy(families.error)
                         : 'You haven’t accepted this invitation, or it has ended.'
                 }

@@ -122,6 +122,14 @@ export const BODY_CAPS: readonly Cap[] = [
         bytes: 1.5 * MiB,
         signedInFirst: true,
     },
+    // A link for adding files, about 5 KB, with a family folder's sealed document with it in it.
+    {
+        method: 'POST',
+        path: /^\/drive\/nodes\/[^/]+\/add-links$/,
+        bytes: 1.5 * MiB,
+        signedInFirst: true,
+        only: 'addLinks',
+    },
     // One generation of an edit link, about 30 KB, with a family folder's sealed list as it is after it.
     {
         method: 'POST',

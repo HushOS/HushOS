@@ -26,6 +26,16 @@ struct ArchiveScreen: View {
      * header and Send a copy judge the version shown, not the one tapped.
      */
     var adopted: ((Opened) -> Void)?
+    /* Moved on by the viewer to have it listed again. */
+    var tries = 0
+    /* The older version this phone may keep of it, for when it can't be listed: whether there is one, opening it, and while that is asked. */
+    struct Older {
+        let here: () async -> Bool
+        let open: () -> Void
+        let asking: Bool
+    }
+    var older: Older?
+    @State private var olderHere = false
     @State private var archive: OpenArchive?
     /* The key adopting a row makes: the task it starts finds that row open already. */
     @State private var adoptedKey: String?
@@ -56,11 +66,13 @@ struct ArchiveScreen: View {
     /* The size of a tar found past 512 MiB only once its current row was resolved (a family's replacement). */
     @State private var resolvedLarge: UInt64?
 
-    init(item: Opened, adopted: ((Opened) -> Void)? = nil) {
+    init(item: Opened, tries: Int = 0, adopted: ((Opened) -> Void)? = nil, older: Older? = nil) {
         self.item = item
         kept = nil
         name = item.name
+        self.tries = tries
         self.adopted = adopted
+        self.older = older
     }
 
     init(kept entry: Offline.Entry) {
@@ -88,7 +100,7 @@ struct ArchiveScreen: View {
     }
 
     private func key(of row: Opened) -> String {
-        "\(row.id)-\(row.node.currentVersion?.id ?? "")-\(attempt)-\(ObjectIdentifier(store.vault).hashValue)-\(listAnyway)"
+        "\(row.id)-\(row.node.currentVersion?.id ?? "")-\(attempt)-\(tries)-\(ObjectIdentifier(store.vault).hashValue)-\(listAnyway)"
     }
 
     var body: some View {
@@ -96,7 +108,9 @@ struct ArchiveScreen: View {
             if let failure {
                 EmptyStateView(title: ArchiveWords.broken, message: failure) {
                     Button("Try again") { self.failure = nil; attempt += 1 }.buttonStyle(PrimaryCapsuleStyle())
+                    if olderHere, let older { Button("Open older version", action: older.open).buttonStyle(SecondaryCapsuleStyle()).disabled(older.asking) }
                 }
+                .scrollsWhenTall()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let archive, let tree {
                 // At the top the header names the archive: the trail shows only inside it.
@@ -161,7 +175,7 @@ struct ArchiveScreen: View {
             unlocked = false
             passwordFor = nil
             // The last open's failure and downloads go too: a new tree is never shown under an old error.
-            failure = nil
+            (failure, olderHere) = (nil, false)
             resolvedLarge = nil
             for download in downloads { download.task?.cancel() }
             downloads = []
@@ -176,7 +190,10 @@ struct ArchiveScreen: View {
                 if !Task.isCancelled { resolvedLarge = large.size }
                 return
             } catch {
-                if !Task.isCancelled { failure = failureWords(error, store: store) }
+                guard !Task.isCancelled else { return }
+                failure = failureWords(error, store: store)
+                let here = await older?.here() ?? false
+                if !Task.isCancelled { olderHere = here }
                 return
             }
             // The tree off the main thread (a 50,000-entry list takes a moment), and the archive closed if the viewer is left

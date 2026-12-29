@@ -6,7 +6,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type * as contactsModule from '@/lib/trust/contacts';
 import type * as syncModule from '@/lib/groups/sync';
 import type { AreaState } from '@/lib/groups/sync';
-import { AREA, GROUP, USER, harness, noAnswer } from '@/lib/groups/test-harness';
+import { FAMILY_NOT_ACCEPTED } from '@/lib/drive/space-registry';
+import { AREA, AREA_2, GROUP, USER, harness, noAnswer } from '@/lib/groups/test-harness';
 
 /*
  * What a family folder's client signs again by: its check, over the family's member list and the
@@ -19,10 +20,17 @@ vi.mock('@/lib/groups/client', () => ({
     groupContext: () => ctx.current,
     provideRotations: () => {},
 }));
+/* What this device's guard notes, how often it has moved, and whether it can be read. */
+const guard = vi.hoisted(() => ({ moved: 0, reads: true }));
 vi.mock('@/lib/trust/contacts', async (original) => {
     const contacts = {};
     return {
         ...(await original<typeof contactsModule>()),
+        guardRevision: () => guard.moved,
+        trustedSigners: async () => {
+            if (!guard.reads) throw new Error('The guard couldn’t be read.');
+            return {};
+        },
         contactPins: async () => contacts,
         familyCheckedOnAccount: async () => true,
     };
@@ -39,16 +47,28 @@ vi.mock('@hushos/drive/client', async (original) => {
         },
     };
 });
-/* The folder as the family's next check finds it. */
-const check = vi.hoisted(() => ({ finds: null as unknown }));
+/* The folder as the family's next check finds it, and what happens before whoever asked goes on. */
+const check = vi.hoisted(() => ({ finds: null as unknown, meanwhile: () => {} }));
 vi.mock('@/lib/groups/sync', async (original) => ({
     ...(await original<typeof syncModule>()),
-    syncGroup: async () => ({ status: 'accepted', areas: [check.finds] }),
+    checkGroup: async (_ctx: unknown, groupId: string) => {
+        const { familySynced } = await import('./families-keys');
+        const result = { status: 'accepted', areas: [check.finds] } as never;
+        familySynced(groupId, result);
+        check.meanwhile();
+        return result;
+    },
 }));
+/* The key changes started here: each takes the folder's lock first. */
+const walked = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/lib/drive/folder-walk-lock', () => ({ folderWalkLock: walked }));
 const { authClient } = await import('@/lib/auth/auth-client');
-const { refusedNow } = await import('@/lib/drive/drive');
+const { driveClient, refreshKeyChange, refusedNow } = await import('@/lib/drive/drive');
 const { NotYet } = await import('@/lib/drive/transfers/held-files');
-const { areaClient, pruneAreas } = await import('./spaces');
+const { areaClient, openArea, openForSearch, pruneAreas, seeFamilyShares } =
+    await import('./spaces');
+const { familySynced, forgetWords } = await import('./families-keys');
+const { groupsApi } = await import('@/lib/groups/api');
 const family = harness();
 ctx.current = family.ctx;
 
@@ -77,6 +97,9 @@ let client: ReturnType<typeof areaClient>;
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
     Object.assign(world, { listed: true, keys: true });
+    Object.assign(guard, { moved: 0, reads: true });
+    check.meanwhile = () => {};
+    walked.mockClear();
     asked = vi.spyOn(family.ctx.api, 'identities').mockImplementation(async (...input) => {
         if (!world.keys) throw noAnswer();
         return answer(...input);
@@ -145,6 +168,31 @@ test('while the keys don’t load, listings ask again after some seconds, and wh
     expect(asked).toHaveBeenCalledTimes(4);
 });
 
+test('what the guard notes of the members’ keys is read again once it moved, and soon where it couldn’t be', async () => {
+    await listing();
+    await listing();
+    expect(asked).toHaveBeenCalledTimes(1);
+    guard.moved++;
+    await client.checkToSign(record);
+    await listing();
+    expect(asked).toHaveBeenCalledTimes(2);
+    guard.moved++;
+    guard.reads = false;
+    // Without the notes it reads as it did before there were any, and signs as it did.
+    expect(await client.checkToSign(record)).toMatchObject({ metadata: 'verified' });
+    await listing();
+    expect(asked).toHaveBeenCalledTimes(3);
+    guard.reads = true;
+    await client.checkToSign(record);
+    expect(asked).toHaveBeenCalledTimes(4);
+    guard.moved++;
+    guard.reads = false;
+    await listing();
+    seconds(11);
+    await listing();
+    expect(asked).toHaveBeenCalledTimes(6);
+});
+
 test('a check for files waiting to go in opens the folder, which no page or index may have done', async () => {
     check.finds = { ...state, write: 'writable' };
     const open = vi.spyOn(client, 'open');
@@ -168,6 +216,92 @@ test('keys still changing are no refusal yet; a folder that is read only here is
     expect((await refusedNow(AREA, () => true))?.refused).toBe('This folder is read only here.');
 });
 
+test('a folder goes on as accepted through a check without an answer, and closes with an end', () => {
+    const accepted = { status: 'accepted', areas: [{ ...state, write: 'writable' }] } as never;
+    const stands = () => given.options!.confirms!();
+    familySynced(GROUP, accepted);
+    familySynced(GROUP, { status: 'failed', error: 'offline', unanswered: true });
+    expect(stands()).toBe(true);
+    familySynced(GROUP, { status: 'failed', error: 'x' });
+    expect(stands()).toBe(false);
+    // Nor does the next check without an answer open it again.
+    familySynced(GROUP, { status: 'failed', error: 'offline', unanswered: true });
+    expect(stands()).toBe(false);
+    familySynced(GROUP, accepted);
+    expect(stands()).toBe(true);
+});
+
+test('a family that ends while its folder opens has nothing of it built after that', async () => {
+    familySynced(GROUP, { status: 'accepted', areas: [state] } as never);
+    vi.spyOn(client, 'open').mockImplementation((async () => {
+        familySynced(GROUP, { status: 'failed', error: 'not signed' });
+    }) as never);
+    const built = vi.spyOn(client, 'buildCatalogue').mockResolvedValue(undefined);
+    await expect(openArea(USER, GROUP, state)).rejects.toThrow(FAMILY_NOT_ACCEPTED);
+    expect(built).not.toHaveBeenCalled();
+});
+
+test.each<[string, Partial<AreaState>]>([
+    ['its key no longer opens', { opened: null }],
+    ['its top folder isn’t there', { view: { ...state.view, root: null } }],
+])(
+    'a folder still in the family isn’t opened once a newer check finds that %s',
+    async (_, found) => {
+        const finds = (area: AreaState) =>
+            familySynced(GROUP, { status: 'accepted', areas: [area] } as never);
+        finds(state);
+        const open = vi.spyOn(client, 'open').mockImplementation((async () => {
+            finds({ ...state, ...found });
+        }) as never);
+        const built = vi.spyOn(client, 'buildCatalogue').mockResolvedValue(undefined);
+        await expect(openArea(USER, GROUP, state)).rejects.toThrow(FAMILY_NOT_ACCEPTED);
+        expect(open).toHaveBeenCalledTimes(1);
+        // Asked again, its client isn't even tried: it may still hold what it opened before.
+        await expect(openArea(USER, GROUP, state)).rejects.toThrow(FAMILY_NOT_ACCEPTED);
+        expect(open).toHaveBeenCalledTimes(1);
+        expect(built).not.toHaveBeenCalled();
+    },
+);
+
+test('folders waiting to be opened for search: one deleted meanwhile isn’t, and the rest are', async () => {
+    vi.spyOn(authClient.store, 'getState').mockReturnValue({ unlockedUserId: USER } as never);
+    const phase = vi.spyOn(driveClient, 'catalogueState', 'get');
+    const own = (now: string) => phase.mockReturnValue({ phase: now } as never);
+    let ready = () => {};
+    vi.spyOn(driveClient, 'subscribeCatalogue').mockImplementation((heard) => {
+        ready = heard as () => void;
+        return () => {};
+    });
+    own('opening');
+    const second = { ...state, workspaceId: AREA_2 };
+    familySynced(GROUP, { status: 'accepted', areas: [state, second] } as never);
+    const opens = [client, areaClient(USER, GROUP, second)].map((of) => {
+        vi.spyOn(of, 'buildCatalogue').mockResolvedValue(undefined);
+        return vi.spyOn(of, 'open').mockResolvedValue({} as never);
+    });
+    const pass = openForSearch(USER, GROUP, 'Berg', [state, second], 1);
+    familySynced(GROUP, { status: 'accepted', areas: [second] } as never);
+    own('ready');
+    ready();
+    await pass;
+    expect(opens.map((open) => open.mock.calls.length)).toEqual([0, 1]);
+});
+
+/* As a removal sent again at a start does: unseen, what somebody shared ends with the next key change. */
+test('what is shared is seen before any check has said how the family stands, and not once one closed it', async () => {
+    client = areaClient(USER, GROUP, { ...state, write: 'writable' });
+    const keep = vi.fn();
+    const seen = vi.spyOn(client, 'seenFamilyShares').mockResolvedValue({ rosterVersion: 5, keep });
+    vi.spyOn(groupsApi, 'group').mockResolvedValue({ head: { version: 5 }, members: [] } as never);
+    const view = { members: [], rosterVersion: 5 } as never;
+    forgetWords();
+    await seeFamilyShares(USER, GROUP, view);
+    expect(keep).toHaveBeenCalledTimes(1);
+    familySynced(GROUP, { status: 'failed', error: 'not signed' });
+    await seeFamilyShares(USER, GROUP, view);
+    expect(seen).toHaveBeenCalledTimes(1);
+});
+
 test('a sign-out while the family is checked opens nothing after it', async () => {
     const open = vi.spyOn(client, 'open').mockResolvedValue({} as never);
     let signedIn = true;
@@ -176,4 +310,29 @@ test('a sign-out while the family is checked opens nothing after it', async () =
     signedIn = false;
     await checking;
     expect(open).not.toHaveBeenCalled();
+});
+
+/* Fails if a family found over while it was being checked has its folder’s keys changed by what that check began with. */
+test('a check an end overtook starts no key change', async () => {
+    const changing = (id: string) => ({
+        ...state,
+        rootListed: true,
+        view: {
+            ...state.view,
+            root: { id: 'root', keyEpoch: 2 },
+            rotation: { id, nodeId: 'root', targetEpoch: 2 },
+        },
+    });
+    check.finds = changing('first');
+    await refreshKeyChange({ workspaceId: AREA });
+    expect(walked).toHaveBeenCalledTimes(1);
+    // By the walks' own clock: none asks again within a few seconds.
+    const later = performance.now() + 60_000;
+    vi.spyOn(performance, 'now').mockReturnValue(later);
+    check.finds = changing('second');
+    const ends = vi.fn(() => familySynced(GROUP, { status: 'wiped' }));
+    check.meanwhile = ends;
+    await refreshKeyChange({ workspaceId: AREA });
+    expect(ends).toHaveBeenCalledTimes(1);
+    expect(walked).toHaveBeenCalledTimes(1);
 });

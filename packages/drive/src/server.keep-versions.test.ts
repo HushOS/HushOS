@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { db, driveRepository } from '@hushos/db';
+import { addLinksRepository, db, driveRepository, sentFilesRepository } from '@hushos/db';
 import { afterAll, beforeEach, expect, test, vi } from 'vitest';
 
 const setting = vi.hoisted(() => ({ on: false }));
@@ -19,11 +19,18 @@ vi.mock('./storage', () => ({
     }),
 }));
 
-import { versionStatement } from '../../db/src/signatures';
-import { closeDatabase, resetDatabase, signerFor } from '../../db/test/helpers';
+import { metadataStatement, versionStatement, type StatementForm } from '../../db/src/signatures';
+import {
+    addLinkInput,
+    closeDatabase,
+    resetDatabase,
+    sentFileInput,
+    signerFor,
+} from '../../db/test/helpers';
 import { file, folder, member, minted, root, uploadInput, type Account } from '../test/fixtures';
 import { DriveApiError, passing } from './api';
 import * as server from './server';
+import { takeIn } from './take-in';
 
 /*
  * An app that doesn't say which of the file's keys a new version is under (docs/version-history-design.md 4) is
@@ -56,7 +63,7 @@ async function versions() {
     return { present, before: all.find((version) => version !== present) };
 }
 /* A new version of `nodeId` with these bytes: its ids and its record, signed. */
-function version(nodeId: string, objectId: string) {
+function version(nodeId: string, objectId: string, form?: StatementForm) {
     const { id: versionId, seed: versionIdSeed } = minted('version', owner.workspaceId);
     const contentKeyEnvelope = randomBytes(84);
     const { workspaceId } = owner;
@@ -66,7 +73,9 @@ function version(nodeId: string, objectId: string) {
         versionIdSeed,
         contentKeyEnvelope: b64(contentKeyEnvelope),
         versionSignature: b64(
-            signerFor(owner.userId).sign(versionStatement({ ...statement, contentKeyEnvelope })),
+            signerFor(owner.userId).sign(
+                versionStatement({ ...statement, contentKeyEnvelope }, form),
+            ),
         ),
     };
 }
@@ -187,4 +196,34 @@ test('a restore that the drive’s files have no room for says so', async () => 
     await expect(
         server.restoreVersion(owner.userId, owner.workspaceId, before!.id),
     ).rejects.toMatchObject({ status: 402, code: 'over-quota' });
+});
+
+test('a file from a link is taken in without its key’s name, also while more are kept', async () => {
+    const { workspaceId, userId } = owner;
+    const link = addLinkInput({ workspaceId, nodeId: into.id, makerUserId: userId });
+    expect((await addLinksRepository.createAddLink(link)).status).toBe('ok');
+    const sent = sentFileInput(link);
+    await sentFilesRepository.beginSentFile(sent);
+    const started = await sentFilesRepository.startReceiving(sent.visit, sent.id);
+    if (started.status !== 'ok') throw new Error(started.status);
+    await sentFilesRepository.finishReceiving(started.row, started.row.ciphertextSize);
+
+    setting.on = true;
+    const { node } = await uploadInput(owner, owner, into);
+    // A stranger wrote it, and the signature of whoever takes it in says so.
+    const metadataEnvelope = Buffer.from(node.metadataEnvelope, 'base64url');
+    const name = { workspaceId, nodeId: node.id, kind: 'file', metadataVersion: 1 } as const;
+    const signed = signerFor(userId).sign(
+        metadataStatement({ ...name, metadataEnvelope }, 'saved'),
+    );
+    const { results } = await takeIn(userId, workspaceId, [
+        {
+            id: sent.id,
+            linkId: link.id,
+            audience: b64(driveRepository.audienceDigest([])),
+            node: { ...node, metadataSignature: b64(signed) },
+            ...version(node.id, sent.object.id, 'saved'),
+        },
+    ]);
+    expect(results).toMatchObject([{ id: sent.id, status: 'taken', node: { id: node.id } }]);
 });

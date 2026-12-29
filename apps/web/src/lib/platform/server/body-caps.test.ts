@@ -158,15 +158,44 @@ describe('every other write', () => {
             versionId: ID,
             versionIdSeed: of(64),
             contentKeyEnvelope: of(112),
+            keyId: of(22),
             versionSignature: of(86),
+            mends: of(96),
         };
         const files = Array.from({ length: MAX_UPLOAD_BATCH }, () => file);
-        const body = JSON.stringify({ workspaceId: ID, files });
+        const body = JSON.stringify({ workspaceId: ID, files, readBack: true });
         const path = '/api/drive/add-links/waiting/take-in';
         const answer = await boundBody(send('POST', path, body), signedIn);
         expect(answer).toBeInstanceOf(Request);
         expect(await (answer as Request).text()).toBe(body);
         await refused(await boundBody(send('POST', path, body), signedOut), 401);
+    });
+
+    test('a link for adding files fits with a family’s whole document of them', async () => {
+        const of = (length: number) => 'A'.repeat(length);
+        const body = JSON.stringify({
+            workspaceId: ID,
+            linkId: ID,
+            linkIdSeed: of(64),
+            token: of(43),
+            salt: of(22),
+            box: of(2272),
+            title: of(590),
+            makerRecord: of(267),
+            passHash: of(43),
+            hasPassword: true,
+            spaceLimit: '9'.repeat(16),
+            expiresAt: '2027-01-01T00:00:00.000Z',
+            // As long as documentEnvelopeSchema lets one be.
+            document: { over: 2_147_483_646, envelope: of(1_398_155), workspaceKeyVersion: 9999 },
+            replaces: ID,
+        });
+        const path = `/api/drive/nodes/${ID}/add-links`;
+        const answer = await boundBody(send('POST', path, body), signedIn);
+        expect(answer).toBeInstanceOf(Request);
+        expect(await (answer as Request).text()).toBe(body);
+        await refused(await boundBody(send('POST', path, body), signedOut), 401);
+        await refused(await boundBody(send('POST', path, of(1.6 * 1024 * 1024)), signedIn), 413);
     });
 
     test.each(['begin', 'attach', 'complete'])(

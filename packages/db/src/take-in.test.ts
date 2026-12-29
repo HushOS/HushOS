@@ -167,7 +167,10 @@ describe('taking in', () => {
         await stop(on);
         const { rows } = await taking.listWaitingFiles(owner.userId);
         expect(rows.map(({ id }) => id).sort()).toEqual(files.map(({ id }) => id).sort());
-        expect(rows[0]).toMatchObject({ makerRecord: on.makerRecord, endedAt: expect.any(Date) });
+        expect(rows[0]).toMatchObject({
+            record: { generation: 1, makerRecord: on.makerRecord },
+            endedAt: expect.any(Date),
+        });
         await takenIn(files[0]!);
         expect((await heldByAddLink(on.id)).sort()).toEqual([
             'makerRecord',
@@ -256,7 +259,7 @@ describe('taking in', () => {
         expect(await signed.takeIn(input)).toEqual({ status: 'gone' });
         const { workspaceId } = owner;
         const which = { workspaceId, linkId: file.visit.linkId, id: file.id };
-        expect(await taking.deleteWaitingFile(other.userId, which)).toBe(false);
+        expect(await taking.deleteWaitingFile(other.userId, which)).toBe('gone');
         // Nor is one that is still on its way anybody's to take in.
         const open = sentFileInput(on);
         await sent.beginSentFile(open);
@@ -445,8 +448,8 @@ test('deleted instead: its bytes come back and the store is told, and the next o
     const [file, kept] = [await waiting(on), await waiting(on)];
     await stop(on);
     const which = (id: string) => ({ workspaceId: owner.workspaceId, linkId: on.id, id });
-    expect(await taking.deleteWaitingFile(owner.userId, which(file.id))).toBe(true);
-    expect(await taking.deleteWaitingFile(owner.userId, which(file.id))).toBe(false);
+    expect(await taking.deleteWaitingFile(owner.userId, which(file.id))).toBe('deleted');
+    expect(await taking.deleteWaitingFile(owner.userId, which(file.id))).toBe('gone');
     expect(await stillWaits()).toEqual([kept.id]);
     expect(await storage()).toEqual({ used: MB, reserved: 0n });
     expect(await db.select().from(driveObjectDeletions)).toMatchObject([

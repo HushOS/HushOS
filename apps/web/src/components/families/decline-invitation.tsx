@@ -12,7 +12,6 @@ import {
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { afterFamilyChange, familyContext } from '@/lib/families/families';
-import { familySynced } from '@/lib/families/families-keys';
 import { GroupApiError, groupsApi } from '@/lib/groups/api';
 import { errorCopy } from '@/lib/groups/copy';
 import { wipeGroup } from '@/lib/groups/sync';
@@ -52,7 +51,6 @@ export function DeclineInvitation({
             // person can act on, since they hold no family keys yet.
             const ctx = familyContext(userId);
             await ctx.lock(groupId, () => wipeGroup(ctx, groupId)).catch(() => {});
-            familySynced(groupId, { status: 'wiped' });
             cue('close');
             toast.add({ type: 'success', title: `You declined the invitation to ${family}` });
             setOpen(false);

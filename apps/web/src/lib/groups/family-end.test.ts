@@ -12,9 +12,10 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { createDraftEnds } from '@/lib/editor/draft-ends';
 import { createDraftStore, createDraftWriter, type DraftSealer } from '@/lib/editor/drafts';
 import { joinStatus } from './join';
-import { familyState, mayShow } from './kept-state';
-import { leaveFamily, syncAll, syncGroup, syncLocked, wipeGroup } from './sync';
-import { AREA, GROUP, USER, harness, noAnswer, pinAt, refusal } from './test-harness';
+import { closedHere, familyState, mayShow } from './kept-state';
+import { isFamilyRefused, type FailedSync } from './refused';
+import { checkDropped, leaveFamily, syncAll, syncGroup, syncLocked, wipeGroup } from './sync';
+import { AREA, GROUP, USER, harness, noAnswer, pinAt, refusal, withFolder } from './test-harness';
 
 /*
  * The text editor's unsaved changes at the end of a family: gone from this browser, whichever tab
@@ -85,38 +86,7 @@ const listed = [{ id: GROUP, state: 'active' }] as never;
 async function family() {
     const h = harness({ head: 6 });
     h.settings.doc = { version: 2, contacts: {}, groups: { [GROUP]: pinAt(5) } };
-    const accept = h.results.groupAccept!;
-    const accepted: typeof accept = (input) => {
-        const result = accept(input) as { view: object };
-        const members = [{ userId: USER, status: 'active', roles: [] }];
-        return {
-            ...result,
-            view: { ...result.view, areas: { [AREA]: 1 }, retiredAreas: [], members },
-        };
-    };
-    h.results.groupAccept = accepted;
-    h.results.groupOpenArea = ({ workspaceId }) => ({
-        version: 1,
-        writable: false,
-        reason: 'root-unknown',
-        selfGrantToStore: null,
-        pinArea: { groupId: GROUP, workspaceId, version: 1 },
-    });
-    const area = {
-        workspaceId: AREA,
-        idSeed: 'seed',
-        workspaceKeyVersion: 1,
-        changeSeq: 1,
-        root: null,
-        rotation: null,
-        grant: null,
-        selfGrant: null,
-    };
-    const { rosters } = h.ctx.api;
-    const spaces = async () => ({
-        spaces: [{ space: { kind: 'group', groupId: GROUP }, areas: [area] }],
-    });
-    Object.assign(h.ctx.api, { spaces });
+    const { accepted, rosters } = withFolder(h);
     const here = tab();
     const drafts = {
         read: () => here.ends.read(USER),
@@ -259,7 +229,7 @@ describe('an end', () => {
         }
         f.member();
         f.results.groupAccept = refused;
-        expect(await f.check()).toMatchObject({ status: 'failed', refused: true });
+        expect(isFamilyRefused(((await f.check()) as FailedSync).cause)).toBe(true);
         expect(await stored()).toBe('typed');
         expect(await f.editor.type('typed on')).toBe(true);
     });
@@ -275,6 +245,137 @@ describe('an end', () => {
         await syncGroup(f.ctx, GROUP);
         await writer.flush();
         expect(await stored()).toBeNull();
+    });
+});
+
+/* A family that drops off the list with the page open: asked about by the check a page load makes. */
+describe('a family dropped off the list', () => {
+    test('that is over goes at once, with its drafts', async () => {
+        const f = await family();
+        f.removed();
+        expect(await checkDropped(f.ctx, GROUP)).toEqual({ status: 'wiped' });
+        expect(await stored()).toBeNull();
+        expect(await stored(MINE)).toBe('my own');
+        expect(await f.store.chain(USER, GROUP)).toBeNull();
+    });
+
+    test('loses nothing to a list caught between answers, no answer, or a failing server', async () => {
+        const f = await family();
+        expect(await checkDropped(f.ctx, GROUP)).toBeNull();
+        for (const answer of [noAnswer(), refusal(503, 'unavailable'), refusal(404, null)]) {
+            f.answers(async () => {
+                throw answer;
+            });
+            expect(await checkDropped(f.ctx, GROUP).catch(() => null)).toBeNull();
+        }
+        expect(await stored()).toBe('typed');
+        expect(await f.store.chain(USER, GROUP)).not.toBeNull();
+        expect(await f.editor.type('typed on')).toBe(true);
+    });
+
+    test('is not asked about once this device let go of it', async () => {
+        const f = await family();
+        f.removed();
+        await f.check();
+        let asked = 0;
+        f.answers(async () => {
+            asked++;
+            throw refusal(404, 'not-member');
+        });
+        expect(await checkDropped(f.ctx, GROUP)).toBeNull();
+        expect(asked).toBe(0);
+    });
+});
+
+/* For a tab whose own check gets no answer: what another one was told, as this device keeps it. */
+describe('how the family stands on this device', () => {
+    test.each<[string, string | null, (f: Awaited<ReturnType<typeof family>>) => unknown]>([
+        ['accepted', null, () => {}],
+        [
+            'with a check that got no answer',
+            null,
+            (f) =>
+                f.answers(async () => {
+                    throw noAnswer();
+                }),
+        ],
+        ['a removal', 'ended', (f) => f.removed()],
+        [
+            'a removal not cleared up yet',
+            'ended',
+            (f) => {
+                f.removed();
+                f.ctx.forgetFolders = broken;
+            },
+        ],
+        [
+            'found out of it while leaving',
+            'ended',
+            async (f) => {
+                Object.assign(f.ctx.api, {
+                    leave: async () => {
+                        throw refusal(404, 'not-member');
+                    },
+                });
+                await leaveFamily(f.ctx, GROUP, {} as never).catch(() => {});
+                f.answers(async () => {
+                    throw noAnswer();
+                });
+            },
+        ],
+        ['a fork', 'refused', (f) => void (f.results.groupAccept = () => FORK)],
+        [
+            'a refused member list',
+            'refused',
+            (f) => {
+                f.results.groupAccept = () => {
+                    throw Object.assign(new Error('not signed'), { refusedChain: true });
+                };
+            },
+        ],
+    ])('%s: %s', async (_, stands, meets) => {
+        const f = await family();
+        await meets(f);
+        await f.check();
+        expect(await closedHere(f.ctx, GROUP)).toBe(stands);
+        f.member();
+        await f.check();
+        expect(await closedHere(f.ctx, GROUP)).toBe(null);
+    });
+
+    test('is refused by a member list that can’t be read through, as by one that doesn’t verify', async () => {
+        const f = await family();
+        const page = await f.ctx.api.rosters(GROUP, 0);
+        f.answers(async () => ({ ...page, next: 1 }));
+        expect(isFamilyRefused(((await f.check()) as FailedSync).cause)).toBe(true);
+        expect(await closedHere(f.ctx, GROUP)).toBe('refused');
+        // Nobody said it is over: what was typed is kept.
+        expect(await stored()).toBe('typed');
+    });
+
+    test('is not told from a leave without an answer, nor from what can’t be read', async () => {
+        const f = await family();
+        Object.assign(f.ctx.api, {
+            leave: async () => {
+                throw noAnswer();
+            },
+        });
+        await leaveFamily(f.ctx, GROUP, {} as never).catch(() => {});
+        expect(await closedHere(f.ctx, GROUP)).toBeNull();
+        f.results.groupStoreOpen = broken;
+        expect(await closedHere(f.ctx, GROUP).catch(() => null)).toBeNull();
+    });
+
+    test('is over once that was noted, also where its state can’t be read', async () => {
+        const f = await family();
+        Object.assign(f.ctx.api, {
+            leave: async () => {
+                throw refusal(404, 'not-member');
+            },
+        });
+        await leaveFamily(f.ctx, GROUP, {} as never).catch(() => {});
+        f.results.groupStoreOpen = broken;
+        expect(await closedHere(f.ctx, GROUP)).toBe('ended');
     });
 });
 

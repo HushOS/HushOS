@@ -262,17 +262,22 @@ enum Footprint {
         return result == KERN_SUCCESS ? Int(info.phys_footprint) : 0
     }
 
-    /* The highest seen, by a thread that looks all the time. */
-    final class Peak: @unchecked Sendable {
-        private let lock = NSLock()
-        private var highest = 0
-        private var going = true
-        init() {
-            let thread = Thread { [self] in while lock.withLock({ going }) { let seen = Footprint.now; lock.withLock { highest = max(highest, seen) }; usleep(200) } }
-            thread.qualityOfService = .userInteractive
-            thread.start()
+    /*
+     * The highest since it was made, as the kernel keeps count: the figure iOS ends an extension by. A thread that looked every 200
+     * microseconds missed up to 2 MB that are there for less.
+     */
+    struct Peak {
+        init() { precondition(resetInterval(getpid()) == 0) }
+
+        func stop() -> Int {
+            var usage = rusage_info_v4()
+            let result = withUnsafeMutablePointer(to: &usage) { $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) } }
+            precondition(result == 0)
+            return Int(usage.ri_interval_max_phys_footprint)
         }
-        func stop() -> Int { lock.withLock { going = false; return max(highest, Footprint.now) } }
     }
+
+    /* The system's own, in no header of its SDK. */
+    @_silgen_name("proc_reset_footprint_interval") private static func resetInterval(_ process: pid_t) -> Int32
 }
 #endif

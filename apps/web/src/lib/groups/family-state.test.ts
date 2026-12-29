@@ -1,6 +1,7 @@
 import type { GroupPin } from '@hushos/crypto';
 import { describe, expect, test } from 'vitest';
 import { drawable, familyState, keepAreas } from './kept-state';
+import { closesFamily, type FailedSync } from './refused';
 import type { AreaState } from './sync';
 import { leaveFamily, syncAll, syncGroup, syncLocked, wipeGroup } from './sync';
 import { AREA, AREA_2, GROUP, USER, harness, noAnswer, pinAt, refusal } from './test-harness';
@@ -103,15 +104,13 @@ describe('a family whose history is refused', () => {
                 throw error();
             };
             // Told apart from a check that got no answer: what is on screen goes.
-            expect((await syncAll(h.ctx, listed)).get(GROUP)).toMatchObject({
-                status: 'failed',
-                refused: true,
-            });
+            const checked = async () => (await syncAll(h.ctx, listed)).get(GROUP) as FailedSync;
+            expect(closesFamily(await checked())).toBe(true);
             expect(await h.state()).toMatchObject({ trust: 'suspended', membership: 'member' });
             h.results.groupAccept = accept;
             const { rosters } = h.ctx.api;
             Object.assign(h.ctx.api, { rosters: offline });
-            expect((await syncAll(h.ctx, listed)).get(GROUP)).not.toHaveProperty('refused');
+            expect(closesFamily(await checked())).toBe(false);
             expect((await h.state())?.trust).toBe('suspended');
             Object.assign(h.ctx.api, { rosters });
             expect((await syncAll(h.ctx, listed)).get(GROUP)?.status).toBe('accepted');

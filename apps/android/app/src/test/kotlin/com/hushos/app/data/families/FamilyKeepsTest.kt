@@ -1285,6 +1285,27 @@ class FamilyKeepsTest {
     }
 
     /*
+     * The list says accepted, not let in yet, and this phone has nothing of the family. The server still serves its member list, or gives no
+     * answer: it waits. Its not-member is an end. Fails if somebody turned down waits for good, or a busy server ends it.
+     */
+    @Test
+    fun somebodyTurnedDownWhileWaitingWaitsNoMore() {
+        val phone = vault()
+        val waiting = family.summary.copy(state = "accepted", roles = emptyList())
+        assertEquals(FamilyState.Waiting, phone.families.sync(waiting))
+        val plain = server.extraRoutes!!
+        for (status in listOf(429, 503)) {
+            server.extraRoutes = { method, segments, query, body ->
+                if (segments.lastOrNull() == "rosters") status to org.json.JSONObject().put("message", "Try again in a moment.") else plain(method, segments, query, body)
+            }
+            assertEquals(FamilyState.Waiting, phone.families.sync(waiting))
+        }
+        server.extraRoutes = plain
+        family.notMember = true
+        assertEquals(FamilyState.Wiped, phone.families.sync(waiting))
+    }
+
+    /*
      * A refresh of version 2 came down and waits; a job keeps version 3 meanwhile, which takes version 2's bytes. The refresh
      * goes on: version 3 stays, recorded and readable. Fails if a keep
      * records, or deletes another version, without looking at what is kept by then.

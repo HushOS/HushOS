@@ -46,7 +46,8 @@ const SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } 
 
 export type LinkUndo = {
     linkId: string;
-    makerUserId: string;
+    /* Null once their account is gone, in a family's folder. */
+    makerUserId: string | null;
     /* Null while it is live, and past its date until the worker has ended it. */
     endedAt: Date | null;
     /* What would go to the Trash, */
