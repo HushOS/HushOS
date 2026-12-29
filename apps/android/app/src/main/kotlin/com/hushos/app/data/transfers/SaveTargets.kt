@@ -37,10 +37,12 @@ class SaveTargets(private val vault: Vault, private val families: FamilySync, pr
     class SessionEnded : Exception("Sign in to HushOS in the app first.")
 
     /* Whether the session this sheet began in is still the one signed in. */
-    fun stands(): Boolean {
+    fun stands(): Boolean = !vault.closed && signedIn()
+
+    private fun signedIn(): Boolean {
         val now = session() ?: return false
         val mine = vault.api.session
-        return !vault.closed && now.token == mine.token && now.userId.equals(mine.userId, ignoreCase = true) && now.origin == mine.origin
+        return now.token == mine.token && now.userId.equals(mine.userId, ignoreCase = true) && now.origin == mine.origin
     }
 
     private fun requireStands() { if (!stands()) throw SessionEnded() }
@@ -120,14 +122,15 @@ class SaveTargets(private val vault: Vault, private val families: FamilySync, pr
      * The shared copies queued into `target`, each under a name the folder doesn't have yet, a family folder's as the
      * family's upload (its group and the folder's own workspace). The folder is opened (and a family checked) first, and
      * the session checked again right before the queue takes them. Returns the names queued. Those an earlier try queued, before
-     * the disk refused one, count as the folder's too (`given`): they may be on their way still.
+     * the disk refused one, count as the folder's too (`given`): they may be on their way still. The app may lock meanwhile: your
+     * own folder needs nothing more of the drive, so it is as offline; a family folder can't be checked then, and nothing is queued.
      */
     fun save(target: Places.Folder, items: List<Outgoing>, queue: (File, String, String?, String, TransferQueue.Family?) -> Unit): List<String> {
         // Your own drive's folder: offline, its names aren't known and the queue waits for a connection, as before. A family
         // folder is never queued unchecked.
-        val listed = if (target.family != null) open(target) else runCatching { open(target) }.getOrElse { if (it is SessionEnded) throw it; emptyList() }
+        val listed = if (target.family != null) open(target) else runCatching { open(target) }.getOrElse { if (it is SessionEnded && !vault.locked) throw it; emptyList() }
         val taken = FreeNames(listed.filter { !it.isFolder }.map { it.name } + given[target.id].orEmpty())
-        requireStands()
+        if (target.family == null && vault.locked) { if (!signedIn()) throw SessionEnded() } else requireStands()
         return items.map { item ->
             val name = taken.next(item.name)
             queue(item.copy, name, item.mime, target.id, target.family)

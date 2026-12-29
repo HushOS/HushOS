@@ -125,9 +125,10 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
         val text = if (uris.isEmpty()) SharedText.of(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(), intent.getStringExtra(Intent.EXTRA_SUBJECT)) else null
         // Locked with the sheet open, or opened by HushOS's own screen.
         viewModelScope.launch {
-            AppLock.state.collect { lock ->
-                if (phase == Phase.READY && vault != null && lock != AppLock.State.OPEN && lock != AppLock.State.OFF) ended()
-                else if (phase == Phase.LOCKED && (lock == AppLock.State.OPEN || lock == AppLock.State.OFF)) opened()
+            AppLock.state.collect {
+                if (phase == Phase.READY && shut) lockUp()
+                // Beside this, which has to hear of a lock that comes while the drive is still being read.
+                else if (phase == Phase.LOCKED && !shut) viewModelScope.launch { opened() }
             }
         }
         viewModelScope.launch {
@@ -197,16 +198,40 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
 
     /* The sheet as it goes on: the folder, or the phone's check first while HushOS is locked. */
     private suspend fun opened() {
+        val look = ++looks
         problem = null
-        if (withContext(Dispatchers.IO) { AppLock.isLocked(context) }) { phase = Phase.LOCKED; return }
-        if (withContext(Dispatchers.IO) { runCatching { Shared.session(context) }.getOrNull() } == null) { phase = Phase.SIGNED_OUT; return }
+        withContext(Dispatchers.IO) { AppLock.look(context) }
+        if (look != looks) return
+        if (shut) return lockUp()
+        val session = withContext(Dispatchers.IO) { runCatching { Shared.session(context) }.getOrNull() }
+        if (look != looks) return
+        // Locked since.
+        if (shut) return lockUp()
+        if (session == null) { phase = Phase.SIGNED_OUT; return }
         phase = Phase.READY
-        looks++
-        chooseFolder(looks)
+        chooseFolder(look)
     }
 
-    /* Counts the drives this sheet opened: what was asked of one that a lock closed says nothing of the next. */
+    /* Counts the drives this sheet opened, and the locks between: what was asked of one says nothing of the next. */
     private var looks = 0
+
+    /*
+     * Whether the app is locked, as the lock itself says it from its first moment. The drive this sheet opened is closed only
+     * after that, on another thread: it says too late what may be shown or saved.
+     */
+    private val shut get() = AppLock.state.value.let { it != AppLock.State.OPEN && it != AppLock.State.OFF }
+
+    /* Locked: what the drive said goes from the sheet, and what was shared stays. */
+    private fun lockUp() {
+        looks++
+        folder = null
+        root = null
+        families.clear()
+        phase = Phase.LOCKED
+    }
+
+    /* The folder of a Save that was pressed before the lock and couldn't be handed over any more: it goes on after the unlock. */
+    private var pressed: Places.Folder? = null
 
     /* The app's own check, asked for in the sheet. */
     suspend fun unlock(): LockKeyRead {
@@ -219,20 +244,15 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /* The sheet as it was before Save; not if the app locked while it saved. */
-    private suspend fun goOn() {
-        phase = Phase.READY
-        if (AppLock.state.value.let { it != AppLock.State.OPEN && it != AppLock.State.OFF }) ended()
-    }
+    private fun goOn() { if (shut) lockUp() else phase = Phase.READY }
 
     /* What this sheet opened is gone: the app locked meanwhile, or the session is over. */
     private suspend fun ended() {
-        val locked = withContext(Dispatchers.IO) { AppLock.isLocked(context) }
-        // Locked and opened again already: the drive is opened anew.
+        val locked = shut
         if (!locked && vault?.locked != true) { phase = Phase.SIGNED_OUT; return }
-        folder = null
-        root = null
-        families.clear()
-        if (locked) phase = Phase.LOCKED else opened()
+        lockUp()
+        // Locked and opened again already: the drive is opened anew.
+        if (!locked) opened()
     }
 
     /*
@@ -247,7 +267,7 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
                 val vault = vault?.takeUnless { it.closed } ?: Vault.fromShared(context)?.also { runCatching { it.buildCatalogue() }; vault = it } ?: throw IllegalStateException("Signed out")
                 val saving = targets?.takeIf { it.stands() } ?: com.hushos.app.data.transfers.SaveTargets(vault, vault.jobFamilies) { Shared.session(context) }.also { targets = it }
                 val top = Places.Folder(vault.rootId, "Files")
-                withContext(Dispatchers.Main) { root = top }
+                withContext(Dispatchers.Main) { if (look == looks && !shut) root = top }
                 if (last?.family != null) {
                     // Checked as a save is: a family that's gone, refused or can't be checked now is never the place offered.
                     if (runCatching { saving.open(last) }.isSuccess) return@attempt last
@@ -259,9 +279,17 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         if (phase != Phase.READY || look != looks) return
-        result.onSuccess { folder = it; problem = null }.onFailure { error ->
+        // Locked by another thread, the sheet hears of it only after this.
+        if (shut) return lockUp()
+        result.onSuccess {
+            val again = pressed
+            folder = again ?: it
+            problem = null
+            if (again != null) hand(again)
+        }.onFailure { error ->
             // Locked meanwhile: not a phone that is offline.
             if (error is AppLocked || over(error)) return ended()
+            pressed = null
             // Offline: your own last folder is used as it was (the queue waits for a connection); a family's never unchecked.
             if (last != null && last.family == null) folder = last else problem = Problems.of(error).alone
         }
@@ -273,7 +301,8 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
         val saving = targets ?: return
         val found = withContext(Dispatchers.IO) { com.hushos.app.data.transfers.attempt { saving.families() } }
         if (look != looks) return
-        found.onSuccess { families.clear(); families.addAll(it) }.onFailure { if (it is AppLocked || over(it)) ended() }
+        // A save under way, or done, finds out for itself.
+        found.onSuccess { families.clear(); families.addAll(it) }.onFailure { if (phase == Phase.READY && (it is AppLocked || over(it))) ended() }
     }
 
     /* The folders in a folder, for the picker: none in the trash, by name; a family folder's once its family is checked again. */
@@ -291,9 +320,17 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
         else -> Problems.of(error).alone
     }
 
+    /*
+     * What counts is the press: one after the lock is refused, by the key and not by the drive, and one before it is saved whatever
+     * locks meanwhile. Asked and taken in one step of the main thread.
+     */
     fun save() {
-        if (!canSave) return
-        val target = folder ?: return
+        if (!canSave || AppLock.isLocked(context)) return
+        hand(folder ?: return)
+    }
+
+    private fun hand(target: Places.Folder) {
+        pressed = null
         val saving = targets ?: return
         val from = vault ?: return
         phase = Phase.SAVING
@@ -315,7 +352,7 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
             }
             saved.exceptionOrNull()?.let { error ->
                 // Signed out or another account mid-sheet: nothing was queued, and nothing is offered.
-                if (error is AppLocked || over(error)) { ended(); return@launch }
+                if (error is AppLocked || over(error)) { pressed = target; ended(); return@launch }
                 // A family that's gone or refused: nothing queued, said in its words, and it isn't offered again.
                 if (error is com.hushos.app.data.families.FamilyFailure && error.message == com.hushos.app.data.families.FamilyWords.NOT_IN_FAMILY) {
                     families.removeAll { it.groupId.equals(target.groupId, ignoreCase = true) }
