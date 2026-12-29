@@ -142,15 +142,33 @@ function parsed(seed: Uint8Array) {
     }
 }
 
+/* The same history, its rosters and successions served in another order. */
+function shuffle(document: unknown, order: number[]) {
+    const served = document as Record<string, unknown>;
+    for (const key of ['rosters', 'successions']) {
+        const list = served[key];
+        if (!Array.isArray(list)) continue;
+        for (let last = list.length - 1; last > 0; last--) {
+            const at = order[last % order.length]! % (last + 1);
+            [list[last], list[at]] = [list[at], list[last]];
+        }
+    }
+}
+
 /* A seed document with up to three edits; JSON documents stay compact JSON. */
 function edited(target: Target, all: Uint8Array[]) {
     // Some seeds are junk on purpose (a case's planted statement): only JSON ones are edited as JSON.
     const seeds = all.filter((seed) => parsed(seed) !== undefined);
     return (
         fc
-            .record({ seed: fc.nat(seeds.length - 1), edits: fc.array(edit, { maxLength: 3 }) })
-            .map(({ seed, edits }) => {
+            .record({
+                seed: fc.nat(seeds.length - 1),
+                edits: fc.array(edit, { maxLength: 3 }),
+                order: fc.array(fc.nat(), { minLength: 8, maxLength: 8 }),
+            })
+            .map(({ seed, edits, order }) => {
                 const document = parsed(seeds[seed]!);
+                if (target === 'accept') shuffle(document, order);
                 for (const e of edits) applyEdit(document, e);
                 return utf8(JSON.stringify(document));
             })

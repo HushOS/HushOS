@@ -14,6 +14,7 @@ import {
     rosterCallSessions,
     settingsAreaCases,
     standInCases,
+    takeoverInputs,
     groups,
     joinCheckCases,
     joinSessionScenarios,
@@ -860,7 +861,18 @@ export function documents(target: Target): Uint8Array[] {
             ];
         }
         case 'accept':
-            return g.cases.map((k: Json) => json(k.input));
+            // The take-overs in both orders: the core reads by digest, so the twins agree only if neither decides.
+            return [
+                ...g.cases.map((k: Json) => json(k.input)),
+                ...takeoverInputs().flatMap((k) => [
+                    json(k),
+                    json({
+                        ...k,
+                        rosters: [...k.rosters].reverse(),
+                        successions: [...k.successions].reverse(),
+                    }),
+                ]),
+            ];
         case 'kept':
             // The input alone: its name and what it expects are the cases'.
             return keptCases().map((k: Json) =>

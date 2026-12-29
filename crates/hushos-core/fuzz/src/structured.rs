@@ -18,6 +18,7 @@ pub enum Op {
     RosterFrom { case: u8, index: u8 },
     DropSuccession(u8),
     DuplicateSuccession(u8),
+    SwapSuccessions(u8, u8),
     SuccessionFrom { case: u8, index: u8 },
     PinsFrom(u8),
     DropPins,
@@ -134,6 +135,12 @@ fn apply(input: &mut Value, op: &Op) {
             if let Some(i) = pick(successions.len(), i) {
                 let copy = successions[i].clone();
                 successions.push(copy);
+            }
+        }
+        Op::SwapSuccessions(a, b) => {
+            let successions = list(input, "successions");
+            if let (Some(a), Some(b)) = (pick(successions.len(), a), pick(successions.len(), b)) {
+                successions.swap(a, b);
             }
         }
         Op::SuccessionFrom { case, index } => {
