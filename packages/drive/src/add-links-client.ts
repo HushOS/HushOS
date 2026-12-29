@@ -412,32 +412,25 @@ export function createMakersLinks(drive: {
             const failed: unknown[] = [];
             const seal = async (at: number) => {
                 const { file, name, photo } = files[at]!;
-                const [{ id, seed }, version] = [
-                    await newId('node', workspaceId),
-                    await newId('version', workspaceId),
-                ];
                 const place = {
-                    id,
                     parentId: folder.id,
                     parentKeyEpoch: folder.keyEpoch,
                     keyEpoch: from + at,
                 };
-                const { contentKeyEnvelope, versionSignature, ...envelopes } = await rpc(
-                    'driveSentTakeIn',
-                    {
+                // Its ids are the worker's to say: the same on every device that takes this file in.
+                const { node, version, contentKeyEnvelope, versionSignature, ...envelopes } =
+                    await rpc('driveSentTakeIn', {
                         workspaceId,
                         objectId: file.objectId,
-                        versionId: version.id,
                         node: place,
                         name,
                         photo,
-                    },
-                );
+                    });
                 out.set(file.objectId, {
                     linkId: file.linkId,
                     id: file.id,
                     audience,
-                    node: { ...place, idSeed: seed, ...envelopes },
+                    node: { ...place, id: node.id, idSeed: node.seed, ...envelopes },
                     versionId: version.id,
                     versionIdSeed: version.seed,
                     contentKeyEnvelope,

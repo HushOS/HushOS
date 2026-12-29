@@ -17,7 +17,6 @@ import com.hushos.app.data.drive.updateAddLink
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.core.AddLinkSeal
 import com.hushos.core.MyAddLink
-import com.hushos.core.addLinkCreate
 import com.hushos.core.addLinkReseal
 import com.hushos.core.addLinkRetitle
 import com.hushos.core.addLinkTitle
@@ -94,10 +93,12 @@ fun Vault.addLinkUrlOf(link: AddLinkView, workspaceId: String): String = addLink
 fun Vault.createAddLink(folder: Opened, choices: AddLinkChoices): Pair<AddLinkView, String> {
     val key = linksKey(create = true)
     val ws = folder.node.workspaceId
+    // It says whose folder this is, which the address names.
+    prepareLedger()
     return writing {
         familyTarget(ws)
         val id = IdField.LINK.mint(ws)
-        val made = addLinkCreate(api.session.userId, ws.lowercase(), folder.id.lowercase(), id.id.lowercase(), key, choices.password, choices.title)
+        val made = areaLedger.addLinkCreate(api.session.userId, ws.lowercase(), folder.id.lowercase(), id.id.lowercase(), key, choices.password, choices.title, null)
         val url = addPageUrl(api.session.origin, made.token, made.secret)
         val body = made.seal.json().putId(id).put("token", made.token).put("spaceLimit", choices.spaceLimit?.toString() ?: JSONObject.NULL).put("expiresAt", end(choices.expiresAt))
         api.createAddLink(folder.id, ws, body) to url

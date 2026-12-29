@@ -1390,6 +1390,7 @@ impl AreaLedger {
                     self_grant,
                     &keys.signing_seed,
                     &mut replaced,
+                    |read| self.links_seen(workspace_id, read),
                     RootCarry {
                         chain: &staged,
                         granter_user_id: &me_id,

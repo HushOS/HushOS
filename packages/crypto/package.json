@@ -38,6 +38,7 @@
         "./signed-records": "./src/drive/signed-records.ts",
         "./links": "./src/drive/links.ts",
         "./link-note": "./src/drive/link-note.ts",
+        "./add-links-document": "./src/drive/add-links-document.ts",
         "./link-writer": "./src/drive/link-writer.ts",
         "./pins": "./src/trust/pins.ts",
         "./first-seen": "./src/trust/first-seen.ts",

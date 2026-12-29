@@ -12,6 +12,9 @@ public struct WaitingFile: Sendable {
     public struct Said: Sendable {
         public let details: DropDetails
         let content: ContentKey
+        /* The ids it has in the drive: the same on every device that takes it in. */
+        let node: NewId
+        let version: NewId
         public var size: UInt64 { content.plaintextSize }
     }
     public enum Opened: Sendable {
@@ -87,6 +90,7 @@ struct TakenAsk {
     let folderId: String
     let nodeId: String
     let nodeKey: Data
+    let keyEnvelope: String
     let metadata: NodeMetadata
 }
 
@@ -117,7 +121,7 @@ extension Vault {
             let opened = try? sentFilesOpen(link: mine, settingsKey: key, files: sent)
             for (index, file) in files.enumerated() {
                 let said: WaitingFile.Opened = switch opened?[index] {
-                case .opened(let content, let details): .said(.init(details: details, content: content))
+                case .opened(let content, let details, let node, let version): .said(.init(details: details, content: content, node: node, version: version))
                 case .damaged: .damaged
                 case nil: .link
                 }
@@ -242,9 +246,9 @@ extension Vault {
     /*
      * Makes files of `folder` out of proven ones, in the drive their link is in, up to a page of them. `audience` says who can
      * open the folder, as the person knows it: where somebody else can, that file is refused. One whose object the drive has is
-     * left alone, whatever the server lists. One whose answer was lost goes again as it was, whatever name is asked for now:
-     * under new ids the server couldn't tell that it had done it. Sent to another folder since, and not in the drive, it is asked
-     * for anew: the server makes one file of it, whichever request comes first, and never puts it where it was sent before.
+     * left alone, whatever the server lists. One whose answer was lost goes again as it was, whatever name is asked for now.
+     * Sent to another folder since, and not in the drive, it is asked for anew: the server makes one file of it, whichever
+     * request comes first, and never puts it where it was sent before.
      * `beforeSend` throws to send nothing, asked past everything the request waits for (`SendPermit`). Answers in the order given.
      */
     func takeIn(_ files: [(file: WaitingFile, name: String)], into folder: NodeView, audience: [String],
@@ -257,14 +261,10 @@ extension Vault {
             for one in files {
                 guard let ask = sentAsked[one.file.id], ask.workspaceId == workspaceId, ask.folderId != folder.id.lowercased() else { continue }
                 sentAsked[one.file.id] = nil
-                if family { areaLedger.forgetNodeKey(workspaceId: workspaceId, nodeId: ask.nodeId) }
             }
             let digest = uploadAudienceDigest(audience: audience)
             var asks: [String: TakenAsk] = sentAsked.filter { entry in entry.value.workspaceId == workspaceId && files.contains { $0.file.id == entry.key } }
             let fresh = files.filter { filed[$0.file.id] == nil && asks[$0.file.id] == nil }
-            var landed: Set<String> = []
-            // A family key made for one the server never took goes from the ledger again.
-            defer { if family { for (id, ask) in asks where !landed.contains(id) && sentAsked[id] == nil { areaLedger.forgetNodeKey(workspaceId: workspaceId, nodeId: ask.nodeId) } } }
             if !fresh.isEmpty {
                 guard let parent = opened[folder.ref], parent.node.keyEpoch == folder.keyEpoch else { throw DriveAPIError.stale(Self.changedSinceOpened) }
                 let own = try await loadWorkspace().workspaceId.lowercased() == workspaceId && !family
@@ -302,10 +302,13 @@ extension Vault {
                 sentAsked[id] = nil
                 switch answer.status {
                 case "taken":
-                    // The answer names the file made here, or it is none of these.
-                    if let node = answer.node, node.id.lowercased() == ask.nodeId, (try? adopt(node, nodeKey: ask.nodeKey, metadata: ask.metadata, in: workspaceId)) != nil {
-                        landed.insert(id)
-                    }
+                    // Made here: under the same id another device may have been first, with a key of its own.
+                    guard let node = answer.node, node.id.lowercased() == ask.nodeId, node.workspaceId.lowercased() == workspaceId,
+                          node.keyEnvelope == ask.keyEnvelope else { return .done(added: false) }
+                    // Only now is its key a family folder's ledger's, which opens it from its row as anybody's; in one let go of
+                    // while this was on its way, `open` refuses and nothing is kept.
+                    if family { _ = try? open(node) }
+                    _ = try? adopt(node, nodeKey: ask.nodeKey, metadata: ask.metadata, in: workspaceId)
                     return .done(added: true)
                 case "refused": return .refused(code: answer.code ?? "")
                 default: return .done(added: false)
@@ -318,36 +321,31 @@ extension Vault {
         guard let said = file.said, sentProven.contains(file.id) else { throw DriveAPIError.server(500, "This file can’t be added yet. Try again.") }
         let workspaceId = file.workspaceId
         guard workspaceId == parent.node.workspaceId.lowercased() else { throw DriveAPIError.server(400, "This file belongs to another drive.") }
-        let made = try mint(.node, in: workspaceId)
-        let version = try mint(.version, in: workspaceId)
-        let (key, wrapped) = try await newKey(made.id, under: parent, keyEpoch: keyEpoch, family: family)
-        do {
-            // Its own date isn't read: nothing of what a stranger sent is parsed here.
-            var photo = photoUnread(name: name, mime: said.details.mime)
-            photo.fingerprint = nil
-            var attributes = [SentBy.link: file.file.linkId.lowercased(),
-                              photoAttribute(): try photoValue(photo, contentKey: said.content.key, workspaceId: workspaceId, objectId: file.id)]
-            if let from = said.details.from { attributes[SentBy.name] = from }
-            let metadata = NodeMetadata(name: try checkName(name: name), mime: said.details.mime, size: said.size, modified: said.details.modified, attributes: attributes)
-            let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: workspaceId, nodeId: made.id, metadataVersion: 1), nodeKey: key, metadata: metadata)
-            let suite = contentSuite()
-            let content = try versionReseal(ctx: VersionContext(workspaceId: workspaceId, nodeId: made.id, versionId: version.id, objectId: file.id),
-                                            suite: suite, nodeKey: key, content: said.content)
-            // Signed as saved from a link, so that nobody reads them as this person's own writing.
-            let input: [String: Any] = [
-                "linkId": file.file.linkId, "id": file.file.id, "audience": audience,
-                "node": ["id": made.id, "idSeed": made.seed, "parentId": parent.id, "parentKeyEpoch": parent.node.keyEpoch, "keyEpoch": keyEpoch,
-                         "keyEnvelope": base64urlEncode(bytes: wrapped), "metadataEnvelope": base64urlEncode(bytes: sealed),
-                         "metadataSignature": try await signMetadata(workspaceId: workspaceId, nodeId: made.id, kind: .file, version: 1, envelope: sealed, signing: .savedFromLink)],
-                "versionId": version.id, "versionIdSeed": version.seed, "contentKeyEnvelope": base64urlEncode(bytes: content),
-                "versionSignature": try await signVersion(workspaceId: workspaceId, nodeId: made.id, versionId: version.id, objectId: file.id, suite: suite, envelope: content,
-                                                          signing: .savedFromLink),
-            ]
-            return TakenAsk(input: input, workspaceId: workspaceId, folderId: parent.id.lowercased(), nodeId: made.id.lowercased(), nodeKey: key, metadata: metadata)
-        } catch {
-            if family { areaLedger.forgetNodeKey(workspaceId: workspaceId, nodeId: made.id) }
-            throw error
-        }
+        let (made, version) = (said.node, said.version)
+        // Another device may have taken it in meanwhile, under this very id, with a key of its own.
+        let (key, wrapped) = try await newKey(made.id, under: parent, keyEpoch: keyEpoch, family: family, held: false)
+        // Its own date isn't read: nothing of what a stranger sent is parsed here.
+        var photo = photoUnread(name: name, mime: said.details.mime)
+        photo.fingerprint = nil
+        var attributes = [SentBy.link: file.file.linkId.lowercased(),
+                          photoAttribute(): try photoValue(photo, contentKey: said.content.key, workspaceId: workspaceId, objectId: file.id)]
+        if let from = said.details.from { attributes[SentBy.name] = from }
+        let metadata = NodeMetadata(name: try checkName(name: name), mime: said.details.mime, size: said.size, modified: said.details.modified, attributes: attributes)
+        let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: workspaceId, nodeId: made.id, metadataVersion: 1), nodeKey: key, metadata: metadata)
+        let suite = contentSuite()
+        let content = try versionReseal(ctx: VersionContext(workspaceId: workspaceId, nodeId: made.id, versionId: version.id, objectId: file.id),
+                                        suite: suite, nodeKey: key, content: said.content)
+        // Signed as saved from a link, so that nobody reads them as this person's own writing.
+        let input: [String: Any] = [
+            "linkId": file.file.linkId, "id": file.file.id, "audience": audience,
+            "node": ["id": made.id, "idSeed": made.seed, "parentId": parent.id, "parentKeyEpoch": parent.node.keyEpoch, "keyEpoch": keyEpoch,
+                     "keyEnvelope": base64urlEncode(bytes: wrapped), "metadataEnvelope": base64urlEncode(bytes: sealed),
+                     "metadataSignature": try await signMetadata(workspaceId: workspaceId, nodeId: made.id, kind: .file, version: 1, envelope: sealed, signing: .savedFromLink)],
+            "versionId": version.id, "versionIdSeed": version.seed, "contentKeyEnvelope": base64urlEncode(bytes: content),
+            "versionSignature": try await signVersion(workspaceId: workspaceId, nodeId: made.id, versionId: version.id, objectId: file.id, suite: suite, envelope: content,
+                                                      signing: .savedFromLink),
+        ]
+        return TakenAsk(input: input, workspaceId: workspaceId, folderId: parent.id.lowercased(), nodeId: made.id.lowercased(), nodeKey: key, keyEnvelope: base64urlEncode(bytes: wrapped), metadata: metadata)
     }
 
     /* Deletes one that waits, for good. */

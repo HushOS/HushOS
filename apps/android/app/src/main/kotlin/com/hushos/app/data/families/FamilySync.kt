@@ -38,6 +38,7 @@ import com.hushos.app.data.vault.keepFamilyGuard
 import com.hushos.app.data.vault.letGoOfKept
 import com.hushos.app.data.vault.noteFamilyWorkspaces
 import com.hushos.app.data.vault.openListed
+import com.hushos.app.data.vault.outsideWrite
 import com.hushos.app.data.vault.oweFamilyGuard
 import com.hushos.app.data.vault.ownIdentities
 import com.hushos.app.data.vault.prepareLedger
@@ -949,7 +950,8 @@ class FamilySync(
                     // drive, another family's) or one inside the area is the family's Couldn't check, never opened by its own
                     // workspace's key path.
                     if (!isAreaRoot(root, area.workspaceId)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
-                    val item = vault.openListed(root)
+                    // A check may run inside a write, and may be the one that opens the folder again.
+                    val item = outsideWrite { vault.openListed(root) }
                     folder = folder.copy(root = root, name = item.name, rootListed = root.parentKeyEpoch == areaWriteVersion(chain, area.workspaceId))
                 }
                 folder = folder.copy(write = write(opened.opened.reason, folder.rootListed, folder.root != null))

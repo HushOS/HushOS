@@ -1,0 +1,50 @@
+[
+    {
+        "why": "what goes makes room for what comes back",
+        "held": 992,
+        "over": [1],
+        "back": [5000],
+        "size": 992,
+        "in": [5000],
+        "out": [1]
+    },
+    {
+        "why": "with nothing gone there is no room",
+        "held": 992,
+        "over": [],
+        "back": [5000],
+        "size": 992,
+        "in": [],
+        "out": [5000],
+        "same": true
+    },
+    {
+        "why": "one that goes doesn’t come back",
+        "held": 3,
+        "over": [1],
+        "back": [1],
+        "size": 2,
+        "in": [0, 2],
+        "out": [1]
+    },
+    {
+        "why": "nor does one that is gone already, and nothing changes",
+        "held": 3,
+        "over": [9],
+        "back": [9],
+        "size": 3,
+        "in": [1],
+        "out": [9],
+        "same": true
+    },
+    {
+        "why": "one there as its maker has it changes nothing",
+        "held": 3,
+        "over": [],
+        "back": [1],
+        "size": 3,
+        "in": [1],
+        "out": [],
+        "same": true
+    }
+]

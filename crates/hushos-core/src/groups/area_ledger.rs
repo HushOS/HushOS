@@ -48,8 +48,10 @@
 //! and `judgeWith`).
 
 use crate::account::identity::IdentityKeys;
+use crate::drive::add_links_document::ADD_LINKS_DOCUMENT;
 use crate::drive::drive::{
-    document_open, document_seal, node_open_checked, node_wrap_checked, DocumentContext, NodeKeyContext,
+    document_open, document_plaintext, document_seal, node_open_checked, node_wrap_checked, DocumentContext,
+    NodeKeyContext,
 };
 use crate::drive::kept::{judge_kept_in, KeptFamily, KeptKeys, KeptWorkspaceKey};
 use crate::drive::look::{judge_look_in, KeptLook, LookPaths};
@@ -109,6 +111,8 @@ const ITEM_CHANGED: &str = "This item changed since it was opened. Refresh and r
 const FAMILY_FOLDER: &str = "This was refused: it is a family folder.";
 /* The web worker's words for a family folder's document that does not open under its current key. */
 pub const DOCUMENT_NOT_CURRENT: &str = "This document is not sealed under the folder’s current key.";
+/// The list of what opens a folder's links has calls of its own (drive/add_links.rs).
+const LINKS_STAY: &str = "The keys of a folder’s links don’t leave the core.";
 const NOT_AREA_DOCUMENT: &str = "Only a family folder's documents are sealed here.";
 /// A walk handed a node outside the family folders: personal rotations re-seal as the apps always have.
 pub const NOT_A_FAMILY_FOLDER: &str = "Only a family folder's items are re-keyed here.";
@@ -440,6 +444,8 @@ struct State {
     devices: HashMap<String, Device>,
     /* What a look at a member's batch still asks of an item, or puts back in its key change (replaced_look.rs). */
     waiting: HashMap<Slot, Waiting>,
+    /* The highest version of a family folder's list of its links read here (drive/add_links.rs). */
+    links_seen: HashMap<String, u64>,
     /* Per folder, who may close a file's past keys (use_past_signers). */
     past_signers: HashMap<String, Arc<PastSigners>>,
 }
@@ -1257,6 +1263,21 @@ impl State {
         parent_key_epoch: u64,
         key_epoch: u64,
     ) -> CoreResult<NewNodeKey> {
+        let made = self.unheld_node_key(workspace_id, node_id, parent_id, parent_key_epoch, key_epoch)?;
+        // Rooted where its parent is (wrap_key_for saw to it).
+        let rooted_at = self.parent_key_and_root(workspace_id, parent_id, parent_key_epoch)?.1;
+        self.remember_node_key(workspace_id, node_id, made.key.to_vec(), key_epoch, rooted_at);
+        Ok(made)
+    }
+
+    fn unheld_node_key(
+        &self,
+        workspace_id: &str,
+        node_id: &str,
+        parent_id: &str,
+        parent_key_epoch: u64,
+        key_epoch: u64,
+    ) -> CoreResult<NewNodeKey> {
         let parent_key = self.wrap_key_for(workspace_id, parent_id, parent_key_epoch)?;
         let key = Zeroizing::new(random(32));
         let key_envelope = node_wrap_checked(
@@ -1264,9 +1285,6 @@ impl State {
             &parent_key,
             &key,
         )?;
-        // Rooted where its parent is (wrap_key_for saw to it).
-        let rooted_at = self.parent_key_and_root(workspace_id, parent_id, parent_key_epoch)?.1;
-        self.remember_node_key(workspace_id, node_id, key.to_vec(), key_epoch, rooted_at);
         Ok(NewNodeKey { key: SecretBytes::new(key.to_vec()), key_envelope })
     }
 
@@ -1856,16 +1874,10 @@ impl AreaLedger {
         version: u64,
         json: String,
     ) -> CoreResult<SealedDocument> {
-        let (key_version, key) = {
-            let state = self.lock();
-            if !state.is_area(&workspace_id) {
-                return Err(refused(NOT_AREA_DOCUMENT));
-            }
-            state.require_writable(&workspace_id)?;
-            state.write_version_of(&workspace_id)?
-        };
-        let envelope = document_seal(DocumentContext { workspace_id, kind, version }, key.to_vec(), json)?;
-        Ok(SealedDocument { envelope, key_version })
+        if kind == ADD_LINKS_DOCUMENT {
+            return Err(refused(LINKS_STAY));
+        }
+        self.seal_area_document(workspace_id, kind, version, json)
     }
 
     /// A family folder's workspace document opened, as the web worker's
@@ -1882,19 +1894,10 @@ impl AreaLedger {
         version: u64,
         envelope: Vec<u8>,
     ) -> CoreResult<String> {
-        let key = {
-            let state = self.lock();
-            if !state.is_area(&workspace_id) {
-                return Err(refused(NOT_AREA_DOCUMENT));
-            }
-            let read = state.read_version(&workspace_id)?.ok_or_else(|| refused(NOT_AREA_DOCUMENT))?;
-            state
-                .workspace_keys
-                .get(&workspace_id)
-                .and_then(|held| held.keys.get(&read))
-                .cloned()
-                .ok_or_else(|| refused(DOCUMENT_NOT_CURRENT))?
-        };
+        if kind == ADD_LINKS_DOCUMENT {
+            return Err(refused(LINKS_STAY));
+        }
+        let (_, key) = self.area_read_key(&workspace_id)?;
         document_open(DocumentContext { workspace_id, kind, version }, key.to_vec(), envelope)
             .map_err(|_| refused(DOCUMENT_NOT_CURRENT))
     }
@@ -1951,6 +1954,45 @@ impl AreaLedger {
         let mut state = self.lock();
         state.require_writable(&workspace_id)?;
         state.new_node_key(&workspace_id, &node_id, &parent_id, parent_key_epoch, key_epoch)
+    }
+
+    /// The same for a node whose id another device may have used already (a file
+    /// taken in, `sent_file_ids`): made and wrapped by the same rules, and not
+    /// held, since the ledger may hold that node's own key under the id. Once the
+    /// server has published this very envelope, the node is opened from its row
+    /// ([`AreaLedger::open_listed_node`]).
+    ///
+    /// ```
+    /// use hushos_core::*;
+    /// let ledger = AreaLedger::new();
+    /// let drive = "f0f0f0f0-0000-4000-8000-00000000000f";
+    /// let file = "0e0e0e0e-0000-4000-8000-000000000002";
+    /// ledger.open_personal_workspace(drive.into(), 1, random_bytes(32)?)?;
+    /// let own = ledger.new_node_key(drive.into(), file.into(), drive.into(), 1, 2)?;
+    /// // Made again for the same id: what the ledger holds stays.
+    /// let made = ledger.unheld_node_key(drive.into(), file.into(), drive.into(), 1, 3)?;
+    /// assert_eq!(ledger.node_key(drive.into(), file.into()).unwrap().key, own.key);
+    /// // The server published it: the row opens, and its key is the ledger's.
+    /// let row = ServedNodeKey {
+    ///     node_id: file.into(), parent_id: drive.into(), parent_key_epoch: 1, key_epoch: 3,
+    ///     key_envelope: made.key_envelope,
+    ///     prev_key_envelope: None, prev_key_epoch: None, prev_parent_key_epoch: None,
+    /// };
+    /// assert_eq!(ledger.open_listed_node(drive.into(), row)?, made.key);
+    /// assert_eq!(ledger.node_key(drive.into(), file.into()).unwrap().key, made.key);
+    /// # Ok::<(), hushos_core::CoreError>(())
+    /// ```
+    pub fn unheld_node_key(
+        &self,
+        workspace_id: String,
+        node_id: String,
+        parent_id: String,
+        parent_key_epoch: u64,
+        key_epoch: u64,
+    ) -> CoreResult<NewNodeKey> {
+        let state = self.lock();
+        state.require_writable(&workspace_id)?;
+        state.unheld_node_key(&workspace_id, &node_id, &parent_id, parent_key_epoch, key_epoch)
     }
 
     /// A new node key made in a batch the server refused: dropped from the session.
@@ -2938,6 +2980,86 @@ impl AreaLedger {
         Ok(chain)
     }
 
+    /* A family folder's document sealed under the key it is written under now (seal_document). */
+    fn seal_area_document(
+        &self,
+        workspace_id: String,
+        kind: String,
+        version: u64,
+        json: String,
+    ) -> CoreResult<SealedDocument> {
+        let (key_version, key) = {
+            let state = self.lock();
+            if !state.is_area(&workspace_id) {
+                return Err(refused(NOT_AREA_DOCUMENT));
+            }
+            state.require_writable(&workspace_id)?;
+            state.write_version_of(&workspace_id)?
+        };
+        let envelope = document_seal(DocumentContext { workspace_id, kind, version }, key.to_vec(), json)?;
+        Ok(SealedDocument { envelope, key_version })
+    }
+
+    /* The version a family folder is read under, and its key: what opens the folder's documents. */
+    fn area_read_key(&self, workspace_id: &str) -> CoreResult<(u64, Zeroizing<Vec<u8>>)> {
+        let state = self.lock();
+        if !state.is_area(workspace_id) {
+            return Err(refused(NOT_AREA_DOCUMENT));
+        }
+        let read = state.read_version(workspace_id)?.ok_or_else(|| refused(NOT_AREA_DOCUMENT))?;
+        let held = state.workspace_keys.get(workspace_id).and_then(|held| held.keys.get(&read));
+        Ok((read, held.cloned().ok_or_else(|| refused(DOCUMENT_NOT_CURRENT))?))
+    }
+
+    /*
+     * The family whose folder a link is made on, by its checked chain; none for this account's own
+     * drive. Refused for one that isn't open here: a family's folder must not pass for one's own.
+     */
+    pub(crate) fn links_family(&self, workspace_id: &str) -> CoreResult<Option<Arc<AcceptedRosters>>> {
+        if self.lock().personal.contains(workspace_id) {
+            return Ok(None);
+        }
+        self.family_chain_of(workspace_id).map(Some)
+    }
+
+    /*
+     * A family folder's list of its links, as text. None for bytes that don't open under the folder's
+     * present key though they are said to be under it; refused for one sealed under another, which this
+     * device or the row is behind.
+     */
+    pub(crate) fn open_links(
+        &self,
+        workspace_id: &str,
+        version: u64,
+        key_version: u64,
+        envelope: &[u8],
+    ) -> CoreResult<Option<Zeroizing<String>>> {
+        let (read, key) = self.area_read_key(workspace_id)?;
+        if key_version != read {
+            return Err(refused(DOCUMENT_NOT_CURRENT));
+        }
+        let ctx =
+            DocumentContext { workspace_id: workspace_id.into(), kind: ADD_LINKS_DOCUMENT.into(), version };
+        Ok(document_plaintext(&ctx, &key, envelope).ok().map(Zeroizing::new))
+    }
+
+    pub(crate) fn seal_links(
+        &self,
+        workspace_id: &str,
+        version: u64,
+        json: &str,
+    ) -> CoreResult<SealedDocument> {
+        self.seal_area_document(workspace_id.into(), ADD_LINKS_DOCUMENT.into(), version, json.into())
+    }
+
+    /* The highest version of that list read in this session, `read` with it. */
+    pub(crate) fn links_seen(&self, workspace_id: &str, read: u64) -> u64 {
+        let mut state = self.lock();
+        let seen = state.links_seen.entry(workspace_id.into()).or_default();
+        *seen = read.max(*seen);
+        *seen
+    }
+
     /* The unlocked account's user id, for keys that must be its open identity (check_seed). */
     pub(crate) fn signer_of(&self, keys: &IdentityKeys) -> CoreResult<String> {
         let state = self.lock();
@@ -3781,6 +3903,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_key_made_for_an_id_another_device_may_have_used_takes_no_place_until_its_row_is_opened() {
+        let ledger = writable_at(1);
+        let held = || ledger.node_key(AREA.into(), node(2));
+        let own = ledger.new_node_key(AREA.into(), node(2), node(ROOT), 1, 3).unwrap();
+        let made = ledger.unheld_node_key(AREA.into(), node(2), node(ROOT), 1, 4).unwrap();
+        assert_ne!(made.key, own.key);
+        assert_eq!(held().map(|held| (held.key, held.epoch)), Some((own.key, 3)));
+        // The server published it: from its row it is held, and may be written under.
+        let row = served(&node(2), &node(ROOT), 1, 4, &root_key(1), &made.key);
+        let row = ServedNodeKey { key_envelope: made.key_envelope, ..row };
+        assert_eq!(ledger.open_listed_node(AREA.into(), row).unwrap(), made.key);
+        assert_eq!(ledger.writable_node_key(AREA.into(), node(2)).unwrap().unwrap().key, made.key);
+        // A folder whose top was not seen here gets none, as with any new item.
+        assert!(unlisted_at(1).unheld_node_key(AREA.into(), node(2), node(ROOT), 1, 4).is_err());
+    }
+
+    #[test]
     fn a_family_folder_takes_writes_only_once_its_committed_top_level_is_seen() {
         let ledger = AreaLedger::new();
         ledger.commit(chain(vec![vec![Row::Key(1)]])).unwrap();
@@ -3798,6 +3937,7 @@ pub(crate) mod tests {
         assert_eq!(ledger.writable_node_key(AREA.into(), node(2)).unwrap().unwrap().key, folder.key);
         // Nothing in Drive wraps a key straight under the area key, nor walks the top level.
         assert_eq!(message(ledger.new_node_key(AREA.into(), node(3), AREA.into(), 1, 1)), AREA_ROOT);
+        assert_eq!(message(ledger.unheld_node_key(AREA.into(), node(3), AREA.into(), 1, 1)), AREA_ROOT);
         let rotating = RotatingNodeKey {
             node_id: node(ROOT),
             parent_id: AREA.into(),

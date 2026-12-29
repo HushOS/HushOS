@@ -92,11 +92,13 @@ pub(crate) const REPORT_3: usize = hybrid_seal(&ML_KEM_1024, KEY_BYTES + DIGEST_
 /// A link that lets people add files (drive/add_files.rs): its public keys, and what is sealed of it and
 /// for it. A sent file's details have no one length.
 pub(crate) const ADD_FILES_PUBLIC_KEYS: usize = X25519_BYTES + ML_KEM_1024.public_key;
-pub(crate) const ADD_FILES_BOX: usize = sealed(KEY_BYTES + ADD_FILES_PUBLIC_KEYS);
+pub(crate) const ADD_FILES_BOX: usize = sealed(KEY_BYTES + ADD_FILES_PUBLIC_KEYS + KEY_BYTES);
 /// A title before it is sealed: its length, and four bytes for each of its hundred characters.
 pub(crate) const SHORT_TEXT_BODY: usize = 2 + 4 * 100;
 pub(crate) const ADD_FILES_TITLE: usize = sealed(SHORT_TEXT_BODY);
-pub(crate) const ADD_FILES_MAKER_RECORD: usize = sealed(4 * KEY_BYTES);
+pub(crate) const ADD_FILES_MAKER_RECORD: usize = sealed(5 * KEY_BYTES);
+/// One from before there were pins: only of a link that has ended, while files wait for it.
+pub(crate) const ADD_FILES_MAKER_RECORD_BEFORE: usize = sealed(4 * KEY_BYTES);
 #[cfg(test)]
 pub(crate) const ADD_FILES_DROP_KEY: usize = hybrid_seal(&ML_KEM_1024, KEY_BYTES + DIGEST_BYTES, 0);
 
@@ -211,6 +213,7 @@ mod tests {
                     "box": ADD_FILES_BOX,
                     "title": ADD_FILES_TITLE,
                     "makerRecord": ADD_FILES_MAKER_RECORD,
+                    "makerRecordBefore": ADD_FILES_MAKER_RECORD_BEFORE,
                     "dropKey": ADD_FILES_DROP_KEY,
                 },
                 "linkWriter": {

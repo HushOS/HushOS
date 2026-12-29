@@ -89,9 +89,10 @@ extension Vault {
     /*
      * A new node's key and its envelope under `parent`: in a family folder made and wrapped by the
      * ledger, never under a parent key it doesn't hold rooted at the folder's write version; in
-     * any other drive under the parent's key as this process opened it.
+     * any other drive under the parent's key as this process opened it. Not `held`: the ledger keeps nothing of it, for an id
+     * another device may have used, whose own key it would replace.
      */
-    func newKey(_ id: String, under parent: Opened, keyEpoch: UInt64, family: Bool) async throws -> (key: Data, envelope: Data) {
+    func newKey(_ id: String, under parent: Opened, keyEpoch: UInt64, family: Bool, held: Bool = true) async throws -> (key: Data, envelope: Data) {
         let workspaceId = parent.node.workspaceId
         if family {
             // Never under a key a walk's batch holds pending (the core wraps under a pending key first): waits for the batch's
@@ -99,8 +100,8 @@ extension Vault {
             return try await FamilyLocks.keys.holding(workspaceId) {
                 // The choke point every new family node passes: never a key made under an acceptance whose guard is owed.
                 try await requireGuardKept(workspaceId)
-                let made = try areaLedger.newNodeKey(workspaceId: workspaceId, nodeId: id, parentId: parent.id, parentKeyEpoch: parent.node.keyEpoch,
-                                                     keyEpoch: keyEpoch)
+                let make = held ? areaLedger.newNodeKey : areaLedger.unheldNodeKey
+                let made = try make(workspaceId, id, parent.id, parent.node.keyEpoch, keyEpoch)
                 return (made.key, made.keyEnvelope)
             }
         }

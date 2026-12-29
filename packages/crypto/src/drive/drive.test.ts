@@ -924,6 +924,9 @@ describe('workspace documents', () => {
         envelope[envelope.length - 1]! ^= 1;
         await expect(openDocument(envelope, key, ctx)).rejects.toThrow('could not be opened');
         await expect(openDocument(envelope.subarray(0, 30), key, ctx)).rejects.toThrow('damaged');
+        // Larger than any could be copied: refused by its length alone.
+        const huge = { length: 2 ** 50 } as Uint8Array;
+        await expect(openDocument(huge, key, ctx)).rejects.toThrow('envelope is damaged');
     });
 });
 

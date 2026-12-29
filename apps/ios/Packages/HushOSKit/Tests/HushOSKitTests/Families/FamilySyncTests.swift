@@ -1628,6 +1628,8 @@ struct FamilyFixture {
      * parameter crashed an unrelated test.
      */
     @TaskLocal static var naming: String?
+    /* The member of a family made inside `FamilyFixture.$joining.withValue`: somebody who is in another one too. */
+    @TaskLocal static var joining: FamilyPerson?
 
     /* Every area key roster 1 names: the family folder's, and any other workspace a test has it name. */
     private static func areaKeys(_ workspaceId: String, _ areaKey: Data, _ rootKey: Data, also others: [String]) throws -> [AreaKey] {
@@ -1637,7 +1639,7 @@ struct FamilyFixture {
 
     init(namingPersonal: Bool = false) throws {
         creator = try FamilyPerson()
-        member = try FamilyPerson()
+        member = try Self.joining ?? FamilyPerson()
         groupId = try newId(kind: .group, scopeId: creator.userId).id
         groupSeed = groupSeedCreate()
         let area = try newId(kind: .workspace, scopeId: groupId)
@@ -2216,7 +2218,24 @@ final class FamilyServer: @unchecked Sendable {
     /* A server that keeps what moves and renames replace (KeptFamilyTests): asked before every other Drive route. */
     var keptRoute: ((_ method: String, _ rest: [String], _ sent: [String: Any], _ query: [URLQueryItem]) -> (Int, Any)?)?
 
+    /* Another family of the same member, on the same server: what names it, its folder or anything in it is answered there. */
+    var beside: FamilyServer?
+
     func answer(_ request: URLRequest, body: Data?) -> (Int, Any) {
+        guard let beside, let path = request.url?.path else { return ownAnswer(request, body: body) }
+        if path == "/api/drive/spaces" {
+            let (mine, others) = (ownAnswer(request, body: body), beside.ownAnswer(request, body: body))
+            guard var spaces = mine.1 as? [String: Any], let own = spaces["spaces"] as? [[String: Any]], let more = (others.1 as? [String: Any])?["spaces"] as? [[String: Any]] else { return mine }
+            spaces["spaces"] = own + more.filter { ($0["space"] as? [String: Any])?["groupId"] as? String == beside.family.groupId }
+            return (mine.0, spaces)
+        }
+        let its = path.split(separator: "/").contains { part in
+            [beside.family.groupId, beside.family.workspaceId].contains(String(part)) || beside.lock.withLock { beside.tree[String(part)] != nil }
+        }
+        return (its ? beside : self).ownAnswer(request, body: body)
+    }
+
+    private func ownAnswer(_ request: URLRequest, body: Data?) -> (Int, Any) {
         let path = request.url?.path ?? ""
         let method = request.httpMethod ?? "GET"
         let sent = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
