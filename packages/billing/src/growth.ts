@@ -363,7 +363,7 @@ function validate(input: AffiliateInput) {
  * so a code that the provider refuses (already taken there) never becomes an
  * affiliate that cannot be applied at checkout.
  */
-export async function createAffiliate(input: AffiliateInput) {
+export async function createAffiliate(input: AffiliateInput, by?: growthRepository.ChangedBy) {
     const { name, slug, code, durationMonths } = validate(input);
     // Before the provider: a refused handle must not leave a discount behind at Polar.
     await assertHandleFree(slug, undefined, 'slug');
@@ -376,18 +376,21 @@ export async function createAffiliate(input: AffiliateInput) {
         duration: input.duration,
         durationMonths,
     });
-    const row = await growthRepository.createAffiliate({
-        name,
-        slug,
-        code,
-        percentOff: input.percentOff,
-        duration: input.duration,
-        durationMonths,
-        commissionBps: input.commissionBps,
-        ...account,
-        notes: input.notes?.trim() || null,
-        providerDiscountId,
-    });
+    const row = await growthRepository.createAffiliate(
+        {
+            name,
+            slug,
+            code,
+            percentOff: input.percentOff,
+            duration: input.duration,
+            durationMonths,
+            commissionBps: input.commissionBps,
+            ...account,
+            notes: input.notes?.trim() || null,
+            providerDiscountId,
+        },
+        by,
+    );
     return view(row);
 }
 
@@ -439,13 +442,17 @@ const TERMS = [
 export async function updateAffiliate(
     id: string,
     patch: Partial<AffiliateInput> & { active?: boolean },
+    by?: growthRepository.ChangedBy,
 ) {
     // Pause, unlink and notes name no term: they write their own columns only, outside
     // the lock, and cannot put back terms a save changed while they ran.
     if (!TERMS.some((key) => patch[key] !== undefined)) {
         if (!(await growthRepository.getAffiliate(id)))
             throw new BillingError('That affiliate does not exist.', 404);
-        return view(await growthRepository.updateAffiliate(id, await otherChanges(patch)));
+        const changes = await otherChanges(patch);
+        return view(
+            await busyRefused(growthRepository.updateAffiliate(id, changes, undefined, by)),
+        );
     }
     // A change of terms holds the affiliate's lock from its read to its write, so the
     // provider and the row end on the same terms whichever of two saves came first.
@@ -497,6 +504,7 @@ export async function updateAffiliate(
                 ...(await otherChanges(patch, tx)),
             },
             tx,
+            by,
         );
     });
     return view(row);
@@ -510,8 +518,12 @@ async function underAffiliateLock<T>(
     id: string,
     run: Parameters<typeof growthRepository.withAffiliateLock<T>>[1],
 ) {
+    return busyRefused(growthRepository.withAffiliateLock(id, run));
+}
+
+async function busyRefused<T>(change: Promise<T>) {
     try {
-        return await growthRepository.withAffiliateLock(id, run);
+        return await change;
     } catch (error) {
         if (error instanceof growthRepository.AffiliateBusyError)
             throw new BillingError('This affiliate is being changed. Try again in a moment.', 409, {
@@ -539,7 +551,7 @@ async function otherChanges(
  * applying at checkout even if the row outlives it, then the row, with the
  * attributions and the ledger of what was paid. Commission still owed blocks it.
  */
-export async function deleteAffiliate(id: string) {
+export async function deleteAffiliate(id: string, by?: growthRepository.ChangedBy) {
     // Under the affiliate's lock: a removal never interleaves with a change of terms.
     return underAffiliateLock(id, async (tx) => {
         // Locked before anything owed is counted: an earning recorded while Polar deletes the
@@ -554,7 +566,7 @@ export async function deleteAffiliate(id: string) {
                 409,
             );
         if (row.providerDiscountId) await deleteProviderDiscount(row.providerDiscountId);
-        await growthRepository.deleteAffiliate(id, tx);
+        await growthRepository.deleteAffiliate(id, tx, by);
         return { deleted: true as const };
     });
 }

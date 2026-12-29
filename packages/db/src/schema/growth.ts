@@ -3,11 +3,15 @@ import {
     bigint,
     boolean,
     check,
+    foreignKey,
     index,
     integer,
+    jsonb,
     pgTable,
     text,
     timestamp,
+    unique,
+    uniqueIndex,
     uuid,
 } from 'drizzle-orm/pg-core';
 import { users } from './auth';
@@ -24,7 +28,9 @@ import { storageEntitlements } from './storage';
  * landing page, a coupon code that is also a discount at the payment
  * provider, and a commission on what the people they bring in pay. Earnings
  * are recorded per paid order; paying them out happens outside the system,
- * and an operator marks them paid.
+ * and an operator marks them paid. An affiliate can have others below them, two
+ * levels down at most: a sale then pays everyone above the seller out of the
+ * same commission, never on top of it.
  */
 
 export const referralCodes = pgTable('referral_codes', {
@@ -56,10 +62,31 @@ export const affiliates = pgTable(
         durationMonths: integer('duration_months'),
         // Commission on the net amount of every paid order the affiliate brought in.
         commissionBps: integer('commission_bps').notNull(),
-        // The provider's discount, applied to checkouts started with this code.
+        // The provider's discount, applied to checkouts started with this code. It stays when the
+        // place ends: renewals of customers who only typed the code name the affiliate by it alone.
         providerDiscountId: text('provider_discount_id'),
         active: boolean().notNull().default(true),
         notes: text(),
+        /*
+         * The place in the tree: who brought this one in, and how deep it is. `top_id` is the
+         * enrolled affiliate everyone in the tree is under, null for that one itself. What the
+         * two generated columns are for is the foreign key below: a parent is in the same tree and
+         * exactly one level up, so no circle and no fourth level can be written.
+         */
+        parentId: uuid('parent_id'),
+        topId: uuid('top_id'),
+        level: integer().notNull().default(1),
+        parentLevel: integer('parent_level').generatedAlwaysAs(sql`level - 1`),
+        treeId: uuid('tree_id').generatedAlwaysAs(sql`coalesce(top_id, id)`),
+        // Whether they may bring in affiliates of their own; an operator turns it on.
+        mayBringIn: boolean('may_bring_in').notNull().default(false),
+        /*
+         * Removed by whoever is above, or gone by themselves: their page and code stop, and what
+         * customers they already brought go on paying still earns them their commission, unless an
+         * operator ended that too (`earning_ended_at`, for orders paid after it).
+         */
+        endedAt: timestamp('ended_at', { withTimezone: true }),
+        earningEndedAt: timestamp('earning_ended_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
         updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
     },
@@ -67,6 +94,89 @@ export const affiliates = pgTable(
         check(
             'affiliates_valid',
             sql`${table.percentOff} between 1 and 100 and ${table.commissionBps} between 0 and 10000 and (${table.duration} <> 'repeating' or ${table.durationMonths} between 1 and 36)`,
+        ),
+        unique('affiliates_place_key').on(table.id, table.level, table.treeId),
+        foreignKey({
+            name: 'affiliates_parent_fk',
+            columns: [table.parentId, table.parentLevel, table.treeId],
+            foreignColumns: [table.id, table.level, table.treeId],
+        }),
+        index('affiliates_parent_idx').on(table.parentId),
+        // One person, one place in a tree: nobody is below themselves.
+        uniqueIndex('affiliates_person_idx')
+            .on(table.treeId, table.userId)
+            .where(sql`${table.userId} is not null and ${table.endedAt} is null`),
+        check(
+            'affiliates_place_valid',
+            sql`${table.level} between 1 and 3 and (${table.level} = 1) = (${table.parentId} is null) and (${table.level} = 1) = (${table.topId} is null) and (${table.level} < 3 or not ${table.mayBringIn}) and (${table.earningEndedAt} is null or ${table.endedAt} is not null)`,
+        ),
+    ],
+);
+
+/*
+ * A discount an affiliate had before the one they have now. Subscriptions sold with it renew under
+ * its id, and customers who only typed the code are tied to the affiliate by nothing else.
+ */
+export const affiliatePastDiscounts = pgTable(
+    'affiliate_past_discounts',
+    {
+        providerDiscountId: text('provider_discount_id').primaryKey(),
+        affiliateId: uuid('affiliate_id')
+            .notNull()
+            .references(() => affiliates.id, { onDelete: 'cascade' }),
+        replacedAt: timestamp('replaced_at', { withTimezone: true }).defaultNow().notNull(),
+    },
+    (table) => [index('affiliate_past_discounts_affiliate_idx').on(table.affiliateId)],
+);
+
+export const AFFILIATE_CHANGES = [
+    'added',
+    'rate',
+    'code',
+    'place',
+    'may-bring-in',
+    'active',
+    'ended',
+    'earning-ended',
+    'removed',
+] as const;
+export type AffiliateChangeKind = (typeof AFFILIATE_CHANGES)[number];
+/* One thing as it was, or as it became; only the field its kind is about. */
+export type AffiliateChangeValue = {
+    bps?: number;
+    code?: string;
+    parentId?: string | null;
+    on?: boolean;
+};
+
+/*
+ * Who changed what about an affiliate, and when: rates, codes, places. It outlives the affiliate,
+ * so no foreign key to them. An order paid before a change and reported after it is split as these
+ * rows say it stood then.
+ */
+export const affiliateChanges = pgTable(
+    'affiliate_changes',
+    {
+        id: bigint({ mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+        affiliateId: uuid('affiliate_id').notNull(),
+        affiliateName: text('affiliate_name').notNull(),
+        what: text().notNull().$type<AffiliateChangeKind>(),
+        before: jsonb().$type<AffiliateChangeValue>(),
+        after: jsonb().$type<AffiliateChangeValue>(),
+        // `system`: an account's deletion.
+        actorRole: text('actor_role').notNull().$type<'operator' | 'above' | 'self' | 'system'>(),
+        actorUserId: uuid('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+        // The clock, not the transaction's start: changes to one tree wait for each other.
+        at: timestamp({ withTimezone: true })
+            .notNull()
+            .default(sql`clock_timestamp()`),
+    },
+    (table) => [
+        index('affiliate_changes_affiliate_idx').on(table.affiliateId, table.what, table.at),
+        index('affiliate_changes_actor_idx').on(table.actorUserId),
+        check(
+            'affiliate_changes_valid',
+            sql`${table.what} in (${sql.raw(AFFILIATE_CHANGES.map((what) => `'${what}'`).join(', '))}) and ${table.actorRole} in ('operator', 'above', 'self', 'system')`,
         ),
     ],
 );
@@ -127,7 +237,11 @@ export const referralRewards = pgTable(
     ],
 );
 
-// Commission owed for one paid order. The order id keeps a replayed webhook from paying twice.
+/*
+ * Commission owed for one paid order: a row for the seller (`depth` 0), and one for each affiliate
+ * above them, whose parts add up to the top one's commission. One row an order and depth, and
+ * recordEarning writes an order's rows together or not at all, so a replayed webhook pays nothing.
+ */
 export const affiliateEarnings = pgTable(
     'affiliate_earnings',
     {
@@ -135,12 +249,18 @@ export const affiliateEarnings = pgTable(
         affiliateId: uuid('affiliate_id')
             .notNull()
             .references(() => affiliates.id, { onDelete: 'cascade' }),
-        orderId: text('order_id').notNull().unique(),
+        orderId: text('order_id').notNull(),
+        depth: integer().notNull().default(0),
         userId: uuid('user_id').references(() => users.id, { onDelete: 'set null' }),
         currency: text().notNull(),
         // Minor units, as the provider reports them.
         netAmount: integer('net_amount').notNull(),
+        // This affiliate's own part, and the rate they had when the order was paid.
         commissionAmount: integer('commission_amount').notNull(),
+        rateBps: integer('rate_bps'),
+        // When the customer paid the order, as the provider says: its refund window starts there.
+        orderPaidAt: timestamp('order_paid_at', { withTimezone: true }).defaultNow().notNull(),
+        // When this commission was paid out.
         paidAt: timestamp('paid_at', { withTimezone: true }),
         /*
          * Its order was refunded whole after this commission was paid out (a second family plan,
@@ -150,7 +270,14 @@ export const affiliateEarnings = pgTable(
         orderRefundedAt: timestamp('order_refunded_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     },
-    (table) => [index('affiliate_earnings_affiliate_idx').on(table.affiliateId)],
+    (table) => [
+        index('affiliate_earnings_affiliate_idx').on(table.affiliateId),
+        unique('affiliate_earnings_order_key').on(table.orderId, table.depth),
+        check(
+            'affiliate_earnings_part',
+            sql`${table.depth} between 0 and 2 and ${table.commissionAmount} >= 0`,
+        ),
+    ],
 );
 
 /*

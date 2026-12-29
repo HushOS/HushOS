@@ -1660,8 +1660,8 @@ async function grantKeptRewards(userId: string) {
         const page = await polar().orders.list({ subscription_id: subscriptionId, limit: 100 });
         for (const row of kept.filter((candidate) => candidate.subscriptionId === subscriptionId)) {
             const order = page.items.find((candidate) => candidate.id === row.orderId);
-            if (order && family) await grantFamilyOrderRewards(family.groupId, order);
-            else if (order) await grantOrderRewards(userId, order);
+            if (order && family) await grantFamilyOrderRewards(family.groupId, order, row.notedAt);
+            else if (order) await grantOrderRewards(userId, order, row.notedAt);
             // Granted, or an order Polar no longer lists (nothing to grant on): done.
             await billingRepository.settleKeptPayment(row.orderId);
         }

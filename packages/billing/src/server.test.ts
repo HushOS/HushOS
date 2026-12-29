@@ -2688,6 +2688,21 @@ describe('affiliates', () => {
             commissionBps: 2000,
         });
 
+    const broughtInBy = (parentId: string) =>
+        growthRepository.createAffiliate({
+            name: 'Seller',
+            slug: 'seller',
+            code: 'SELLER',
+            percentOff: 25,
+            duration: 'forever',
+            durationMonths: null,
+            commissionBps: 1500,
+            userId: null,
+            notes: null,
+            providerDiscountId: 'disc_seller',
+            parentId,
+        });
+
     test('enrolling a creator registers the discount at Polar first, as a percentage', async () => {
         const affiliate = await creator();
         expect(polar.discounts).toEqual([
@@ -3043,7 +3058,6 @@ describe('affiliates', () => {
             userId: buyer.userId,
             currency: 'usd',
             netAmount: 1000,
-            commissionBps: 2000,
         });
         await growthRepository.recordEarning({
             affiliateId: second.id,
@@ -3051,7 +3065,6 @@ describe('affiliates', () => {
             userId: buyer.userId,
             currency: 'eur',
             netAmount: 500,
-            commissionBps: 1000,
         });
         // The second is still pending: reading the page links it, into the same list.
         const read = await growth.getReferralSummary(fan.userId);
@@ -3218,6 +3231,117 @@ describe('affiliates', () => {
         }
         expect(await growth.listAffiliates()).toEqual([]);
     }, 60_000);
+
+    test('a sale pays everyone above the seller, by the rates of when Polar says it was paid, however late it is delivered', async () => {
+        const top = await creator();
+        const seller = await broughtInBy(top.id);
+        const [personal, family] = await Promise.all([createTestAccount(), createTestAccount()]);
+        for (const fan of [personal, family])
+            await growth.attributeNewAccount(fan.userId, 'seller');
+        const { groupId } = await createTestFamily({ organizerId: family.userId, pooled: true });
+        const paidAt = new Date().toISOString();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        await growth.updateAffiliate(top.id, { commissionBps: 500 });
+        const deliver = async (id: string, customer: string, timestamp?: string) => {
+            const paid = await signedWebhook({
+                type: 'order.paid',
+                timestamp,
+                data: {
+                    id,
+                    discount_id: null,
+                    net_amount: 1000,
+                    currency: 'usd',
+                    billing_reason: 'subscription_cycle',
+                    metadata: { hushos_payer: family.userId },
+                    customer: { id: `cus_${id}`, external_id: customer },
+                },
+            });
+            expect((await billing.handleWebhook(paid)).status).toBe(200);
+            const { rows } = await rawSql(
+                `select affiliate_id, commission_amount from affiliate_earnings where order_id = '${id}' order by depth`,
+            );
+            return rows;
+        };
+        const then = [
+            { affiliate_id: seller.id, commission_amount: 150 },
+            { affiliate_id: top.id, commission_amount: 50 },
+        ];
+        expect(await deliver('order_mine', personal.userId, paidAt)).toEqual(then);
+        expect(await deliver('order_family', `group:${groupId}`, paidAt)).toEqual(then);
+        // The day Polar says, which the refund window counts from; not the day it got here.
+        const { rows: days } = await rawSql(
+            `select distinct order_paid_at from affiliate_earnings`,
+        );
+        expect(days.map((day) => new Date(day.order_paid_at))).toEqual([new Date(paidAt)]);
+        const now = [
+            { affiliate_id: seller.id, commission_amount: 50 },
+            { affiliate_id: top.id, commission_amount: 0 },
+        ];
+        expect(await deliver('order_now', personal.userId, new Date().toISOString())).toEqual(now);
+        // A time it can't read counts as now.
+        expect(await deliver('order_odd', personal.userId, 'soon')).toEqual(now);
+    });
+
+    test('renewals of a customer who only typed a code go on paying after the code changed, after a new discount for it, and after a removal', async () => {
+        const top = await creator();
+        const seller = await broughtInBy(top.id);
+        // Signed up through nobody: the discount on the order is all that says whose customer it is.
+        const customer = await createTestAccount();
+        let orders = 0;
+        const renewal = async (discount: string) => {
+            const id = `order_renewal_${(orders += 1)}`;
+            const paid = await signedWebhook({
+                type: 'order.paid',
+                timestamp: new Date().toISOString(),
+                data: {
+                    id,
+                    discount_id: discount,
+                    net_amount: 1000,
+                    currency: 'usd',
+                    billing_reason: 'subscription_cycle',
+                    customer: { id: 'cus_typed', external_id: customer.userId },
+                },
+            });
+            expect((await billing.handleWebhook(paid)).status).toBe(200);
+            const { rows } = await rawSql(
+                `select affiliate_id, commission_amount from affiliate_earnings where order_id = '${id}' order by depth`,
+            );
+            return rows.map((row) => [row.affiliate_id, row.commission_amount]);
+        };
+        const both = [
+            [seller.id, 150],
+            [top.id, 50],
+        ];
+        await growth.updateAffiliate(top.id, { code: 'RENAMED' });
+        expect(await renewal('disc_creator25')).toEqual([[top.id, 200]]);
+
+        for (const providerDiscountId of ['disc_second', 'disc_third'])
+            await growthRepository.updateAffiliate(seller.id, { providerDiscountId });
+        const every = ['disc_seller', 'disc_second', 'disc_third'];
+        for (const discount of every) expect(await renewal(discount)).toEqual(both);
+
+        const above = { role: 'above', userId: null } as const;
+        await growthRepository.endAffiliate(seller.id, above);
+        for (const discount of every) expect(await renewal(discount)).toEqual(both);
+        // Where an operator ended their earning too, whoever is above still has their own part.
+        await growthRepository.endAffiliate(seller.id, above, { stopEarning: true });
+        for (const discount of every) expect(await renewal(discount)).toEqual([[top.id, 50]]);
+        expect(await renewal('disc_nobody')).toEqual([]);
+    });
+
+    test('a checkout carries the code of somebody brought in only while it works', async () => {
+        const top = await creator();
+        const seller = await broughtInBy(top.id);
+        const fan = await createTestAccount();
+        await growth.attributeNewAccount(fan.userId, 'seller');
+        expect(await billing.discountFor(fan.userId)).toBe('disc_seller');
+        await growth.updateAffiliate(top.id, { active: false });
+        expect(await billing.discountFor(fan.userId)).toBeNull();
+        await growth.updateAffiliate(top.id, { active: true });
+        await growthRepository.endAffiliate(seller.id, { role: 'above', userId: null });
+        expect(await billing.discountFor(fan.userId)).toBeNull();
+        expect(await growth.getOfferLanding('seller', '192.0.2.1')).toBeNull();
+    });
 
     test('an order paid while a removal waits on Polar is never deleted with it: it is logged to pay by hand', async () => {
         const affiliate = await creator();
@@ -3388,7 +3512,6 @@ describe('affiliates', () => {
             userId: fan.userId,
             currency: 'usd',
             netAmount: 1000,
-            commissionBps: 2000,
         });
         await expect(growth.deleteAffiliate(affiliate.id)).rejects.toThrow(/still owed/);
         expect(polar.discounts).toHaveLength(1);
@@ -3569,11 +3692,19 @@ describe('affiliates', () => {
         expect((await growth.listAffiliates())[0]!.stats.orders).toBe(0);
         expect((await billingRepository.getPlanRefund('order_a'))?.rewardsPending).toBe(true);
         // The daily reconcile finds it and a later run grants it, once.
+        await rawSql(
+            `update personal_plan_refunds set created_at = '2026-12-01T10:00:00Z' where order_id = 'order_a'`,
+        );
         const before = endingJobs.length;
         await billing.reconcilePlanEndings();
         await runQueued(before);
         await runQueued(before);
         expect((await growth.listAffiliates())[0]!.stats.orders).toBe(1);
+        // As paid when the payment was heard of, not when this run got to it.
+        const { rows: earned } = await rawSql(`select order_paid_at from affiliate_earnings`);
+        expect(earned.map((row) => new Date(row.order_paid_at))).toEqual([
+            new Date('2026-12-01T10:00:00Z'),
+        ]);
         expect((await billingRepository.getPlanRefund('order_a'))?.rewardsPending).toBe(false);
         expect(refundsMade()).toEqual([]);
     });
@@ -8576,7 +8707,6 @@ describe('one plan per family', () => {
             userId: null,
             currency: 'usd',
             netAmount: 999,
-            commissionBps: 2000,
         });
         expect((await growth.listAffiliates())[0]!.stats.orders).toBe(1);
         await quietly(() => billing.reconcileGroup(groupId));
@@ -8685,9 +8815,8 @@ describe('one plan per family', () => {
                 userId: null,
                 currency: 'usd',
                 netAmount: 999,
-                commissionBps: 2000,
             }),
-        ).toBeNull();
+        ).toEqual([]);
         expect((await growth.listAffiliates())[0]!.stats.orders).toBe(0);
         await quietly(() => runQueued(0));
         expect(refundsMade()).toEqual([['order_newer', 999]]);
@@ -9253,7 +9382,6 @@ describe('one plan per family', () => {
             userId: null,
             currency: 'usd',
             netAmount: 999,
-            commissionBps: 2000,
         });
         await rawSql(
             `update affiliate_earnings set paid_at = now() where order_id = 'order_newer'`,

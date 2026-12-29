@@ -27,6 +27,7 @@ import { SIZES } from '@hushos/crypto/sizes';
 import { db } from './client';
 import { isUpgradeLink } from './upgraded';
 import { departAllForDeletion, endTakeoversOf } from './groups';
+import { endAffiliatesOf } from './growth';
 import { dropEndedTakeovers, takesOverIn } from './takeovers';
 import { uuids } from './kept';
 import { ownStorage, poolName, storageFigures } from './pool';
@@ -1304,6 +1305,7 @@ async function deleteAccountRow(tx: Tx, user: { id: string; normalizedEmail: str
         .delete(accountEnrollments)
         .where(eq(accountEnrollments.normalizedEmail, user.normalizedEmail));
     await forgetInviter(tx, user.id);
+    await endAffiliatesOf(tx, user.id);
     await forgetUploader(tx, user.id);
     await keepSealer(tx, user.id);
     await tx.delete(users).where(eq(users.id, user.id));

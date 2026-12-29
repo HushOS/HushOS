@@ -403,7 +403,7 @@ export async function startCheckout(
  */
 export async function discountFor(userId: string, productId?: string) {
     const affiliate = await growthRepository.findAffiliateForCustomer(userId);
-    if (affiliate?.active && affiliate.providerDiscountId) return affiliate.providerDiscountId;
+    if (affiliate?.live && affiliate.providerDiscountId) return affiliate.providerDiscountId;
     const code = await growthRepository.pendingReferralCode(userId);
     if (!code) return null;
     const resolved = await growthRepository.resolveCode(code);
@@ -641,8 +641,9 @@ export async function deleteProviderDiscount(id: string) {
 export async function grantOrderRewards(
     userId: string,
     order: Parameters<typeof recordAffiliateEarning>[0],
+    paidAt: Date,
 ) {
-    await recordAffiliateEarning({ ...order, customer: { external_id: userId } });
+    await recordAffiliateEarning({ ...order, customer: { external_id: userId } }, paidAt);
     await rewardPaidReferral(userId);
 }
 
@@ -659,13 +660,17 @@ export async function grantFamilyOrderRewards(
     order: Parameters<typeof recordAffiliateEarning>[0] & {
         metadata?: Record<string, unknown> | null;
     },
+    paidAt: Date | null = null,
 ) {
     const recorded = order.metadata?.hushos_payer;
     const payer =
         typeof recorded === 'string' && USER_ID_PATTERN.test(recorded)
             ? recorded
             : ((await billingRepository.getGroupCustomer(groupId))?.payerUserId ?? null);
-    await recordAffiliateEarning({ ...order, customer: payer ? { external_id: payer } : null });
+    await recordAffiliateEarning(
+        { ...order, customer: payer ? { external_id: payer } : null },
+        paidAt,
+    );
     if (payer) await rewardPaidReferral(payer);
 }
 
@@ -682,15 +687,19 @@ async function rewardPaidReferral(userId: string) {
 
 /*
  * Commission for a paid order: to the affiliate whose discount the order used,
- * else the one the customer signed up through. Recorded once per order.
+ * else the one the customer signed up through, and to whoever is above them.
+ * Recorded once per order, as it stood at `paidAt`: when Polar says it was paid.
  */
-async function recordAffiliateEarning(order: {
-    id: string;
-    discount_id?: string | null;
-    net_amount?: number;
-    currency?: string;
-    customer?: { external_id?: string | null } | null;
-}) {
+async function recordAffiliateEarning(
+    order: {
+        id: string;
+        discount_id?: string | null;
+        net_amount?: number;
+        currency?: string;
+        customer?: { external_id?: string | null } | null;
+    },
+    paidAt: Date | null = null,
+) {
     const externalId = order.customer?.external_id ?? null;
     const userId = externalId && USER_ID_PATTERN.test(externalId) ? externalId : null;
     const affiliate =
@@ -705,7 +714,7 @@ async function recordAffiliateEarning(order: {
             userId,
             currency: order.currency,
             netAmount: order.net_amount,
-            commissionBps: affiliate.commissionBps,
+            paidAt,
         });
     } catch (error) {
         // The affiliate was removed while this order was on its way: its earning has nowhere
@@ -981,6 +990,12 @@ function subscriptionOf(event: webhooks.WebhookPayload) {
     return typeof id === 'string' && id.length > 0 && id.length <= 100 ? id : undefined;
 }
 
+/* When Polar says it happened: the same on a delivery made again days later. Null when it says nothing readable. */
+function paidAtOf(event: webhooks.WebhookPayload) {
+    const at = new Date((event as { timestamp?: string }).timestamp ?? '');
+    return Number.isNaN(at.getTime()) ? null : at;
+}
+
 /* Whom a delivery concerns: a person (their user id) or a group (`group:<groupId>`). */
 function ownerOf(event: webhooks.WebhookPayload) {
     const data = event.data as {
@@ -1053,9 +1068,10 @@ export async function handleWebhook(request: Request): Promise<Response> {
             );
             if (!refunded) {
                 const order = event.data as Parameters<typeof recordAffiliateEarning>[0];
-                if (owner?.kind === 'group') await grantFamilyOrderRewards(owner.id, order);
+                const paidAt = paidAtOf(event);
+                if (owner?.kind === 'group') await grantFamilyOrderRewards(owner.id, order, paidAt);
                 else {
-                    await recordAffiliateEarning(order);
+                    await recordAffiliateEarning(order, paidAt);
                     if (userId) await rewardPaidReferral(userId);
                 }
             }

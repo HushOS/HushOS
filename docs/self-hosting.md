@@ -833,6 +833,7 @@ A creator whose HushOS account is linked sees their code and earnings on their o
 
 - The operator links the account by email.
 - An email with no account yet is kept, and linked once an account signs up with it.
+- An order whose customer signed up through nobody is matched by its discount. HushOS keeps the id of every discount an affiliate has had (`affiliate_past_discounts` holds the earlier ones), so renewals go on earning after they get another.
 - Without billing, affiliates can still be enrolled and attributed, but no discount exists to apply.
 
 If an affiliate is removed while one of their orders is being paid, that order's commission can't be recorded:
@@ -2262,6 +2263,14 @@ From a deployment that still runs a separate API service:
 - `--remove-orphans` removes the old service container while preserving database volumes.
 - Remove unused `WEB_ORIGIN`, `VITE_API_URL`, and `API_INTERNAL_URL` settings.
 - Deploy matching versions of the web, worker, and migration images.
+
+### Commissions while upgrading
+
+From a version older than 1.17.0, with billing on and affiliates enrolled:
+
+- Between the database migration and the start of the new web container, the old one can't record a commission. It answers Polar's `order.paid` webhook with an error.
+- Polar delivers that webhook again, and the new container records it. Start the new web container soon after the migration.
+- Going back to an older version afterwards leaves commissions unrecorded until you upgrade again.
 
 ### Families on by default
 

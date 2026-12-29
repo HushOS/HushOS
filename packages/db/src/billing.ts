@@ -2457,6 +2457,8 @@ export async function listKeptPayments(userId: string) {
         .select({
             orderId: personalPlanRefunds.orderId,
             subscriptionId: personalPlanRefunds.subscriptionId,
+            // When its payment was heard of: the closest there is to when it was made.
+            notedAt: personalPlanRefunds.createdAt,
         })
         .from(personalPlanRefunds)
         .innerJoin(
