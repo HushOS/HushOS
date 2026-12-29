@@ -15,6 +15,11 @@ import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
 import android.webkit.MimeTypeMap
 import com.hushos.app.data.account.AppLock
+import com.hushos.app.data.drive.Asking
+import com.hushos.app.data.drive.ItemsSaid
+import com.hushos.app.data.drive.NobodyAnswered
+import com.hushos.app.data.drive.Silence
+import com.hushos.app.data.drive.noAnswer
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.copyKept
 import com.hushos.app.data.drive.inPlace
@@ -121,7 +126,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
                 throw refusal
             } catch (_: Exception) {
             }
-            if (old(app)) throw FileNotFoundException(com.hushos.app.data.families.GroupsApiError.NO_ANSWER)
+            if (old(app)) throw NobodyAnswered()
         }
         return app
     }
@@ -235,7 +240,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
 
     /* Errors the system can show: sign-in for a dead session, otherwise a file-not-found with the message. */
     private fun <T> guarded(reads: Boolean = false, block: () -> T): T = try {
-        block().also { if (reads) stillAllowed(it) }
+        Asking().on(block).also { if (reads) stillAllowed(it) }
     } catch (e: NotAuthenticated) {
         served.get()?.let(::refusedBy)
         dropVault(served.get())
@@ -584,10 +589,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         synchronized(lookTurn) {
             if (looked?.let { (whose, until) -> whose.get() === vault && android.os.SystemClock.elapsedRealtime() < until } == true) return
             // One not answered in time goes on, or still waits for its turn: joined, or each look would leave another behind it.
-            val asked = asking?.takeIf { (whose, pull) -> whose.get() === vault && !pull.isDone }?.second
-                ?: background.submit(java.util.concurrent.Callable { liveVault()?.pull() == true }).also { asking = java.lang.ref.WeakReference(vault) to it }
             val answered = try {
-                asked.get(REFRESH_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+                pulling(vault, since = null).answer.get(REFRESH_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
             } catch (failed: java.util.concurrent.ExecutionException) {
                 (failed.cause as? NotAuthenticated)?.let { throw it }
                 false
@@ -598,8 +601,36 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         }
     }
     private val lookTurn = Any()
-    /* The last question `look` put, and for which vault. Under `lookTurn`. */
-    private var asking: Pair<java.lang.ref.WeakReference<Vault>, java.util.concurrent.Future<Boolean>>? = null
+
+    /* One question for the drive's feed, on `background`. `began`: when it was put to the server; 0 while it waits for its turn. */
+    private inner class Pull(vault: Vault) {
+        val whose = java.lang.ref.WeakReference(vault)
+        val asking = Asking()
+        @Volatile var began = 0L
+        val answer: java.util.concurrent.Future<Boolean> = background.submit(java.util.concurrent.Callable {
+            began = ItemsSaid.now()
+            asking.on { liveVault()?.let { it.pull() && it.pulledSince > began } == true }
+        })
+    }
+
+    /* The question under way, or a new one; with `since`, none that was put before then. One waiting for its turn is joined, or each would leave another behind it. */
+    private fun pulling(vault: Vault, since: Long?): Pull = synchronized(pullTurn) {
+        lastPull?.takeIf { it.whose.get() === vault && !it.answer.isDone && (since == null || it.began.let { began -> began == 0L || began > since }) }
+            ?: Pull(vault).also { lastPull = it }
+    }
+    private val pullTurn = Any()
+    /* Under `pullTurn`. */
+    private var lastPull: Pull? = null
+
+    /*
+     * The drive's feed read to its end from now on: what a file that is here already is judged by, instead of a look that may be from
+     * before. Throws what stopped it, a refusal as much as no answer. How long that may take is the caller's to say (`read`).
+     */
+    private fun lookNow(vault: Vault) {
+        val pull = pulling(vault, since = ItemsSaid.now())
+        Asking.now?.joined(pull.asking)
+        if (!try { pull.answer.get() } catch (failed: java.util.concurrent.ExecutionException) { throw failed.cause ?: failed }) throw NobodyAnswered()
+    }
     private fun stands(vault: Vault, forMs: Long) { looked = java.lang.ref.WeakReference(vault) to android.os.SystemClock.elapsedRealtime() + forMs }
     /* The vault whose drive the server was last asked for, and until when that stands. */
     @Volatile private var looked: Pair<java.lang.ref.WeakReference<Vault>, Long>? = null
@@ -687,50 +718,131 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     }
 
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
-        while (true) guarded(reads = "r" in mode && "w" !in mode) { opened(documentId, mode) }?.let { return it }
+        val reads = "r" in mode && "w" !in mode
+        while (true) guarded(reads = reads) { if (reads) read(documentId) else opened(documentId, mode) }?.let { return it }
     }
 
-    /* Null when the app got its vault meanwhile: a read that went by that one may have settled what a save here left to be looked at. */
-    private fun opened(documentId: String, mode: String): ParcelFileDescriptor? {
+    /* What an open for reading found, before any of it is copied or fetched. */
+    private sealed interface ToRead {
+        /* The file's pending save, copied for this open. */
+        class Save(val file: File) : ToRead
+        /* The version the server gives this account now, and how it becomes a file another app can read. */
+        class Version(val file: () -> File) : ToRead
+        /* The app got its vault meanwhile: a read that went by the one before may have settled what a save here left to be looked at. */
+        data object Again : ToRead
+    }
+
+    /*
+     * A file another app reads. The server is asked first for all a download is asked for, whether or not a copy is on this phone:
+     * only the bytes come from here. Its no decides. Where it doesn't answer, a copy here opens by what this phone was last told
+     * (WithoutAnswer), and by nothing else; one that would open so is asked about for ANSWER_WAIT_MS at most, and at once by that
+     * rule while the server is known to be silent (Silence). Null to start again (ToRead.Again).
+     */
+    private fun read(documentId: String): ParcelFileDescriptor? {
+        val doc = FamilyDoc.of(documentId)
+        if (doc is FamilyDoc.Top) throw FileNotFoundException("Choose a file.")
+        doc as FamilyDoc.Node?
+        // App lock and the session, before anything is read.
+        val families = requireFamilies()
+        val vault = families.vault
+        val workspace = doc?.workspaceId ?: WithoutAnswer.drive(vault)
+        fun here() = workspace?.let { WithoutAnswer.copy(vault, it, doc?.nodeId ?: documentId, doc?.groupId) }
+        // Judged once more as it is there. Null: nothing opens by it.
+        fun withoutAnswer() = here()?.let { WithoutAnswer.file(vault, it) }?.let { ParcelFileDescriptor.open(it, ParcelFileDescriptor.MODE_READ_ONLY) }
+        val held = here() != null
+        if (held && Silence.stands(context!!)) withoutAnswer()?.let { return it }
+        val found = try {
+            val ask = { if (doc != null) familyToRead(families, doc) else driveToRead(documentId) }
+            if (held) Asking().within(answerWaitMs, asks) { try { ask() } finally { served.remove() } } else ask()
+        } catch (error: Exception) {
+            if (!noAnswer(error)) throw error.also { if (doc != null) refusedFamilyFile(families, doc) }
+            Silence.begins(context!!)
+            return withoutAnswer() ?: throw error
+        }
+        served.set(vault)
+        return when (found) {
+            is ToRead.Save -> ParcelFileDescriptor.open(found.file, ParcelFileDescriptor.MODE_READ_ONLY).also { found.file.delete() }
+            is ToRead.Version -> found.file().let { file ->
+                // Signed out or let go of while it was got ready.
+                if (vault.closed) throw com.hushos.app.data.vault.SessionEnded()
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            }
+            ToRead.Again -> null
+        }
+    }
+
+    /* The server is asked here for a file that is on this phone, apart from the thread that waits for it. */
+    private val asks = java.util.concurrent.Executors.newCachedThreadPool { task -> Thread(task, "HushOSFilesAsk").apply { isDaemon = true } }
+    /* Tests: a shorter wait. */
+    @Volatile internal var answerWaitMs = ANSWER_WAIT_MS
+
+    /* A save of it still pending (waiting, retrying, failed) is what another app last wrote: read that, never the server's older version. */
+    private fun familyToRead(families: ProviderFamilies, doc: FamilyDoc.Node): ToRead =
+        families.pendingRead(doc)?.let { ToRead.Save(it) } ?: families.asked(doc).let { allowed -> ToRead.Version { families.readable(allowed) } }
+
+    /* The server said no to a family file: Files asks for its folder again, which shows it no more. */
+    private fun refusedFamilyFile(families: ProviderFamilies, doc: FamilyDoc.Node) {
+        val folder = families.vault.parents[doc.nodeId] ?: return
+        runCatching { context!!.contentResolver.notifyChange(DocumentsContract.buildChildDocumentsUri(authority, folder), null) }
+    }
+
+    /* A file of the drive, as the server gives it now. */
+    private fun driveToRead(documentId: String): ToRead {
+        val vault = requireVault()
+        val id = FilesRoots.nodeId(documentId, vault.rootId)
+        val slot = WriteBacks.slotOf(vault.workspaceId, id)
+        // A save still to go out is read whatever became of the file, one the app hasn't heard of yet included.
+        pendingSave(vault, id, slot)?.let { return ToRead.Save(it) }
+        if (WithoutAnswer.isHere(vault, vault.workspaceId, id, null)) {
+            lookNow(vault)
+            // The pull may have been the app's by then.
+            if (replaced(vault)) return ToRead.Again
+        } else look(vault)
+        own(id, vault)
+        afterResolve?.invoke()
+        pendingSave(vault, id, slot)?.let { return ToRead.Save(it) }
+        // The drive is behind a change of this file that couldn't be read: its version may be the one before.
+        if (vault.rowsMissed.containsKey(id)) throw NobodyAnswered()
+        // A save of it landed from its job's own vault since: this vault may still hold the version before, so it is checked with
+        // the server first. Without an answer the landed bytes are read, where they are here as that version's copy and what was
+        // heard says it is the current one, or nothing is: never the version before, which an app that reads then saves would write
+        // over the landed save. The row is looked up again after the landing is read: a read that refreshed for it and cleared it
+        // meanwhile left the fresh row here, so a row taken before that is never served.
+        val landing = WriteBacks.landing(context!!, slot)
+        if (replaced(vault)) return ToRead.Again
+        val item = if (landing == null) vault.asSaved(own(id, vault)) else currentVersion(vault, id).also {
+            // The landing stays to be looked at until the vault that is asked from now on has caught up with it.
+            if (replaced(vault)) return ToRead.Again
+            WriteBacks.caughtUp(context!!, slot, landing.id, vault.ledgerGeneration)
+        }
+        // A kept file opens from the phone; anything else comes down once per version.
+        val kept = vault.keptCopy(item)
+        mayRead(vault, item, kept)
+        return ToRead.Version { cached(vault, id, item.node.currentVersion?.id, kept, item.node.workspaceId) }
+    }
+
+    /*
+     * Not of a file in the Trash, or in a folder there. And one whose bytes are here is asked about as a download of it would be: the
+     * address of that very version, the server's last word on whether this account may have it.
+     */
+    private fun mayRead(vault: Vault, item: Opened, kept: KeptFile?) {
+        var at: Opened? = item
+        repeat(MAX_TREE_DEPTH) {
+            if (at?.node?.trashedAt != null) throw FileNotFoundException("This item no longer exists.")
+            at = at?.node?.parentId?.let { vault.nodes.row(item.node.workspaceId, it) }
+        }
+        val version = item.node.currentVersion?.id ?: return
+        if (kept != null || cacheFile(item.id, version).isFile) vault.api.versionUrl(version, item.node.workspaceId)
+    }
+
+    /* A file another app writes: into an edit of its own, which becomes the file's pending save as it closes. */
+    private fun opened(documentId: String, mode: String): ParcelFileDescriptor {
         (FamilyDoc.of(documentId) as? FamilyDoc.Node)?.let { return openFamily(requireFamilies(), it, mode) }
         if (FamilyDoc.of(documentId) != null) throw FileNotFoundException("Choose a file.")
         val vault = requireVault()
         val id = FilesRoots.nodeId(documentId, vault.rootId)
-        val slot = WriteBacks.slotOf(vault.workspaceId, id)
-        // A mode that writes looks for itself, and takes no answer for none.
-        if (!mode.contains("w")) {
-            // A save still to go out is read whatever became of the file, one the app hasn't heard of yet included.
-            pendingSave(vault, id, slot)?.let { return it }
-            look(vault)
-        }
         val item = own(id, vault)
         afterResolve?.invoke()
-        if (mode.contains("r") && !mode.contains("w")) {
-            pendingSave(vault, id, slot)?.let { return it }
-            // The drive is behind a change of this file that couldn't be read: its version may be the one before.
-            if (vault.rowsMissed.containsKey(id)) throw FileNotFoundException(com.hushos.app.data.families.GroupsApiError.NO_ANSWER)
-            // A save of it landed from its job's own vault since: this vault may still hold the version before. The version is
-            // checked with the server first; without an answer, the landed bytes are read (kept as that version's read copy),
-            // or nothing is: never the version before, which an app that reads then saves would write over the landed save.
-            // The row is looked up again after the landing is read: a read that refreshed for it and cleared it meanwhile
-            // left the fresh row here, so a row taken before that is never served.
-            val landing = WriteBacks.landing(context!!, slot)
-            if (replaced(vault)) return null
-            val item = if (landing == null) vault.asSaved(own(id, vault)) else {
-                runCatching { currentVersion(vault, id) }.getOrNull()?.also {
-                    // The landing stays to be looked at until the vault that is asked from now on has caught up with it.
-                    if (replaced(vault)) return null
-                    WriteBacks.caughtUp(context!!, slot, landing.id, vault.ledgerGeneration)
-                } ?: run {
-                    val landed = landing.version?.let { cacheFile(id, it) }?.takeIf { it.isFile }
-                        ?: throw FileNotFoundException(com.hushos.app.data.families.GroupsApiError.NO_ANSWER)
-                    return ParcelFileDescriptor.open(landed, ParcelFileDescriptor.MODE_READ_ONLY)
-                }
-            }
-            // A kept file opens from the phone, network or not; anything else comes down once per version.
-            val kept = vault.keptCopy(item)
-            return ParcelFileDescriptor.open(cached(vault, id, item.node.currentVersion?.id, kept, item.node.workspaceId), ParcelFileDescriptor.MODE_READ_ONLY)
-        }
         val edit = personalEdit(vault, id, mode)
         // Opened only while the account it was made for is still here (under the wipe's lock): a mode that creates would
         // otherwise make the file again after a sign-out.
@@ -747,11 +859,11 @@ class HushOSDocumentsProvider : DocumentsProvider() {
      * A save of a file of the drive still pending (waiting, retrying, failed) is what another app last wrote: read that, never the
      * server's older version, which an app that reads then truncates would write the save away with. Null when there is none.
      */
-    private fun pendingSave(vault: Vault, id: String, slot: String): ParcelFileDescriptor? {
+    private fun pendingSave(vault: Vault, id: String, slot: String): File? {
         val pending = File(context!!.cacheDir, "files/$id/pending-${java.util.UUID.randomUUID()}")
         // Copied only while the account the read is for is still here, as every copy the cache keeps.
         val copied = com.hushos.app.data.transfers.Reservations.whileAccount(vault.ledgerGeneration) { WriteBacks.copyNewestTo(context!!, slot, pending) } ?: throw authenticationRequired()
-        return if (copied) ParcelFileDescriptor.open(pending, ParcelFileDescriptor.MODE_READ_ONLY).also { pending.delete() } else null
+        return pending.takeIf { copied }
     }
 
     /*
@@ -824,6 +936,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             if (WriteModes.keepsContents(mode)) {
                 if (forItsAccount { WriteBacks.copyNewestTo(ctx, WriteBacks.slotOf(opened.node.workspaceId, id), edit) }) return edit
                 val item = currentVersion(vault, id)
+                mayRead(vault, item, null)
                 val file = cached(vault, id, item.node.currentVersion?.id, workspaceId = item.node.workspaceId)
                 forItsAccount { file.copyTo(edit, overwrite = true) }
             }
@@ -838,23 +951,11 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     @Volatile internal var afterEditMade: (() -> Unit)? = null
 
     /*
-     * A family file: read from the family folder's copies; written into an edit of its own, queued as a new version when
-     * the other app closes it (ProviderFamilies.writeBack: the transfer queue, its ledger and its retries). One the family
+     * A family file another app writes: into an edit of its own, queued as a new version when it closes it
+     * (ProviderFamilies.writeBack: the transfer queue, its ledger and its retries). One the family
      * refuses before it is queued is deleted, as the family's plaintext never outlives the try.
      */
     private fun openFamily(families: ProviderFamilies, doc: FamilyDoc.Node, mode: String): ParcelFileDescriptor {
-        if (mode.contains("r") && !mode.contains("w")) {
-            // A save of it still pending (waiting, retrying, failed) is what another app last wrote: read that, never the
-            // server's older version.
-            try {
-                families.pendingRead(doc)?.let { pending -> return ParcelFileDescriptor.open(pending, ParcelFileDescriptor.MODE_READ_ONLY).also { pending.delete() } }
-                return ParcelFileDescriptor.open(families.readCopy(doc), ParcelFileDescriptor.MODE_READ_ONLY)
-            } catch (error: Exception) {
-                // The family can't be opened here now: a file kept on this phone opens all the same. A lost session opens nothing.
-                if (error is NotAuthenticated || error is com.hushos.app.data.vault.SessionEnded) throw error
-                return ParcelFileDescriptor.open(families.keptRead(doc) ?: throw error, ParcelFileDescriptor.MODE_READ_ONLY)
-            }
-        }
         // The folder's invalidation count before anything is checked: the edit is made, and its save kept, only while it holds.
         val epoch = families.epochOf(doc)
         val edit = families.editFor(doc, mode, epoch)
@@ -889,7 +990,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     private fun currentVersion(vault: Vault, id: String): com.hushos.app.data.vault.Opened {
         own(id, vault)
         // A newer row the phone couldn't read yet is no answer either.
-        if (!vault.pull() || vault.rowsMissed.containsKey(id)) throw FileNotFoundException(com.hushos.app.data.families.GroupsApiError.NO_ANSWER)
+        if (!vault.pull() || vault.rowsMissed.containsKey(id)) throw NobodyAnswered()
         return own(id, vault)
     }
 
@@ -975,6 +1076,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         private const val TRUST_TTL_MS = 5 * 60_000L
         private const val TRUST_RETRY_MS = 30_000L
         private const val REFRESH_WAIT_MS = 5_000L
+        /* How long the server has for a file that would open without it. The iPhone waits as long (`Offline.wait`). */
+        private const val ANSWER_WAIT_MS = 10_000L
         private const val LISTED_KEPT = 1_000
         private const val FRESH_MS = 30_000L
         private const val LOOK_AGAIN_MS = 5_000L

@@ -244,9 +244,9 @@ Keep on this phone as My files has it (the same sheet rows, mark, panel and On t
     - A family something is kept from is asked about even with no device record (`listReconciling`, `unsettled`).
 - A whole family folder: the row's menu on the family page (`KeepFolderItem`), for every member; Rename and Delete family folder stay a manager's.
 - The notice is kept on disk until read (`offline/removed.json`, `Offline.Removed`, `sayRemovedKept`); none when the person left from this phone.
-- A refused family's copies still open from On this phone, the viewer and the zip viewer, and may be sent on (`keptStands` admits what is recorded as the family's). Files reads them too (`ProviderFamilies.readCopy`, and `keptRead` when the family can't be opened, only while this phone knows of nothing newer: no save pending or landed, no newer row, and not `Entry.behind`).
+- A refused family's copies still open from On this phone, the viewer and the zip viewer, and may be sent on (`keptStands` admits what is recorded as the family's). Files asks the server first, and without an answer goes by its own rule ([Files that are on this phone](../AGENTS.md#files-that-are-on-this-phone)).
 - A move between places forgets the copy recorded at the old one (`forgetMovedKept`); what landed is another item.
-- Tests: `FamilyKeepsTest`, `KeepRulesTest`, `ProviderFamiliesTest` (`aFileKeptOnThisPhone…`, `aKeptCopyOlderThan…`).
+- Tests: `FamilyKeepsTest`, `KeepRulesTest`, `ProviderFamiliesTest` (`aFileKeptOnThisPhone…`, `aKeptCopyOlderThan…`, `aFamilyFile…`).
 
 ## Walks (key rotation of family folders)
 
@@ -677,6 +677,7 @@ Code: `files/ProviderFamilies.kt`.
 - Every family request first `require`s the root, loading again whenever the roots are due (the signal moved, or past their expiry).
     - So a family left in the app is refused before anything is read or written.
     - And a document Files reopens directly sees a read-only root turn writable once the family answers.
+    - A family the last load got no answer about is asked about again, unless the server has only just said nothing (`Silence`): that alone is no answer (`NobodyAnswered`), and never “not in the family”.
 - Refreshing a family's own listing (`family:<group>`) loads the families again (`ProviderFamilies.reload`).
     - A family-root refresh loads in the background with a bounded wait.
 - The provider's own load runs `endFamily` when it confirms a removal, so no save's plaintext outlives the family.

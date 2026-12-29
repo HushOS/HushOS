@@ -717,6 +717,17 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - Whether Files by Google's pull-down calls `refresh` is unverified: the emulator images have no Files by Google.
 - Tests: `FilesChangesTest`, `FilesRootsTest`, `FeedPullsTest`, `ProviderRefreshTest`.
 
+### Files that are on this phone
+
+- A file whose bytes are here (kept, or read by an app before and still in the cache) is asked for all the same: the drive's feed or the family's check, its folder, and the address of that very version (`HushOSDocumentsProvider.read`). Only the bytes come from the phone. A newer version is downloaded.
+- The server's answer decides, whatever it is. `noAnswer` (`data/drive/Answers.kt`) is the one place that tells an answer from none: no connection, none in time, 408, 429, 5xx but 501, and a page that isn't HushOS's own words. What went wrong on the phone is neither. The iPhone goes by the same list.
+- Without an answer a copy opens by one rule, `files/WithoutAnswer.kt`, and by nothing else: App lock off, the stored session, the feed read to its end, nothing the server said since against the file or a folder above it, exactly the current version, no save waiting. Of a family folder also this phone's record of the family, with nothing of an end or refusal left to finish. It is judged again once the copy is ready.
+- Where a copy would open so, the asking gets 10 s, all of it together (`Asking.within`); a no within them decides, however long the rest takes. Then `Silence` lets the next files open by the rule at once for 5 s, until any answer or another network.
+- What the server says of single items is noted by `data/drive/ItemsSaid.kt`, which hears every answer to `DriveApi`: rows newer than the feed was read to, and refusals of an item, by the code that says which item is meant. In the mirror's file, so the next process knows it. A refusal ends with an answer to something asked after it that shows the item, or with the feed read to its end since. What the disk doesn't take shuts the copies of that drive or folder until then. A new route that names an item in its body: see `Asked`.
+- A file already open in another app stays readable there: it holds a plain file descriptor. The next open is asked again.
+- The readable copies (`cache/files`, a family's in `cache/opened/family/<workspace>`) go at the app's first start in a process, with App lock, at sign-out, a day old at any start (`DecryptedCopies`), and a family's with its end, a refusal or a folder it no longer has.
+- Tests: `FilesKeptTest`, `ItemsSaidTest`, `ProviderFamiliesTest`.
+
 ### Provider rules
 
 - Moves answer with the moved document's id. DocumentsContract reads null as a failure.

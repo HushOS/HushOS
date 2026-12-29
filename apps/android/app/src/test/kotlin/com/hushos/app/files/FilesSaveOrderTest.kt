@@ -1311,8 +1311,10 @@ class FilesSaveOrderTest {
         assertEquals(ListenableWorker.Result.success(), runSlot(slot))
         val looked = CountDownLatch(1)
         val firstDone = CountDownLatch(1)
+        // By its turn: a file that is on this phone is asked about on a thread of the provider's own.
+        val lookups = java.util.concurrent.atomic.AtomicInteger()
         provider.afterResolve = {
-            if (Thread.currentThread().name == "second-reader") { looked.countDown(); firstDone.await(10, TimeUnit.SECONDS) }
+            if (lookups.incrementAndGet() == 1) { looked.countDown(); firstDone.await(10, TimeUnit.SECONDS) }
         }
         var second: String? = null
         val reader = Thread({ second = opened(provider, notes, "r") }, "second-reader").apply { start() }

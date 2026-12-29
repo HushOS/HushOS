@@ -480,6 +480,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private val thumbnailAddresses = ThumbnailAddresses(ask = api::thumbnailUrls)
     /* The family folders' part of the mirror. */
     internal val familyMirror = com.hushos.app.data.drive.FamilyMirror(mirror)
+    /* What the server said of single items since: noted also as this vault closes, for as long as the account is here. */
+    internal val said = com.hushos.app.data.drive.ItemsSaid(mirror.unbound, api.session.token) { com.hushos.app.data.drive.CopiesHere.any(context) }
     /* Family folders let go of whose sealed rows or small pictures couldn't be deleted yet (`rowsGone`). Under `familyCopiesLock`. */
     internal val rowsOwed = HashSet<String>()
     @Volatile internal var catalogueState: CatalogueState = CatalogueState.IDLE
@@ -515,6 +517,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal var syncInFull = 2_000
     /* The feed was read to its head once in this session. What came since may not be filed yet (`catalogueFiled`). */
     @Volatile internal var cataloguePulled = false
+    /* When the last pull that reached the feed's head began (`ItemsSaid.now`). */
+    @Volatile internal var pulledSince = 0L
     /* Batches of the Trash the server was asked to empty: what one took is in the catalogue until a pull begun after it is filed. */
     internal val emptyings = java.util.concurrent.atomic.AtomicInteger()
     /* Where this vault's catalogue stands in the feed: its own, since other vaults in this process share the mirror. */
@@ -771,6 +775,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     init {
         api.onBadSignature = { forgetIdentity() }
+        api.calls.ear = said
         // Every write's last word, right before it is sent, wherever it began (the app, the Files app, a worker).
         api.beforeWrite = { finalWriteGate(it) }
         // A job's process may start without the app's: the folders this account's device records kept as family folders
@@ -3183,8 +3188,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val unread = LinkedHashMap<String, NodeView>()
         val numbers = HashMap<String, Int?>()
         var folder: NodeView? = null
+        val known = said.newest(ws)
+        val shown = HashSet<String>()
         do {
             val page = api.children(folderId, ws, after)
+            page.children.mapTo(shown) { it.id }
             // Rows are opened only in the workspace asked about; one claiming another is not this folder's.
             if (page.folder.workspaceId != ws || page.folder.id != folderId) throw ApiError(502, "HushOS answered with a different folder.")
             if (strict && page.children.any { !it.workspaceId.equals(ws, ignoreCase = true) || !it.parentId.equals(folderId, ignoreCase = true) }) {
@@ -3230,6 +3238,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             onPage?.invoke(rows)
             after = page.nextCursor
         } while (after != null)
+        if (known != null) said.listed(ws, folderId, shown, known, com.hushos.app.data.drive.CopiesHere.of(context, ws, drive = ws.equals(ownWorkspaceId, ignoreCase = true)))
         saveIndex()
         return Listed(children.sortedWith(com.hushos.app.data.drive.NameOrder.rows), unread.values.toList(), folder, numbers, ws)
     }

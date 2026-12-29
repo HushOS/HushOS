@@ -224,7 +224,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
     val state = families.states[groupId]
     val view: FamilyView? = (state as? FamilyState.Accepted)?.view
         // No answer at all: what was accepted last is still what this phone holds open, read only.
-        ?: (state as? FamilyState.Failed)?.takeIf { it.words == com.hushos.app.data.families.FamilyWords.NO_ANSWER }?.let { families.shown[groupId] }
+        ?: (state as? FamilyState.Failed)?.takeIf { it.unanswered }?.let { families.shown[groupId] }
     val joining = state == FamilyState.Waiting || state == FamilyState.Unchecked || (state == null && summary?.state == "accepted")
     var waitTitle by remember { mutableStateOf<String?>(null) }
     // The part asked for last; `showing`, below, is what the page can show of it.

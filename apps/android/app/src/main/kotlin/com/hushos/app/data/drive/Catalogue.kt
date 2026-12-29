@@ -47,6 +47,7 @@ private class Pulled(val changes: List<NodeChange>, val reset: Boolean)
  */
 private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronized(mirror.feedLock) {
     val since = mirror.refusals
+    val began = ItemsSaid.now()
     val state = mirror.state(workspaceId)
     if (own != null && (state.generation != catalogueGeneration || state.refilling)) throw StaleCursor()
     val arrived = ArrayList<NodeChange>()
@@ -57,7 +58,7 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
     var reset = false
     var first = true
     while (true) {
-        val page = askingDrive(workspaceId) { api.changes(workspaceId, cursor, FEED_PAGE) }
+        val page = askingDrive(workspaceId) { api.changes(workspaceId, cursor, FEED_PAGE, mirrored = true) }
         heardKept(workspaceId, page.kept, page.head, page.replaced)
         // `resync` speaks of the cursor a pull starts from (the web client's rule): the later pages of a refill sit below
         // the server's dropped tombstones by nature, and heeding it there would start the refill over for ever.
@@ -82,10 +83,17 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
         if (!page.hasMore) break
     }
     if (refilling) mirror.refilled(workspaceId)
+    settleSaid(workspaceId, cursor.toLong(), began)
     catalogueCursor = cursor
     catalogueGeneration = mirror.state(workspaceId).generation
     cataloguePulled = true
+    pulledSince = began
     Pulled(arrived, reset)
+}
+
+/* What single answers said since is in the mirror by now, or was taken back. A disk that refuses it leaves it to the next pull. */
+internal fun Vault.settleSaid(workspaceId: String, cursor: Long, began: Long) = try { said.settle(workspaceId, cursor, began) } catch (error: android.database.SQLException) {
+    android.util.Log.w("HushOSSync", "what was heard stays noted: ${error.javaClass.simpleName}")
 }
 
 /*

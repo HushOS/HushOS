@@ -363,6 +363,18 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
         return groupId
     }
 
+    /* The server answered, with a no or not: what goes by its silence is over (`Silence`), and whoever asked for a file hears the no. */
+    private fun said(yes: Boolean) {
+        com.hushos.app.data.drive.Silence.over()
+        if (!yes) com.hushos.app.data.drive.Asking.refused()
+    }
+
+    private fun signedOut(): NotAuthenticated {
+        said(false)
+        calls.ear?.session(accepted = false)
+        return NotAuthenticated()
+    }
+
     private fun call(path: String, method: String = "GET", body: JSONObject? = null): JSONObject {
         val status: Int
         val text: String
@@ -387,10 +399,14 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
         } catch (error: java.io.IOException) {
             throw GroupsApiError(0, null, GroupsApiError.NO_ANSWER)
         }
-        if (status == 401) throw NotAuthenticated()
+        if (status == 401) throw signedOut()
+        val answer = if (text.isEmpty() && status in 200..299) JSONObject() else runCatching { JSONObject(text) }.getOrNull()
+        // A page in the server's place (a Wi-Fi sign-in) says nothing.
+        if (answer == null && !com.hushos.app.data.drive.busy(status)) throw GroupsApiError(0, null, GroupsApiError.NO_ANSWER)
         if (status !in 200..299) throw GroupsApiError.refusal(status, text, read = method == "GET")
-            .also { if (it.outdated) com.hushos.app.data.platform.AppUpdate.heard(session.origin, it.code, calls) }
-        return if (text.isEmpty()) JSONObject() else JSONObject(text)
+            .also { if (!com.hushos.app.data.drive.busy(status)) said(false); if (it.outdated) com.hushos.app.data.platform.AppUpdate.heard(session.origin, it.code, calls) }
+        said(true)
+        return answer!!
     }
 
     /*
@@ -577,7 +593,7 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
         } catch (_: java.io.IOException) {
             return CallAnswer(0, null, null, GroupsApiError.NO_ANSWER)
         }
-        if (status == 401) throw NotAuthenticated()
+        if (status == 401) throw signedOut()
         val json = runCatching { JSONObject(text) }.getOrNull()
         // A page in the server's place (a Wi-Fi sign-in) says nothing landed: the same call goes again.
         if (json == null && status in 200..299) return CallAnswer(0, null, null, GroupsApiError.NO_ANSWER)

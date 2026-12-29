@@ -154,6 +154,7 @@ class FamilyMirror(private val mirror: Mirror) : KeptRows {
                 }
                 db.delete("feed_rows", "workspace_id = ?", arrayOf(workspace))
                 db.delete("feed_states", "workspace_id = ?", arrayOf(workspace))
+                db.delete(ItemsSaid.TABLE, "workspace_id = ?", arrayOf(workspace))
             }
         }
     }

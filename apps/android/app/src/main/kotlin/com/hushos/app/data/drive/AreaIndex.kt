@@ -137,6 +137,7 @@ private class AreaReading(val report: SyncReport, val handed: Map<String, ULong>
 private fun Vault.pullArea(index: AreaIndex) {
     if (!stands(index)) throw FamilyIndexStale()
     val asked = System.nanoTime()
+    val began = ItemsSaid.now()
     // Nothing is judged by it while it changes, nor once this pull got no answer.
     val check = familyState.acceptedCheck(index.groupId)
     index.check = null
@@ -162,7 +163,7 @@ private fun Vault.pullArea(index: AreaIndex) {
         // What the next launch may draw from this copy before it asks: only what this very check vouches for, under a top folder that opened.
         if (check != null && check == familyState.acceptedCheck(index.groupId) && stands(index) && topOpen(index)) {
             // Only the next launch goes by the mark: this reading stands without it. An ended session's end is passed on.
-            try { familyMirror.confirm(index.workspaceId, read.at, letGoes) } catch (error: SQLiteException) {
+            try { if (familyMirror.confirm(index.workspaceId, read.at, letGoes)) settleSaid(index.workspaceId, read.at.cursor.toLong(), began) } catch (error: SQLiteException) {
                 android.util.Log.w("HushOSAreas", "family folder mark: ${error.javaClass.simpleName}")
             }
         }
