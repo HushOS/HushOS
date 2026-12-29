@@ -228,6 +228,45 @@ pub(crate) fn check_stand_in(roster: &Roster) -> CoreResult<()> {
     }
 }
 
+/*
+ * The one list a stand-in may sign (docs/groups-design.md 3.7): `last` as it stands, one version on
+ * and under the key they bring, with `members` on their own entry beside the roles it had, the name
+ * cleared, and no folder's row. Their entry's keys are the ones `signed` gives them, a claim like
+ * any entry's. The caller compares the bytes, so nothing else can differ.
+ */
+pub(crate) fn takeover_roster(
+    last: &Roster,
+    last_digest: &str,
+    group_key_version: u64,
+    signed: &Roster,
+) -> Roster {
+    let version = last.roster_version + 1;
+    let mut next = Roster {
+        roster_version: version,
+        previous_roster_digest: last_digest.into(),
+        group_key_version,
+        signer_user_id: signed.signer_user_id.clone(),
+        areas: vec![],
+        policies: without_lost_stand_in(last.policies.clone(), &last.members, true),
+        ..last.clone()
+    };
+    for entry in next.members.iter_mut().filter(|entry| entry.user_id == signed.signer_user_id) {
+        if let Some(theirs) = signed.entry(&entry.user_id) {
+            entry.key_version = theirs.key_version;
+            entry.encryption_public_key = theirs.encryption_public_key.clone();
+            entry.signing_public_key = theirs.signing_public_key.clone();
+            entry.ml_dsa_public_key_digest = theirs.ml_dsa_public_key_digest.clone();
+            entry.kem_public_key_digest = theirs.kem_public_key_digest.clone();
+        }
+        if !entry.roles.contains(&GroupRole::Members) {
+            entry.roles.push(GroupRole::Members);
+            entry.roles.sort();
+        }
+        entry.since_version = version;
+    }
+    next
+}
+
 /* Whether `roster` lists a policy this core does not know. */
 pub(crate) fn has_unknown_policies(roster: &Roster) -> bool {
     roster.policies.iter().any(|policy| known_policy(&policy.name).is_none())

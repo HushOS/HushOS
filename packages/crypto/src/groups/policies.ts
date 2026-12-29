@@ -155,6 +155,44 @@ export function checkStandIn(roster: Pick<Roster, 'policies' | 'members'>) {
     if (named !== null && !mayStandIn(roster.members, named)) throw new CryptoError(NOT_A_STAND_IN);
 }
 
+/*
+ * The one list a stand-in may sign (docs/groups-design.md 3.7): `last` as it stands, one version on
+ * and under the key they bring, with `members` on their own entry beside the roles it had, the name
+ * cleared, and no folder's row. Their entry's keys are the ones `signed` gives them, a claim like
+ * any entry's. The caller compares the bytes, so nothing else can differ.
+ */
+export function takeoverRoster(
+    last: Roster,
+    lastDigest: string,
+    groupKeyVersion: number,
+    signed: Pick<Roster, 'signerUserId' | 'members'>,
+): Roster {
+    const version = last.rosterVersion + 1;
+    return {
+        ...last,
+        rosterVersion: version,
+        previousRosterDigest: lastDigest,
+        groupKeyVersion,
+        signerUserId: signed.signerUserId,
+        members: last.members.map((entry) => {
+            if (entry.userId !== signed.signerUserId) return entry;
+            const theirs = signed.members.find((one) => one.userId === entry.userId) ?? entry;
+            return {
+                ...entry,
+                keyVersion: theirs.keyVersion,
+                encryptionPublicKey: theirs.encryptionPublicKey,
+                signingPublicKey: theirs.signingPublicKey,
+                mlDsaPublicKeyDigest: theirs.mlDsaPublicKeyDigest,
+                kemPublicKeyDigest: theirs.kemPublicKeyDigest,
+                roles: [...new Set<GroupRole>([...entry.roles, 'members'])].sort(),
+                sinceVersion: version,
+            };
+        }),
+        areas: [],
+        policies: withoutLostStandIn(last.policies ?? [], last.members, true),
+    };
+}
+
 /* Whether `roster` lists a policy this client does not know. */
 export function unknownPolicies(roster: Pick<Roster, 'policies'>) {
     return (roster.policies ?? []).filter((policy) => !knownPolicy(policy.name));
