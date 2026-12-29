@@ -465,7 +465,22 @@ describe('a family', () => {
         expect([(await left(shared)).size, (await left()).size]).toEqual([0, 0]);
     });
 
-    test('has the space that uploads are checked against, on a plan, after it and without billing', async () => {
+    test('with a plan that billing can’t read: what somebody was granted themselves is no limit either', async () => {
+        await pays(null);
+        await familyPays(family.groupId, { until: at('2026-06-01'), quotaBytes: 1n, unread: true });
+        await plan(null, 'admin');
+        await db.update(storageEntitlements).set({ quotaBytes: 30n * SIZE });
+        await db.update(workspaceStorage).set({ baseQuotaBytes: 0n });
+        await db.update(fileVersions).set({ retained: true });
+        for (let i = 0; i < 5; i++) await saveOver(own, file);
+        expect(await clear()).toBe(0);
+        // No plan of the family’s any more, and saved over again: the grant is what they have.
+        await familyPays(family.groupId, null);
+        await saveOver(own, file);
+        expect(await clear()).toBe(3);
+    });
+
+    test('has the space that uploads are checked against, on a plan and without billing, and none after it', async () => {
         await db.update(workspaceStorage).set({ baseQuotaBytes: 5n });
         await plan(null, 'referral');
         await plan(at('2025-06-17'), 'admin');
@@ -473,16 +488,12 @@ describe('a family', () => {
         const seen: string[] = [];
         const same = async () => {
             const plans = await drivePlans(db, drives);
-            const [spaces, allowed] = [[], []] as [bigint[], bigint[]];
             for (const id of drives) {
-                spaces.push(plans.get(id)!.space);
-                allowed.push((await drive.getStorage(id))!.allowance);
+                const { live, space } = plans.get(id)!;
+                const { allowance } = (await drive.getStorage(id))!;
+                expect(space, `${id} of ${drives.join(', ')}`).toBe(live ? allowance : null);
             }
-            seen.push(spaces.join());
-            // An ended plan’s space is nobody’s, but a family’s folders say what it was: only `live` asks for it.
-            for (const [i, id] of drives.entries())
-                if (plans.get(id)!.live)
-                    expect(spaces[i], `${id} of ${drives.join(', ')}`).toBe(allowed[i]);
+            seen.push(drives.map((id) => plans.get(id)!.space).join());
         };
         await familyPays(family.groupId, { until: at('2025-06-20'), quotaBytes: 7n });
         await same();
@@ -715,6 +726,24 @@ describe('beside somebody else at the same drive', () => {
         const done = await behind(() => personPays(owner.userId, null));
         expect(done).toEqual({ purged: 0, failed: 0 });
         expect((await left()).size).toBe(5);
+    });
+
+    test('more space granted: nothing goes for having had less', async () => {
+        await plan();
+        await db.update(storageEntitlements).set({ quotaBytes: 30n * SIZE });
+        await db.update(workspaceStorage).set({ baseQuotaBytes: 0n });
+        await db.update(fileVersions).set({ retained: true });
+        for (let i = 0; i < 5; i++) await saveOver(own, file);
+        // On a connection of its own as well, and it starts as it is made: later than the worker’s transaction.
+        const more = { workspaceId: own.workspaceId, source: 'admin', sourceReference: 'more' };
+        const grant = () =>
+            db.insert(storageEntitlements).values({ ...more, quotaBytes: 100n * SIZE });
+        expect(await behind(grant)).toEqual({ purged: 0, failed: 0 });
+        expect((await left()).size).toBe(5);
+        // Without it, and saved over again, three go of the six there are then.
+        await db.delete(storageEntitlements).where(eq(storageEntitlements.source, 'admin'));
+        await saveOver(own, file);
+        expect(await clear()).toBe(3);
     });
 
     test('a longer time chosen: from the moment it is saved, nothing goes by the shorter one', async () => {
