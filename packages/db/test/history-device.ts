@@ -260,6 +260,8 @@ export async function change(
                 /* The app knows no past keys. */
                 old?: boolean;
                 key?: Uint8Array;
+                /* What its name is signed as, where it isn't the sender's own. */
+                forms?: signed.Forms;
                 /* Its new key is wrapped for nobody. */
                 dead?: boolean;
                 /* A second key in this change, for a file it gave one that doesn't open: its epoch. */
@@ -325,7 +327,7 @@ export async function change(
                         },
                     ],
                 },
-                {},
+                sending.forms ?? {},
                 sending.lists,
             );
             await sending.sent?.(batch);

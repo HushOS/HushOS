@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { bigint, check, index, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import { users } from './auth';
+import { groups } from './groups';
 import { workspaces } from './workspaces';
 
 export const personalWorkspaces = pgTable('personal_workspaces', {
@@ -58,6 +59,37 @@ export const storageEntitlements = pgTable(
         check(
             'storage_entitlements_valid',
             sql`${table.quotaBytes} > 0 and (${table.expiresAt} is null or ${table.expiresAt} > ${table.startsAt}) and (${table.note} is null or char_length(${table.note}) between 1 and 500)`,
+        ),
+    ],
+);
+
+export const VERSION_TIMES = ['30 days', '1 year', '10 years'] as const;
+/*
+ * How long a drive keeps the last version of each month (docs/version-history-design.md 1). One row for a
+ * person's own drive, and one for all of a family's folders: never a member's, so nobody who leaves changes it.
+ * No row: a year.
+ */
+export const driveVersionSettings = pgTable(
+    'drive_version_settings',
+    {
+        id: uuid().defaultRandom().primaryKey(),
+        workspaceId: uuid('workspace_id')
+            .unique()
+            .references(() => workspaces.id, { onDelete: 'cascade' }),
+        groupId: uuid('group_id')
+            .unique()
+            .references(() => groups.id, { onDelete: 'cascade' }),
+        keep: text({ enum: VERSION_TIMES }).notNull().default('1 year'),
+        // What held until the last change: for a day after it the longer of the two does.
+        before: text({ enum: VERSION_TIMES }),
+        changedAt: timestamp('changed_at', { withTimezone: true }),
+        // Since when the worker found no plan here, where there was one. Null while there is.
+        planGoneAt: timestamp('plan_gone_at', { withTimezone: true }),
+    },
+    (table) => [
+        check(
+            'drive_version_settings_valid',
+            sql`num_nonnulls(${table.workspaceId}, ${table.groupId}) = 1 and ${table.keep} in ('30 days', '1 year', '10 years') and (${table.before} is null or ${table.before} in ('30 days', '1 year', '10 years')) and (${table.before} is null) = (${table.changedAt} is null)`,
         ),
     ],
 );

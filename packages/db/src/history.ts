@@ -445,6 +445,19 @@ export type RingRefusal = 'stale' | 'bad-signature' | 'unsupported';
 const once = (ids: readonly string[]) => new Set(ids).size === ids.length;
 
 /*
+ * Whether an earlier version of the file was deleted in the last day: longer than a device takes over a batch. Under
+ * which key it was isn't known any more, and for one that was under another the device only reads again.
+ */
+async function goneSince(tx: Tx, nodeId: string) {
+    const { rows } = await tx.execute<{ id: string }>(sql`
+        select v.id from file_versions v
+        where v.node_id = ${nodeId} and v.status = 'purged' and v.superseded_at is not null
+          and v.purged_at > now() - interval '1 day'
+        limit 1`);
+    return rows.length > 0;
+}
+
+/*
  * A batch's ring against the rows, with nothing written yet. `stale`: it isn't of the versions and keys that are
  * here, and the device reads again. `unsupported`: a part of it is for the owner, or someone who manages the family,
  * as it is of the item's other records (rotateNodeIn): what waits, and what the device couldn't open, but for what one
@@ -548,7 +561,8 @@ export async function planRing(
             (version) => historyListStatement(version, list),
             signature,
         );
-        if (!checked) return 'bad-signature';
+        // A list of what was there when the device read it: one of those may have gone since, by its age say.
+        if (!checked) return (await goneSince(tx, nodeId)) ? 'stale' : 'bad-signature';
         closes.set(key, { listed, signature: checked });
     }
     if ([...under].some((key) => !had.has(key) && !closes.has(key))) return 'stale';

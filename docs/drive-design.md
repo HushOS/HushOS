@@ -955,7 +955,7 @@ What people see:
 - "Replace and delete the original" is offered only when every version is theirs to delete. Otherwise the original would stay in the history after they were told it is gone.
 - The refusal is 403 `forbidden` with a sentence of its own. Apps from before this show that sentence.
 
-**What this doesn't do.** A file keeps one earlier version, so an editor who saves twice still pushes the owner's version out. That needs more than one kept version (`docs/version-history-design.md`).
+**What this doesn't do.** A file keeps one earlier version, so an editor who saves twice still pushes the owner's version out. That needs more than one kept version (`docs/version-history-design.md`), which is built behind `DRIVE_KEEP_VERSIONS_ENABLED` and off.
 
 ### Purge
 
@@ -1040,6 +1040,7 @@ Versions are created by every upload to an existing file, each with its own obje
 
 - When a new version completes, the current version becomes superseded. The version that was superseded before it is purged in the same transaction, bytes released.
 - The superseded version is kept 30 days and counts against quota.
+- With `DRIVE_KEEP_VERSIONS_ENABLED`, which is off, none is purged as a file is saved but past 1,000. They all stay 30 days, then the last of each month stays longer (`docs/version-history-design.md`, sections 1 and 2).
 - `DELETE /api/drive/versions/:id` discards it early, for those who may ("Who may delete for good"), which is what freeing space means for versions.
 - Restoring it is one statement: current and superseded swap, `superseded_at` cleared on the restored one and set on the displaced one.
 - The purge job never touches a current version, whatever its timestamps say.

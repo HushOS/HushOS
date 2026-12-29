@@ -188,7 +188,12 @@ export function driveOf(workspaceId: string, owner: string) {
         input:
             | { into: Item; name?: string; moveOf?: drive.MoveOf }
             /* `keyId`: the key the app names for it. */
-            | { onto: Item; keyId?: Buffer },
+            | {
+                  onto: Item;
+                  keyId?: Buffer;
+                  /* A save in an editing session, and the session's own version it takes the place of. */
+                  editSession?: { id: string; amends: string | null };
+              },
         by = owner,
     ) {
         const existing = 'onto' in input;
@@ -208,6 +213,7 @@ export function driveOf(workspaceId: string, owner: string) {
                       id: item.id,
                       keyEpoch: item.epoch,
                       expectedVersionId: (await rowOf(item.id)).currentVersionId,
+                      editSession: input.editSession,
                   }
                 : {
                       existing: false,

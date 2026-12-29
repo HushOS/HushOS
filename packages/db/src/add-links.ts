@@ -78,7 +78,7 @@ const makers = {
     // What it brought and is still here, as its limits count it but for what is on its way. The
     // table by its name: Drizzle leaves that out in a RETURNING, and `id` would be the inner one's.
     files: sql<number>`(drive_add_links.waiting + (
-        select count(*) from file_versions v
+        select count(distinct v.object_id) from file_versions v
         where v.writer_link = drive_add_links.id and v.status <> 'purged'
     ))::int`,
     bytes: sql<string>`(

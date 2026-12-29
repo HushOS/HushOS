@@ -63,6 +63,8 @@ export const MAX_DEPTH = 64;
 export const ANCESTOR_WALK_CAP = 128;
 export const TOMBSTONE_DAYS = 90;
 export const TRASH_RETENTION_DAYS = 30;
+/* How long the row of a deleted version stays, of a file that keeps more than one. */
+export const EMPTIED_VERSION_DAYS = 90;
 /*
  * How long an upload has. Each time its sender asks for more part addresses it has these hours again,
  * up to UPLOAD_MOST_HOURS after it began. The store drops an unfinished upload 8 days after it began

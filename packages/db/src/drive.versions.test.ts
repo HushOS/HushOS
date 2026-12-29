@@ -23,6 +23,7 @@ import {
     type Item,
 } from '../test/kept-device';
 import { db } from './client';
+import { clearEarlierVersions } from './clear-versions';
 import * as drive from './drive';
 import {
     driveObjectDeletions,
@@ -31,6 +32,9 @@ import {
     fileVersions,
     groupHolds,
 } from './schema';
+
+/* The worker's clean-up of earlier versions, with all the time it needs: how many went. */
+const cleared = async () => (await clearEarlierVersions(60_000)).purged;
 
 /*
  * A file's earlier versions deleted, however many there are (purgeVersions, discardHistory): what goes, what it
@@ -117,7 +121,7 @@ describe('however many earlier versions a file has, the same statements', () => 
                 writer: owner.userId,
             }),
         'its whole history deleted': (item) => discardAll(item, owner.userId),
-        'cleaned up by age': () => drive.purgeExpiredSupersededVersions(30),
+        'cleaned up by age': cleared,
     };
     for (const [what, work] of Object.entries(ways))
         test(what, async () => {
@@ -445,7 +449,7 @@ describe('a version whose record waits for a manager’s device', () => {
     test('stays through a save and the clean-up by age', async () => {
         const { item, waits, other } = await waiting();
         await age(item, 40);
-        expect(await drive.purgeExpiredSupersededVersions(30)).toBe(1);
+        expect(await cleared()).toBe(1);
         expect(await idsOf(item)).not.toContain(other);
         const was = await currentOf(item);
         await save(item);
@@ -479,25 +483,19 @@ describe('the clean-up of earlier versions', () => {
         await age(item, 40);
         const was = await currentOf(item);
         const back = past[0]!.id;
-        const count = await behindRow(
-            driveRow(),
-            () => drive.purgeExpiredSupersededVersions(30),
-            async (held) => {
-                await held.query('update file_versions set superseded_at = now() where id = $1', [
-                    was,
-                ]);
-                await held.query('update drive_nodes set current_version_id = $1 where id = $2', [
-                    back,
-                    item.id,
-                ]);
-            },
-        );
+        const count = await behindRow(driveRow(), cleared, async (held) => {
+            await held.query('update file_versions set superseded_at = now() where id = $1', [was]);
+            await held.query('update drive_nodes set current_version_id = $1 where id = $2', [
+                back,
+                item.id,
+            ]);
+        });
         expect(count).toBe(1);
         expect(await idsOf(item)).toEqual([was, back].sort());
         expect(await drive.auditUsage()).toEqual([]);
     });
 
-    test('takes as many as it was asked, the longest ago replaced first, over several files', async () => {
+    test('takes all that are past 30 days, over several files', async () => {
         const [a, b] = [await withEarlier(3), await withEarlier(2)];
         const since = (id: string, days: number) =>
             db
@@ -508,11 +506,11 @@ describe('the clean-up of earlier versions', () => {
         for (const [i, { id }] of a.past.entries()) await since(id, days[i]!);
         for (const [i, { id }] of b.past.entries()) await since(id, [70, 40][i]!);
         const ready = async () => new Set([...(await idsOf(a.item)), ...(await idsOf(b.item))]);
-        expect(await drive.purgeExpiredSupersededVersions(30, 3)).toBe(3);
-        const left = await ready();
-        expect([a.past[0], b.past[0], a.past[1]].some((each) => left.has(each!.id))).toBe(false);
-        expect([b.past[1], a.past[2]].every((each) => left.has(each!.id))).toBe(true);
-        expect(await drive.purgeExpiredSupersededVersions(30, 3)).toBe(1);
+        // Out of time before it began, it takes none.
+        expect(await clearEarlierVersions(0)).toEqual({ purged: 0, failed: 0 });
+        expect(await ready()).toHaveLength(7);
+        expect(await cleared()).toBe(4);
+        expect((await ready()).has(a.past[2]!.id)).toBe(true);
         // The youngest isn't due by age, and goes when the person deletes them all.
         expect(await ready()).toHaveLength(3);
         expect(await drive.discardSupersededVersions(own.workspaceId, owner.userId)).toEqual({
