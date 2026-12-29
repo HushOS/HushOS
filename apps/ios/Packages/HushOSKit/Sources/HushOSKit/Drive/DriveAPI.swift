@@ -139,6 +139,10 @@ public final class DriveAPI: Sendable {
     let writeGate = WriteGateBox()
     /* Cut off, and refused from then on, as the session ends (Vault.close). */
     let calls = SessionCalls()
+    /* Hears what the server says of items before whoever asked does (`exchange`): the vault that answers for the Files app. */
+    let ear = ItemsEar()
+    /* How often the server said no. A no that came is an answer, however long what is made of it takes (`answered(within:)`). */
+    let noes = Vault.Counter()
 
     /*
      * A request that got no answer: the network's (`transport`, the offline line, retried by the
@@ -311,10 +315,11 @@ public final class DriveAPI: Sendable {
         }
     }
 
-    /* `perform` without the decoding: the body as it came, once the status said it is an answer. */
-    private func performData(_ request: URLRequest, kept: Dispatch? = nil, certain: Bool = false, sent: Dispatch? = nil) async throws -> Data {
-        try await gate(request)
-        sent?.go()
+    /*
+     * Every answer of the server, of every route, comes in here. Only `heardTooOld` asks past it, which is of nobody's items.
+     * What it says of items goes to `ear` from the two that ask here, `performData` and `send`, before it goes to anybody.
+     */
+    private func exchange(_ request: URLRequest, _ kept: Dispatch? = nil) async throws -> (status: Int, data: Data) {
         let (data, response): (Data, URLResponse)
         if let kept {
             (data, response) = try await dispatch(request, kept)
@@ -323,6 +328,31 @@ public final class DriveAPI: Sendable {
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         SessionVerdicts.heard(status, session)
+        if Self.isNo(status, data) { _ = noes.next() }
+        return (status, data)
+    }
+
+    /* Whether an answer may decide against what was asked (`Offline.unanswered` says it of the error made of it). */
+    private static func isNo(_ status: Int, _ body: Data) -> Bool {
+        if (200 ..< 300).contains(status) || [0, 408, 429].contains(status) || status >= 500 && status != 501 { return false }
+        return status == 401 || status == 426 || (try? JSONSerialization.jsonObject(with: body)) != nil
+    }
+
+    /* `perform` without the decoding: the body as it came, once the status said it is an answer. */
+    private func performData(_ request: URLRequest, kept: Dispatch? = nil, certain: Bool = false, sent: Dispatch? = nil) async throws -> Data {
+        let data: Data
+        do { data = try await served(request, kept: kept, certain: certain, sent: sent) } catch {
+            try await ear.refused(request, error)
+            throw error
+        }
+        try await ear.served(request, data)
+        return data
+    }
+
+    private func served(_ request: URLRequest, kept: Dispatch?, certain: Bool, sent: Dispatch?) async throws -> Data {
+        try await gate(request)
+        sent?.go()
+        let (status, data) = try await exchange(request, kept)
         if status == 401 { throw DriveAPIError.notAuthenticated(session: session.tag) }
         guard (200 ..< 300).contains(status) else {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -406,9 +436,8 @@ public final class DriveAPI: Sendable {
     /* The status and body as they came, for callers that read the refusal's code themselves; no answer at all throws `transport`. */
     func send(_ request: URLRequest) async throws -> (status: Int, data: Data) {
         try await gate(request)
-        let (data, response) = try await answer(request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        SessionVerdicts.heard(status, session)
+        let (status, data) = try await exchange(request)
+        if (200 ..< 300).contains(status) { try await ear.served(request, data) }
         return (status, data)
     }
 

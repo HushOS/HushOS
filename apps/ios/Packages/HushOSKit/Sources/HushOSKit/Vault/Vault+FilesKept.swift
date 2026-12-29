@@ -51,11 +51,13 @@ extension Offline {
 
 /*
  * What `ask` answers, or that nobody did once `limit` is over: it is cancelled then, and what it still says is for nobody.
- * Without a limit it takes as long as it takes.
+ * Without a limit, and once the server said no meanwhile (`noes`), it takes as long as it takes: a no may still be made sense
+ * of by then, or be on its way out of `ask`.
  */
-func answered<T: Sendable>(within limit: Duration?, _ ask: @escaping @Sendable () async throws -> T) async throws -> T {
+func answered<T: Sendable>(within limit: Duration?, _ noes: Vault.Counter, _ ask: @escaping @Sendable () async throws -> T) async throws -> T {
     guard let limit else { return try await ask() }
     let (answers, first) = AsyncThrowingStream.makeStream(of: T.self)
+    let before = noes.now
     let asking = Task {
         do {
             first.yield(try await ask())
@@ -64,6 +66,7 @@ func answered<T: Sendable>(within limit: Duration?, _ ask: @escaping @Sendable (
     }
     let clock = Task {
         try await Task.sleep(for: limit)
+        guard noes.now == before else { return }
         first.finish(throwing: DriveAPIError.transport(DriveAPIError.noReply))
     }
     defer {
@@ -92,15 +95,12 @@ extension Vault {
         let here = keptHere(id, gate) != nil
         let asked: FileAsked?, item: Opened, rootId: String, kept: KeptObject?
         do {
-            let found = try await answered(within: here ? patience : nil) { try await self.ask(id, apart: here) }
+            let found = try await answered(within: here ? patience : nil, api.noes) { try await self.ask(id, apart: here) }
             (asked, item, rootId) = (found.asked, found.asked.item, found.rootId)
             kept = keptObject(item, found.asked.opened.content.plaintextSize, family: nil, gate)
         } catch where Offline.unanswered(error) {
             guard let copy = keptHere(id, gate) else { throw error }
             (asked, item, rootId, kept) = (nil, copy.item, copy.rootId, copy.object)
-        } catch {
-            if Offline.saysGone(error), let workspaceId = shownWorkspace?.workspaceId { noteGone(NodeRef(workspaceId: workspaceId, nodeId: id)) }
-            throw error
         }
         let file = downloads.appendingPathComponent("\(item.id)/\(item.node.currentVersion?.id ?? "none")", isDirectory: true).appendingPathComponent("content")
         do {
@@ -250,36 +250,36 @@ extension Vault {
 
     /* An item and the folders above it as this phone last had them (`Mirror.chain`), where nothing this process heard since says otherwise. */
     private func lastHad(_ workspaceId: String, _ id: String, confirmed: Bool = false) -> [NodeView]? {
-        guard let rows = mirror?.chain(workspaceId, id, confirmed: confirmed), !rows.contains(where: { row in
+        guard noted(in: workspaceId.lowercased()), let rows = mirror?.chain(workspaceId, id, confirmed: confirmed), !rows.contains(where: { row in
             removedRows.contains(row.ref) || opened[row.ref].map { row.isOlder(than: $0.node) } == true
         }) else { return nil }
         return rows
     }
 
     /*
-     * Rows on their way to the Files app. One newer than the mirror's is noted there: that extension may be started afresh without
-     * a network next, and would hand Files an earlier version as the current one, which Files would then go on showing. Where the
-     * note can't be written, this process still knows (`lastHad`).
+     * Everything the server says of items is noted in the mirror where it is newer than the rows there, before anybody is answered
+     * with it (`DriveAPI.ear`): this extension may be started afresh without a network next, and would hand Files an earlier version
+     * as the current one, which Files would then go on showing. What can't be noted isn't answered: it is as if the server hadn't
+     * been reached, and Files asks again. On a phone that keeps nothing it is answered all the same.
      */
-    func noteShown(_ rows: [NodeView]) {
-        guard let workspaceId = rows.first?.workspaceId else { return }
-        note(rows.compactMap { row in row.changeSeq.flatMap(UInt64.init(exactly:)).map { (row.id, $0) } }, in: workspaceId)
+    nonisolated func hear() {
+        api.ear.set { [weak self] said in try await self?.note(said) }
     }
 
-    /* The same of all a feed said, what went to the trash or was deleted included: nothing under it opens either. */
-    func noteHeard(_ feed: ChangeFeed, in workspaceId: String) {
-        note(feed.changes.compactMap { change in
-            (change.node?.id ?? change.nodeId).flatMap { id in UInt64(exactly: change.changeSeq).map { (id, $0) } }
-        }, in: workspaceId)
+    private func note(_ said: ItemsSaid) throws {
+        for (workspace, of) in said.workspaces { notesOwed[workspace, default: ItemsSaid.Of()].merge(of) }
+        // Each of them tried, whatever becomes of another.
+        let unnoted = said.workspaces.keys.filter { !noted(in: $0) }
+        guard unnoted.isEmpty || !KeptStore.isBegun() else { throw Self.unreached }
     }
 
-    /* The server said that an item isn't there any more. The app's next sync says what became of it. */
-    func noteGone(_ ref: NodeRef) { note([(ref.nodeId, nil)], in: ref.workspaceId) }
-
-    private func note(_ rows: [(id: String, seq: UInt64?)], in workspaceId: String) {
-        guard answersFiles, !rows.isEmpty, let mirror else { return }
-        let own = workspaceId.lowercased() == shownWorkspace?.workspaceId.lowercased()
-        try? mirror.noteShown(own ? shownWorkspace?.workspaceId ?? workspaceId : workspaceId.lowercased(), rows, gate: copyGate(familyWorkspace: nil))
+    /* Whether what was said of a drive's items is in the mirror by now. */
+    private func noted(in workspace: String) -> Bool {
+        guard let owed = notesOwed[workspace] else { return true }
+        let own = shownWorkspace?.workspaceId
+        guard let mirror = owedMirror(), (try? mirror.noteShown(own?.lowercased() == workspace ? own ?? workspace : workspace, owed, gate: copyGate(familyWorkspace: nil))) == true else { return false }
+        notesOwed[workspace] = nil
+        return true
     }
 
     // MARK: Cards

@@ -410,6 +410,7 @@ extension Vault {
             let refusals = driveRefusals
             // The same for every process, as the mirror was read (`Mirror.commit`).
             var asked: Int?
+            let refused = mirror.refused(workspaceId)
             do {
                 var step = try feed.begin()
                 while true {
@@ -512,7 +513,10 @@ extension Vault {
                         // A 401 that came while the last page or batch was out: the report isn't taken in under it.
                         if let ended = sessionEnded() { throw ended }
                         // Caught up only while the last session got to the end: the caller says so once it did.
-                        if report.failure != nil || !report.reachedHead { catalogueCaughtUp = false } else { emptyingsPulled = emptied }
+                        if report.failure != nil || !report.reachedHead { catalogueCaughtUp = false } else {
+                            emptyingsPulled = emptied
+                            mirror.settle(workspaceId, refused, gate: copyGate(familyWorkspace: nil))
+                        }
                         return (report, lastError, feed)
                     }
                 }

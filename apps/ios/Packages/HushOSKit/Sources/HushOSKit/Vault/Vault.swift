@@ -413,9 +413,9 @@ public actor Vault {
     var workspaceHints: [String: String] = [:]
     public func hint(workspace: String, for nodeId: String) { workspaceHints[nodeId] = workspace }
 
-    /* Whether this vault answers for the Files app, whose rows are noted where they are newer than the mirror's (`noteShown`). */
-    var answersFiles = Vault.inFiles
-    /* Said by the Files extension as it starts. */
+    /* What the server said of items while this vault answers for the Files app and that isn't in the mirror yet (`note`), by lowercased workspace. */
+    var notesOwed: [String: ItemsSaid.Of] = [:]
+    /* Said by the Files extension as it starts: its vaults `hear`. */
     public nonisolated(unsafe) static var inFiles = false
     /* The kept cards known to say their item's name as it is: the version of its record each was found or written at (`renewCards`). */
     var cardsRenewed: [KeptPlace: UInt64] = [:]
@@ -502,7 +502,10 @@ public actor Vault {
         thumbnailAddresses = ThumbnailAddresses { try await api.thumbnails(workspaceId: $0, versionIds: $1) }
         copySession = copies ?? TemporaryCopies.session(account)
         serial = Self.made.next()
-        defer { api.writeGate.set { [weak self] workspaceId in try await self?.finalGate(workspaceId) } }
+        defer {
+            api.writeGate.set { [weak self] workspaceId in try await self?.finalGate(workspaceId) }
+            if Self.inFiles { hear() }
+        }
         // Copies an earlier version left flat, a share's among them, whose workspace nothing records: gone before any opens.
         TemporaryCopies.dropFlatCopies()
         // In the group's `local` folder, which is out of backups however these files are rewritten.
@@ -548,6 +551,7 @@ public actor Vault {
         private let lock = NSLock()
         private var value: UInt64 = 0
         func next() -> UInt64 { lock.withLock { value &+= 1; return value } }
+        var now: UInt64 { lock.withLock { value } }
     }
 
     /* Sign-out, deletion, a removed device: the session's vault is closed, and the keys it holds go. */
@@ -649,7 +653,6 @@ public actor Vault {
     }
 
     func remember(_ listing: Listing) {
-        noteShown([listing.folder] + listing.ancestors + listing.children)
         var changed = false
         // A newer row kept over an older one in this listing keeps its own parent (a move this listing doesn't know of).
         func kept(_ node: NodeView) -> Bool { opened[node.ref].map { !node.isOlder(than: $0.node) } ?? true }
@@ -1394,7 +1397,6 @@ public actor Vault {
         }
         try node.checkEnvelopeSuite()
         try admitId(node, family: isFamilyWorkspace(node.workspaceId))
-        noteShown([node])
         // Never over a newer row a family's ledger opened (a late answer's older row).
         if ledgerOpened.contains(node.ref), let held = opened[node.ref], node.isOlder(than: held.node) { return held }
         if isFamilyWorkspace(node.workspaceId) {

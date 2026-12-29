@@ -1992,7 +1992,6 @@ extension Vault {
         let workspaceId = workspace.workspaceId
         let feed = try await ownChanges(workspace.workspaceId, since: cursor)
         if feed.resync { return nil }
-        noteHeard(feed, in: workspaceId)
         var updated: [Opened] = []
         var deleted: [String] = []
         // A folder that can't be listed answers for what its feed row says is in it as a family's does (`familyChanges`): at once when
@@ -2074,7 +2073,6 @@ extension Vault {
         let gate = copyGate(familyWorkspace: workspaceId)
         let feed = try await api.changes(workspaceId: workspaceId, since: cursor)
         if feed.resync { return nil }
-        noteHeard(feed, in: workspaceId)
         var updated: [Opened] = []
         var deleted: [String] = []
         // Each folder listed once per batch, its rows or its error kept: siblings changed together (a bulk upload, a

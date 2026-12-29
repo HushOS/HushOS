@@ -158,6 +158,12 @@ extension OnFakeDrive {
             return try Data(contentsOf: copy.file) == file.bytes && copy.item.node.currentVersion?.id == file.node.currentVersion?.id
         }
 
+        /* A folder shown in Files. */
+        @discardableResult
+        func list(_ folder: NodeView) async throws -> Int {
+            drive == .own ? try await phone.vault.listChildren(of: folder.id).children.count : try await source.children(of: folder.ref).count
+        }
+
         /* Every request answers so; the store's too. */
         func answers(_ status: Int, _ body: [String: String] = ["message": "No."]) { server.lock.withLock { server.everything = { _, _ in (status, body) } } }
         func offline() { answers(0) }
@@ -370,10 +376,15 @@ extension OnFakeDrive {
      * the trash, was deleted for good, or the server said as the file was opened that it, or the folder it is in, isn't there. Fails if it opens again.
      */
     @Test(arguments: Drive.allCases, ["trashed", "deleted", "not there", "folder not there"]) func whatWentAsFilesHeardStaysGone(drive: Drive, how: String) async throws {
-        try await on(drive) { world in
+        try await on(drive, synced: false) { world in
+            // Beside it in the folder, and asked for by nobody.
+            let beside = try FamilyFixture.node(id: try newId(kind: .node, scopeId: world.workspace).id, in: world.workspace, parent: world.folder.id, parentKey: world.folderKey, key: world.key,
+                                                kind: .file, name: "Beside.txt", writer: drive == .own ? world.family.member : world.family.creator, parentKeyEpoch: world.folder.keyEpoch)
+            let rows = [world.top, world.folder, world.file.node, beside]
+            try world.synced(rows)
             // An extension that has just started lists the folder first, and hears it there.
             if how != "folder not there" { try await world.listed() }
-            await world.phone.vault.setAnswersFiles()
+            world.phone.vault.hear()
             switch how {
             case "trashed":
                 var gone = world.folder.with(trashedAt: "2026-12-01T00:00:00.000Z")
@@ -382,8 +393,10 @@ extension OnFakeDrive {
                 let heard = drive == .own ? try await world.phone.vault.changes(since: 50) : try await world.phone.vault.familyChanges(in: world.workspace, since: 50)
                 #expect(heard?.deleted.contains(gone.id) == true)
             case "deleted":
-                await world.phone.vault.noteHeard(ChangeFeed(changes: [NodeChange(kind: "tombstone", changeSeq: 51, node: nil, nodeId: world.folder.id, parentId: nil)],
-                                                             resync: false, nextCursor: 51, hasMore: false), in: world.workspace)
+                let feed = ChangeFeed(changes: [NodeChange(kind: "tombstone", changeSeq: 51, node: nil, nodeId: world.folder.id, parentId: nil)], resync: false, nextCursor: 51, hasMore: false)
+                world.answers(to: "/changes", 200, try JSONEncoder().encode(feed))
+                let heard = drive == .own ? try await world.phone.vault.changes(since: 50) : try await world.phone.vault.familyChanges(in: world.workspace, since: 50)
+                #expect(heard?.deleted == [world.folder.id])
             default:
                 world.answers(to: how == "not there" ? "/url" : "/nodes/\(world.folder.id)/children", 404, World.said("not-found"))
                 await #expect(throws: (any Error).self) { try await world.open() }
@@ -392,10 +405,12 @@ extension OnFakeDrive {
             world.offline()
             let mirror = try #require(Mirror(url: world.mirrorFile))
             #expect(mirror.chain(world.workspace, world.file.node.id) == nil)
+            #expect((mirror.chain(world.workspace, beside.id) == nil) == (how != "not there"), "what else is in the folder")
             await #expect(throws: (any Error).self) { try await world.open() }
             #expect(world.plain.isEmpty)
             // The app's own sync is past it, and has the file.
-            try world.synced(cursor: 100)
+            try world.synced(rows, cursor: 100)
+            mirror.settle(world.workspace, mirror.refused(world.workspace), gate: world.gate)
             #expect(mirror.chain(world.workspace, world.file.node.id) != nil)
         }
     }
@@ -439,6 +454,132 @@ extension OnFakeDrive {
             Task { try? await Task.sleep(for: .milliseconds(700)); world.server.heldRelease.signal() }
             #expect(try await world.opens(patience: .milliseconds(200)))
             #expect(world.stored == 1)
+        }
+    }
+
+    /*
+     * The server's no came in time, and what is made of it takes longer than a silence would be waited for: whether this app is too
+     * old for the server is asked once more. Fails if the kept copy opens all the same.
+     */
+    @Test(arguments: Drive.allCases) func aNoThatCameInTimeDecidesHoweverLongItTakes(drive: Drive) async throws {
+        try await on(drive) { world in
+            try await world.listed()
+            world.addressAnswers(426, World.said("unsupported"))
+            world.server.lock.withLock { world.server.holds = { $0.url?.path.hasSuffix("/api/drive/workspace") == true } }
+            Task { try? await Task.sleep(for: .milliseconds(1500)); world.server.heldRelease.signal() }
+            await #expect(throws: (any Error).self) { try await world.open(patience: .milliseconds(300)) }
+            #expect(world.server.count("/api/drive/workspace") > 0, "nothing was waited for")
+            #expect(world.plain.isEmpty)
+        }
+    }
+
+    // MARK: What the extension heard
+
+    /*
+     * Another process holds the mirror as Files is about to be shown a newer row. Fails if Files is given what a later start wouldn't
+     * know of, or if this process then opens the version it has heard is not the last. A phone that keeps nothing shows the folder.
+     */
+    @Test(arguments: Drive.allCases, [true, false]) func whatCannotBeNotedIsNotGiven(drive: Drive, kept: Bool) async throws {
+        try await on(drive, kept: kept) { world in
+            var later = try Sealed(world.file.node, key: world.key, mark: 9).node
+            while (later.changeSeq ?? 0) <= 50 { later = later.with() }
+            try await world.list(world.top)
+            world.server.put(later)
+            world.phone.vault.hear()
+            let app = try #require(Mirror(url: world.mirrorFile))
+            try #require(app.exec("BEGIN IMMEDIATE"))
+            guard kept else {
+                #expect(try await world.list(world.folder) == 1)
+                app.exec("ROLLBACK")
+                return
+            }
+            await #expect(throws: DriveAPIError.self) { try await world.list(world.folder) }
+            world.offline()
+            await #expect(throws: (any Error).self) { try await world.open() }
+            app.exec("ROLLBACK")
+            // Noted as soon as it can be: a fresh start knows it too.
+            await #expect(throws: (any Error).self) { try await world.open() }
+            #expect(app.chain(world.workspace, world.file.node.id) == nil)
+            #expect(world.plain.isEmpty)
+        }
+    }
+
+    /*
+     * A cold start finds a family's file by its feed, which says a newer version of it, and then nobody answers any more. Fails if the
+     * version kept is given for it.
+     */
+    @Test func theFeedThatFindsAFileIsHeard() async throws {
+        try await on(.family) { world in
+            var later = try Sealed(world.file.node, key: world.key, mark: 9).node
+            while (later.changeSeq ?? 0) <= 50 { later = later.with() }
+            world.server.put(later)
+            world.phone.vault.hear()
+            world.answers(to: "/children", 503, World.said(""))
+            await #expect(throws: (any Error).self) { try await world.open() }
+            #expect(world.server.count("/api/drive/workspaces/\(world.workspace)/changes") > 0, "not found by the feed")
+            #expect(world.plain.isEmpty)
+        }
+    }
+
+    /*
+     * What Files itself does to the file, or to the folder it is in, is the server's from then on, and the app's rows are from before.
+     * Fails if an extension started afresh without a network opens it as it was.
+     */
+    @Test(arguments: ["trashed", "folder trashed", "renamed", "moved"]) func whatFilesChangedIsNotOpenedAsItWas(what: String) async throws {
+        try await on(.own, synced: false) { world in
+            try await world.listed()
+            // The fake server counts each item's changes by themselves.
+            try world.synced(cursor: UInt64((what == "folder trashed" ? world.folder : world.file.node).changeSeq!))
+            world.phone.vault.hear()
+            let (vault, file) = (world.phone.vault, world.file.node.id)
+            switch what {
+            case "trashed": try await vault.trashFromDisk(file, withContents: true)
+            case "folder trashed": try await vault.trashFromDisk(world.folder.id, withContents: true)
+            case "renamed": #expect(try await vault.placeFromDisk(file, in: nil, name: "Other.txt")?.name == "Other.txt")
+            default: #expect(try await vault.placeFromDisk(file, in: world.top.id, name: nil)?.node.parentId == world.top.id)
+            }
+            #expect(try #require(Mirror(url: world.mirrorFile)).chain(world.workspace, file) == nil)
+        }
+    }
+
+    /*
+     * The app has the file's second version and keeps it; the extension still held the first, whose address the server has no more.
+     * Fails if that shuts the second one offline.
+     */
+    @Test(arguments: Drive.allCases) func aRefusedVersionShutsNoOther(drive: Drive) async throws {
+        try await on(drive, synced: false) { world in
+            try await world.listed()
+            let next = try Sealed(world.file.node, key: world.key, mark: 9)
+            try world.keep(next)
+            try world.synced([world.top, world.folder, next.node])
+            world.phone.vault.hear()
+            world.addressAnswers(404, World.said("not-found"))
+            await #expect(throws: (any Error).self) { try await world.open() }
+            world.offline()
+            world.file = next
+            #expect(try await world.opens())
+        }
+    }
+
+    /*
+     * The server refused the folder for a while, and nothing in the drive has changed when the app next reads its feed to the end.
+     * Fails if the kept file stays shut until something does, or if a refusal that came meanwhile is taken for settled.
+     */
+    @Test(arguments: Drive.allCases) func aRefusalIsOverOnceTheAppHasAskedAgain(drive: Drive) async throws {
+        try await on(drive) { world in
+            world.phone.vault.hear()
+            let folder = "/nodes/\(world.folder.id)/children"
+            world.answers(to: folder, 404, World.said("not-found"))
+            await #expect(throws: (any Error).self) { try await world.list(world.folder) }
+            let mirror = try #require(Mirror(url: world.mirrorFile))
+            #expect(mirror.chain(world.workspace, world.file.node.id) == nil)
+            let before = mirror.refused(world.workspace)
+            await #expect(throws: (any Error).self) { try await world.list(world.folder) }
+            mirror.settle(world.workspace, before, gate: world.gate)
+            #expect(mirror.chain(world.workspace, world.file.node.id) == nil, "refused again since")
+            world.server.lock.withLock { world.server.everything = nil }
+            if drive == .own { _ = try await world.phone.vault.buildCatalogue() } else { _ = await world.phone.vault.indexFamilyAreas([world.workspace]) }
+            #expect(mirror.chain(world.workspace, world.file.node.id) != nil)
         }
     }
 
@@ -530,8 +671,9 @@ extension OnFakeDrive {
         try await on(drive) { world in
             var later = world.folder
             while (later.changeSeq ?? 0) <= 50 { later = later.with() }
-            await world.phone.vault.setAnswersFiles()
-            await world.phone.vault.noteShown([later])
+            world.server.put(later)
+            world.phone.vault.hear()
+            _ = try await world.list(world.top)
             world.offline()
             await #expect(throws: (any Error).self) { try await world.open() }
             try world.synced([world.top, later, world.file.node], cursor: UInt64(later.changeSeq!))
@@ -639,7 +781,6 @@ extension OnFakeDrive {
 }
 
 extension Vault {
-    func setAnswersFiles() { answersFiles = true }
     func dropKey(_ ref: NodeRef) { nodeKeys[ref] = nil }
     func owesLetGo(of workspace: String, refused: Bool) { if refused { refusalsOwed.insert(workspace) } else { rowsOwed.insert(workspace) } }
 }

@@ -137,7 +137,7 @@ extension Vault {
      * Where the notes are: the mirror. One that didn't open as this vault was made is opened again for them alone, at each use
      * until it does: the drive's tree and the families' folders go on without it until the next launch.
      */
-    private func owedMirror() -> Mirror? {
+    func owedMirror() -> Mirror? {
         if let mirror { return mirror }
         if owedNotes == nil { owedNotes = mirrorOnDisk?() }
         return owedNotes

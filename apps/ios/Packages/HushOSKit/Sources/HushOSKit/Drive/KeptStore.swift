@@ -431,12 +431,19 @@ struct KeptStore {
     /*
      * The card of a version that is here, sealed again as `change` leaves it (its item's new name); false where that is nothing.
      * Its date stays, which a start and a keep tell the newer of two versions by (`made`). A stop leaves the old card or the new
-     * one, whole. What the object opens with never changes here.
+     * one, whole. What the object opens with never changes here. Throws where the card is there and can't be read, now or at all.
      */
     func renew(_ place: KeptPlace, _ key: KeptFileKey, _ change: (inout CopyCard) -> Bool) throws {
         try locked {
             let card = folder(place).appendingPathComponent(Self.card)
-            guard try !going().contains(place), case .there(let sealed) = read(card), case .opened(var now) = try key.openCard(place: place.core, sealed: sealed) else { return }
+            guard try !going().contains(place) else { return }
+            let sealed: Data
+            switch read(card) {
+            case .there(let there): sealed = there
+            case .none: return
+            case .cannotTell(let doubt): throw doubt
+            }
+            guard case .opened(var now) = try key.openCard(place: place.core, sealed: sealed) else { throw KeptDoubt.newer }
             let (content, here) = (now.content, now.sealedHere)
             guard change(&now) else { return }
             (now.content, now.sealedHere) = (content, here)

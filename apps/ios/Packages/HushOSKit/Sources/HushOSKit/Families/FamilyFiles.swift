@@ -1107,7 +1107,6 @@ public actor FamilyFilesSource {
                 throw FamilyFilesError.unanswered
             } catch DriveAPIError.notFound, DriveAPIError.trashed {
                 // The folder it was indexed in is gone, not the item for certain (it may have moved out first).
-                await vault.noteGone(ref)
                 throw FamilyFilesError.unavailable
             }
         } else {
@@ -1143,7 +1142,7 @@ public actor FamilyFilesSource {
                 let here = await keptHere(ref, gate) != nil
                 let asked: Vault.FileAsked?, item: Opened, kept: KeptObject?
                 do {
-                    let found = try await answered(within: here ? patience : nil) { try await self.ask(ref, apart: here) }
+                    let found = try await answered(within: here ? patience : nil, vault.api.noes) { try await self.ask(ref, apart: here) }
                     (asked, item) = (found, found.item)
                     kept = await vault.keptObject(item, found.opened.content.plaintextSize, family: groupId, gate)
                 } catch where Offline.unanswered(error) {
@@ -1151,9 +1150,6 @@ public actor FamilyFilesSource {
                     try admit()
                     guard let copy = await keptHere(ref, gate) else { throw error }
                     (asked, item, kept, alone) = (nil, copy.item, copy.object, copy.object)
-                } catch {
-                    if Offline.saysGone(error) { await vault.noteGone(ref) }
-                    throw error
                 }
                 guard let folder = TemporaryCopies.openedFolder(itemId: ref.nodeId, version: item.node.currentVersion?.id ?? "none", familyWorkspace: ref.workspaceId,
                                                                 in: temporary) else { throw FamilyFilesError.notInFamily }

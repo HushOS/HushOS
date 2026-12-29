@@ -808,6 +808,11 @@ extension OnFakeDrive {
                                                    metadata: NodeMetadata(name: "Shore.jpg", mime: "image/jpeg", size: nil, modified: nil, attributes: [:]))
                     change(kit, kit.family.photo.with(metadataVersion: 2, metadataEnvelope: base64urlEncode(bytes: renamed)))
                 } else { try store.renew(place, key) { $0.metadataVersion = nil; return true } }
+                // The disk doesn't give it at first: that is no card brought up to date.
+                let file = store.folder(place).appendingPathComponent("card").path
+                try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file)
+                _ = await phone.sync.followKept(kit.family.groupId, pulling: true)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
                 _ = await phone.sync.followKept(kit.family.groupId, pulling: true)
                 #expect(card?.name == (what == "renamed" ? "Shore.jpg" : "Beach.jpg"))
                 #expect(card?.metadataVersion == (what == "renamed" ? 2 : kit.family.photo.metadataVersion))
