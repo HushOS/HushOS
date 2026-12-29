@@ -1,0 +1,35 @@
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_661e518893028f 434
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_a3e3c297b7f5a1 146-147,150-151,291-293,300,311,320-326,344-345,357-376
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/ItemsSaid.swift
+  s_4677cab5ae2f49::t_adfc0758050e21 53,141,144-151
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/NoesToAll.swift
+  s_4677cab5ae2f49::t_6879119bfbba99 1-47
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyFiles.swift
+  s_4677cab5ae2f49::t_99a577f727f85b 1145
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/AppUpdate.swift
+  s_4677cab5ae2f49::t_f49c3e5fd7cd84 37,39-44
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+FilesKept.swift
+  s_4677cab5ae2f49::t_1460bf83fd5878 46-47,49-59,61,70,99-100
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/ItemsSaidTests.swift
+  s_4677cab5ae2f49::t_0f7c02250a9502 87-88,94-95,105,107-111
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/FilesKeptTests.swift
+  s_4677cab5ae2f49::t_b3d60a93ecfdcf 498,516-518,543,549,571-658
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0c008bc2d39230473d4424493abe5772410cb073",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
