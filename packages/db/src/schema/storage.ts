@@ -24,9 +24,20 @@ export const workspaceStorage = pgTable(
         baseQuotaBytes: bigint('base_quota_bytes', { mode: 'bigint' }).notNull(),
         usedBytes: bigint('used_bytes', { mode: 'bigint' }).notNull().default(0n),
         reservedBytes: bigint('reserved_bytes', { mode: 'bigint' }).notNull().default(0n),
+        /*
+         * Of `used_bytes`, what the files are now, the Trash included: the rest is their earlier versions and what
+         * waits from links. Kept by a trigger of `drive_nodes`, whichever server writes there. Null until the
+         * worker has counted a drive from before the column, or where the trigger couldn't tell: not known.
+         */
+        presentBytes: bigint('present_bytes', { mode: 'bigint' }).default(0n),
+        // When both were last compared with the rows (counted.ts).
+        countedAt: timestamp('counted_at', { withTimezone: true }),
         updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
     },
     (table) => [
+        index('workspace_storage_uncounted_idx')
+            .on(table.workspaceId)
+            .where(sql`present_bytes is null`),
         check(
             'workspace_storage_nonnegative',
             sql`${table.baseQuotaBytes} >= 0 and ${table.usedBytes} >= 0 and ${table.reservedBytes} >= 0`,
@@ -90,6 +101,38 @@ export const driveVersionSettings = pgTable(
         check(
             'drive_version_settings_valid',
             sql`num_nonnulls(${table.workspaceId}, ${table.groupId}) = 1 and ${table.keep} in ('30 days', '1 year', '10 years') and (${table.before} is null or ${table.before} in ('30 days', '1 year', '10 years')) and (${table.before} is null) = (${table.changedAt} is null)`,
+        ),
+    ],
+);
+
+/*
+ * Room to be made: earlier versions that have to go because an upload was let in beside them, or waits for them
+ * (docs/version-history-design.md 3, make-room.ts). Owed by a drive, or by a family's pool, and never by whoever
+ * uploaded: it stands when they leave. A row stays until there is room and nothing is being uploaded.
+ */
+export const driveRoom = pgTable(
+    'drive_room',
+    {
+        id: uuid().defaultRandom().primaryKey(),
+        workspaceId: uuid('workspace_id')
+            .unique()
+            .references(() => workspaces.id, { onDelete: 'cascade' }),
+        groupId: uuid('group_id')
+            .unique()
+            .references(() => groups.id, { onDelete: 'cascade' }),
+        // The space there was as uploads were let in, the largest of them: no room is made below it.
+        keepTo: bigint('keep_to', { mode: 'bigint' }).notNull(),
+        // The largest upload that was told to wait, and when the last one was.
+        wanted: bigint({ mode: 'bigint' }),
+        wantedAt: timestamp('wanted_at', { withTimezone: true }),
+        askedAt: timestamp('asked_at', { withTimezone: true }).notNull().defaultNow(),
+        lookAt: timestamp('look_at', { withTimezone: true }).notNull().defaultNow(),
+    },
+    (table) => [
+        index('drive_room_look_idx').on(table.lookAt),
+        check(
+            'drive_room_valid',
+            sql`num_nonnulls(${table.workspaceId}, ${table.groupId}) = 1 and ${table.keepTo} > 0 and (${table.wanted} is null) = (${table.wantedAt} is null) and (${table.wanted} is null or ${table.wanted} > 0)`,
         ),
     ],
 );

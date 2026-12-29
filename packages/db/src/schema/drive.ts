@@ -693,6 +693,8 @@ export const driveObjectDeletions = pgTable(
         copyBegun: boolean('copy_begun'),
         // Null on a row from before the column.
         ciphertextSize: bigint('ciphertext_size', { mode: 'bigint' }),
+        // How long the replica keeps it, where that is less than REPLICA_UNDO_DAYS: an earlier version that a limit took.
+        replicaDays: smallint('replica_days'),
         primaryDeletedAt: timestamp('primary_deleted_at', { withTimezone: true }),
         deleteReplicaAfter: timestamp('delete_replica_after', { withTimezone: true }),
         doneAt: timestamp('done_at', { withTimezone: true }),

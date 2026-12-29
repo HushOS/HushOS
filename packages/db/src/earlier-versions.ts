@@ -322,6 +322,11 @@ export type DrivePlan = Setting & {
      * without a plan, and where a plan gives none: its first payment isn't in yet.
      */
     space: bigint | null;
+    /*
+     * Plans that ended, the last of their own that gave space and a family's, with the space there was then. That is
+     * null where it isn't known.
+     */
+    ended: { at: number; space: bigint | null }[];
     /* Since when the worker found none, and whether it has kept monthly versions here, which only a plan does. */
     goneAt: number | null;
     monthly: boolean;
@@ -340,28 +345,55 @@ export function timeOf(drive: DrivePlan): { keep: VersionTime | null; goneAt: nu
     return { keep: drive.now < until ? settingNow(drive, drive.now) : '30 days', goneAt };
 }
 
+/*
+ * The space that no room is made below, `allowance` being what there is now. A plan that ended goes on counting with
+ * all it gave: an account that is back on Free may still upload what its files leave free there, and years of
+ * versions would go for that within a minute. Beside another plan it counts for 30 days, from when that one gives
+ * space itself, which it doesn't before its first payment is in. Null: nothing goes for space.
+ */
+export function spaceKept(drive: DrivePlan, allowance: bigint) {
+    if (!drive.known) return null;
+    // It had one, and what that was is gone with its family.
+    if (!drive.live && !drive.ended.length && (drive.goneAt !== null || drive.monthly)) return null;
+    let most = allowance;
+    for (const { at, space } of drive.ended) {
+        if (drive.live && drive.space !== null && at < drive.now - EVERY_VERSION_DAYS * DAY_MS)
+            continue;
+        if (space === null) return null;
+        if (space > most) most = space;
+    }
+    return most > 0n ? most : null;
+}
+
 const ms = (at: SQL) => sql`(extract(epoch from ${at}) * 1000)::float8`;
 /*
  * A family's plan, for its folders and its members' own files alike: whether there is one now and with how much
  * space, and when the last one ended. Billing empties the family's storage as a plan ends, so that is asked of the
  * plans it had: one that never served it (`served_until`) is none. `unsure`: it has one that billing can't read.
+ * `had`: what the last one gave, null where that isn't known.
  */
 const familyPlan = (groupId: SQL, at: SQL) => sql`(
     select coalesce(g.expires_at > ${at}, false) as live, g.quota_bytes,
            greatest(g.expires_at, had.ended_at) as ended_at,
-           not coalesce(g.expires_at > ${at}, false) and had.unread as unsure
+           not coalesce(g.expires_at > ${at}, false) and had.unread as unsure,
+           coalesce(nullif(g.quota_bytes, 0), had.quota_bytes) as had
     from group_storage g, lateral (
-        select max(greatest(b.served_until, b.ended_at)) filter (where b.served_until is not null) as ended_at,
+        select (array_agg(case when b.paid_quota_bytes > 0 and b.quota_bytes > 0
+                               then least(b.paid_quota_bytes, b.quota_bytes) end
+                          order by least(b.served_until, b.ended_at) desc)
+                filter (where b.served_until is not null))[1] as quota_bytes,
+               max(greatest(b.served_until, b.ended_at)) filter (where b.served_until is not null) as ended_at,
                coalesce(bool_or(b.product_unread and b.ended_at is null), false) as unread
         from group_billing_subscriptions b where b.group_id = g.group_id
     ) had
     where g.group_id = ${groupId})`;
 /*
  * These drives' plans, by their id, and what space they give, all from one look and by one clock, read there and
- * not as the transaction began: it may have waited for the drive's lock since, and billing asks for none. A plan: a family's, for its folders and for each member's own files while they are in it; or a person's
- * own, an operator's grant included and what invitations brought not. A server without billing has nothing to sell,
- * so every drive on it is as on one. A family that never had a plan isn't known, and nobody in one that has a plan
- * billing can't read: neither time nor size is judged there. The space is as storageFigures (pool.ts) has it.
+ * not as the transaction began: it may have waited for the drive's lock since, and billing asks for none. A plan: a
+ * family's, for its folders and for each member's own files while they are in it; or a person's own, an operator's
+ * grant included and what invitations brought not. A server without billing has nothing to sell, so every drive on it
+ * is as on one. A family that never had a plan isn't known, and nobody in one that has a plan billing can't read:
+ * neither time nor size is judged there. The space is as storageFigures (pool.ts) has it.
  */
 export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly string[]) {
     const billed = billingEnv.BILLING_PROVIDER !== 'none';
@@ -371,6 +403,11 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
         live: boolean | null;
         ended_at: number | null;
         space: string | null;
+        own_ended: number | null;
+        own_had: string | null;
+        family_ended: number | null;
+        family_had: string | null;
+        family_unknown: boolean;
         now: number;
         keep: VersionTime | null;
         before: VersionTime | null;
@@ -388,6 +425,15 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
                (case when ${billed} and w.group_id is not null then family.quota_bytes
                      when ${billed} and member.live then member.quota_bytes
                      else coalesce(u.base_quota_bytes, 0) + own.quota_bytes end)::text as space,
+               ${ms(sql`own.over_at`)} as own_ended,
+               (coalesce(u.base_quota_bytes, 0) + (
+                   select sum(e.quota_bytes) from storage_entitlements e
+                   where e.workspace_id = w.id and (least(e.revoked_at, e.expires_at) = own.over_at
+                       or (e.source = 'referral' and e.starts_at <= clock.at and e.revoked_at is null
+                           and (e.expires_at is null or e.expires_at > clock.at)))))::text as own_had,
+               ${ms(sql`coalesce(member.over_at, case when family.ended_at <= clock.at then family.ended_at end)`)} as family_ended,
+               coalesce(member.had, family.had)::text as family_had,
+               coalesce(member.had_unknown, family.had is null) as family_unknown,
                s.keep, s.before, ${ms(sql`s.changed_at`)} as changed_at, ${ms(sql`s.plan_gone_at`)} as gone_at,
                exists (select 1 from file_versions v
                        where v.workspace_id = w.id and v.month_kept and v.purged_at is null)
@@ -401,6 +447,7 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
         left join lateral (
             select bool_or(there and plan) as live,
                    max(least(e.revoked_at, e.expires_at)) filter (where plan) as ended_at,
+                   max(least(e.revoked_at, e.expires_at)) filter (where plan and not there) as over_at,
                    coalesce(sum(e.quota_bytes) filter (where there), 0) as quota_bytes
             from storage_entitlements e, lateral (
                 select e.revoked_at is null and (e.expires_at is null or e.expires_at > clock.at) as there,
@@ -411,8 +458,12 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
             select bool_or(m.state = 'active' and f.live) as live,
                    bool_or(m.state = 'active' and f.unsure) as unsure,
                    max(f.quota_bytes) filter (where m.state = 'active') as quota_bytes,
-                   max(least(m.left_at, f.ended_at)) filter (where f.ended_at is not null) as ended_at
-            from group_memberships m, lateral ${familyPlan(sql`m.group_id`, sql`clock.at`)} f
+                   max(least(m.left_at, f.ended_at)) filter (where f.ended_at is not null) as ended_at,
+                   max(least(m.left_at, f.ended_at)) filter (where over) as over_at,
+                   max(f.had) filter (where over) as had,
+                   bool_or(f.had is null) filter (where over) as had_unknown
+            from group_memberships m, lateral ${familyPlan(sql`m.group_id`, sql`clock.at`)} f, lateral (
+                select coalesce(least(m.left_at, f.ended_at) <= clock.at and f.ended_at is not null, false) as over) t
             where m.user_id = p.user_id and m.group_kind = 'family' and m.admitted_at is not null
         ) member on true
         where w.id = any(${uuids(workspaceIds)})`);
@@ -428,6 +479,21 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
                     live,
                     endedAt: row.ended_at,
                     space: row.known && live && space > 0n ? space : null,
+                    ended: [
+                        ...(row.own_ended === null
+                            ? []
+                            : [{ at: row.own_ended, space: BigInt(row.own_had ?? 0) || null }]),
+                        ...(row.family_ended === null
+                            ? []
+                            : [
+                                  {
+                                      at: row.family_ended,
+                                      space: row.family_unknown
+                                          ? null
+                                          : BigInt(row.family_had ?? 0) || null,
+                                  },
+                              ]),
+                    ],
                     keep: row.keep ?? '1 year',
                     before: row.before,
                     changedAt: row.changed_at,
@@ -503,4 +569,13 @@ export async function setVersionTime(tx: Tx, workspaceId: string, keep: VersionT
             .set({ keep, before: settingNow(is, now.getTime()), changedAt: now })
             .where(setting.its);
     return { keep };
+}
+
+/* A family's own plan as its pool has it now, whichever of its drives is asked about. Null without billing's row. */
+export async function familyPlanNow(tx: Tx, groupId: string) {
+    const { rows } = await tx.execute<{ live: boolean; unsure: boolean; space: string }>(sql`
+        select live, unsure, quota_bytes::text as space
+        from ${familyPlan(sql`${groupId}::uuid`, sql`clock_timestamp()`)} plan`);
+    const [plan] = rows;
+    return plan ? { live: plan.live && !plan.unsure, space: BigInt(plan.space) } : null;
 }
