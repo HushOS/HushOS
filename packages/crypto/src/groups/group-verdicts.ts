@@ -70,11 +70,13 @@ export function recordVerdicts(input: VerdictInput) {
     const me = input.me.toLowerCase();
     const byId = new Map(writers.map((writer) => [writer.userId.toLowerCase(), writer]));
     const trust = new Map<string, Promise<GroupWriterTrust | null>>();
-    /* `version`: which one the record is signed in (`signs`). */
-    const trustOf = (userId: string, version: 1 | 2 = 1) => {
+    /* `version`: which one the record is signed in (`signs`). `rekeyer`: they are asked for as whoever changed its keys. */
+    const trustOf = (userId: string, version: 1 | 2 = 1, rekeyer = false) => {
         const writer = byId.get(userId);
         const without = signs && version === 1 && writer?.gone === true;
-        const asked = `${without}:${userId}`;
+        // Their keys may still come. That can't be said of a change of keys, whose mark would go by it (asRekeyer).
+        const gone = writer?.gone && (rekeyer || writer.kept !== 'no answer');
+        const asked = `${without}:${gone}:${userId}`;
         let held = trust.get(asked);
         if (!held) {
             held = groupWriterTrust({
@@ -87,7 +89,7 @@ export function recordVerdicts(input: VerdictInput) {
                 onlyVersion2: trusted.get(userId)?.onlyVersion2,
                 served: without ? null : (writer?.served ?? null),
                 links: without ? null : (writer?.links ?? null),
-                gone: writer?.gone,
+                gone,
                 verified,
             }).catch(() => null);
             trust.set(asked, held);
@@ -98,12 +100,13 @@ export function recordVerdicts(input: VerdictInput) {
     const rekeyedTrustOf = async (
         userId: string | null,
         version: 1 | 2 = 1,
+        rekeyer = false,
     ): Promise<{ trust: GroupWriterTrust; personal: TrustedSigner | null }> => {
         const id = userId?.toLowerCase() ?? null;
         if (!id) return { trust: { trust: 'outside' }, personal: null };
         if (id === me) return { trust: { trust: 'outside' }, personal: trusted.get(id) ?? null };
         return {
-            trust: (await trustOf(id, version)) ?? { trust: 'unchecked' },
+            trust: (await trustOf(id, version, rekeyer)) ?? { trust: 'unchecked' },
             personal: trusted.get(id) ?? null,
         };
     };
@@ -125,16 +128,17 @@ export function recordVerdicts(input: VerdictInput) {
      * latter checks links again: only where it counts, and once for all of somebody's records.
      */
     const pinnedKeys = new Map<string, Promise<Vouched | null>>();
-    const named = async (userId: string | null): Promise<NamedPerson> => {
+    const named = async (userId: string | null, rekeyer = false): Promise<NamedPerson> => {
         const id = userId?.toLowerCase() ?? null;
-        const { trust } = await rekeyedTrustOf(id, 2);
+        const { trust } = await rekeyedTrustOf(id, 2, rekeyer);
         if (!id || trust.trust !== 'outside') return { trust, personal: null };
         let personal = pinnedKeys.get(id);
         if (!personal) {
             personal = ownWordFor(id);
             pinnedKeys.set(id, personal);
         }
-        return { trust, personal: await personal };
+        const nothingKept = byId.get(id)?.kept === 'nothing';
+        return { trust: { ...trust, nothingKept }, personal: await personal };
     };
     /*
      * A re-keyed record's verdicts (design 2.8): its origin's, as its writer's
@@ -148,7 +152,10 @@ export function recordVerdicts(input: VerdictInput) {
     ) => {
         try {
             if (isKeptInVersion2(record)) {
-                const [origin, by] = [await named(record.origin.signerId), await named(rekeyer)];
+                const [origin, by] = [
+                    await named(record.origin.signerId),
+                    await named(rekeyer, true),
+                ];
                 return await groupKeptIntegrity(
                     record,
                     nodeKey,
@@ -158,7 +165,7 @@ export function recordVerdicts(input: VerdictInput) {
                 );
             }
             const origin = await rekeyedTrustOf(record.origin.signerId);
-            const by = await rekeyedTrustOf(rekeyer);
+            const by = await rekeyedTrustOf(rekeyer, 1, true);
             return await groupRekeyedIntegrityOf(record, nodeKey, {
                 origin: origin.trust,
                 originPersonal: origin.personal,

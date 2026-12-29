@@ -6338,7 +6338,7 @@ describe('copying in a family folder (1c step 7)', () => {
             return nodes[0]!.metadata;
         };
         expect(await said()).toBe('verified');
-        expect(await said(true)).toBe('bad-signature');
+        expect(await said(true)).toBe('unknown-signer');
         const copy = async (writer: GroupWriter) => {
             const { metadataEnvelope, metadataSignature } = await alice.call('driveCopyFile', {
                 workspaceId: ws,

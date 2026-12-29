@@ -464,6 +464,13 @@ describe('a version 1 record in a family folder', () => {
 });
 
 /* One signed in version 2, by both halves, under the pair of keys its key version had. */
+/* `who`'s keys as somebody's pin has them. */
+const pinOf = async ({ keyVersion, served }: Person) => ({
+    keyVersion,
+    encryptionPublicKey: served.encryptionPublicKey,
+    signingPublicKey: served.signingPublicKey,
+    mlDsaPublicKeyHash: (await servedKeyDigest(served.mlDsaPublicKey))!,
+});
 describe('a version 2 record in a family folder', () => {
     let replaced: Person, link: MemberLink;
     beforeAll(async () => {
@@ -491,13 +498,7 @@ describe('a version 2 record in a family folder', () => {
     };
     type Row = Awaited<ReturnType<typeof signedBy2>>;
     /* `who`'s keys as this person's own pin has them. */
-    const pinnedAs = async ({ keyVersion, served }: Person) => ({
-        keyVersion,
-        encryptionPublicKey: served.encryptionPublicKey,
-        signingPublicKey: served.signingPublicKey,
-        mlDsaPublicKeyHash: (await servedKeyDigest(served.mlDsaPublicKey))!,
-        trustedVia: null,
-    });
+    const pinnedAs = async (who: Person) => ({ ...(await pinOf(who)), trustedVia: null });
     const listOf = async (...lists: ReturnType<Person['entry']>[]) => {
         const own = await history();
         for (const entry of lists) await own.roster(maya, [maya.entry([...MANAGER]), entry]);
@@ -759,11 +760,18 @@ describe('a version 2 record in a family folder', () => {
         for (const reader of [
             { chain: null },
             { chain, served: null, links: null },
-            // Their account is gone, and nobody brought its keys.
-            { chain, served: null, links: null, gone: true },
+            // Their account is gone, and what the server kept of its keys may come yet.
+            { chain, served: null, links: null, gone: true, kept: 'no answer' as const },
             { chain, served: { ...kim3.served, mlDsaPublicKey } },
         ])
             expect(await read(row, kim3, reader)).toBe('unchecked');
+        // Nothing will come any more: whose it is can't be told, for good.
+        const nothing = { chain, served: null, links: null, gone: true };
+        expect(await read(row, kim3, nothing)).toBe('untold');
+        // As one that can't be read, which is wrong only where whose it isn't can be told.
+        const cut = { ...row, row: row.row.slice(0, -1) };
+        expect(await read(cut, kim3, nothing)).toBe('untold');
+        expect(await read(cut, kim3, { chain })).toBe('bad-signature');
         // Keys kept of an account that is gone count like any other, by the list.
         const kept = { chain, gone: true };
         expect(await read(row, kim3, kept)).toBe('verified by the family');
@@ -900,7 +908,36 @@ describe('a version 2 record in a family folder', () => {
             },
         };
         expect(await read(row, kim3, { chain, personal })).toBe('verified');
-        expect(await read(row, kim3, { chain, personal, served: null })).toBe('unchecked');
+        const without = { chain, personal, served: null };
+        expect(await read(row, kim3, without)).toBe('unchecked');
+        // Somebody who never was a member, of whom the server says that it has nothing.
+        expect(await read(row, kim3, { ...without, kept: 'nothing' })).toBe('untold');
+        expect(await read(row, kim3, { ...without, kept: 'no answer' })).toBe('unchecked');
+        const unpinned = { chain, served: null, kept: 'nothing' as const };
+        expect(await read(row, kim3, unpinned)).toBe('unknown-signer');
+    });
+
+    test('in version 1 by somebody gone of whom nothing is kept accuses nobody, and is re-sealed as ever', async () => {
+        const chain = await listOf(kim3.entry([]));
+        const by = async (who: Person) => {
+            const message = await metadataStatement(RECORD, ENVELOPE);
+            const row = await signStatement(message, who.signer.signingKey);
+            return (over: Partial<Reader>) =>
+                read({ row, proof: null as never }, kim3, {
+                    chain,
+                    served: null,
+                    links: null,
+                    gone: true,
+                    ...over,
+                });
+        };
+        const [hers, other] = [await by(kim3), await by(replaced)];
+        expect(await hers({})).toBe('verified by the family');
+        expect(await other({})).toBe('unknown-signer');
+        expect(await other({ kept: 'nothing' })).toBe('unknown-signer');
+        // Hers may come yet, or have come and say that it isn't hers.
+        expect(await other({ kept: 'no answer' })).toBe('unchecked');
+        expect(await other({ served: kim3.served, links: [] })).toBe('bad-signature');
     });
 });
 
@@ -1031,7 +1068,11 @@ describe('a record locked again in a family folder', () => {
                 personal: null,
                 ...(who.userId === kim.userId ? over : {}),
             })),
-            trusted: new Map(),
+            trusted: new Map(
+                over.personal
+                    ? [[kim.userId, { current: decode(over.personal.current), retired: [] }]]
+                    : [],
+            ),
             me: sam.userId,
             areas: { [AREA]: 1 },
             proofOf: (ed) =>
@@ -1137,6 +1178,101 @@ describe('a record locked again in a family folder', () => {
         const row = await lockedAgain(replaced, maya3, [1, 2]);
         const reads = await read(row, maya3, chain, [maya3, replaced], [kimLink, link]);
         expect(reads).toEqual(['bad-signature', 'verified', true]);
+    });
+
+    test('of somebody gone names no writer, and keeps the mark on whoever changed its keys', async () => {
+        const nothing = { served: null, links: null, gone: true };
+        const [chain, before] = [
+            await listOf(maya3, kim3.entry([])),
+            await listOf(maya, kim3.entry([])),
+        ];
+        const apart = { ...nothing, pinned: { ...(await pinOf(sam)), trustedVia: null } };
+        const reads = async (record: RekeyedRecord, by: Person, over: Partial<Writers[number]>) => {
+            const list = by === maya || record.origin.signerId === maya.userId ? before : chain;
+            const said = await read(record, by, list, [maya, kim3], [], over);
+            return said.slice(0, 2);
+        };
+        /* What Kim wrote in either version, and with keys that nobody knows as hers. */
+        const [two, one, unknown] = [
+            await lockedAgain(kim3, maya, [2, 1]),
+            await lockedAgain(kim3, maya, [1, 1]),
+            await lockedAgain(replaced, maya, [1, 1]),
+        ];
+        expect(await reads(two, maya, nothing)).toEqual(['untold', 'verified']);
+        expect(await reads(two, maya, apart)).toEqual(['untold', 'verified']);
+        expect(await reads(two, maya, { ...nothing, kept: 'no answer' })).toEqual([
+            'unchecked',
+            'verified',
+        ]);
+        expect(await reads(one, maya, nothing)).toEqual(['verified', 'verified']);
+        expect(await reads(one, maya, apart)).toEqual(['unknown-signer', 'verified']);
+        expect(await reads(unknown, maya, nothing)).toEqual(['unknown-signer', 'verified']);
+        expect(await reads(unknown, maya, { ...nothing, kept: 'no answer' })).toEqual([
+            'unchecked',
+            'verified',
+        ]);
+        // In version 1 under a change in version 2: what fails is no more hers than it is wrong.
+        const locked = await lockedAgain(
+            { ...replaced, keyVersion: kim3.keyVersion },
+            maya3,
+            [1, 2],
+        );
+        const failed = await read(locked, maya3, chain, [maya3, kim3], [], nothing);
+        expect(failed).toEqual(['untold', 'verified', true]);
+        // Nor a guest's, whose own pin has other keys under that version.
+        const guest = {
+            served: null,
+            links: null,
+            personal: {
+                current: kim3.served.signingPublicKey,
+                retired: [],
+                pin: await pinOf(kim3),
+            },
+        };
+        const alone = await listOf(maya3, sam.entry([]));
+        const byGuest = (kept?: 'nothing') =>
+            read(locked, maya3, alone, [maya3, kim3], [], { ...guest, kept });
+        expect(await byGuest('nothing')).toEqual(['untold', 'verified', true]);
+        expect(await byGuest()).toEqual(['bad-signature', 'verified', true]);
+        const held = await lockedAgain(kim3, maya3, [1, 2]);
+        expect(await read(held, maya3, chain, [maya3, kim3], [], nothing)).toEqual([
+            'verified',
+            'verified',
+            true,
+        ]);
+
+        // The same Kim as the one who changed the keys, with keys nobody knows as hers: a mark, as if she were there.
+        for (const inVersions of [
+            [1, 1],
+            [2, 1],
+        ] as const) {
+            const writer = inVersions[0] === 2 ? maya3 : maya;
+            const list = inVersions[0] === 2 ? chain : before;
+            for (const kept of [undefined, 'nothing', 'no answer'] as const) {
+                const by = async (who: Person, over: Partial<Writers[number]>) => {
+                    const record = await lockedAgain(writer, who, inVersions);
+                    const people = [writer, kim3];
+                    const said = await read(record, who, list, people, [], { ...over, kept });
+                    return said.slice(0, 2);
+                };
+                expect(await by(replaced, nothing)).toEqual(['verified', 'bad-signature']);
+                expect(await by(kim3, apart)).toEqual(['verified', 'key-conflict']);
+                expect(await by(kim3, nothing)).toEqual(['verified', 'verified']);
+            }
+        }
+        const hers = await lockedAgain(maya3, kim3);
+        // Kim as both, in one listing: each as what she is there.
+        const asked = { ...apart, kept: 'no answer' as const };
+        const both = verdictsOf(chain, [maya3, kim3], [], asked);
+        const wrote = await both.rekeyed(await lockedAgain(kim3, maya3), key, maya3.userId);
+        const changed = await both.rekeyed(hers, key, kim.userId);
+        expect(wrote.origin.integrity).toBe('unchecked');
+        expect(changed.rekeyer.integrity).toBe('key-conflict');
+        for (const kept of ['nothing', 'no answer'] as const) {
+            const over = { ...apart, kept };
+            const said = await read(hers, kim3, chain, [maya3, kim3], [], over);
+            expect(said).toEqual(['verified', 'key-conflict', true]);
+        }
     });
 
     test('accuses nobody where the keys or the form can’t be told', async () => {

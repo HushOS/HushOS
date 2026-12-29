@@ -11,16 +11,18 @@ import { MAX_WRITER_RECORDS } from '@hushos/drive/protocol';
  * member's are (groupWriters), which holds them to the member list and to
  * this person's pin.
  *
- * A request that fails, or an answer that leaves out somebody asked about, is
- * no answer about them. A listing then says that it couldn't check, and a
- * later one asks again. `signs`: something is signed by the check, which goes
- * on for a record in version 1 as without any of this (VerdictInput), so
- * people are asked about for one in version 2 alone.
+ * An answer that leaves out somebody asked about says that nothing is kept of
+ * them, and asking again would help nobody. A request that fails, or whose
+ * answer can't be read, is no answer: a listing then says that it couldn't
+ * check, and a later one asks again. `signs`: something is signed by the
+ * check, which goes on for a record in version 1 as without any of this
+ * (VerdictInput), so people are asked about for one in version 2 alone.
  */
 const KEPT_FOR_MS = 10 * 60_000;
 /* So that rows drawn again meanwhile don't each ask. */
 const UNLOADED_FOR_MS = 10_000;
 type Keys = Required<Pick<GroupWriter, 'served' | 'links'>>;
+/* `keys` null: none are kept, or, without an answer, none came. */
 type Answer = { keys: Keys | null; answered: boolean };
 
 export function createKeptKeys(ask: DriveApi['writers']) {
@@ -34,16 +36,19 @@ export function createKeptKeys(ask: DriveApi['writers']) {
             const batch = records.slice(0, MAX_WRITER_RECORDS);
             const ids = (kind: NamedRecord['kind']) =>
                 batch.flatMap((record) => (record.kind === kind ? [record.id] : []));
-            const reply = await ask(workspaceId, {
-                nodeIds: ids('node'),
-                versionIds: ids('version'),
-            }).catch(() => null);
-            for (const person of reply?.people ?? [])
-                answers.set(person.id.toLowerCase(), { keys: keysOf(person), answered: true });
+            let brought: Map<string, Keys | null> | null = null;
+            try {
+                const records = { nodeIds: ids('node'), versionIds: ids('version') };
+                const { people } = await ask(workspaceId, records);
+                brought = new Map(people.map((each) => [each.id.toLowerCase(), keysOf(each)]));
+            } catch {
+                // Failed, refused, or not to be read: no answer.
+            }
+            for (const [id, keys] of brought ?? []) answers.set(id, { keys, answered: true });
             // One refused is the last: the rest are asked about at the next look too.
             for (const [id, record] of wanted)
-                if (!answers.has(id) && (!reply || batch.includes(record)))
-                    answers.set(id, { keys: null, answered: reply !== null });
+                if (!answers.has(id) && (!brought || batch.includes(record)))
+                    answers.set(id, { keys: null, answered: brought !== null });
             // Whoever an earlier answer had is asked about no more.
             records = [
                 ...new Set([...wanted].flatMap(([id, at]) => (answers.has(id) ? [] : [at]))),
@@ -74,9 +79,8 @@ export function createKeptKeys(ask: DriveApi['writers']) {
             const kept = held.get(at(id));
             if (!kept) due.set(id, record);
             else if (kept.at !== null) {
-                const { keys, answered } = await kept.answer;
-                // A pass over the whole folder signs by it at every page: whoever is left out is left out for all of it.
-                const lasts = keys || (signs && answered) ? KEPT_FOR_MS : UNLOADED_FOR_MS;
+                const { answered } = await kept.answer;
+                const lasts = answered ? KEPT_FOR_MS : UNLOADED_FOR_MS;
                 if (Date.now() - kept.at >= lasts) due.set(id, record);
             }
         }
@@ -99,21 +103,31 @@ export function createKeptKeys(ask: DriveApi['writers']) {
             const answer = found.get(writer.userId.toLowerCase());
             if (!answer) return writer;
             if (answer.keys) return { ...writer, ...answer.keys };
-            // Theirs may still come, so nothing is found out by their being gone.
-            return writer.gone && !signs ? { ...writer, gone: false } : writer;
+            if (answer.answered) return { ...writer, kept: 'nothing' };
+            return signs ? writer : { ...writer, kept: 'no answer' };
         });
     }
     return { add, clear: () => held.clear() };
 }
 
+/* Null for somebody whose keys never signed for both halves. Throws where it isn't what the server answers. */
 function keysOf({ links, ...person }: RecordWriters['people'][number]): Keys | null {
+    const { keyVersion, encryptionPublicKey, signingPublicKey } = person;
     const { mlDsaPublicKey, kemPublicKey, keysSignature } = person;
+    const isText = (value: unknown) => typeof value === 'string';
+    if (
+        typeof keyVersion !== 'number' ||
+        !Array.isArray(links) ||
+        ![encryptionPublicKey, signingPublicKey].every(isText) ||
+        ![mlDsaPublicKey, kemPublicKey].every((key) => key === null || isText(key))
+    )
+        throw new Error('This is no answer about somebody’s keys.');
     if (!mlDsaPublicKey || !kemPublicKey) return null;
     return {
         served: {
-            keyVersion: person.keyVersion,
-            encryptionPublicKey: person.encryptionPublicKey,
-            signingPublicKey: person.signingPublicKey,
+            keyVersion,
+            encryptionPublicKey,
+            signingPublicKey,
             mlDsaPublicKey,
             kemPublicKey,
             ...(keysSignature ? { keysSignature } : {}),

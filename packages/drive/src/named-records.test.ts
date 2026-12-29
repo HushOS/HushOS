@@ -31,6 +31,16 @@ test('a listing’s records name whoever wrote them, locked them again, or close
                 },
             ],
         },
+        // Changed by an app that leaves no signature of its own for older ones.
+        {
+            id: 'moved',
+            metadataSigner: 'mover',
+            metadataSignature: null,
+            metadataRekey: rekey('writer', V1, V2),
+            versions: [
+                { id: 'three', signer: 'walker', signature: null, rekey: rekey('author', V1, V2) },
+            ],
+        },
         { id: 'bare', metadataSigner: null, metadataSignature: null },
     ] as unknown as DriveSignedNode[];
     const people = (longer: boolean, ...ids: string[]) => ids.map((id) => ({ id, longer }));
@@ -42,6 +52,8 @@ test('a listing’s records name whoever wrote them, locked them again, or close
         },
         { kind: 'version', id: 'one', people: people(false, 'uploader') },
         { kind: 'version', id: 'two', people: people(false, 'walker', 'author') },
+        { kind: 'node', id: 'moved', people: people(true, 'mover', 'writer') },
+        { kind: 'version', id: 'three', people: people(true, 'walker', 'author') },
         { kind: 'node', id: 'bare', people: [] },
     ]);
 });

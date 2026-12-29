@@ -6,8 +6,8 @@ import { createKeptKeys } from './kept-keys';
 
 /*
  * Whose keys are asked for beside the family's own route, how often, and what
- * a check is told of somebody no answer came about: “gone” would make a record
- * of theirs read as wrong, where all that is known is that a request failed.
+ * a check is told of somebody no keys came of: that nothing is kept, or, where
+ * the request failed or its answer can't be read, that one may come yet.
  */
 const [ME, GONE, OTHER, HERE, GUEST, STRANGER] = [
     'me',
@@ -124,28 +124,51 @@ test('what signs asks only for records in version 2: one in version 1 is signed 
     expect(of(writers, GONE)).toMatchObject({ served: keys(GONE) });
 });
 
-test('without an answer they aren’t gone for what is shown, and it is asked again after some seconds', async () => {
-    const records = [record('one', [GONE])];
-    // The request fails, or answers and leaves them out: the same.
-    for (const answer of [null, [OTHER]]) {
-        kept.clear();
-        ask.mockClear();
-        has = answer;
+const garbled = (over: object) => async () =>
+    ({ people: [{ ...person(GONE), ...over }] }) as unknown as RecordWriters;
+test.each<[string, () => Promise<RecordWriters>]>([
+    ['one that failed', () => Promise.reject(new Error('Too many requests.'))],
+    ['one without people', async () => ({}) as RecordWriters],
+    ['one of nobody', async () => ({ people: [null] }) as unknown as RecordWriters],
+    ['one without an id', garbled({ id: undefined })],
+    ['keys that are none', garbled({ mlDsaPublicKey: 7 })],
+    ['keys left out', garbled({ kemPublicKey: undefined })],
+    ['no links', garbled({ links: undefined })],
+])(
+    '%s is no answer: theirs may come yet, and it is asked again after some seconds',
+    async (_name, answer) => {
+        const records = [record('one', [GONE])];
+        ask.mockImplementationOnce(answer);
         for (const writers of [await look(records), await look(records)])
-            expect(of(writers, GONE)).toMatchObject({ served: null, links: null, gone: false });
+            expect(of(writers, GONE)).toEqual({ ...of(people, GONE), kept: 'no answer' });
         expect(ask).toHaveBeenCalledTimes(1);
         seconds(10);
-        has = [GONE];
         expect(of(await look(records), GONE)).toMatchObject({ served: keys(GONE), gone: true });
         expect(ask).toHaveBeenCalledTimes(2);
+    },
+);
+
+test('an answer that leaves somebody out says that nothing is kept of them, for a while', async () => {
+    has = [OTHER];
+    const records = [record('one', [GONE]), record('two', [GUEST], { longer: true })];
+    for (let at = 0; at < 3; at++) {
+        const writers = await look(records);
+        for (const id of [GONE, GUEST])
+            expect(of(writers, id)).toEqual({ ...of(people, id), kept: 'nothing' });
+        seconds(60);
     }
+    expect(ask).toHaveBeenCalledTimes(1);
+    // It is only the server’s word, so it isn’t kept for good.
+    seconds(600);
+    has = [GONE, GUEST];
+    expect(of(await look(records), GONE)).toMatchObject({ served: keys(GONE) });
 });
 
 test('what signs is told nothing new without an answer, and a long pass asks about somebody once', async () => {
     has = [];
     const page = [record('one', [GONE], { longer: true })];
     for (let at = 0; at < 20; at++) {
-        expect(await look(page, true)).toEqual(people);
+        expect(of(await look(page, true), GONE)).toMatchObject({ gone: true, served: null });
         seconds(20);
     }
     expect(ask).toHaveBeenCalledTimes(1);
@@ -153,7 +176,7 @@ test('what signs is told nothing new without an answer, and a long pass asks abo
     kept.clear();
     ask.mockClear();
     has = null;
-    await look(page, true);
+    expect(await look(page, true)).toEqual(people);
     seconds(20);
     await look(page, true);
     expect(ask).toHaveBeenCalledTimes(2);
@@ -180,6 +203,6 @@ test('of more records than one request takes the rest are asked in turn, until o
     kept.clear();
     ask.mockClear();
     ask.mockRejectedValueOnce(new Error('Too many requests.'));
-    expect((await all()).some(({ served, gone }) => served || gone)).toBe(false);
+    expect((await all()).every(({ kept: said }) => said === 'no answer')).toBe(true);
     expect(ask).toHaveBeenCalledTimes(1);
 });

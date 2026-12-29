@@ -410,6 +410,14 @@ describe('in a family folder', () => {
             expect(changedByWords(issue(verdict, SAM), vouched)).toBe(
                 'Sam Lindqvist (sam@example.com)',
             );
+        // Nor any name where the line says that nobody can be told: the row alone names one.
+        for (const verdict of ['untold', 'unknown-signer', 'unsigned'] as const) {
+            expect(issueLines([issue(verdict, SAM)], vouched)[0]!.text).toBe(
+                'HushOS can’t tell who wrote this.',
+            );
+            for (const names of [vouched, family, { ...family, userId: SAM }])
+                expect(changedByWords(issue(verdict, SAM), names)).toBe('Unknown');
+        }
         for (const verdict of ['retired-key', 'resealed'] as const)
             expect(issueLines([issue(verdict, SAM)], vouched)[0]!.text).not.toMatch(/vouches/);
         expect(issueLines([issue('bad-signature', SAM)], vouched)[0]!.action).toEqual({

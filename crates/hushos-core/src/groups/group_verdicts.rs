@@ -185,7 +185,7 @@ impl Judge {
         }
         match self.trust_of(&id) {
             GroupWriterTrust::Roster { signer, links_loaded, .. }
-            | GroupWriterTrust::FormerMember { signer, links_loaded } => all(signer, links_loaded),
+            | GroupWriterTrust::FormerMember { signer, links_loaded, .. } => all(signer, links_loaded),
             GroupWriterTrust::Outside
             | GroupWriterTrust::Unchecked
             | GroupWriterTrust::KeyConflict

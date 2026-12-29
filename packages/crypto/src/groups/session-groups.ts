@@ -365,7 +365,8 @@ export type ServedChain = {
  * origin), their identity and links as route 6 served them (null when they did
  * not load; `gone` when their account was deleted: they are then what the
  * server kept, or null, as groupWriterTrust has it), and the personal keys driveVerify would use, for records the
- * roster does not speak for.
+ * roster does not speak for. `kept`, where the server was asked for the keys it keeps of them and brought none: it
+ * has `nothing`, or gave `no answer`, and one may come yet.
  */
 export type GroupWriter = {
     userId: string;
@@ -373,6 +374,7 @@ export type GroupWriter = {
     served: (ServedKeys & { keysSignature?: string }) | null;
     links: MemberLink[] | null;
     gone?: boolean;
+    kept?: 'nothing' | 'no answer';
     personal: {
         current: string;
         retired: string[];

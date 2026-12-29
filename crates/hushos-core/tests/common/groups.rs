@@ -1850,8 +1850,8 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
         let gone_cases = [
             // The entry's own keys hold as they did.
             ("record-gone-entry-key", gone.clone(), "verified", Some(GROUP)),
-            // Nothing says the key was ever theirs, and nothing ever will: bad, never unchecked for good.
-            ("record-gone-replaced-key", old.clone(), "bad-signature", None),
+            // Nothing says the key was ever theirs, and nothing ever will: whose it is can't be told, for good.
+            ("record-gone-replaced-key", old.clone(), "unknown-signer", None),
             // Without the server's word for it, the links may still come.
             ("record-not-gone", RecordProbe { gone: false, ..old.clone() }, "unchecked", None),
             // A server that says it of someone it serves an identity for says nothing.
@@ -1871,7 +1871,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
             (
                 "record-gone-pinned-entry-replaced-key",
                 RecordProbe { pinned: Some(pinned(&adult2)), ..old.clone() },
-                "bad-signature",
+                "unknown-signer",
                 None,
             ),
             // The pin and the entry disagree, and nothing will join them: nobody's word, and nobody accused.
@@ -1976,7 +1976,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
         h.roster(&organizer, vec![owner.clone(), left], None);
         for (name, signature, integrity) in [
             ("record-gone-left-entry-key", by_new, "former-member"),
-            ("record-gone-left-replaced-key", by_old, "bad-signature"),
+            ("record-gone-left-replaced-key", by_old, "unknown-signer"),
         ] {
             cases.push((
                 name,

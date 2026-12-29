@@ -13,16 +13,29 @@ export type NamedRecord = {
 /* Version 1's 64 bytes in Base64url: whatever is longer is signed in version 2, or after it. */
 export const isLongerText = (signature: string | null | undefined) => (signature?.length ?? 0) > 86;
 
+/*
+ * A record as a row has it. After a change of keys `rekey` has that one's signature, `signature` at most the one older
+ * apps read, and the origin's own is another still.
+ */
 type By = {
     signer: string | null | undefined;
     signature: string | null | undefined;
-    origin?: { signerId: string | null; signature: string } | null;
+    rekey?: {
+        signature: string | null;
+        origin: {
+            signature: string | null;
+            signerId?: string | null;
+            signer?: { id: string } | null;
+        };
+    } | null;
 };
 /* A change of keys and what it kept are one record: with either in version 2, both people's keys are asked of it. */
 function peopleOf(records: By[]): NamedRecord['people'] {
-    return records.flatMap(({ signer, signature, origin }) => {
-        const longer = isLongerText(signature) || isLongerText(origin?.signature);
-        return [signer, origin?.signerId].flatMap((id) => (id ? [{ id, longer }] : []));
+    return records.flatMap(({ signer, signature, rekey }) => {
+        const { origin } = rekey ?? {};
+        const longer = [signature, rekey?.signature, origin?.signature].some(isLongerText);
+        const writer = origin?.signerId ?? origin?.signer?.id;
+        return [signer, writer].flatMap((id) => (id ? [{ id, longer }] : []));
     });
 }
 
@@ -33,7 +46,7 @@ export function namedInNodes(nodes: readonly DriveSignedNode[]): NamedRecord[] {
         const own = {
             signer: node.metadataSigner,
             signature: node.metadataSignature,
-            origin: node.metadataRekey?.origin,
+            rekey: node.metadataRekey,
         };
         const lists = versions.flatMap(({ pastKey }) =>
             pastKey ? [{ signer: pastKey.signerId, signature: pastKey.signature }] : [],
@@ -43,7 +56,7 @@ export function namedInNodes(nodes: readonly DriveSignedNode[]): NamedRecord[] {
             ...versions.map(({ id, signer, signature, rekey }) => ({
                 kind: 'version' as const,
                 id,
-                people: peopleOf([{ signer, signature, origin: rekey?.origin }]),
+                people: peopleOf([{ signer, signature, rekey }]),
             })),
         ];
     });
@@ -63,14 +76,7 @@ export function namedInReplaced(page: ReplacedPage): NamedRecord[] {
                 },
                 ...versions,
                 ...replaced.parts,
-            ].map(({ signer, signature, rekey }) => ({
-                signer: signer?.id,
-                signature: rekey?.signature ?? signature,
-                origin: rekey && {
-                    signerId: rekey.origin.signer?.id ?? null,
-                    signature: rekey.origin.signature,
-                },
-            })),
+            ].map(({ signer, signature, rekey }) => ({ signer: signer?.id, signature, rekey })),
         ),
     }));
 }

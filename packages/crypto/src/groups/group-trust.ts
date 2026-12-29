@@ -2496,9 +2496,12 @@ export type GroupReading =
  * unchecked, not bad, since the key it needs may be on the chain not loaded.
  * `keys`: the same keys as `signer`, each identity's under its key version, for
  * what is signed in version 2. Without them that is unchecked.
+ * `nothingKept`: the server has none of the keys and links of theirs that are
+ * asked for, and never will. What their known keys don't hold was signed by
+ * nobody who can be told, and nobody is accused.
  */
 export type GroupWriterTrust =
-    | { trust: 'outside' }
+    | { trust: 'outside'; nothingKept?: boolean }
     | { trust: 'unchecked' }
     | {
           trust: 'roster';
@@ -2506,6 +2509,7 @@ export type GroupWriterTrust =
           via: string | null;
           followed: ServedKeys | null;
           linksLoaded: boolean;
+          nothingKept?: boolean;
           keys?: PersonKeys;
       }
     | { trust: 'key-conflict' }
@@ -2514,6 +2518,7 @@ export type GroupWriterTrust =
           trust: 'former-member';
           signer: TrustedSigner;
           linksLoaded: boolean;
+          nothingKept?: boolean;
           keys?: PersonKeys;
       };
 
@@ -2708,9 +2713,10 @@ export async function groupWriterTrust(given: {
     /*
      * The server answered that the writer's account is gone, and no later answer brings links. `served` and `links`
      * are then what it kept of their keys, held to the list and the pin as anybody's are, or both null. Without them
-     * the links count as loaded: a signature no known key holds is bad, not unchecked for good. A pin the entry's
-     * keys disagree with is `untold` with nothing to join them. The server says it unsigned, so it never makes a key
-     * trusted, and of somebody who is there it gets no more than that.
+     * the links count as loaded and `nothingKept` is said: who made a signature no known key holds can't be told,
+     * and that is no longer unchecked. A pin the entry's keys disagree with is `untold` with nothing to join them.
+     * The server says it unsigned, so it never makes a key trusted, and of somebody who is there it gets no more
+     * than that.
      */
     gone?: boolean;
     /*
@@ -2788,7 +2794,10 @@ export async function groupWriterTrust(given: {
         links = null;
         fromFirst = toEntry = lag = fromPin = null;
     }
-    const linksLoaded = bare || (served !== null && links !== null);
+    const loaded = {
+        linksLoaded: bare || (served !== null && links !== null),
+        ...(bare && { nothingKept: true }),
+    };
     const lagging = lag !== null;
     const retired: Uint8Array[] = [];
     const retire = (keys: Uint8Array[]) => {
@@ -2836,7 +2845,7 @@ export async function groupWriterTrust(given: {
         { walks: [toEntry, lag, fromPin], lag },
         verified,
     );
-    if (entry.status === 'left') return { trust: 'former-member', signer, linksLoaded, keys };
+    if (entry.status === 'left') return { trust: 'former-member', signer, ...loaded, keys };
     const agrees = (
         keys: { encryptionPublicKey: string; signingPublicKey: string },
         digest: string,
@@ -2846,7 +2855,7 @@ export async function groupWriterTrust(given: {
         pinned.signingPublicKey === keys.signingPublicKey &&
         sameKeyDigest(pinned.mlDsaPublicKeyHash, digest);
     if (!pinned)
-        return { trust: 'roster', signer, via: chain.groupId, followed: null, linksLoaded, keys };
+        return { trust: 'roster', signer, via: chain.groupId, followed: null, ...loaded, keys };
     // The pin agrees with the entry (then follows a succession no roster has folded in yet), or
     // with that succession's identity already.
     // A pin trusted through a group is that group's word, not the reader's own check.
@@ -2857,11 +2866,11 @@ export async function groupWriterTrust(given: {
             signer,
             via,
             followed: lagging ? served : null,
-            linksLoaded,
+            ...loaded,
             keys,
         };
     if (served && lagging && agrees(served, (await mlDsaDigest(served.mlDsaPublicKey))!))
-        return { trust: 'roster', signer, via, followed: null, linksLoaded, keys };
+        return { trust: 'roster', signer, via, followed: null, ...loaded, keys };
     // Without what the pin needs checking against, nothing is known to disagree. For an account that is
     // gone nothing more will come: the pin and the entry disagree, never the entry's word instead.
     if (!served || !links) return { trust: bare ? 'untold' : 'unchecked' };
@@ -2869,9 +2878,20 @@ export async function groupWriterTrust(given: {
     // ever vouch as retired.
     // (Keys only: the served version is unsigned here, so it never decides a conflict.)
     if (((await servedKeysAreEntry(served, entry)) || lagging) && fromPin)
-        return { trust: 'roster', signer, via: chain.groupId, followed: served, linksLoaded, keys };
+        return { trust: 'roster', signer, via: chain.groupId, followed: served, ...loaded, keys };
     return { trust: gone ? 'untold' : 'key-conflict' };
 }
+
+/*
+ * The same person as whoever changed a record's keys. A mark on the change must not go because somebody is said to be
+ * gone: it is judged as if they were there. Its line names nobody, so nobody is accused.
+ */
+export function asRekeyer(trust: GroupWriterTrust): GroupWriterTrust {
+    if (trust.trust === 'untold') return { trust: 'key-conflict' };
+    return 'nothingKept' in trust ? { ...trust, nothingKept: false } : trust;
+}
+export const isNothingKept = (trust: GroupWriterTrust) =>
+    'nothingKept' in trust && trust.nothingKept === true;
 
 /*
  * Whose signature closes a past key of a file in a group's area (docs/version-history-design.md 4): anybody who is or
@@ -2907,7 +2927,8 @@ export type GroupIntegrity = RowVerdict | 'key-conflict' | 'former-member' | 'un
  * Unverified; a key conflict is worse than Unverified; and an unchecked
  * roster never reads as clean. A signature none of the writer's keys holds is
  * bad when their served identity and links loaded, and unchecked when they
- * did not (a key their chain retired may be the one missing).
+ * did not (a key their chain retired may be the one missing). When nobody has
+ * those any more it is an unknown signer's.
  */
 export async function groupIntegrityOf(
     statements: () => Promise<StatementForms>,
@@ -2935,7 +2956,7 @@ export async function groupVersionTwoIntegrity(
     if ((await versionTwoIntegrity(row, null)) === 'newer-app')
         return { integrity: 'newer-app', via: null };
     if (trust.trust === 'untold') return { integrity: 'untold', via: null };
-    return groupVerdictOf(trust, true, async (by) => {
+    const said = await groupVerdictOf(trust, true, async (by) => {
         const known = by ?? personal;
         const integrity = await versionTwoIntegrity(
             row,
@@ -2946,12 +2967,17 @@ export async function groupVersionTwoIntegrity(
                         : null,
             },
         );
-        const wrong = integrity === 'bad-signature';
-        return wrong && known?.keys && isClaimed(known.keys, namedVersion(row.signature))
-            ? 'unchecked'
-            : integrity;
+        if (integrity !== 'bad-signature') return integrity;
+        const claimed = known?.keys && isClaimed(known.keys, namedVersion(row.signature));
+        return claimed || isNothingKept(trust) ? 'unchecked' : integrity;
     });
+    return orUntold(trust, said);
 }
+/* What can't be checked for want of keys nobody has any more never will be. In version 2 that is `untold`. */
+export const orUntold = (trust: GroupWriterTrust, said: GroupVerdictWithVia): GroupVerdictWithVia =>
+    said.integrity === 'unchecked' && isNothingKept(trust)
+        ? { integrity: 'untold', via: null }
+        : said;
 /* Somebody a reader has keys for. `keys` null: which of them go with which key version isn't known. */
 export type Vouched = { signer: TrustedSigner; keys?: PersonKeys | null };
 
@@ -2968,8 +2994,11 @@ export async function groupVerdictOf(
     if (!signed) return { integrity: 'unsigned', via: null };
     const trust = structuredClone(given);
     // Without the writer's served identity and links, a key their chain retired may be missing.
-    const unknown = (integrity: RowVerdict, linksLoaded: boolean): RowVerdict =>
-        integrity === 'bad-signature' && !linksLoaded ? 'unchecked' : integrity;
+    const unknown = (integrity: RowVerdict, linksLoaded: boolean): RowVerdict => {
+        if (integrity !== 'bad-signature') return integrity;
+        if (!linksLoaded) return 'unchecked';
+        return isNothingKept(trust) ? 'unknown-signer' : integrity;
+    };
     switch (trust.trust) {
         case 'outside':
             return { integrity: await check(null), via: null };
@@ -3043,8 +3072,9 @@ export async function groupRekeyedIntegrityOf(
         const checks = await rekeyedChecks(record, nodeKey);
         // Attested: the re-key signature verified under the current key the group's trust names for them.
         let attested = false;
-        const rekeyer = await groupVerdictOf(trust.rekeyer, checks.rekeySigned, async (by) => {
-            const integrity = await checks.rekeyer(by ? by.signer : trust.rekeyerPersonal);
+        const by = asRekeyer(trust.rekeyer);
+        const rekeyer = await groupVerdictOf(by, checks.rekeySigned, async (known) => {
+            const integrity = await checks.rekeyer(known ? known.signer : trust.rekeyerPersonal);
             attested = integrity === 'verified' || integrity === 'seen';
             return integrity;
         });

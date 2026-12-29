@@ -1612,8 +1612,8 @@ export async function groupCases(): Promise<GroupCase[]> {
         const goneCases: [string, Partial<RecordProbe>, string, string | null][] = [
             // The entry's own keys hold as they did.
             ['record-gone-entry-key', { signature: byNew }, 'verified', GROUP],
-            // Nothing says the key was ever theirs, and nothing ever will: bad, never unchecked for good.
-            ['record-gone-replaced-key', { signature: byOld }, 'bad-signature', null],
+            // Nothing says the key was ever theirs, and nothing ever will: whose it is can't be told, for good.
+            ['record-gone-replaced-key', { signature: byOld }, 'unknown-signer', null],
             // Without the server's word for it, the links may still come.
             ['record-not-gone', { signature: byOld, gone: false }, 'unchecked', null],
             // A server that says it of someone it serves an identity for says nothing.
@@ -1633,7 +1633,7 @@ export async function groupCases(): Promise<GroupCase[]> {
             [
                 'record-gone-pinned-entry-replaced-key',
                 { signature: byOld, pinned: await adult2.pinned() },
-                'bad-signature',
+                'unknown-signer',
                 null,
             ],
             // The pin and the entry disagree, and nothing will join them: nobody's word, and nobody accused.
@@ -1742,7 +1742,7 @@ export async function groupCases(): Promise<GroupCase[]> {
             name: 'record-gone-left-replaced-key',
             input: fromOne(h),
             record: { ...gone, signature: byOld },
-            expected: reads('bad-signature', null, 4),
+            expected: reads('unknown-signer', null, 4),
         });
         cases.push({
             name: 'record-kept-left-replaced-key',

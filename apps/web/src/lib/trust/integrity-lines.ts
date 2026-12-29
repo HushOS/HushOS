@@ -140,13 +140,15 @@ export function changedByLabel(issue: IntegrityIssue) {
  * only for a mismatch under the re-keyer's verified signature; any other is
  * "Not confirmed", whatever the server says. A former member is named as the
  * row's mark names them, after changedByLabel: never with the family's word
- * for their keys, which it no longer gives.
+ * for their keys, which it no longer gives. Nobody is named for a record whose
+ * line says that HushOS can't tell who wrote it.
  */
 export function changedByWords(issue: IntegrityIssue, names: SignerNames) {
     if (issue.rekey && !(issue.rekey.cause === 'mismatch' && issue.rekey.rekeyer === 'verified'))
         return 'Not confirmed';
     if (COULDNT.includes(issue.integrity)) return 'Not checked';
     const named = nameSigner(issue.signer, names);
+    if (NOBODY.includes(issue.integrity) && named.kind !== 'unknown') return 'Unknown';
     if (issue.integrity === 'former-member') {
         const who = memberWords(named, 'someone you haven’t checked');
         return `${who.charAt(0).toUpperCase()}${who.slice(1)}, who has left ${names.family?.name ?? 'the family'}.`;
@@ -231,6 +233,8 @@ const CANT_TELL_VERSION = 'HushOS can’t tell who added this version.';
 export const COULDNT_CHECK = 'HushOS couldn’t check this right now.';
 /* Signed in a way that came after the app this page runs: a reload brings the one that knows it. */
 export const NEWER_APP = 'Reload the page to see who changed this.';
+/* The verdicts whose line is CANT_TELL: the row names somebody there, and nothing bears the row out. */
+const NOBODY: readonly IntegrityIssue['integrity'][] = ['untold', 'unknown-signer', 'unsigned'];
 /* The verdicts that say nothing of a record or its writer. */
 const COULDNT: readonly IntegrityIssue['integrity'][] = ['unchecked', 'newer-app'];
 
