@@ -201,11 +201,12 @@ export async function familyOf(sharing: string, { plainUpgraded = false } = {}) 
     if (root.status !== 'created') throw new Error(root.status);
     /*
      * The next roster: these policies, the same members; `expectedRevision` to force a stale one,
-     * `left` to mark the plain member as gone, which the first one after they went has to.
+     * `left` to mark the plain member as gone, which the first one after they went has to, or 'removed'
+     * to remove them.
      */
     const next = async (
         policies: RosterPolicy[],
-        options: { expectedRevision?: number; left?: boolean } = {},
+        options: { expectedRevision?: number; left?: true | 'removed' } = {},
     ) => {
         const version = head.rosterVersion + 1;
         if (options.left) plainEntry = plain.entry([], version, 'left');
@@ -214,7 +215,10 @@ export async function familyOf(sharing: string, { plainUpgraded = false } = {}) 
             groupId,
             uploaderUserId: creator.userId,
             expectedRevision: options.expectedRevision ?? head.revision,
-            route: { kind: 'roster' },
+            route:
+                options.left === 'removed'
+                    ? { kind: 'remove', userId: member.userId }
+                    : { kind: 'roster' },
             roster: parsed(
                 statement,
                 version,

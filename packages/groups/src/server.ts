@@ -42,6 +42,7 @@ import {
 } from '@hushos/billing/server';
 import { authRepository, familySharesRepository, groupsRepository, madeFor } from '@hushos/db';
 import {
+    choiceView,
     nodeEnvelopesInput,
     nodeView,
     requestHalves,
@@ -329,6 +330,7 @@ export async function familyShares(userId: string, groupId: string) {
                       edit: {
                           generation: link.generation,
                           spaceLimit: link.spaceLimit?.toString() ?? null,
+                          ...choiceView(link),
                       },
                   }
                 : {}),

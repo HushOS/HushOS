@@ -2698,6 +2698,12 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### Family links from before this version (`20261228230100_link_choices`)
+
+- Marks every live link in a family’s folder. If such a link is ever turned into one that lets people edit, it needs a new address first. It goes on showing what it shows, and nothing marks it on any screen. Links in people’s own files aren’t marked. A link made by a container of the previous release after this ran isn’t either: finish the rollout before setting `DRIVE_EDIT_LINKS_ENABLED=true`.
+- It locks `drive_links` until the marks are written, and waits at most five seconds for the lock (`lock_timeout`). Not had in time, it fails with nothing applied. Run it again.
+- Rolling back can leave the marks: the previous release doesn’t read them.
+
 #### Links that let people edit, not offered yet (`20261228230000_edit_links`)
 
 - Adds columns to `drive_links`, empty for every link there is, and the table `drive_link_generations`. Nothing writes to either unless `DRIVE_EDIT_LINKS_ENABLED=true`. Leave it unset: such a link’s visitors can’t save anything yet.

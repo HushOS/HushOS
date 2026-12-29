@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { parseRoster, rosterEntry, type Roster } from '@hushos/crypto/groups';
 import { maySharePolicy } from '@hushos/crypto/policies';
 import {
@@ -19,11 +19,13 @@ import {
     driveNodes,
     driveShares,
     familyRekeysDue,
+    groupHolds,
     groupMemberships,
     groups,
     groupRosters,
     users,
     workspaces,
+    type LinkChoice,
 } from './schema';
 
 /*
@@ -347,6 +349,54 @@ export async function endDisallowedShares(tx: Tx, groupId: string, statement: Bu
     return shares.length + links.length + added;
 }
 
+/*
+ * Somebody who could read every address in the family's folders went, so its managers owe a choice for
+ * each link there (docs/editable-links-design.md 11): one that lets people edit goes on when they left by
+ * themself, and only shows when they were removed, until a manager gives it a new address, keeps it or
+ * turns it off. A view link is marked too, which counts from when somebody lets people edit through it.
+ *
+ * What a removal owes, no later leaving takes back, and neither changes what an 'old' link owes: a new
+ * address, whoever else goes. `choiceSince` moves with every departure, to a time
+ * after the one there was, so that a manager who chose while somebody else went is asked again.
+ * `leftOnly`: only links already owed a choice for somebody who left, whose removal landed after that.
+ *
+ * Under the group's and its folders' locks, in the transaction of the departure.
+ */
+export async function oweLinkChoices(
+    tx: Tx,
+    groupId: string,
+    choice: Exclude<LinkChoice, 'old'>,
+    { leftOnly = false } = {},
+) {
+    const areas = tx
+        .select({ id: workspaces.id })
+        .from(workspaces)
+        .where(eq(workspaces.groupId, groupId));
+    await tx
+        .update(driveLinks)
+        .set({
+            choice:
+                choice === 'removed'
+                    ? sql`case ${driveLinks.choice} when 'old' then 'old' else 'removed' end`
+                    : sql`coalesce(${driveLinks.choice}, 'left')`,
+            // Later by a millisecond at least, which is as finely as an app sends it back.
+            choiceSince: sql`greatest(clock_timestamp(), ${driveLinks.choiceSince} + interval '1 millisecond')`,
+        })
+        .where(
+            and(
+                inArray(driveLinks.workspaceId, areas),
+                isNull(driveLinks.revokedAt),
+                leftOnly ? eq(driveLinks.choice, 'left') : undefined,
+            ),
+        );
+}
+
+/* Whether anybody in the workspace's family is paused now: its links only show meanwhile. */
+export const someonePaused = (workspaceId: SQLWrapper) => sql<boolean>`exists (
+    select 1 from ${groupHolds} h join ${workspaces} area on area.group_id = h.group_id
+    where area.id = ${workspaceId} and h.expires_at > statement_timestamp()
+)`;
+
 /* Marks items whose family share or link ended as due for new keys (once each). */
 export async function rekeyDue(tx: Tx, items: readonly { workspaceId: string; nodeId: string }[]) {
     if (items.length === 0) return;
@@ -472,6 +522,8 @@ export async function listFamilyShares(groupId: string, userId: string) {
                 role: driveLinks.role,
                 generation: driveLinks.generation,
                 spaceLimit: driveLinks.spaceLimit,
+                choice: driveLinks.choice,
+                choiceSince: driveLinks.choiceSince,
                 record: driveLinks.record,
                 recordSignature: driveLinks.recordSignature,
                 recordMlDsaKey: driveLinks.recordMlDsaKey,

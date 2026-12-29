@@ -13,7 +13,7 @@ import {
 import * as billing from '@hushos/billing/server';
 import { SIZES, base64urlLength } from '@hushos/crypto/sizes';
 import { enqueue, queues } from '@hushos/jobs/client';
-import { driveRepository, VISIT_TICKET_LENGTH } from '@hushos/db';
+import { driveRepository, editLinksRepository, VISIT_TICKET_LENGTH } from '@hushos/db';
 import {
     CLIENT_HEADER,
     LINK_TOKEN_HEADER,
@@ -858,6 +858,17 @@ const ringSchema = t.Object({
     ),
     fromBefore: t.Optional(t.Literal(true)),
 });
+/* An edit link sealed again (ResealedLink in @hushos/drive/api): in a key change, and outside one. */
+export const resealedFields = {
+    linkEnvelope: t.Optional(keyEnvelopeSchema),
+    word: t.Optional(bytesSchema(SIZES.linkWriter.word)),
+    writerRecord: t.Optional(
+        t.Object({
+            envelope: bytesSchema(SIZES.linkWriter.record),
+            keyVersion: t.Nullable(epochSchema),
+        }),
+    ),
+};
 /* A node of a rotation batch, and a group area root's rotation. */
 export const rotatedNodeSchema = t.Object({
     id: uuidSchema,
@@ -910,9 +921,15 @@ export const rotatedNodeSchema = t.Object({
             ),
             // The edit links, whose secret is not under the item's key.
             editLinks: t.Optional(
-                t.Array(t.Object({ id: uuidSchema, linkEnvelope: keyEnvelopeSchema }), {
-                    maxItems: driveRepository.MAX_LINKS_PER_NODE,
-                }),
+                t.Array(
+                    t.Object({
+                        ...resealedFields,
+                        id: uuidSchema,
+                        generation: epochSchema,
+                        linkEnvelope: keyEnvelopeSchema,
+                    }),
+                    { maxItems: editLinksRepository.MAX_EDIT_LINKS_PER_NODE },
+                ),
             ),
             unsealableLinks: t.Array(uuidSchema, {
                 maxItems: driveRepository.MAX_LINKS_PER_NODE,

@@ -165,6 +165,10 @@ const shareFields = {
     record: t.Optional(t.Nullable(shareRecord)),
 };
 /* LinkView: the owner's view of a live link, never its token. Null secret on links made before it. */
+/* What a family's managers have to choose for a link since somebody went. */
+export const linkChoice = t.Optional(
+    t.Object({ after: t.Union([t.Literal('left'), t.Literal('removed')]), since: t.String() }),
+);
 const linkFields = {
     id: t.String(),
     keyEpoch: t.Integer(),
@@ -187,6 +191,7 @@ const linkFields = {
             writerRecord: t.String(),
             writerRecordKeyVersion: t.Nullable(t.Integer()),
             spaceLimit: t.Nullable(t.String()),
+            choice: linkChoice,
         }),
     ),
 };
@@ -744,6 +749,11 @@ export const rotationWorkNode = t.Object({
             t.Object({
                 id: t.String(),
                 kdfVersion: t.Integer(),
+                generation: t.Integer(),
+                writerRecord: t.String(),
+                writerRecordKeyVersion: t.Nullable(t.Integer()),
+                signingPublicKey: t.String(),
+                mlDsaPublicKey: t.String(),
                 record: t.Nullable(shareRecord),
             }),
         ),
@@ -778,7 +788,9 @@ export const openLinkResponse = t.Object({
         linkSalt: t.String(),
         linkEnvelope: t.String(),
         expiresAt: t.Nullable(t.String()),
-        edit: t.Optional(t.Object({ generation: t.Integer() })),
+        edit: t.Optional(
+            t.Object({ generation: t.Integer(), paused: t.Optional(t.Literal(true)) }),
+        ),
     }),
     node: visitorNode,
 });
@@ -1097,10 +1109,10 @@ export const resealedResponse = t.Object({
 /* DELETE /drive/shares/:id and DELETE /drive/links/:id. */
 export const revokedResponse = t.Object({ revoked: t.Boolean() });
 
-/* POST /drive/nodes/:id/links and PATCH /drive/links/:id: the link as the owner lists it. */
+/* POST /drive/nodes/:id/links, PATCH /drive/links/:id and POST /drive/edit-links/:id/keep: the link as listed. */
 export const linkResponse = t.Object({
     link: t.Object(linkFields),
-    /* Null when only its end date changed, which changes nothing of the item. */
+    /* Null when only its end date changed or it was kept, which changes nothing of the item. */
     changeSeq: t.Nullable(t.Integer()),
 });
 

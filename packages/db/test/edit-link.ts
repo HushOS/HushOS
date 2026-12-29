@@ -44,7 +44,7 @@ export async function signsLinks(userId: string) {
 export const wordFor = async (
     said: Omit<LinkWord, 'granterUserId' | 'granterKeyVersion'>,
     maker: { userId: string; keyVersion: number; signer: HybridSigningKey },
-    of: HybridKeys,
+    of: { publicKeys: { signingPublicKey: Buffer; mlDsaPublicKey: Buffer } },
 ) =>
     Buffer.from(
         await signLinkWord(
@@ -59,8 +59,9 @@ export const wordFor = async (
 
 /*
  * A view link's row as one that lets people edit, for a test of what other writes do to it: the columns
- * and the generation it would have, all of them random bytes nothing opens. One made by its own keys is
- * createEditLink's (edit-links.ts).
+ * and the generation it would have. Its keys are hybridKeys(id), so a maker's word for it can be said
+ * again; the rest is random bytes nothing opens. One made by its own keys is createEditLink's
+ * (edit-links.ts).
  */
 export async function letEdit(id: string, more: Partial<typeof driveLinks.$inferInsert> = {}) {
     const [link] = await db.select().from(driveLinks).where(eq(driveLinks.id, id));
@@ -71,8 +72,7 @@ export async function letEdit(id: string, more: Partial<typeof driveLinks.$infer
         workspaceId,
         nodeId,
         granterUserId,
-        signingPublicKey: randomBytes(SIZES.ed25519.publicKey),
-        mlDsaPublicKey: randomBytes(SIZES.mlDsa[87].publicKey),
+        ...hybridKeys(id).publicKeys,
         ...(record
             ? { record, recordSignature, recordMlDsaKey }
             : {

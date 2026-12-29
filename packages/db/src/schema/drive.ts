@@ -841,8 +841,11 @@ export const driveFormerSealers = pgTable(
  * came about, and what an answer has to name.
  */
 export type LinkRole = 'viewer' | 'editor';
-/* How whoever knew a family link's address went. */
-export type LinkChoice = 'left' | 'removed';
+/*
+ * How whoever knew a family link's address went; or 'old', of a view link from before that was noted, when
+ * nobody can say who had it (the migration link_choices).
+ */
+export type LinkChoice = 'left' | 'removed' | 'old';
 export const driveLinks = pgTable(
     'drive_links',
     {
@@ -922,7 +925,7 @@ export const driveLinks = pgTable(
         ),
         check(
             'drive_links_choice_valid',
-            sql`(${table.choice} is null) = (${table.choiceSince} is null) and (${table.choice} is null or ${table.choice} in ('left', 'removed'))`,
+            sql`(${table.choice} is null) = (${table.choiceSince} is null) and (${table.choice} is null or ${table.choice} in ('left', 'removed') or (${table.choice} = 'old' and ${table.role} = 'viewer'))`,
         ),
     ],
 );

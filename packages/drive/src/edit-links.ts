@@ -11,11 +11,13 @@ import {
     visitOfEditTicket,
     VISIT_TICKET_MS,
 } from '@hushos/db';
+import type { LinkChoice } from '@hushos/db/schema';
 import type {
     EditLinkChange,
     EditLinkInput,
     FamilyLinkInput,
     LinkGenerationInput,
+    LinkSealInput,
     LinkWritersInput,
     LinkWriterView,
     ViewLinkChange,
@@ -46,6 +48,7 @@ import {
     requireAccess,
     requireMadeFor,
     requireMember,
+    resealedInput,
     stale,
     storedRecord,
     TOKEN_PATTERN,
@@ -103,8 +106,18 @@ function generationInput(input: LinkGenerationInput) {
 type Made = Awaited<ReturnType<typeof editLinksRepository.createEditLink>>;
 type Changed = Awaited<ReturnType<typeof editLinksRepository.changeEditLink>>;
 type Shown = Awaited<ReturnType<typeof editLinksRepository.makeViewLink>>;
+type Sealed = Awaited<ReturnType<typeof editLinksRepository.sealEditLink>>;
+const choiceOwed = ({ choice, since }: { choice: LinkChoice; since: Date }) =>
+    new DriveError(
+        'choice-owed',
+        choice === 'old'
+            ? 'To let people edit, give this link a new address.'
+            : 'Someone who left knows this link. Give it a new address, or keep it.',
+        409,
+        { choice: { after: choice, since: since.toISOString() } },
+    );
 /* The link as it is now, with the family's list it went in with; or why none of it happened. */
-function outcome(result: Made | Changed | Shown, userId: string) {
+function outcome(result: Made | Changed | Shown | Sealed, userId: string) {
     switch (result.status) {
         case 'ok':
             return {
@@ -132,6 +145,8 @@ function outcome(result: Made | Changed | Shown, userId: string) {
                 'This folder is being updated. Try again in a moment.',
                 409,
             );
+        case 'choice-owed':
+            throw choiceOwed(result);
         case 'no-end':
             throw noEndDate();
         case 'trashed':
@@ -222,6 +237,43 @@ export async function makeViewLink(
     return outcome(result, userId);
 }
 
+/* A manager keeps the link as it is, after somebody who knew its address went. */
+export async function keepLink(userId: string, workspaceId: string, linkId: string, since: string) {
+    await requireMember(userId, workspaceId);
+    const result = await editLinksRepository.keepLink({
+        workspaceId,
+        linkId,
+        userId,
+        since: new Date(since),
+    });
+    if (result.status === 'not-found') throw notFound();
+    if (result.status === 'forbidden') throw notYours();
+    if (result.status === 'frozen') throw frozen();
+    if (result.status === 'stale') throw stale();
+    if (result.status === 'choice-owed') throw choiceOwed(result);
+    // Nothing of the item, or of what is sealed for it, changed.
+    return { link: linkView(result.link, userId), changeSeq: null };
+}
+
+/* An edit link sealed again outside a key change, or the maker's word for it said again. */
+export async function sealEditLink(
+    userId: string,
+    workspaceId: string,
+    linkId: string,
+    input: LinkSealInput,
+) {
+    await requireMember(userId, workspaceId);
+    const result = await editLinksRepository.sealEditLink({
+        ...resealedInput(input),
+        workspaceId,
+        linkId,
+        userId,
+        generation: input.generation,
+        keyEpoch: input.keyEpoch,
+    });
+    return outcome(result, userId);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Whoever reads what a link wrote                                            */
 /* ------------------------------------------------------------------------- */
@@ -262,14 +314,22 @@ export async function linkWriters(
 /* Whoever has the link                                                       */
 /* ------------------------------------------------------------------------- */
 
+/* The link while it lets people edit. One that only shows for now is still there to read. */
+async function opened(link: string) {
+    const tokenHash = hashToken(link);
+    const open = await editLinksRepository.resolveEditLink({ tokenHash });
+    if (!open) throw linkGone();
+    if (!open.edits) throw new DriveError('held', 'You can’t change anything here right now.', 403);
+    return open;
+}
+
 /*
  * What a page signs to show that it has the whole address, and the password: 32 random bytes, for the
  * link's present keys. Counted per address, then per link, as every request of a visitor.
  */
 export async function askEditor(link: string, address: string) {
     await limitLink(link, address);
-    const open = await editLinksRepository.resolveEditLink({ tokenHash: hashToken(link) });
-    if (!open) throw linkGone();
+    const open = await opened(link);
     const { random, sealed } = askEditChallenge(open);
     return { challenge: b64(random), generation: open.generation, sealed };
 }
@@ -288,8 +348,7 @@ export async function startEditVisit(
 ) {
     await limitLink(link, address);
     const question = openEditChallenge(sealed);
-    const open = await editLinksRepository.resolveEditLink({ tokenHash: hashToken(link) });
-    if (!open) throw linkGone();
+    const open = await opened(link);
     if (question?.linkId !== open.id) throw asked();
     if (question.generation !== open.generation) throw linkChanged();
     const right = await verifyLinkTicket(

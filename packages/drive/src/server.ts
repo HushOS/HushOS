@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
     authRepository,
     driveRepository,
+    editLinksRepository,
     halvesRepository,
     keyedHash,
     madeFor,
@@ -27,6 +28,7 @@ import {
 import { base64urlLength, SIZES } from '@hushos/crypto/sizes';
 import type {
     HistoryPage,
+    ResealedLink,
     KeptConfirmation,
     KeptPage,
     LookPage,
@@ -3188,6 +3190,16 @@ export function linkView(
         ...generationView(row),
     };
 }
+/* What a family's managers have to choose for a link since somebody went, and since when (keepLink). */
+export const choiceView = (row: { choice: string | null; choiceSince: Date | null }) =>
+    row.choice && row.choiceSince
+        ? {
+              choice: {
+                  after: row.choice as 'left' | 'removed',
+                  since: row.choiceSince.toISOString(),
+              },
+          }
+        : {};
 /*
  * What more there is to say of a link that lets people edit, and of one that did: the number its next
  * keys go on from. Nothing of any other link, nor of any while DRIVE_EDIT_LINKS_ENABLED is off.
@@ -3202,6 +3214,7 @@ function generationView(row: Awaited<ReturnType<typeof driveRepository.listNodeL
                       writerRecord: b64(row.writerRecord!),
                       writerRecordKeyVersion: row.writerRecordKeyVersion,
                       spaceLimit: row.spaceLimit?.toString() ?? null,
+                      ...choiceView(row),
                   },
               }
             : {}),
@@ -3497,6 +3510,15 @@ export async function openLink(token: string, address: string) {
     await limitLink(token, address);
     const resolved = await driveRepository.resolveLink(hashToken(token));
     if (!resolved) throw linkGone();
+    const edited =
+        storageEnv.DRIVE_EDIT_LINKS_ENABLED && resolved.link.role === 'editor'
+            ? await editLinksRepository.resolveEditLink({
+                  linkId: resolved.link.id,
+                  generation: resolved.link.generation,
+              })
+            : undefined;
+    // It ended, or went to the Trash, since the line above.
+    if (edited === null) throw linkGone();
     void driveRepository.touchLink(resolved.link.id).catch(() => {});
     return {
         link: {
@@ -3508,9 +3530,14 @@ export async function openLink(token: string, address: string) {
             linkSalt: b64(resolved.link.linkSalt),
             linkEnvelope: b64(resolved.link.linkEnvelope),
             expiresAt: resolved.link.expiresAt?.toISOString() ?? null,
-            // Which keys the page makes, where it lets people edit.
-            ...(storageEnv.DRIVE_EDIT_LINKS_ENABLED && resolved.link.role === 'editor'
-                ? { edit: { generation: resolved.link.generation } }
+            // Which keys the page makes, where it lets people edit, and whether it only shows for now.
+            ...(edited
+                ? {
+                      edit: {
+                          generation: resolved.link.generation,
+                          ...(edited.edits ? {} : { paused: true as const }),
+                      },
+                  }
                 : {}),
         },
         node: visitorView(nodeView(resolved.node), resolved.node.id),
@@ -4227,6 +4254,11 @@ export function rotationWorkView(row: RotationWorkRow) {
                   editLinks: row.editLinks.map((link) => ({
                       id: link.id,
                       kdfVersion: link.kdfVersion,
+                      generation: link.generation,
+                      writerRecord: b64(link.writerRecord),
+                      writerRecordKeyVersion: link.writerRecordKeyVersion,
+                      signingPublicKey: b64(link.signingPublicKey),
+                      mlDsaPublicKey: b64(link.mlDsaPublicKey),
                       record: recordView(link.record),
                   })),
               }
@@ -4420,6 +4452,7 @@ export async function rotationItems(
     nodeId: string,
     items: string[],
     knowsPastKeys = false,
+    linkRoles?: readonly string[],
 ) {
     await requireMember(userId, workspaceId);
     const pastKeys = pastKeysFor(knowsPastKeys);
@@ -4431,6 +4464,7 @@ export async function rotationItems(
         workspaceId,
         rootId: nodeId,
         itemIds: items,
+        linkRoles: servedLinkRoles(linkRoles),
         pastKeys,
     });
     return { nodes: nodes.map(rotationWorkView) };
@@ -4470,7 +4504,7 @@ export type RotatedNodeWire = {
         shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
         links: { id: string; linkEnvelope: string; secretEnvelope: string }[];
         /* The edit links it sealed again, which have no secret under the item's key. */
-        editLinks?: { id: string; linkEnvelope: string }[];
+        editLinks?: (ResealedLink & { id: string; generation: number; linkEnvelope: string })[];
         unsealableLinks: string[];
         /* Something carried may open with a kept key that was out of reach: what is kept stays. */
         hold?: boolean;
@@ -4484,6 +4518,18 @@ export type RotatedNodeWire = {
         ring?: RingWire | null;
     } | null;
 };
+/* An edit link sealed again (Resealed in packages/db edit-links.ts). */
+export const resealedInput = ({ linkEnvelope, word, writerRecord }: ResealedLink) => ({
+    linkEnvelope:
+        linkEnvelope === undefined ? null : decodeEnvelope(linkEnvelope, SIZES.keyEnvelope),
+    word: word === undefined ? null : decodeEnvelope(word, SIZES.linkWriter.word),
+    writerRecord: writerRecord
+        ? {
+              envelope: decodeEnvelope(writerRecord.envelope, SIZES.linkWriter.record),
+              keyVersion: writerRecord.keyVersion,
+          }
+        : null,
+});
 export type RingWire = {
     keyId: string;
     entries: { keyId: string; keyEnvelope: string | null }[];
@@ -4588,7 +4634,9 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                       secretEnvelope: linkSecretEnvelope(link.secretEnvelope),
                   })),
                   editLinks: node.rotated.editLinks?.map((link) => ({
+                      ...resealedInput(link),
                       id: link.id,
+                      generation: link.generation,
                       linkEnvelope: decodeEnvelope(link.linkEnvelope, SIZES.keyEnvelope),
                   })),
                   unsealableLinks: node.rotated.unsealableLinks,

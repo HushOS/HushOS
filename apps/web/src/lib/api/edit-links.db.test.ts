@@ -1,11 +1,11 @@
 // @vitest-environment node
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { signLinkTicket } from '@hushos/crypto/link-writer';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import type * as editLinkRows from '../../../../../packages/db/test/edit-link';
 import type { scopedId as scopedIdOf } from '../../../../../packages/db/src/ids';
 import { loadEdge, type Edge } from '@/test/auth-edge.server';
-import { folders, signedIn } from '@/test/drive-edge.server';
+import { folders, ownFamily, signedIn } from '@/test/drive-edge.server';
 
 /*
  * Links that let people edit, through the HTTP edge and its schemas: a field a schema doesn't name is
@@ -49,12 +49,12 @@ async function myFiles() {
         });
     const keysOf = (generation: number) => rows.hybridKeys(`${linkId}:${generation}`);
     /* What the maker's device sends for a generation of it. */
-    const generation = async (number: number) => {
+    const generation = async (number: number, keyEpoch = folder.keyEpoch) => {
         const of = keysOf(number);
-        const at = { workspaceId, nodeId: folder.id, linkId, keyEpoch: folder.keyEpoch };
+        const at = { workspaceId, nodeId: folder.id, linkId, keyEpoch };
         return {
             workspaceId,
-            keyEpoch: folder.keyEpoch,
+            keyEpoch,
             signingPublicKey: b64(of.publicKeys.signingPublicKey),
             mlDsaPublicKey: b64(of.publicKeys.mlDsaPublicKey),
             word: b64(await rows.wordFor({ ...at, generation: number }, maker, of)),
@@ -88,7 +88,7 @@ async function myFiles() {
             signature: b64(signature),
         });
     };
-    return { workspaceId, folder, linkId, token, ok, visitor, generation, made, visit };
+    return { userId, workspaceId, folder, linkId, token, ok, visitor, generation, made, visit };
 }
 
 test('its maker makes one, sees and changes it, and has it only show again', async () => {
@@ -171,4 +171,104 @@ test('a page with its address learns that it edits, and gets a ticket for the pr
         generation: 1,
     });
     expect((await f.visit(2)).status).toBe(200);
+});
+
+test('while its owner is suspended the page opens and only shows, and once it ended it doesn’t open', async () => {
+    const f = await myFiles();
+    await f.made();
+    const said = async () => {
+        const [page, question] = [
+            await f.visitor('GET', '/links/open'),
+            await f.visitor('POST', '/edit-links/challenge'),
+        ];
+        return [page.status, page.body.link?.edit, question.status, question.body.code];
+    };
+    expect(await said()).toEqual([200, { generation: 1 }, 200, undefined]);
+    const suspend = (at: string) =>
+        edge.db.execute(`update users set suspended_at = ${at} where id = '${f.userId}'`);
+    await suspend('now()');
+    expect(await said()).toEqual([200, { generation: 1, paused: true }, 403, 'held']);
+    await suspend('null');
+    expect((await said())[1]).toEqual({ generation: 1 });
+    // As one ended after the page's first look at it.
+    await edge.db.execute(
+        `update drive_link_generations set ended_at = now(), last_key_epoch = 1 where link_id = '${f.linkId}'`,
+    );
+    expect(await said()).toEqual([404, undefined, 404, 'not-found']);
+});
+
+test('a family’s manager sees what is owed for a link since somebody went, and keeps it', async () => {
+    const { userId, cookie } = await signedIn(edge);
+    const { groupId, workspaceId } = await ownFamily(edge, userId);
+    const folder = await folders(workspaceId, userId);
+    const token = b64(randomBytes(32));
+    const { driveLinks } = edge.schema;
+    const [row] = await edge.db
+        .insert(driveLinks)
+        .values({
+            workspaceId,
+            nodeId: folder.id,
+            granterUserId: userId,
+            sharedBy: userId,
+            tokenHash: createHash('sha256').update(token).digest(),
+            keyEpoch: folder.keyEpoch,
+            linkEnvelope: randomBytes(72),
+            linkSalt: randomBytes(16),
+            secretEnvelope: randomBytes(136),
+            record: randomBytes(200),
+            recordSignature: randomBytes(3373),
+            recordMlDsaKey: randomBytes(1952),
+        })
+        .returning();
+    const since = '2026-12-28T10:00:00.123Z';
+    await rows.letEdit(row!.id, { choice: 'removed', choiceSince: new Date(since) });
+
+    const as = { cookie, api: '/api', headers };
+    const asked = async (path: string) => (await edge.call('GET', path, undefined, as)).body;
+    const listed = async () => [
+        (await asked(`/groups/${groupId}/shares`)).links[0].edit,
+        (await asked(`/drive/nodes/${folder.id}/links?workspaceId=${workspaceId}`)).links[0].edit,
+    ];
+    const visitor = { api: '/api/drive', headers: { ...headers, 'x-link-token': token } };
+    const open = async () =>
+        (await edge.call('GET', '/links/open', undefined, visitor)).body.link.edit;
+    const choice = { after: 'removed', since };
+    expect(await listed()).toMatchObject([{ choice }, { choice }]);
+    expect(await open()).toEqual({ generation: 1, paused: true });
+    expect(await edge.call('POST', '/edit-links/challenge', undefined, visitor)).toMatchObject({
+        status: 403,
+    });
+
+    const keep = (at: string) =>
+        edge.call('POST', `/drive/edit-links/${row!.id}/keep`, { workspaceId, since: at }, as);
+    expect((await keep('2026-12-28T10:00:00.122Z')).status).toBe(409);
+    expect((await listed())[0]).toMatchObject({ choice });
+    expect(await keep(since)).toMatchObject({
+        status: 200,
+        body: { link: { id: row!.id, edit: { spaceLimit: null } }, changeSeq: null },
+    });
+    for (const edit of await listed()) expect(edit).not.toHaveProperty('choice');
+    expect(await open()).toEqual({ generation: 1 });
+});
+
+test('its maker’s device seals one again for the folder’s new key, and it opens again', async () => {
+    const f = await myFiles();
+    await f.made();
+    const keyEpoch = f.folder.keyEpoch + 1;
+    await edge.db.execute(
+        `update drive_nodes set key_epoch = ${keyEpoch} where id = '${f.folder.id}'`,
+    );
+    expect((await f.visitor('GET', '/links/open')).status).toBe(404);
+    const { word, linkEnvelope, writerRecord } = await f.generation(1, keyEpoch);
+    const { link } = await f.ok('POST', `/edit-links/${f.linkId}/seal`, {
+        workspaceId: f.workspaceId,
+        generation: 1,
+        keyEpoch,
+        linkEnvelope,
+        word,
+        writerRecord: { envelope: writerRecord, keyVersion: null },
+    });
+    expect(link).toMatchObject({ keyEpoch, generation: 1, edit: { writerRecord } });
+    expect((await f.visitor('GET', '/links/open')).status).toBe(200);
+    expect((await f.visit(1)).status).toBe(200);
 });

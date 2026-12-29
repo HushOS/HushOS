@@ -1143,7 +1143,14 @@ describe('an edit link in a family’s key change', () => {
         return { f, inner, view, edit, row, change };
     }
     const BOTH = { linkRoles: ['viewer', 'editor'] };
-    const sealed = (id: string) => ({ id, linkEnvelope: randomBytes(72) });
+    const sealed = (id: string, over: object = {}) => ({
+        id,
+        generation: 1,
+        linkEnvelope: randomBytes(72),
+        word: null,
+        writerRecord: null,
+        ...over,
+    });
 
     test('is work for any member’s device that names the kind, however long it was left out', async () => {
         const { f, inner, view, edit, row, change } = await withLinks();
@@ -1159,13 +1166,25 @@ describe('an edit link in a family’s key change', () => {
             expect(await row(edit)).toEqual(before);
             expect(await row(view)).toMatchObject({ keyEpoch: target, revokedAt: null });
         }
-        const seal = sealed(edit);
+        // Sealed for a generation it is no longer at, with its record under a key the folder doesn't have,
+        // or with a word nobody gives in a family: it waits too, and the change goes on.
+        const envelope = randomBytes(136);
+        for (const over of [
+            { generation: 2 },
+            { writerRecord: { envelope, keyVersion: 2 } },
+            { word: randomBytes(4691) },
+        ]) {
+            await change(f.manager, { ...BOTH, editLinks: [sealed(edit, over)] });
+            expect(await row(edit)).toEqual(before);
+        }
+        const seal = sealed(edit, { writerRecord: { envelope, keyVersion: 1 } });
         const { target } = await change(f.manager, { ...BOTH, editLinks: [seal] });
         expect(target).toBeGreaterThan(inner.keyEpoch);
         expect(await row(edit)).toEqual({
             ...before,
             keyEpoch: target,
             linkEnvelope: seal.linkEnvelope,
+            writerRecord: envelope,
         });
         // Another member's names it as one that ended (carryShares).
         await change(f.plain, { ...BOTH, unsealableLinks: [edit] });

@@ -1248,7 +1248,18 @@ const cases: Record<string, Case> = {
                         shares: [],
                         links: [],
                         // To a device that names the kind.
-                        editLinks: [{ id: linkId, kdfVersion: 2, record: null }],
+                        editLinks: [
+                            {
+                                id: linkId,
+                                kdfVersion: 2,
+                                generation: 1,
+                                writerRecord: bytes(136),
+                                writerRecordKeyVersion: 3,
+                                signingPublicKey: bytes(32),
+                                mlDsaPublicKey: bytes(2592),
+                                record: null,
+                            },
+                        ],
                     }),
                 ],
                 nextCursor: `1:${fileId}`,

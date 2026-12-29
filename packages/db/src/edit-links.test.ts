@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { readFileSync } from 'node:fs';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { linkKeysDigest } from '@hushos/crypto/link-writer';
 import { SIZES } from '@hushos/crypto/sizes';
@@ -20,11 +21,15 @@ import { db } from './client';
 import * as drive from './drive';
 import * as links from './edit-links';
 import { listRekeysDue } from './family-shares';
+import { leaveGroup } from './groups';
 import {
+    accountIdentities,
     driveLinkGenerations,
     driveLinks,
+    driveKeptKeys,
     driveNodes,
     familyRekeysDue,
+    groupHolds,
     workspaceDocuments,
     workspaces,
 } from './schema';
@@ -39,6 +44,12 @@ beforeEach(resetDatabase);
 afterAll(closeDatabase);
 
 type Node = { id: string; keyEpoch: number };
+const MARKS_OLD = readFileSync(
+    new URL('../drizzle/20261228230100_link_choices/migration.sql', import.meta.url),
+    'utf8',
+)
+    .split('--> statement-breakpoint')
+    .find((statement) => statement.trim().startsWith('UPDATE'))!;
 const DAY = 86_400_000;
 const inDays = (days: number) => new Date(Date.now() + days * DAY);
 const limits = { kinds: 8, bytes: 4 << 20 };
@@ -223,6 +234,7 @@ describe('in My files', () => {
             generation: 1,
             keyEpoch: f.folder.keyEpoch,
             spaceLimit: 5_000_000n,
+            edits: true,
             ...asked.keys,
         });
         expect(await generationsOf(link.id)).toMatchObject([
@@ -548,16 +560,33 @@ describe('in My files', () => {
         expect(await owed(f.owner.workspaceId)).toEqual([]);
     });
 
-    test('it opens for nobody while its owner is suspended, or its item in the Trash', async () => {
+    test('it only shows while its owner is suspended, and opens nothing with its item in the Trash', async () => {
         const f = await mine();
         const { asked, link } = await f.make();
         const at = { tokenHash: asked.tokenHash };
         await setUserSuspended(f.owner.userId, true);
-        expect(await links.resolveEditLink(at)).toBeNull();
+        expect(await links.resolveEditLink(at)).toMatchObject({ id: link.id, edits: false });
         await setUserSuspended(f.owner.userId, false);
-        expect((await links.resolveEditLink(at))?.id).toBe(link.id);
+        expect(await links.resolveEditLink(at)).toMatchObject({ id: link.id, edits: true });
         await drive.trashNode({ workspaceId: f.owner.workspaceId, nodeId: f.folder.id });
         expect(await links.resolveEditLink(at)).toBeNull();
+    });
+
+    test('a write goes through on the ticket’s generation alone, and not while the link only shows', async () => {
+        const f = await mine();
+        const { link } = await f.make();
+        const asks = (generation: number) =>
+            db.transaction((tx) => links.editLinkOpen(tx, { linkId: link.id, generation }));
+        expect(await asks(1)).toMatchObject({ id: link.id, generation: 1 });
+        ok(await f.change(link.id, 1));
+        expect(await asks(1)).toBeNull();
+        expect(await asks(2)).toMatchObject({ id: link.id, generation: 2 });
+        await setUserSuspended(f.owner.userId, true);
+        expect(await asks(2)).toBeNull();
+        await setUserSuspended(f.owner.userId, false);
+        expect(await asks(2)).toMatchObject({ id: link.id });
+        await drive.revokeLink(f.owner.workspaceId, link.id, f.owner.userId);
+        expect(await asks(2)).toBeNull();
     });
 
     test('its public keys stay after it and its item are gone, until the drive itself goes', async () => {
@@ -589,6 +618,134 @@ describe('in My files', () => {
         await deleteTestAccount(f.owner.userId);
         await db.delete(workspaces).where(eq(workspaces.id, f.owner.workspaceId));
         expect(await db.$count(driveLinkGenerations)).toBe(0);
+    });
+
+    /*
+     * A link whose item got new keys without it, the epoch it is at now, and what the maker's device
+     * sends to have it opened again: for the item's new key, whatever `said` says instead.
+     */
+    async function leftBehind(f: Awaited<ReturnType<typeof mine>>) {
+        const { link, asked } = await f.make();
+        const keyEpoch = f.folder.keyEpoch + 1;
+        await db.update(driveNodes).set({ keyEpoch }).where(eq(driveNodes.id, f.folder.id));
+        const word = (said: object = {}, by: Parameters<typeof wordFor>[1] = f.maker) =>
+            wordFor(
+                {
+                    workspaceId: f.owner.workspaceId,
+                    linkId: link.id,
+                    generation: 1,
+                    nodeId: f.folder.id,
+                    keyEpoch,
+                    ...said,
+                },
+                by,
+                { publicKeys: asked.keys },
+            );
+        const seal = async (over: Partial<Parameters<typeof links.sealEditLink>[0]> = {}) =>
+            links.sealEditLink({
+                workspaceId: f.owner.workspaceId,
+                linkId: link.id,
+                userId: f.owner.userId,
+                generation: 1,
+                keyEpoch,
+                linkEnvelope: randomBytes(72),
+                word: await word(),
+                writerRecord: null,
+                ...over,
+            });
+        const open = async () =>
+            (await links.resolveEditLink({ tokenHash: asked.tokenHash }))?.edits ?? null;
+        return { link, asked, keyEpoch, word, seal, open };
+    }
+
+    test('one a key change left behind opens again once its maker has said their word for the new key', async () => {
+        const f = await mine();
+        const l = await leftBehind(f);
+        const [before] = await generationsOf(l.link.id);
+        expect(await l.open()).toBeNull();
+        expect(await l.seal({ word: null })).toEqual({ status: 'invalid' });
+        for (const said of [
+            { keyEpoch: f.folder.keyEpoch },
+            { generation: 2 },
+            { linkId: randomUUID() },
+        ])
+            expect(await l.seal({ word: await l.word(said) })).toEqual({ status: 'invalid' });
+        const others = { ...f.maker, signer: hybridKeys('others').signer };
+        expect(await l.seal({ word: await l.word({}, others) })).toEqual({ status: 'invalid' });
+        // The word alone would leave it as it is.
+        expect(await l.seal({ linkEnvelope: null })).toEqual({ status: 'invalid' });
+        expect(await l.open()).toBeNull();
+        expect(await generationsOf(l.link.id)).toEqual([before]);
+
+        const linkEnvelope = randomBytes(72);
+        const { link } = ok(await l.seal({ linkEnvelope }));
+        expect(link).toMatchObject({ generation: 1, keyEpoch: l.keyEpoch });
+        expect((await linkRow(l.link.id)).linkEnvelope).toEqual(linkEnvelope);
+        expect(await l.open()).toBe(true);
+        // The keys it writes with are the ones it had: what it wrote reads as before.
+        const after = await generationsOf(l.link.id);
+        expect(after).toMatchObject([{ ...l.asked.keys, wordKeyEpoch: l.keyEpoch, endedAt: null }]);
+        // Two devices resuming it at once: the later one is told so, and nothing of its goes in.
+        expect(await l.seal()).toEqual({ status: 'stale' });
+        expect((await linkRow(l.link.id)).linkEnvelope).toEqual(linkEnvelope);
+    });
+
+    test('not for another generation or key, a view link, or one that ended', async () => {
+        const f = await mine();
+        const view = await f.viewLink();
+        const l = await leftBehind(f);
+        expect(await l.seal({ generation: 2 })).toEqual({ status: 'stale' });
+        expect(await l.seal({ keyEpoch: l.keyEpoch + 1 })).toEqual({ status: 'stale' });
+        expect(await l.seal({ keyEpoch: f.folder.keyEpoch })).toEqual({ status: 'stale' });
+        for (const linkId of [view.id, randomUUID()])
+            expect(await l.seal({ linkId })).toEqual({ status: 'not-found' });
+        await pastItsDate(l.link.id);
+        expect(await l.seal()).toEqual({ status: 'not-found' });
+        await drive.revokeLink(f.owner.workspaceId, l.link.id, f.owner.userId);
+        expect(await l.seal()).toEqual({ status: 'not-found' });
+    });
+
+    test('its maker says their word again with new keys of their own, and seals its record again', async () => {
+        const f = await mine();
+        const l = await leftBehind(f);
+        ok(await l.seal());
+        const keys = hybridKeys('their next');
+        const { keyVersion } = f.maker;
+        await db
+            .update(accountIdentities)
+            .set({ ...keys.publicKeys, keyVersion: keyVersion + 1 })
+            .where(eq(accountIdentities.userId, f.owner.userId));
+        // The word by the keys they no longer have is refused: it would read as nobody's.
+        expect(await l.seal({ linkEnvelope: null })).toEqual({ status: 'invalid' });
+        const next = { ...f.maker, ...keys, keyVersion: keyVersion + 1 };
+        const word = await l.word({}, next);
+        const envelope = randomBytes(SIZES.linkWriter.record);
+        // Until then it only shows: what it wrote now would read as nobody's.
+        expect(await l.open()).toBe(false);
+        const { linkEnvelope, writerRecord } = await linkRow(l.link.id);
+        ok(await l.seal({ linkEnvelope: null, word }));
+        expect(await l.open()).toBe(true);
+        expect(await generationsOf(l.link.id)).toMatchObject([
+            { ...l.asked.keys, word, wordKeyVersion: keyVersion + 1 },
+        ]);
+        expect(await linkRow(l.link.id)).toMatchObject({ linkEnvelope, writerRecord });
+        const record = { envelope, keyVersion: null };
+        ok(await l.seal({ linkEnvelope: null, word: null, writerRecord: record }));
+        expect((await linkRow(l.link.id)).writerRecord).toEqual(envelope);
+        // Under a family's key there is none here.
+        const family = { envelope, keyVersion: 1 };
+        expect(await l.seal({ linkEnvelope: null, word: null, writerRecord: family })).toEqual({
+            status: 'invalid',
+        });
+        const nothing = { linkEnvelope: null, word: null, writerRecord: null };
+        expect(await l.seal(nothing)).toEqual({ status: 'invalid' });
+        // Nor does it let anybody edit on a word for an earlier key of the item.
+        const keyEpoch = l.keyEpoch + 1;
+        await db.update(driveNodes).set({ keyEpoch }).where(eq(driveNodes.id, f.folder.id));
+        await db.update(driveLinks).set({ keyEpoch }).where(eq(driveLinks.id, l.link.id));
+        expect(await l.open()).toBe(false);
+        ok(await l.seal({ keyEpoch, linkEnvelope: null, word: await l.word({ keyEpoch }, next) }));
+        expect(await l.open()).toBe(true);
     });
 });
 
@@ -719,6 +876,8 @@ describe('in a family folder', () => {
         envelope: randomBytes(300),
         limits,
     });
+    const folderHasNewKeys = (f: Pick<Family, 'areaId'>) =>
+        db.update(workspaces).set({ rotationDueAt: null }).where(eq(workspaces.id, f.areaId));
     const waits = (f: Pick<Family, 'areaId'>) =>
         db.update(workspaces).set({ rotationDueAt: new Date() }).where(eq(workspaces.id, f.areaId));
 
@@ -979,5 +1138,328 @@ describe('in a family folder', () => {
         const next = ok(await f.change(f.manager, link.id, 1));
         // The manager signed it, and did not make it.
         expect(next.link.sharedById).toBeNull();
+    });
+
+    type Gone = Pick<Family, 'groupId' | 'areaId' | 'member' | 'next'>;
+    /* The member goes: by themself, or removed by the manager. */
+    const leave = async (f: Gone) =>
+        expect((await leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
+    const remove = async (f: Gone) =>
+        expect(
+            (await f.next([{ name: 'sharing', value: 'everyone' }], { left: 'removed' })).status,
+        ).toBe('ok');
+    const pause = (f: Gone, who: { userId: string }, until = inDays(1)) =>
+        db
+            .insert(groupHolds)
+            .values({ groupId: f.groupId, userId: who.userId, expiresAt: until })
+            .onConflictDoUpdate({
+                target: [groupHolds.groupId, groupHolds.userId],
+                set: { expiresAt: until },
+            });
+    /* What the family's managers owe for a link, and whether it lets anybody edit. */
+    const now = async (id: string, tokenHash: Buffer) => {
+        const { choice, choiceSince, revokedAt } = await linkRow(id);
+        return {
+            choice,
+            choiceSince,
+            live: revokedAt === null,
+            // Null for one that opens nothing.
+            edits: (await links.resolveEditLink({ tokenHash }))?.edits ?? null,
+        };
+    };
+    const keep = (f: Gone, who: { userId: string }, linkId: string, since: Date | null) =>
+        links.keepLink({
+            workspaceId: f.areaId,
+            linkId,
+            userId: who.userId,
+            since: since ?? new Date(0),
+        });
+
+    test('after somebody leaves, each goes on and waits for a manager’s choice', async () => {
+        const f = await ours();
+        const [theirs, managers] = [await f.make(f.plain), await f.make(f.manager)];
+        await leave(f);
+        for (const { link, asked } of [theirs, managers]) {
+            const { choiceSince, ...rest } = await now(link.id, asked.tokenHash);
+            expect(rest).toEqual({ choice: 'left', live: true, edits: true });
+            expect(ok(await keep(f, f.creator, link.id, choiceSince)).link.id).toBe(link.id);
+            expect(await now(link.id, asked.tokenHash)).toMatchObject({
+                choice: null,
+                choiceSince: null,
+                edits: true,
+            });
+        }
+    });
+
+    test('after a removal, each only shows until a manager keeps it, and none ends', async () => {
+        const f = await ours();
+        const [theirs, managers] = [await f.make(f.plain), await f.make(f.manager)];
+        await remove(f);
+        for (const { link, asked } of [theirs, managers]) {
+            const { choiceSince, ...rest } = await now(link.id, asked.tokenHash);
+            expect(rest).toEqual({ choice: 'removed', live: true, edits: false });
+            const other = new Date(choiceSince!.getTime() - 1);
+            expect(await keep(f, f.creator, link.id, other)).toEqual({ status: 'stale' });
+            expect(await now(link.id, asked.tokenHash)).toMatchObject({ edits: false });
+            ok(await keep(f, f.creator, link.id, choiceSince));
+            expect(await now(link.id, asked.tokenHash)).toMatchObject({ edits: true });
+            // The same answer again has nothing left to answer.
+            expect(await keep(f, f.creator, link.id, choiceSince)).toEqual({ status: 'stale' });
+        }
+    });
+
+    test('none is kept on an item no key opens any more, which still has the key whoever went knows', async () => {
+        const f = await ours();
+        const { link, asked } = await f.make(f.manager);
+        await remove(f);
+        const { choiceSince } = await linkRow(link.id);
+        const { id, parentId, keyEpoch } = f.folder;
+        await db.insert(driveKeptKeys).values({
+            nodeId: id,
+            replacedSeq: 1,
+            workspaceId: f.areaId,
+            keyEnvelope: randomBytes(72),
+            keyEpoch,
+            parentId: parentId!,
+            parentKeyEpoch: 1,
+            byOther: false,
+            repaired: false,
+            frozen: true,
+        });
+        expect(await keep(f, f.creator, link.id, choiceSince)).toEqual({ status: 'frozen' });
+        expect(await now(link.id, asked.tokenHash)).toMatchObject({
+            choice: 'removed',
+            edits: false,
+        });
+    });
+
+    test('in the Trash it opens nothing, waiting for a manager or not', async () => {
+        const f = await ours();
+        const { link, asked } = await f.make(f.manager);
+        await remove(f);
+        await db
+            .update(driveNodes)
+            .set({ trashedAt: new Date() })
+            .where(eq(driveNodes.id, f.folder.id));
+        expect((await now(link.id, asked.tokenHash)).edits).toBeNull();
+    });
+
+    test('nobody but a manager who isn’t paused keeps one', async () => {
+        const f = await ours();
+        const { link } = await f.make(f.plain);
+        const at = new Date('2026-12-28T10:00:00Z');
+        await db
+            .update(driveLinks)
+            .set({ choice: 'removed', choiceSince: at })
+            .where(eq(driveLinks.id, link.id));
+        expect(await keep(f, f.member, link.id, at)).toEqual({ status: 'forbidden' });
+        await expect(keep(f, f.outsider, link.id, at)).rejects.toThrow(drive.AccessEndedError);
+        await pause(f, f.creator);
+        await expect(keep(f, f.creator, link.id, at)).rejects.toThrow(drive.AccessEndedError);
+        expect((await linkRow(link.id)).choice).toBe('removed');
+    });
+
+    test('a new address is the other answer, once the folder has its new keys', async () => {
+        const f = await ours();
+        const { link, asked } = await f.make(f.plain);
+        await remove(f);
+        const tokenHash = randomBytes(32);
+        // The removal owes the folder new keys, and the address would be sealed under the old ones.
+        expect(await f.change(f.manager, link.id, 1, { tokenHash })).toEqual({
+            status: 'folder-owed-keys',
+        });
+        await folderHasNewKeys(f);
+        ok(await f.change(f.manager, link.id, 1, { tokenHash }));
+        expect(await now(link.id, tokenHash)).toMatchObject({ choice: null, edits: true });
+        expect((await now(link.id, asked.tokenHash)).edits).toBeNull();
+    });
+
+    test('a new password alone answers nothing: whoever went has the address', async () => {
+        const f = await ours();
+        const { link, asked } = await f.make(f.manager);
+        await remove(f);
+        await folderHasNewKeys(f);
+        ok(await f.change(f.manager, link.id, 1));
+        expect(await now(link.id, asked.tokenHash)).toMatchObject({
+            choice: 'removed',
+            edits: false,
+        });
+    });
+
+    test.each([
+        ['left', leave],
+        ['removed', remove],
+    ] as const)(
+        'a view link starts to edit after somebody %s only at a new address, or once it is kept',
+        async (choice, go) => {
+            const f = await ours();
+            const [first, second] = [await f.viewLink(f.manager), await f.viewLink(f.manager)];
+            await go(f);
+            await folderHasNewKeys(f);
+            const starts = { expiresAt: inDays(1) };
+            const since = (await linkRow(first.id)).choiceSince!;
+            expect(await f.change(f.manager, first.id, 0, starts)).toEqual({
+                status: 'choice-owed',
+                choice,
+                since,
+            });
+            expect((await linkRow(first.id)).role).toBe('viewer');
+            ok(await keep(f, f.creator, first.id, since));
+            ok(await f.change(f.manager, first.id, 0, starts));
+            const tokenHash = randomBytes(32);
+            ok(await f.change(f.manager, second.id, 0, { ...starts, tokenHash }));
+            expect(await now(second.id, tokenHash)).toMatchObject({ choice: null, edits: true });
+        },
+    );
+
+    /*
+     * What the migration did to the links there were, by its own statement: nobody can say who had their
+     * addresses, so only a new one lets people edit, and nothing else about them changes.
+     */
+    test('a view link from before departures were noted starts to edit at a new address alone', async () => {
+        const f = await ours();
+        const old = await f.viewLink(f.manager);
+        const before = await linkRow(old.id);
+        await drive.revokeLink(f.areaId, (await f.viewLink(f.manager)).id, f.creator.userId);
+        const own = (await (await mine()).viewLink()).id;
+        await db.execute(sql.raw(MARKS_OLD));
+        const since = (await linkRow(old.id)).choiceSince;
+        expect(await linkRow(old.id)).toEqual({
+            ...before,
+            choice: 'old',
+            choiceSince: expect.any(Date),
+        });
+        expect((await linkRow(own)).choice).toBeNull();
+
+        const starts = { expiresAt: inDays(1) };
+        const owed = { status: 'choice-owed', choice: 'old', since };
+        expect(await f.change(f.manager, old.id, 0, starts)).toEqual(owed);
+        // Nothing tells a manager who has the address, so there is no keeping it.
+        expect(await keep(f, f.creator, old.id, since)).toEqual(owed);
+        const made = await f.viewLink(f.manager);
+        ok(await f.change(f.manager, made.id, 0, starts));
+
+        // Whoever goes after that takes nothing away from it.
+        await remove(f);
+        expect((await linkRow(old.id)).choice).toBe('old');
+        await folderHasNewKeys(f);
+        const tokenHash = randomBytes(32);
+        ok(await f.change(f.manager, old.id, 0, { ...starts, tokenHash }));
+        expect(await now(old.id, tokenHash)).toMatchObject({ choice: null, edits: true });
+    });
+
+    test('while somebody is paused, each only shows, and lets people edit again after', async () => {
+        const f = await ours();
+        const other = await ours();
+        const [theirs, managers] = [await f.make(f.plain), await f.make(f.manager)];
+        const elsewhere = await other.make(other.manager);
+        await pause(f, f.member);
+        for (const { link, asked } of [theirs, managers])
+            expect(await now(link.id, asked.tokenHash)).toEqual({
+                choice: null,
+                choiceSince: null,
+                live: true,
+                edits: false,
+            });
+        expect((await now(elsewhere.link.id, elsewhere.asked.tokenHash)).edits).toBe(true);
+        await pause(f, f.member, new Date(Date.now() - 1000));
+        for (const { link, asked } of [theirs, managers])
+            expect(await now(link.id, asked.tokenHash)).toMatchObject({ edits: true });
+    });
+
+    test('leaving while paused counts as removed', async () => {
+        const f = await ours();
+        const { link, asked } = await f.make(f.manager);
+        await pause(f, f.member);
+        await leave(f);
+        expect(await now(link.id, asked.tokenHash)).toMatchObject({
+            choice: 'removed',
+            edits: false,
+        });
+        const g = await ours();
+        const after = await g.make(g.manager);
+        await pause(g, g.member, new Date(Date.now() - 1000));
+        await leave(g);
+        expect(await now(after.link.id, after.asked.tokenHash)).toMatchObject({ choice: 'left' });
+    });
+
+    test('a removal that lands after they left counts too, and not for a link kept meanwhile', async () => {
+        const f = await ours();
+        const [waits, kept] = [await f.make(f.manager), await f.make(f.manager)];
+        await leave(f);
+        ok(await keep(f, f.creator, kept.link.id, (await linkRow(kept.link.id)).choiceSince));
+        const since = (await linkRow(waits.link.id)).choiceSince!;
+        await remove(f);
+        const after = await now(waits.link.id, waits.asked.tokenHash);
+        expect(after).toMatchObject({ choice: 'removed', edits: false });
+        // What the manager was shown is no longer so: they are asked again.
+        expect(await keep(f, f.creator, waits.link.id, since)).toEqual({ status: 'stale' });
+        expect(await now(kept.link.id, kept.asked.tokenHash)).toMatchObject({
+            choice: null,
+            edits: true,
+        });
+    });
+
+    test('one made after they went, one that ended and one of another family owe nothing', async () => {
+        const f = await ours();
+        const [before, other] = [await f.make(f.manager), await ours()];
+        const elsewhere = await other.make(other.manager);
+        await drive.revokeLink(f.areaId, before.link.id, f.creator.userId);
+        await remove(f);
+        await folderHasNewKeys(f);
+        const made = await f.make(f.manager);
+        for (const { link } of [before, elsewhere, made])
+            expect((await linkRow(link.id)).choice).toBeNull();
+    });
+
+    test('any active member’s device seals one again under the folder’s present key', async () => {
+        const f = await ours('managers');
+        const { link, asked } = await f.make(f.manager);
+        const keyEpoch = f.folder.keyEpoch + 1;
+        await db.update(driveNodes).set({ keyEpoch }).where(eq(driveNodes.id, f.folder.id));
+        await db
+            .update(workspaces)
+            .set({ workspaceKeyVersion: 2 })
+            .where(eq(workspaces.id, f.areaId));
+        const envelope = randomBytes(SIZES.linkWriter.record);
+        const seal = (over: Partial<Parameters<typeof links.sealEditLink>[0]> = {}) =>
+            links.sealEditLink({
+                workspaceId: f.areaId,
+                linkId: link.id,
+                userId: f.member.userId,
+                generation: 1,
+                keyEpoch,
+                linkEnvelope: randomBytes(72),
+                word: null,
+                writerRecord: { envelope, keyVersion: 2 },
+                ...over,
+            });
+        for (const keyVersion of [1, 3, null])
+            expect(await seal({ writerRecord: { envelope, keyVersion } })).toEqual({
+                status: 'invalid',
+            });
+        // A family's link has its record, and nobody's word: not even a right one of whoever made it.
+        const maker = await signsLinks(f.manager.userId);
+        const at = { workspaceId: f.areaId, linkId: link.id, generation: 1 };
+        const word = await wordFor({ ...at, nodeId: f.folder.id, keyEpoch }, maker, {
+            publicKeys: asked.keys,
+        });
+        expect(await seal({ userId: maker.userId, word })).toEqual({ status: 'invalid' });
+        expect((await linkRow(link.id)).writerRecord).toEqual(asked.writerRecord);
+        await pause(f, f.member);
+        await expect(seal()).rejects.toThrow(drive.AccessEndedError);
+        await pause(f, f.member, new Date(Date.now() - 1000));
+        ok(await seal());
+        expect(await linkRow(link.id)).toMatchObject({
+            keyEpoch,
+            writerRecord: envelope,
+            writerRecordKeyVersion: 2,
+            granterUserId: f.creator.userId,
+        });
+        expect(await generationsOf(link.id)).toMatchObject([
+            { ...asked.keys, granterUserId: f.creator.userId },
+        ]);
+        expect((await links.resolveEditLink({ tokenHash: asked.tokenHash }))?.id).toBe(link.id);
+        await expect(seal({ userId: f.outsider.userId })).rejects.toThrow(drive.AccessEndedError);
     });
 });

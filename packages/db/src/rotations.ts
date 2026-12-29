@@ -35,6 +35,7 @@ import {
     vouchedFor,
 } from './drive';
 import { rekeyedFor } from '@hushos/crypto/rekeyed-scope';
+import { resealIn, type Resealed } from './edit-links';
 import {
     carriesPastKeys,
     dropPreviousEntries,
@@ -81,6 +82,7 @@ import {
     driveKeptKeys,
     driveKeptNames,
     driveKeptSteps,
+    driveLinkGenerations,
     driveLinks,
     driveNodes,
     driveObjects,
@@ -303,7 +305,18 @@ export type RotationWorkNode = NodeRow & {
         record: WorkRecord | null;
     }[];
     /* The edit links, to be sealed again (carriedEditLinks); absent when the asking device doesn't name the kind. */
-    editLinks?: { id: string; kdfVersion: number; record: WorkRecord | null }[];
+    editLinks?: {
+        id: string;
+        kdfVersion: number;
+        generation: number;
+        /* What opens it again (resealIn), and of which of the folder's keys, in a family folder. */
+        writerRecord: Buffer;
+        writerRecordKeyVersion: number | null;
+        /* Its present public keys, which whatever is opened has to make. */
+        signingPublicKey: Buffer;
+        mlDsaPublicKey: Buffer;
+        record: WorkRecord | null;
+    }[];
 };
 export type WorkRecord = { statement: Buffer; signature: Buffer; mlDsaKey: Buffer };
 
@@ -427,11 +440,23 @@ async function workNodes(
                   hasPassword: driveLinks.hasPassword,
                   secretEnvelope: driveLinks.secretEnvelope,
                   kdfVersion: driveLinks.kdfVersion,
+                  generation: driveLinks.generation,
+                  writerRecord: driveLinks.writerRecord,
+                  writerRecordKeyVersion: driveLinks.writerRecordKeyVersion,
+                  signingPublicKey: driveLinkGenerations.signingPublicKey,
+                  mlDsaPublicKey: driveLinkGenerations.mlDsaPublicKey,
                   record: driveLinks.record,
                   recordSignature: driveLinks.recordSignature,
                   recordMlDsaKey: driveLinks.recordMlDsaKey,
               })
               .from(driveLinks)
+              .leftJoin(
+                  driveLinkGenerations,
+                  and(
+                      eq(driveLinkGenerations.linkId, driveLinks.id),
+                      eq(driveLinkGenerations.generation, driveLinks.generation),
+                  ),
+              )
               .where(
                   and(
                       inArray(driveLinks.nodeId, ids),
@@ -523,6 +548,11 @@ async function workNodes(
                               .map((l) => ({
                                   id: l.id,
                                   kdfVersion: l.kdfVersion,
+                                  generation: l.generation,
+                                  writerRecord: l.writerRecord!,
+                                  writerRecordKeyVersion: l.writerRecordKeyVersion,
+                                  signingPublicKey: l.signingPublicKey!,
+                                  mlDsaPublicKey: l.mlDsaPublicKey!,
                                   record: recordOf(l),
                               })),
                       }
@@ -705,6 +735,8 @@ export async function rotationItems(input: {
     workspaceId: string;
     rootId: string;
     itemIds: readonly string[];
+    /* The kinds of link the asking device names (knownLinkRoles). */
+    linkRoles?: readonly string[];
     pastKeys?: PastKeys;
 }) {
     return db.transaction(async (tx) => {
@@ -719,7 +751,7 @@ export async function rotationItems(input: {
                 chain.ancestors.some(({ id: above }) => above === input.rootId);
             if (inside && !(await inFrozen(tx, id))) rows.push({ id, depth: chain.depth });
         }
-        return workNodes(tx, rows, undefined, input.pastKeys);
+        return workNodes(tx, rows, input.linkRoles, input.pastKeys);
     });
 }
 
@@ -807,10 +839,11 @@ export type RotatedNodeInput = {
         shares: { id: string; shareEnvelope: Buffer; prevShareEnvelope?: Buffer | null }[];
         links: { id: string; linkEnvelope: Buffer; secretEnvelope: Buffer }[];
         /*
-         * The edit links it sealed again (carriedEditLinks). Their secret is nowhere under the item's key, so
-         * there is none to send: one sent among `links` isn't taken.
+         * The edit links it sealed again (carriedEditLinks), each for the generation it was handed, with in
+         * My files the maker's word for the item's new key (resealIn). Their secret is nowhere under the
+         * item's key, so there is none to send: one sent among `links` isn't taken.
          */
-        editLinks?: { id: string; linkEnvelope: Buffer }[];
+        editLinks?: (Resealed & { id: string; generation: number; linkEnvelope: Buffer })[];
         /*
          * Links the device could not re-seal: revoked, since nobody could open them anyway. An edit link
          * only from a device that names the kind.
@@ -1749,23 +1782,25 @@ export async function rotateNodeIn(
                     ),
                 ),
             );
-    for (const link of rotated.editLinks ?? [])
-        await tx
-            .update(driveLinks)
-            .set({
-                linkEnvelope: link.linkEnvelope,
-                secretEnvelope: null,
-                keyEpoch: epoch,
-                kdfVersion: LINK_KDF_VERSION,
-            })
+    // One at another generation by now, or sent without what has to go with it, is left as one the device
+    // said nothing of.
+    for (const link of rotated.editLinks ?? []) {
+        const [row] = await tx
+            .select({ id: driveLinks.id, generation: driveLinks.generation })
+            .from(driveLinks)
             .where(
                 and(
                     eq(driveLinks.id, link.id),
                     eq(driveLinks.nodeId, item.id),
+                    eq(driveLinks.generation, link.generation),
                     editLink,
                     isNull(driveLinks.revokedAt),
                 ),
-            );
+            )
+            .for('update');
+        const at = { nodeId: item.id, keyEpoch: epoch, behind: true };
+        if (row) await resealIn(tx, input.workspaceId, input.userId, { ...row, ...at }, link);
+    }
     if (rotated.unsealableLinks.length)
         await tx
             .update(driveLinks)

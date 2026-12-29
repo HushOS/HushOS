@@ -73,7 +73,7 @@ let edge: Edge;
 let drive: typeof driveRepository;
 let helpers: typeof dbHelpers;
 let signed: typeof signedWrites;
-let letEdit: typeof editLinkRows.letEdit;
+let rows: typeof editLinkRows;
 
 async function load(env?: Record<string, string>) {
     edge = await loadEdge(env);
@@ -81,7 +81,7 @@ async function load(env?: Record<string, string>) {
     ({ driveRepository: drive } = await import('@hushos/db'));
     helpers = await import('../../../../../packages/db/test/helpers');
     signed = await import('../../../../../packages/db/test/signed');
-    ({ letEdit } = await import('../../../../../packages/db/test/edit-link'));
+    rows = await import('../../../../../packages/db/test/edit-link');
 }
 beforeAll(() => load({ DRIVE_EDIT_LINKS_ENABLED: 'true' }));
 beforeEach(() => edge.resetDatabase());
@@ -145,12 +145,22 @@ async function folderWithLinks() {
         });
         if (created.status !== 'ok') throw new Error(created.status);
         const { id } = created.link;
-        if (role === 'editor') await letEdit(id);
+        if (role === 'editor') await rows.letEdit(id);
         return { id, token };
     }
     // The view link is from before the password key was kept: a shorter seal, made longer again.
     const view = await link('viewer', 104);
     const edit = await link('editor', 136);
+
+    /* Their word for the edit link's keys, as only version 3 keys give one, for the folder's key `epoch`. */
+    let maker: Awaited<ReturnType<typeof rows.signsLinks>> | null = null;
+    const word = async (linkId: string, epoch: number) =>
+        rows.wordFor(
+            { workspaceId, nodeId: folder.id, linkId, generation: 1, keyEpoch: epoch },
+            (maker ??= await rows.signsLinks(who.userId)),
+            rows.hybridKeys(linkId),
+        );
+    let target = 0;
 
     const path = `/nodes/${folder.id}/rotation`;
     /* One app's requests over this folder. `linkRoles`: what it says it knows, for a newer one. */
@@ -164,7 +174,8 @@ async function folderWithLinks() {
             async start(): Promise<number> {
                 const { status, body } = await edge.call('POST', path, { workspaceId }, as);
                 expect(status).toBe(200);
-                return body.rotation.targetEpoch;
+                target = body.rotation.targetEpoch;
+                return target;
             },
             async work(): Promise<{ nodes: ServedNode[]; done: boolean }> {
                 const named = linkRoles ? `&linkRoles=${linkRoles.join(',')}` : '';
@@ -191,6 +202,7 @@ async function folderWithLinks() {
                 links: string[],
                 unsealableLinks: string[] = [],
                 editLinks: string[] = [],
+                worded = true,
             ) {
                 const metadataEnvelope = randomBytes(296);
                 const rotated = RELEASED[app]({
@@ -219,10 +231,14 @@ async function folderWithLinks() {
                 });
                 const named = {
                     linkRoles,
-                    editLinks: editLinks.map((id) => ({
-                        id,
-                        linkEnvelope: b64(randomBytes(72)),
-                    })),
+                    editLinks: await Promise.all(
+                        editLinks.map(async (id) => ({
+                            id,
+                            generation: 1,
+                            linkEnvelope: b64(randomBytes(72)),
+                            ...(worded ? { word: b64(await word(id, target)) } : {}),
+                        })),
+                    ),
                 };
                 const { status, body } = await edge.call(
                     'POST',
@@ -391,7 +407,19 @@ describe('an app that says which kinds of link it knows', () => {
         const [node] = (await newer.work()).nodes;
         expect(ids(node!)).toEqual([f.view.id]);
         // What opens it is in its maker's record alone: nothing sealed under the item's key is served.
-        expect(node!.editLinks).toEqual([{ id: f.edit.id, kdfVersion: 2, record: null }]);
+        const keys = rows.hybridKeys(f.edit.id).publicKeys;
+        expect(node!.editLinks).toEqual([
+            {
+                id: f.edit.id,
+                kdfVersion: 2,
+                generation: 1,
+                writerRecord: expect.any(String),
+                writerRecordKeyVersion: null,
+                signingPublicKey: b64(keys.signingPublicKey),
+                mlDsaPublicKey: b64(keys.mlDsaPublicKey),
+                record: null,
+            },
+        ]);
         await newer.send(node!, ids(node!), [], [f.edit.id]);
         expect(await f.row(f.edit.id)).toEqual(live(target));
         expect(await f.visit(f.edit.token)).toEqual([200, 200]);
@@ -405,6 +433,12 @@ describe('an app that says which kinds of link it knows', () => {
         await device.send(node!, [f.view.id]);
         expect(await f.row(f.edit.id)).toEqual(live(f.folder.keyEpoch));
         expect(await f.visit(f.edit.token)).toEqual([404, 404]);
+        expect(await device.work()).toMatchObject({ nodes: [], done: true });
+        // Sent without its maker's word for the new key, nobody could tell whose keys write there.
+        await device.start();
+        const [next] = (await device.work()).nodes;
+        await device.send(next!, [f.view.id], [], [f.edit.id], false);
+        expect(await f.row(f.edit.id)).toEqual(live(f.folder.keyEpoch));
         expect(await device.work()).toMatchObject({ nodes: [], done: true });
         expect(await f.row(f.edit.id)).toEqual(live(f.folder.keyEpoch));
         // The view link ends when left out, as ever.
