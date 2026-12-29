@@ -171,6 +171,13 @@ class ItemsSaidTest {
         shut("the session was ended")
         phone.said.session(accepted = true)
         stands("the session was taken again")
+        // A disk that takes nothing: known all the same, as long as this process runs.
+        phone.mirror.write { it.execSQL("CREATE TRIGGER full BEFORE INSERT ON documents BEGIN SELECT RAISE(ABORT, 'full'); END") }
+        phone.said.session(accepted = false)
+        shut("the session was ended, and the disk is full")
+        phone.said.session(accepted = true)
+        stands("the session was taken again, and the disk is full")
+        phone.mirror.write { it.execSQL("DROP TRIGGER full") }
         server.trash(notes)
         phone.said.heard(Asked("/versions/$version/url?workspaceId=$ws"), JSONObject().put("node", server.node(notes).json()))
         restart()

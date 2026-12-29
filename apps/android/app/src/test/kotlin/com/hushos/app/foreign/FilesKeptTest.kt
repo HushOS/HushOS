@@ -248,10 +248,9 @@ class FilesKeptTest {
     @Test
     fun aRefusedVersionOfTheAppShutsEveryCopy() {
         val phone = vault()
-        val another = java.util.UUID.randomUUID().toString()
         fun refuse() {
             server.falseReply = { _, path -> if (path.endsWith("/url")) 426 to words("unsupported") else null }
-            assertThrows(Exception::class.java) { phone.api.versionUrl(another, server.workspace) }
+            assertThrows(Exception::class.java) { phone.api.versionUrl(java.util.UUID.randomUUID().toString(), server.workspace) }
             server.falseReply = null
         }
         server.beforeAnswer = { _, path -> if (path.endsWith("/workspace")) throw java.io.IOException("no answer") }
@@ -389,7 +388,7 @@ class FilesKeptTest {
         for ((id, _) in both) assertThrows(android.app.AuthenticationRequiredException::class.java) { open(id) }
         offline()
         restart()
-        for ((id, _) in both) shut("ended before, offline", id)
+        for ((id, _) in both) assertThrows("ended before, offline", android.app.AuthenticationRequiredException::class.java) { open(id) }
         online()
         assertEquals("kept", open(kept))
         // Signed out here, there is no account at all.
@@ -398,6 +397,24 @@ class FilesKeptTest {
         Shared.clearSession(app)
         assertNull(WithoutAnswer.copy(phone, server.workspace, kept, null))
         assertThrows(android.app.AuthenticationRequiredException::class.java) { open(kept) }
+    }
+
+    /* Another request hears that the session is over while the file's own gets no answer: the person is asked to sign in, not to check the connection. */
+    @Test
+    fun aSessionEndedMeanwhileAsksToSignIn() {
+        val phone = vault()
+        for ((id, _) in both) {
+            server.beforeAnswer = { _, path ->
+                if (path.endsWith("/url")) {
+                    server.falseReply = { _, _ -> 401 to words("unauthorized") }
+                    runCatching { phone.api.workspaceJson() }
+                    throw java.io.IOException("no answer")
+                }
+            }
+            assertThrows(android.app.AuthenticationRequiredException::class.java) { open(id) }
+            online()
+            phone.api.workspaceJson()
+        }
     }
 
     /* The drive is refused, and the disk doesn't let go of the copy of it: nothing opens by that one. */

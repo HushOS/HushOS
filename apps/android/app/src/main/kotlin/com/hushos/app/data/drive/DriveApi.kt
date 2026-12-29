@@ -491,7 +491,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     private fun heard(asked: Asked, said: JSONObject) {
         Silence.over()
-        standing.answered(asked) { said.opt(it).let { at -> at is org.json.JSONArray || at is String } }
+        standing.answered(asked) { said }
         calls.ear?.heard(asked, said)
     }
 
@@ -503,10 +503,10 @@ class DriveApi(val session: Shared.Session) : RootApi {
         calls.ear?.refused(asked, status, said)
     }
 
-    /* Its 426 to `asked`: whether the server serves this version at all (AppUpdate). Until it says so, the no is one to everything. */
-    private fun lookedInto(asked: Asked, code: String?, guard: com.hushos.app.data.platform.Guard = { _, request -> request() }) {
+    /* Its 426: whether the server serves this version at all (AppUpdate). Until it says so, the no is one to everything. */
+    private fun lookedInto(code: String?, guard: com.hushos.app.data.platform.Guard = { _, request -> request() }) {
         val since = ItemsSaid.now()
-        if (com.hushos.app.data.platform.AppUpdate.heard(origin, code, calls, guard) == true) standing.served(asked, since)
+        if (com.hushos.app.data.platform.AppUpdate.heard(origin, code, calls, guard) == true) standing.served(since)
     }
 
     /* The body as it came, once the status said it is an answer. A refusal is heard here, whoever reads the answers. */
@@ -539,7 +539,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             if (status == 404) throw NotFound(if (message.isNullOrEmpty()) "This item no longer exists." else message, said = code == "not-found" && body?.opt("message") is String).also { it.silent = silent }
             if (code == "bad-signature") onBadSignature()
             // A guarded request's is asked about after it, under a guard of its own (versionUrl).
-            if (status == 426 && call == null) lookedInto(sent.asked, code)
+            if (status == 426 && call == null) lookedInto(code)
             throw ApiError(status, if (message.isNullOrEmpty()) "Request failed" else message, code, body?.optJSONObject("data")).also { it.silent = silent }
         }
         return text
@@ -629,7 +629,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
         return try {
             guard(call) { finish(sent, call) }.getString("url")
         } catch (error: ApiError) {
-            if (error.status == 426) lookedInto(sent.asked, error.code, guard)
+            if (error.status == 426) lookedInto(error.code, guard)
             throw error
         }
     }
@@ -701,7 +701,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
         open("/workspaces/$workspaceId/changes" + q("since" to since.toString(), "limit" to limit.toString()), "GET")
 
     // A page in its place (a Wi-Fi sign-in) is no answer.
-    private fun changesBody(sent: Sent): String = answer(sent).also { if (!it.trimStart().startsWith("{")) throw Unreachable(); Silence.over(); standing.answered(sent.asked) { has -> "\"$has\"" in it } }
+    private fun changesBody(sent: Sent): String = answer(sent).also { if (!it.trimStart().startsWith("{")) throw Unreachable(); Silence.over(); standing.answered(sent.asked) { runCatching { JSONObject(it) }.getOrNull() } }
 
     /*
      * A page whose refusal ends what it was asked for (`notServed`): only the server's own is one, with its code, and any other

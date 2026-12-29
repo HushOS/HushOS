@@ -7,11 +7,15 @@ package com.hushos.app.data.drive
  *
  * A no stands from the moment it comes. A good answer to the same question takes it off, asked after it came: another one says
  * nothing of it, as a family's own row says nothing of its member list. In this process alone: what must outlive it is on the disk by
- * other means (`ItemsSaid.session`, a refused drive's rows gone, a refused family's no longer confirmed).
+ * other means (a refused drive's rows gone, a refused family's no longer confirmed). A 401 is `ItemsSaid.session`'s, in memory too
+ * where the disk doesn't take it.
  */
 internal class StandingNoes private constructor() {
-    /* A question all files of `whose` wait for, and what a good answer to it has. `whose`: one of those below, or a family's or drive's id. */
-    private data class Question(val whose: String, val asked: String, val has: String = "")
+    /*
+     * A question all files of `whose` wait for, and what its reader can't do without: an answer with less is none, there as here.
+     * `whose`: one of those below, or a family's or drive's id.
+     */
+    private data class Question(val whose: String, val asked: String, val has: List<String> = emptyList())
 
     private val noes = java.util.concurrent.ConcurrentHashMap<Question, Long>()
 
@@ -19,35 +23,37 @@ internal class StandingNoes private constructor() {
         if (asked.method != "GET") return null
         val route = asked.route.map { it.lowercase() }
         return when {
-            route == listOf("workspace") -> Question(OWN, "workspace", "workspaceId")
-            route == listOf("drive", "spaces") -> Question(FAMILIES, "spaces", "spaces")
-            route == listOf("groups") -> Question(FAMILIES, "groups", "groups")
-            route.size == 3 && route[0] == "workspaces" && route[2] == "changes" -> Question(route[1], "changes", "changes")
-            route.size == 2 && route[0] == "groups" -> Question(route[1], "groups", "members")
-            route.size == 3 && route[0] == "groups" && route[2] in listOf("rosters", "identities") -> Question(route[1], route[2], route[2])
+            route == listOf("workspace") -> Question(OWN, "workspace", listOf("workspaceId", "grant"))
+            route == listOf("drive", "spaces") -> Question(FAMILIES, "spaces", listOf("spaces"))
+            route == listOf("groups") -> Question(FAMILIES, "groups", listOf("groups"))
+            route.size == 3 && route[0] == "workspaces" && route[2] == "changes" -> Question(route[1], "changes", listOf("changes", "resync", "nextCursor", "hasMore"))
+            route.size == 2 && route[0] == "groups" -> Question(route[1], "groups", listOf("members"))
+            route.size == 3 && route[0] == "groups" && route[2] == "rosters" -> Question(route[1], "rosters", listOf("rosters", "successions", "firstKeys", "signerKeys"))
+            route.size == 3 && route[0] == "groups" && route[2] == "identities" -> Question(route[1], "identities", listOf("identities"))
             else -> null
         }
     }
-    private fun version(asked: Asked) = Question(EVERYONE, "${asked.method} ${asked.route.joinToString("/")}")
 
     /* In HushOS's own words, whatever its code: a proxy's page refuses nothing. A 401 isn't kept here (`ItemsSaid.session`). */
     fun refused(asked: Asked, status: Int, said: org.json.JSONObject?) {
         if (status == 401 || busy(status) || said?.opt("message") !is String || said.opt("code") !is String) return
         val at = ItemsSaid.now()
         // Also where it is only about that request, which is looked into (`served`).
-        if (status == 426) noes[version(asked)] = at
+        if (status == 426) noes[version] = at
         question(asked)?.let { noes[it] = at }
     }
 
-    /* A good answer; `has` tells whether it holds what one to this question does. */
-    fun answered(asked: Asked, has: (String) -> Boolean) {
+    /* A 2xx to `asked`, read only where something stands: a page of the feed can be 5 MB. */
+    fun answered(asked: Asked, body: () -> org.json.JSONObject?) {
         if (noes.isEmpty()) return
-        val question = question(asked)?.takeIf { has(it.has) } ?: return
+        val question = question(asked) ?: return
+        val said = body() ?: return
+        if (question.has.any(said::isNull)) return
         takeOff(asked.since) { it == question || it.whose == EVERYONE }
     }
 
-    /* The server still serves this version, asked at `since`: its 426 to `asked` was about that request alone. */
-    fun served(asked: Asked, since: Long) = version(asked).let { one -> takeOff(since) { it == one } }
+    /* The server serves this version, asked at `since`: every 426 heard by then was about its own request alone. */
+    fun served(since: Long) = takeOff(since) { it == version }
 
     private fun takeOff(since: Long, which: (Question) -> Boolean) {
         for ((question, at) in noes) if (at < since && which(question)) noes.remove(question, at)
@@ -58,6 +64,7 @@ internal class StandingNoes private constructor() {
 
     companion object {
         private const val EVERYONE = "everyone"
+        private val version = Question(EVERYONE, "version")
         const val OWN = "own"
         const val FAMILIES = "families"
 

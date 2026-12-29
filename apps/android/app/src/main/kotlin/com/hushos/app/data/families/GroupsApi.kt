@@ -412,10 +412,10 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
                 if (!com.hushos.app.data.drive.noAnswer(it)) said(false)
                 standing.refused(asked, status, answer)
                 val since = com.hushos.app.data.drive.ItemsSaid.now()
-                if (it.outdated && com.hushos.app.data.platform.AppUpdate.heard(session.origin, it.code, calls) == true) standing.served(asked, since)
+                if (it.outdated && com.hushos.app.data.platform.AppUpdate.heard(session.origin, it.code, calls) == true) standing.served(since)
             }
         said(true)
-        standing.answered(asked) { has -> answer!!.opt(has).let { it is JSONArray || it is String } }
+        standing.answered(asked) { answer }
         return answer!!
     }
 

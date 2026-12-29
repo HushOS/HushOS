@@ -755,9 +755,12 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             val ask = { if (doc != null) familyToRead(families, doc) else driveToRead(documentId) }
             if (held) Asking().within(answerWaitMs, asks) { try { ask() } finally { served.remove() } } else ask()
         } catch (error: Exception) {
+            // Whichever request heard that the session is over, the sign-in's own routes too, which note nothing themselves.
+            if (error is NotAuthenticated) vault.said.session(accepted = false)
             if (!noAnswer(error)) throw error.also { if (doc != null) refusedFamilyFile(families, doc) }
             Silence.begins(context!!)
-            return withoutAnswer() ?: throw error
+            // Another request heard it meanwhile, or one before: the person signs in again, whatever this one came to.
+            return withoutAnswer() ?: throw if (vault.said.sessionOut()) NotAuthenticated() else error
         }
         served.set(vault)
         return when (found) {
