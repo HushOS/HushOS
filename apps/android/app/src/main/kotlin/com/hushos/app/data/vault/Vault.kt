@@ -2427,6 +2427,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         if (shareRoot == null) return resolve(id)
         val mount = mountShares().firstOrNull { it.share.node.id == shareRoot } ?: return null
         nodes.row(mount.share.workspaceId, id)?.let { return it }
+        if (mount.root == null) throw mount.refusal()
         val pending = ArrayDeque(listOf(shareRoot))
         var steps = 0
         while (pending.isNotEmpty() && steps++ < 2_000) {
@@ -2761,14 +2762,19 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * A share as received, with its root opened under the key the granter sealed to this identity; `trust` when
-     * the granter's key kept it shut, `explained` when `error` is a sentence for people (a refused share, a later format).
+     * the granter's key kept it shut, `refused` when `error` is a sentence for people (a refused share, a later format).
      */
     /*
      * `familyVerified`: for a share made from a family folder, whether its maker's record holds (familyRecordHolds); null for
      * any other share, whose row shows the item's own mark.
      */
-    data class ShareMount(val share: ShareView, val root: Opened?, val error: String?, val trust: GranterTrust? = null, val explained: Boolean = false,
-        val familyVerified: Boolean? = null)
+    data class ShareMount(val share: ShareView, val root: Opened?, val error: String?, val trust: GranterTrust? = null, val refused: Refused? = null,
+        val familyVerified: Boolean? = null) {
+        val explained: Boolean get() = refused != null
+
+        /* What a person hears who asked for something in it and it isn't open: why, in its own words where it has them. */
+        fun refusal(): Refused = refused ?: trust?.message?.let { Refused("Couldn’t open", it) } ?: ItemUnreadable()
+    }
 
     /* What is shared with this account, by when it was asked for: `number` counts every ask of this process, whichever session's. */
     class ShareList(val number: Int, val mounts: List<ShareMount>)
@@ -2889,7 +2895,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 ShareMount(share, kept, null, familyVerified = verified)
             }.getOrElse {
                 if (it is NotAuthenticated || it is Unreachable || it is SessionEnded || it is Overtaken) throw it
-                ShareMount(share, null, it.message ?: "This share could not be opened.", it as? GranterTrust, explained = it is Refused)
+                ShareMount(share, null, it.message ?: "This share could not be opened.", it as? GranterTrust, refused = it as? Refused)
             }
         }.also { mounts -> asNewest(mine) { shareRoles = mounts.mapNotNull { mount -> mount.root?.let { it to mount.share.role } }.sortedBy { it.second != "viewer" } } }
     }
@@ -3314,13 +3320,25 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * The item of this id in `drive`, no row of it held here (a key change drops them all): looked for in that drive where it was last
      * seen, by an id alone it would be asked of this account's own. A share's top comes with the share, which is opened again first.
+     * Null only where the server doesn't list it there, or says itself that it is gone.
      */
     private fun foundAgain(id: String, drive: String): Opened? {
-        if (drive.equals(ownWorkspaceId, ignoreCase = true)) resolve(id) else {
-            if (!isFamilyWorkspace(drive)) mountShares()
-            if (nodes.row(drive, id) == null) parents[id]?.let { list(it, drive, fresh = true) }
+        if (drive.equals(workspaceId, ignoreCase = true)) resolve(id) else {
+            if (!isFamilyWorkspace(drive)) openShareOf(id, drive)
+            val seenIn = parents[id]
+            when {
+                nodes.row(drive, id) != null -> Unit
+                seenIn != null -> list(seenIn, drive, fresh = true)
+                !keptGone(drive, id, folder = false) -> throw ItemUnreadable()
+            }
         }
         return nodes.row(drive, id) ?: if (nodes.unread(drive, id) != null) throw ItemUnreadable() else null
+    }
+
+    /* The shares opened again, for `id` of someone's `drive`. Throws the refusal of the one it is, or was last seen in, where none of those opens now. */
+    private fun openShareOf(id: String, drive: String) {
+        val over = mountShares().filter { it.share.workspaceId.equals(drive, ignoreCase = true) && descends(id, it.share.node.id) }
+        if (over.none { it.root != null }) over.firstOrNull()?.let { throw it.refusal() }
     }
 
     /*
@@ -4388,7 +4406,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     fun uploadKept(file: File, name: String, mime: String?, folderId: String, drive: String, replaced: Pair<String, String?>?, thumbnail: ByteArray?, job: String,
                    progress: (Float) -> Unit = {}): Opened {
-        if (nodes.row(drive, folderId) == null) mountShares()
+        if (nodes.row(drive, folderId) == null) openShareOf(folderId, drive)
         val listed = if (nodes.row(drive, folderId) == null || replaced != null) list(folderId, drive, fresh = true).rows else emptyList()
         val folder = nodes.row(drive, folderId) ?: throw NotFound("This folder no longer exists.")
         val over = replaced?.let { (id, version) ->

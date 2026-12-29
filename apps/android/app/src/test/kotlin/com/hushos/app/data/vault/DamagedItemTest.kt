@@ -34,6 +34,8 @@ import com.hushos.app.data.families.walkTarget
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.transfers.JobNames
+import com.hushos.app.data.trust.openWaiting
+import com.hushos.app.data.trust.remove
 import com.hushos.app.ui.drive.EmptyTrashPlan
 import com.hushos.app.ui.drive.TrashPlace
 import com.hushos.app.ui.drive.TrashWords
@@ -220,6 +222,60 @@ class DamagedItemTest {
         server.beforeAnswer = null
         fresh.refreshOffline(files.values)
         assertEquals(setOf(files["stays"]), kept())
+    }
+
+    /*
+     * After a start, with where the file is remembered and nothing shared with this account. Fails if a file of its own is taken
+     * for someone's because its workspace wasn't read yet.
+     */
+    @Test
+    fun aFileOfThisDriveIsFetchedBeforeAnythingElseWasRead() {
+        val file = server.file(server.folder(server.root, "A"), "mine.txt", text("mine"))
+        vault.buildCatalogue()
+        val out = File(app.cacheDir, "read/$file")
+        vault().download(file, out, workspaceId = server.workspace)
+        assertEquals("mine", out.readText())
+    }
+
+    /*
+     * A file shared by itself, and one in a shared folder, whose share stops opening while no row of it is held: they are there, so
+     * a download, a kept folder's job and a file on its way into the folder say why the share stays shut. Fails if any calls them
+     * gone, or a file nobody knows the place of; or if one whose share ended is not.
+     */
+    @Test
+    fun whatIsInAShareThatDoesntOpenIsNeverCalledGone() {
+        server.pinGrace()
+        val folder = server.folder(server.graceRoot, "Shared")
+        val below = server.folder(folder, "Below")
+        val inside = server.file(folder, "inside.txt", text("inside"))
+        val alone = server.file(server.graceRoot, "alone.txt", text("alone"))
+        server.shareWithMe(folder)
+        server.shareWithMe(alone)
+        vault.mountShares()
+        vault.listChildren(folder, server.graceWorkspace)
+        fun read(id: String) = File(app.cacheDir, "read/$id").also { vault.download(id, it, workspaceId = server.graceWorkspace) }.readText()
+        fun refused(ask: () -> Unit): String { vault.nodes.forgetRows(); return assertThrows(Refused::class.java) { ask() }.message!! }
+        val asks = listOf<() -> Unit>({ read(alone) }, { read(inside) }, { vault.openKeptFolder(below, folder) },
+            { vault.uploadKept(File(app.cacheDir, "read/$inside"), "New.txt", "text/plain", folder, server.graceWorkspace, null, null, "job") })
+        assertEquals("alone" to "inside", read(alone) to read(inside))
+
+        vault.remove(server.grace.id)
+        assertEquals(List(asks.size) { "You removed Grace. Open this to add them again." }, asks.map(::refused))
+        vault.openWaiting(vault.api.sharedWithMe().first())
+        for (id in listOf(folder, alone)) server.damage(id)
+        assertEquals(List(asks.size) { ItemUnreadable().message }, asks.map(::refused))
+        for (id in listOf(folder, alone)) server.renameAs(id, "Again")
+        vault.nodes.forgetRows()
+        assertEquals("alone" to "inside", read(alone) to read(inside))
+
+        // In a share that opens, where it lies not remembered: not looked for, so not gone.
+        vault.nodes.forgetRows()
+        vault.parents.remove(inside)
+        assertEquals(ItemUnreadable().message, refused { read(inside) })
+        server.stopSharingWithMe(alone)
+        server.extraRoutes = { _, segments, _, _ -> if (segments == listOf("drive", "nodes", alone, "versions")) 404 to JSONObject().put("code", "not-found").put("message", "Not here.") else null }
+        vault.nodes.forgetRows()
+        assertThrows(NotFound::class.java) { read(alone) }
     }
 
     /*
