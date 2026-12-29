@@ -360,6 +360,20 @@ describe('what a copy keeps of its source', () => {
             );
         expect(made).toEqual([]);
         expect(enqueue).not.toHaveBeenCalled();
+        // Nor while the check itself says so of a version 2 record, its name's or its content's.
+        const two = { metadataSignature: 'A'.repeat(94), currentVersion: { signature: null } };
+        world.checks = { metadata: 'unchecked', version: 'verified' };
+        for (const node of [plans, payroll])
+            await expect(
+                saveCopy(queryClient, [{ ...node, ...two } as never], destination, 'drive'),
+            ).rejects.toThrow(RECORD_UNSURE);
+        world.checks = { metadata: 'verified', version: 'newer-app' };
+        const content = { ...payroll, currentVersion: { signature: 'A'.repeat(94) } } as never;
+        await expect(saveCopy(queryClient, [content], destination, 'drive')).rejects.toThrow(
+            RECORD_UNSURE,
+        );
+        expect(made).toEqual([]);
+        expect(enqueue).not.toHaveBeenCalled();
         // What is saved from a link says so, and asks nobody.
         await saveCopy(queryClient, [payroll], destination, 'link');
         world.checks = { metadata: 'verified', version: 'retired-key' };

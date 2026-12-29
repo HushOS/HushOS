@@ -9,7 +9,13 @@ import type * as drive from '@/lib/drive/drive';
  * run (so no record to clean up), and no worker reading a byte. Trying again is a click; a result
  * signed without the check would keep its warning, or a mark it didn't earn, for good.
  */
-const started = vi.hoisted(() => ({ runs: vi.fn(), workers: vi.fn(), lines: [] as string[] }));
+const started = vi.hoisted(() => ({
+    runs: vi.fn(),
+    workers: vi.fn(),
+    lines: [] as string[],
+    /* What the check says of every source; it can't run while there is nothing. */
+    said: null as object | null,
+}));
 vi.mock('@/lib/drive/runs/save-runs', () => ({
     startSaveRun: started.runs,
     RunStopped: class extends Error {},
@@ -32,8 +38,9 @@ vi.mock('@/lib/drive/drive', async (original) => ({
     ...(await original<typeof drive>()),
     nodeSize: () => 1000,
     clientFor: () => ({
-        checkNow: async () => {
-            throw new Error(RECORD_UNSURE);
+        checkNow: async (nodes: DriveNode[]) => {
+            if (!started.said) throw new Error(RECORD_UNSURE);
+            return new Map(nodes.map(({ id }) => [id, started.said]));
         },
     }),
     folderQueryOptions: (id: string) => ({
@@ -53,6 +60,7 @@ const file = (name: string) =>
         metadata: { mime: null, size: 1000, modified: null },
         currentVersion: { id: 'v1', objectStatus: 'present', plaintextSize: 1000 },
         updatedAt: '2026-12-01T00:00:00.000Z',
+        metadataSignature: 'A'.repeat(102),
         integrity: { metadata: 'verified', version: 'verified' },
     }) as unknown as DriveNode;
 const image = file('photo.jpg');
@@ -63,6 +71,7 @@ const beside = { folder, folderName: 'Work' };
 beforeEach(() => {
     vi.clearAllMocks();
     started.lines = [];
+    started.said = null;
 });
 
 const tools: [string, () => Promise<unknown>][] = [
@@ -139,8 +148,13 @@ const tools: [string, () => Promise<unknown>][] = [
     ],
 ];
 test.each(tools)('%s makes nothing while its sources can’t be checked', async (_name, run) => {
-    await run();
-    expect(started.lines.at(-1)).toBe(RECORD_UNSURE);
-    expect(started.runs).not.toHaveBeenCalled();
-    expect(started.workers).not.toHaveBeenCalled();
+    // Nor where it ran and couldn’t tell who wrote one signed in version 2.
+    for (const said of [null, { metadata: 'untold', version: 'verified' }]) {
+        started.said = said;
+        started.lines = [];
+        await run();
+        expect(started.lines.at(-1)).toBe(RECORD_UNSURE);
+        expect(started.runs).not.toHaveBeenCalled();
+        expect(started.workers).not.toHaveBeenCalled();
+    }
 });

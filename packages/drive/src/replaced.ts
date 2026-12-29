@@ -187,6 +187,9 @@ export function createReplacedPass(does: {
                 } else if (verdict.for === 'fetch') {
                     left.set(id, null);
                     done.retry = true;
+                } else if (verdict.for === 'unchecked') {
+                    // Who wrote its name couldn't be told now: at the next look, which nothing hurries.
+                    left.set(id, null);
                 } else if (verdict.for !== 'alone' || page.items.length === 1)
                     left.set(id, stampOf(id));
                 // Too much to try for all of them at once, so each from what is here, by itself.

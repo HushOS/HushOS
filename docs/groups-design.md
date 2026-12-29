@@ -1107,11 +1107,14 @@ From a member's first keys up to their entry's, the walk follows a link only whe
 - A signature none of the member's known keys holds is:
     - a bad signature when their served identity and succession links loaded;
     - `unchecked` when either did not, since the key it needs may be one their chain retired.
-- When the server answered and has no identity for the member (`gone`), as after their account was deleted, no later answer brings links. They then count as loaded, and only that changes:
-    - a signature none of the known keys holds is a bad signature, so a copy or a move of it goes on, marked re-sealed, instead of being refused for good;
-    - a reader's pin the entry's keys disagree with is `key-conflict`: the pin can't be followed any more, and the entry's word is never taken instead of it;
+- When the server answered that the member's account is gone (`gone`), no later answer brings links. What it kept of their keys and links (docs/identity-v3-design.md, "What a row keeps") is held to the member list and the reader's pin as anybody's is. Where it kept nothing, no later answer helps, and only that changes:
+    - whose a signature is that none of the known keys holds can't be told, and nobody is accused. A record in version 1 reads `unknown-signer`, so a copy or a move of it goes on, marked re-sealed, instead of being refused for good. One in version 2 reads `untold`, and so does one that names a guest by a pin of whom nothing is kept;
+    - a reader's pin the entry's keys disagree with, with no links that join the two, is `untold`: the pin can't be followed any more, the entry's word is never taken instead of it, and nobody is accused. A record in version 1 reads `unknown-signer`. Said of somebody who is there, `gone` can hide a `key-conflict` that way; it never gives a name;
+    - whoever changed a record's keys is judged as if they were there: a mark on the change must not go because somebody is said to be gone. Its line names nobody;
     - what verified before still verifies.
 - Only an explicit null says `gone`. An identity left out or malformed is no answer for that member: they wait, and nothing is signed by such a check.
+- The kept keys are asked for by the records on screen or in the act. An answer that leaves out somebody asked about says that nothing is kept of them, for the records it was asked with: one may name somebody else by then, so any other record of theirs is asked about too. A request that fails, one that is refused, or an answer that can't be read is no answer: the listing says that it couldn't check, and a later one asks again.
+- What is signed by a verdict (a copy, a rename, a name put back) goes on for a record in version 1 as without the kept keys, whatever the listing says of it. One in version 2 that can't be told is refused there, never sealed again as re-sealed.
 - `gone` is read from each answer and kept nowhere. It drops no pin and marks nobody as left. Said wrongly, it lasts until the next answer. Withheld links make a rename, a folder's colour and a copy wait; `gone` lets them go on, signed as re-sealed, and what was written meanwhile keeps that mark. It never makes a record read as verified.
 
 ### 2.9 Guardian seals (child accounts)

@@ -342,6 +342,20 @@ describe('in a family folder', () => {
         ]);
     });
 
+    test('nobody is named where the keys of somebody who is gone can’t be told, whatever this person has of them', () => {
+        for (const id of [MAYA, SAM, STRANGER]) {
+            const words = (record: 'metadata' | 'version') =>
+                issueLines([issue('untold', id, record)], family);
+            expect(words('metadata')).toEqual([
+                { text: 'HushOS can’t tell who wrote this.', action: null },
+            ]);
+            expect(words('version')).toEqual([
+                { text: 'HushOS can’t tell who added this version.', action: null },
+            ]);
+        }
+        expect(markLabel([issue('untold', MAYA)])).toBe('Unverified');
+    });
+
     test('a former member’s work is marked, named as the server names them, with their address where given', () => {
         expect(issueLines([issue('former-member', SAM)], family)[0]!.text).toBe(
             'Written by Sam Lindqvist (sam@example.com), who has left Lindqvist family.',
@@ -396,6 +410,14 @@ describe('in a family folder', () => {
             expect(changedByWords(issue(verdict, SAM), vouched)).toBe(
                 'Sam Lindqvist (sam@example.com)',
             );
+        // Nor any name where the line says that nobody can be told: the row alone names one.
+        for (const verdict of ['untold', 'unknown-signer', 'unsigned'] as const) {
+            expect(issueLines([issue(verdict, SAM)], vouched)[0]!.text).toBe(
+                'HushOS can’t tell who wrote this.',
+            );
+            for (const names of [vouched, family, { ...family, userId: SAM }])
+                expect(changedByWords(issue(verdict, SAM), names)).toBe('Unknown');
+        }
         for (const verdict of ['retired-key', 'resealed'] as const)
             expect(issueLines([issue(verdict, SAM)], vouched)[0]!.text).not.toMatch(/vouches/);
         expect(issueLines([issue('bad-signature', SAM)], vouched)[0]!.action).toEqual({

@@ -2312,6 +2312,8 @@ impl AreaLedger {
     /// and checked as [`AreaLedger::record_verdict`] checks a record. Any
     /// member's device closes a past key, so `writers` has whoever closed this
     /// one too. In a drive that is no family's, [`crate::version_read`].
+    /// `restore_as` is as [`AreaLedger::copy_form`] has it: by the keys the
+    /// server kept of somebody who is gone nothing is signed otherwise.
     pub fn version_read(
         &self,
         group_id: String,
@@ -2321,15 +2323,20 @@ impl AreaLedger {
         key_epoch: u64,
         cache: Option<Arc<SuccessionCache>>,
     ) -> CoreResult<VersionRead> {
-        let (judge, node_key) = {
+        let kept = writers.iter().any(|writer| writer.gone && writer.served.is_some());
+        let (judge, signing, node_key) = {
             let state = self.lock();
             state.check_reader(&reader)?;
             state.check_family(&group_id, &version.workspace_id)?;
             let node_key = state.key_at_epoch(&version.workspace_id, &version.node_id, key_epoch);
-            (state.judge(&group_id, &version.workspace_id, reader, writers, cache), node_key)
+            let judge = || {
+                let (reader, writers, cache) = (reader.clone(), writers.clone(), cache.clone());
+                state.judge(&group_id, &version.workspace_id, reader, writers, cache)
+            };
+            (judge(), kept.then(|| judge().signing()), node_key)
         };
         let of = &version.version;
-        let verdict = |key: Option<&Zeroizing<Vec<u8>>>, epoch: Option<u64>| {
+        let verdict = |judge: &Judge, key: Option<&Zeroizing<Vec<u8>>>, epoch: Option<u64>| {
             let record = ServedRecord {
                 statement: RecordStatement::Version { statement: version.statement() },
                 key_epoch: Some(epoch.unwrap_or(key_epoch)),
@@ -2341,7 +2348,15 @@ impl AreaLedger {
             judge.record(&record, key.cloned())
         };
         let node_key = node_key.map(Zeroizing::new);
-        Ok(version.read(node_key.as_ref(), &|id| judge.list_signer(id), verdict, Judge::prior_of))
+        let read = |by: &Judge| {
+            let said = |key: Option<&Zeroizing<Vec<u8>>>, epoch| verdict(by, key, epoch);
+            version.read(node_key.as_ref(), &|id| by.list_signer(id), said, Judge::prior_of)
+        };
+        let mut found = read(&judge);
+        if let Some(signing) = signing {
+            found.restore_as = read(&signing).restore_as;
+        }
+        Ok(found)
     }
 
     /// How a copy of `record` out of a family folder signs it: the prior to
@@ -2401,7 +2416,7 @@ impl AreaLedger {
             state.check_family(&group_id, workspace_id)?;
             let node_key =
                 record.key_epoch.and_then(|epoch| state.key_at_epoch(workspace_id, node_id, epoch));
-            (state.judge(&group_id, workspace_id, reader, writers, cache), node_key)
+            (state.judge(&group_id, workspace_id, reader, writers, cache).signing(), node_key)
         };
         let node_key = node_key.map(Zeroizing::new);
         let verdict = match (&record.rekey, record.key_epoch) {
@@ -2674,7 +2689,8 @@ impl AreaLedger {
             id_seed: area.ok_or_else(|| refused(NOT_CHECKED_KEYS))?.id_seed.clone(),
             keys,
             family,
-            judge: state.judge(group_id, workspace_id, reader, writers, cache),
+            // What goes back is signed by what it says.
+            judge: state.judge(group_id, workspace_id, reader, writers, cache).signing(),
         })
     }
 
@@ -4622,6 +4638,41 @@ pub(crate) mod tests {
                 })
                 .collect()
         }
+        /*
+         * The same once person 2's account is gone, with what the server kept: they took person 3's keys, by a link of
+         * their own that no member list has yet.
+         */
+        fn writers_kept(&self) -> Vec<GroupWriter> {
+            let mut writers = self.writers();
+            let (old, next) = (writers[1].served.clone().unwrap(), writers[2].served.clone().unwrap());
+            let mut link = crate::SuccessionLink {
+                old_key_version: old.key_version,
+                new_key_version: 2,
+                old_encryption_public_key: old.encryption_public_key,
+                old_signing_public_key: old.signing_public_key,
+                old_ml_dsa_public_key: old.ml_dsa_public_key,
+                new_encryption_public_key: next.encryption_public_key.clone(),
+                new_signing_public_key: next.signing_public_key.clone(),
+                new_ml_dsa_public_key: next.ml_dsa_public_key.clone(),
+                new_kem_public_key: next.kem_public_key.clone(),
+                signature: String::new(),
+                consent: None,
+            };
+            let statement =
+                crate::primitives::signatures::succession_statement(self.id(2), link.clone()).unwrap();
+            let keys = &self.people[1].keys;
+            let (ed, ml) = (keys.signing_seed.to_vec(), keys.ml_dsa_seed.to_vec());
+            let signature = crate::primitives::signatures::hybrid_sign(ed, ml, statement);
+            link.signature = crate::primitives::bytes::base64url_encode(signature.unwrap());
+            let served = crate::account::identity::ServedKeys { key_version: 2, ..next };
+            writers[1] = GroupWriter {
+                served: Some(served),
+                links: Some(vec![link.into()]),
+                gone: true,
+                ..writers[1].clone()
+            };
+            writers
+        }
     }
 
     use crate::drive::drive::{metadata_open, version_open};
@@ -5743,6 +5794,16 @@ pub(crate) mod tests {
         assert_eq!(form(&replaced, writers(true)), Ok(Integrity::Resealed));
         assert!(form(&replaced, writers(false)).is_err());
         assert_eq!(form(&records[1], writers(true)), Ok(Integrity::Verified), "the listed keys");
+        // Whatever it kept of their keys says more on screen, and changes nothing of what is signed by it.
+        let kept = f.writers_kept();
+        let read = reading.record_verdict(GROUP.into(), f.reader(4), kept.clone(), replaced.clone(), None);
+        assert_eq!(read, Ok(RecordVerdict::Signed { verdict: side(GroupVerdict::Verified, true) }));
+        assert_eq!(form(&replaced, kept.clone()), Ok(Integrity::Resealed));
+        // Nor of what goes back of what a key change replaced.
+        let ground = reading.replaced_ground(GROUP, AREA, f.reader(4), kept, None).unwrap();
+        let ServedRecord { statement, envelope, signer, signature, .. } = &replaced;
+        let said = ground.judge.signed(statement, envelope, signer.as_deref(), signature.as_deref());
+        assert_eq!(said.verdict, GroupVerdict::UnknownSigner);
         // Only out of a folder this family's chain lists and this device opened under it.
         assert_eq!(
             message(reading.copy_form(
