@@ -73,7 +73,7 @@ function setup(overrides: Partial<GroupRequestDeps> = {}) {
             seen.handled.push({ path: new URL(req.url).pathname, bytes });
             return Response.json({ ok: true }, { headers: { 'Cache-Control': 'max-age=600' } });
         },
-        log: { set: () => undefined, error: () => void (seen.errors += 1) },
+        log: () => ({ set: () => undefined, error: () => void (seen.errors += 1) }),
         describeFailure: () => ({}),
         ...overrides,
     };
@@ -384,6 +384,32 @@ describe('answers', () => {
         const response = await handle(request('GET', 'groups'));
         expect(response.headers.get('Cache-Control')).toBe('private, no-store');
         expect(response.headers.get('Vary')).toBe('Cookie');
+    });
+
+    test('two requests at once each write to their own log', async () => {
+        const logs: Record<string, unknown>[] = [];
+        const waiting: (() => void)[] = [];
+        const { handle } = setup({
+            log: () => {
+                const own: Record<string, unknown> = {};
+                logs.push(own);
+                return {
+                    set: ({ group }) => void Object.assign(own, group),
+                    error: () => undefined,
+                };
+            },
+            handle: async (req) => {
+                await new Promise<void>((resolve) => waiting.push(resolve));
+                return new Response(null, { status: req.method === 'GET' ? 200 : 409 });
+            },
+        });
+        const read = handle(request('GET', `groups/${GROUP}`));
+        await vi.waitFor(() => expect(waiting).toHaveLength(1));
+        const write = handle(request('POST', `groups/${GROUP}/rosters`, streamed(2).body));
+        await vi.waitFor(() => expect(waiting).toHaveLength(2));
+        for (const resolve of waiting) resolve();
+        await Promise.all([read, write]);
+        expect(logs.map((own) => own.outcome)).toEqual(['success', 'rejected']);
     });
 
     test('an unexpected failure is 503 and logged, never its message', async () => {

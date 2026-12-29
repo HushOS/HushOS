@@ -40,7 +40,8 @@ export type GroupRequestDeps = {
         | { status: 'ok'; headStatementBytes: number; areas: number }
     >;
     handle: (request: Request) => Promise<Response>;
-    log: { set: (fields: Record<string, unknown>) => void; error: (error: Error) => void };
+    /* The log of the request that asks: the handler outlives them all. */
+    log: () => { set: (fields: Record<string, unknown>) => void; error: (error: Error) => void };
     describeFailure: (error: unknown) => unknown;
 };
 
@@ -77,12 +78,13 @@ export function createGroupRequestHandler(deps: GroupRequestDeps) {
     // Roster bodies each account is reading or handling now: the largest bodies, held whole.
     const rosterBodies = new Map<string, number>();
     return async function handleGroupRequest(request: Request): Promise<Response> {
+        const log = deps.log();
         let release: (() => void) | undefined;
         const pathname = new URL(request.url).pathname.replace(/\/+$/, '');
-        deps.log.set({ group: { action: groupLogAction(pathname) } });
+        log.set({ group: { action: groupLogAction(pathname) } });
         const refuse = async (status: number, body: { message: string; code: string }) => {
             await request.body?.cancel().catch(() => undefined);
-            deps.log.set({ group: { outcome: status >= 500 ? 'unavailable' : 'rejected' } });
+            log.set({ group: { outcome: status >= 500 ? 'unavailable' : 'rejected' } });
             return Response.json(body, { status, headers: HEADERS });
         };
         if (!deps.enabled())
@@ -157,7 +159,7 @@ export function createGroupRequestHandler(deps: GroupRequestDeps) {
                 });
             }
             const result = await deps.handle(request);
-            deps.log.set({
+            log.set({
                 group: {
                     outcome:
                         result.status < 400
@@ -176,8 +178,8 @@ export function createGroupRequestHandler(deps: GroupRequestDeps) {
                     message: (error as Error).message,
                     code: (error as { code?: string }).code ?? 'forbidden',
                 });
-            deps.log.set({ failure: deps.describeFailure(error) });
-            deps.log.error(new Error('Group request failed.'));
+            log.set({ failure: deps.describeFailure(error) });
+            log.error(new Error('Group request failed.'));
             return refuse(503, {
                 message: 'Groups are temporarily unavailable. Please try again.',
                 code: 'unavailable',

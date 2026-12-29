@@ -263,21 +263,23 @@ async function handleBillingWebhook(request: Request): Promise<Response> {
     }
 }
 
-/* Group requests through their edge (group-requests.ts), with this server's own checks. */
-const handleGroupRequest = (request: Request) =>
-    createGroupRequestHandler({
-        enabled: groups.groupsEnabled,
-        requireClient,
-        guardMutation: guardAuthMutation,
-        sessionUser: (req) => auth.getSessionUser(readSessionToken(req)),
-        consumeRateLimit: (bucket, count, windowMs) =>
-            authRepository.consumeRateLimit(
-                createHash('sha256').update(bucket).digest(),
-                count,
-                windowMs,
-            ),
-        rosterContext: groups.rosterBodyContext,
-        handle: async (req) => apiApp.fetch(req),
-        log: useLogger(),
-        describeFailure,
-    })(request);
+/*
+ * Group requests through their edge (group-requests.ts), with this server's own checks. One for the whole
+ * server: it counts the list bodies each account has in flight.
+ */
+const handleGroupRequest = createGroupRequestHandler({
+    enabled: groups.groupsEnabled,
+    requireClient,
+    guardMutation: guardAuthMutation,
+    sessionUser: (req) => auth.getSessionUser(readSessionToken(req)),
+    consumeRateLimit: (bucket, count, windowMs) =>
+        authRepository.consumeRateLimit(
+            createHash('sha256').update(bucket).digest(),
+            count,
+            windowMs,
+        ),
+    rosterContext: groups.rosterBodyContext,
+    handle: async (req) => apiApp.fetch(req),
+    log: useLogger,
+    describeFailure,
+});
