@@ -99,6 +99,13 @@ export type TrustedSigner = {
     seen?: boolean;
     onlyVersion2?: readonly Uint8Array[];
 };
+/* The caller's own buffers may change while an answer is awaited: what is checked is what was handed in. */
+const signerCopy = (known: TrustedSigner): TrustedSigner => ({
+    current: copyOf(known.current),
+    retired: known.retired.map(copyOf),
+    seen: known.seen,
+    onlyVersion2: known.onlyVersion2?.map(copyOf),
+});
 /* The same without the keys that never signed version 1: `current` null where it is one. */
 const inVersionOne = ({ current, retired, onlyVersion2 = [] }: TrustedSigner) => {
     const may = (key: Uint8Array) => !onlyVersion2.some((never) => sameBytes(never, key));
@@ -636,11 +643,13 @@ export async function verifyStatement(
  */
 export async function integrityOf(
     statements: () => Promise<StatementForms>,
-    signature: Uint8Array | null,
-    trusted: TrustedSigner | null | undefined,
+    stored: Uint8Array | null,
+    known: TrustedSigner | null | undefined,
 ): Promise<Integrity> {
-    if (!signature) return 'unsigned';
-    if (!trusted) return 'unknown-signer';
+    if (!stored) return 'unsigned';
+    if (!known) return 'unknown-signer';
+    const signature = copyOf(stored);
+    const trusted = signerCopy(known);
     let forms: StatementForms;
     try {
         forms = await statements();
@@ -930,12 +939,7 @@ export async function rekeyerIntegrityOf(
     if (!known) return 'unknown-signer';
     if (signerGone) return 'unchecked';
     const signature = copyOf(given);
-    const trusted = {
-        current: copyOf(known.current),
-        retired: known.retired.map(copyOf),
-        seen: known.seen,
-        onlyVersion2: known.onlyVersion2?.map(copyOf),
-    };
+    const trusted = signerCopy(known);
     let bytes: Uint8Array;
     try {
         bytes = await statement();

@@ -100,6 +100,7 @@ import {
 } from './primitives/signature-batch';
 import {
     digest,
+    integrityOf,
     rekeyerIntegrityOf,
     signHybrid,
     signStatement,
@@ -294,6 +295,29 @@ const TABLE: Record<string, Record<string, Asked>> = {
             const { signer, keys } = signers[0]!;
             const signature = await signStatement(message, signer.signingKey);
             await ask(verifyStatement, [message, signature, keys.signingPublicKey]);
+        },
+        integrityOf: async () => {
+            const { signer, keys } = signers[0]!;
+            const signature = await signStatement(message, signer.signingKey);
+            const said = message.slice();
+            const forms = async () => ({ ordinary: said, saved: said, resealed: said });
+            const by = { current: random(32), retired: [keys.signingPublicKey] };
+            await ask(
+                (given: Uint8Array, known: typeof by) => integrityOf(forms, given, known),
+                [signature, by],
+                (verdict) => verdict === 'retired-key',
+            );
+            // The keys that never signed version 1 by themselves: changed, they would let this one hold.
+            await ask(
+                (onlyVersion2: Uint8Array[]) =>
+                    integrityOf(forms, signature, {
+                        current: keys.signingPublicKey,
+                        retired: [],
+                        onlyVersion2,
+                    }),
+                [[keys.signingPublicKey.slice()]],
+                (verdict) => verdict === 'bad-signature',
+            );
         },
         rekeyerIntegrityOf: async () => {
             const { signer, keys } = signers[0]!;
@@ -839,7 +863,7 @@ const OWED: Record<string, string> = {
     'primitives/signatures-v3':
         'keysStatementV3 replacementStatement signUpgrade upgradeStatement verifyUpgradeSignature',
     'primitives/signatures':
-        'carryOrigin integrityOf keysStatement metadataRekeyedStatement metadataResealedStatement metadataSavedStatement metadataStatement metadataStatementAs metadataStatements openOriginAs rekeyedChecks rekeyedIntegrityOf shareStatement successionConsentStatement successionStatement versionRekeyedStatement versionResealedStatement versionSavedStatement versionStatement versionStatementAs versionStatements',
+        'carryOrigin keysStatement metadataRekeyedStatement metadataResealedStatement metadataSavedStatement metadataStatement metadataStatementAs metadataStatements openOriginAs rekeyedChecks rekeyedIntegrityOf shareStatement successionConsentStatement successionStatement versionRekeyedStatement versionResealedStatement versionSavedStatement versionStatement versionStatementAs versionStatements',
     'trust/contact-guard': 'guardRowId openGuardRow sealGuardRow',
     'trust/contacts':
         'createSettingsKey hkdf openSettings openSettingsKey rewrapSettingsKey sealSettings',
