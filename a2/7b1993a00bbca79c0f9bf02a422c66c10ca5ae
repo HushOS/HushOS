@@ -1,0 +1,37 @@
+packages/db/src/clear-versions.test.ts
+  s_4677cab5ae2f49::t_b14c43d24d286a 32,34,43,319-339,402-451,456-482,485-497,574-597,713-723
+  s_4677cab5ae2f49::t_d181e0b4644513 830-837
+  s_4677cab5ae2f49::t_6ea36534a3e2a1 452-455,483-484
+  s_4677cab5ae2f49::t_bd60a1f23614cf 601
+packages/db/src/clear-versions.ts
+  s_4677cab5ae2f49::t_7880389077b5d0 78,93-94
+  s_4677cab5ae2f49::t_0c821777ec429d 248-251,261-262,265
+packages/db/src/earlier-versions.test.ts
+  s_4677cab5ae2f49::t_6c160bef9f3d3f 199
+packages/db/src/earlier-versions.ts
+  s_4677cab5ae2f49::t_5078ee178e5222 320-321,342-361,370,379-386,394,396,398-404,407-411,423,460-462,466,477
+packages/db/test/clock.ts
+  s_4677cab5ae2f49::t_a7088c6a7a7ab6 36-42
+packages/db/test/keep-versions.ts
+  s_4677cab5ae2f49::t_dc91b452e5fccb 5,100-147
+packages/db/src/drive.keep-versions.test.ts
+  s_4677cab5ae2f49::t_1e0e466d850eff 40,536-537,586-590,611-637
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_af4331d68666eb 1259-1260,1264-1274
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a27b1993a00bbca79c0f9bf02a422c66c10ca5ae",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
