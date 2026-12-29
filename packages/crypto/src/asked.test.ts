@@ -63,8 +63,18 @@ import {
     type RecordVerdict,
     type VerifiedFamilyShares,
 } from './groups/family-shares';
-import type { AcceptedRosters } from './groups/group-trust';
-import { acceptedTo, AREA, history, NODE, person, type Person } from './groups/group-testkit';
+import { nextRoster, type AcceptedRosters } from './groups/group-trust';
+import {
+    acceptedTo,
+    AREA,
+    areaKeyAt,
+    history,
+    NODE,
+    OTHER_AREA,
+    person,
+    rootKeyAt,
+    type Person,
+} from './groups/group-testkit';
 import type { Roster } from './groups/groups';
 import { signIdentity, verifyIdentitySignature } from './primitives/identity-signatures';
 import { decode, encode } from './primitives/keys';
@@ -467,6 +477,31 @@ const TABLE: Record<string, Record<string, Asked>> = {
             await ask(openWriterName, [sealed, secret, nameContext]);
         },
     },
+    'groups/group-trust': {
+        // Each of what the next list is made of: who signs it, the people, a policy, whether the
+        // stand-in is dropped, a new folder's keys and a deleted folder.
+        nextRoster: async () => {
+            const family = await history('family', { format: 3 });
+            family.policies = [{ name: 'standIn', value: friend.userId }];
+            const people = [maker.entry(['billing', 'members']), friend.entry([])];
+            await family.roster(maker, people);
+            const head = await acceptedTo(family, 1, [maker]);
+            const next = (options: Omit<Parameters<typeof nextRoster>[2], 'signerUserId'>) =>
+                ask(nextRoster, [head, people, { signerUserId: maker.userId, ...options }]);
+            await next({ dropStandIn: true });
+            await next({ policies: { sharing: 'everyone' } });
+            await next({
+                areaKeys: [
+                    {
+                        workspaceId: OTHER_AREA,
+                        workspaceKey: areaKeyAt(OTHER_AREA, 1),
+                        rootKey: rootKeyAt(OTHER_AREA, 1),
+                    },
+                ],
+                retireAreas: [AREA],
+            });
+        },
+    },
     'groups/family-shares': {
         granteeKeysDigest: () => ask(granteeKeysDigest, [friendsKeys()]),
         shareRecordDigest: () => ask(shareRecordDigest, [message]),
@@ -698,7 +733,7 @@ const OWED: Record<string, string> = {
     'groups/entry-upgrade': 'entryAfterUpgrade entryBeforeUpgrade',
     'groups/group-trust-server': 'acceptStoredChain',
     'groups/group-trust':
-        'acceptKept acceptRosters acceptStored checkNextRoster checkNextSuccession firstRoster foldInEntry groupIntegrityOf groupRekeyedIntegrityOf groupWriterTrust joinCode newRosterEntry nextRoster ownEntry ownRosterEntry pairCodeAt pairCodeOf pinAfter pinHistoryOf servedIsEntry trustAsGroupDoes',
+        'acceptKept acceptRosters acceptStored checkNextRoster checkNextSuccession firstRoster foldInEntry groupIntegrityOf groupRekeyedIntegrityOf groupWriterTrust joinCode newRosterEntry ownEntry ownRosterEntry pairCodeAt pairCodeOf pinAfter pinHistoryOf servedIsEntry trustAsGroupDoes',
     'groups/groups':
         'areaGrantHolds areaGrantStatement areaRows checkAreaRoot groupFingerprint groupKeyDigest groupKeyPair groupKeySealHolds groupKeySealStatement groupWords memberRecipient memberSigner nextAreaKey openAreaGrant openEarlierAreaGrant openGroupKey rosterDigest sealAreaGrant sealGroupKey signGroup signGroupSuccession signRoster verifyGroup verifyMemberSignature',
     'groups/invitation':

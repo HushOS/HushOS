@@ -2,12 +2,15 @@
 //! languages are held to. `packages/crypto/scripts/stand-in-cases.ts` writes them, with every answer
 //! stated by hand, and `packages/crypto/src/groups/stand-in-cases.test.ts` reads the same file.
 
-use super::group_trust::{accept_rosters, roster_after, AcceptedRosters, GroupAnchor, RosterChain};
+use super::group_trust::{
+    accept_kept, accept_rosters, roster_after, AcceptedRosters, GroupAnchor, GroupChainCache, RosterChain,
+};
 use super::groups::tests::{reader, GROUP};
 use super::groups::{
     parse_roster, GroupKind, GroupPublicKey, GroupRole, GroupSignature, MemberStatus, SignedGroupStatement,
 };
 use super::policies::{policy_parts, RosterPolicy};
+use crate::account::device_record::cache_of;
 use crate::primitives::bytes::decode;
 use crate::primitives::error::CoreResult;
 use serde_json::{json, Value};
@@ -48,6 +51,14 @@ fn signed(of: &Value) -> SignedGroupStatement {
 }
 
 fn accepted(cases: &Value, names: &[Value]) -> CoreResult<Arc<AcceptedRosters>> {
+    accepted_over(cases, names, None)
+}
+
+fn accepted_over(
+    cases: &Value,
+    names: &[Value],
+    cache: Option<GroupChainCache>,
+) -> CoreResult<Arc<AcceptedRosters>> {
     let first = &cases["firstKeys"];
     let accepted = accept_rosters(
         GROUP.into(),
@@ -61,7 +72,7 @@ fn accepted(cases: &Value, names: &[Value]) -> CoreResult<Arc<AcceptedRosters>> 
         vec![],
         texts(&cases["mlDsaKeys"]),
         reader(),
-        None,
+        cache,
     );
     match accepted? {
         RosterChain::Accepted { chain } => Ok(chain),
@@ -95,6 +106,31 @@ fn a_list_names_as_its_stand_in_only_an_active_member_who_does_not_manage_it() {
             assert_eq!(chain.err().map(|e| e.to_string()).as_deref(), Some(refused), "{}", case["name"]);
         } else {
             assert_eq!(json!(chain.unwrap().policies().stand_in), case["standIn"], "{}", case["name"]);
+        }
+    }
+}
+
+#[test]
+fn a_kept_chain_whose_last_list_breaks_the_rule_is_read_again_from_version_1() {
+    let cases = cases();
+    for case in each(&cases, "caches") {
+        let cache = || cache_of(&case["cache"]).unwrap();
+        let opened = [
+            accept_kept(GROUP, cache(), vec![]).map(Arc::new),
+            // The same as the server's lists go on from it.
+            accepted_over(&cases, &[], Some(cache())),
+        ];
+        let whole = accepted(&cases, case["rosters"].as_array().unwrap());
+        for chain in opened {
+            match case["refused"].as_str() {
+                Some(refused) => assert_eq!(chain.unwrap_err().to_string(), refused, "{}", case["name"]),
+                None => assert_eq!(json!(chain.unwrap().policies().stand_in), case["standIn"]),
+            }
+        }
+        // Never the warning (`accepted` panics at a fork): the whole chain says what is wrong with it.
+        match case["whole"].as_str() {
+            Some(refused) => assert_eq!(whole.unwrap_err().to_string(), refused, "{}", case["name"]),
+            None => assert_eq!(json!(whole.unwrap().policies().stand_in), case["standIn"]),
         }
     }
 }

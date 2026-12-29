@@ -1,6 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { signedJson } from '../src/groups/family-v3-fixture-testkit';
 import {
+    acceptedOf,
     groupKeyAt,
     history,
     mlDsaKeysOf,
@@ -8,8 +9,10 @@ import {
     type History,
     type Person,
 } from '../src/groups/group-testkit';
-import type { GroupRole } from '../src/groups/groups';
+import type { GroupChainCache } from '../src/groups/group-trust';
+import { rosterDigest, type GroupRole } from '../src/groups/groups';
 import type { RosterPolicy } from '../src/groups/policies';
+import { encode } from '../src/primitives/keys';
 
 /*
  * What a family's list may say of its stand-in (docs/groups-design.md 3.7), for both twins:
@@ -22,6 +25,7 @@ import type { RosterPolicy } from '../src/groups/policies';
 const [maya, sam, kim] = [await person(1), await person(2), await person(3)];
 const MANAGER: GroupRole[] = ['billing', 'members'];
 const NOT_A_STAND_IN = 'The stand-in has to be a member who doesn’t manage the family.';
+const BAD_CACHE = 'Invalid member list cache.';
 const NOT_HOLDER = 'This was not signed by a member who holds the group key.';
 const BAD_POLICY = 'Invalid group policy.';
 const UNKNOWN = 'Update HushOS to change these settings.';
@@ -125,6 +129,48 @@ await list(
     'somebody else, signed by the stand-in',
     [first, { ...first, policies: [named(kim.userId)], by: sam }],
     NOT_HOLDER,
+);
+
+/*
+ * A chain a device kept with an app that didn't know the policy, so it accepted what a list says of a
+ * stand-in without asking: the cache of the same lists naming nobody, over the ones that do. One
+ * whose last list breaks the rule is refused as a cache, which is never the warning: the app reads the
+ * whole chain again, and is told of that list what everybody is told (`whole`).
+ */
+const caches: {
+    name: string;
+    rosters: string[];
+    cache: GroupChainCache;
+    standIn?: string;
+    refused?: string;
+    whole?: string;
+}[] = [];
+async function kept(name: string, steps: Step[], expected: { standIn: string } | 'refused') {
+    const { rosters: said } = await family(steps);
+    const quiet = await family(steps.map((step) => ({ ...step, policies: [named('none')] })));
+    const { cache } = await acceptedOf(quiet, [maya, sam, kim]);
+    caches.push({
+        name,
+        rosters: lists.find((at) => at.name === name)!.rosters,
+        cache: {
+            ...cache,
+            statement: encode(said.at(-1)!.statement),
+            rosterDigests: await Promise.all(said.map((at) => rosterDigest(at.statement))),
+        },
+        ...(expected === 'refused' ? { refused: BAD_CACHE, whole: NOT_A_STAND_IN } : expected),
+    });
+}
+await kept('a member', [first], { standIn: sam.userId });
+await kept('somebody who manages it', [{ ...first, policies: [named(maya.userId)] }], 'refused');
+await kept(
+    'somebody the list takes off',
+    [first, { ...first, people: all([], 'left') }],
+    'refused',
+);
+await kept(
+    'somebody the list lets manage',
+    [first, { ...first, people: all(['members']) }],
+    'refused',
 );
 
 /* The list a manager signs next: what changes, and what it says of the policies. */
@@ -258,6 +304,7 @@ await writeFile(
             values,
             rosters,
             lists,
+            caches,
             next,
         },
         null,

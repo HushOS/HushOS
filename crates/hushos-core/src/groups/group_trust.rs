@@ -939,6 +939,8 @@ fn check_cache(group_id: &str, cache: GroupChainCache) -> CoreResult<Cached> {
         }
         let statement = decode("statement", &cache.statement, None)?;
         let roster = parse_roster(&statement)?;
+        // An app that didn't know the policy kept a list acceptance now refuses: read from version 1.
+        check_stand_in(&roster)?;
         let through = cache.roster_digests.len() as u64;
         if roster.group_id != group_id
             || roster.roster_version != through

@@ -3,7 +3,7 @@ import { expect, test } from 'vitest';
 import { decode } from '../primitives/keys';
 import { signedOf, type SignedJson } from './family-v3-fixture-testkit';
 import { GROUP, READER } from './group-testkit';
-import { acceptRosters, nextRoster } from './group-trust';
+import { acceptKept, acceptRosters, nextRoster, type GroupChainCache } from './group-trust';
 import type { GroupKind, GroupPublicKey, GroupRole, MemberStatus } from './groups';
 import { parseRoster } from './groups';
 import { policyParts, standInOf, type RosterPolicy } from './policies';
@@ -25,6 +25,14 @@ const cases = JSON.parse(
     values: { name: string; kind: GroupKind; value: string; holds: boolean }[];
     rosters: Record<string, SignedJson>;
     lists: { name: string; rosters: string[]; standIn?: string | null; refused?: string }[];
+    caches: {
+        name: string;
+        rosters: string[];
+        cache: GroupChainCache;
+        standIn?: string;
+        refused?: string;
+        whole?: string;
+    }[];
     next: {
         name: string;
         after: string[];
@@ -65,6 +73,29 @@ test.each(called(cases.lists))('a list that names %s', async (_, given) => {
         parseRoster(decode(cases.rosters[given.rosters.at(-1)!]!.statement));
         await expect(accepted(given.rosters)).rejects.toThrow(given.refused);
     } else expect(standInOf((await accepted(given.rosters)).roster)).toBe(given.standIn);
+});
+
+test.each(called(cases.caches))('a kept chain whose last list names %s', async (_, given) => {
+    const { cache } = given;
+    const opened = [
+        () => acceptKept({ groupId: GROUP, cache, pins: [] }),
+        // The same as the server's lists go on from it.
+        () =>
+            acceptRosters({
+                ...READER,
+                groupId: GROUP,
+                firstKeys: cases.firstKeys,
+                rosters: [],
+                successions: [],
+                mlDsaKeys: cases.mlDsaKeys,
+                cache,
+            }),
+    ];
+    for (const open of opened)
+        if (given.refused) await expect(open()).rejects.toThrow(given.refused);
+        else expect(await open()).toMatchObject({ status: 'accepted' });
+    if (given.refused) await expect(accepted(given.rosters)).rejects.toThrow(given.whole);
+    else expect(standInOf((await accepted(given.rosters)).roster)).toBe(given.standIn);
 });
 
 test.each(called(cases.next))('the next list, when %s', async (_, given) => {
