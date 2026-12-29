@@ -1,0 +1,14 @@
+apps/web/src/lib/families/family-word.test.tsx
+  h_f7ba60a6997566 624-628
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1b20c0d8e58b174a7bd9a7326674cb702a4c22d4",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
