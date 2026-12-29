@@ -9,12 +9,16 @@ import {
     parseRoster,
     rosterDigest,
     signGroup,
+    signGroupTakeover,
+    signRoster,
     type GroupRole,
+    type SignedGroupStatement,
 } from './groups/groups';
 import {
     createIdentity,
     openIdentityEncryptionKey,
     openIdentityKemKey,
+    openIdentityMlDsaKey,
     openIdentitySigningKey,
     publicIdentity,
     verifySuccessionConsent,
@@ -40,6 +44,7 @@ import {
 import { historyKeyId, openHistoryEntry, sealHistoryEntry, signHistoryList } from './drive/history';
 import { digestOf, lineOf } from './drive/ring';
 import { decode, encode } from './primitives/keys';
+import { takeoverRoster } from './groups/policies';
 import { keyCommitment, type GroupPin } from './trust/pins';
 import {
     ITEM_CHANGED,
@@ -5054,6 +5059,104 @@ describe('one’s own identity', () => {
             { name: 'standIn', value: verified || standIn === CAROL ? standIn : 'none' },
         ]);
     });
+
+    /*
+     * A manager comes back after a take-over (docs/groups-design.md 3.7), and their device had made the
+     * next member list itself: never sent, or sent with the answer lost. It was never a mark, so the
+     * family opens as anybody's does, with the change to be made again, and never as a fork.
+     */
+    test.each(['policies', 'remove'] as const)(
+        'a manager’s own next list, unanswered, is no fork after a take-over: %s',
+        async (kind) => {
+            const f = await family();
+            const { alice, bob, groupId, ws, server, marks } = f;
+            const named = await alice.call('groupStage', {
+                groupId,
+                expectedRevision: 2,
+                op: { kind: 'policies', policies: { standIn: BOB } },
+                kems: { [BOB]: bob.served.kemPublicKey },
+            });
+            if (named.outboxId === null) throw new Error('nothing staged');
+            await alice.call('groupDrop', { outboxId: named.outboxId });
+            server.store(named.body);
+            await f.sync(alice, marks.alice);
+            await f.sync(bob, marks.bob);
+            const mine = await alice.call('groupStage', {
+                groupId,
+                expectedRevision: 3,
+                op:
+                    kind === 'policies'
+                        ? { kind, policies: { sharing: 'everyone' } }
+                        : {
+                              kind,
+                              userId: BOB,
+                              rotations: [
+                                  {
+                                      workspaceId: ws,
+                                      targetEpoch: 7,
+                                      root: f.rootInput(),
+                                      documents: [],
+                                  },
+                              ],
+                          },
+                kems: { [BOB]: bob.served.kemPublicKey },
+                ...(kind === 'remove' ? { writers: [] } : {}),
+            });
+            if (mine.outboxId === null) throw new Error('nothing staged');
+
+            // Bob took over meanwhile.
+            const last = parseRoster(decode(server.rosters.at(-1)!.statement));
+            const lastDigest = await rosterDigest(decode(server.rosters.at(-1)!.statement));
+            const old = f.created.body.groupKey;
+            const next = await groupKeyPair(newGroupSeed(), 'ml-dsa-65');
+            const signer = {
+                signingKey: await openIdentitySigningKey(bob.root, BOB, bob.identity),
+                mlDsaSecretKey: (await openIdentityMlDsaKey(bob.root, BOB, bob.identity))!
+                    .secretKey,
+            };
+            const wire = (made: SignedGroupStatement): SignedStatementWire => ({
+                statement: encode(made.statement),
+                signature: {
+                    ed25519: encode(made.signature.ed25519),
+                    mlDsa: encode(made.signature.mlDsa),
+                },
+                signerSignature: encode(made.signerSignature),
+            });
+            const takeover = {
+                groupId,
+                oldVersion: 1,
+                newVersion: 2,
+                oldEd25519PublicKey: old.ed25519PublicKey,
+                oldMlDsaPublicKey: old.mlDsaPublicKey,
+                newEd25519PublicKey: next.publicKey.ed25519PublicKey,
+                newMlDsaPublicKey: next.publicKey.mlDsaPublicKey,
+                lastRosterVersion: 3,
+                lastRosterDigest: lastDigest,
+                signerUserId: BOB,
+            };
+            const list = takeoverRoster(last, lastDigest, 2, { ...last, signerUserId: BOB });
+            server.successions.push(wire(await signGroupTakeover(takeover, next, signer)));
+            server.rosters.push(wire(await signRoster(list, next, signer)));
+            await server.signer(bob);
+
+            // `sync` throws on a fork.
+            const back = await f.sync(alice, marks.alice);
+            expect(back.dropped).toEqual([]);
+            expect(back.view).toMatchObject({ rosterVersion: 4, groupKeyVersion: 2 });
+            const managers = back.view.members
+                .filter((member) => member.roles.includes('members'))
+                .map((member) => member.userId);
+            expect(managers.sort()).toEqual([ALICE, BOB].sort());
+            // The list she made follows one that is no longer the last: it is never sent as it is.
+            await expect(
+                alice.call('groupRestage', {
+                    groupId,
+                    stagedEnvelope: mine.stagedEnvelope,
+                    body: mine.body,
+                }),
+            ).rejects.toThrow();
+        },
+    );
 
     test('after an upgrade, one’s entry takes the new keys, signed with the old ones, and they sign what follows', async () => {
         const f = await family();

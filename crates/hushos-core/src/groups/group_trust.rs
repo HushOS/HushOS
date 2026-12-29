@@ -22,13 +22,13 @@ use crate::account::identity::{PinnedKeys, PublicIdentity, ServedKeys, Successio
 use crate::account::identity_v3::IdentityLink;
 use crate::groups::area_ledger::SPLIT_CHAIN;
 use crate::groups::groups::{
-    group_key_digest_of, group_ml_dsa_key, parse_roster, parse_succession, roster_bytes, verify_group,
-    GroupKeySuccession, GroupKind, GroupPublicKey, GroupRole, MemberStatus, Roster, RosterMember,
-    SignedGroupStatement,
+    group_key_digest_of, group_ml_dsa_key, parse_roster, parse_succession_or_takeover, parse_takeover,
+    roster_bytes, verify_group, GroupKeySuccession, GroupKind, GroupPublicKey, GroupRole, MemberStatus,
+    Roster, RosterMember, SignedGroupStatement,
 };
 use crate::groups::policies::{
-    check_policy_change, check_stand_in, may_share_policy, next_policies, policies_of, without_lost_stand_in,
-    GroupPolicies,
+    check_policy_change, check_stand_in, may_share_policy, next_policies, policies_of, stand_in_of,
+    takeover_roster, without_lost_stand_in, GroupPolicies,
 };
 use crate::groups::succession_path::{leads_to, succession_path, SuccessionPath, VerifiedLinks};
 use crate::primitives::bytes::{decode, encode};
@@ -917,6 +917,8 @@ pub const NOT_LET_IN: &str = "This account is not in this family yet.";
 const NOT_BY_OLD_KEY: &str = "This group key succession is not signed by the key it replaces.";
 const NOT_TIED: &str = "This group key succession is not tied to a roster on the member list.";
 const OUT_OF_ORDER: &str = "This group key succession is out of order.";
+const NOT_A_TAKEOVER: &str =
+    "This take-over does not hold: it is not by the stand-in on the last member list.";
 const NOT_EXTENDING: &str =
     "This member list does not continue the one this device holds: fetch it again from version 1.";
 
@@ -1071,6 +1073,8 @@ struct State<'a> {
     verified: BTreeMap<u64, Verified>,
     held: Vec<Held>,
     candidates: BTreeMap<u64, Vec<Served<GroupKeySuccession>>>,
+    /* The served take-overs by the key they replace: taken only with the list that needs one (take_over). */
+    takeovers: BTreeMap<u64, Vec<Served<GroupKeySuccession>>>,
     key_marks: BTreeMap<u64, MarkSide>,
     /* Why the successions from a key were not taken, for group_succession_check_next. */
     refused: BTreeMap<u64, CoreError>,
@@ -1120,6 +1124,7 @@ impl<'a> State<'a> {
             verified,
             held,
             candidates: BTreeMap::new(),
+            takeovers: BTreeMap::new(),
             key_marks: BTreeMap::new(),
             refused: BTreeMap::new(),
             waiting: BTreeMap::new(),
@@ -1278,6 +1283,73 @@ impl<'a> State<'a> {
     }
 
     /*
+     * Takes the take-over that `next`, the list after `last`, comes with (docs/groups-design.md 3.7),
+     * and says whether one held. Looked at only where `next` is under a key no succession brought, so
+     * a manager's succession tied to the same list goes first; one served without its list is never
+     * read. It holds if `last` names its signer the stand-in; it replaces the chain's current key by
+     * one the group never had; one copy is signed by that new key and by the stand-in with the keys
+     * `last` gives them; and `next` is, byte for byte, the one list they may sign (takeover_roster),
+     * signed likewise. Of several, that is the one whose key signed `next`. Whether the person's
+     * marks agree is judged after the chain, as for any list.
+     */
+    fn take_over(&mut self, next: &Served<Roster>, last: &Held) -> CoreResult<bool> {
+        let old_version = self.current();
+        if next.value.group_key_version != old_version + 1 {
+            return Ok(false);
+        }
+        for served in self.takeovers.get(&old_version).cloned().unwrap_or_default() {
+            let takeover = &served.value;
+            let key = takeover.new_key();
+            let by = takeover.signer_user_id.as_str();
+            let holds = takeover.group_id == self.group_id
+                && takeover.old_key() == self.keys[version_index(old_version)]
+                && !self.keys.contains(&key)
+                && takeover.last_roster_version == last.roster.roster_version
+                && takeover.last_roster_digest == last.digest
+                && stand_in_of(&last.roster) == Some(by)
+                && next.value.signer_user_id == by
+                && self.signed_once(&served, &key, &last.roster, by)
+                && self.signed_once(next, &key, &last.roster, by)
+                && next.statement
+                    == roster_bytes(&takeover_roster(
+                        &last.roster,
+                        &last.digest,
+                        takeover.new_version,
+                        &next.value,
+                    ))?;
+            if !holds {
+                self.refused.insert(old_version, input(NOT_A_TAKEOVER));
+                continue;
+            }
+            self.verified.insert(
+                old_version,
+                Verified {
+                    last_roster_version: takeover.last_roster_version,
+                    digest: served.digest.clone(),
+                    signer_user_id: takeover.signer_user_id.clone(),
+                },
+            );
+            self.keys.push(key);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /* Whether one copy of `served` carries both `key`'s signature and that of `user_id`, with the keys `roster` gives them. */
+    fn signed_once<T>(
+        &self,
+        served: &Served<T>,
+        key: &GroupPublicKey,
+        roster: &Roster,
+        user_id: &str,
+    ) -> bool {
+        served.copies.iter().any(|copy| {
+            verify_group(key, &served.statement, &copy.signature)
+                && signed_by_member(roster, user_id, copy, self.ml_dsa_keys)
+        })
+    }
+
+    /*
      * Every rule a roster must keep at the position after `previous` (2.4,
      * 2.5): the group's kind; the group key current at its version (the
      * succession into it held, none out of it before this roster); a signer
@@ -1285,6 +1357,9 @@ impl<'a> State<'a> {
      * copy carrying both a group signature by that key and the signer's
      * identity signature (skipped for an unsigned roster, as roster_next
      * builds); the succession a dropped holder made due; and the entry rules.
+     * A list that came with a take-over that holds (`stand_in`, take_over) is
+     * excused from two of them, and from no other: its signer needn't hold
+     * Members on the list before, and clears the name.
      */
     fn roster_rules(
         &self,
@@ -1292,6 +1367,7 @@ impl<'a> State<'a> {
         statement: &[u8],
         copies: Option<&[SignedGroupStatement]>,
         previous: Option<&Held>,
+        stand_in: bool,
     ) -> Result<(), Stop> {
         if previous.is_some_and(|previous| roster.kind != previous.roster.kind) {
             return Err(input(NOT_FOLLOWING).into());
@@ -1345,7 +1421,11 @@ impl<'a> State<'a> {
             return Err(input(REPLACED_KEY).into());
         }
         let authority = previous.map(|at| &at.roster).unwrap_or(roster);
-        if !authority.entry(&roster.signer_user_id).is_some_and(|e| e.active_with(Some(GroupRole::Members))) {
+        if !stand_in
+            && !authority
+                .entry(&roster.signer_user_id)
+                .is_some_and(|e| e.active_with(Some(GroupRole::Members)))
+        {
             return Err(input(NOT_HOLDER).into());
         }
         // The signer stays active on what they sign (a holder's departure is another holder's to
@@ -1357,7 +1437,9 @@ impl<'a> State<'a> {
             return Err(input(NO_HOLDER).into());
         }
         // A policy (format 3) is changed only by a signer holding the role the registry names.
-        check_policy_change(previous.map(|at| &at.roster), roster)?;
+        if !stand_in {
+            check_policy_change(previous.map(|at| &at.roster), roster)?;
+        }
         // Whoever is named the stand-in is an active member who doesn't manage the group (3.7).
         check_stand_in(roster)?;
         if let Some(copies) = copies {
@@ -1659,7 +1741,7 @@ fn accept(
     if rosters.values().any(|at| at.value.group_id != group_id) {
         return Err(input("This roster is for another group.").into());
     }
-    let successions = by_digest(successions, parse_succession)?;
+    let successions = by_digest(successions, parse_succession_or_takeover)?;
     // The served version 1 keys must be the ones the marks agree on, or, with no mark at all, the
     // ones the anchor vouches for. First use vouches only where nothing at all marks the family: a
     // family check is a mark too, though it fixes no first keys.
@@ -1732,14 +1814,20 @@ fn accept(
     for (version, all) in &key_mark_sides {
         state.key_marks.insert(*version, sides(all.clone()).remove(0));
     }
-    for at in successions.values() {
-        state.candidates.entry(at.value.old_version).or_default().push(at.clone());
+    for at in successions.into_values() {
+        let Served { value: (value, takeover), statement, digest, copies } = at;
+        let into = if takeover { &mut state.takeovers } else { &mut state.candidates };
+        into.entry(value.old_version).or_default().push(Served { value, statement, digest, copies });
     }
     state.establish_all()?;
     for version in bottom + 1..=head {
         let at = &path[&version];
         let previous = state.held.last().cloned();
-        state.roster_rules(&at.value, &at.statement, Some(&at.copies), previous.as_ref())?;
+        let stand_in = match &previous {
+            Some(last) => state.take_over(at, last)?,
+            None => false,
+        };
+        state.roster_rules(&at.value, &at.statement, Some(&at.copies), previous.as_ref(), stand_in)?;
         fold_areas(&mut state.areas, &at.value);
         state.held.push(Held {
             roster: at.value.clone(),
@@ -2068,6 +2156,15 @@ pub fn roster_check_next(
     identities: Option<HashMap<String, Vec<PublicIdentity>>>,
 ) -> CoreResult<()> {
     let (next, _) = extend(&chain, &[roster], &[], &ml_dsa_keys)?;
+    check_identities(&chain, &next, identities)
+}
+
+/* Every entry new or changed on `next` names one of its member's identities, keys statement holding. */
+fn check_identities(
+    chain: &AcceptedRosters,
+    next: &AcceptedRosters,
+    identities: Option<HashMap<String, Vec<PublicIdentity>>>,
+) -> CoreResult<()> {
     let Some(identities) = identities else {
         return Ok(());
     };
@@ -2099,6 +2196,31 @@ pub fn group_succession_check_next(
     let (next, refused) = extend(&chain, &[], &[succession], &ml_dsa_keys)?;
     if next.group_key_version != chain.group_key_version + 1 {
         return Err(refused.get(&chain.group_key_version).cloned().unwrap_or_else(|| input(NO_SUCCESSION)));
+    }
+    Ok(())
+}
+
+/// Whether every device holding `chain` will take over with `takeover` and
+/// `roster`, its list (docs/groups-design.md 3.7; the web's
+/// `checkNextTakeover`): acceptance itself, continuing from the chain's cache
+/// with the two together, since neither is taken alone. With `identities`, the
+/// stand-in's entry must name one of theirs, as [`roster_check_next`] asks of
+/// every entry. A device runs this before it sends them. It can't say whether
+/// a take-over is due: that is the server's word (3.7).
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn group_takeover_check_next(
+    chain: Arc<AcceptedRosters>,
+    takeover: SignedGroupStatement,
+    roster: SignedGroupStatement,
+    ml_dsa_keys: HashMap<String, String>,
+    identities: Option<HashMap<String, Vec<PublicIdentity>>>,
+) -> CoreResult<()> {
+    parse_takeover(&takeover.statement)?;
+    let (next, _) = extend(&chain, &[roster], &[takeover], &ml_dsa_keys)?;
+    check_identities(&chain, &next, identities)?;
+    // The one key more is the take-over's: nothing else that brings one was given.
+    if next.group_key_version != chain.group_key_version + 1 {
+        return Err(input(NOT_A_TAKEOVER));
     }
     Ok(())
 }
@@ -2430,7 +2552,7 @@ pub fn roster_first(
     let empty = HashMap::new();
     let mut state = State::of(&roster.group_id, &empty, None);
     state.keys.push(GroupPublicKey { ed25519_public_key: String::new(), ml_dsa_public_key: String::new() });
-    match state.roster_rules(&roster, &statement, None, None) {
+    match state.roster_rules(&roster, &statement, None, None, false) {
         Ok(()) => Ok(roster),
         Err(Stop::Refused(error)) => Err(error),
         Err(Stop::Fork(..)) => Err(input(NOT_FOLLOWING)),
@@ -2534,7 +2656,7 @@ pub(crate) fn roster_after(
     let cached = check_cache(&chain.group_id, chain.cache.clone())?;
     let empty = HashMap::new();
     let state = State::of(&chain.group_id, &empty, Some(&cached));
-    match state.roster_rules(&roster, &statement, None, state.held.last()) {
+    match state.roster_rules(&roster, &statement, None, state.held.last(), false) {
         Ok(()) => Ok(roster),
         Err(Stop::Refused(error)) => Err(error),
         Err(Stop::Fork(..)) => Err(input(NOT_FOLLOWING)),
@@ -3200,8 +3322,8 @@ pub(crate) mod tests {
         OTHER_AREA, OTHER_GROUP,
     };
     use crate::groups::groups::{
-        group_key_open, group_key_seal, group_public_key, group_sign, roster_member_signer, roster_sign,
-        succession_bytes, GroupKeySealContext, GroupSignature,
+        group_key_open, group_key_seal, group_public_key, group_sign, parse_succession, roster_member_signer,
+        roster_sign, succession_bytes, GroupKeySealContext, GroupSignature,
     };
     use crate::primitives::bytes::{encode, random};
     use crate::primitives::signatures::{metadata_sign, sign_hybrid, NodeKind};
@@ -6640,6 +6762,92 @@ pub(crate) mod tests {
         assert_eq!(verified.len(), crate::groups::succession_path::MAX_VERIFIED_LINKS);
         assert!(!verified.contains(&dummy(0)));
         assert!(verified.contains(&dummy(crate::groups::succession_path::MAX_VERIFIED_LINKS - 1)));
+    }
+
+    /*
+     * What a take-over (docs/groups-design.md 3.7) doesn't do for the keys its list puts on the
+     * stand-in's own entry: they stand there as the keys on anybody's entry do, on a list anybody signed.
+     */
+    #[test]
+    fn the_keys_on_a_stand_in_s_entry_are_followed_or_warned_about_as_after_any_change_of_keys() {
+        let (maya, sam, eve) = (Person::new(1), Person::new(2), Person::new(4));
+        let (newer, link) = sam.succeed();
+        let manager = || maya.entry(&[GroupRole::Billing, GroupRole::Members], 1, MemberStatus::Active);
+        for took_over in [true, false] {
+            let change = |now: &Person| {
+                let stand_in = crate::groups::policies::RosterPolicy {
+                    name: "standIn".into(),
+                    value: sam.user_id.clone(),
+                };
+                let mut h = History { format: 3, policies: vec![stand_in], ..History::new() };
+                h.roster(&maya, vec![manager(), sam.entry(&[], 1, MemberStatus::Active)], None);
+                if took_over {
+                    h.take_over(&sam, now);
+                } else {
+                    let theirs = RosterMember {
+                        user_id: sam.user_id.clone(),
+                        ..now.entry(&[], 1, MemberStatus::Active)
+                    };
+                    h.roster_with(&maya, vec![manager(), theirs], None, Some(vec![]));
+                }
+                accepted_of(&h, &[&maya, &sam])
+            };
+            let reads = |chain: &Arc<AcceptedRosters>, now: &Person, pin: Option<PinnedKeys>, links| {
+                let served = Some(now.served_keys());
+                verdict_by(chain, &sam, &now.keys.signing_seed, AREA, pin, served, Some(links)).verdict
+            };
+            let moved = change(&newer);
+            // Whoever compared words with Sam follows his signed link to the new keys.
+            assert_eq!(
+                reads(&moved, &newer, Some(sam.pinned()), vec![link.clone()]),
+                GroupVerdict::Verified,
+                "{took_over}"
+            );
+            // Without one it is the warning, however well the list is signed.
+            assert_eq!(
+                reads(&moved, &newer, Some(sam.pinned()), vec![]),
+                GroupVerdict::KeyConflict,
+                "{took_over}"
+            );
+            // Whoever compared nothing has the list's word for them, as for everybody.
+            assert_eq!(reads(&moved, &newer, None, vec![]), GroupVerdict::Verified, "{took_over}");
+            let others = change(&eve);
+            assert_eq!(
+                reads(&others, &eve, Some(sam.pinned()), vec![link.clone()]),
+                GroupVerdict::KeyConflict,
+                "{took_over}"
+            );
+        }
+    }
+
+    #[test]
+    fn newer_keys_on_a_take_over_s_list_are_ones_the_stand_in_had() {
+        let (maya, sam, eve) = (Person::new(1), Person::new(2), Person::new(4));
+        let (newer, _) = sam.succeed();
+        let stand_in =
+            crate::groups::policies::RosterPolicy { name: "standIn".into(), value: sam.user_id.clone() };
+        let mut before = History { format: 3, policies: vec![stand_in], ..History::new() };
+        let manager = maya.entry(&[GroupRole::Billing, GroupRole::Members], 1, MemberStatus::Active);
+        before.roster(&maya, vec![manager, sam.entry(&[], 1, MemberStatus::Active)], None);
+        let checked = |now: &Person, theirs: Option<Vec<PublicIdentity>>| {
+            let mut h = before.clone();
+            h.take_over(&sam, now);
+            group_takeover_check_next(
+                accepted_of(&before, &[&maya, &sam]),
+                h.successions.pop().unwrap(),
+                h.rosters.pop().unwrap(),
+                ml_dsa_keys(&[&maya, &sam]),
+                theirs.map(|theirs| HashMap::from([(sam.user_id.clone(), theirs)])),
+            )
+        };
+        assert_eq!(checked(&newer, Some(vec![sam.served(), newer.served()])), Ok(()));
+        let never = "never had";
+        for theirs in [vec![], vec![sam.served()], vec![eve.served()]] {
+            assert!(checked(&newer, Some(theirs)).unwrap_err().to_string().contains(never));
+        }
+        // Nothing is asked of keys the list named already, nor by a device that has no list of theirs.
+        assert_eq!(checked(&sam, Some(vec![])), Ok(()));
+        assert_eq!(checked(&newer, None), Ok(()));
     }
 
     #[test]

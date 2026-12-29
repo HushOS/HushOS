@@ -244,6 +244,14 @@ pub mod fuzzing {
         Ok((from, before, entry_from_after(entry, pin, read)))
     }
 
+    /// A stand-in's take-over, read and written, which the apps only meet inside a chain.
+    pub fn parse_takeover(bytes: &[u8]) -> Option<crate::GroupKeySuccession> {
+        crate::groups::groups::parse_takeover(bytes).ok()
+    }
+    pub fn takeover_statement(takeover: &crate::GroupKeySuccession) -> Option<Vec<u8>> {
+        crate::groups::groups::takeover_bytes(takeover).ok()
+    }
+
     /// The parts a statement's bytes hold, or none when the grammar refuses them.
     pub fn parse_statement(bytes: &[u8]) -> Option<Vec<Value>> {
         crate::primitives::canonical::parse_statement(bytes, "statement").ok()

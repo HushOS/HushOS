@@ -63,19 +63,22 @@ import {
     type RecordVerdict,
     type VerifiedFamilyShares,
 } from './groups/family-shares';
-import { nextRoster, type AcceptedRosters } from './groups/group-trust';
+import { checkNextTakeover, nextRoster, type AcceptedRosters } from './groups/group-trust';
 import {
     acceptedTo,
     AREA,
     areaKeyAt,
+    groupKeyAt,
     history,
+    mlDsaKeysOf,
     NODE,
     OTHER_AREA,
     person,
     rootKeyAt,
+    succeed,
     type Person,
 } from './groups/group-testkit';
-import type { Roster } from './groups/groups';
+import { rosterDigest, signGroupTakeover, type Roster } from './groups/groups';
 import { signIdentity, verifyIdentitySignature } from './primitives/identity-signatures';
 import { decode, encode } from './primitives/keys';
 import { mlDsaKeypair } from './primitives/pq';
@@ -168,6 +171,31 @@ beforeAll(async () => {
     chain = await acceptedTo(family, 2, [maker]);
     rosters = await rostersOnChain(chain, served(family));
 });
+/* A family whose list names the friend as its stand-in, and what they sign to take over. */
+async function naming() {
+    const family = await history('family', { format: 3 });
+    family.policies = [{ name: 'standIn', value: friend.userId }];
+    await family.roster(maker, [maker.entry(['billing', 'members']), friend.entry([])]);
+    return family;
+}
+async function takingOver(
+    family: Awaited<ReturnType<typeof history>>,
+): Promise<Parameters<typeof signGroupTakeover>> {
+    const [old, next] = [family.keys[0]!.publicKey, await groupKeyAt(2)];
+    const says = {
+        groupId: family.groupId,
+        oldVersion: 1,
+        newVersion: 2,
+        oldEd25519PublicKey: old.ed25519PublicKey,
+        oldMlDsaPublicKey: old.mlDsaPublicKey,
+        newEd25519PublicKey: next.publicKey.ed25519PublicKey,
+        newMlDsaPublicKey: next.publicKey.mlDsaPublicKey,
+        lastRosterVersion: 1,
+        lastRosterDigest: await rosterDigest(family.rosters[0]!.statement),
+        signerUserId: friend.userId,
+    };
+    return [says, next, friend.signer];
+}
 const served = (of: Awaited<ReturnType<typeof history>>) =>
     of.rosters.map((roster) => encode(roster.statement));
 const publicKeys = () => ({
@@ -477,14 +505,35 @@ const TABLE: Record<string, Record<string, Asked>> = {
             await ask(openWriterName, [sealed, secret, nameContext]);
         },
     },
+    'groups/groups': {
+        signGroupTakeover: async () => ask(signGroupTakeover, await takingOver(await naming())),
+    },
     'groups/group-trust': {
+        checkNextTakeover: async () => {
+            const family = await naming();
+            const head = await acceptedTo(family, 1, [maker]);
+            const over = await takingOver(family);
+            // On newer keys of theirs, or whose they are is not asked.
+            const { next: newer } = await succeed(friend);
+            family.keys.push(over[1]);
+            family.policies = [{ name: 'standIn', value: 'none' }];
+            await family.roster(friend, [
+                maker.entry(['billing', 'members']),
+                newer.entry(['members']),
+            ]);
+            await ask(checkNextTakeover, [
+                head,
+                await signGroupTakeover(...over),
+                family.rosters[1]!,
+                mlDsaKeysOf(maker, friend, newer),
+                { [maker.userId]: [maker.served], [friend.userId]: [friend.served, newer.served] },
+            ]);
+        },
         // Each of what the next list is made of: who signs it, the people, a policy, whether the
         // stand-in is dropped, a new folder's keys and a deleted folder.
         nextRoster: async () => {
-            const family = await history('family', { format: 3 });
-            family.policies = [{ name: 'standIn', value: friend.userId }];
-            const people = [maker.entry(['billing', 'members']), friend.entry([])];
-            await family.roster(maker, people);
+            const family = await naming();
+            const people = family.statements[0]!.members;
             const head = await acceptedTo(family, 1, [maker]);
             const next = (options: Omit<Parameters<typeof nextRoster>[2], 'signerUserId'>) =>
                 ask(nextRoster, [head, people, { signerUserId: maker.userId, ...options }]);

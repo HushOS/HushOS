@@ -7,7 +7,14 @@ import {
     STORED_ACCEPTANCE,
 } from '../trust/accepted';
 import { NOTHING_LISTED, RETIRED, rowsAfter } from './area-keys';
-import { checkPolicyChange, checkStandIn, nextPolicies, withoutLostStandIn } from './policies';
+import {
+    checkPolicyChange,
+    checkStandIn,
+    nextPolicies,
+    standInOf,
+    takeoverRoster,
+    withoutLostStandIn,
+} from './policies';
 import { ascending, bytesOf, digestOf, integer, uuid } from '../primitives/canonical';
 import { CryptoError, refusedChain } from '../primitives/errors';
 import {
@@ -23,7 +30,8 @@ import {
     MAX_FAMILY_AREAS,
     areaRows,
     groupKeyDigest,
-    parseGroupSuccession,
+    parseGroupTakeover,
+    parseSuccessionOrTakeover,
     parseRoster,
     rosterDigest,
     rosterEntry,
@@ -806,6 +814,8 @@ const NOT_BY_OLD_KEY = 'This group key succession is not signed by the key it re
 const NOT_TIED = 'This group key succession is not tied to a roster on the member list.';
 const OUT_OF_ORDER = 'This group key succession is out of order.';
 const NOT_NEW_KEY = 'This group key succession does not replace the key with a new one.';
+const NOT_A_TAKEOVER =
+    'This take-over does not hold: it is not by the stand-in on the last member list.';
 const NOT_EXTENDING =
     'This member list does not continue the one this device holds: fetch it again from version 1.';
 
@@ -993,6 +1003,8 @@ type State = {
     verified: Map<number, Verified>;
     held: Held[];
     candidates: Map<number, Served<GroupKeySuccession>[]>;
+    /* The served take-overs by the key they replace: taken only with the list that needs one (takeOver). */
+    takeovers: Map<number, Served<GroupKeySuccession>[]>;
     keyMarks: Map<number, MarkSide>;
     /* Why the successions from a key were not taken, for checkNextSuccession. */
     refused: Map<number, CryptoError>;
@@ -1026,6 +1038,7 @@ function stateOf(groupId: string, mlDsaKeys: Record<string, string>, cached: Cac
               ]
             : [],
         candidates: new Map(),
+        takeovers: new Map(),
         keyMarks: new Map(),
         refused: new Map(),
         waiting: new Map(),
@@ -1186,6 +1199,76 @@ async function establishNext(state: State) {
     return true;
 }
 
+/*
+ * Takes the take-over that `next`, the list after `last`, comes with (docs/groups-design.md 3.7), and
+ * says whether one held. Looked at only where `next` is under a key no succession brought, so a
+ * manager's succession tied to the same list goes first; one served without its list is never read.
+ * It holds if `last` names its signer the stand-in; it replaces the chain's current key by one the
+ * group never had; one copy is signed by that new key and by the stand-in with the keys `last` gives
+ * them; and `next` is, byte for byte, the one list they may sign (takeoverRoster), signed likewise.
+ * Of several, that is the one whose key signed `next`. Whether the person's marks agree is judged
+ * after the chain, as for any list.
+ */
+async function takeOver(state: State, next: Served<Roster>, last: Held) {
+    const oldVersion = state.keys.length;
+    if (next.value.groupKeyVersion !== oldVersion + 1) return false;
+    for (const served of state.takeovers.get(oldVersion) ?? []) {
+        const takeover = served.value;
+        const key = {
+            ed25519PublicKey: takeover.newEd25519PublicKey,
+            mlDsaPublicKey: takeover.newMlDsaPublicKey,
+        };
+        if (
+            takeover.groupId !== state.groupId ||
+            !sameGroupKey(state.keys[oldVersion - 1]!, {
+                ed25519PublicKey: takeover.oldEd25519PublicKey,
+                mlDsaPublicKey: takeover.oldMlDsaPublicKey,
+            }) ||
+            state.keys.some((had) => sameGroupKey(had, key)) ||
+            takeover.lastRosterVersion !== last.roster.rosterVersion ||
+            takeover.lastRosterDigest !== last.digest ||
+            standInOf(last.roster) !== takeover.signerUserId ||
+            next.value.signerUserId !== takeover.signerUserId ||
+            !(await signedOnce(state, served, key, last.roster, takeover.signerUserId)) ||
+            !(await signedOnce(state, next, key, last.roster, takeover.signerUserId)) ||
+            next.digest !==
+                (await rosterDigest(
+                    rosterStatement(
+                        takeoverRoster(last.roster, last.digest, takeover.newVersion, next.value),
+                    ),
+                ))
+        ) {
+            state.refused.set(oldVersion, new CryptoError(NOT_A_TAKEOVER));
+            continue;
+        }
+        state.verified.set(oldVersion, {
+            lastRosterVersion: takeover.lastRosterVersion,
+            digest: served.digest,
+            signerUserId: takeover.signerUserId,
+        });
+        state.keys.push(key);
+        return true;
+    }
+    return false;
+}
+
+/* Whether one copy of `served` carries both `key`'s signature and that of `userId`, with the keys `roster` gives them. */
+async function signedOnce(
+    state: State,
+    served: Served<unknown>,
+    key: GroupPublicKey,
+    roster: Roster,
+    userId: string,
+) {
+    for (const copy of served.copies)
+        if (
+            (await verifyGroup(served.statement, copy.signature, key)) &&
+            (await signedByMember(roster, userId, copy, state.mlDsaKeys))
+        )
+            return true;
+    return false;
+}
+
 /* The sides of a conflict, merged by digest and sorted by it. */
 function sides(all: MarkSide[]): MarkSide[] {
     const order = ['pin', 'cache', 'join', 'pair', 'served'] as const;
@@ -1208,7 +1291,9 @@ function sides(all: MarkSide[]): MarkSide[] {
  * on the roster before it (version 1: on itself); one copy carrying both a
  * group signature by that key and the signer's identity signature (skipped
  * for an unsigned roster, as nextRoster builds); the succession a dropped
- * holder made due; and the entry rules.
+ * holder made due; and the entry rules. A list that came with a take-over that
+ * holds (`standIn`, takeOver) is excused from two of them, and from no other:
+ * its signer needn't hold `members` on the list before, and clears the name.
  */
 async function rosterRules(
     state: State,
@@ -1216,6 +1301,7 @@ async function rosterRules(
     statement: Uint8Array,
     copies: SignedGroupStatement[] | null,
     previous: Held | undefined,
+    standIn = false,
 ) {
     if (previous && roster.kind !== previous.roster.kind) throw new CryptoError(NOT_FOLLOWING);
     // Successions are taken as soon as the roster they are tied to is held (acceptance does so),
@@ -1254,7 +1340,7 @@ async function rosterRules(
     const out = state.verified.get(roster.groupKeyVersion);
     if (out && roster.rosterVersion > out.lastRosterVersion) throw new CryptoError(REPLACED_KEY);
     const authority = previous?.roster ?? roster;
-    if (!activeWith(rosterEntry(authority, roster.signerUserId), 'members'))
+    if (!standIn && !activeWith(rosterEntry(authority, roster.signerUserId), 'members'))
         throw new CryptoError(NOT_HOLDER);
     // The signer stays active on what they sign (a holder's departure is another holder's to
     // sign, with its rotations), and the group keeps someone who can sign the next one.
@@ -1263,7 +1349,7 @@ async function rosterRules(
     if (!roster.members.some((entry) => activeWith(entry, 'members')))
         throw new CryptoError(NO_HOLDER);
     // A policy (format 3) is changed only by a signer holding the role the registry names.
-    checkPolicyChange(previous?.roster, roster);
+    if (!standIn) checkPolicyChange(previous?.roster, roster);
     // Whoever is named the stand-in is an active member who doesn't manage the group (3.7).
     checkStandIn(roster);
     if (copies) {
@@ -1435,7 +1521,7 @@ async function acceptWith(input: Accepting, judging: { served: boolean }) {
     const rosters = await byDigest(input.rosters, parseRoster);
     for (const { value } of rosters.values())
         if (value.groupId !== groupId) throw new CryptoError('This roster is for another group.');
-    const successions = await byDigest(input.successions, parseGroupSuccession);
+    const successions = await byDigest(input.successions, parseSuccessionOrTakeover);
     // The served version 1 keys must be the ones the marks agree on, or, with no mark at all, the
     // ones the anchor vouches for. First use vouches only where nothing at all marks the family:
     // a family check is a mark too, though it fixes no first keys.
@@ -1491,15 +1577,15 @@ async function acceptWith(input: Accepting, judging: { served: boolean }) {
     if (!extending) state.keys.push(firstKeys);
     for (const [version, all] of keyMarkSides) state.keyMarks.set(version, sides(all)[0]!);
     for (const at of successions.values()) {
-        const list = state.candidates.get(at.value.oldVersion) ?? [];
-        list.push(at);
-        state.candidates.set(at.value.oldVersion, list);
+        const into = at.value.takeover ? state.takeovers : state.candidates;
+        into.set(at.value.oldVersion, [...(into.get(at.value.oldVersion) ?? []), at]);
     }
     while (await establishNext(state));
     for (let version = bottom + 1; version <= head; version++) {
         const at = path.get(version)!;
         const previous = state.held.at(-1);
-        await rosterRules(state, at.value, at.statement, at.copies, previous);
+        const standIn = previous !== undefined && (await takeOver(state, at, previous));
+        await rosterRules(state, at.value, at.statement, at.copies, previous, standIn);
         foldAreas(state.areas, at.value);
         state.held.push({
             roster: at.value,
@@ -1822,7 +1908,17 @@ export async function checkNextRoster(
     identities: Record<string, ServedIdentity[]> | null,
 ): Promise<StoredChain> {
     const { body: next } = await extend(chain, [signed], [], mlDsaKeys);
-    if (!identities) return asStored(next);
+    await checkIdentities(chain, next, identities);
+    return asStored(next);
+}
+
+/* Every entry new or changed on `next` names one of its member's identities, keys statement holding. */
+async function checkIdentities(
+    chain: AcceptedRosters | StoredChain,
+    next: Pick<ChainBody, 'roster'>,
+    identities: Record<string, ServedIdentity[]> | null,
+) {
+    if (!identities) return;
     for (const entry of next.roster.members) {
         const before = rosterEntry(chain.roster, entry.userId);
         if (before && sameKeys(before, entry)) continue;
@@ -1835,7 +1931,6 @@ export async function checkNextRoster(
                 known = true;
         if (!known) throw new CryptoError('This entry names keys its member never had.');
     }
-    return asStored(next);
 }
 
 /*
@@ -1856,6 +1951,38 @@ export async function checkNextSuccession(
     const { body: next, state } = await extend(chain, [], [signed], mlDsaKeys);
     if (next.groupKeyVersion !== chain.groupKeyVersion + 1)
         throw state.refused.get(chain.groupKeyVersion) ?? new CryptoError(NO_SUCCESSION);
+    return asStored(next);
+}
+
+const signedCopy = ({ statement, signature, signerSignature }: SignedGroupStatement) => ({
+    statement: copyOf(statement),
+    signature: { ed25519: copyOf(signature.ed25519), mlDsa: copyOf(signature.mlDsa) },
+    signerSignature: copyOf(signerSignature),
+});
+
+/*
+ * Whether every device holding `chain` will take over with `takeover` and `signed`, its list
+ * (docs/groups-design.md 3.7): acceptance itself, continuing from the chain's cache with the two
+ * together, since neither is taken alone. With `identities`, the stand-in's entry must name one of
+ * theirs, as checkNextRoster asks of every entry. The server must run this before it stores them, in
+ * one step. It can't say whether a take-over is due: that is the server's word (3.7). Returns the
+ * chain extended by both.
+ */
+export async function checkNextTakeover(
+    chain: AcceptedRosters | StoredChain,
+    takeover: SignedGroupStatement,
+    signed: SignedGroupStatement,
+    mlDsaKeys: Record<string, string>,
+    identities: Record<string, ServedIdentity[]> | null,
+): Promise<StoredChain> {
+    parseGroupTakeover(takeover.statement);
+    const theirs = identities && structuredClone(identities);
+    const { body: next } = await extend(chain, [signedCopy(signed)], [signedCopy(takeover)], {
+        ...mlDsaKeys,
+    });
+    await checkIdentities(chain, next, theirs);
+    // The one key more is the take-over's: nothing else that brings one was given.
+    if (next.groupKeyVersion !== chain.groupKeyVersion + 1) throw new CryptoError(NOT_A_TAKEOVER);
     return asStored(next);
 }
 
