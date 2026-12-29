@@ -831,6 +831,77 @@ extension OnFakeDrive {
         }
 
         /*
+         * This process can't finish an end, whether the phone took its note or not. The Files extension does, and they are let in again and
+         * write there. Fails if this process still goes by the end it met: what they wrote since would go.
+         */
+        @Test(arguments: [true, false]) func anEndAnotherProcessFinishedTakesNothingNewer(noted: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            try await keep(family, phone, ref)
+            let folder = phone.drafts.folder.appendingPathComponent(try #require(phone.drafts.names().first)).deletingLastPathComponent().path
+            func may(_ mode: Int, _ path: String) throws { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: path) }
+            server.notMember = true
+            try may(0o500, folder)
+            if !noted { try may(0o500, phone.records.folder.path) }
+            guard case .failed = await phone.sync.sync(family.summary) else { Issue.record("done"); return }
+            try may(0o700, phone.records.folder.path)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: phone.records.folder.path).contains { $0.hasSuffix(".end") } == noted)
+            try may(0o700, folder)
+            let other = try await family.phone(server, records: phone.records, guards: phone.guards, account: CopyEpoch())
+            #expect(await other.sync.sync(family.summary) == .wiped)
+            server.notMember = false
+            guard case .accepted = await other.sync.sync(family.summary) else { Issue.record("not accepted there"); return }
+            #expect(await held(other, ref) == 0)
+            #expect(try await keep(family, other, ref))
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted here"); return }
+            #expect(await held(phone, ref) == 2)
+        }
+
+        /* Somebody signs out while an end is under way. Fails if the screens of whoever signs in next are told of it. */
+        @Test func anEndIsToldToItsOwnSessionOnly() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let account = CopyEpoch()
+            let phone = try await family.phone(server, account: account)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let steps = Tally()
+            await phone.sync.stop { name in
+                steps.add(name)
+                if name == "drafts" { TemporaryCopies.endAccount(account) }
+            }
+            server.notMember = true
+            _ = await phone.sync.sync(family.summary)
+            #expect(steps.names.contains("drafts") && account.familyEnds.count == 0)
+        }
+
+        /*
+         * An end isn't finished, HushOS starts again, and nobody answers for the account's keys. Fails if what is unsaved waits for that
+         * answer, asked by a check or by the join screen: deleting it needs none.
+         */
+        @Test(arguments: [false, true]) func anEndIsFinishedWithNoAnswerForTheAccountsKeys(joining: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            try await keep(family, phone, ref)
+            phone.records.noteEnd(userId: family.member.userId, groupId: family.groupId, [family.workspaceId])
+            let next = try await family.phone(server, records: phone.records, guards: phone.guards)
+            defer { next.done() }
+            await next.vault.forgetIdentity()
+            server.lock.withLock { server.identityAnswer = (503, ["message": "No."]) }
+            if joining { await #expect(throws: (any Error).self) { _ = try await next.sync.joinStatus(family.groupId) } } else {
+                guard case .failed = await next.sync.sync(family.summary) else { Issue.record("answered"); return }
+            }
+            #expect(await held(next, ref) == 0 && next.vault.familyEnded(family.workspaceId, since: 0))
+        }
+
+        /*
          * A save waits out a key change and has the family checked itself, which gets no answer: no screen shows that check. Fails if the
          * save goes on by the acceptance before it, or if nobody hears that the family no longer stands.
          */

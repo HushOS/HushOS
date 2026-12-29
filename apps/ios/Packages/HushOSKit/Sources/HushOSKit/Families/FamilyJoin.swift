@@ -134,6 +134,7 @@ extension FamilySync {
      */
     public func joinStatusRevised(_ groupId: String) async throws -> (outcome: JoinOutcome, revision: UInt64?) {
         guard let summary = try await admitted(groupId) else { return (.waiting, nil) }
+        try await exclusive(groupId) { try await self.finishEnd(groupId) }
         try await vault.prepareLedger()
         // Kept before acceptance: a relaunch finishes from it.
         if let joins = records.read(.joins, userId: userId, groupId: groupId) {

@@ -290,7 +290,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     var unsure by mutableStateOf(false); private set
     private var unsureSaid by mutableStateOf(false)
     val savable: Boolean get() = !unsure || toMine
-    val saysUnsure: Boolean get() = !savable && unsureSaid
+    /* Not over a crop: nothing is saved from there, and a line that comes by itself could move its handles. */
+    val saysUnsure: Boolean get() = !savable && unsureSaid && !cropping
     private var startedFrom: String? = item.node.currentVersion?.id
     private var saveSession = SaveSession()
     /* The row the bytes were read from: a new file is signed as it is. */

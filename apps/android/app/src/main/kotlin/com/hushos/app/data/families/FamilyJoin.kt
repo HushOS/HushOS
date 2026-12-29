@@ -109,6 +109,7 @@ data class InvitationNotice(val note: Note?, val canAccept: Boolean) {
 fun FamilySync.joinStatus(groupId: String): JoinOutcome {
     if (!FamilyRecords.valid(groupId)) throw FamilyFailure("Please try again.")
     val summary = list().firstOrNull { it.id == groupId && it.state == "active" } ?: return JoinOutcome.Waiting
+    exclusive(groupId) { finishEnd(groupId) }
     vault.prepareLedger()
     // Kept before acceptance: a relaunch finishes from it.
     records.readJoins(userId, groupId)?.let { joins ->

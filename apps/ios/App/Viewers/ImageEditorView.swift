@@ -385,9 +385,10 @@ struct ImageEditorScreen: View {
                     }
                 }
                 .padding(Alpine.Space.s4)
-                // Over the picture's edge, not beside it: it comes by itself, and the picture never moves under a finger.
+                // Over the picture's edge, not beside it: it comes by itself, and the picture never moves under a finger. Never over a
+                // crop's handles: nothing is saved from there, and it is said once the crop is closed.
                 .overlay(alignment: .bottom) {
-                    if let accessEnded { note(accessEnded) } else if access == .uncertain { AccessUnsureNote(file: item) }
+                    if crop != nil { EmptyView() } else if let accessEnded { note(accessEnded) } else if access == .uncertain { AccessUnsureNote(file: item) }
                 }
             }
         }

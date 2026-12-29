@@ -491,6 +491,8 @@ class FamilySync(
             return FamilyState.Waiting
         }
         return try {
+            // First of all: it needs no answer from the server, and what follows may.
+            finishEnd(groupId)
             vault.prepareLedger()
             var reset = false
             repeat(2) {
@@ -697,7 +699,7 @@ class FamilySync(
      * knows included, then the screens are told which folders they were (FamilyEnds). First of all that goes: a stop anywhere later
      * leaves the family's record, and the next check does the rest. False when something stayed, which is no finished end either: it is
      * noted on the disk until then, or held by the process where the phone won't write that either, and the next check finishes it
-     * before it asks the server anything (`finishEnd`).
+     * before it asks the server anything (`finishEnd`). The screens of another session by now are told nothing.
      * A member list that is refused is no end: the core's refusal doesn't say whether it is forged, older, or in a form this version
      * can't read. Nor is a check that only failed for now.
      */
@@ -711,7 +713,7 @@ class FamilySync(
         step?.invoke("drafts")
         // Still noted, the next check would take what is unsaved by then.
         val gone = vault.removeDrafts(DraftStore.of(vault.context), workspaces) && records.deleteEnd(userId, groupId)
-        FamilyEnds.post(vault.api.session.userId, workspaces)
+        records.whileStanding { FamilyEnds.post(userId, workspaces) }
         return gone
     }
 

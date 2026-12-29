@@ -86,9 +86,9 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
     class Ended : Exception()
 
     /*
-     * The family ended, and what is unsaved in these folders isn't deleted yet (FamilySync.end): noted beside the record, and held by
-     * the process too, for as long as the session lasts, where the phone won't write it. Null when there is none. Throws when the phone
-     * can't say, which is no proof that there is none.
+     * The family ended, and what is unsaved in these folders isn't deleted yet (FamilySync.end): noted beside the record. Only where
+     * the phone won't write that, the process holds it, for as long as the session lasts. Null when there is none. Throws when the
+     * phone can't say, which is no proof that there is none.
      */
     fun readEnd(userId: String, groupId: String): List<String>? = synchronized(LOCK) {
         val note = file(userId, groupId, "end") ?: return null
@@ -97,14 +97,19 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
         ((runCatching { note.readText() }.getOrNull() ?: throw Unsaved()).split(' ').filter { it.isNotEmpty() } + held.orEmpty()).distinct()
     }
 
-    /* What isn't written now is written with the next try to finish it. */
+    /*
+     * Held by the process only while the phone won't write it, and written with the next try to finish it. Every vault here is of this
+     * one process: whichever finishes the end lets go of both.
+     */
     fun putEnd(userId: String, groupId: String, workspaces: Collection<String>) = synchronized(LOCK) {
         sameSession()
         val note = file(userId, groupId, "end") ?: throw Unsaved()
-        LEFT[note.absolutePath] = workspaces.toList()
-        runCatching { write(note, workspaces.joinToString(" ")) }
+        if (runCatching { write(note, workspaces.joinToString(" ")) }.isSuccess) LEFT.remove(note.absolutePath) else LEFT[note.absolutePath] = workspaces.toList()
         Unit
     }
+
+    /* `body` under the lock a sign-out takes, and only while this store's session lasts. */
+    internal fun whileStanding(body: () -> Unit): Unit = synchronized(LOCK) { if (GENERATION == generation && open()) body() }
 
     /* The end is finished: nothing remembers it any more. False when its note is still there, or the phone can't say. */
     fun deleteEnd(userId: String, groupId: String): Boolean = synchronized(LOCK) {

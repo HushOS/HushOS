@@ -153,7 +153,7 @@ public struct FamilyRecords: Sendable {
 
     /*
      * The family ended, and what is unsaved in these folders isn't deleted yet (`FamilySync.end`): noted beside the record, folder ids
-     * in the clear as the record's, and held by the process too, for as long as the session lasts, where the phone won't write it.
+     * in the clear as the record's. Only where the phone won't write that, the process holds it, for as long as the session lasts.
      * Nil when there is none. Throws when the phone can't say, which is no proof that there is none, and once the session ended.
      */
     func end(userId: String, groupId: String) throws -> [String]? {
@@ -164,19 +164,54 @@ public struct FamilyRecords: Sendable {
     /* `end`, under the locks its caller holds. */
     private func endLeft(_ userId: String, _ groupId: String) throws -> [String]? {
         guard let url = file(userId, groupId, "end") else { return nil }
-        let held = session?.account.endsLeft[url.path]
+        let held = stillHeld(url, userId, groupId)?.workspaces
         if try DraftStore.missing(url) { return held }
         guard let data = try? Data(contentsOf: url) else { throw RecordsError.busy }
         return Set((held ?? []) + String(decoding: data, as: UTF8.self).split(separator: " ").map(String.init)).sorted()
     }
 
-    /* What isn't written now is written with the next try to finish it. Nothing for an ended session: its own next check finds the end. */
+    /* An end only this process remembers, and the family's record as it was then. */
+    struct EndLeft {
+        let workspaces: [String]
+        let record: Written?
+    }
+
+    /* One writing of a file: each puts a new one in its place. */
+    struct Written: Equatable {
+        let file: Int?
+        let at: Date?
+    }
+
+    private func recordWritten(_ userId: String, _ groupId: String) -> Written? {
+        guard let path = file(userId, groupId)?.path, let now = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
+        return Written(file: now[.systemFileNumber] as? Int, at: now[.modificationDate] as? Date)
+    }
+
+    /*
+     * What the process holds of an end, under the copies' lock. Nothing once the record was written since: this process writes none over
+     * an end it holds, so another one accepted the family, and what is unsaved in it now may be newer than the end.
+     */
+    private func stillHeld(_ note: URL, _ userId: String, _ groupId: String) -> EndLeft? {
+        guard let account = session?.account, let held = account.endsLeft[note.path] else { return nil }
+        guard let now = recordWritten(userId, groupId), now != held.record else { return held }
+        account.endsLeft[note.path] = nil
+        return nil
+    }
+
+    /*
+     * Held by the process only while the phone won't write it, and written with the next try to finish it: another process that finishes
+     * the end deletes the note, and could tell nobody else. Nothing for an ended session: its own next check finds the end.
+     */
     func noteEnd(userId: String, groupId: String, _ workspaces: [String]) {
         guard let url = file(userId, groupId, "end") else { return }
         Unbacked.folder(folder)
         _ = whileOpen {
-            session?.account.endsLeft[url.path] = workspaces
-            FileLock.withLock(lockPath, activity: activity) { try? Data(workspaces.joined(separator: " ").utf8).write(to: url, options: .atomic) }
+            var written = false
+            FileLock.withLock(lockPath, activity: activity) {
+                written = (try? Data(workspaces.joined(separator: " ").utf8).write(to: url, options: .atomic)) != nil
+            }
+            let record = if let before = stillHeld(url, userId, groupId) { before.record } else { recordWritten(userId, groupId) }
+            session?.account.endsLeft[url.path] = written ? nil : EndLeft(workspaces: workspaces, record: record)
         }
     }
 
