@@ -12,6 +12,7 @@ import { Client, Pool } from 'pg';
 import { SIZES } from '@hushos/crypto/sizes';
 import type { AddLinkSeal, CreateAddLink } from '../src/add-links';
 import { db } from '../src/client';
+import { keepFamilySpace } from '../src/earlier-versions';
 import type { CreateLink, CreateShare } from '../src/drive';
 import type { BeginSentFile } from '../src/sent-files';
 import {
@@ -550,6 +551,8 @@ export async function setTestMember(input: {
             target: [groupMemberships.groupId, groupMemberships.userId],
             set: values,
         });
+    if (input.state === 'left')
+        await db.transaction((tx) => keepFamilySpace(tx, input.groupId, input.userId));
 }
 
 /* What a workspace holds, as finished uploads leave it. */

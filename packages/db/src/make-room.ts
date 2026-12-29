@@ -24,7 +24,7 @@ import { drivesOf, ownerOf, WAITS_FOR, type RoomOwner } from './version-space';
  * to go by, and where the drive's own counters aren't what its rows say.
  */
 
-type Room = typeof driveRoom.$inferSelect;
+type Room = Pick<typeof driveRoom.$inferSelect, 'id' | 'groupId' | 'workspaceId'>;
 type Reason = 'room' | 'crowded';
 
 /* A file's newest earlier version stays for a week, whoever replaced it. */
@@ -104,15 +104,29 @@ type Need = {
  * check of it is.
  */
 async function needNow(tx: Tx, room: Room): Promise<Need | 'gone' | 'unknown'> {
-    const wanted = room.wantedAt === null ? null : room.wanted;
-    /* `fits`: whether the files leave room for the upload that waits, which would be refused otherwise. */
-    const need = (
+    /*
+     * What waits is read here, each time and after all that is there. An upload that got in meanwhile has taken its
+     * wait away as it reserved its bytes: read before them, it would count twice and versions go for nobody.
+     * `fits`: whether the files leave room for the upload that waits, which would be refused otherwise.
+     */
+    const need = async (
         space: bigint,
         { used, reserved }: { used: bigint; reserved: bigint },
         fits: (size: bigint) => boolean,
         uploading: boolean,
-    ): Need => {
-        const keep = space > room.keepTo ? space : room.keepTo;
+    ): Promise<Need | 'gone'> => {
+        const [owed] = await tx
+            .select({
+                keepTo: driveRoom.keepTo,
+                wanted: driveRoom.wanted,
+                // An upload that hasn't asked again for so long isn't waited for.
+                waits: sql<boolean>`coalesce(${driveRoom.wantedAt} > now() - ${WAITS_FOR}, false)`,
+            })
+            .from(driveRoom)
+            .where(eq(driveRoom.id, room.id));
+        if (!owed) return 'gone';
+        const wanted = owed.waits ? owed.wanted : null;
+        const keep = space > owed.keepTo ? space : owed.keepTo;
         return {
             over: used - keep,
             crowded: wanted === null || !fits(wanted) ? 0n : used + reserved + wanted - 2n * keep,
@@ -293,8 +307,6 @@ export async function makeRoom(milliseconds: number) {
                 room: driveRoom,
                 asked: sql<string>`${driveRoom.askedAt}::text`,
                 wantedAt: sql<string | null>`${driveRoom.wantedAt}::text`,
-                // An upload that hasn't asked again for so long isn't waited for.
-                waits: sql<boolean>`coalesce(${driveRoom.wantedAt} > now() - ${WAITS_FOR}, false)`,
             })
             .from(driveRoom)
             .where(sql`${driveRoom.lookAt} <= ${began.rows[0]!.at}::timestamptz`)
@@ -302,11 +314,11 @@ export async function makeRoom(milliseconds: number) {
             .limit(1);
         if (!found) break;
         looked++;
-        const { room, asked, wantedAt, waits: waited } = found;
+        const { room, asked, wantedAt } = found;
         run.until = Math.min(end, Date.now() + milliseconds / 4);
         let again: SQL | 'more' | null = LOOK_AGAIN;
         try {
-            again = await makeRoomFor(waited ? room : { ...room, wantedAt: null }, wantedAt, run);
+            again = await makeRoomFor(room, wantedAt, run);
         } catch (error) {
             run.failed++;
             log.error({

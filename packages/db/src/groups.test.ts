@@ -1817,10 +1817,12 @@ describe('departures', () => {
         );
         expect(removed).toMatchObject({ groupKeyVersion: 2 });
         // With what the family's plan gave them, for their own files (earlier-versions.ts).
-        expect(await membership(group.groupId, leaver.userId)).toMatchObject({
-            state: 'removed',
-            leftSpace: 7n,
-        });
+        expect(await membership(group.groupId, leaver.userId)).toMatchObject({ state: 'removed' });
+        const own = await db
+            .select({ until: workspaceStorage.familyUntil, space: workspaceStorage.familySpace })
+            .from(workspaceStorage)
+            .where(eq(workspaceStorage.workspaceId, leaver.workspaceId));
+        expect(own).toEqual([{ until: expect.any(Date), space: 7n }]);
         expect(await isMember(leaver.userId, group.areaId)).toBe(false);
         expect(
             await db.select().from(areaGrants).where(eq(areaGrants.granteeUserId, leaver.userId)),

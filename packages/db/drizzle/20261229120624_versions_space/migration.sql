@@ -5,17 +5,19 @@
 -- anything stays null. A drive made from now on begins at 0, whichever server makes it.
 -- "file_versions_retained" learns two more reasons. For "room" it asks again what making room never takes; "crowded" is
 -- past twice the space, where only what a link's save replaced stays.
--- "drive_room" names a family without a foreign key (schema/storage.ts). "left_space" is unknown for whoever has left a
--- family already: nothing is deleted for space by it.
--- Hand-edited: this header, the locks, the default set apart from the column, and the functions and the trigger, which
--- Drizzle can't describe.
+-- "drive_room" names a family without a foreign key (schema/storage.ts). "family_space" is what a family's plan gave
+-- somebody who left it. The UPDATE: for whoever has left one already that isn't known, and nothing is deleted for space
+-- there. So too for whoever accepted again since, whose membership doesn't say any more that they left.
+-- Hand-edited: this header, the locks, the default set apart from the column, the UPDATE, and the functions and the
+-- trigger, which Drizzle can't describe.
 -- Locks: SHARE ROW EXCLUSIVE on "workspaces" (the new table's key to it) and on "drive_nodes" (its new trigger), ACCESS
--- EXCLUSIVE on "group_memberships", "workspace_storage" and "drive_object_deletions" (their columns), together or not at
--- all, as in 20261229101652_keep_versions. Nothing is rewritten; the one index reads a row for each drive.
+-- EXCLUSIVE on "workspace_storage" and "drive_object_deletions" (their columns), together or not at all, as in
+-- 20261229101652_keep_versions. Nothing is rewritten but the rows of those who left a family; the one index and the new
+-- check read a row for each drive.
 -- Before that a lock no request waits for, SHARE UPDATE EXCLUSIVE: Postgres ends an autovacuum that is in its way, which
 -- it doesn't for a lock taken with NOWAIT, and begins no other.
 SET LOCAL lock_timeout = '5s';--> statement-breakpoint
-LOCK TABLE "workspaces", "group_memberships", "drive_nodes", "workspace_storage", "drive_object_deletions" IN SHARE UPDATE EXCLUSIVE MODE;--> statement-breakpoint
+LOCK TABLE "workspaces", "drive_nodes", "workspace_storage", "drive_object_deletions" IN SHARE UPDATE EXCLUSIVE MODE;--> statement-breakpoint
 DO $$
 DECLARE
     "until" timestamptz := clock_timestamp() + interval '30 seconds';
@@ -24,7 +26,7 @@ BEGIN
         BEGIN
             LOCK TABLE "workspaces" IN SHARE ROW EXCLUSIVE MODE;
             LOCK TABLE "drive_nodes" IN SHARE ROW EXCLUSIVE MODE NOWAIT;
-            LOCK TABLE "group_memberships", "workspace_storage", "drive_object_deletions" IN ACCESS EXCLUSIVE MODE NOWAIT;
+            LOCK TABLE "workspace_storage", "drive_object_deletions" IN ACCESS EXCLUSIVE MODE NOWAIT;
             EXIT;
         EXCEPTION WHEN lock_not_available THEN
             -- Whatever this try had is let go of here.
@@ -47,10 +49,24 @@ CREATE TABLE "drive_room" (
 	CONSTRAINT "drive_room_valid" CHECK (num_nonnulls("workspace_id", "group_id") = 1 and "keep_to" > 0 and ("wanted" is null) = ("wanted_at" is null) and ("wanted" is null or "wanted" > 0))
 );--> statement-breakpoint
 ALTER TABLE "drive_object_deletions" ADD COLUMN "replica_days" smallint;--> statement-breakpoint
-ALTER TABLE "group_memberships" ADD COLUMN "left_space" bigint;--> statement-breakpoint
 ALTER TABLE "workspace_storage" ADD COLUMN "present_bytes" bigint;--> statement-breakpoint
 ALTER TABLE "workspace_storage" ALTER COLUMN "present_bytes" SET DEFAULT 0;--> statement-breakpoint
 ALTER TABLE "workspace_storage" ADD COLUMN "counted_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "workspace_storage" ADD COLUMN "family_until" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "workspace_storage" ADD COLUMN "family_space" bigint;--> statement-breakpoint
+UPDATE "workspace_storage" s SET "family_until" = gone."at"
+FROM (
+    SELECT p."workspace_id", max(coalesce(m."left_at", m."accepted_at")) AS "at"
+    FROM "group_memberships" m
+    JOIN "personal_workspaces" p ON p."user_id" = m."user_id"
+    WHERE m."group_kind" = 'family'
+      AND ((m."left_at" IS NOT NULL AND m."admitted_at" IS NOT NULL)
+          OR m."accepted_at" > m."created_at" + interval '1 minute')
+      AND EXISTS (SELECT 1 FROM "group_billing_subscriptions" b WHERE b."group_id" = m."group_id")
+    GROUP BY p."workspace_id"
+) gone
+WHERE s."workspace_id" = gone."workspace_id";--> statement-breakpoint
+ALTER TABLE "workspace_storage" ADD CONSTRAINT "workspace_storage_family_valid" CHECK ("family_space" is null or ("family_space" > 0 and "family_until" is not null));--> statement-breakpoint
 CREATE INDEX "drive_room_look_idx" ON "drive_room" ("look_at");--> statement-breakpoint
 CREATE INDEX "workspace_storage_uncounted_idx" ON "workspace_storage" ("workspace_id") WHERE present_bytes is null;--> statement-breakpoint
 ALTER TABLE "drive_room" ADD CONSTRAINT "drive_room_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;--> statement-breakpoint

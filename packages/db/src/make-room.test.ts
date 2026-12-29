@@ -1,4 +1,5 @@
 import { eq, inArray, sql } from 'drizzle-orm';
+import { Client } from 'pg';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('@hushos/env/versions', () => ({ versionsEnv: { DRIVE_KEEP_VERSIONS_ENABLED: true } }));
@@ -374,6 +375,13 @@ describe('asked again once it has the drive', () => {
         await meanwhile(own, () => setStorage(own, { baseQuotaBytes: 5n * MIB }));
         expect(await thereIs(item)).toEqual(earlier);
     });
+    test('nor where another worker was done with it', async () => {
+        const own = await person(100n * MIB);
+        const { item, earlier } = await files(own, [2, 2, 1], [40, 30]);
+        await owes(own, 3n * MIB);
+        await meanwhile(own, () => db.delete(driveRoom));
+        expect(await thereIs(item)).toEqual(earlier);
+    });
     test('nor where a family has more by now', async () => {
         const { ben, folder, groupId } = await familyWith(3n * GIB);
         const { item, earlier } = await fileOf(ben, [GIB, GIB, GIB], [50, 40]);
@@ -393,6 +401,82 @@ describe('asked again once it has the drive', () => {
             await setStorage(ana, { usedBytes: 4n * GIB });
         });
         expect(await thereIs(item)).toEqual(earlier);
+    });
+});
+
+describe('an upload that waited and gets in while the worker is at it', () => {
+    const plan = (space: bigint) => ({ until: new Date(Date.now() + 9e9), quotaBytes: space });
+    /*
+     * A pool of 6 that holds 12, all but 3 of it protected versions, and an upload of 2 that waits: Ana's first goes,
+     * then one of the folder's. Her other would be the last. \`between\`: the worker is done with Ana's and waits for the
+     * folder, which the test has.
+     */
+    async function meanwhile(
+        between: (at: { ana: Place; ben: Place; hers: string }) => Promise<unknown>,
+        after = async () => {},
+    ) {
+        const { ana, ben, folder, groupId } = await familyWith(100n * GIB);
+        const first = await fileOf(ana, [GIB, GIB]);
+        const second = await fileOf(
+            folder,
+            Array.from({ length: 8 }, () => GIB),
+        );
+        const last = await fileOf(ana, [GIB, GIB]);
+        for (const [{ earlier }, stood] of [
+            [first, '1 minute'],
+            [second, '1 day'],
+            [last, '90 days'],
+        ] as const)
+            for (const id of earlier)
+                await setVersion(id, {
+                    readyAt: sql`now() - interval '2 days' - ${stood}::interval`,
+                    supersededAt: ago('2 days'),
+                    guardUntil: later('7 days'),
+                });
+        await familyPays(groupId, plan(6n * GIB));
+        expect(await told(add(ben, 2n * GIB))).toBe('making-room');
+        let work!: ReturnType<typeof makeRoom>;
+        await db.transaction(async (tx) => {
+            await drive.lockWorkspace(tx, folder.workspaceId);
+            work = makeRoom(60_000);
+            await waited();
+            expect(await thereIs(first.item)).toEqual([]);
+            await between({ ana, ben, hers: last.earlier[0]! });
+        });
+        await after();
+        expect(await work).toMatchObject({ purged: 1, failed: 0 });
+        expect(await thereIs(second.item)).toHaveLength(second.earlier.length);
+    }
+    test('costs no other version, once it is in', async () => {
+        await meanwhile(async ({ ana, ben, hers }) => {
+            await drive.discardVersion(ana.workspaceId, hers, ana.userId);
+            expect(await told(add(ben, 2n * GIB))).toBe('done');
+        });
+        expect(await drive.auditUsage()).toEqual([]);
+    });
+    test('nor where that is between what is read of the drives and of who waits', async () => {
+        const tables = new Client({ connectionString: process.env.DATABASE_URL });
+        await tables.connect();
+        try {
+            await meanwhile(
+                async ({ ana, ben }) => {
+                    // The same, by hand: nobody reads what a drive holds until it is written.
+                    await tables.query('begin');
+                    await tables.query('lock table workspace_storage in access exclusive mode');
+                    const adds =
+                        'update workspace_storage set used_bytes = used_bytes + $2 where workspace_id = $1';
+                    await tables.query(adds, [ana.workspaceId, String(-GIB)]);
+                    await tables.query(adds, [ben.workspaceId, String(2n * GIB)]);
+                    await tables.query('update drive_room set wanted = null, wanted_at = null');
+                },
+                async () => {
+                    await waited();
+                    await tables.query('commit');
+                },
+            );
+        } finally {
+            await tables.end();
+        }
     });
 });
 

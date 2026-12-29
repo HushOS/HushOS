@@ -32,6 +32,13 @@ export const workspaceStorage = pgTable(
         presentBytes: bigint('present_bytes', { mode: 'bigint' }).default(0n),
         // When both were last compared with the rows (counted.ts).
         countedAt: timestamp('counted_at', { withTimezone: true }),
+        /*
+         * Of a person who left a family: until when its plan gave their files room, and how much, which their earlier
+         * versions go on having (earlier-versions.ts, keepFamilySpace). Here and not with the membership, which goes
+         * before they do. Only the first: not known how much, as for whoever left before this was written down.
+         */
+        familyUntil: timestamp('family_until', { withTimezone: true }),
+        familySpace: bigint('family_space', { mode: 'bigint' }),
         updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
     },
     (table) => [
@@ -41,6 +48,10 @@ export const workspaceStorage = pgTable(
         check(
             'workspace_storage_nonnegative',
             sql`${table.baseQuotaBytes} >= 0 and ${table.usedBytes} >= 0 and ${table.reservedBytes} >= 0`,
+        ),
+        check(
+            'workspace_storage_family_valid',
+            sql`${table.familySpace} is null or (${table.familySpace} > 0 and ${table.familyUntil} is not null)`,
         ),
     ],
 );

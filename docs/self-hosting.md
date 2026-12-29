@@ -2740,8 +2740,8 @@ To roll back to the previous release:
 
 #### Earlier versions make room (`20261229120624_versions_space`)
 
-- Adds the table `drive_room`, two columns to `workspace_storage`, one each to `drive_object_deletions` and `group_memberships`, and a trigger on `drive_nodes` that counts what a drive's files take without their earlier versions. Two more reasons are added to the trigger on `file_versions`.
-- No row is rewritten. `workspace_storage`, `drive_object_deletions` and `group_memberships` are locked, reads included, and writes of `workspaces` and `drive_nodes` wait, until the migration commits. An autovacuum of one of them is ended for it. It takes the locks together or not at all and tries again for 30 seconds. Not had in time, the migration fails with nothing applied. Run it again.
+- Adds the table `drive_room`, four columns to `workspace_storage`, one to `drive_object_deletions`, and a trigger on `drive_nodes` that counts what a drive's files take without their earlier versions. Two more reasons are added to the trigger on `file_versions`.
+- Only the `workspace_storage` rows of people who left a family are rewritten. `workspace_storage` and `drive_object_deletions` are locked, reads included, and writes of `workspaces` and `drive_nodes` wait, until the migration commits. An autovacuum of one of them is ended for it. It takes the locks together or not at all and tries again for 30 seconds. Not had in time, the migration fails with nothing applied. Run it again.
 - The worker then counts each drive once, in the background. Until you turn on [`DRIVE_KEEP_VERSIONS_ENABLED`](#keeping-more-earlier-versions) nothing goes by it.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 

@@ -408,6 +408,8 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
         family_ended: number | null;
         family_had: string | null;
         family_unknown: boolean;
+        left_until: number | null;
+        left_space: string | null;
         now: number;
         keep: VersionTime | null;
         before: VersionTime | null;
@@ -421,7 +423,7 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
                     when w.group_id is not null then family.ended_at is not null and not family.unsure
                     else p.user_id is not null and not coalesce(member.unsure, false) end as known,
                not ${billed} or family.live or own.live or member.live as live,
-               ${ms(sql`greatest(family.ended_at, own.ended_at, member.ended_at)`)} as ended_at,
+               ${ms(sql`greatest(family.ended_at, own.ended_at, member.ended_at, u.family_until)`)} as ended_at,
                (case when ${billed} and w.group_id is not null then family.quota_bytes
                      when ${billed} and member.live then member.quota_bytes
                      else coalesce(u.base_quota_bytes, 0) + own.quota_bytes end)::text as space,
@@ -434,6 +436,7 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
                ${ms(sql`coalesce(member.over_at, case when family.ended_at <= clock.at then family.ended_at end)`)} as family_ended,
                coalesce(member.had, family.had)::text as family_had,
                coalesce(member.had_unknown, family.had is null) as family_unknown,
+               ${ms(sql`u.family_until`)} as left_until, u.family_space::text as left_space,
                s.keep, s.before, ${ms(sql`s.changed_at`)} as changed_at, ${ms(sql`s.plan_gone_at`)} as gone_at,
                exists (select 1 from file_versions v
                        where v.workspace_id = w.id and v.month_kept and v.purged_at is null)
@@ -455,17 +458,13 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
             where e.workspace_id = w.id and e.starts_at <= clock.at
         ) own on true
         left join lateral (
-            select bool_or(m.state = 'active' and f.live) as live,
-                   bool_or(m.state = 'active' and f.unsure) as unsure,
-                   max(f.quota_bytes) filter (where m.state = 'active') as quota_bytes,
-                   max(least(m.left_at, f.ended_at)) filter (where f.ended_at is not null) as ended_at,
-                   max(least(m.left_at, f.ended_at)) filter (where over) as over_at,
-                   max(t.had) filter (where over) as had,
-                   bool_or(t.had is null) filter (where over) as had_unknown
-            from group_memberships m, lateral ${familyPlan(sql`m.group_id`, sql`clock.at`)} f, lateral (
-                select coalesce(least(m.left_at, f.ended_at) <= clock.at and f.ended_at is not null, false) as over,
-                       case when m.left_at is null then f.had else m.left_space end as had) t
-            where m.user_id = p.user_id and m.group_kind = 'family' and m.admitted_at is not null
+            select bool_or(f.live) as live, bool_or(f.unsure) as unsure,
+                   max(f.quota_bytes) as quota_bytes, max(f.ended_at) as ended_at,
+                   max(f.ended_at) filter (where f.ended_at <= clock.at) as over_at,
+                   max(f.had) filter (where f.ended_at <= clock.at) as had,
+                   bool_or(f.had is null) filter (where f.ended_at <= clock.at) as had_unknown
+            from group_memberships m, lateral ${familyPlan(sql`m.group_id`, sql`clock.at`)} f
+            where m.user_id = p.user_id and m.group_kind = 'family' and m.state = 'active'
         ) member on true
         where w.id = any(${uuids(workspaceIds)})`);
     return new Map<string, DrivePlan>(
@@ -492,6 +491,16 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
                                       space: row.family_unknown
                                           ? null
                                           : BigInt(row.family_had ?? 0) || null,
+                                  },
+                              ]),
+                        // Of families they left (keepFamilySpace).
+                        ...(row.left_until === null
+                            ? []
+                            : [
+                                  {
+                                      at: row.left_until,
+                                      space:
+                                          row.left_space === null ? null : BigInt(row.left_space),
                                   },
                               ]),
                     ],
@@ -572,10 +581,24 @@ export async function setVersionTime(tx: Tx, workspaceId: string, keep: VersionT
     return { keep };
 }
 
-/* What a family's plan gives now, or gave as it ended, for whoever is about to leave it. Null where that isn't known. */
-export const familySpaceOf = (groupId: string) => sql<bigint | null>`(
-    select case when not plan.unsure then plan.had end
-    from ${familyPlan(sql`${groupId}::uuid`, sql`clock_timestamp()`)} plan)`;
+/*
+ * What a family's plan gave whoever is leaving it, or is removed, written to their own drive: until when it did, which
+ * is now or when it ended, and how much. Their files go on having that (spaceKept), whatever becomes of the
+ * membership, which a new invitation empties, and of the family. After more than one family the larger, and where one
+ * isn't known, none is. After the family's row, its folders and its pool, as an admission takes the newcomer's.
+ */
+export async function keepFamilySpace(tx: Tx, groupId: string, userId: string) {
+    await tx.execute(sql`
+        update workspace_storage s set
+            family_until = greatest(s.family_until,
+                case when plan.unsure then clock.at else least(clock.at, plan.ended_at) end),
+            family_space = case when not plan.unsure and (s.family_until is null or s.family_space is not null)
+                                 and plan.had > 0 then greatest(s.family_space, plan.had) end
+        from personal_workspaces p, groups family, (select clock_timestamp() as at) clock,
+             lateral ${familyPlan(sql`family.id`, sql`clock.at`)} plan
+        where p.user_id = ${userId} and s.workspace_id = p.workspace_id
+          and family.id = ${groupId} and family.kind = 'family' and (plan.unsure or plan.ended_at is not null)`);
+}
 
 /* A family's own plan as its pool has it now, whichever of its drives is asked about. Null without billing's row. */
 export async function familyPlanNow(tx: Tx, groupId: string) {

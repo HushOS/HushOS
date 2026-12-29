@@ -511,9 +511,6 @@ describe('a family', () => {
         await replacedAt([at('2025-02-20')]);
         await clear();
         await setTestMember({ groupId: family.groupId, userId: owner.userId, state: 'left' });
-        await db.execute(
-            sql`update group_memberships set left_at = now() where left_at is not null`,
-        );
         await setClock(at('2025-07-14'));
         await clear();
         expect((await left()).size).toBe(1);

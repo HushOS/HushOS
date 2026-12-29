@@ -7,7 +7,7 @@ import { Client } from 'pg';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 
 /*
- * The migration locks five tables that requests go on using while a new version of the server is deployed, on a
+ * The migration locks four tables that requests go on using while a new version of the server is deployed, on a
  * database of its own. A request that is between two of them must get its answer, and the migration must end:
  * Postgres ends one of two that wait for each other, and either would be missed.
  */
@@ -58,6 +58,7 @@ afterAll(async () => {
     await scratchDatabase('drop');
 }, 60_000);
 
+let whoLeft: string[] = [];
 /* The migration in a transaction that is undone, so that each test meets the schema from before it. */
 async function migrated() {
     await deploy.query('begin');
@@ -70,8 +71,15 @@ async function migrated() {
             `insert into workspace_storage (workspace_id, base_quota_bytes) values ('${NOW}', 1)`,
         );
         const { rows } = await deploy.query<{ workspace_id: string; present_bytes: string | null }>(
-            'select workspace_id, present_bytes from workspace_storage',
+            'select workspace_id, present_bytes from workspace_storage where workspace_id = any($1)',
+            [[BEFORE, NOW]],
         );
+        const { rows: left } = await deploy.query<{ email: string }>(
+            `select u.email from workspace_storage s join personal_workspaces p using (workspace_id)
+             join users u on u.id = p.user_id where s.family_until is not null and s.family_space is null
+             order by u.email`,
+        );
+        whoLeft = left.map((row) => row.email);
         return Object.fromEntries(rows.map((row) => [row.workspace_id, row.present_bytes]));
     } finally {
         await deploy.query('rollback');
@@ -105,7 +113,6 @@ test.each([
     ['a drive’s space that is read, then a write to the drive', space, drive],
     ['a save: the file, then the drive’s space', files, space],
     ['the space of a family’s drive, then its members', space, family],
-    ['a change to a family: its members, then its folders’ files', family, files],
     ['a deletion: the file, then what is to be deleted at the store', files, deletions],
     ['what is to be deleted, then the drive', deletions, drive],
 ])(
@@ -146,4 +153,54 @@ test('it waits in line for what a vacuum holds, which has Postgres end an autova
         await ending;
         expect(inLine, table).toBe(true);
     }
+}, 60_000);
+
+test('nobody knows what a plan gave those who have left its family, whether they wait again or not', async () => {
+    const [paid, never] = [randomUUID(), randomUUID()];
+    for (const id of [paid, never])
+        await request.query(
+            `insert into groups (id, id_seed, kind, name, creator_user_id, first_ed25519_public_key, first_ml_dsa_public_key,
+                roster_version, roster_digest, group_key_version)
+             values ($1, 'AAAAAAAAAAAAAAAAAAAAAA', 'family', 'F', $1, sha256('a'), decode(repeat('00', 1952), 'hex'), 1, sha256('a'), 1)`,
+            [id],
+        );
+    await request.query(
+        `insert into group_billing_subscriptions (id, group_id, provider, product_id, product_name, status,
+                recurring_interval, units, included_members, quota_bytes, current_period_start, current_period_end)
+         values ('s', $1, 'polar', 'p', 'P', 'canceled', 'month', 1, 1, 1, now(), now())`,
+        [paid],
+    );
+    const member = async (email: string, groupId: string, state: string, what: string) => {
+        const [user, own] = [randomUUID(), randomUUID()];
+        await request.query(
+            `insert into users (id, name, email, normalized_email, email_verified_at) values ($1, 'T', $2, $2, now())`,
+            [user, email],
+        );
+        await request.query(`insert into workspaces (id, owner_kind) values ($1, 'personal')`, [
+            own,
+        ]);
+        await request.query(
+            `insert into personal_workspaces (user_id, workspace_id) values ($1, $2)`,
+            [user, own],
+        );
+        await request.query(
+            `insert into workspace_storage (workspace_id, base_quota_bytes) values ($1, 1)`,
+            [own],
+        );
+        await request.query(
+            `insert into group_memberships (group_id, user_id, state, created_at, accepted_at, admitted_at, left_at)
+             values ($1, $2, $3, now() - interval '9 days', ${what})`,
+            [groupId, user, state],
+        );
+    };
+    const [then, now] = [`now() - interval '9 days'`, 'now()'];
+    await member('active', paid, 'active', `${then}, ${then}, null`);
+    await member('again', paid, 'accepted', `${now}, null, null`);
+    await member('declined', paid, 'removed', `${then}, null, ${now}`);
+    await member('left', paid, 'left', `${then}, ${then}, ${now}`);
+    await member('no plan', never, 'left', `${then}, ${then}, ${now}`);
+    await member('removed', paid, 'removed', `${then}, ${then}, ${now}`);
+    await member('waiting', paid, 'accepted', `${then}, null, null`);
+    await migrated();
+    expect(whoLeft).toEqual(['again', 'left', 'removed']);
 }, 60_000);

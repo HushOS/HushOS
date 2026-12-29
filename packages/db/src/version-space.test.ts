@@ -15,7 +15,14 @@ vi.mock('@hushos/env/billing', async (importOriginal) => ({
     billingEnv: { BILLING_PROVIDER: 'polar' },
 }));
 
-import { closeDatabase, deleteTestAccount, resetDatabase, setTestMember } from '../test/helpers';
+import { deletesAccount } from '../test/accounts';
+import {
+    behindRow,
+    closeDatabase,
+    deleteTestAccount,
+    resetDatabase,
+    setTestMember,
+} from '../test/helpers';
 import {
     ago,
     currentOf,
@@ -48,7 +55,7 @@ import {
 import { getStorageAllowance } from './auth';
 import { db } from './client';
 import * as drive from './drive';
-import { leaveGroup } from './groups';
+import * as groups from './groups';
 import { makeRoom } from './make-room';
 import { driveRoom } from './schema';
 
@@ -56,6 +63,18 @@ import { driveRoom } from './schema';
  * What earlier versions may keep out of a drive: nothing (docs/version-history-design.md 3). Each test has a drive
  * of a few MiB, or a family's of a few GiB, and asks what is let in, what an upload is told, and who owes room for it.
  */
+/* Until so many others wait for a lock. */
+async function waiting(count: number) {
+    for (let tries = 0; tries < 300; tries++) {
+        const { rows } = await db.execute<{ waiting: number }>(sql`
+            select count(*)::int as waiting from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'`);
+        if (rows[0]!.waiting >= count) return;
+        await new Promise((again) => setTimeout(again, 10));
+    }
+    throw new Error('Too few of them waited.');
+}
+
 beforeEach(async () => {
     setting.on = true;
     await resetDatabase();
@@ -360,37 +379,193 @@ describe('after a plan ended', () => {
 });
 
 describe('who left a family', () => {
-    /* Ben, with 7 GiB of earlier versions beside a file of 1 from a family's 10, and 2 GiB of his own since. */
-    async function left() {
-        const { ben, groupId } = await familyWith(10n * GIB);
-        const file = await fileOf(ben, [4n * GIB, 3n * GIB, GIB]);
-        expect(await leaveGroup(groupId, ben.userId)).toEqual({ status: 'left' });
-        await setStorage(ben, { baseQuotaBytes: 2n * GIB });
+    /* Both have 7 GiB of earlier versions beside a file of 1, in their own files, and the family's 10. */
+    async function inFamily() {
+        const { ana, ben, groupId } = await familyWith(20n * GIB);
+        const files = async (who: Place) => ({
+            who,
+            ...(await fileOf(who, [4n * GIB, 3n * GIB, GIB])),
+        });
+        const [anas, bens] = [await files(ana), await files(ben)];
         const until = new Date(Date.now() + 100 * DAY);
-        // Those who are still in it need less, and pay for less.
-        await familyPays(groupId, { until, quotaBytes: 2n * GIB });
-        return { ben, groupId, ...file };
+        await familyPays(groupId, { until, quotaBytes: 10n * GIB });
+        return { anas, bens, groupId, until };
     }
-    test('has what its plan gave on that day, whatever it gives now', async () => {
-        const { ben, item, earlier } = await left();
-        expect(await told(add(ben, GIB))).toBe('done');
+    type Theirs = Awaited<ReturnType<typeof inFamily>>['bens'];
+    const leave = async (groupId: string, { who }: Theirs) =>
+        expect((await groups.leaveGroup(groupId, who.userId)).status).toMatch(/^(left|dissolved)$/);
+    /* On their own 2 GiB again, nothing of theirs goes below the 10 the plan gave, and what is above does. */
+    async function hasTen({ who, item, earlier }: Theirs) {
+        await setStorage(who, { baseQuotaBytes: 2n * GIB });
+        expect(await told(add(who, GIB))).toBe('done');
+        await dueAgain();
         await makeRoom(60_000);
         expect(await thereIs(item)).toEqual(earlier);
-        // And no more than that: 12 of 10.
-        await setStorage(ben, { baseQuotaBytes: 9n * GIB });
-        expect(await told(add(ben, 3n * GIB))).toBe('done');
+        await setStorage(who, { baseQuotaBytes: 9n * GIB });
+        expect(await told(add(who, 3n * GIB))).toBe('done');
         await makeRoom(60_000);
         expect(await thereIs(item)).toEqual(earlier.slice(1));
-    });
-    test('loses nothing for space where nobody wrote that down', async () => {
-        const { ben, item, earlier } = await left();
-        // Of another family that they left, though it is known of this one.
-        const other = await familyWith(GIB);
-        await setTestMember({ groupId: other.groupId, userId: ben.userId, state: 'left' });
-        expect(await told(add(ben, GIB))).toBe('over-quota');
-        await db.insert(driveRoom).values({ workspaceId: ben.workspaceId, keepTo: GIB });
-        expect(await makeRoom(60_000)).toMatchObject({ looked: 1, purged: 0 });
+    }
+    /* Whatever they are over, nothing goes. */
+    async function losesNothing({ who, item, earlier }: Theirs) {
+        await setStorage(who, { baseQuotaBytes: 2n * GIB });
+        await db.insert(driveRoom).values({ workspaceId: who.workspaceId, keepTo: GIB });
+        expect(await makeRoom(60_000)).toMatchObject({ looked: 1, purged: 0, failed: 0 });
         expect(await thereIs(item)).toEqual(earlier);
+    }
+    /* A new invitation, which empties what the membership says of the last time. */
+    async function accepts(groupId: string, { userId }: Place, inviter: string) {
+        const [{ email }] = (
+            await db.execute<{ email: string }>(
+                sql`select normalized_email as email from users where id = ${userId}`,
+            )
+        ).rows as [{ email: string }];
+        const tokenHash = randomBytes(32);
+        const invited = await groups.createInvitation({
+            groupId,
+            email,
+            normalizedEmail: email,
+            tokenHash,
+            roles: [],
+            invitedBy: inviter,
+            expiresAt: new Date(Date.now() + DAY),
+        });
+        expect(invited.status).toBe('created');
+        expect(await groups.acceptInvitation({ tokenHash, userId })).toMatchObject({
+            status: 'accepted',
+        });
+    }
+
+    test('has what its plan gave on that day, whatever it gives now', async () => {
+        const { bens, groupId, until } = await inFamily();
+        await leave(groupId, bens);
+        // Those who are still in it need less, and pay for less.
+        await familyPays(groupId, { until, quotaBytes: 2n * GIB });
+        await hasTen(bens);
+    });
+    test('has it as they wait to be let in again, and once they are turned down', async () => {
+        const { anas, bens, groupId } = await inFamily();
+        await leave(groupId, bens);
+        await accepts(groupId, bens.who, anas.who.userId);
+        await setStorage(bens.who, { baseQuotaBytes: 2n * GIB });
+        await db.insert(driveRoom).values({ workspaceId: bens.who.workspaceId, keepTo: GIB });
+        await makeRoom(60_000);
+        expect(await thereIs(bens.item)).toEqual(bens.earlier);
+        const turned = { groupId, holderUserId: anas.who.userId, userId: bens.who.userId };
+        expect(await groups.declinePending(turned)).toEqual({ status: 'declined' });
+        await hasTen(bens);
+    });
+    test('has it once the family is deleted for good, and so has who left it last, its plan over by then', async () => {
+        const { anas, bens, groupId } = await inFamily();
+        await leave(groupId, bens);
+        await familyPays(groupId, null);
+        await leave(groupId, anas);
+        await db.execute(sql`delete from workspaces where group_id = ${groupId}`);
+        expect(await groups.purgeDissolvedFamilies(0)).toMatchObject({ families: 1 });
+        await hasTen(bens);
+        await hasTen(anas);
+    });
+    test.each([
+        ['the larger first', 10n, 1n],
+        ['the smaller first', 1n, 10n],
+    ])('has the larger of two families’ one after the other, %s', async (_, first, second) => {
+        const { bens, groupId, until } = await inFamily();
+        await familyPays(groupId, { until, quotaBytes: first * GIB });
+        await leave(groupId, bens);
+        const other = await familyWith(second * GIB);
+        await setTestMember({
+            groupId: other.groupId,
+            userId: bens.who.userId,
+            state: 'active',
+        });
+        await leave(other.groupId, bens);
+        await hasTen(bens);
+    });
+    test('has it for as long as they would have in the family, once they have a plan of their own', async () => {
+        const { bens, groupId, until } = await inFamily();
+        await familyPays(groupId, null);
+        // Over for 40 days, and beside another plan it counts for 30.
+        for (const [table, at] of [
+            ['group_storage', 'expires_at'],
+            ['group_billing_subscriptions', 'ended_at'],
+            ['group_billing_subscriptions', 'served_until'],
+        ])
+            await db.execute(
+                sql`update ${sql.identifier(table!)} set ${sql.identifier(at!)} = now() - interval '40 days'`,
+            );
+        await personPays(bens.who.userId, { until, quotaBytes: 4n * GIB });
+        await leave(groupId, bens);
+        await db.insert(driveRoom).values({ workspaceId: bens.who.workspaceId, keepTo: GIB });
+        expect(await makeRoom(60_000)).toMatchObject({ purged: 1 });
+        expect(await thereIs(bens.item)).toEqual(bens.earlier.slice(1));
+    });
+    test('has nothing of a company they left, whose plan was never for their own files', async () => {
+        const { bens, groupId } = await inFamily();
+        await db.execute(sql`
+            with company as (update groups set kind = 'org' where id = ${groupId})
+            update group_memberships set group_kind = 'org' where group_id = ${groupId}`);
+        await leave(groupId, bens);
+        expect(await storageOf(bens.who.workspaceId)).toMatchObject({
+            familyUntil: null,
+            familySpace: null,
+        });
+    });
+    test('loses nothing for space where what a plan gave isn’t known, also after a family where it is', async () => {
+        const { anas, bens, groupId, until } = await inFamily();
+        // Known, it would be less than either has.
+        await familyPays(groupId, { until, quotaBytes: 2n * GIB });
+        // As the migration has it of whoever left before this was written down.
+        await setStorage(bens.who, { familyUntil: new Date(Date.now() - 60 * DAY) });
+        await leave(groupId, bens);
+        await losesNothing(bens);
+        await db.delete(driveRoom);
+        // Billing can't read the plan it has now.
+        await familyPays(groupId, null);
+        await db.execute(
+            sql`update group_billing_subscriptions set product_unread = true, ended_at = null where group_id = ${groupId}`,
+        );
+        await leave(groupId, anas);
+        await losesNothing(anas);
+    });
+    test('is held up by no upload to their own files, and holds up none', async () => {
+        const { bens, groupId } = await inFamily();
+        const { who } = bens;
+        await setStorage(who, { baseQuotaBytes: 40n * GIB });
+        const open = await who.upload({ into: who.base, size: MIB });
+        let left!: ReturnType<typeof groups.leaveGroup>;
+        let uploads!: Promise<string[]>;
+        const space = {
+            text: 'select 1 from workspace_storage where workspace_id = $1 for update',
+            values: [who.workspaceId],
+        };
+        await behindRow(
+            space,
+            () => (left = groups.leaveGroup(groupId, who.userId)),
+            async () => {
+                // One that has the drive and waits for its space, and one that waits for the drive or the pool.
+                uploads = Promise.all([told(open.finish()), told(add(who, MIB))]);
+                await waiting(3);
+            },
+        );
+        expect(await left).toEqual({ status: 'left' });
+        expect(await uploads).toEqual(['done', 'done']);
+        expect(await drive.auditUsage()).toEqual([]);
+    });
+    test('by deleting their account waits for their drive with none of its space held', async () => {
+        const { bens } = await inFamily();
+        const { workspaceId, userId } = bens.who;
+        let deleted!: Promise<unknown>;
+        // As an upload does: the drive first, and then its space.
+        const upload = db.transaction(async (tx) => {
+            await drive.lockWorkspace(tx, workspaceId);
+            deleted = deletesAccount(userId);
+            deleted.catch(() => {});
+            await waited();
+            await tx.execute(
+                sql`update workspace_storage set reserved_bytes = reserved_bytes where workspace_id = ${workspaceId}`,
+            );
+        });
+        expect([await told(upload), await deleted]).toEqual(['done', true]);
     });
 });
 
