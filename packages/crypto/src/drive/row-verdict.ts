@@ -1,0 +1,75 @@
+import { CryptoError } from '../primitives/errors';
+import { copyOf } from '../primitives/keys';
+import { proofCopy, sameWriter, type BatchProof } from '../primitives/signature-batch';
+import type { Integrity } from '../primitives/signatures';
+import { SIZES } from '../primitives/sizes';
+import { SIGNED_CONTENT_SUITE } from './content-v4';
+import { readRecordSignature, rowWriter } from './record-signature';
+import {
+    wholeIntegrity,
+    type SignedRecord,
+    type SignedVerdict,
+    type TrustedWriter,
+} from './signed-records';
+
+/*
+ * What a page is told of who wrote a record: the verdicts of version 1, and `newer-app` for one signed in a way
+ * that came after this app. `by-link` and `rekeyed` (SignedVerdict) stay here: they are no answer to who wrote it.
+ */
+export type RowVerdict = Integrity | 'newer-app';
+
+/*
+ * Whether a row's signature, as it is served, is more than version 1's, which is Ed25519 alone. One cut short is
+ * no longer than that, and is read as version 1, where it can't hold.
+ */
+export const isLonger = (signature: Uint8Array) => signature.length > SIZES.writerSignature[1];
+
+/*
+ * Who wrote a row signed in version 2, by both halves. `known`: what this person trusts for the account the row
+ * names, null for nobody they know. `writer` null: they know the account, and its pair of keys isn't here.
+ *
+ * What can't be told is `unchecked`, and accuses nobody: a half that isn't here (`proof` null), and a pair that
+ * isn't, since the account may have changed its keys and this device not heard of it. A record locked again is
+ * too: its signer's word is for the locking, and who wrote it is keptIntegrity's to say.
+ */
+export async function versionTwoIntegrity(
+    row: {
+        signed: SignedRecord;
+        signerId: string | null;
+        /* As the row has it (record-signature.ts). */
+        signature: Uint8Array;
+        proof: BatchProof | null;
+    },
+    known: { writer: TrustedWriter | null } | null,
+): Promise<RowVerdict> {
+    const { signed, signerId } = row;
+    const [signature, proof] = [copyOf(row.signature), row.proof && proofCopy(row.proof)];
+    try {
+        const by = readRecordSignature(signature);
+        if (by.is === 'v1') throw new CryptoError('Invalid signature.');
+        // A file in suite 4 says what its bytes are, and no row brings that yet.
+        if (
+            by.is === 'newer' ||
+            (signed.record === 'version' && signed.statement.contentSuite >= SIGNED_CONTENT_SUITE)
+        )
+            return 'newer-app';
+        if (by.form === 'rekeyed') return 'unchecked';
+        const writer = rowWriter(by, signerId);
+        // Nobody serves a link's keys, so its word can't be told from anybody else's.
+        if (!writer || writer.kind === 'link' || !known) return 'unknown-signer';
+        const trusted = known.writer;
+        if (
+            !trusted ||
+            ![trusted.current, ...trusted.retired].some((keys) => sameWriter(writer, keys.writer))
+        )
+            return 'unchecked';
+        return told(
+            await wholeIntegrity(signed, { form: by.form, writer }, by.signature, proof, trusted),
+        );
+    } catch (error) {
+        if (!(error instanceof CryptoError)) return 'unchecked';
+        return known ? 'bad-signature' : 'unknown-signer';
+    }
+}
+const told = (verdict: SignedVerdict): RowVerdict =>
+    verdict === 'rekeyed' || verdict === 'by-link' ? 'unchecked' : verdict;

@@ -224,11 +224,15 @@ function workerChannel(createWorker: () => Worker): CryptoTransport {
 /*
  * A verdict as the Integrity contract has them, and nothing else, but `unchecked`: from a helper
  * that is a check that could not run there (a digest or a signature check that threw), which the
- * keyed worker may well run, so the share is asked of it instead.
+ * keyed worker may well run, so the share is asked of it instead. Nor `newer-app`: a helper is
+ * handed version 1 signatures alone, and none of those came after this app.
  */
 const VERDICTS: ReadonlySet<unknown> = new Set(
-    INTEGRITIES.filter((verdict) => verdict !== 'unchecked'),
+    INTEGRITIES.filter((verdict) => verdict !== 'unchecked' && verdict !== 'newer-app'),
 );
+/* The base64url length of a version 1 signature: one of version 2 has a head, and is longer. */
+const VERSION_ONE = 86;
+const isPlain = (signature: string | null) => !signature || signature.length <= VERSION_ONE;
 /*
  * Whether a helper's answer holds a verdict the contract knows for every record and version it was
  * asked about, at the same place and nowhere else. Read from what was asked, so a missing or empty
@@ -263,7 +267,8 @@ function answersFor(
  * few more that only check signatures. A listing's or a catalogue batch's driveVerify is mostly
  * Ed25519 checks over public records (about nine tenths of a batch's time in the worker; opening
  * the rows is the rest), and none of it needs a key except a re-keyed record's, which stays with
- * the worker that has its node key. Before a helper is told anything, the keyed worker runs every
+ * the worker that has its node key. So does a row signed in version 2, whose writer's keys that
+ * worker works out. Before a helper is told anything, the keyed worker runs every
  * check driveVerify makes before the signatures (driveOwnSigner: a family folder is refused there,
  * which a helper's empty ledger can't tell). A helper that errs, stops answering, or answers with
  * anything but verdicts for exactly what it was asked is dropped, and what it had is checked by
@@ -390,7 +395,9 @@ export function createBrowserCryptoTransport(
         const plain: number[] = [];
         const rekeyed: number[] = [];
         input.nodes.forEach((node, index) =>
-            (node.metadataRekey || node.versions?.some((version) => version.rekey)
+            (node.metadataRekey ||
+            !isPlain(node.metadataSignature) ||
+            node.versions?.some((version) => version.rekey || !isPlain(version.signature))
                 ? rekeyed
                 : plain
             ).push(index),
@@ -429,7 +436,11 @@ export function createBrowserCryptoTransport(
             // with nothing run in the keyed worker in between.
             self = await primary.request(
                 'driveOwnSigner',
-                { workspaceId: input.workspaceId, signers: input.signers },
+                {
+                    workspaceId: input.workspaceId,
+                    signers: input.signers,
+                    ...(input.writers ? { writers: input.writers } : {}),
+                },
                 { idleTimeoutMs: options.idleTimeoutMs },
             );
         } catch {

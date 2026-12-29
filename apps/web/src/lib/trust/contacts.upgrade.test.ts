@@ -277,7 +277,16 @@ describe('a contact who upgraded', () => {
         expect((await trustedSigners(ME))[MAYA]).toEqual({
             current: before.signingPublicKey,
             retired: [],
+            // What she signs from now on is held to the larger keys.
+            pin: {
+                keyVersion: contact.keyVersion,
+                encryptionPublicKey: contact.encryptionPublicKey,
+                signingPublicKey: before.signingPublicKey,
+                mlDsaPublicKeyHash: now.mlDsaPublicKeyHash,
+                replacedKeys: now.replacedKeys,
+            },
         });
+        expect(now.replacedKeys).toMatchObject([{ keyVersion: before.keyVersion }]);
         // Nobody's links were asked for, so the server learned nothing of who is pinned here.
         expect(auth.contactSuccession).not.toHaveBeenCalled();
         expect(await lookupContact(query, ME, MAYA_EMAIL)).toMatchObject({

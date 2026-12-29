@@ -26,9 +26,10 @@ export type { Integrity, SignatureForm };
  * `key-conflict`, the writer's keys are not the ones this person checked and
  * no signed chain joins them, worse than Unverified; `former-member`, a valid
  * signature by someone the member list marks as having left, drawn as
- * Unverified.
+ * Unverified. `newer-app`: signed in a way that came after this app, so
+ * nobody is blamed and it reads as a check that could not run.
  */
-export type RecordIntegrity = GroupIntegrity;
+export type RecordIntegrity = GroupIntegrity | 'newer-app';
 
 /*
  * A verdict on the person a share would be sealed to (their account changed, they're not in Contacts, they can't be
@@ -217,6 +218,8 @@ export function replacementUnseen(pin: Pin) {
  * verified pin) or `seen` (a first-seen pin, marked `seen`), and the earlier
  * ones it followed a chain from, which only say `retired-key`. A pin from
  * before post-quantum identities, or a malformed one, vouches for nothing.
+ * `pin`: what it says of the keys' versions and ML-DSA keys, for what they
+ * sign in version 2.
  */
 export type { DriveSigners };
 export async function signersFromPins(contacts: Record<string, Pin>): Promise<DriveSigners> {
@@ -228,6 +231,13 @@ export async function signersFromPins(contacts: Record<string, Pin>): Promise<Dr
             current: pin.signingPublicKey,
             retired: [...(pin.previousSigningKeys ?? [])],
             ...(trust === 'seen' ? { seen: true } : {}),
+            pin: {
+                keyVersion: pin.keyVersion ?? null,
+                encryptionPublicKey: pin.encryptionPublicKey,
+                signingPublicKey: pin.signingPublicKey,
+                mlDsaPublicKeyHash: pin.mlDsaPublicKeyHash ?? null,
+                replacedKeys: pin.replacedKeys ?? [],
+            },
         };
     }
     return signers;
@@ -484,6 +494,7 @@ const INFO_ONLY: RecordIntegrity[] = [
     'retired-key',
     'unknown-signer',
     'unchecked',
+    'newer-app',
     'former-member',
     'resealed',
 ];
@@ -501,6 +512,8 @@ export function recordIssues(
     note?: RekeyNote | null,
 ): IntegrityIssue[] {
     const issues: IntegrityIssue[] = [];
+    // Said by itself, and of nobody, whatever else is known of the record.
+    if (integrity === 'newer-app') return [{ record, integrity, signer: null }];
     if (note) {
         const rekeyer = note.integrity;
         // A re-key cause names someone only when their own verified signature covers what failed:
@@ -589,6 +602,7 @@ export function sortIssues(issues: IntegrityIssue[]): IntegrityIssue[] {
         unsigned: 5,
         resealed: 6,
         unchecked: 7,
+        'newer-app': 8,
     };
     const of = (issue: IntegrityIssue) =>
         issue.rekey?.cause === 'unattested' ? rank.resealed : rank[issue.integrity];

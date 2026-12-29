@@ -68,6 +68,22 @@ async function pin(overrides: Partial<Pin> = {}): Promise<Pin> {
     };
     return { ...base, ...overrides };
 }
+/* Whom these pins vouch for, and by which keys; what else goes with them is `saidOf`'s. */
+const keysOf = async (contacts: Record<string, Pin>) =>
+    Object.fromEntries(
+        Object.entries(await signersFromPins(contacts)).map(([id, keys]) => [
+            id,
+            { ...keys, pin: undefined },
+        ]),
+    );
+/* What of a pin goes to the worker for version 2 signatures: whose keys, under which version. */
+const saidOf = ({ encryptionPublicKey, signingPublicKey, mlDsaPublicKeyHash }: Pin) => ({
+    keyVersion: 1,
+    encryptionPublicKey,
+    signingPublicKey,
+    mlDsaPublicKeyHash,
+    replacedKeys: [],
+});
 /* A pin made before the release: the version 2 fingerprint over X25519 and Ed25519 alone. */
 async function versionTwoPin(): Promise<Pin> {
     const prefix = new TextEncoder().encode('hushos/identity/fingerprint/v2');
@@ -96,7 +112,7 @@ const served = (overrides: Partial<Parameters<typeof comparePin>[1]> = {}) => ({
 describe('signers', () => {
     test('a verified pin vouches for its current key; the keys it followed from are only retired', async () => {
         const followed = await pin({ previousSigningKeys: [key(6), key(7)] });
-        expect(await signersFromPins({ maya: followed })).toEqual({
+        expect(await keysOf({ maya: followed })).toEqual({
             maya: { current: key(2), retired: [key(6), key(7)] },
         });
     });
@@ -207,7 +223,7 @@ describe('a pin after a succession', () => {
             'changed',
         );
         // Records signed before the succession read as a retired key, never as verified.
-        expect(await signersFromPins({ maya: after })).toEqual({
+        expect(await keysOf({ maya: after })).toEqual({
             maya: { current: key(4), retired: [key(2)] },
         });
         // A share opens only against the current keys: the pinned Ed25519 key, and the served
@@ -313,8 +329,8 @@ describe('a first-seen pin', () => {
                 old: { ...(await versionTwoPin()), userId: 'old' },
             }),
         ).toEqual({
-            maya: { current: key(2), retired: [] },
-            sam: { current: key(2), retired: [key(7)], seen: true },
+            maya: { current: key(2), retired: [], pin: saidOf(await pin()) },
+            sam: { current: key(2), retired: [key(7)], seen: true, pin: saidOf(sam) },
         });
     });
 
@@ -440,6 +456,16 @@ describe('what an item shows', () => {
                     integrity: { metadata: integrity, version: null },
                 }),
             ).toEqual([{ record: 'metadata', integrity, signer: maya }]);
+        // Signed in a way this app doesn't know: said of nobody, a re-key beside it or not.
+        const note = { writer: maya, by: sam, integrity: 'unchecked', bound: null } as const;
+        for (const rekeyed of [undefined, { metadata: note, version: null }])
+            expect(
+                integrityIssues({
+                    metadataSigner: maya,
+                    currentVersion: null,
+                    integrity: { metadata: 'newer-app', version: null, rekeyed },
+                }),
+            ).toEqual([{ record: 'metadata', integrity: 'newer-app', signer: null }]);
         // A bad signature outranks a check that did not run, so a server cannot hide one behind it.
         expect(
             integrityIssues({
@@ -568,7 +594,7 @@ describe('keys a followed chain retires', () => {
             true,
         );
         expect(after.previousSigningKeys).toEqual([key(7), key(2), key(4)]);
-        expect(await signersFromPins({ maya: after })).toEqual({
+        expect(await keysOf({ maya: after })).toEqual({
             maya: { current: key(6), retired: [key(7), key(2), key(4)] },
         });
         // A chain that returns to a key it passed through leaves that key current, never
@@ -628,7 +654,7 @@ describe('a pin after an upgrade', () => {
         // Shares sealed to the smaller keys are owed the larger ones.
         expect(after.resealShares).toBe(true);
         // What she signed before is still under the key she signs with now, never an earlier one.
-        expect(await signersFromPins({ maya: after })).toEqual({
+        expect(await keysOf({ maya: after })).toEqual({
             maya: { current: key(2), retired: [] },
         });
         // The version and the ML-DSA key did change, and each keeps its own.

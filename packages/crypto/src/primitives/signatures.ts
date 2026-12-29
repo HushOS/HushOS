@@ -12,6 +12,7 @@ import {
     wrapOriginKey,
     type OriginKeyContext,
 } from '../drive/drive';
+import { sameBytes } from './canonical';
 import { CryptoError } from './errors';
 import { copyOf, decode, encode } from './keys';
 import { KEM_PUBLIC_KEY_BYTES, ML_DSA_PUBLIC_KEY_BYTES, mlDsaSign, mlDsaVerify } from './pq';
@@ -87,12 +88,21 @@ export type SignatureForm = 'ordinary' | 'saved' | 'resealed';
  * alone can make a record `verified` (or `saved-from-link`, `resealed`), and the ones it held
  * before, which can only make it `retired-key`. `seen`: the keys are a
  * first-seen pin's, which nobody checked, so a record that would verify under
- * them reads `seen` instead.
+ * them reads `seen` instead. `onlyVersion2`: those of them that belong to a
+ * version 3 identity and to none before it (onlyVersion2 in
+ * trust/writer-keys.ts). They never signed version 1, so nothing here holds
+ * under them.
  */
 export type TrustedSigner = {
     current: Uint8Array;
     retired: readonly Uint8Array[];
     seen?: boolean;
+    onlyVersion2?: readonly Uint8Array[];
+};
+/* The same without the keys that never signed version 1: `current` null where it is one. */
+const inVersionOne = ({ current, retired, onlyVersion2 = [] }: TrustedSigner) => {
+    const may = (key: Uint8Array) => !onlyVersion2.some((never) => sameBytes(never, key));
+    return { current: may(current) ? current : null, retired: retired.filter(may) };
 };
 
 export type MetadataStatement = {
@@ -641,12 +651,14 @@ export async function integrityOf(
         return 'unchecked';
     }
     try {
-        if (await verifyStatement(forms.ordinary, signature, trusted.current))
-            return trusted.seen ? 'seen' : 'verified';
-        if (await verifyStatement(forms.saved, signature, trusted.current))
-            return 'saved-from-link';
-        if (await verifyStatement(forms.resealed, signature, trusted.current)) return 'resealed';
-        for (const key of trusted.retired)
+        const { current, retired } = inVersionOne(trusted);
+        if (current) {
+            if (await verifyStatement(forms.ordinary, signature, current))
+                return trusted.seen ? 'seen' : 'verified';
+            if (await verifyStatement(forms.saved, signature, current)) return 'saved-from-link';
+            if (await verifyStatement(forms.resealed, signature, current)) return 'resealed';
+        }
+        for (const key of retired)
             for (const statement of [forms.ordinary, forms.saved, forms.resealed])
                 if (await verifyStatement(statement, signature, key)) return 'retired-key';
         return 'bad-signature';
@@ -922,6 +934,7 @@ export async function rekeyerIntegrityOf(
         current: copyOf(known.current),
         retired: known.retired.map(copyOf),
         seen: known.seen,
+        onlyVersion2: known.onlyVersion2?.map(copyOf),
     };
     let bytes: Uint8Array;
     try {
@@ -931,9 +944,10 @@ export async function rekeyerIntegrityOf(
         return 'unchecked';
     }
     try {
-        if (await verifyStatement(bytes, signature, trusted.current))
+        const { current, retired } = inVersionOne(trusted);
+        if (current && (await verifyStatement(bytes, signature, current)))
             return trusted.seen ? 'seen' : 'verified';
-        for (const key of trusted.retired)
+        for (const key of retired)
             if (await verifyStatement(bytes, signature, key)) return 'retired-key';
         return 'bad-signature';
     } catch {

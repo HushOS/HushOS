@@ -145,7 +145,7 @@ export function changedByLabel(issue: IntegrityIssue) {
 export function changedByWords(issue: IntegrityIssue, names: SignerNames) {
     if (issue.rekey && !(issue.rekey.cause === 'mismatch' && issue.rekey.rekeyer === 'verified'))
         return 'Not confirmed';
-    if (issue.integrity === 'unchecked') return 'Not checked';
+    if (COULDNT.includes(issue.integrity)) return 'Not checked';
     const named = nameSigner(issue.signer, names);
     if (issue.integrity === 'former-member') {
         const who = memberWords(named, 'someone you haven’t checked');
@@ -229,6 +229,10 @@ function rekeyLine(
 const CANT_TELL = 'HushOS can’t tell who wrote this.';
 const CANT_TELL_VERSION = 'HushOS can’t tell who added this version.';
 export const COULDNT_CHECK = 'HushOS couldn’t check this right now.';
+/* Signed in a way that came after the app this page runs: a reload brings the one that knows it. */
+export const NEWER_APP = 'Reload the page to see who changed this.';
+/* The verdicts that say nothing of a record or its writer. */
+const COULDNT: readonly IntegrityIssue['integrity'][] = ['unchecked', 'newer-app'];
 
 function line(issue: IntegrityIssue, names: SignerNames): IssueLine {
     const { signer, record, integrity } = issue;
@@ -261,6 +265,8 @@ function line(issue: IntegrityIssue, names: SignerNames): IssueLine {
         }
         case 'unchecked':
             return { text: COULDNT_CHECK, action: { kind: 'retry' } };
+        case 'newer-app':
+            return { text: NEWER_APP, action: null };
         case 'unsigned':
             return { text: plain, action: null };
         case 'unknown-signer':
@@ -342,7 +348,7 @@ export function issueLines(issues: IntegrityIssue[], names: SignerNames): IssueL
         !b.rekey &&
         a.integrity === b.integrity &&
         a.integrity !== 'bad-signature' &&
-        (a.integrity === 'unchecked' || sameSigner)
+        (COULDNT.includes(a.integrity) || sameSigner)
     )
         return [line(a.record === 'metadata' ? a : b, names)];
     return issues.map((issue) => line(issue, names));
@@ -350,7 +356,7 @@ export function issueLines(issues: IntegrityIssue[], names: SignerNames): IssueL
 
 /* What the mark says on its face: Couldn't check when nothing could be, else Unverified. */
 export function markLabel(issues: IntegrityIssue[]) {
-    if (issues.length > 0 && issues.every((issue) => issue.integrity === 'unchecked'))
+    if (issues.length > 0 && issues.every((issue) => COULDNT.includes(issue.integrity)))
         return 'Couldn’t check';
     // Keys that look different are said calmly in the mark's own words (6.12), under the same
     // label as anything else that can't be confirmed.
@@ -771,6 +777,7 @@ export function rekeyTechnical(note: RekeyNote) {
         'bad-signature': 'key change signature doesn’t hold',
         unsigned: 'key change not signed',
         unchecked: 'key change not checked',
+        'newer-app': 'key change not checked',
     };
     return `${contents} · ${signature[note.integrity]}`;
 }

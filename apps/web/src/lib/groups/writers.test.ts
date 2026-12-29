@@ -92,7 +92,17 @@ describe('family folder writers', () => {
             trustedVia: null,
         });
         // The personal keys go too, for records the member list does not speak for.
-        expect(sam!.personal).toEqual({ current: pin.signingPublicKey, retired: [] });
+        expect(sam!.personal).toEqual({
+            current: pin.signingPublicKey,
+            retired: [],
+            pin: {
+                keyVersion: pin.keyVersion ?? null,
+                encryptionPublicKey: pin.encryptionPublicKey,
+                signingPublicKey: pin.signingPublicKey,
+                mlDsaPublicKeyHash: pin.mlDsaPublicKeyHash,
+                replacedKeys: [],
+            },
+        });
     });
 
     test('a server serving a member’s id in other letters never loses the pin that would raise a key conflict', async () => {
@@ -204,7 +214,17 @@ describe('family folder writers', () => {
         // Only a member the server answered for is gone: someone outside the family, or one it left out, isn't.
         expect(other.gone).toBeFalsy();
         expect(other.pinned!.trustedVia).toBeNull();
-        expect(other.personal).toEqual({ current: outsider.signingPublicKey, retired: [] });
+        expect(other.personal).toEqual({
+            current: outsider.signingPublicKey,
+            retired: [],
+            pin: {
+                keyVersion: outsider.keyVersion ?? null,
+                encryptionPublicKey: outsider.encryptionPublicKey,
+                signingPublicKey: outsider.signingPublicKey,
+                mlDsaPublicKeyHash: outsider.mlDsaPublicKeyHash,
+                replacedKeys: [],
+            },
+        });
         // Route 6 down: no member is served, so none of their keys can be vouched for or retired.
         const { writers: down, loaded: answered } = await groupWriters(context([], true), GROUP, {
             [SAM]: await v3Pin(SAM),

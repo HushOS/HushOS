@@ -46,7 +46,8 @@ import {
     listedVersion,
     signHistoryList,
 } from './drive/history';
-import { halfId } from './drive/record-signature';
+import { halfId, packRecordSignature } from './drive/record-signature';
+import { versionTwoIntegrity } from './drive/row-verdict';
 import {
     keptIntegrity,
     mixedIntegrity,
@@ -107,6 +108,9 @@ import {
     withSigningKeys,
 } from './primitives/signatures';
 import { signHybridV3, verifyHybridV3 } from './primitives/signatures-v3';
+import { createIdentityV3, publicIdentityV3, replaceIdentityV3 } from './account/identity-v3';
+import { pinKeysOfServed } from './trust/pins';
+import { pairsOf } from './trust/writer-keys';
 
 /*
  * What an async function was asked is what it was handed when it was called. Whoever calls may use its
@@ -268,14 +272,14 @@ const listWith = async (entries: Awaited<ReturnType<typeof onList>>[]) =>
     writeFamilyShares({ ...writer(), current: null, entries });
 
 /* One of the shared cases with every half there and good. */
-const record = () => {
+const record = (name = 'a file, both halves good') => {
     const {
         signed,
         as,
         signature,
         proof,
         trusted: by,
-    } = cases.records.find((one) => one.name === 'a file, both halves good')!;
+    } = cases.records.find((one) => one.name === name)!;
     return [recordOf(signed), asOf(as), bytes(signature), proofOf(proof), trusted(by)] as const;
 };
 const kept = (name: string) => keptOf(cases.kept.find((one) => one.name === name)!);
@@ -352,6 +356,48 @@ const TABLE: Record<string, Record<string, Asked>> = {
     },
     'drive/record-signature': {
         halfId: () => ask(halfId, [new Uint8Array(64).fill(7)], encode),
+    },
+    'drive/row-verdict': {
+        versionTwoIntegrity: () => {
+            const [signed, { form, writer: by }, signature, proof, trusted] =
+                record('both halves good');
+            if (by.kind !== 'account' || form === 'rekeyed') throw new Error('Not this case.');
+            const packed = packRecordSignature({
+                form,
+                writer: by.kind,
+                version: by.keyVersion,
+                linkId: null,
+                originVersion: null,
+                held: false,
+                signature: signature!,
+            });
+            return ask(
+                versionTwoIntegrity,
+                [{ signed, signerId: by.userId, signature: packed, proof }, { writer: trusted }],
+                (verdict) => verdict === 'verified',
+            );
+        },
+    },
+    'trust/writer-keys': {
+        pairsOf: async () => {
+            const [root, userId] = [random(32), uuid(6)];
+            const old = await createIdentityV3(root, userId);
+            const { identity, link: next } = await replaceIdentityV3(root, userId, old);
+            const now = publicIdentityV3(identity);
+            await ask(
+                pairsOf,
+                [
+                    userId,
+                    { ...(await pinKeysOfServed(now, 'verified')), replacedKeys: [] },
+                    {
+                        id: userId,
+                        mlDsaPublicKey: now.mlDsaPublicKey,
+                        links: [{ kind: 'replacement', ...next }],
+                    },
+                ],
+                ({ current, retired }) => current && retired.length === 1,
+            );
+        },
     },
     'drive/signed-records': {
         recordStatement: async () => {

@@ -304,7 +304,7 @@ function IssuesMark({
                     )}
                 >
                     {variant === 'icon' ? (
-                        worst === 'unchecked' ? (
+                        worst === 'unchecked' || worst === 'newer-app' ? (
                             <ShieldQuestionIcon aria-hidden="true" className="size-4" />
                         ) : (
                             <ShieldAlertIcon aria-hidden="true" className="size-4" />
