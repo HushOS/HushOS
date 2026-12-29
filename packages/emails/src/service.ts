@@ -10,6 +10,7 @@ import { groupInvitation } from './rendered/group-invitation';
 import { securityNotice } from './rendered/security-notice';
 import { shareNotice } from './rendered/share-notice';
 import { verifyEmail } from './rendered/verify-email';
+import { versionsGoing } from './rendered/versions-going';
 
 type EmailMessage = { to: string; subject: string; html: string; text: string };
 type EmailAdapter = { send: (message: EmailMessage) => Promise<void> };
@@ -356,6 +357,34 @@ export async function sendFamilyPlanEnding(
     input: { endsOn: string; appUrl: string; reason?: 'dissolved' | 'payer-left' },
 ) {
     await deliver(composeFamilyPlanEnding(to, input));
+}
+
+/*
+ * Older versions of files that go once a plan has ended, before any of them does: to somebody about their own files,
+ * or to a manager about the family's folders. `deletedFrom` is written by the caller, in UTC. It is in the subject, so
+ * that another plan's end is a thread of its own.
+ */
+type VersionsGoingInput = {
+    kind: keyof typeof versionsGoing;
+    deletedFrom: string;
+    appUrl: string;
+};
+export function composeVersionsGoing(to: string, input: VersionsGoingInput) {
+    const which = input.kind === 'own' ? 'of your files' : 'in your family’s folders';
+    return compose(
+        to,
+        `Older versions ${which} will be deleted from ${input.deletedFrom} · HushOS`,
+        versionsGoing[input.kind],
+        {
+            deletedFrom: input.deletedFrom,
+            openUrl: new URL('/app', input.appUrl).toString(),
+            logoUrl: logoUrl(input.appUrl),
+        },
+    );
+}
+
+export async function sendVersionsGoing(to: string, input: VersionsGoingInput) {
+    await deliver(composeVersionsGoing(to, input));
 }
 
 export type FamilyDissolvedKind = keyof typeof familyDissolved;
