@@ -2066,7 +2066,8 @@ const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
  * Version 3 keys are replaced by version 3 keys in the same way, with one
  * signature by the old identity and the new one (docs/identity-v3-design.md 1).
  * Going from 2 to 3 is no replacement but an upgrade (upgradeToV3), and nothing
- * goes back from 3 to 2.
+ * goes back from 3 to 2: which version may come goes by the account's own, read
+ * here under the lock, whatever the server's switch says.
  */
 export async function succeedIdentity(input: {
     userId: string;
@@ -2094,7 +2095,9 @@ export async function succeedIdentity(input: {
             .from(accountIdentities)
             .where(eq(accountIdentities.userId, user.id));
         if (!current) return { status: 'no-identity' };
-        if (current.version !== input.identity.version || !current.mlDsaPublicKey)
+        // The account has newer keys than the ones sent: another device upgraded it since this one read them.
+        if (current.version > input.identity.version) return { status: 'stale' };
+        if (current.version < input.identity.version || !current.mlDsaPublicKey)
             return { status: 'not-upgraded' };
         if (input.identity.keyVersion !== current.keyVersion + 1) return { status: 'stale' };
         const [earlier] = await tx

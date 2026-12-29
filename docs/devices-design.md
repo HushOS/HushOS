@@ -202,6 +202,8 @@ What each flow does to the other devices under this level:
 
 ### Start over with new keys
 
+Not built yet. Its new identity must be of the version the account has (`docs/identity-v3-design.md` 8), whatever the server's switch says. The server compares the two in the transaction that writes it, with the account's row locked, and refuses a lower one, with a succession or without.
+
 For an adult who has lost a device, or thinks someone else held the account key, Settings offers **Start over with new keys**. It is the conversion re-key (`docs/envelope-migrations.md` 7) run on the person's own account, at once and with no hold:
 
 - a new root, a new identity with a succession signed by the old one, a new settings key, every workspace grant rewrapped, the personal tree rotated and outgoing shares re-sealed;
