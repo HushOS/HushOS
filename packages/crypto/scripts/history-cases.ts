@@ -392,6 +392,14 @@ const listsV2 = [
     { name: 'only listed', ...shown, proof: 'not asked' },
     { name: 'the lattice half held back', ...shown, proof: null, expected: 'unchecked' },
     {
+        name: 'none, which says that there were none',
+        ...shown,
+        listed: empty.listed,
+        signature: empty.signature,
+        proof: { ...second2, index: 0, path: b64(leaf(1, v2.statement)) },
+        expected: empty.digest,
+    },
+    {
         name: 'the lattice half of another list',
         ...shown,
         proof: { ...second2, index: 0 },
