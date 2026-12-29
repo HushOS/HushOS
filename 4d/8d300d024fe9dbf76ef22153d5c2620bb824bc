@@ -1,0 +1,33 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_38f0ae302ac412 727-728
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_3c4838bd6e5a1e 494,506-507,509,542,632,704
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/StandingNoes.kt
+  s_4677cab5ae2f49::t_df3b2dc8f6cce1 10-11,14-18,26-32,42,46-47,49-51,55-56,67
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_4677cab5ae2f49::t_503c845587d330 415,418
+apps/android/app/src/main/kotlin/com/hushos/app/files/HushOSDocumentsProvider.kt
+  s_4677cab5ae2f49::t_49358be842dd0d 758-759,762-763
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/ItemsSaidTest.kt
+  s_4677cab5ae2f49::t_532dc67e17ff20 174-180
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/StandingNoesTest.kt
+  s_4677cab5ae2f49::t_ab6686206557f1 18-20,24-27,34-43,62,69-73,76-77,82
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/FilesKeptTest.kt
+  s_4677cab5ae2f49::t_e2045ccf2c9b0c 253,391,400-417
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4d8d300d024fe9dbf76ef22153d5c2620bb824bc",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
