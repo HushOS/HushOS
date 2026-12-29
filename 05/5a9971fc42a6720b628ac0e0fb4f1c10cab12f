@@ -1,0 +1,43 @@
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_f86af0a784748a 377
+packages/db/src/history.ts
+  s_4677cab5ae2f49::t_075d778a61f0ea 236-255,265,271,274,276
+packages/drive/src/server.former-writers.test.ts
+  s_4677cab5ae2f49::t_8cb05a2ed7e0b8 1-5,7-12,19,22-23,25-27,40,52,110-377
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_2016889d34dc79 19-24,475
+packages/db/src/rotations.ts
+  s_4677cab5ae2f49::t_75811089093a6d 45,350-361,709,732-775,778,788-790
+apps/web/src/content/legal/privacy.mdx
+  s_4677cab5ae2f49::t_0d2812007c2f02 145,147
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_cd57d2023fbaa6 4921,6680,7085
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_fc09fff84679b4 2705
+packages/db/drizzle/20261228230500_former_writers/snapshot.json
+  s_4677cab5ae2f49::t_2cb28e96461df5 2-102
+packages/db/src/former-writers.test.ts
+  s_4677cab5ae2f49::t_7d111e1a868326 25,528,644-645,648,654,665
+packages/db/src/kept-repair.ts
+  s_4677cab5ae2f49::t_c85a8402098647 842-863
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_70b91bbb845dfd 49
+packages/db/src/former-writers.ts
+  s_4677cab5ae2f49::t_667cdc598abb97 1-90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "055a9971fc42a6720b628ac0e0fb4f1c10cab12f",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
