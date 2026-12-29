@@ -2112,16 +2112,20 @@ export async function finishTakeover(
     const checked = await checkTakeover(group, chain, call, userId);
     checkAreaRows(checked.roster, []);
     const { groupKeyVersion } = checked.next;
+    if (call.seals.some((seal) => seal.groupKeyVersion !== groupKeyVersion))
+        throw invalid('seal-key-version');
     // A manager who left since the stand-in's device read the family, or whose account is gone: it makes the
     // call again. Asked before the seals are checked, which takes the keys an account has.
-    await requireSealsCoverHolders(
-        groupId,
-        checked.roster,
-        call.seals,
-        groupKeyVersion,
-        null,
-        () => new GroupError('members-changed', REFUSED, 409, { reason: 'takeover-seals' }),
-    );
+    const covered = () =>
+        requireSealsCoverHolders(
+            groupId,
+            checked.roster,
+            call.seals,
+            groupKeyVersion,
+            null,
+            () => new GroupError('members-changed', REFUSED, 409, { reason: 'takeover-seals' }),
+        );
+    await covered();
     const seals = await checkSeals(
         groupId,
         call.seals,
@@ -2130,7 +2134,11 @@ export async function finishTakeover(
         rosterLookup(groupId, { roster: checked.roster, digest: checked.digest }),
         userId,
         checked.identities,
-    );
+    ).catch(async (error: unknown) => {
+        // An account that went just now took its keys with it: that is the answer then.
+        await covered();
+        throw error;
+    });
     const result = await groupsRepository.appendChain({
         groupId,
         uploaderUserId: userId,

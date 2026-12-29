@@ -466,27 +466,71 @@ describe('taking over', () => {
         });
     });
 
-    test('a manager who deletes their account after the call was made is somebody who left too', async () => {
-        const fam = await family();
-        const account = await deletable();
-        const rita = account.member;
-        // Keys of the larger size, which nobody can tell of a seal once the account is gone.
-        await upgradeIdentity(rita);
-        await admitted(fam, rita, MANAGES);
-        const sam = await member();
-        await admitted(fam, sam);
-        await naming(fam, sam.userId);
+    describe('a manager who deletes their account after the call was made is somebody who left too', () => {
+        const made = async () => {
+            const fam = await family();
+            const account = await deletable();
+            const rita = account.member;
+            // Keys of the larger size, which nobody can tell of a seal once the account is gone.
+            await upgradeIdentity(rita);
+            await admitted(fam, rita, MANAGES);
+            const sam = await member();
+            await admitted(fam, sam);
+            await naming(fam, sam.userId);
+            await ask(fam, sam);
+            await endsIn(fam, -1);
+            const call = await takingOver(fam, sam, { holders: [fam.organizer, rita, sam] });
+            return { fam, account, rita, sam, call };
+        };
+        const LEFT = { code: 'members-changed', reason: 'takeover-seals' };
+
+        test('before it is sent', async () => {
+            const { fam, account, rita, sam, call } = await made();
+            expect(await account.remove()).toBe(true);
+            expect(await refusal(finish(fam, sam, call))).toEqual(LEFT);
+            const seals = call.seals.filter((seal) => seal.holderUserId !== rita.userId);
+            await expect(finish(fam, sam, { ...call, seals })).resolves.toMatchObject({
+                groupKeyVersion: 2,
+            });
+        });
+
+        test('while it is checked, between who manages the family and what their keys are', async () => {
+            const { fam, account, sam, call } = await made();
+            const read = groupsRepository.listActiveMemberIds;
+            const removed = vi.fn<(gone: Awaited<ReturnType<typeof account.remove>>) => void>();
+            const spy = vi
+                .spyOn(groupsRepository, 'listActiveMemberIds')
+                .mockImplementationOnce(async (...asked) => {
+                    const then = await read(...asked);
+                    removed(await account.remove());
+                    return then;
+                });
+            try {
+                expect(await refusal(finish(fam, sam, call))).toEqual(LEFT);
+                expect(removed).toHaveBeenCalledExactlyOnceWith(true);
+            } finally {
+                spy.mockRestore();
+            }
+        });
+    });
+
+    test('a seal of another version of the family’s key, or changed on the way, is wrong and nobody has left', async () => {
+        const { fam, sam } = await walker();
         await ask(fam, sam);
         await endsIn(fam, -1);
-        const call = await takingOver(fam, sam, { holders: [fam.organizer, rita, sam] });
-        expect(await account.remove()).toBe(true);
-        expect(await refusal(finish(fam, sam, call))).toEqual({
-            code: 'members-changed',
-            reason: 'takeover-seals',
+        const call = await takingOver(fam, sam);
+        const [first, ...others] = call.seals;
+        const seals = [{ ...first!, groupKeyVersion: 1 }, ...others];
+        expect(await refusal(finish(fam, sam, { ...call, seals }))).toEqual({
+            code: 'invalid',
+            reason: 'seal-key-version',
         });
-        const seals = call.seals.filter((seal) => seal.holderUserId !== rita.userId);
-        await expect(finish(fam, sam, { ...call, seals })).resolves.toMatchObject({
-            groupKeyVersion: 2,
+        const envelope = Buffer.from(first!.envelope, 'base64url');
+        envelope[envelope.length - 1]! ^= 1;
+        const changed = [{ ...first!, envelope: envelope.toString('base64url') }, ...others];
+        expect(await refusal(finish(fam, sam, { ...call, seals: changed }))).toEqual({
+            code: 'invalid',
+            reason: 'seal-signature',
         });
     });
 
