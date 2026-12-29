@@ -30,7 +30,13 @@ import {
     recordOf,
     trusted,
 } from './drive/files-v4-testkit';
-import { checkedHistoryListV2, signHistoryList } from './drive/history';
+import {
+    checkedHistoryList,
+    checkedHistoryListV2,
+    historyListBy,
+    listedVersion,
+    signHistoryList,
+} from './drive/history';
 import { halfId } from './drive/record-signature';
 import {
     keptIntegrity,
@@ -177,6 +183,22 @@ const makersContext = { ...at, userId: uuid(3), nodeId: uuid(4) };
 const makersRecord = () => ({ secret: random(32), token: random(32), fromPassword: random(32) });
 const familysLink = () => familyCase(linkCases.family.base, { name: '', opens: true });
 const nameContext = { ...at, nodeId: uuid(4), versionId: uuid(5), objectId: uuid(6) };
+
+/* The list of a file's past key, signed by the maker. */
+async function pastList(version: 1 | 2) {
+    const { signer, keys } = signers[1]!;
+    const list = {
+        version,
+        workspaceId: uuid(1),
+        nodeId: uuid(2),
+        closes: { key: random(16) },
+        signer: { userId: uuid(3), keyVersion: 4 },
+    };
+    const listed = random(64);
+    const sum = new Uint8Array(await crypto.subtle.digest('SHA-256', listed));
+    const signed = await signHistoryList(list, 2, sum, signer.signingKey);
+    return { list, listed, sum, key: keys.signingPublicKey, ...signed };
+}
 
 /* A share, and a link that edits, from the family's folder. */
 const friendsKeys = () => ({
@@ -346,24 +368,42 @@ const TABLE: Record<string, Record<string, Asked>> = {
         },
     },
     'drive/history': {
+        listedVersion: () =>
+            ask(listedVersion, [
+                2,
+                {
+                    versionId: uuid(1),
+                    objectId: uuid(2),
+                    contentSuite: 3,
+                    contentKeyEnvelope: random(72),
+                    bytes: 'unread',
+                    signerId: uuid(3),
+                    signature: random(64),
+                    rekeySignature: null,
+                },
+            ]),
+        signHistoryList: async () => {
+            const { list, sum } = await pastList(1);
+            await ask(signHistoryList, [list, 2, sum, signers[1]!.signer.signingKey]);
+        },
+        checkedHistoryList: async () => {
+            const { list, listed, signature, key } = await pastList(1);
+            await ask(checkedHistoryList, [list, listed, signature, key]);
+        },
+        historyListBy: async () => {
+            const { list, listed, signature, key } = await pastList(1);
+            const signer = { keys: [random(32), key], linksLoaded: true };
+            await ask(historyListBy, [list, listed, signature, signer]);
+        },
         checkedHistoryListV2: async () => {
             const { signer, keys } = signers[1]!;
-            const list = {
-                version: 2,
-                workspaceId: uuid(1),
-                nodeId: uuid(2),
-                closes: { key: random(16) },
-                signer: { userId: uuid(3), keyVersion: 4 },
-            };
-            const listed = random(64);
-            const sum = new Uint8Array(await crypto.subtle.digest('SHA-256', listed));
+            const { list, listed, signature, statement } = await pastList(2);
             const writer: Writer = { kind: 'account', ...list.signer };
-            const signed = await signHistoryList(list, 2, sum, signer.signingKey);
-            const batch = await signBatch([signed.statement], writer, signer.mlDsaSecretKey);
+            const batch = await signBatch([statement], writer, signer.mlDsaSecretKey);
             const proof = { ...batch.places[0]!, signature: batch.signature };
             await ask(
                 checkedHistoryListV2,
-                [list, listed, signed.signature, proof, { writer, ...keys }],
+                [list, listed, signature, proof, { writer, ...keys }],
                 (held) => held instanceof Uint8Array && encode(held),
             );
         },
@@ -633,8 +673,7 @@ const OWED: Record<string, string> = {
         'chunkDigest decryptChunk decryptThumbnail encryptChunk encryptThumbnail openContentKey openDocument openEnvelopeBytes openMetadata openNodeKey openOriginKey openPreviousRootKey openVersion openWithOriginKey originKeyContext rekeyEnvelope seal sealDocument sealMetadata sealVersion thumbnailKey wrapContentKey wrapNodeKey wrapOriginKey wrapPreviousRootKey',
     'drive/file-hash': 'chunkCheck chunkHash createFileHash createSentHash',
     'drive/files-v4-fixture': 'makeFilesV4 writerKeys',
-    'drive/history':
-        'checkedHistoryList historyKeyId historyListBy listedVersion openHistoryEntry sealHistoryEntry signHistoryList',
+    'drive/history': 'historyKeyId openHistoryEntry sealHistoryEntry',
     'drive/kept': 'judgeKept readName',
     'drive/link-note': 'openLinkNote sealLinkNote',
     'drive/links':

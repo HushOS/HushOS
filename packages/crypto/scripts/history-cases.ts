@@ -131,6 +131,7 @@ const lockedLater = {
     signature: null,
     rekeySignature: stored('by the later key change', { form: 'rekeyed', version: 5, origin: 3 }),
 };
+const noSignature = { ...version('no signature'), signature: b64(seed('32 bytes')) };
 const versions = [
     {
         name: 'as its writer signed it',
@@ -166,6 +167,11 @@ const versions = [
     },
     { name: 'a link wrote it', version: byLink, refused: true },
     { name: 'signed in a form that came after this app', version: newer(), refused: true },
+    {
+        name: 'with something that is no signature: as it is, which verifies for nobody',
+        version: noSignature,
+        listed: b64(placeOf(noSignature, noSignature.signature)),
+    },
     ...[
         {
             name: 'signed in version 1, which says no key version',
@@ -208,6 +214,7 @@ const versions = [
         { name: 'nobody signed it', version: { ...later, signature: null }, listed: null },
         { name: 'its writer’s account is gone', version: { ...later, signer: null }, listed: null },
         { name: 'signed in a form that came after this app', version: newer(), refused: true },
+        { name: 'with something that is no signature', version: noSignature, refused: true },
         {
             name: 'in suite 4 without its bytes',
             version: { ...covered, bytes: 'unread' },

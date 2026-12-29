@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { readRecordSignature } from '@hushos/crypto/record-signature';
+import { readRecordSignature, type ServedSignature } from '@hushos/crypto/record-signature';
 import { bytesParts, type StoredBytes } from '@hushos/crypto/signed-records';
 import { SIZES } from '@hushos/crypto/sizes';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
@@ -187,7 +187,14 @@ export function listedVersion(
 ) {
     const stored = version.rekeySignature ?? version.signature;
     if (!stored) return null;
-    const read = readRecordSignature(stored);
+    let read: ServedSignature;
+    try {
+        read = readRecordSignature(stored);
+    } catch (error) {
+        // On a list of version 1 as it is, as it always was. No column takes one (schema/signatures.ts).
+        if (listVersion !== 1) throw error;
+        read = { is: 'v1', signature: stored };
+    }
     if (read.is === 'newer') throw new Error('Not a signature this server knows.');
     const link = read.is === 'v2' ? read.linkId : null;
     if (link && listVersion === 1) throw new Error('A list of version 1 has no links on it.');

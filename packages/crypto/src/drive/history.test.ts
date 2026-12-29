@@ -201,6 +201,36 @@ test('nothing is said against a list of version 2 where only Ed25519 keys are at
     expect(await by(new Uint8Array(64))).toBeNull();
 });
 
+test('a list is checked as it was handed over, whatever its caller does with it meanwhile', async () => {
+    const good = cases.lists[0]!;
+    const by = decode(good.signingPublicKey);
+    const asked = () => [listOf(good.list), listedOf(good.listed), decode(good.signature)] as const;
+    const digest = async (held: Promise<Uint8Array | string | null>) =>
+        encode((await held) as Uint8Array);
+    expect(await digest(changedWhileAsked([...asked(), by], checkedHistoryList))).toBe(good.digest);
+    // The key that holds is not the first, so that every one of them is waited for.
+    const signer = { keys: [new Uint8Array(32).fill(9), by], linksLoaded: true };
+    expect(await digest(changedWhileAsked([...asked(), signer], historyListBy))).toBe(good.digest);
+
+    // Said to be of version 1, and of version 2 by the time its statement is made: one half is all it has.
+    const later = cases.refusedLists.find(({ list }) => list.version === 2)!;
+    for (const check of [
+        checkedHistoryList,
+        (...[list, listed, signature, key]: Parameters<typeof checkedHistoryList>) =>
+            historyListBy(list, listed, signature, { keys: [key], linksLoaded: true }),
+    ]) {
+        const list = { ...listOf(later.list), version: 1 };
+        const held = check(
+            list,
+            listedOf(later.listed),
+            decode(later.signature),
+            decode(later.signingPublicKey),
+        );
+        list.version = 2;
+        expect(await held).toBeNull();
+    }
+});
+
 test('what is on a list is found there, and nothing across two of its places', () => {
     const listed = decode(cases.lists[0]!.listed);
     for (const at of [0, 32]) expect(isListed(listed, listed.slice(at, at + 32))).toBe(true);

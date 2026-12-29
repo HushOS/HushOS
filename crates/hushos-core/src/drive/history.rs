@@ -82,6 +82,9 @@ pub struct ListedVersion {
 /// device. A line of version 2 has the digest of the Ed25519 half, and names the
 /// writer as the signed statement does. A version 1 signature says nothing of the
 /// key version, and neither does the line then.
+///
+/// What is no signature at all is on a list of version 1 as it is, as it always
+/// was: it verifies for nobody there.
 pub fn history_listed_version(list_version: u32, version: ListedVersion) -> CoreResult<Option<Vec<u8>>> {
     let list_version = known(list_version)?;
     let Some(stored) = version.rekey_signature.or(version.signature) else {
@@ -90,8 +93,11 @@ pub fn history_listed_version(list_version: u32, version: ListedVersion) -> Core
     let account = |signer_id: String| -> CoreResult<Vec<Value>> {
         Ok(vec![json!("account"), json!(uuid(&signer_id, "user id")?)])
     };
-    let (mut writer, key_version, ed25519) = match (record_signature_read(stored.clone())?, version.signer_id)
-    {
+    let signed = match record_signature_read(stored.clone()) {
+        Err(_) if list_version == 1 => ServedSignature::V1 { signature: stored.clone() },
+        read => read?,
+    };
+    let (mut writer, key_version, ed25519) = match (signed, version.signer_id) {
         (ServedSignature::Newer, _) => return Err(input("Invalid signature.")),
         (ServedSignature::V2 { signed }, signer_id) => {
             let writer = match (signed.link_id, signer_id) {

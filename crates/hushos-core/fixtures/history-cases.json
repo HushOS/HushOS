@@ -169,6 +169,22 @@
             }
         },
         {
+            "listVersion": 1,
+            "refused": false,
+            "name": "with something that is no signature: as it is, which verifies for nobody",
+            "version": {
+                "versionId": "e3de7522-aebc-4ddb-89f8-840ac6712a71",
+                "objectId": "9de643c0-43b0-4485-8d34-48bcbc07fc3f",
+                "contentSuite": 3,
+                "contentKeyEnvelope": "mcJBvG7pEfjhKRJh91wWhyarshx18t9s5b8xflysYm1RzssmoDjlMqmLzsawypPRx_mGhv_Lct_qLUfTF_c1QPe_bk2mEsHzEzYQC7HqwLkTk087",
+                "bytes": "unread",
+                "signer": "efb26421-cf52-409f-8dba-e16d1cc0e8e7",
+                "signature": "X461LUNOhWHF1s1GzNM6sEdFORMZFv0fOwNdYmuS8LU",
+                "rekeySignature": null
+            },
+            "listed": "_wawfEgkq1JeNRPsjhi7PwntdJpBtPe9OGjFQObK8qM"
+        },
+        {
             "listVersion": 2,
             "refused": false,
             "name": "on a list of version 2: signed in version 1, which says no key version",
@@ -310,6 +326,21 @@
                 "bytes": "unread",
                 "signer": "efb26421-cf52-409f-8dba-e16d1cc0e8e7",
                 "signature": "AwEBAAAAAAMAAAAA4n2g0N80UzmmU2ruAc8fShwgXJYkIxoB8eFPwui8eIFke8qeeE9UYvnWrjNwK4HNWiQfgaAZBES_R2ZflEBMHw",
+                "rekeySignature": null
+            }
+        },
+        {
+            "listVersion": 2,
+            "refused": true,
+            "name": "on a list of version 2: with something that is no signature",
+            "version": {
+                "versionId": "e3de7522-aebc-4ddb-89f8-840ac6712a71",
+                "objectId": "9de643c0-43b0-4485-8d34-48bcbc07fc3f",
+                "contentSuite": 3,
+                "contentKeyEnvelope": "mcJBvG7pEfjhKRJh91wWhyarshx18t9s5b8xflysYm1RzssmoDjlMqmLzsawypPRx_mGhv_Lct_qLUfTF_c1QPe_bk2mEsHzEzYQC7HqwLkTk087",
+                "bytes": "unread",
+                "signer": "efb26421-cf52-409f-8dba-e16d1cc0e8e7",
+                "signature": "X461LUNOhWHF1s1GzNM6sEdFORMZFv0fOwNdYmuS8LU",
                 "rekeySignature": null
             }
         },
