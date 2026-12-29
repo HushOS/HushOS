@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import HushOSKit
 
@@ -17,7 +18,9 @@ import Testing
     }
 
     @Test func everyShapeOfRowsAndChangesIsRead() {
-        func said(_ body: String, _ request: URLRequest) -> [String: [String: UInt64]] { ItemsSaid(served: Data(body.utf8), to: request).workspaces.mapValues(\.rows) }
+        func said(_ body: String, _ request: URLRequest) -> [String: [String: UInt64]] {
+            ItemsSaid(200, Data(body.utf8), to: request, asked: Date()).workspaces.mapValues { $0.rows.mapValues(\.seq) }
+        }
         let listing = #"{"folder":\#(node("f", 3)),"ancestors":[\#(node("top", 1))],"children":[\#(node("A", 7)),\#(node("b", 8))],"nextCursor":null}"#
         #expect(said(listing, request("/nodes/f/children?workspaceId=DRIVE")) == [drive: ["f": 3, "top": 1, "a": 7, "b": 8]])
         // The drive's own number isn't an item's.
@@ -39,18 +42,55 @@ import Testing
         let rows = (1 ... 500).map { #"{"name":"\#(long)","id":"r\#($0)","sig":"\#(long)","changeSeq":\#($0)}"# }
         let body = Data(#"{"children":[\#(rows.joined(separator: ","))]}"#.utf8)
         try #require(body.count > 4 << 20 && (try? JSONSerialization.jsonObject(with: body)) != nil)
-        #expect(ItemsSaid(served: body, to: request("/nodes/f/children?workspaceId=DRIVE")).workspaces[drive]?.rows == Dictionary(uniqueKeysWithValues: (1 ... 500).map { ("r\($0)", UInt64($0)) }))
+        #expect(ItemsSaid(200, body, to: request("/nodes/f/children?workspaceId=DRIVE"), asked: Date()).workspaces[drive]?.rows.mapValues(\.seq) == Dictionary(uniqueKeysWithValues: (1 ... 500).map { ("r\($0)", UInt64($0)) }))
         #expect(ItemsSaid.short(body).count < 64 << 10)
     }
 
+    private static let file = #"{"workspaceId":"DRIVE","node":{"existing":true,"id":"A","expectedVersionId":"V1"}}"#
+    private static let made = #"{"workspaceId":"DRIVE","node":{"existing":false,"id":"new","parentId":"P"}}"#
+    private static let move = #"{"workspaceId":"DRIVE","parentId":"P"}"#
+
+    /*
+     * What a no is about, with the bodies `DriveAPI` sends and the server's codes. Fails if a kept file stays open after the server said
+     * it, or the folder it is in, is gone, or if a folder is shut for a trashed item that was to go into it.
+     */
     @Test(arguments: [
-        ("/nodes/F/children?workspaceId=DRIVE", "GET", nil, ["f"]), ("/versions/V/url?workspaceId=DRIVE", "GET", nil, ["v"]),
-        ("/nodes/a/trash", "POST", #"{"workspaceId":"DRIVE"}"#, ["a"]),
-        // "This item no longer exists" may be the folder it goes to.
-        ("/nodes/a/parent", "POST", #"{"workspaceId":"DRIVE","parentId":"p"}"#, ["a", "p"]),
-        ("/folders", "POST", #"{"workspaceId":"DRIVE","folders":[{"id":"new","parentId":"p"}]}"#, ["p"]),
-        ("/workspaces/DRIVE/changes?since=0", "GET", nil, []),
-    ] as [(String, String, String?, Set<String>)]) func aRefusalIsOfWhatWasAskedAbout(path: String, method: String, body: String?, gone: Set<String>) {
-        #expect(ItemsSaid(gone: request(path, method, body)).workspaces == (gone.isEmpty ? [:] : [drive: ItemsSaid.Of(gone: gone)]))
+        ("/nodes/F/children?workspaceId=DRIVE", nil, 404, "not-found", ["f"]), ("/versions/V/url?workspaceId=DRIVE", nil, 404, "not-found", ["v"]),
+        ("/nodes/A/trash", #"{"workspaceId":"DRIVE"}"#, 404, "not-found", ["a"]),
+        // "This item no longer exists" may be the folder it goes to. The other two say which.
+        ("/nodes/A/parent", move, 404, "not-found", ["a", "p"]), ("/nodes/A/parent", move, 409, "trashed", ["a"]), ("/nodes/A/parent", move, 409, "parent-trashed", ["p"]),
+        ("/nodes/A/restore", #"{"workspaceId":"DRIVE"}"#, 409, "parent-trashed", ["a"]),
+        ("/folders", #"{"workspaceId":"DRIVE","folders":[{"id":"new","parentId":"P"}]}"#, 409, "parent-trashed", ["p"]),
+        ("/uploads", file, 404, "not-found", ["a"]), ("/uploads", file, 409, "trashed", ["a"]),
+        ("/uploads", made, 404, "not-found", ["p"]), ("/uploads", made, 409, "parent-trashed", ["p"]),
+        // Whom the server doesn't let read it. A viewer who can't change it reads it all the same.
+        ("/nodes/F/children?workspaceId=DRIVE", nil, 403, "forbidden", ["f"]), ("/versions/V/url?workspaceId=DRIVE", nil, 403, "forbidden", ["v"]),
+        ("/nodes/A/parent", move, 403, "forbidden", []), ("/nodes/A/metadata", #"{"workspaceId":"DRIVE"}"#, 403, "held", []), ("/nodes/A/parent", move, 409, "stale", []), ("/nodes/A/parent", move, 503, "busy", []),
+        ("/workspaces/DRIVE/changes?since=0", nil, 404, "not-found", []),
+    ] as [(String, String?, Int, String, Set<String>)]) func aRefusalIsOfWhatTheServerSays(path: String, body: String?, status: Int, code: String, gone: Set<String>) {
+        let said = ItemsSaid(status, Data(#"{"message":"No.","code":"\#(code)"}"#.utf8), to: request(path, body == nil ? "GET" : "POST", body), asked: Date())
+        #expect(said.workspaces.mapValues { Set($0.gone.keys) } == (gone.isEmpty ? [:] : [drive: gone]))
+        // A proxy's or a hotel's page says nothing of anybody's items.
+        #expect(ItemsSaid(status, Data("<html>".utf8), to: request(path, "POST", body), asked: Date()).workspaces.isEmpty)
+        if status == 403 { #expect(ItemsSaid(status, Data(#"{"message":"Sign in to the Wi-Fi"}"#.utf8), to: request(path), asked: Date()).workspaces.isEmpty) }
+        #expect(ItemsSaid(status, Data("{}".utf8), to: request(path, "POST", body), asked: Date()).workspaces.isEmpty)
+    }
+
+    /* A new version is refused for the one the file has by now. Fails if the one before it stays the current one here, or goes where it still is. */
+    @Test(arguments: [(#""v2""#, true), ("null", true), (#""v1""#, false)]) func aSaveRefusedForAnotherVersionSaysSo(now: String, another: Bool) {
+        let said = ItemsSaid(409, Data(#"{"message":"No.","code":"stale","data":{"currentVersionId":\#(now)}}"#.utf8), to: request("/uploads", "POST", Self.file), asked: Date())
+        #expect(said.workspaces[drive]?.gone.keys.sorted() == (another ? ["a"] : nil))
+    }
+
+    /* An upload is refused at its end, by a request that names only the upload. Fails if what its beginning named isn't what is gone, or if letting go of one that is gone shuts the folder. */
+    @Test func anUploadRefusedAtItsEndIsOfWhatItBeganWith() async throws {
+        let ear = ItemsEar(), heard = Mutex<[Set<String>]>([])
+        ear.set { said in heard.withLock { $0.append(Set(said.workspaces.values.flatMap(\.gone.keys))) } }
+        try await ear.heard(request("/uploads", "POST", Self.made), 200, Data(#"{"upload":{"id":"U"},"parts":[]}"#.utf8), asked: Date())
+        try await ear.heard(request("/uploads/U/abort", "POST", #"{"workspaceId":"DRIVE"}"#), 404, Data(#"{"message":"No.","code":"not-found"}"#.utf8), asked: Date())
+        for upload in ["U", "somebody else's"] {
+            try await ear.heard(request("/uploads/\(upload)/complete", "POST", #"{"workspaceId":"DRIVE","parts":[]}"#), 409, Data(#"{"message":"No.","code":"parent-trashed"}"#.utf8), asked: Date())
+        }
+        #expect(heard.withLock { $0 } == [["p"]])
     }
 }

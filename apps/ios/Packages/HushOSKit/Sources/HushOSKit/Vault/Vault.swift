@@ -1547,8 +1547,8 @@ public actor Vault {
         try await openListing(of: folderId, in: workspace).listing
     }
 
-    /* The same, with the children that didn't open here: the listing names them, and whoever reads it must not take them for gone. */
-    func openListing(of folderId: String, in workspace: String? = nil) async throws -> OpenedListing {
+    /* The same, with the children that didn't open here: the listing names them, and whoever reads it must not take them for gone. `sought`: the item it is asked for. */
+    func openListing(of folderId: String, in workspace: String? = nil, for sought: String? = nil) async throws -> OpenedListing {
         try refuseEndedSession()
         let workspaceId: String
         if let workspace { workspaceId = workspace } else { workspaceId = try await self.workspaceId(of: folderId) }
@@ -1571,6 +1571,11 @@ public actor Vault {
             after = page.nextCursor
         } while after != nil
         guard let base = first, let last else { throw notThere("This folder no longer exists.") }
+        // Looked for and not there, which no row says. Not where it was looked for in the wrong place: the app has it in another folder since.
+        if let sought = sought?.lowercased(), !([base.folder] + base.ancestors + all).contains(where: { $0.id.lowercased() == sought }),
+           mirror?.chain(workspaceId, sought)?.first.map({ $0.parentId?.lowercased() == folderId.lowercased() }) ?? true {
+            try await api.ear.missing(sought, in: workspaceId)
+        }
         return OpenedListing(listing: Listing(folder: base.folder, ancestors: base.ancestors, children: all, nextCursor: nil), folder: last, closed: closed)
     }
 
@@ -1636,7 +1641,7 @@ public actor Vault {
         if let root = workspace.root, root.id == nodeId {
             found = try await openListing(of: root.id)
         } else if let parent = lastSeen(nodeId) {
-            found = try await openListing(of: parent)
+            found = try await openListing(of: parent, for: nodeId)
         } else {
             throw notOpened("Open this item again, then try again.")
         }

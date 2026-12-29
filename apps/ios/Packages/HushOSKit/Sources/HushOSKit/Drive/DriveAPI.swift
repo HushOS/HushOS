@@ -141,8 +141,8 @@ public final class DriveAPI: Sendable {
     let calls = SessionCalls()
     /* Hears what the server says of items before whoever asked does (`exchange`): the vault that answers for the Files app. */
     let ear = ItemsEar()
-    /* How often the server said no. A no that came is an answer, however long what is made of it takes (`answered(within:)`). */
-    let noes = Vault.Counter()
+    /* Counts the noes to what is asked for one file, in whichever task. One that came is an answer, however long what is made of it takes (`answered(within:)`). */
+    @TaskLocal static var noes: Vault.Counter?
 
     /*
      * A request that got no answer: the network's (`transport`, the offline line, retried by the
@@ -317,9 +317,10 @@ public final class DriveAPI: Sendable {
 
     /*
      * Every answer of the server, of every route, comes in here. Only `heardTooOld` asks past it, which is of nobody's items.
-     * What it says of items goes to `ear` from the two that ask here, `performData` and `send`, before it goes to anybody.
+     * What it says of items goes to `ear` here, before it goes to anybody, and before a refusal becomes an error.
      */
     private func exchange(_ request: URLRequest, _ kept: Dispatch? = nil) async throws -> (status: Int, data: Data) {
+        let asked = Date()
         let (data, response): (Data, URLResponse)
         if let kept {
             (data, response) = try await dispatch(request, kept)
@@ -328,7 +329,8 @@ public final class DriveAPI: Sendable {
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         SessionVerdicts.heard(status, session)
-        if Self.isNo(status, data) { _ = noes.next() }
+        if let noes = Self.noes, Self.isNo(status, data) { _ = noes.next() }
+        try await ear.heard(request, status, data, asked: asked)
         return (status, data)
     }
 
@@ -340,16 +342,6 @@ public final class DriveAPI: Sendable {
 
     /* `perform` without the decoding: the body as it came, once the status said it is an answer. */
     private func performData(_ request: URLRequest, kept: Dispatch? = nil, certain: Bool = false, sent: Dispatch? = nil) async throws -> Data {
-        let data: Data
-        do { data = try await served(request, kept: kept, certain: certain, sent: sent) } catch {
-            try await ear.refused(request, error)
-            throw error
-        }
-        try await ear.served(request, data)
-        return data
-    }
-
-    private func served(_ request: URLRequest, kept: Dispatch?, certain: Bool, sent: Dispatch?) async throws -> Data {
         try await gate(request)
         sent?.go()
         let (status, data) = try await exchange(request, kept)
@@ -436,9 +428,7 @@ public final class DriveAPI: Sendable {
     /* The status and body as they came, for callers that read the refusal's code themselves; no answer at all throws `transport`. */
     func send(_ request: URLRequest) async throws -> (status: Int, data: Data) {
         try await gate(request)
-        let (status, data) = try await exchange(request)
-        if (200 ..< 300).contains(status) { try await ear.served(request, data) }
-        return (status, data)
+        return try await exchange(request)
     }
 
     // MARK: Reads

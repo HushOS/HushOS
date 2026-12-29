@@ -2,34 +2,86 @@ import Foundation
 
 /*
  * What an answer of the server says of items: each row or change it names, with the change it stands at, and what it refused as
- * gone or in the trash. Read from the answer as it came, whatever its route and shape, so that a route added later is heard too.
+ * gone or in the trash. Read from the answer as it came, whatever its route, shape and status, so that a route added later is
+ * heard too, and a row that a refusal carries.
  */
 struct ItemsSaid: Sendable, Equatable {
-    /* By id, in lowercase: the item's, or of a refusal the version's where that was asked for. */
+    /* `asked`: when the request went that was answered with it. What the server said was gone before that is there. */
+    struct Row: Sendable, Equatable {
+        var seq: UInt64
+        var asked: Date
+
+        func isAfter(_ refusal: Date?) -> Bool { refusal.map { $0 < asked } ?? false }
+    }
+
+    /* By id, in lowercase: the item's, or of a refusal the version's where that was asked for. `gone`: and when that was heard. */
     struct Of: Sendable, Equatable {
-        var rows: [String: UInt64] = [:]
-        var gone: Set<String> = []
+        var rows: [String: Row] = [:]
+        var gone: [String: Date] = [:]
 
         mutating func merge(_ other: Of) {
-            rows.merge(other.rows, uniquingKeysWith: max)
-            gone.formUnion(other.gone)
+            rows.merge(other.rows) { Row(seq: max($0.seq, $1.seq), asked: max($0.asked, $1.asked)) }
+            gone.merge(other.gone, uniquingKeysWith: max)
         }
     }
 
     /* By workspace, in lowercase. */
     private(set) var workspaces: [String: Of] = [:]
 
-    init(served body: Data, to request: URLRequest) {
-        let asked = Self.workspace(of: request)
+    /* `named`: what the request is about where that isn't in it (`ItemsEar`). */
+    init(_ status: Int, _ body: Data, to request: URLRequest, asked: Date, about named: Named? = nil) {
+        let workspace = Self.workspace(of: request)
         autoreleasepool {
-            if let json = try? JSONSerialization.jsonObject(with: Self.short(body)) { read(json, in: asked) }
+            guard let json = try? JSONSerialization.jsonObject(with: Self.short(body)) else { return }
+            read(json, in: workspace, asked)
+            guard !(200 ..< 300).contains(status), let workspace, let said = json as? [String: Any] else { return }
+            for id in (named ?? Named(request)).gone(status, said) { workspaces[workspace, default: Of()].gone[id] = Date() }
         }
     }
 
-    init(gone request: URLRequest) {
-        guard let workspace = Self.workspace(of: request) else { return }
-        let ids = Self.asked(about: request)
-        if !ids.isEmpty { workspaces[workspace] = Of(gone: ids) }
+    /* An item that a list of the server's doesn't have (`Vault.openListing`). */
+    init(gone id: String, in workspace: String) { workspaces = [workspace.lowercased(): Of(gone: [id.lowercased(): Date()])] }
+
+    /* What a request is about, and what a no to it says is gone. */
+    struct Named: Sendable, Equatable {
+        /* The item or the version in the address, or the file a new version is for. */
+        var items: Set<String> = []
+        /* What something is made in or moved into. */
+        var folders: Set<String> = []
+        /* The version of the file that the new one is to follow. */
+        var follows: String?
+        /* Nothing is changed by it. */
+        let reads: Bool
+
+        init(_ request: URLRequest) {
+            let parts = request.url?.pathComponents ?? []
+            reads = request.httpMethod ?? "GET" == "GET"
+            items = Set(zip(parts, parts.dropFirst()).filter { ["nodes", "versions"].contains($0.0) }.map { $0.1.lowercased() })
+            guard let body = request.httpBody, let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return }
+            let node = json["node"] as? [String: Any]
+            func named(_ key: String, in some: [[String: Any]?]) -> [String] { some.compactMap { ($0?[key] as? String)?.lowercased() } }
+            items.formUnion(named("nodeId", in: [json]) + (node?["existing"] as? Bool == true ? named("id", in: [node]) : []))
+            folders = Set(named("parentId", in: [json, node] + (json["folders"] as? [[String: Any]] ?? [])))
+            follows = named("expectedVersionId", in: [node]).first
+        }
+
+        /*
+         * By the server's code, so that a folder isn't shut for the item that was to go into it. Its 404 says "this item" of either,
+         * and both are in doubt. A new version refused because the file has another one by now names no change, and says that much.
+         */
+        func gone(_ status: Int, _ said: [String: Any]) -> Set<String> {
+            // Without the server's words it is from something in between.
+            guard said["message"] is String else { return [] }
+            let code = said["code"] as? String
+            if status == 404 { return items.union(folders) }
+            // To a write it may say only that this person can't change the item, or for now, who may open it all the same.
+            if status == 403, code != nil, reads { return items }
+            if status == 409, code == "trashed" { return items }
+            // One that names no folder is about the item's own.
+            if status == 409, code == "parent-trashed" { return folders.isEmpty ? items : folders }
+            if status == 409, let now = (said["data"] as? [String: Any])?["currentVersionId"], (now as? String)?.lowercased() != follows { return items }
+            return []
+        }
     }
 
     /*
@@ -56,16 +108,16 @@ struct ItemsSaid: Sendable, Equatable {
     }
 
     /* A row says its `id`, the drive it is in and the change it stands at. A change of a feed names what it is of by `nodeId`, or has its row. */
-    private mutating func read(_ json: Any, in asked: String?) {
+    private mutating func read(_ json: Any, in outer: String?, _ asked: Date) {
         if let list = json as? [Any] {
-            for one in list { read(one, in: asked) }
+            for one in list { read(one, in: outer, asked) }
         } else if let one = json as? [String: Any] {
-            let workspace = (one["workspaceId"] as? String)?.lowercased() ?? asked
+            let workspace = (one["workspaceId"] as? String)?.lowercased() ?? outer
             let id = one["id"] as? String ?? one["nodeId"] as? String ?? (one["node"] as? [String: Any])?["id"] as? String
             if let workspace, let id, let seq = (one["changeSeq"] as? NSNumber).flatMap({ UInt64(exactly: $0) }) {
-                workspaces[workspace, default: Of()].merge(Of(rows: [id.lowercased(): seq]))
+                workspaces[workspace, default: Of()].merge(Of(rows: [id.lowercased(): Row(seq: seq, asked: asked)]))
             }
-            for inner in one.values { read(inner, in: workspace) }
+            for inner in one.values { read(inner, in: workspace, asked) }
         }
     }
 
@@ -73,35 +125,35 @@ struct ItemsSaid: Sendable, Equatable {
         let query = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems }
         return (DriveAPI.workspace(of: request) ?? query?.first { $0.name == "workspaceId" }?.value)?.lowercased()
     }
-
-    /*
-     * What a refusal may be about: the item or the version in the address, and what a write names besides, as the folder something
-     * is moved into. The server says "this item" of either, so both are in doubt.
-     */
-    private static func asked(about request: URLRequest) -> Set<String> {
-        let parts = request.url?.pathComponents ?? []
-        var ids = zip(parts, parts.dropFirst()).filter { ["nodes", "versions"].contains($0.0) }.map(\.1)
-        if let body = request.httpBody, let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
-            let named = [json] + (json["folders"] as? [[String: Any]] ?? [])
-            ids += named.flatMap { [$0["parentId"], $0["nodeId"]] }.compactMap { $0 as? String }
-        }
-        return Set(ids.map { $0.lowercased() })
-    }
 }
 
 /* Who hears it, before whoever asked is answered: the vault that answers for the Files app (Vault+FilesKept), and nobody otherwise. */
 final class ItemsEar: @unchecked Sendable {
     private let lock = NSLock()
     private var ear: (@Sendable (ItemsSaid) async throws -> Void)?
+    /* What each upload begun here is of: only its beginning says that, and it can be refused at its end. */
+    private var uploads: [String: ItemsSaid.Named] = [:]
 
     func set(_ ear: @escaping @Sendable (ItemsSaid) async throws -> Void) { lock.withLock { self.ear = ear } }
 
-    func served(_ request: URLRequest, _ body: Data) async throws {
-        if let ear = lock.withLock({ ear }) { try await tell(ear, ItemsSaid(served: body, to: request)) }
+    func heard(_ request: URLRequest, _ status: Int, _ body: Data, asked: Date) async throws {
+        guard let ear = lock.withLock({ ear }) else { return }
+        let parts = request.url?.pathComponents ?? []
+        if (200 ..< 300).contains(status), parts.last == "uploads", let begun = try? JSONDecoder().decode(Begun.self, from: body) {
+            lock.withLock { uploads[begun.upload.id] = ItemsSaid.Named(request) }
+        }
+        // To let go of an upload that is gone already is refused for the upload alone.
+        let upload = parts.last == "abort" ? nil : zip(parts, parts.dropFirst()).first { $0.0 == "uploads" }?.1
+        try await tell(ear, ItemsSaid(status, body, to: request, asked: asked, about: upload.flatMap { id in lock.withLock { uploads[id] } }))
+    }
+    private struct Begun: Decodable {
+        struct Upload: Decodable { let id: String }
+        let upload: Upload
     }
 
-    func refused(_ request: URLRequest, _ error: Error) async throws {
-        if let ear = lock.withLock({ ear }), Offline.saysGone(error) { try await tell(ear, ItemsSaid(gone: request)) }
+    /* An item looked for in the server's own list of the folder it was last seen in, and not there. */
+    func missing(_ id: String, in workspace: String) async throws {
+        if let ear = lock.withLock({ ear }) { try await tell(ear, ItemsSaid(gone: id, in: workspace)) }
     }
 
     private func tell(_ ear: @Sendable (ItemsSaid) async throws -> Void, _ said: ItemsSaid) async throws {

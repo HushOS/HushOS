@@ -1102,7 +1102,7 @@ public actor FamilyFilesSource {
             found = try await vault.openListing(of: root.id, in: ref.workspaceId)
         } else if let parent = seen {
             do {
-                found = try await vault.openListing(of: parent, in: ref.workspaceId)
+                found = try await vault.openListing(of: parent, in: ref.workspaceId, for: ref.nodeId)
             } catch DriveAPIError.notFound(DriveAPIError.noReply) {
                 throw FamilyFilesError.unanswered
             } catch DriveAPIError.notFound, DriveAPIError.trashed {
@@ -1142,7 +1142,7 @@ public actor FamilyFilesSource {
                 let here = await keptHere(ref, gate) != nil
                 let asked: Vault.FileAsked?, item: Opened, kept: KeptObject?
                 do {
-                    let found = try await answered(within: here ? patience : nil, vault.api.noes) { try await self.ask(ref, apart: here) }
+                    let found = try await answered(within: here ? patience : nil) { try await self.ask(ref, apart: here) }
                     (asked, item) = (found, found.item)
                     kept = await vault.keptObject(item, found.opened.content.plaintextSize, family: groupId, gate)
                 } catch where Offline.unanswered(error) {
