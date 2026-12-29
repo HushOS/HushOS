@@ -33,6 +33,7 @@ import {
     saveOver,
     setVersion,
     versionRow,
+    waited,
 } from '../test/keep-versions';
 import { account, driveOf, holdKey, type Account, type Item } from '../test/kept-device';
 import * as signed from '../test/signed';
@@ -503,6 +504,28 @@ test('a page of the list after a version whose row is gone is refused, not empty
     expect(page!.versions.map((version) => version.id)).toEqual([first]);
     await db.delete(fileVersions).where(eq(fileVersions.id, second));
     expect(await drive.listHistory({ ...asked, after: second })).toBeNull();
+});
+
+test('and of one whose row goes while the page is read, the page is whole', async () => {
+    const first = await currentOf(file);
+    for (let i = 0; i < 3; i++) await save();
+    const [, second, third] = await ids();
+    await drive.discardVersion(family.workspaceId, third!, manager.userId);
+    let page: ReturnType<typeof drive.listHistory> | undefined;
+    await db.transaction(async (tx) => {
+        // The versions of a page are read with their objects, and where the one before it ended isn't.
+        await tx.execute(sql`lock table drive_objects in access exclusive mode`);
+        page = drive.listHistory({
+            workspaceId: family.workspaceId,
+            nodeId: file.id,
+            userId: manager.userId,
+            pastKeys: true,
+            after: third!,
+        });
+        await waited();
+        await db.delete(fileVersions).where(eq(fileVersions.id, third!));
+    });
+    expect((await page)!.versions.map((version) => version.id)).toEqual([second, first]);
 });
 
 test('a key change is told to read again when a version it lists has gone since, and only then that its list is wrong', async () => {

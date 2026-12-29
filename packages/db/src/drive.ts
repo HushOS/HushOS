@@ -5025,13 +5025,15 @@ export async function listHistory(input: {
         if (!holder && !access) return null;
         const writes = holder || (access !== null && atLeast(access.role, 'editor'));
         const whole = holder || seesEarlier(access, pastKeys);
-        const cursor = sql`select l.ready_at, l.id from file_versions l where l.id = ${after} and l.node_id = ${nodeId}`;
-        // The row of a version that was deleted goes at last too (removeEmptied), and a page after it would be
-        // an empty one, which reads as the end of the list.
-        if (after) {
-            const { rows: there } = await tx.execute<{ id: string }>(cursor);
-            if (!there.length) return null;
-        }
+        // Where the page before this one ended, looked up once: the row of a version that was deleted goes at last
+        // too (removeEmptied), and a page after it would be an empty one, which reads as the end of the list.
+        const ended = after
+            ? await tx.execute<{ at: string | null }>(sql`
+                  select ready_at::text as at from file_versions where id = ${after} and node_id = ${nodeId}`)
+            : null;
+        const endedAt = ended?.rows[0]?.at;
+        if (after && !endedAt) return null;
+        const cursor = sql`(${endedAt}::timestamptz, ${after}::uuid)`;
         const rows = await tx
             .select({
                 version: versionColumns,
@@ -5052,7 +5054,7 @@ export async function listHistory(input: {
                     eq(fileVersions.status, 'ready'),
                     whole ? undefined : isNull(fileVersions.supersededAt),
                     after
-                        ? sql`(${fileVersions.readyAt}, ${fileVersions.id}) < (${cursor})`
+                        ? sql`(${fileVersions.readyAt}, ${fileVersions.id}) < ${cursor}`
                         : undefined,
                 ),
             )
@@ -5070,7 +5072,7 @@ export async function listHistory(input: {
                               eq(fileVersions.nodeId, nodeId),
                               eq(fileVersions.status, 'ready'),
                               inArray(fileVersions.keyId, keyIds),
-                              sql`(${fileVersions.readyAt}, ${fileVersions.id}) >= (${cursor})`,
+                              sql`(${fileVersions.readyAt}, ${fileVersions.id}) >= ${cursor}`,
                           ),
                       )
                 : [];

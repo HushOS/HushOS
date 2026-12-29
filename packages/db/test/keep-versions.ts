@@ -145,3 +145,16 @@ export async function personPays(userId: string, plan: Plan | null) {
     });
     if (done !== 'applied') throw new Error(done);
 }
+
+/* Until somebody else waits for a lock, for a test whose connection holds one; or, with false, until `done`. */
+export async function waited(done = () => false) {
+    for (let tries = 0; tries < 500; tries++) {
+        const { rows } = await db.execute<{ waiting: number }>(sql`
+            select count(*)::int as waiting from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'`);
+        if (rows[0]!.waiting) return true;
+        if (done()) return false;
+        await new Promise((again) => setTimeout(again, 10));
+    }
+    throw new Error('Nobody ever waited.');
+}
