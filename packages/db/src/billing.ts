@@ -2457,8 +2457,10 @@ export async function listKeptPayments(userId: string) {
         .select({
             orderId: personalPlanRefunds.orderId,
             subscriptionId: personalPlanRefunds.subscriptionId,
-            // When its payment was heard of: the closest there is to when it was made.
-            notedAt: personalPlanRefunds.createdAt,
+            // When it was paid; where no delivery said, when it was heard of.
+            paidAt: sql`coalesce(${personalPlanRefunds.orderPaidAt}, ${personalPlanRefunds.createdAt})`.mapWith(
+                personalPlanRefunds.createdAt,
+            ),
         })
         .from(personalPlanRefunds)
         .innerJoin(
@@ -2563,6 +2565,7 @@ export async function notePaidOnLapsed(
         subscriptionId: string;
         refundKey: string;
         currency: string;
+        orderPaidAt?: Date | null;
     },
     options: { unwanted?: boolean } = {},
 ): Promise<'noted' | 'worked' | 'paid-before' | 'none'> {
@@ -2571,7 +2574,7 @@ export async function notePaidOnLapsed(
 
 async function notePaidOnLapsedIn(
     tx: Tx,
-    input: { orderId: string; subscriptionId: string; refundKey: string; currency: string },
+    input: Parameters<typeof notePaidOnLapsed>[0],
     options: { unwanted?: boolean } = {},
 ): Promise<'noted' | 'worked' | 'paid-before' | 'none'> {
     const [ending] = await tx
@@ -2596,6 +2599,7 @@ async function notePaidOnLapsedIn(
                 status: 'requested',
                 refundKey: input.refundKey,
                 rewardsPending: false,
+                ...(input.orderPaidAt ? { orderPaidAt: input.orderPaidAt } : {}),
                 updatedAt: new Date(),
             })
             .where(eq(personalPlanRefunds.orderId, input.orderId));

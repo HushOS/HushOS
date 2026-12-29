@@ -6,7 +6,12 @@ import { closeDatabase, createTestAccount, lockObserver, resetDatabase } from '.
 import { deleteAccount } from './auth';
 import { db } from './client';
 import * as growth from './growth';
-import { affiliateChanges, affiliateEarnings, affiliates } from './schema';
+import {
+    affiliateChanges,
+    affiliateEarnings,
+    affiliateWithdrawnOrders,
+    affiliates,
+} from './schema';
 
 /*
  * Affiliates who have others below them. A sale pays everyone above the seller out of the top one's
@@ -182,10 +187,68 @@ describe('what an order pays', () => {
         const [now] = await order(cleo.id, 'after');
         expect(now!.orderPaidAt.getTime()).toBeGreaterThan(paidAt.getTime());
         expect(await shares('after')).toEqual({ [cleo.id]: 1200, [other.id]: 3800 });
-        // Someone above deleted since has no books to write to: their part goes to the next one up.
+    });
+
+    test('one above who was removed since is passed through to whoever stood above them, never to where the seller is today', async () => {
+        const { nia, ben, cleo } = await three();
+        const other = await affiliate('other', 5000);
+        const paidAt = await between();
+        await growth.updateAffiliate(ben.id, { commissionBps: 1800 });
+        await growth.moveAffiliate(cleo.id, other.id, operator);
+        const lowered = await between();
         await growth.deleteAffiliate(ben.id);
-        await order(cleo.id, 'gone', { paidAt });
-        expect(await shares('gone')).toEqual({ [cleo.id]: 1200, [other.id]: 3800 });
+        // Ben's part, at the rate he had then, is nobody's: he has no books any more.
+        await order(cleo.id, 'ben gone', { paidAt });
+        expect(await shares('ben gone')).toEqual({ [cleo.id]: 1200, [nia.id]: 1000 });
+        await growth.deleteAffiliate(nia.id);
+        await order(cleo.id, 'both gone', { paidAt });
+        expect(await shares('both gone')).toEqual({ [cleo.id]: 1200 });
+        // Paid once she was under the other one: his, whole.
+        await order(cleo.id, 'moved', { paidAt: lowered });
+        expect(await shares('moved')).toEqual({ [cleo.id]: 1200, [other.id]: 3800 });
+    });
+
+    test('an order paid once somebody was removed, and those below them had come under the next one up, pays that one', async () => {
+        const { nia, ben, cleo } = await three();
+        await growth.deleteAffiliate(ben.id);
+        const paidAt = await between();
+        await growth.moveAffiliate(cleo.id, null, operator);
+        await order(cleo.id, 'after', { paidAt });
+        expect(await shares('after')).toEqual({ [cleo.id]: 1200, [nia.id]: 1800 });
+    });
+
+    test('a change is of one moment for everybody it touches: no order is split by half of one', async () => {
+        const { nia, ben, cleo } = await three();
+        await growth.updateAffiliate(ben.id, { mayBringIn: true });
+        const moments = async (change: () => Promise<unknown>) => {
+            const last = Math.max(
+                ...(await db.select({ id: affiliateChanges.id }).from(affiliateChanges)).map(
+                    (row) => row.id,
+                ),
+            );
+            await change();
+            const { rows } = await db.$client.query<{ at: string; n: number }>(
+                'select at::text, count(*)::int as n from affiliate_changes where id > $1 group by at',
+                [last],
+            );
+            return rows;
+        };
+        // The rate of all three; then the end, its place's right, and both who come up.
+        const lowered = await moments(() =>
+            growth.updateAffiliate(nia.id, { commissionBps: 1000 }),
+        );
+        expect(lowered).toEqual([{ at: expect.any(String), n: 3 }]);
+        await affiliate('dan', 500, ben.id);
+        const ended = await moments(() =>
+            growth.endAffiliate(ben.id, operator, { stopEarning: true }),
+        );
+        expect(ended).toEqual([{ at: expect.any(String), n: 5 }]);
+        const { rows } = await db.$client.query(
+            'select ended_at::text, earning_ended_at::text from affiliates where id = $1',
+            [ben.id],
+        );
+        expect(rows).toEqual([{ ended_at: ended[0]!.at, earning_ended_at: ended[0]!.at }]);
+        expect(await placeOf(cleo.id)).toMatchObject({ parentId: nia.id });
     });
 
     test('nobody in the chain earns on an order one of them paid', async () => {
@@ -201,6 +264,23 @@ describe('what an order pays', () => {
         expect(await order(ben.id, 'stranger', { userId: stranger.userId })).toHaveLength(2);
         // One with nobody above is paid as ever.
         expect(await order(nia.id, 'enrolled', { userId: top.userId })).toHaveLength(1);
+        // Nor when it is delivered again after the account behind them was unlinked.
+        await growth.updateAffiliate(ben.id, { userId: null });
+        await growth.updateAffiliate(nia.id, { userId: null });
+        expect(await order(ben.id, 'own', { userId: seller.userId })).toEqual([]);
+        expect(await order(ben.id, 'above', { userId: top.userId })).toEqual([]);
+        expect(
+            await db
+                .select({
+                    orderId: affiliateWithdrawnOrders.orderId,
+                    reason: affiliateWithdrawnOrders.reason,
+                })
+                .from(affiliateWithdrawnOrders)
+                .orderBy(asc(affiliateWithdrawnOrders.orderId)),
+        ).toEqual([
+            { orderId: 'above', reason: 'own' },
+            { orderId: 'own', reason: 'own' },
+        ]);
     });
 });
 
@@ -425,6 +505,34 @@ test('who changed what is written down as it was and as it became, and a save th
     ]);
 });
 
+test('the right to bring in others, lost by a move or an end, is written down for each who lost it', async () => {
+    const [nia, other] = [await affiliate('nia', 3000), await affiliate('other', 3000)];
+    const under = await affiliate('under', 3000, other.id);
+    const right = { mayBringIn: true };
+    const [ben, dan] = [
+        await affiliate('ben', 2000, nia.id, right),
+        await affiliate('dan', 2000, null, right),
+    ];
+    const eve = await affiliate('eve', 1000, dan.id, right);
+    const lost = async () =>
+        (
+            await db
+                .select()
+                .from(affiliateChanges)
+                .where(eq(affiliateChanges.what, 'may-bring-in'))
+                .orderBy(asc(affiliateChanges.id))
+        ).map((row) => [row.affiliateId, row.before, row.after, row.actorRole]);
+    const off = (id: string) => [id, { on: true }, { on: false }, 'operator'];
+    // Dan comes to the second level and keeps it; Eve, below him, to the last.
+    await growth.moveAffiliate(dan.id, nia.id, operator);
+    expect(await lost()).toEqual([off(eve.id)]);
+    await growth.moveAffiliate(ben.id, under.id, operator);
+    expect(await lost()).toEqual([off(eve.id), off(ben.id)]);
+    await growth.endAffiliate(dan.id, operator);
+    await growth.endAffiliate(eve.id, operator);
+    expect(await lost()).toEqual([off(eve.id), off(ben.id), off(dan.id)]);
+});
+
 describe('one who goes', () => {
     test('earns on for customers already brought; those below come under the one above', async () => {
         const { nia, ben, cleo } = await three();
@@ -521,6 +629,7 @@ describe('an account deleted', () => {
         const ben = await affiliate('ben', 2000, nia.id, {
             userId: account.userId,
             notes: 'Ben Okri',
+            origin: 'invited',
         });
         const cleo = await affiliate('cleo', 1200, ben.id);
         await order(ben.id, 'owed');
@@ -545,6 +654,32 @@ describe('an account deleted', () => {
         // Nobody is left to pay for what their customers pay from now on.
         await order(ben.id, 'later');
         expect(await shares('later')).toEqual({ [nia.id]: 1000 });
+    });
+
+    test('goes by how they came in, not by where they are: one who said yes goes from the top too, one enrolled stays below somebody', async () => {
+        const account = await leaving();
+        const nia = await affiliate('nia', 3000);
+        const invited = await affiliate('ben', 2000, nia.id, {
+            userId: account.userId,
+            origin: 'invited',
+        });
+        const cleo = await affiliate('cleo', 1200, invited.id);
+        const enrolled = await affiliate('dan', 1000, null, { userId: account.userId });
+        await growth.deleteAffiliate(nia.id);
+        expect(await placeOf(invited.id)).toMatchObject({ level: 1 });
+        await growth.moveAffiliate(enrolled.id, (await affiliate('other', 3000)).id, operator);
+        expect(await account.leave()).toBe(true);
+        expect(await growth.getAffiliate(invited.id)).toMatchObject({
+            name: growth.GONE_AFFILIATE,
+            endedAt: expect.any(Date),
+            earningEndedAt: expect.any(Date),
+        });
+        expect(await placeOf(cleo.id)).toEqual({ level: 1, parentId: null, treeId: cleo.id });
+        expect(await growth.getAffiliate(enrolled.id)).toMatchObject({
+            name: 'dan',
+            level: 2,
+            endedAt: null,
+        });
     });
 
     test('one an operator enrolled stays, and so does everybody below', async () => {

@@ -78,6 +78,9 @@ export const affiliates = pgTable(
         level: integer().notNull().default(1),
         parentLevel: integer('parent_level').generatedAlwaysAs(sql`level - 1`),
         treeId: uuid('tree_id').generatedAlwaysAs(sql`coalesce(top_id, id)`),
+        // An operator enrolled them, or they said yes to somebody above. It stays as places change,
+        // and says what becomes of the place when their account is deleted (endAffiliatesOf).
+        origin: text().notNull().default('enrolled').$type<'enrolled' | 'invited'>(),
         // Whether they may bring in affiliates of their own; an operator turns it on.
         mayBringIn: boolean('may_bring_in').notNull().default(false),
         /*
@@ -106,6 +109,7 @@ export const affiliates = pgTable(
         uniqueIndex('affiliates_person_idx')
             .on(table.treeId, table.userId)
             .where(sql`${table.userId} is not null and ${table.endedAt} is null`),
+        check('affiliates_origin', sql`${table.origin} in ('enrolled', 'invited')`),
         check(
             'affiliates_place_valid',
             sql`${table.level} between 1 and 3 and (${table.level} = 1) = (${table.parentId} is null) and (${table.level} = 1) = (${table.topId} is null) and (${table.level} < 3 or not ${table.mayBringIn}) and (${table.earningEndedAt} is null or ${table.endedAt} is not null)`,
@@ -166,7 +170,8 @@ export const affiliateChanges = pgTable(
         // `system`: an account's deletion.
         actorRole: text('actor_role').notNull().$type<'operator' | 'above' | 'self' | 'system'>(),
         actorUserId: uuid('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
-        // The clock, not the transaction's start: changes to one tree wait for each other.
+        // Taken once the tree is held, and one for everything a change does: an order paid at any
+        // moment finds all of it done or none (chainOf).
         at: timestamp({ withTimezone: true })
             .notNull()
             .default(sql`clock_timestamp()`),
@@ -281,11 +286,19 @@ export const affiliateEarnings = pgTable(
 );
 
 /*
- * Orders HushOS refunds whole (withdrawEarning), kept so their commission is never recorded
- * after it was taken back: a late `order.paid` delivery's recordEarning checks it under the same
- * per-order lock. Ids only: no amount, account or affiliate.
+ * Orders that earn nobody anything, whatever is delivered later: `refunded`, one HushOS refunds
+ * whole (withdrawEarning), and `own`, one paid by somebody in the seller's own chain, who may be
+ * linked to no affiliate any more when it is delivered again. recordEarning checks and writes it
+ * under the order's lock. Ids only: no amount, account or affiliate.
  */
-export const affiliateWithdrawnOrders = pgTable('affiliate_withdrawn_orders', {
-    orderId: text('order_id').primaryKey(),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-});
+export const affiliateWithdrawnOrders = pgTable(
+    'affiliate_withdrawn_orders',
+    {
+        orderId: text('order_id').primaryKey(),
+        reason: text().notNull().default('refunded').$type<'refunded' | 'own'>(),
+        createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    },
+    (table) => [
+        check('affiliate_withdrawn_orders_reason', sql`${table.reason} in ('refunded', 'own')`),
+    ],
+);

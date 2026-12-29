@@ -1063,12 +1063,13 @@ export async function handleWebhook(request: Request): Promise<Response> {
             // A payment for a lapsed plan HushOS revoked is refunded whole, so it earns no
             // commission and no referral reward. (A pooled member's renewal refunded by the
             // plan-ending job below still does: an existing gap.)
+            const paidAt = paidAtOf(event);
             const refunded = await notePaidAfterRevoke(
                 event.data as Parameters<typeof notePaidAfterRevoke>[0],
+                paidAt,
             );
             if (!refunded) {
                 const order = event.data as Parameters<typeof recordAffiliateEarning>[0];
-                const paidAt = paidAtOf(event);
                 if (owner?.kind === 'group') await grantFamilyOrderRewards(owner.id, order, paidAt);
                 else {
                     await recordAffiliateEarning(order, paidAt);

@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "8c2a7e41-cde7-43cc-8763-ccfedede8aa5",
+  "id": "14d3db62-6d20-4a15-8671-3e1df57d82a0",
   "prevIds": [
     "b118593d-7635-436c-a86d-fe052d60318e"
   ],
@@ -127,6 +127,24 @@
       "statementTarget": [
         "column",
         "public",
+        "affiliate_withdrawn_orders",
+        "reason"
+      ],
+      "writes": [
+        "s|col|public.affiliate_withdrawn_orders.reason",
+        "n|col|public.affiliate_withdrawn_orders.reason",
+        "e|col|public.affiliate_withdrawn_orders.reason"
+      ],
+      "reads": [
+        "n|tbl|public.affiliate_withdrawn_orders",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
         "affiliates",
         "parent_id"
       ],
@@ -218,6 +236,24 @@
         "column",
         "public",
         "affiliates",
+        "origin"
+      ],
+      "writes": [
+        "s|col|public.affiliates.origin",
+        "n|col|public.affiliates.origin",
+        "e|col|public.affiliates.origin"
+      ],
+      "reads": [
+        "n|tbl|public.affiliates",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "affiliates",
         "may_bring_in"
       ],
       "writes": [
@@ -263,6 +299,24 @@
       ],
       "reads": [
         "n|tbl|public.affiliates",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "personal_plan_refunds",
+        "order_paid_at"
+      ],
+      "writes": [
+        "s|col|public.personal_plan_refunds.order_paid_at",
+        "n|col|public.personal_plan_refunds.order_paid_at",
+        "e|col|public.personal_plan_refunds.order_paid_at"
+      ],
+      "reads": [
+        "n|tbl|public.personal_plan_refunds",
         "n|sch|public"
       ]
     },
@@ -503,6 +557,44 @@
         "n|sch|public",
         "n|col|public.affiliate_earnings.depth",
         "n|col|public.affiliate_earnings.commission_amount"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "affiliate_withdrawn_orders"
+      ],
+      "writes": [
+        "s|ck|public.affiliate_withdrawn_orders.affiliate_withdrawn_orders_reason",
+        "n|ck|public.affiliate_withdrawn_orders.affiliate_withdrawn_orders_reason",
+        "e|ck|public.affiliate_withdrawn_orders.affiliate_withdrawn_orders_reason",
+        "n|con|public.affiliate_withdrawn_orders.affiliate_withdrawn_orders_reason"
+      ],
+      "reads": [
+        "n|tbl|public.affiliate_withdrawn_orders",
+        "n|sch|public",
+        "n|col|public.affiliate_withdrawn_orders.reason"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "affiliates"
+      ],
+      "writes": [
+        "s|ck|public.affiliates.affiliates_origin",
+        "n|ck|public.affiliates.affiliates_origin",
+        "e|ck|public.affiliates.affiliates_origin",
+        "n|con|public.affiliates.affiliates_origin"
+      ],
+      "reads": [
+        "n|tbl|public.affiliates",
+        "n|sch|public",
+        "n|col|public.affiliates.origin"
       ]
     },
     {
@@ -802,6 +894,22 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "affiliate_withdrawn_orders",
+        "name": "reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'refunded'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "affiliates",
         "name": "parent_id",
         "type": "uuid",
@@ -889,6 +997,22 @@
       "row": {
         "schema": "public",
         "table": "affiliates",
+        "name": "origin",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'enrolled'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "affiliates",
         "name": "may_bring_in",
         "type": "boolean",
         "typeSchema": null,
@@ -922,6 +1046,22 @@
         "schema": "public",
         "table": "affiliates",
         "name": "earning_ended_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "personal_plan_refunds",
+        "name": "order_paid_at",
         "type": "timestamp with time zone",
         "typeSchema": null,
         "notNull": false,
@@ -1206,6 +1346,26 @@
         "table": "affiliate_earnings",
         "name": "affiliate_earnings_part",
         "value": "\"depth\" between 0 and 2 and \"commission_amount\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "affiliate_withdrawn_orders",
+        "name": "affiliate_withdrawn_orders_reason",
+        "value": "\"reason\" in ('refunded', 'own')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "affiliates",
+        "name": "affiliates_origin",
+        "value": "\"origin\" in ('enrolled', 'invited')",
         "entityType": "checks"
       }
     },

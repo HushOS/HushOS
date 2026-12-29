@@ -3329,6 +3329,39 @@ describe('affiliates', () => {
         expect(await renewal('disc_nobody')).toEqual([]);
     });
 
+    test('an edit the tree refuses changes nothing at Polar, and says whose rate to raise first', async () => {
+        const top = await creator();
+        const owner = await createTestAccount({ email: 'owner@hushos.test' });
+        await growth.updateAffiliate(top.id, { userEmail: 'owner@hushos.test' });
+        const seller = await broughtInBy(top.id);
+        polar.calls = [];
+        await expect(
+            growth.updateAffiliate(seller.id, { percentOff: 40, commissionBps: 2500 }),
+        ).rejects.toMatchObject({
+            status: 409,
+            message:
+                'Creator gets 20%, and nobody below can get more. Raise the rate of Creator first.',
+        });
+        await expect(
+            growth.updateAffiliate(seller.id, { code: 'mine', userEmail: 'owner@hushos.test' }),
+        ).rejects.toMatchObject({
+            status: 409,
+            message: 'That account already has a place above or below this affiliate.',
+        });
+        // Without a term in it, the same words.
+        await expect(
+            growth.updateAffiliate(seller.id, { userEmail: 'owner@hushos.test' }),
+        ).rejects.toBeInstanceOf(billing.BillingError);
+        expect(polar.calls).toEqual([]);
+        expect(await growthRepository.getAffiliate(seller.id)).toMatchObject({
+            code: 'SELLER',
+            percentOff: 25,
+            commissionBps: 1500,
+            userId: null,
+        });
+        expect((await growthRepository.getAffiliate(top.id))?.userId).toBe(owner.userId);
+    });
+
     test('a checkout carries the code of somebody brought in only while it works', async () => {
         const top = await creator();
         const seller = await broughtInBy(top.id);
@@ -3582,12 +3615,23 @@ describe('affiliates', () => {
             .catch(() => {});
         subscription.status = 'active';
         addPaidOrder(subscription, 'order_a');
-        await deliverPaid(userId, subscription, 'order_a');
+        const paidAt = new Date();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const [then] = await growth.listAffiliates();
+        await growth.updateAffiliate(then!.id, { commissionBps: 100 });
+        await deliverPaid(userId, subscription, 'order_a', paidAt.toISOString());
         // Held back by the delivery: the job hasn't decided yet.
         expect((await growth.listAffiliates())[0]!.stats.orders).toBe(0);
         await runQueued(0);
         const [row] = await growth.listAffiliates();
         expect(row!.stats.orders).toBe(1);
+        // By the rate of when Polar says it was paid, not of its delivery or of this run.
+        const { rows: earned } = await rawSql(
+            `select rate_bps, order_paid_at from affiliate_earnings`,
+        );
+        expect(earned.map((one) => [one.rate_bps, new Date(one.order_paid_at)])).toEqual([
+            [2000, paidAt],
+        ]);
         expect(refundsMade()).toEqual([]);
     });
 
@@ -12129,10 +12173,16 @@ function addPaidOrder(
 }
 
 /* Polar's `order.paid` for an order `addPaidOrder` made. */
-async function deliverPaid(userId: string, subscription: FakeSubscription, orderId: string) {
+async function deliverPaid(
+    userId: string,
+    subscription: FakeSubscription,
+    orderId: string,
+    timestamp?: string,
+) {
     const order = polar.orders.find((candidate) => candidate.id === orderId)!;
     const delivery = await signedWebhook({
         type: 'order.paid',
+        timestamp,
         data: {
             id: orderId,
             subscription_id: subscription.id,

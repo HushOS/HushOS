@@ -376,7 +376,7 @@ export async function createAffiliate(input: AffiliateInput, by?: growthReposito
         duration: input.duration,
         durationMonths,
     });
-    const row = await growthRepository.createAffiliate(
+    const added = growthRepository.createAffiliate(
         {
             name,
             slug,
@@ -391,7 +391,7 @@ export async function createAffiliate(input: AffiliateInput, by?: growthReposito
         },
         by,
     );
-    return view(row);
+    return view(await explained(added));
 }
 
 /*
@@ -436,7 +436,7 @@ const TERMS = [
 
 /*
  * Edits an affiliate. Everything the enrolment form set can change; the code
- * and the discount's terms change at the provider first, so the row never
+ * and the discount's terms are saved only once the provider took them, so the row never
  * promises what a checkout will not apply. The slug is this site's alone.
  */
 export async function updateAffiliate(
@@ -450,9 +450,7 @@ export async function updateAffiliate(
         if (!(await growthRepository.getAffiliate(id)))
             throw new BillingError('That affiliate does not exist.', 404);
         const changes = await otherChanges(patch);
-        return view(
-            await busyRefused(growthRepository.updateAffiliate(id, changes, undefined, by)),
-        );
+        return view(await explained(growthRepository.updateAffiliate(id, changes, undefined, by)));
     }
     // A change of terms holds the affiliate's lock from its read to its write, so the
     // provider and the row end on the same terms whichever of two saves came first.
@@ -482,16 +480,9 @@ export async function updateAffiliate(
             merged.percentOff !== row.percentOff ||
             merged.duration !== row.duration ||
             durationMonths !== row.durationMonths;
-        if (termsChanged && row.providerDiscountId)
-            await updateProviderDiscount(row.providerDiscountId, {
-                name: `${name} (${code})`,
-                code,
-                percentOff: merged.percentOff,
-                duration: merged.duration,
-                durationMonths,
-            });
-        // The whole term set, as the provider was just sent it.
-        return growthRepository.updateAffiliate(
+        // The whole term set, as the provider is then sent it. Written first: the tree's rules and
+        // the database's own speak before anything changes at Polar, and Polar's no undoes it.
+        const saved = await growthRepository.updateAffiliate(
             id,
             {
                 name,
@@ -506,6 +497,15 @@ export async function updateAffiliate(
             tx,
             by,
         );
+        if (termsChanged && row.providerDiscountId)
+            await updateProviderDiscount(row.providerDiscountId, {
+                name: `${name} (${code})`,
+                code,
+                percentOff: merged.percentOff,
+                duration: merged.duration,
+                durationMonths,
+            });
+        return saved;
     });
     return view(row);
 }
@@ -518,10 +518,31 @@ async function underAffiliateLock<T>(
     id: string,
     run: Parameters<typeof growthRepository.withAffiliateLock<T>>[1],
 ) {
-    return busyRefused(growthRepository.withAffiliateLock(id, run));
+    return explained(growthRepository.withAffiliateLock(id, run));
 }
 
-async function busyRefused<T>(change: Promise<T>) {
+/* What is in the way of a change to a tree, and what to do about it. */
+function ruleWords({ rule, above }: growthRepository.AffiliateRuleError) {
+    switch (rule) {
+        case 'above-rate':
+            return above
+                ? `${above.name} gets ${above.commissionBps / 100}%, and nobody below can get more. Raise the rate of ${above.name} first.`
+                : 'Nobody can get more than the affiliate above them.';
+        case 'already-in-tree':
+            return 'That account already has a place above or below this affiliate.';
+        case 'too-deep':
+            return 'Affiliates go three levels deep at most.';
+        case 'last-level':
+            return 'An affiliate on the third level can’t bring in others.';
+        case 'own-branch':
+            return 'An affiliate can’t be placed below themselves.';
+        case 'gone':
+            return 'The affiliate above is no longer there.';
+    }
+}
+
+/* A change refused by the tree's rules, or by another one under way, in words for whoever asked. */
+async function explained<T>(change: Promise<T>) {
     try {
         return await change;
     } catch (error) {
@@ -529,6 +550,8 @@ async function busyRefused<T>(change: Promise<T>) {
             throw new BillingError('This affiliate is being changed. Try again in a moment.', 409, {
                 cause: error,
             });
+        if (error instanceof growthRepository.AffiliateRuleError)
+            throw new BillingError(ruleWords(error), 409, { cause: error });
         throw error;
     }
 }

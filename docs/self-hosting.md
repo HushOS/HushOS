@@ -2266,7 +2266,7 @@ From a deployment that still runs a separate API service:
 
 ### Commissions while upgrading
 
-From a version older than 1.17.0, with billing on and affiliates enrolled:
+From a version older than 2.0.0, with billing on and affiliates enrolled:
 
 - Between the database migration and the start of the new web container, the old one can't record a commission. It answers Polar's `order.paid` webhook with an error.
 - Polar delivers that webhook again, and the new container records it. Start the new web container soon after the migration.
