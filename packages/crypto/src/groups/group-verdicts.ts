@@ -75,7 +75,7 @@ export function recordVerdicts(input: VerdictInput) {
         const writer = byId.get(userId);
         const without = signs && version === 1 && writer?.gone === true;
         // Their keys may still come. That can't be said of a change of keys, whose mark would go by it (asRekeyer).
-        const gone = writer?.gone && (rekeyer || writer.kept !== 'no answer');
+        const gone = writer?.gone && (without || rekeyer || writer.kept !== 'no answer');
         const asked = `${without}:${gone}:${userId}`;
         let held = trust.get(asked);
         if (!held) {
@@ -137,8 +137,9 @@ export function recordVerdicts(input: VerdictInput) {
             personal = ownWordFor(id);
             pinnedKeys.set(id, personal);
         }
-        const nothingKept = byId.get(id)?.kept === 'nothing';
-        return { trust: { ...trust, nothingKept }, personal: await personal };
+        const kept = byId.get(id)?.kept;
+        const came = { nothingKept: kept === 'nothing', noAnswer: kept === 'no answer' };
+        return { trust: { ...trust, ...came }, personal: await personal };
     };
     /*
      * A re-keyed record's verdicts (design 2.8): its origin's, as its writer's

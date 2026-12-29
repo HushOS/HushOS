@@ -19,12 +19,14 @@ const [ME, GONE, OTHER, HERE, GUEST, STRANGER] = [
 ];
 const WS = 'photos';
 
+/* Text as long as a key of that many bytes. */
+const key = (name: string, bytes: number) => name.padEnd(Math.ceil((bytes * 4) / 3), '_');
 const keys = (id: string) => ({
     keyVersion: 2,
-    encryptionPublicKey: `${id}-x`,
-    signingPublicKey: `${id}-ed`,
-    mlDsaPublicKey: `${id}-ml`,
-    kemPublicKey: `${id}-kem`,
+    encryptionPublicKey: key(`${id}-x`, 32),
+    signingPublicKey: key(`${id}-ed`, 32),
+    mlDsaPublicKey: key(`${id}-ml`, 1952),
+    kemPublicKey: key(`${id}-kem`, 1184),
     keysSignature: `${id}-statement`,
 });
 const person = (id: string) =>
@@ -66,7 +68,7 @@ let kept: ReturnType<typeof createKeptKeys>;
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
     has = [GONE, OTHER, GUEST];
-    ask.mockClear();
+    ask.mockReset();
     kept = createKeptKeys(ask);
 });
 afterEach(() => void vi.useRealTimers());
@@ -87,6 +89,10 @@ test('somebody gone is judged by the keys the server kept, asked for once by one
         for (const id of [GONE, OTHER])
             expect(of(writers, id)).toMatchObject({ served: keys(id), links: [], gone: true });
     expect(ask.mock.calls).toEqual([[WS, { nodeIds: ['one'], versionIds: ['three'] }]]);
+    // Their links may have grown since.
+    seconds(600);
+    await look(records);
+    expect(ask).toHaveBeenCalledTimes(2);
     // Everybody else is as they were.
     expect(of(first!, HERE)).toBe(people[2]);
     expect(first).toHaveLength(people.length);
@@ -133,7 +139,15 @@ test.each<[string, () => Promise<RecordWriters>]>([
     ['one without an id', garbled({ id: undefined })],
     ['keys that are none', garbled({ mlDsaPublicKey: 7 })],
     ['keys left out', garbled({ kemPublicKey: undefined })],
+    ['a key that is empty', garbled({ mlDsaPublicKey: '' })],
+    ['a key that is cut short', garbled({ signingPublicKey: 'gone-ed' })],
+    ['a key of the older kind', garbled({ identityVersion: 3 })],
+    ['half of the pair', garbled({ kemPublicKey: null })],
+    ['the other half', garbled({ mlDsaPublicKey: null })],
+    ['a statement that is empty', garbled({ keysSignature: '' })],
+    ['no key version', garbled({ keyVersion: null })],
     ['no links', garbled({ links: undefined })],
+    ['a link that is none', garbled({ links: [null] })],
 ])(
     '%s is no answer: theirs may come yet, and it is asked again after some seconds',
     async (_name, answer) => {
@@ -164,7 +178,69 @@ test('an answer that leaves somebody out says that nothing is kept of them, for 
     expect(of(await look(records), GONE)).toMatchObject({ served: keys(GONE) });
 });
 
-test('what signs is told nothing new without an answer, and a long pass asks about somebody once', async () => {
+test('nothing is kept of somebody whose keys there never were a pair of', async () => {
+    const without = { mlDsaPublicKey: null, kemPublicKey: null, keysSignature: null };
+    ask.mockImplementationOnce(garbled({ ...without, identityVersion: 1 }));
+    const records = Array.from({ length: 100 }, (_, at) => record(`r${at}`, [GONE]));
+    const writers = await look(records);
+    expect(of(writers, GONE)).toEqual({ ...of(people, GONE), kept: 'nothing' });
+    // It is about them and not about a record.
+    expect(ask).toHaveBeenCalledTimes(1);
+});
+
+test('somebody left out for a record that was changed meanwhile is asked about with the others', async () => {
+    // The first names somebody else by now.
+    ask.mockImplementation(async (_ws, { nodeIds }) => ({
+        people: nodeIds.includes('other') ? [person(GONE)] : [],
+    }));
+    const [renamed, other] = [record('renamed', [GONE]), record('other', [GONE])];
+    expect(of(await look([renamed]), GONE)).toMatchObject({ kept: 'nothing' });
+    expect(of(await look([other]), GONE)).toMatchObject({ served: keys(GONE) });
+    kept.clear();
+    // So is somebody who has changed since a record that was asked with for another.
+    await look([record('others', [OTHER]), renamed]);
+    ask.mockImplementationOnce(async () => ({ people: [person(GONE)] }));
+    expect(of(await look([record('others', [GONE])]), GONE)).toMatchObject({ served: keys(GONE) });
+    kept.clear();
+    // On one screen as well.
+    expect(of(await look([renamed, other]), GONE)).toMatchObject({ served: keys(GONE) });
+});
+
+test('a long list of somebody nothing is kept of is asked about in batches, each record once', async () => {
+    has = [];
+    const records = Array.from({ length: 200 }, (_, at) => record(`r${at}`, [GONE]));
+    const [writers] = await Promise.all([look(records), look(records)]);
+    expect(of(writers!, GONE)).toMatchObject({ kept: 'nothing' });
+    const asked = ask.mock.calls.map(([, { nodeIds }]) => nodeIds);
+    expect(asked.map(({ length }) => length)).toEqual([1, 64, 64, 64, 7]);
+    expect(new Set(asked.flat()).size).toBe(200);
+    // Drawn again, and as it grows by one.
+    await look(records);
+    expect(ask).toHaveBeenCalledTimes(5);
+    await look([...records, record('new', [GONE])]);
+    expect(ask.mock.calls.slice(5)).toEqual([[WS, { nodeIds: ['new'], versionIds: [] }]]);
+    // Without an answer for a new one, it can't be said of them that nothing is kept.
+    has = null;
+    const later = await look([...records, record('newer', [GONE])]);
+    expect(of(later, GONE)).toMatchObject({ kept: 'no answer' });
+});
+
+test('what was answered before a lock isn’t held after it', async () => {
+    has = [];
+    let answer = () => {};
+    ask.mockImplementationOnce(async () => {
+        await new Promise<void>((done) => (answer = done));
+        return { people: [] };
+    });
+    const before = look([record('one', [GONE])]);
+    kept.clear();
+    answer();
+    await before;
+    has = [GONE];
+    expect(of(await look([record('one', [GONE])]), GONE)).toMatchObject({ served: keys(GONE) });
+});
+
+test('what signs is told where there was no answer, and a long pass asks about somebody once', async () => {
     has = [];
     const page = [record('one', [GONE], { longer: true })];
     for (let at = 0; at < 20; at++) {
@@ -176,7 +252,7 @@ test('what signs is told nothing new without an answer, and a long pass asks abo
     kept.clear();
     ask.mockClear();
     has = null;
-    expect(await look(page, true)).toEqual(people);
+    expect(of(await look(page, true), GONE)).toMatchObject({ served: null, kept: 'no answer' });
     seconds(20);
     await look(page, true);
     expect(ask).toHaveBeenCalledTimes(2);

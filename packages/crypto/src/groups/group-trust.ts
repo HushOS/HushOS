@@ -2498,10 +2498,11 @@ export type GroupReading =
  * what is signed in version 2. Without them that is unchecked.
  * `nothingKept`: the server has none of the keys and links of theirs that are
  * asked for, and never will. What their known keys don't hold was signed by
- * nobody who can be told, and nobody is accused.
+ * nobody who can be told, and nobody is accused. `noAnswer`: they were asked
+ * for and may come yet, so what fails under the keys here is unchecked.
  */
 export type GroupWriterTrust =
-    | { trust: 'outside'; nothingKept?: boolean }
+    | { trust: 'outside'; nothingKept?: boolean; noAnswer?: boolean }
     | { trust: 'unchecked' }
     | {
           trust: 'roster';
@@ -2888,10 +2889,14 @@ export async function groupWriterTrust(given: {
  */
 export function asRekeyer(trust: GroupWriterTrust): GroupWriterTrust {
     if (trust.trust === 'untold') return { trust: 'key-conflict' };
+    if (trust.trust === 'outside') return { trust: 'outside' };
     return 'nothingKept' in trust ? { ...trust, nothingKept: false } : trust;
 }
 export const isNothingKept = (trust: GroupWriterTrust) =>
     'nothingKept' in trust && trust.nothingKept === true;
+/* Whether what fails under the known keys says nothing, for the ones it needs aren't here. */
+export const isInconclusive = (trust: GroupWriterTrust) =>
+    isNothingKept(trust) || (trust.trust === 'outside' && trust.noAnswer === true);
 
 /*
  * Whose signature closes a past key of a file in a group's area (docs/version-history-design.md 4): anybody who is or
@@ -2969,7 +2974,7 @@ export async function groupVersionTwoIntegrity(
         );
         if (integrity !== 'bad-signature') return integrity;
         const claimed = known?.keys && isClaimed(known.keys, namedVersion(row.signature));
-        return claimed || isNothingKept(trust) ? 'unchecked' : integrity;
+        return claimed || isInconclusive(trust) ? 'unchecked' : integrity;
     });
     return orUntold(trust, said);
 }

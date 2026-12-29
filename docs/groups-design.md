@@ -1113,7 +1113,7 @@ From a member's first keys up to their entry's, the walk follows a link only whe
     - whoever changed a record's keys is judged as if they were there: a mark on the change must not go because somebody is said to be gone. Its line names nobody;
     - what verified before still verifies.
 - Only an explicit null says `gone`. An identity left out or malformed is no answer for that member: they wait, and nothing is signed by such a check.
-- The kept keys are asked for by the records on screen or in the act. An answer that leaves out somebody asked about says that nothing is kept of them. A request that fails, one that is refused, or an answer that can't be read is no answer: the listing says that it couldn't check, and a later one asks again.
+- The kept keys are asked for by the records on screen or in the act. An answer that leaves out somebody asked about says that nothing is kept of them, for the records it was asked with: one may name somebody else by then, so any other record of theirs is asked about too. A request that fails, one that is refused, or an answer that can't be read is no answer: the listing says that it couldn't check, and a later one asks again.
 - What is signed by a verdict (a copy, a rename, a name put back) goes on for a record in version 1 as without the kept keys, whatever the listing says of it. One in version 2 that can't be told is refused there, never sealed again as re-sealed.
 - `gone` is read from each answer and kept nowhere. It drops no pin and marks nobody as left. Said wrongly, it lasts until the next answer. Withheld links make a rename, a folder's colour and a copy wait; `gone` lets them go on, signed as re-sealed, and what was written meanwhile keeps that mark. It never makes a record read as verified.
 

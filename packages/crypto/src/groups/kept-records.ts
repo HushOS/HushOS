@@ -15,7 +15,7 @@ import { isClaimed, pairsIn, versionOnePair } from '../trust/writer-keys';
 import {
     asRekeyer,
     groupVerdictOf,
-    isNothingKept,
+    isInconclusive,
     orUntold,
     type GroupRekeyedVerdict,
     type GroupVerdictWithVia,
@@ -67,7 +67,7 @@ export async function groupKeptIntegrity(
         // Somebody the reader has keys for is no stranger: the pair the row names isn't here.
         const missing =
             (verdict === 'unknown-signer' && known[side]) ||
-            (verdict === 'bad-signature' && isNothingKept(trust));
+            (verdict === 'bad-signature' && isInconclusive(trust));
         const by = async () => (missing ? 'unchecked' : verdict);
         return orUntold(trust, await groupVerdictOf(trust, signed, by));
     };
