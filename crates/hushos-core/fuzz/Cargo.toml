@@ -99,6 +99,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "group_takeover"
+path = "fuzz_targets/group_takeover.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "roster_build"
 path = "fuzz_targets/roster_build.rs"
 test = false

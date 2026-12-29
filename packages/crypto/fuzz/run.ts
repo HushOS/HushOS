@@ -95,6 +95,7 @@ const MAX_LEN: Record<RunTarget, number> = {
     canonical: 16384,
     roster: 16384,
     group_succession: 16384,
+    group_takeover: 16384,
     roster_build: 4096,
     statements: 16384,
     identity: 32768,

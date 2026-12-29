@@ -30,6 +30,7 @@ Design: docs/groups-design.md and docs/groups-mobile-plan.md.
 - `group_fingerprint`.
 - Roster statements: `roster_statement`/`roster_parse`/`roster_sign`.
 - Succession statements: `group_succession_*`. Version 2, for a new key of ML-DSA-87, names both sets.
+- A stand-in's take-over (`hushos/group/key-takeover`) has a succession's fields and two versions under its own name. Its group signature is the new key's. It is served among the successions, and an app meets it only inside a chain.
 - Members sign through a roster.
     - `roster_member_signer` uses the served ML-DSA key only when its digest is the entry's.
     - The key's length then says which identity version signed (`verify_identity`). The statement never does.
@@ -240,9 +241,10 @@ The model: every device verifies the roster chain from version 1, or continues f
 ### Checking the next statement
 
 - `roster_check_next(chain, roster, ml_dsa_keys, identities)` and `group_succession_check_next(chain, succession, ml_dsa_keys)` are acceptance itself, extending the chain's cache by one statement.
-    - Both return `()`. There is no server role in Rust.
+- `group_takeover_check_next(chain, takeover, roster, ml_dsa_keys, identities)` is the same for a stand-in's take-over and its list, which are only taken together. Which ones hold: I9 in [groups-invariants](../../../docs/groups-invariants.md). Whether one is due is the server's word.
+    - They return `()`. There is no server role in Rust.
     - With `identities`, a new or changed entry must be one of its member's identities, with its keys statement holding.
-- The server runs both (in the TypeScript twin) before storing.
+- The server runs the first two (in the TypeScript twin) before storing. It takes no take-over yet.
 - Clients run the succession check before signing.
 - The web also has `acceptStoredChain` (server-only, TypeScript only).
 

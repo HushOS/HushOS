@@ -198,3 +198,5 @@ export const shareGrantee = once(async (): Promise<GranteeSecrets> => {
 });
 /* crates/hushos-core/fixtures/settings-area-cases.json: Core 6's settings and family folder cases. */
 export const settingsAreaCases = () => read('crates/hushos-core/fixtures/settings-area-cases.json');
+/* crates/hushos-core/fixtures/stand-in-cases.json: a stand-in and their take-over (docs/groups-design.md 3.7). */
+export const standInCases = () => read('crates/hushos-core/fixtures/stand-in-cases.json');

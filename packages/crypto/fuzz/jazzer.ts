@@ -22,6 +22,7 @@ const plain = (target: Target) => async (data: Buffer) => {
 export const canonical = plain('canonical');
 export const roster = plain('roster');
 export const group_succession = plain('group_succession');
+export const group_takeover = plain('group_takeover');
 export const statements = plain('statements');
 export const identity = plain('identity');
 export const succession = plain('succession');

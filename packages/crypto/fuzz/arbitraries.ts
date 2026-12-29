@@ -419,6 +419,7 @@ export function inputs(target: Target): fc.Arbitrary<{ target: Target; data: Uin
             );
         case 'roster':
         case 'group_succession':
+        case 'group_takeover':
             // A statement is a JSON list: edit it as JSON (fields, kinds, order), or as bytes.
             return fc.oneof(edited(target, seeds), flipped(target, seeds));
         case 'share_open':

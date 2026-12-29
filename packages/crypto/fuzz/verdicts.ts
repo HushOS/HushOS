@@ -25,9 +25,11 @@ import {
     groupKeyPair,
     groupKeySealStatement,
     groupSuccessionStatement,
+    groupTakeoverStatement,
     openAreaGrant,
     openGroupKey,
     parseGroupSuccession,
+    parseGroupTakeover,
     parseRoster,
     rosterDigest,
     rosterStatement,
@@ -222,6 +224,7 @@ export const TARGETS = [
     'canonical',
     'roster',
     'group_succession',
+    'group_takeover',
     'roster_build',
     'statements',
     'identity',
@@ -643,6 +646,26 @@ async function groupSuccession(data: Uint8Array) {
                 parsed.newVersion === parsed.oldVersion + 1,
                 'a succession steps one key version',
             );
+            return parsed;
+        },
+    );
+}
+
+/* A succession's fields under a name of its own: what reads as one never reads as the other. */
+async function groupTakeover(data: Uint8Array) {
+    const succession = await groupSuccession(data);
+    return either(
+        () => parseGroupTakeover(data),
+        (parsed) => {
+            invariant(
+                sameBytes(groupTakeoverStatement(parsed), data),
+                'a take-over re-encodes to its own bytes',
+            );
+            invariant(
+                parsed.newVersion === parsed.oldVersion + 1,
+                'a take-over steps one key version',
+            );
+            invariant(succession === refused, 'a take-over never reads as a succession');
             return parsed;
         },
     );
@@ -2247,6 +2270,8 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
             return roster(data);
         case 'group_succession':
             return groupSuccession(data);
+        case 'group_takeover':
+            return groupTakeover(data);
         case 'roster_build':
             return withJson(data, rosterBuild);
         case 'statements':

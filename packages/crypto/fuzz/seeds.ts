@@ -13,6 +13,7 @@ import {
     historyCases,
     rosterCallSessions,
     settingsAreaCases,
+    standInCases,
     groups,
     joinCheckCases,
     joinSessionScenarios,
@@ -130,6 +131,9 @@ export function documents(target: Target): Uint8Array[] {
                 ...statementsOf(wg.successions),
                 ...caseSuccessions,
             ]);
+        case 'group_takeover':
+            // Take-overs of both versions, and successions with the same fields, which are refused.
+            return unique(standInCases().statements.map((c: Json) => bytes(c.bytes)));
         case 'roster_build':
             return [
                 ...g.rosters.map((r: Json) => json(r.roster)),

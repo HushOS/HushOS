@@ -184,6 +184,7 @@ jobs:
                     - canonical
                     - roster
                     - group_succession
+                    - group_takeover
                     - roster_build
                     - statements
                     - identity
