@@ -69,6 +69,9 @@ const servedIdentity = t.Object({
     keysSignature: t.String(),
 });
 
+/* A stand-in taking over: who, and from when on they can. Left out while none runs. */
+const takeover = t.Object({ userId: t.String(), readyAt: t.String() });
+
 /* POST /groups (route 1, 201 or 200 for a replay), PATCH /groups/:id (4). */
 export const groupResponse = t.Object({ group });
 
@@ -83,6 +86,7 @@ export const groupsResponse = t.Object({
             state: membershipState,
             rosterVersion: t.Integer(),
             groupKeyVersion: t.Integer(),
+            takeover: t.Optional(takeover),
         }),
     ),
 });
@@ -104,6 +108,7 @@ export const groupDetailResponse = t.Object({
         }),
     ),
     seats: t.Object({ used: t.Integer(), limit: t.Integer() }),
+    takeover: t.Optional(takeover),
     due: t.Optional(
         t.Object({
             grants: t.Array(t.Object({ workspaceId: t.String(), userId: t.String() })),
@@ -154,9 +159,13 @@ export const identitiesResponse = t.Object({
 
 /*
  * What every roster route answers (chainAnswer): the new head, and whether the call was already
- * stored. Routes 7, 10, 17, 18, 19, 21, 24 and a folder's deletion.
+ * stored. Routes 7, 10, 17, 18, 19, 21, 24, 33 and a folder's deletion.
  */
 export const chainHeadResponse = t.Object({ ...headFields, replayed: t.Boolean() });
+
+/* POST /groups/:id/takeover (route 31) and .../takeover/stop (32). */
+export const takeoverResponse = takeover;
+export const takeoverStoppedResponse = t.Object({ stopped: t.Boolean() });
 
 /* GET /groups/:id/key-seal (route 8): the caller's seal of the current group key. */
 export const keySealResponse = t.Object({

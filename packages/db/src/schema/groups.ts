@@ -425,6 +425,36 @@ export const groupHolds = pgTable(
 );
 
 /*
+ * A family's stand-in taking over (docs/groups-design.md 3.7): one row a family, from the asking on.
+ * `stand_in_user_id` says who asked, and null says that it ended. Nothing says when it ended, since that
+ * can be the moment a manager opened HushOS. An ended row stays until `ready_at`, when the family's
+ * stand-in may ask again, and is deleted after it.
+ *
+ * `old_app_ended`: an app too old to know a take-over has ended one, as it may once. The next one isn't
+ * ended by such an app. The row then stays until that asking uses it up, a year at most.
+ */
+export const groupTakeovers = pgTable(
+    'group_takeovers',
+    {
+        groupId: uuid('group_id')
+            .primaryKey()
+            .references(() => groups.id, { onDelete: 'cascade' }),
+        standInUserId: uuid('stand_in_user_id').references(() => users.id, {
+            onDelete: 'set null',
+        }),
+        beganAt: timestamp('began_at', { withTimezone: true }).notNull(),
+        readyAt: timestamp('ready_at', { withTimezone: true }).notNull(),
+        oldAppEnded: boolean('old_app_ended').default(false).notNull(),
+    },
+    (table) => [
+        index('group_takeovers_stand_in_idx')
+            .on(table.standInUserId)
+            .where(sql`${table.standInUserId} is not null`),
+        check('group_takeovers_times_valid', sql`${table.readyAt} > ${table.beganAt}`),
+    ],
+);
+
+/*
  * Who a family's dissolving is owed an email to (docs/groups-design.md 3.3):
  * `dissolved` to the last member, whose leaving ended it; `accepted` to someone
  * who accepted and was not let in; `invited` to the address of an invitation

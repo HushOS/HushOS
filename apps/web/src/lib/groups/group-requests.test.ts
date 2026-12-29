@@ -158,6 +158,46 @@ describe('roster routes', () => {
         expect(asked).toBe(false);
     });
 
+    test('taking over is asked about as such, no other route is, and a refusal keeps what it says', async () => {
+        const asked: [string, boolean][] = [];
+        const limit = rosterBodyLimit(10_000, 2, 'none');
+        const { handle, seen } = setup({
+            rosterContext: async (_, group, { takeover }) => {
+                asked.push([group, takeover]);
+                return { status: 'ok', headStatementBytes: 10_000, areas: 2 };
+            },
+        });
+        const path = `groups/${GROUP}/takeover/finish`;
+        const post = (to: string, size: number) => handle(request('POST', to, streamed(size).body));
+        expect((await post(path, limit)).status).toBe(200);
+        expect((await post(path, limit + 1)).status).toBe(413);
+        await post(`groups/${GROUP}/rosters`, 1);
+        await post(`groups/${GROUP}/leave`, 1);
+        expect(asked).toEqual([
+            [GROUP, true],
+            [GROUP, true],
+            [GROUP, false],
+        ]);
+        expect(seen.handled).toHaveLength(3);
+
+        const readyAt = '2027-01-28T10:00:00.000Z';
+        const early = setup({
+            rosterContext: async () => {
+                throw Object.assign(new Error('Not yet.'), {
+                    status: 409,
+                    code: 'takeover-not-due',
+                    data: { readyAt },
+                });
+            },
+        });
+        const { body, state } = streamed();
+        const refused = await early.handle(request('POST', path, body));
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'takeover-not-due', data: { readyAt } });
+        expect(state.pulled).toBeLessThanOrEqual(CHUNK);
+        expect(early.seen.handled).toEqual([]);
+    });
+
     test("the cap follows the group's head: exactly the cap passes, one byte more is 413", async () => {
         const limit = rosterBodyLimit(10_000, 2, 'all');
         const { handle, seen } = setup();

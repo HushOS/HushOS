@@ -62,6 +62,8 @@ import {
     rostersResponse,
     selfGrantResponse,
     storedResponse,
+    takeoverResponse,
+    takeoverStoppedResponse,
     familySharesResponse,
 } from '@/lib/api/groups-responses.server';
 
@@ -377,6 +379,36 @@ export const groupsApi = new Elysia()
                     response: { 200: leftResponse },
                 },
                 async ({ user, params, body }) => groups.leave(user.id, params.id, body),
+            )
+            // The stand-in asks, somebody stops it, the stand-in takes over (groups design 3.7).
+            .post(
+                '/groups/:id/takeover',
+                { params: groupParams, body: t.Object({}), response: { 200: takeoverResponse } },
+                async ({ user, params }) => groups.askTakeover(user.id, params.id),
+            )
+            .post(
+                '/groups/:id/takeover/stop',
+                {
+                    params: groupParams,
+                    body: t.Object({}),
+                    response: { 200: takeoverStoppedResponse },
+                },
+                async ({ user, params }) => groups.stopTakeover(user.id, params.id),
+            )
+            .post(
+                '/groups/:id/takeover/finish',
+                {
+                    groupWrite: true,
+                    params: groupParams,
+                    body: t.Object({
+                        expectedRevision: revisionSchema,
+                        takeover: signedStatementSchema,
+                        roster: signedStatementSchema,
+                        seals: t.Array(sealSchema, { maxItems: MAX_SEALS_PER_CALL }),
+                    }),
+                    response: { 200: chainHeadResponse },
+                },
+                async ({ user, params, body }) => groups.finishTakeover(user.id, params.id, body),
             )
             .post(
                 '/groups/:id/areas',

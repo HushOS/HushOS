@@ -26,7 +26,8 @@ import {
 import { SIZES } from '@hushos/crypto/sizes';
 import { db } from './client';
 import { isUpgradeLink } from './upgraded';
-import { departAllForDeletion } from './groups';
+import { departAllForDeletion, endTakeoversOf } from './groups';
+import { dropEndedTakeovers } from './takeovers';
 import { uuids } from './kept';
 import { ownStorage, poolName, storageFigures } from './pool';
 import { pgCode } from './readiness';
@@ -1016,6 +1017,8 @@ export async function cleanupExpired(options: { batchSize?: number; signal?: Abo
                 sql`delete from ${driveFormerSealers} where ${driveFormerSealers.userId} in (select ${driveFormerSealers.userId} from ${driveFormerSealers} where not ${driveFormerSealers.signed} and not exists (select 1 from ${driveShares} where ${openedByFormer}) limit ${batch})`,
             ),
         ),
+        // A stand-in's asking that ended, once the next may begin (docs/groups-design.md 3.7).
+        takeovers: await repeat(() => dropEndedTakeovers(batch)),
         // Revoked rows, with the names they carried, go 90 days after.
         revokedDevices: await repeat(() =>
             db.execute(
@@ -2641,9 +2644,13 @@ export async function putSettingsKey(
     });
 }
 
-/* An operator's suspension on a report: sessions stop being served and sign-in is refused until cleared. */
+/*
+ * An operator's suspension on a report: sessions stop being served and sign-in is refused until cleared. What
+ * they asked for as a family's stand-in ends for good (docs/groups-design.md 3.7).
+ */
 export async function setUserSuspended(userId: string, suspended: boolean) {
     return db.transaction(async (tx) => {
+        if (suspended) await endTakeoversOf(tx, userId);
         const [row] = await tx
             .update(users)
             .set({
