@@ -56,6 +56,7 @@ import {
     wrapNodeKey,
     wrapPreviousRootKey,
 } from './drive/drive';
+import { packRecordSignature } from './drive/record-signature';
 import { historyKeyId, openHistoryEntry, sealHistoryEntry, signHistoryList } from './drive/history';
 import { digestOf, lineOf } from './drive/ring';
 import { decode, encode } from './primitives/keys';
@@ -3782,6 +3783,65 @@ describe('group verdicts', () => {
         await expect(
             verify(writer({}, f.bob.served), { ...folderOf.signed, metadataSignature: '' }),
         ).resolves.toMatchObject({ metadata: 'unsigned' });
+    });
+
+    test('a record signed in version 2 is read for what it says, one’s own under one’s own keys', async () => {
+        const f = await family();
+        const { signed } = await bobsFolder(f);
+        const { identity: now } = await upgradeToV3(
+            f.alice.root,
+            ALICE,
+            f.alice.identity as IdentityEnvelopeV2,
+        );
+        await f.alice.call('identityOpen', {
+            userId: ALICE,
+            identity: now,
+            history: [f.alice.identity],
+            refresh: true,
+        });
+        const half = crypto.getRandomValues(new Uint8Array(64));
+        const row = packRecordSignature({
+            form: 'written',
+            writer: 'account',
+            version: now.keyVersion,
+            linkId: null,
+            originVersion: null,
+            held: false,
+            signature: half,
+        });
+        const later = row.slice();
+        later[1] = 9;
+        const verify = async (signature: Uint8Array, signer: string, contentSuite: 3 | 4 = 3) => {
+            const { nodes } = await f.alice.call('groupVerify', {
+                groupId: f.groupId,
+                workspaceId: f.ws,
+                writers: [writer({}, f.bob.served)],
+                nodes: [
+                    {
+                        ...signed,
+                        metadataSigner: signer,
+                        metadataSignature: encode(signature),
+                        versions: [
+                            {
+                                id: LATER,
+                                objectId: LATER,
+                                contentSuite,
+                                contentKeyEnvelope: signed.metadataEnvelope,
+                                signer,
+                                signature: encode(signature),
+                            },
+                        ],
+                    },
+                ],
+            });
+            return [nodes[0]!.metadata, nodes[0]!.versions[0]!.integrity];
+        };
+        // Alice never signed this, and her own keys say so. Which keys Bob has in that version nobody said.
+        expect(await verify(row, ALICE)).toEqual(['bad-signature', 'bad-signature']);
+        expect(await verify(row, BOB)).toEqual(['unchecked', 'unchecked']);
+        // Forms that came after this app blame nobody: of the signature, or of the file alone.
+        expect(await verify(later, ALICE)).toEqual(['newer-app', 'newer-app']);
+        expect(await verify(row, ALICE, 4)).toEqual(['bad-signature', 'newer-app']);
     });
 
     test('a first-seen pin, which the web passes as the family’s word: other keys in the entry are a key conflict, the same keys the family’s word', async () => {

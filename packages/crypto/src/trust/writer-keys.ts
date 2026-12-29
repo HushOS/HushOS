@@ -5,6 +5,8 @@ import { MAX_SUCCESSION_LINKS } from '../groups/succession-path';
 import { digestHex } from '../primitives/fingerprint';
 import { isMlDsa87PublicKey } from '../primitives/identity-signatures';
 import { decode } from '../primitives/keys';
+import type { Writer } from '../primitives/signature-batch';
+import type { TrustedSigner } from '../primitives/signatures';
 import { keysAt, onlyVersion2Keys, servedKeyDigest, type ReplacedKeys } from './pins';
 
 /*
@@ -143,4 +145,92 @@ export function writerOf(
             ...(seen ? { seen: true } : {}),
         }
     );
+}
+
+/*
+ * One person's identities as a reader knows them, each under its own key version, whichever version it signs:
+ * `mlDsaPublicKey` null where the reader has that key by its digest alone, and nobody brought it. `claimed`: the
+ * key version is what others say of them, and no word of their own.
+ */
+export type IdentityKeys = {
+    keyVersion: number;
+    signingPublicKey: string;
+    mlDsaPublicKey: string | null;
+    claimed?: boolean;
+};
+export type PersonKeys = { current: IdentityKeys; retired: readonly IdentityKeys[] };
+/*
+ * Whether that this version of theirs signed something rests on what others say. A signature that fails under it is
+ * then no sign of a wrong record: they may have signed with other keys, of the version that was really theirs.
+ */
+export const isClaimed = ({ current, retired }: PersonKeys, keyVersion: number | null) =>
+    [current, ...retired].some((keys) => keys.claimed && keys.keyVersion === keyVersion);
+
+/* Those a pin knows, with the pairs `served` lets it tell (pairsOf). Null for a pin without a key version. */
+export async function keysOfPin(
+    userId: string,
+    pinned: SignerPin,
+    served: Omit<ServedWriter, 'id'>,
+): Promise<PersonKeys | null> {
+    const pin = { ...pinned, replacedKeys: pinned.replacedKeys?.map((one) => ({ ...one })) };
+    const { current, retired } = await pairsOf(userId, pin, { id: userId, ...served });
+    const told = [current, ...retired].map((pair) => pair?.keyVersion);
+    const versions = [
+        pin.keyVersion ?? 0,
+        ...(pin.replacedKeys ?? []).map((one) => one.keyVersion),
+    ];
+    const others = [...new Set(versions)].flatMap((keyVersion): IdentityKeys[] => {
+        const keys = told.includes(keyVersion) ? null : keysAt(pin, keyVersion);
+        return keys
+            ? [
+                  {
+                      keyVersion,
+                      signingPublicKey: keys.signingPublicKey,
+                      mlDsaPublicKey: null,
+                  },
+              ]
+            : [];
+    });
+    const present = current ?? others.find(({ keyVersion }) => keyVersion === pin.keyVersion);
+    return present
+        ? { current: present, retired: [...retired, ...others.filter((keys) => keys !== present)] }
+        : null;
+}
+
+/* The pairs of a person's identities that sign version 2; null while the present one isn't known to. */
+export function pairsIn(userId: string, { current, retired }: PersonKeys, seen = false) {
+    const pair = (keys: IdentityKeys): SignerPair[] =>
+        keys.mlDsaPublicKey && isMlDsa87PublicKey(keys.mlDsaPublicKey)
+            ? [{ ...keys, mlDsaPublicKey: keys.mlDsaPublicKey }]
+            : [];
+    const [present = null] = pair(current);
+    return writerOf(userId, { current: present, retired: retired.flatMap(pair) }, seen);
+}
+
+/*
+ * The keys a kept version 1 signature is checked with: those of the key version the change names, whichever version
+ * that identity is. An upgrade keeps the Ed25519 key, so one from before it is under the present key still. Null where
+ * nobody of that version is known.
+ */
+export function versionOnePair(
+    writer: Writer,
+    { current, retired }: PersonKeys,
+    { seen, onlyVersion2: never }: Pick<TrustedSigner, 'seen' | 'onlyVersion2'> = {},
+): TrustedWriter | null {
+    if (writer.kind !== 'account') return null;
+    const at = [current, ...retired].find((keys) => keys.keyVersion === writer.keyVersion);
+    if (!at) return null;
+    const pair = (keys: IdentityKeys) => ({
+        writer: { ...writer, keyVersion: keys.keyVersion },
+        signingPublicKey: decode(keys.signingPublicKey, 32),
+        // Version 1 has no such half.
+        mlDsaPublicKey: new Uint8Array(),
+    });
+    const present = at.signingPublicKey === current.signingPublicKey;
+    return {
+        current: pair(present ? at : current),
+        retired: present ? [] : [pair(at)],
+        seen,
+        onlyVersion2: never,
+    };
 }

@@ -59,6 +59,7 @@ import { digestHex, sameKeyDigest } from '../primitives/fingerprint';
 import { requireAccepted } from '../trust/accepted';
 import type { DriveNodeEnvelopes, DriveOpenedNode } from '../session';
 import type { GuardEntry } from '../trust/first-seen';
+import type { SignerPin } from '../trust/writer-keys';
 import {
     acceptKept,
     acceptRosters,
@@ -365,10 +366,16 @@ export type ServedChain = {
 export type GroupWriter = {
     userId: string;
     pinned: WriterPin | null;
-    served: ServedKeys | null;
+    served: (ServedKeys & { keysSignature?: string }) | null;
     links: MemberLink[] | null;
     gone?: boolean;
-    personal: { current: string; retired: string[]; seen?: boolean } | null;
+    personal: {
+        current: string;
+        retired: string[];
+        seen?: boolean;
+        onlyVersion2?: string[];
+        pin?: SignerPin;
+    } | null;
 };
 /* driveRotateNodes in a group's area: whose roster judges each record before it is signed again. */
 export type GroupRotationTrust = {
@@ -2296,13 +2303,15 @@ export function createGroupSession(host: GroupHost) {
         writers: GroupWriter[],
         trusted: Map<string, TrustedSigner>,
     ) {
+        const { userId, served, history } = host.identity();
         return recordVerdicts({
             groupId,
             workspaceId,
             reading,
             writers,
             trusted,
-            me: host.identity().userId,
+            me: userId,
+            own: { current: served, retired: history },
             areas: Object.fromEntries(
                 [...areasOf(groupId)].map(([at, area]) => [at, area.version]),
             ),
@@ -4616,6 +4625,11 @@ export function createGroupSession(host: GroupHost) {
                         metadataStatements(metadataStatement, decode(node.metadataEnvelope)),
                     node.metadataSigner,
                     node.metadataSignature,
+                    () => ({
+                        record: 'metadata',
+                        statement: metadataStatement,
+                        envelope: decode(node.metadataEnvelope),
+                    }),
                 );
             const versions: GroupResults['groupVerify']['nodes'][number]['versions'] = [];
             for (const version of node.versions ?? []) {
@@ -4661,6 +4675,13 @@ export function createGroupSession(host: GroupHost) {
                     async () => versionStatements(statement, decode(version.contentKeyEnvelope)),
                     version.signer,
                     version.signature,
+                    // One in suite 4 says what its bytes are, and no row brings that yet: it reads `newer-app`.
+                    () => ({
+                        record: 'version',
+                        statement,
+                        envelope: decode(version.contentKeyEnvelope),
+                        bytes: 'unread',
+                    }),
                 );
                 past?.key?.fill(0);
                 versions.push({ id: version.id, ...result, ...under });

@@ -22,7 +22,12 @@ type Json<T> = T extends Uint8Array
       : T extends object
         ? { [Key in keyof T]: Json<T[Key]> }
         : T;
-type Trust = { current: string; retired: string[]; seen: boolean } | null;
+type Trust = {
+    current: string;
+    retired: string[];
+    seen: boolean;
+    onlyVersion2: string[];
+} | null;
 export const cases = JSON.parse(
     readFileSync(
         new URL('../../../../crates/hushos-core/fixtures/files-v4-cases.json', import.meta.url),
@@ -80,6 +85,7 @@ export const trusted = (trust: Trust): TrustedWriter | null =>
         current: keysOf(trust.current),
         retired: trust.retired.map(keysOf),
         seen: trust.seen,
+        onlyVersion2: trust.onlyVersion2.map((name) => keysOf(name).signingPublicKey),
     };
 export const bytes = (value: string | null) => (value === null ? null : decode(value));
 export const recordOf = (signed: Json<SignedRecord>) =>
