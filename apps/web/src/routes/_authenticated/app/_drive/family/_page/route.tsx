@@ -20,6 +20,7 @@ import {
 } from '@/lib/families/families';
 import { useBackFromCheckout, useCheckoutOpening } from '@/lib/families/family-checkout';
 import { errorCopy } from '@/lib/groups/copy';
+import { unreadable } from '@/lib/platform/no-answer';
 
 /*
  * The family's page, around its tabs: Folders (/app/family/folders), People (/app/family, where
@@ -61,7 +62,7 @@ function FamilyTabs() {
     if (families.isPending) return <SkeletonRows rows={3} />;
     // While a family is made for its checkout, this page stays "no family" (the dialog is on it),
     // whatever reading the families again answers, an error included.
-    if (families.isError && !opening)
+    if (unreadable(families) && !opening)
         return (
             <EmptyState
                 icon={UsersIcon}

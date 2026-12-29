@@ -1,8 +1,9 @@
 import type { TrashItem } from '@hushos/drive/client';
-import { beginTrash, driveKeys, refuseChange } from '@/lib/drive/drive';
+import { beginTrash, driveKeys } from '@/lib/drive/drive';
 import { folderCapabilities } from '@/lib/drive/folder-capabilities';
 import { FOLDER_GONE } from '@/lib/drive/space-registry';
 import { FAMILY_TRASH_WORDS, type TrashListing, type TrashPlace } from '@/lib/drive/trash-place';
+import { standingFolder } from '@/lib/families/families-keys';
 import { openArea, useFamilySpace, type FamilySpace } from '@/lib/families/spaces';
 
 /* Every family folders' Trash kept in the query cache: dropped once this person is in no family. */
@@ -23,11 +24,11 @@ function familyTrashQuery(space: FamilySpace): TrashPlace['query'] {
         queryFn: async (): Promise<TrashListing> => {
             const items: TrashItem[] = [];
             let unopened = false;
-            // A folder let go of while this read runs (the family left, the folder deleted) is
-            // never opened again by it, and nothing read of any of them is kept.
+            // A folder let go of while this read runs (the family left or closed, the folder
+            // deleted) is never opened again by it, and nothing read of any of them is kept.
             const stillHere = () => {
                 for (const { workspaceId } of space.areas)
-                    if (refuseChange(workspaceId) === FOLDER_GONE) throw new Error(FOLDER_GONE);
+                    if (!standingFolder(space.groupId, workspaceId)) throw new Error(FOLDER_GONE);
             };
             for (const state of space.areas) {
                 if (!state.opened || !state.view.root) {

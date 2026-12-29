@@ -1,6 +1,6 @@
-import { and, desc, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { parseRoster, rosterEntry, type Roster } from '@hushos/crypto/groups';
-import { maySharePolicy } from '@hushos/crypto/policies';
+import { maySharePolicy, policyOf } from '@hushos/crypto/policies';
 import {
     granteeKeysDigest,
     parseShareRecord,
@@ -8,7 +8,7 @@ import {
 } from '@hushos/crypto/family-shares';
 import { digest } from '@hushos/crypto/signatures';
 import { verifyIdentitySignature } from '@hushos/crypto/identity-signatures';
-import { endAddLinks } from './add-links-end';
+import { endAddLinks, shutSentFiles } from './add-links-end';
 import { db } from './client';
 import type { Tx } from './drive';
 import { isFrozen, uuids } from './kept';
@@ -95,7 +95,7 @@ async function familyOf(tx: Tx, workspaceId: string) {
  * this package's own tests store; refusing or ending nothing then is the
  * cautious answer either way.
  */
-function rosterOf(statement: Buffer) {
+export function rosterOf(statement: Buffer) {
     try {
         return parseRoster(new Uint8Array(statement));
     } catch {
@@ -307,13 +307,29 @@ export async function endDisallowedShares(tx: Tx, groupId: string, statement: Bu
         .from(driveLinks)
         .where(and(inArray(driveLinks.workspaceId, areas), isNull(driveLinks.revokedAt))))
         judged(row);
-    const makers = new Set<string>();
+    /*
+     * One that lets people add files is the managers' once whoever made it has gone, by this very roster
+     * too, so it stays while the setting lets anybody share (docs/editable-links-design.md 19).
+     */
+    const off = policyOf(roster, 'sharing') === 'off';
+    const listed = (userId: string) => rosterEntry(roster, userId)?.status === 'active';
+    const ended: string[] = [];
     for (const row of await tx
-        .select({ maker: driveAddLinks.makerUserId })
+        .select({
+            id: driveAddLinks.id,
+            maker: driveAddLinks.makerUserId,
+            present: sql<boolean>`${groupMemberships.state} is not distinct from 'active'`,
+        })
         .from(driveAddLinks)
+        .leftJoin(
+            groupMemberships,
+            and(
+                eq(groupMemberships.groupId, groupId),
+                eq(groupMemberships.userId, driveAddLinks.makerUserId),
+            ),
+        )
         .where(and(inArray(driveAddLinks.workspaceId, areas), isNull(driveAddLinks.revokedAt))))
-        makers.add(row.maker);
-    const ended = [...makers].filter((userId) => !allowed(userId));
+        if (off || (row.present && listed(row.maker!) && !allowed(row.maker))) ended.push(row.id);
     if (ended.length + disallowed.length === 0) return 0;
     const now = new Date();
     const shares = await tx
@@ -341,11 +357,8 @@ export async function endDisallowedShares(tx: Tx, groupId: string, statement: Bu
     // Each item they opened gets new keys, from the manager's device that changed the setting.
     await rekeyDue(tx, [...shares, ...links]);
     // A link that only lets people add files opened nothing, so its item keeps its keys. What it
-    // brought waits on: its maker is still in the family, and may put files there.
-    const added = await endAddLinks(
-        tx,
-        and(inArray(driveAddLinks.workspaceId, areas), inArray(driveAddLinks.makerUserId, ended))!,
-    );
+    // brought waits on for the family: the setting is about giving out.
+    const added = await endAddLinks(tx, sql`${driveAddLinks.id} = any(${uuids(ended)})`);
     return shares.length + links.length + added;
 }
 
@@ -390,6 +403,89 @@ export async function oweLinkChoices(
             ),
         );
 }
+
+/*
+ * The links that let people add files which whoever went had made in the family's folders, and no others
+ * (docs/editable-links-design.md 19, "A link whose maker has gone"): each goes on when they left by
+ * themself, and is shut when they were removed, until a manager keeps it, gives it a new address or turns it
+ * off. A removal may bring those answers with it: `keep` and `stop` name links, and any it doesn't name are
+ * shut, with what is on its way through them. A name that isn't one of theirs, or has ended, says nothing.
+ *
+ * As with the other links, no later leaving takes back what a removal owes; nor does either take back
+ * 'lost', which only a new address mends.
+ *
+ * `when`: they go by themself, and their links are tied to that departure (`departed_user_id`) until the
+ * member list has it (settleDepartures); they are removed; or they had gone before their removal landed.
+ * Their links are then those tied to them, account or not, and only what nobody has answered yet is shut.
+ */
+export async function oweAddLinkChoices(
+    tx: Tx,
+    groupId: string,
+    userId: string,
+    how: 'left' | 'removed',
+    when: 'going' | 'removal' | 'late-removal',
+    { keep = [], stop = [] }: AddLinkAnswers = {},
+) {
+    const areas = tx
+        .select({ id: workspaces.id })
+        .from(workspaces)
+        .where(eq(workspaces.groupId, groupId));
+    const late = when === 'late-removal';
+    const { choice, choiceSince: since } = driveAddLinks;
+    const theirs = and(
+        inArray(driveAddLinks.workspaceId, areas),
+        isNull(driveAddLinks.revokedAt),
+        eq(late ? driveAddLinks.departedUserId : driveAddLinks.makerUserId, userId),
+    )!;
+    if (stop.length)
+        await endAddLinks(tx, and(theirs, sql`${driveAddLinks.id} = any(${uuids(stop)})`)!);
+    if (keep.length)
+        await tx
+            .update(driveAddLinks)
+            .set({ choice: null, choiceSince: null })
+            .where(
+                and(
+                    theirs,
+                    sql`${driveAddLinks.id} = any(${uuids(keep)})`,
+                    sql`${choice} is distinct from 'lost'`,
+                ),
+            );
+    const owed = await tx
+        .update(driveAddLinks)
+        .set({
+            ...(when === 'going' ? { departedUserId: userId } : {}),
+            choice:
+                how === 'removed'
+                    ? sql`case ${choice} when 'lost' then 'lost' else 'removed' end`
+                    : sql`coalesce(${choice}, 'left')`,
+            choiceSince: sql`greatest(clock_timestamp(), ${since} + interval '1 millisecond')`,
+        })
+        .where(
+            and(
+                theirs,
+                late ? eq(choice, 'left') : undefined,
+                sql`not (${driveAddLinks.id} = any(${uuids(keep)}))`,
+            ),
+        )
+        .returning({ id: driveAddLinks.id, choice });
+    const shut = owed.filter((link) => link.choice !== 'left').map(({ id }) => id);
+    await shutSentFiles(tx, shut);
+}
+/* The member list has everybody who went: no link keeps whose going it was, as group_departures doesn't. */
+export async function settleDepartures(tx: Tx, groupId: string) {
+    const areas = tx
+        .select({ id: workspaces.id })
+        .from(workspaces)
+        .where(eq(workspaces.groupId, groupId));
+    await tx
+        .update(driveAddLinks)
+        .set({ departedUserId: null })
+        .where(
+            and(inArray(driveAddLinks.workspaceId, areas), isNotNull(driveAddLinks.departedUserId)),
+        );
+}
+/* What a removal says of the links its person made for adding files, by their ids. */
+export type AddLinkAnswers = { keep?: readonly string[]; stop?: readonly string[] };
 
 /* Whether anybody in the workspace's family is paused now: its links only show meanwhile. */
 export const someonePaused = (workspaceId: SQLWrapper) => sql<boolean>`exists (

@@ -41,6 +41,8 @@ export * as restoreRepository from './restore';
 export * as rotationsRepository from './rotations';
 export * as twoStepRepository from './two-step';
 export * as versionsRepository from './clear-versions';
+export * as versionTimeRepository from './version-time';
+export { makeRoom } from './make-room';
 export type { NameBefore, NodeRow, UploadRow, VersionRow } from './drive';
 export type { PastPage } from './history';
 export { APP_TABLES, LATEST_MIGRATION, missingTablePrivileges, schemaState } from './readiness';

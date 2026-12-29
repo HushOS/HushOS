@@ -34,13 +34,15 @@ export type GroupRequestDeps = {
     rosterContext: (
         userId: string,
         groupId: string,
+        options: { takeover: boolean },
     ) => Promise<
         | { status: 'not-member' }
         | { status: 'not-holder' }
         | { status: 'ok'; headStatementBytes: number; areas: number }
     >;
     handle: (request: Request) => Promise<Response>;
-    log: { set: (fields: Record<string, unknown>) => void; error: (error: Error) => void };
+    /* The log of the request that asks: the handler outlives them all. */
+    log: () => { set: (fields: Record<string, unknown>) => void; error: (error: Error) => void };
     describeFailure: (error: unknown) => unknown;
 };
 
@@ -53,8 +55,12 @@ const HEADERS = {
 /*
  * A group route's body cap, or for the roster routes, whose cap follows the
  * group's head, which of the group's areas' documents the request may re-seal.
+ * `takeover`: the one that the stand-in may send, and only once it is due.
  */
-export function groupBodyCap(method: string, path: string): number | { roster: RosterDocuments } {
+export function groupBodyCap(
+    method: string,
+    path: string,
+): number | { roster: RosterDocuments; takeover?: true } {
     const tail = path.replace(/^\/api\//, '');
     if (method === 'POST' && tail === 'groups') return CREATE_BODY_BYTES;
     if (/^groups\/[^/]+\/(key-seals|key-successions)$/.test(tail)) return SEALS_BODY_BYTES;
@@ -70,6 +76,9 @@ export function groupBodyCap(method: string, path: string): number | { roster: R
     // Deleting a family folder: a roster with its tombstone and nothing else (groups design 2.10).
     if (method === 'POST' && /^groups\/[^/]+\/areas\/[^/]+\/delete$/.test(tail))
         return { roster: 'none' };
+    // Taking over: a list and the seals of the new key (groups design 3.7).
+    if (method === 'POST' && /^groups\/[^/]+\/takeover\/finish$/.test(tail))
+        return { roster: 'none', takeover: true };
     return SMALL_BODY_BYTES;
 }
 
@@ -77,12 +86,16 @@ export function createGroupRequestHandler(deps: GroupRequestDeps) {
     // Roster bodies each account is reading or handling now: the largest bodies, held whole.
     const rosterBodies = new Map<string, number>();
     return async function handleGroupRequest(request: Request): Promise<Response> {
+        const log = deps.log();
         let release: (() => void) | undefined;
         const pathname = new URL(request.url).pathname.replace(/\/+$/, '');
-        deps.log.set({ group: { action: groupLogAction(pathname) } });
-        const refuse = async (status: number, body: { message: string; code: string }) => {
+        log.set({ group: { action: groupLogAction(pathname) } });
+        const refuse = async (
+            status: number,
+            body: { message: string; code: string; data?: unknown },
+        ) => {
             await request.body?.cancel().catch(() => undefined);
-            deps.log.set({ group: { outcome: status >= 500 ? 'unavailable' : 'rejected' } });
+            log.set({ group: { outcome: status >= 500 ? 'unavailable' : 'rejected' } });
             return Response.json(body, { status, headers: HEADERS });
         };
         if (!deps.enabled())
@@ -120,7 +133,9 @@ export function createGroupRequestHandler(deps: GroupRequestDeps) {
                         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
                             groupId,
                         )
-                            ? await deps.rosterContext(user.id, groupId)
+                            ? await deps.rosterContext(user.id, groupId, {
+                                  takeover: cap.takeover === true,
+                              })
                             : { status: 'not-member' };
                     if (context.status === 'not-member')
                         return refuse(404, {
@@ -157,7 +172,7 @@ export function createGroupRequestHandler(deps: GroupRequestDeps) {
                 });
             }
             const result = await deps.handle(request);
-            deps.log.set({
+            log.set({
                 group: {
                     outcome:
                         result.status < 400
@@ -175,9 +190,10 @@ export function createGroupRequestHandler(deps: GroupRequestDeps) {
                 return refuse(status, {
                     message: (error as Error).message,
                     code: (error as { code?: string }).code ?? 'forbidden',
+                    data: (error as { data?: unknown }).data,
                 });
-            deps.log.set({ failure: deps.describeFailure(error) });
-            deps.log.error(new Error('Group request failed.'));
+            log.set({ failure: deps.describeFailure(error) });
+            log.error(new Error('Group request failed.'));
             return refuse(503, {
                 message: 'Groups are temporarily unavailable. Please try again.',
                 code: 'unavailable',

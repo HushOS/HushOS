@@ -6,10 +6,11 @@ import { CLIENT_HEADER, parseClientHeader } from '@hushos/drive/protocol';
 import * as groups from '@hushos/groups/server';
 import {
     GROUP_WRITE_HEADER,
+    GROUP_WRITE_TAKEOVER,
     MAX_GRANTS_PER_CALL,
     MAX_SEALS_PER_CALL,
 } from '@hushos/groups/protocol';
-import { groupWriteNumber } from '@/lib/groups/group-write-floor';
+import { followsGroupWrites, groupWriteNumber } from '@/lib/groups/group-write-floor';
 import {
     areaParams,
     areaSchema,
@@ -61,8 +62,13 @@ import {
     rostersResponse,
     selfGrantResponse,
     storedResponse,
+    takeoverResponse,
+    takeoverStoppedResponse,
     familySharesResponse,
 } from '@/lib/api/groups-responses.server';
+
+/* Ids of links, which a removal answers for. Any it has no room for is shut, and answered after. */
+const linkAnswersSchema = t.Array(uuidSchema, { maxItems: 500 });
 
 /* Families (docs/groups-server.md 4): groups and invitations, served only with GROUPS_ENABLED. */
 export const groupsApi = new Elysia()
@@ -127,7 +133,14 @@ export const groupsApi = new Elysia()
                     }),
                     response: { 200: rostersResponse },
                 },
-                async ({ user, params, query }) => groups.getRosters(user.id, params.id, query),
+                async ({ user, client, request, params, query }) =>
+                    groups.getRosters(user.id, params.id, query, {
+                        readsTakeovers: followsGroupWrites(
+                            client.name,
+                            request.headers.get(GROUP_WRITE_HEADER),
+                            GROUP_WRITE_TAKEOVER,
+                        ),
+                    }),
             )
             .get(
                 '/groups/:id/identities',
@@ -318,7 +331,17 @@ export const groupsApi = new Elysia()
                 {
                     groupWrite: true,
                     params: memberParams,
-                    body: t.Object({ ...rosterCallFields, endsLapsed: endsLapsedSchema }),
+                    body: t.Object({
+                        ...rosterCallFields,
+                        endsLapsed: endsLapsedSchema,
+                        // The links for adding files this person made. An app that names none shuts them all.
+                        addLinks: t.Optional(
+                            t.Object({
+                                keep: t.Optional(linkAnswersSchema),
+                                stop: t.Optional(linkAnswersSchema),
+                            }),
+                        ),
+                    }),
                     response: { 200: chainHeadResponse },
                 },
                 async ({ user, params, body }) =>
@@ -356,6 +379,36 @@ export const groupsApi = new Elysia()
                     response: { 200: leftResponse },
                 },
                 async ({ user, params, body }) => groups.leave(user.id, params.id, body),
+            )
+            // The stand-in asks, somebody stops it, the stand-in takes over (groups design 3.7).
+            .post(
+                '/groups/:id/takeover',
+                { params: groupParams, body: t.Object({}), response: { 200: takeoverResponse } },
+                async ({ user, params }) => groups.askTakeover(user.id, params.id),
+            )
+            .post(
+                '/groups/:id/takeover/stop',
+                {
+                    params: groupParams,
+                    body: t.Object({}),
+                    response: { 200: takeoverStoppedResponse },
+                },
+                async ({ user, params }) => groups.stopTakeover(user.id, params.id),
+            )
+            .post(
+                '/groups/:id/takeover/finish',
+                {
+                    groupWrite: true,
+                    params: groupParams,
+                    body: t.Object({
+                        expectedRevision: revisionSchema,
+                        takeover: signedStatementSchema,
+                        roster: signedStatementSchema,
+                        seals: t.Array(sealSchema, { maxItems: MAX_SEALS_PER_CALL }),
+                    }),
+                    response: { 200: chainHeadResponse },
+                },
+                async ({ user, params, body }) => groups.finishTakeover(user.id, params.id, body),
             )
             .post(
                 '/groups/:id/areas',

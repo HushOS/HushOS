@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { Client } from 'pg';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
-import { rosterDigest } from '@hushos/crypto/groups';
+import { groupTakeoverStatement, rosterDigest } from '@hushos/crypto/groups';
 import { INVITATION_DAYS } from '@hushos/groups/protocol';
 import {
     invitationEmailDigest,
@@ -27,6 +27,7 @@ import {
 import { areaKeyCommitment, areaRootCommitment } from '../../crypto/src/groups/area-keys';
 import { acceptStoredChain, storedRecord } from '@hushos/crypto/group-trust/server';
 import {
+    groupKeyAt,
     history,
     mlDsaKeysOf,
     person,
@@ -624,6 +625,59 @@ test('no list may name a stand-in before the switch', async () => {
     fam.h.rosters.pop();
     fam.h.statements.pop();
     expect(await post('none')).toMatchObject({ version: 3 });
+});
+
+test('a list that holds a take-over is served only to a client that reads one', async () => {
+    const fam = await family();
+    const read = (readsTakeovers: boolean) =>
+        groups.getRosters(fam.organizer.userId, fam.groupId, {}, { readsTakeovers });
+    // A family nobody took over is read by an older tab as before, one with a new key too.
+    await groups.postSuccession(fam.organizer.userId, fam.groupId, {
+        expectedRevision: (await head(fam.groupId)).revision,
+        succession: wire(await fam.h.succession(fam.organizer.who)),
+        seals: [
+            await sealWire(
+                fam.groupId,
+                fam.organizer.who,
+                fam.organizer.who,
+                {
+                    rosterVersion: 1,
+                    rosterDigest: await rosterDigest(fam.h.rosters[0]!.statement),
+                },
+                2,
+            ),
+        ],
+    });
+    expect((await read(false)).successions).toHaveLength(1);
+    // As the server will store one once stand-ins are switched on.
+    const [last] = await db
+        .select()
+        .from(groupKeySuccessions)
+        .where(eq(groupKeySuccessions.groupId, fam.groupId));
+    const [old, next] = [fam.h.keys.at(-1)!.publicKey, (await groupKeyAt(9)).publicKey];
+    const statement = groupTakeoverStatement({
+        groupId: fam.groupId,
+        oldVersion: 2,
+        newVersion: 3,
+        oldEd25519PublicKey: old.ed25519PublicKey,
+        oldMlDsaPublicKey: old.mlDsaPublicKey,
+        newEd25519PublicKey: next.ed25519PublicKey,
+        newMlDsaPublicKey: next.mlDsaPublicKey,
+        lastRosterVersion: 1,
+        lastRosterDigest: await rosterDigest(fam.h.rosters[0]!.statement),
+        signerUserId: fam.organizer.userId,
+    });
+    await db.insert(groupKeySuccessions).values({
+        ...last!,
+        oldVersion: 2,
+        newVersion: 3,
+        newEd25519PublicKey: Buffer.from(next.ed25519PublicKey, 'base64url'),
+        newMlDsaPublicKey: Buffer.from(next.mlDsaPublicKey, 'base64url'),
+        statement: Buffer.from(statement),
+        digest: Buffer.from(await rosterDigest(statement), 'base64url'),
+    });
+    expect(await refusal(read(false))).toMatchObject({ code: 'unsupported', status: 426 });
+    expect((await read(true)).successions).toHaveLength(2);
 });
 
 describe('the route policy and departures', () => {

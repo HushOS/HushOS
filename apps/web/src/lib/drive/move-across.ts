@@ -14,6 +14,7 @@ import {
 import { freeNames } from '@/lib/drive/free-name';
 import { SHARE_STAYS } from '@/lib/drive/shared-folder';
 import { familiesSyncQueryOptions } from '@/lib/families/families';
+import { standing } from '@/lib/families/families-keys';
 import { activeFamily, familiesQueryOptions } from '@/lib/families/families-shell';
 import { copyStart, queueFileCopy, SAVE_COPY_MAX_BYTES } from '@/lib/drive/save-copy';
 import { openArea } from '@/lib/families/spaces';
@@ -55,10 +56,8 @@ export async function movePlaces(queryClient: QueryClient, userId: string): Prom
     ];
     const family = activeFamily(await queryClient.fetchQuery(familiesQueryOptions(userId)));
     if (!family) return places;
-    const { results } = await queryClient.fetchQuery(familiesSyncQueryOptions(userId));
-    const result = results.get(family.id);
-    if (!result || result.status !== 'accepted') return places;
-    for (const state of result.areas) {
+    await queryClient.fetchQuery(familiesSyncQueryOptions(userId));
+    for (const state of standing(family.id)?.areas ?? []) {
         if (!state.view.root || !state.opened) continue;
         try {
             const { root } = await openArea(userId, family.id, state);

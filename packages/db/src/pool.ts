@@ -1,6 +1,7 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { billingEnv } from '@hushos/env/billing';
 import type { db } from './client';
+import { liveBytes } from './counted';
 import type { Tx } from './drive';
 import { countedPool, wholeGibUp } from './pool-count';
 import {
@@ -90,9 +91,11 @@ const countedAll = (parts: readonly PoolPart[], reserved: boolean) =>
  * left is not counted, while a member who pays for a personal plan is. Whether
  * the plan is live doesn't matter here: a
  * family without one counts what would draw from it once it has one.
+ *
+ * `live`: without earlier versions of files (counted.ts), in every figure.
  */
-export async function poolUsage(tx: Conn, groupId: string) {
-    const parts = await poolParts(tx, groupId);
+export async function poolUsage(tx: Conn, groupId: string, { live = false } = {}) {
+    const parts = await poolParts(tx, groupId, live);
     return {
         used: parts.reduce((sum, part) => sum + part.used, 0n),
         reserved: parts.reduce((sum, part) => sum + part.reserved, 0n),
@@ -109,20 +112,21 @@ export async function poolUsage(tx: Conn, groupId: string) {
  * The pool's parts (PoolPart): the family folders together (`workspaceId` null), a
  * deleted one included until its purge, and each active member's own workspace.
  */
-async function poolParts(tx: Conn, groupId: string): Promise<PoolPart[]> {
+async function poolParts(tx: Conn, groupId: string, live: boolean): Promise<PoolPart[]> {
+    const used = live ? liveBytes(sql`s`) : sql`s.used_bytes`;
     const result = await tx.execute<{
         workspace_id: string | null;
         used: string;
         reserved: string;
     }>(sql`
         select null::uuid as workspace_id,
-               coalesce(sum(s.used_bytes), 0)::text as used,
+               coalesce(sum(${used}), 0)::text as used,
                coalesce(sum(s.reserved_bytes), 0)::text as reserved
         from ${workspaceStorage} s
         join ${workspaces} w on w.id = s.workspace_id
         where w.group_id = ${groupId}
         union all
-        select s.workspace_id, s.used_bytes::text, s.reserved_bytes::text
+        select s.workspace_id, (${used})::text, s.reserved_bytes::text
         from ${personalWorkspaces} p
         join ${groupMemberships} m on m.user_id = p.user_id
         join ${workspaceStorage} s on s.workspace_id = p.workspace_id
@@ -169,11 +173,13 @@ async function readPool(tx: Conn, groupId: string, lock: boolean) {
     return row ?? null;
 }
 
-async function readOwn(tx: Conn, workspaceId: string, lock: boolean) {
+async function readOwn(tx: Conn, workspaceId: string, lock: boolean, live = false) {
     const query = tx
         .select({
             baseQuotaBytes: workspaceStorage.baseQuotaBytes,
-            usedBytes: workspaceStorage.usedBytes,
+            usedBytes: live
+                ? sql`${liveBytes(sql`${workspaceStorage}`)}`.mapWith(workspaceStorage.usedBytes)
+                : workspaceStorage.usedBytes,
             reservedBytes: workspaceStorage.reservedBytes,
         })
         .from(workspaceStorage)
@@ -227,8 +233,9 @@ async function poolFigures(
     workspace: { id: string; isArea: boolean },
     pool: { quotaBytes: bigint; expiresAt: Date | null },
     at: Date,
+    live: boolean,
 ): Promise<StorageFigures> {
-    const usage = await poolUsage(tx, groupId);
+    const usage = await poolUsage(tx, groupId, { live });
     // Past the plan's period and grace (or before any plan), the pool is empty.
     const allowance = planLive(pool, at) ? pool.quotaBytes : 0n;
     const own = usage.parts.find((part) =>
@@ -309,13 +316,17 @@ export async function settlingPool<T>(work: () => Promise<T>): Promise<T> {
  *    pool (poolUsage) or the workspace's own allowance.
  *
  * Without `lock`, the same figures read once, for display.
+ *
+ * With `live`, as if there were no earlier versions of files: `free` is what new files may
+ * take once those have made room (version-space.ts). Asked beside the figures above, never
+ * in their place, as what is stored for now is more.
  */
 export async function storageFigures(
     tx: Conn,
     workspaceId: string,
-    options: { lock: boolean },
+    options: { lock: boolean; live?: boolean },
 ): Promise<StorageFigures | null> {
-    const { lock } = options;
+    const { lock, live = false } = options;
     const [owner] = await tx
         .select({ groupId: workspaces.groupId, userId: personalWorkspaces.userId })
         .from(workspaces)
@@ -326,12 +337,12 @@ export async function storageFigures(
     const billing = billingEnv.BILLING_PROVIDER !== 'none';
     if (billing && owner.groupId) {
         const pool = await readPool(tx, owner.groupId, lock);
-        const own = await readOwn(tx, workspaceId, lock);
+        const own = await readOwn(tx, workspaceId, lock, live);
         if (!own) return null;
         const at = new Date();
         // A group made before billing has no pool: its areas keep their own allowances.
         return pool
-            ? poolFigures(tx, owner.groupId, { id: workspaceId, isArea: true }, pool, at)
+            ? poolFigures(tx, owner.groupId, { id: workspaceId, isArea: true }, pool, at, live)
             : ownFigures(tx, workspaceId, own, at);
     }
     if (billing && owner.userId) {
@@ -340,19 +351,26 @@ export async function storageFigures(
             const pool = await readPool(tx, familyId, lock);
             if (lock && (await activeFamilyId(tx, owner.userId)) !== familyId)
                 throw new PoolMovedError();
-            const own = await readOwn(tx, workspaceId, lock);
+            const own = await readOwn(tx, workspaceId, lock, live);
             if (!own) return null;
             const at = new Date();
             if (pool && planLive(pool, at))
-                return poolFigures(tx, familyId, { id: workspaceId, isArea: false }, pool, at);
+                return poolFigures(
+                    tx,
+                    familyId,
+                    { id: workspaceId, isArea: false },
+                    pool,
+                    at,
+                    live,
+                );
             return ownFigures(tx, workspaceId, own, at);
         }
-        const own = await readOwn(tx, workspaceId, lock);
+        const own = await readOwn(tx, workspaceId, lock, live);
         if (!own) return null;
         if (lock && (await activeFamilyId(tx, owner.userId)) !== null) throw new PoolMovedError();
         return ownFigures(tx, workspaceId, own, new Date());
     }
-    const own = await readOwn(tx, workspaceId, lock);
+    const own = await readOwn(tx, workspaceId, lock, live);
     return own ? ownFigures(tx, workspaceId, own, new Date()) : null;
 }
 

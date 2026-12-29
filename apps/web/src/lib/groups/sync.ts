@@ -23,18 +23,21 @@ import {
     type SpaceList,
 } from './api';
 import {
+    GUARD_UNREADABLE,
     GuardConflictError,
     GuardRacedError,
     GuardUnreadableError,
     GuardUnsavedError,
 } from '@/lib/trust/contact-guard';
 import { guardTurn } from '@/lib/trust/guard-turn';
+import { markOfThisDevice } from '@/lib/platform/no-answer';
 import { sameSession, type GroupContext, type GroupNotice } from './context';
 import { sayRemoved, type KeptRemoval } from './kept-removals';
 import { fillTheRest, flushOutbox } from './outbox';
 import { settlePin, type OpenedArea } from './pins';
 import {
     failedSync,
+    FamilyEndedError,
     FamilyRefusedError,
     isFamilyRefused,
     saysRefused,
@@ -42,6 +45,7 @@ import {
 } from './refused';
 import {
     changeState,
+    closedHere,
     closeState,
     familyState,
     mayShow,
@@ -189,13 +193,87 @@ export type SyncResult =
     /* `not-member`: the family is gone from this device. */
     | { status: 'wiped' };
 
+/*
+ * What a check found, told to everyone in this tab (GroupContext.heard) while the family's write lock is
+ * still held. That lock is what puts the checks of a family in order: they are told in the order they
+ * asked, one step each, so whatever was told last is what stands (lib/families/families-keys.ts) and
+ * nobody has to work out which of two came later. Across tabs it is the browser's; without
+ * `navigator.locks` the order holds within one tab, and an end another tab found (`closedHere`) may then
+ * be told late: that closes a family until its next acceptance, and never opens one.
+ *
+ * Who tells: an end and a refusal are told where they are found, by every check under the lock, before
+ * anything is awaited for them. An acceptance, and any other failure, only by a check made to ask how the
+ * family stands (`toldCheck`: the app-wide pass, a page's, one of a family that left the list, a key
+ * change's or a waiting upload's) and by a join. The others (a change being sent, a removal's steps, a
+ * member being checked) tell no acceptance, and none is missed: one could only open a family that is
+ * closed, which then stays closed until the next check that tells, or say again that an open one is. What
+ * the folders' clients need of it, they hear as it opens them (RotationSource.opened). A check that holds
+ * no lock (`unheld`) tells nothing: its place in the order isn't known, so an end it met is asked about
+ * again under the lock (endFoundUnheld).
+ *
+ * `began`: the session the check began in. One from before a lock or a sign-out says nothing to whoever
+ * unlocked since.
+ */
+export function tell(
+    ctx: GroupContext,
+    groupId: string,
+    result: SyncResult | FailedSync,
+    began: number | undefined,
+) {
+    if (ctx.session?.() === began) ctx.heard?.(groupId, result);
+}
+/*
+ * One check under the family's lock, whatever it comes to told before the lock is let go of. Null: it
+ * asked, and learned nothing. One that never got the lock asked nobody, and says nothing of the family.
+ */
+function toldCheck<T extends SyncResult | null>(
+    ctx: GroupContext,
+    groupId: string,
+    ask: (began: number | undefined) => Promise<T>,
+): Promise<T> {
+    // As it is asked for, not once its turn comes: the session may be over by then.
+    const began = ctx.session?.();
+    let asked = false;
+    const check = async () => {
+        asked = true;
+        const result = await ask(began);
+        if (result) tell(ctx, groupId, result, began);
+        return result;
+    };
+    const failed = (error: unknown) => {
+        tell(ctx, groupId, failedSync(asked ? error : markOfThisDevice(error)), began);
+        throw error;
+    };
+    return ctx
+        .lock(groupId, () => check().catch(failed))
+        .catch((error: unknown) => {
+            if (!asked) failed(error);
+            throw error;
+        });
+}
+/*
+ * For a check that got no answer here: another tab may have had one since, which this device keeps
+ * (`closedHere`). What it closed is closed here too.
+ */
+export function hearOtherTabs(ctx: GroupContext, groupId: string) {
+    const began = ctx.session?.();
+    return ctx.lock(groupId, async () => {
+        const closed = await closedHere(ctx, groupId).catch(() => null);
+        if (closed === 'ended') tell(ctx, groupId, { status: 'wiped' }, began);
+        if (closed === 'refused') tell(ctx, groupId, failedSync(new Error(NOT_CHECKED)), began);
+    });
+}
+
 const MAX_PAGES = 64;
+const NOT_CHECKED = 'The family could not be checked. Try again.';
+/* A member list that can't be read is refused, like one that doesn't verify. */
+const unread = (why: string) => new FamilyRefusedError(new Error(why));
 
 /*
  * Route 5 from `after` to the head, a page at a time: rosters in order, every
  * signer key any page named, and the successions and first keys of the last
  * page (each page serves them all). Pages that disagree on the first keys
- * are refused: one served chain has one version 1.
+ * are refused, as is a list without an end: one served chain has one version 1.
  */
 export async function fetchServed(
     ctx: GroupContext,
@@ -213,7 +291,7 @@ export async function fetchServed(
             (last.firstKeys.ed25519PublicKey !== served.firstKeys.ed25519PublicKey ||
                 last.firstKeys.mlDsaPublicKey !== served.firstKeys.mlDsaPublicKey)
         )
-            throw new Error('The server sent this family’s member list inconsistently.');
+            throw unread('The server sent this family’s member list inconsistently.');
         for (const roster of served.rosters)
             rosters.push({
                 statement: roster.statement,
@@ -223,11 +301,11 @@ export async function fetchServed(
         Object.assign(signerKeys, served.signerKeys);
         last = served;
         if (served.next === null || served.next === undefined) break;
-        if (served.next <= cursor) throw new Error('The server sent a member list page twice.');
+        if (served.next <= cursor) throw unread('The server sent a member list page twice.');
         cursor = served.next;
     }
     if (!last || (last.next !== null && last.next !== undefined))
-        throw new Error('This family’s member list is too long to load.');
+        throw unread('This family’s member list is too long to load.');
     return {
         served: {
             rosters,
@@ -386,8 +464,11 @@ async function acceptOnce(
                 ...(retried ? { retried } : {}),
             })
             .catch((error: unknown) => {
-                // Any other error says nothing of the family served, and changes nothing.
-                throw saysRefused(error) ? new FamilyRefusedError(error) : error;
+                if (saysRefused(error)) throw new FamilyRefusedError(error);
+                // The worker takes nothing without the guard: this browser's storage, not what was served.
+                if (guard === 'unreadable' && (error as Error).message === GUARD_UNREADABLE)
+                    markOfThisDevice(error);
+                throw error;
             });
         // Only a join answers these, and a sync never joins.
         if (
@@ -395,7 +476,7 @@ async function acceptOnce(
             result.status === 'not-admitted' ||
             result.status === 'join-unreadable'
         )
-            throw new Error('The family could not be checked. Try again.');
+            throw new Error(NOT_CHECKED);
         return result;
     };
     // The order is the shared one (@hushos/crypto/record-acceptance, the core's accept_served):
@@ -716,17 +797,26 @@ export async function draftsBefore(
     }
 }
 /*
- * An end is found: noted with what else is true of the family now (`part`), and its drafts go. What
- * the server said is the answer, whatever became of either: what is left, the next check finishes.
+ * An end is found, under the lock: told at once, noted with what else is true of the family now
+ * (`part`), and its drafts go. What the server said is the answer, whatever became of either: what is
+ * left, the next check finishes.
  */
-export async function endFound(ctx: GroupContext, groupId: string, part: Partial<FamilyState>) {
+export async function endFound(
+    ctx: GroupContext,
+    groupId: string,
+    part: Partial<FamilyState>,
+    result: SyncResult = { status: 'wiped' },
+    began = ctx.session?.(),
+) {
     ctx.drafts.letGo(groupId);
+    tell(ctx, groupId, result, began);
     await noteEnd(ctx, groupId, part).catch(() => {});
     await finishEnd(ctx, groupId, true).catch(() => {});
 }
 /* A forked member list: nothing of the family shows until one is accepted. */
 const FORKED = { trust: 'suspended' } as const;
-export const forked = (ctx: GroupContext, groupId: string) => endFound(ctx, groupId, FORKED);
+export const forked = (ctx: GroupContext, groupId: string, fork: Fork, began?: number) =>
+    endFound(ctx, groupId, FORKED, fork, began);
 /*
  * The same, met by a check that holds no lock (`unheld`). It is noted at once, and only for the stay
  * the check began in: another tab may be through that one's end, and in the family again with new
@@ -739,6 +829,8 @@ async function endFoundUnheld(
     part: Partial<FamilyState>,
     { stay }: DraftsBefore,
     finish: () => Promise<unknown>,
+    began: number | undefined,
+    result?: Fork,
 ) {
     // Whose stay it was can't be known: nothing of the family shows, and nothing goes by this answer.
     const noted =
@@ -747,13 +839,18 @@ async function endFoundUnheld(
     void ctx
         .lock(groupId, async () => {
             const now = stayOf(groupId, await ctx.store.state(ctx.userId, groupId));
-            if (now === stay) await endFound(ctx, groupId, part);
+            if (now === stay) await endFound(ctx, groupId, part, result, began);
             await finish();
         })
         .catch(() => {});
 }
-const forkedUnheld = (ctx: GroupContext, groupId: string, before: DraftsBefore) =>
-    endFoundUnheld(ctx, groupId, FORKED, before, () => draftsBefore(ctx, groupId));
+const forkedUnheld = (
+    ctx: GroupContext,
+    groupId: string,
+    fork: Fork,
+    before: DraftsBefore,
+    began: number | undefined,
+) => endFoundUnheld(ctx, groupId, FORKED, before, () => draftsBefore(ctx, groupId), began, fork);
 /* Another history than this device checked: nothing of the family shows until one is accepted, after a restart too. */
 const suspend = (ctx: GroupContext, groupId: string) =>
     // Said as the refusal it is, whatever became of the note.
@@ -800,8 +897,9 @@ export async function afterAccept(
         },
     );
     if (settled.status === 'fork') {
-        if (options.unheld) await forkedUnheld(ctx, groupId, options.drafts ?? { numbers: null });
-        else await forked(ctx, groupId);
+        const before = options.drafts ?? { numbers: null };
+        if (options.unheld) await forkedUnheld(ctx, groupId, settled, before, began);
+        else await forked(ctx, groupId, settled, began);
         return settled;
     }
     if (accepted.record) {
@@ -854,18 +952,21 @@ export async function forgetInWorker(ctx: GroupContext, groupId: string): Promis
  * still a mark, so the history it fixes is checked and joining stays refused.
  * So do this device's family guard and its marks of the folders' lists of shares.
  *
- * The unsaved changes in its folders go first (finishEnd), so a removal that can't finish takes them
- * too, and before the folders' clients close, since an editor writes as it closes. Then the clients
- * close, before their uploads and mirrors go, and the record goes last: what can't be deleted now
- * leaves it, so the next pass finds the family held here still and asks again. False when the worker
- * kept the family (forgetInWorker): nothing but the drafts went, and it is not wiped.
+ * That it is over is told first of all, so whatever comes of the rest nothing of it stands here, and its
+ * folders' clients close. An editor writes as it closes: its text goes with the unsaved changes (finishEnd),
+ * or isn't kept, since each write compares the count it opened at (lib/editor/draft-ends.ts). Those go
+ * before anything else, so a removal that can't finish takes them too; then the uploads and mirrors, and
+ * the record last: what can't be deleted now leaves it, so the next pass finds the family held here still
+ * and asks again. False when the worker kept the family (forgetInWorker): it is not wiped.
  */
 export async function wipeGroup(
     ctx: GroupContext,
     groupId: string,
     areas: readonly string[] = [],
+    began = ctx.session?.(),
 ): Promise<boolean> {
     ctx.drafts.letGo(groupId);
+    tell(ctx, groupId, { status: 'wiped' }, began);
     // First, so one interrupted anywhere below leaves nothing that would still show.
     await noteEnd(ctx, groupId, { membership: 'removed' }).catch(async (error: unknown) => {
         await finishEnd(ctx, groupId, true).catch(() => {});
@@ -894,8 +995,15 @@ export async function wipeGroup(
 }
 /* A wipe the worker didn't let through yet: the family is still held here, and asked about again. */
 export const NOT_WIPED = 'Some family data is still on this device. HushOS will try again.';
-async function wiped(ctx: GroupContext, groupId: string): Promise<{ status: 'wiped' }> {
-    if (!(await wipeGroup(ctx, groupId))) throw new Error(NOT_WIPED);
+async function wiped(
+    ctx: GroupContext,
+    groupId: string,
+    began: number | undefined,
+): Promise<{ status: 'wiped' }> {
+    const gone = await wipeGroup(ctx, groupId, [], began).catch((error: unknown) => {
+        throw new FamilyEndedError(error);
+    });
+    if (!gone) throw new FamilyEndedError(new Error(NOT_WIPED));
     return { status: 'wiped' };
 }
 
@@ -911,6 +1019,7 @@ export function leaveFamily(
     groupId: string,
     confirm: Parameters<GroupContext['api']['leave']>[1],
 ): Promise<{ wiped: boolean }> {
+    const began = ctx.session?.();
     return ctx.lock(groupId, async () => {
         // A device that can't write it down now may still leave.
         await closeState(ctx, groupId, { leaving: true }).catch(() => {});
@@ -920,10 +1029,11 @@ export function leaveFamily(
             if (isRefusal(error) && !isNotMember(error))
                 await changeState(ctx, groupId, () => ({ leaving: false })).catch(() => {});
             // Taken out of it already: the next check wipes the rest.
-            else if (isNotMember(error)) await endFound(ctx, groupId, { leaving: true });
+            else if (isNotMember(error))
+                await endFound(ctx, groupId, { leaving: true }, undefined, began);
             throw error;
         }
-        return { wiped: await wipeGroup(ctx, groupId).catch(() => false) };
+        return { wiped: await wipeGroup(ctx, groupId, [], began).catch(() => false) };
     });
 }
 
@@ -948,6 +1058,7 @@ export async function syncLocked(
         own?: string;
         unheld?: boolean;
     } = {},
+    began = ctx.session?.(),
 ): Promise<SyncResult> {
     const notices: GroupNotice[] = [];
     let removed: KeptRemoval[] = [];
@@ -987,8 +1098,8 @@ export async function syncLocked(
                 continue;
             }
             if (accepted.status === 'fork') {
-                if (options.unheld) await forkedUnheld(ctx, groupId, drafts);
-                else await forked(ctx, groupId);
+                if (options.unheld) await forkedUnheld(ctx, groupId, accepted, drafts, began);
+                else await forked(ctx, groupId, accepted, began);
                 return accepted;
             }
             // The creator's own entry (`owner`) finishing: its seed vouched for the family.
@@ -1009,7 +1120,7 @@ export async function syncLocked(
                         member.userId === ctx.userId.toLowerCase() && member.status === 'active',
                 )
             ) {
-                await wiped(ctx, groupId);
+                await wiped(ctx, groupId, began);
                 return { status: 'waiting' };
             }
             if (synced.status === 'accepted') await sayRemoved(ctx, removed, synced.view);
@@ -1019,12 +1130,16 @@ export async function syncLocked(
         throw new Error('This device’s saved check of the family could not be opened.');
     } catch (error) {
         if (isNotMember(error)) {
-            if (!options.unheld) return wiped(ctx, groupId);
+            if (!options.unheld) return wiped(ctx, groupId, began);
             // Its drafts go by this answer; the rest is wiped under the lock, asked about once more there.
             const part = { membership: 'removed' } as const;
-            await endFoundUnheld(ctx, groupId, part, drafts, () => askUnlisted(ctx, groupId));
+            const again = () => askUnlisted(ctx, groupId, began);
+            await endFoundUnheld(ctx, groupId, part, drafts, again, began);
         }
-        if (isFamilyRefused(error)) await suspend(ctx, groupId);
+        if (isFamilyRefused(error)) {
+            if (!options.unheld) tell(ctx, groupId, failedSync(error), began);
+            await suspend(ctx, groupId);
+        }
         throw error;
     }
 }
@@ -1036,6 +1151,10 @@ export function syncGroup(
     options: { state?: string; own?: string } = {},
 ) {
     return ctx.lock(groupId, () => syncLocked(ctx, groupId, options));
+}
+/* The same, made to ask how the family stands: what it comes to is told (`tell`). */
+export function checkGroup(ctx: GroupContext, groupId: string, options: { state?: string } = {}) {
+    return toldCheck(ctx, groupId, (began) => syncLocked(ctx, groupId, options, began));
 }
 
 /*
@@ -1074,6 +1193,7 @@ async function heldFamilies(ctx: GroupContext): Promise<Set<string>> {
 async function askUnlisted(
     ctx: GroupContext,
     groupId: string,
+    began: number | undefined,
 ): Promise<{ status: 'wiped' } | null> {
     await draftsBefore(ctx, groupId);
     const row = await ctx.store.chain(ctx.userId, groupId);
@@ -1083,7 +1203,17 @@ async function askUnlisted(
     } catch (error) {
         if (!isNotMember(error)) throw error;
     }
-    return wiped(ctx, groupId);
+    return wiped(ctx, groupId, began);
+}
+
+/*
+ * A family that just dropped off the list, asked about at once, as the app-wide pass asks at the next
+ * page load. Nothing is asked of one already let go of here (a leave, or a check that came first).
+ */
+export function checkDropped(ctx: GroupContext, groupId: string) {
+    return toldCheck(ctx, groupId, async (began) =>
+        (await heldFamilies(ctx)).has(groupId) ? askUnlisted(ctx, groupId, began) : null,
+    );
 }
 
 /* Route 2. Without an answer, an end found earlier is finished all the same (draftsBefore). */
@@ -1099,21 +1229,28 @@ export async function listFamilies(ctx: GroupContext) {
 
 /*
  * Route 2, then every family synced, then every family held here that it leaves out asked about;
- * one family's failure is its own.
+ * one family's failure is its own, and what each came to is told as it is judged. `after` hears each
+ * once its lock is let go of: the families after it may take long.
  */
 export async function syncAll(
     ctx: GroupContext,
     listed?: Awaited<ReturnType<GroupContext['api']['listGroups']>>['groups'],
+    after?: (groupId: string, result: SyncResult | FailedSync) => void,
 ) {
     const groups = listed ?? (await listFamilies(ctx));
     const out = new Map<string, SyncResult | FailedSync>();
-    for (const group of groups)
-        out.set(group.id, await syncGroup(ctx, group.id, { state: group.state }).catch(failedSync));
-    for (const groupId of await heldFamilies(ctx)) {
-        if (out.has(groupId)) continue;
-        const gone = await ctx.lock(groupId, () => askUnlisted(ctx, groupId)).catch(failedSync);
-        if (gone) out.set(groupId, gone);
-    }
+    const check = async (groupId: string, ask: () => Promise<SyncResult | null>) => {
+        const result = await ask().catch(failedSync);
+        if (!result) return;
+        out.set(groupId, result);
+        after?.(groupId, result);
+    };
+    for (const { id, state } of groups) await check(id, () => checkGroup(ctx, id, { state }));
+    for (const groupId of await heldFamilies(ctx))
+        if (!out.has(groupId))
+            await check(groupId, () =>
+                toldCheck(ctx, groupId, (began) => askUnlisted(ctx, groupId, began)),
+            );
     return out;
 }
 

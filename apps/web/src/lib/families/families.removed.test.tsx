@@ -48,7 +48,7 @@ const { readPending } = await import('./family-sharing');
 const { useThumbnail } = await import('@/lib/viewers/thumbnails');
 const { areaClient } = await import('./spaces');
 const { syncFamilies } = await import('./families');
-const { familySynced } = await import('./families-keys');
+const { familyClosed, familySynced, forgetWords } = await import('./families-keys');
 const { driveApi } = await import('@/lib/drive/drive-api');
 const { deleteDatabase } = await import('@/lib/account/device-data');
 
@@ -156,8 +156,8 @@ test('its clients, mirrors, listings, tags, thumbnails, uploads and drafts go, a
         },
     });
     const onGone = vi.fn();
-    const { results } = await syncFamilies(USER, { onGone });
-    expect(results.get(GROUP)).toEqual({ status: 'wiped' });
+    await syncFamilies(USER, { onGone });
+    expect(familyClosed(GROUP)).toBe(true);
     expect(spaceEntries()).toEqual([]);
     // Never the personal client, which would judge the family's files by personal rules.
     expect(() => clientFor(AREA)).toThrow(FOLDER_GONE);
@@ -232,6 +232,7 @@ test('a folder’s client names a file again with its new version only while the
 });
 
 test('a family the list still names is no reason to read the list again, which would start the pass over', async () => {
+    forgetWords();
     const h = harness();
     world.ctx = h.ctx;
     h.settings.doc = { version: 2, contacts: {}, groups: { [GROUP]: pinAt(5) } };
@@ -243,7 +244,7 @@ test('a family the list still names is no reason to read the list again, which w
     });
     const onGone = vi.fn();
     // Another account's context: one is kept per account.
-    const { results } = await syncFamilies('another-account', { onGone });
-    expect(results.get(GROUP)).toEqual({ status: 'wiped' });
+    await syncFamilies('another-account', { onGone });
+    expect(familyClosed(GROUP)).toBe(true);
     expect(onGone).not.toHaveBeenCalled();
 });

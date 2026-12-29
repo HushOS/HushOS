@@ -18,6 +18,9 @@ import {
     addVisitResponse,
     beginSentFileResponse,
     cancelledResponse,
+    closedResponse,
+    driveAddLinksResponse,
+    madeAddLinkResponse,
     receivedResponse,
     myAddLinksResponse,
     openAddLinkResponse,
@@ -30,6 +33,7 @@ import {
     downloadUrlResponse,
     drainResponse,
     versionsDiscardedResponse,
+    versionTimeResponse,
     epochsResponse,
     rekeysDueResponse,
     recordWritersResponse,
@@ -104,6 +108,7 @@ vi.stubEnv('STORAGE_ENDPOINT', 'http://127.0.0.1:1');
 vi.stubEnv('STORAGE_SECRET_ACCESS_KEY', 'test');
 vi.stubEnv('DRIVE_ADD_LINKS_ENABLED', 'true');
 vi.stubEnv('DRIVE_PAST_KEYS_ENABLED', 'true');
+vi.stubEnv('DRIVE_KEEP_VERSIONS_ENABLED', 'true');
 const { granteeView, nodeView, rotationWorkView } = await import('@hushos/drive/server');
 
 type Reply<F extends (...args: never[]) => unknown> = Awaited<ReturnType<F>>;
@@ -1368,6 +1373,7 @@ const cases: Record<string, Case> = {
                 groups: true,
                 identityV3: true,
                 addLinks: true,
+                keepVersions: true,
             } satisfies Reply<typeof drive.capabilities>,
             // The type's shape from before families: no `groups`, which a client reads as off.
             'before families': {
@@ -1836,10 +1842,40 @@ const cases: Record<string, Case> = {
                 supersededBytes: '0',
                 supersededVersions: 0,
                 removableBytes: '0',
+                removableUpTo: null,
+            } satisfies Reply<typeof drive.storageBreakdown>,
+            'earlier versions, the last replaced within a millisecond': {
+                trashBytes: '0',
+                trashItems: 0,
+                supersededBytes: '7',
+                supersededVersions: 1,
+                removableBytes: '7',
+                removableUpTo: '2026-12-30T09:00:00.123456Z',
             } satisfies Reply<typeof drive.storageBreakdown>,
         },
         stray: () => [],
         required: ['storage', (v) => delete v.trashBytes],
+    },
+    'GET /drive/workspaces/:id/version-time': {
+        schema: versionTimeResponse,
+        samples: {
+            plan: {
+                chosen: '1 year',
+                now: '10 years',
+                changesAt: '2026-12-31T09:00:00.000Z',
+                goesAt: null,
+                mayChoose: true,
+            } satisfies Reply<typeof drive.versionTime>,
+            'a plan that can’t be read': {
+                chosen: '10 years',
+                now: null,
+                changesAt: null,
+                goesAt: null,
+                mayChoose: false,
+            } satisfies Reply<typeof drive.versionTime>,
+        },
+        stray: () => [],
+        required: ['plan', (v) => delete v.mayChoose],
     },
     'POST /drive/workspaces/:id/versions/discard-superseded': {
         schema: versionsDiscardedResponse,
@@ -2048,14 +2084,18 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/add-links/files/:id/complete': receivedResponse,
     'DELETE /api/drive/add-links/files/:id': cancelledResponse,
     'POST /api/drive/add-links/reports': fileReportResponse,
-    'POST /api/drive/nodes/:id/add-links': addLinkResponse,
+    'POST /api/drive/nodes/:id/add-links': madeAddLinkResponse,
     'GET /api/drive/nodes/:id/add-links': addLinksResponse,
+    'GET /api/drive/workspaces/:id/add-links': driveAddLinksResponse,
     'GET /api/drive/add-links/mine': myAddLinksResponse,
     'PATCH /api/drive/add-links/:id': addLinkResponse,
+    'POST /api/drive/add-links/:id/keep': addLinkResponse,
+    'POST /api/drive/add-links/:id/lost': addLinkResponse,
     'DELETE /api/drive/add-links/:id': revokedResponse,
     'POST /api/drive/add-links/:id/undo': undoneResponse,
     'GET /api/drive/add-links/waiting': waitingFilesResponse,
     'POST /api/drive/add-links/waiting/take-in': takenInResponse,
+    'POST /api/drive/add-links/waiting/close': closedResponse,
     'DELETE /api/drive/add-links/:id/waiting/:fileId': deletedWaitingResponse,
     'GET /api/drive/capabilities': capabilitiesResponse,
     'GET /api/drive/links/versions/:versionId/url': linkDownloadUrlResponse,
@@ -2115,6 +2155,8 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/versions/urls': objectUrlsResponse,
     'GET /api/drive/versions/:id/url': downloadUrlResponse,
     'GET /api/drive/workspaces/:id/trash': trashResponse,
+    'GET /api/drive/workspaces/:id/version-time': versionTimeResponse,
+    'PUT /api/drive/workspaces/:id/version-time': versionTimeResponse,
 };
 const retired = new Set([
     'GET /api/drive/links/:id/open',

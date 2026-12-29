@@ -405,6 +405,7 @@ Anything else is refused.
 - `checkNextRoster` (Rust `roster_check_next`) and `checkNextSuccession` (Rust `group_succession_check_next`) are acceptance itself. They continue from a chain's cache with that one statement, so they refuse exactly what every device would.
 - In TypeScript they take a reader's accepted chain or the server's stored one. They return the chain extended by it as a **stored chain** (`StoredChain`, frozen and registered in its own registry, not the accepted one).
 - The Rust ones return nothing, since no app is the server.
+- `checkNextTakeover` (Rust `group_takeover_check_next`) is the same for a take-over (3.7). It continues with the statement and its list together, since neither is taken alone.
 
 **Stored chains.**
 
@@ -1773,7 +1774,7 @@ The payer changes tiers, between tiers billed the same way.
 
 ### 3.7 When nobody who manages the family comes back
 
-**Agreed 28 December 2026.** Built so far: the policy that names a stand-in. No server takes a list that names one yet, and no app offers it.
+**Agreed 28 December 2026.** Built so far: the policy that names a stand-in, making and checking a take-over in both cores, and the server's part except for the notices ("Who is told"). All of it waits for a switch that is off (`identityV3.identity`): the server takes no list that names a stand-in, and nobody can ask or take over. No app offers it yet.
 
 A member list is signed by somebody who holds `members` on the list before it (2.4). So a family whose only manager is gone for good goes on opening and changing its files, and can never again invite, let in, remove or change who manages it.
 
@@ -1822,7 +1823,19 @@ Taking over is that statement and the next list, in one call. A device accepts t
 
 Condition 4 is the one exception to two rules, and only for a list that comes with a valid take-over statement: its signer needn't hold `members` on the list before (2.4), and `standIn` goes to `none` although only `members` may change it (`checkPolicyChange`).
 
-A take-over statement without its list is ignored. A succession signed by a manager and tied to the same list goes first. The person's marks are compared as for any other list, so a device that knows another family key at that version raises the warning.
+A list names the version of its key and not the key, so one list can be signed under two new keys and both take-overs hold. It is decided as between two successions from one key: the person's mark at that version chooses, and without one the family's lists are refused. No device ever goes by an order, so no two end on different keys.
+
+What comes after a take-over is tied to its list or a later one. After a succession the next one may be tied to the same list, since the key between them may have signed none. The key of a take-over always signed list `n+1`, so a succession out of it that is tied to list `n` is ignored.
+
+**Making one** (`groupTakeover`, Rust `takeover_body`) gives the statement, the list and the new family key sealed to everybody who manages the family on that list, the stand-in included. Before anything is given back, it is taken on the device as every other member's app will take it, and the list and the family key it was made on still have to be the ones the device holds.
+
+- Each seal goes only to the ML-KEM key that the holder's entry names. The app gives everybody else's: `listedKemPublicKey` where route 6 has one, which is an earlier identity's key that the list still names, else the one in `identity`; the stand-in's own is taken from their open identity. With one missing or another in its place, nothing is made.
+- Whoever has left, though the list still names them, gets no seal. The app says who that is.
+- It is made with the stand-in's present keys. One whose entry names their earlier keys signs with those. Signed links have to lead from them to the present ones, which go into the entry.
+- The new family key is an ML-DSA-87 one when the stand-in has version 3 keys, or when the family's was one already.
+- The app holds nothing back for later: the stand-in's own seal brings them the key once the call has landed.
+
+A take-over statement without its list is ignored. A succession signed by a manager and tied to the same list goes first. A manager's own next list that was never answered is no mark, so it raises no warning either: their app reads the family's list and says that the change has to be made again. The person's marks are compared as for any other list, so a device that knows another family key at that version raises the warning.
 
 The new key is sealed to everybody who holds `members` on list `n+1` and is still in the family, the absent managers too.
 
@@ -1863,14 +1876,18 @@ The other members are the better check: they are told at the start, and they kno
 - **They run from the asking,** not from when a manager was last seen. The managers are told on the first day and have the whole time, and the server has to work out nothing about anybody's past.
 - **Somebody who left while no manager was there** is still active on the list. A take-over doesn't wait for that (`left-due`), since it could never be done. Marking them `left` with new folder keys is the new manager's next list, as after any departure.
 - **Folder keys that somebody is still owed** don't hold it up either.
+- **While a manager has paused the stand-in's changes** (route 27), they can't ask or take over. A pause ends by itself after 15 minutes. One that began before it goes on, and can be finished afterwards.
+- **A suspension that is lifted** doesn't bring back what it ended. The stand-in asks again.
+- **With the switch off again,** what runs can be stopped and not finished. A family that has a stand-in goes on changing its list, with the same name on it or none.
 - **At most 99 managers.** One call carries 100 seals (`MAX_SEALS_PER_CALL`), one of them for the stand-in. The server refuses a list that names a stand-in beside more managers than that. Only a very large self-hosted group could reach it.
 
 **What counts as opening HushOS.** A manager's app is in front and unlocked, or a browser tab is loaded and unlocked, or brought back to the front. The app asks for its families then anyway. If the answer says that a take-over is running, it says "I'm here" and that stops it. The manager doesn't have to find or press anything.
 
 - **Not counted:** syncing in the background, photo backup, fetching a notice, the Files app and the Finder, a tab left open. A phone that lies charging in a drawer would otherwise stop it for ever.
 - **A manager who can no longer sign doesn't stop it.** Whoever started over, and holds none of the keys their entry names, can't manage the family any more, though the list still calls them a manager. Their app says nothing and shows them that a take-over is running. Otherwise the stand-in couldn't help in the case of 2.4 unless that person stayed away for 30 days. Afterwards the new manager lets them back in.
-- **An app too old to say it** counts with any request it makes. A mistake then favours the manager.
-- **What the server learns is one thing:** that a manager opened HushOS while a take-over was running. It keeps no new date otherwise. The row goes with the end, except when it began, for 30 days, for the limit above.
+- **An app too old to say it** counts with any request it makes, and ends a take-over **once**. A mistake then favours the manager. But such an app may also ask by itself, with nobody using it, such as on a computer that is always on. Counted every time, it would keep every take-over from finishing. So when an old app ended the last one, the next is ended only by an app that says "I'm here", by the stop route or by a list. The managers are told of that asking too, and have the whole 30 days again.
+    - Old is an app below the lowest version for family changes, or a browser tab whose family-write number is from before "I'm here" (`GROUP_WRITE_HERE`). A request that names no app doesn't count: every app sends its name.
+- **What the server learns is one thing:** that a manager opened HushOS while a take-over was running. It keeps no new date otherwise. With the end, the stand-in's name goes from the row. When it began stays for 30 days, for the limit above. That an old app ended it stays until the next one has ended, or for a year, without a name or a time of its own.
 
 #### Afterwards
 
@@ -1934,7 +1951,7 @@ Handing over a live plan is a piece of its own and isn't solved here.
 | **A list it writes itself** that removes the stand-in | It leaves the name in. The server refuses it, and nothing is stored                                                              |
 | **A take-over**                                       | Refused, and every list after it. The family reads "Couldn't check" until the app is updated. Nothing kept on the device is lost |
 
-`GROUP_WRITE_CLIENT_MINIMUMS` at 2.0.0 is enough for the first two, since it holds back who writes. **It isn't enough for the third:** it doesn't hold back who reads. The lowest versions for everything, which come with version 3 identities (`docs/identity-v3-design.md` 8), do. So the server takes neither a name nor a take-over until that step, and it is the same switch. Two versions of the web app can carry the same release number, so an old browser tab passes that. Every tab sends its family-write number with each request. The number goes up by one, and the route that serves the lists asks for it too, once a family's lists hold a take-over. An older tab is then told to update, where it would have said "Couldn't check".
+`GROUP_WRITE_CLIENT_MINIMUMS` at 2.0.0 is enough for the first two, since it holds back who writes. **It isn't enough for the third:** it doesn't hold back who reads. The lowest versions for everything, which come with version 3 identities (`docs/identity-v3-design.md` 8), do. So the server takes neither a name nor a take-over until that step, and it is the same switch. **The order:** `GROUP_WRITE_CLIENT_MINIMUMS` is at 2.0.0 before the switch, never after it. An app from before 2.0 that removes the person who is named carries the name on, and its list is refused; with the setting in place it is told to update before it makes one. Two versions of the web app can carry the same release number, so an old browser tab passes that. Every tab sends its family-write number with each request. It is 4 for an app that knows both, and the route that serves the lists asks for it too, once a family's lists hold a take-over. An older tab is then told to update, where it would have said "Couldn't check".
 
 **In the first app of that step,** or this has to wait for the next time old apps are turned away:
 

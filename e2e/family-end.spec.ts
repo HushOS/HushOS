@@ -4,10 +4,11 @@ import { familyItem, newContext, registerAccount, verificationLink } from './hel
 /*
  * Unsaved text at the end of a family, in two tabs of one browser (docs/editing-design.md, "Family's
  * end, on the web"). A family folder that is only no longer listed takes nothing, nor does a check
- * without an answer. Then Sam has a family file open in the editor in both tabs, each with text he
- * hasn't saved, and the second tab stops hearing from the server, as one asleep does. Maya removes
- * him: the first tab finds out, and this browser keeps none of his text, though the second goes on
- * being typed into. Let in again, he can keep unsaved text there, and the old editor still can't.
+ * without an answer, which leaves the editor open too. Then Sam has a family file open in the editor
+ * in both tabs, each with text he hasn't saved, and the second tab stops hearing from the server, as
+ * one asleep does. Maya removes him: the first tab finds out, and this browser keeps none of his
+ * text, though the second goes on being typed into. Let in again, he can keep unsaved text there, and
+ * the old editor still can't.
  */
 
 const familiesOn = process.env.GROUPS_ENABLED !== 'false';
@@ -199,23 +200,37 @@ test.describe.serial('unsaved text at the end of a family', () => {
         test.setTimeout(480_000);
         // Neither is an end: a folder the server only stops listing, and a check of the family that
         // gets no answer. What he typed a moment before is kept, and offered when he opens the file.
-        for (const [text, pattern, respond] of [
-            ['typed as the folder went', '**/api/drive/spaces', unlisted],
+        for (const [text, pattern, respond, stays] of [
+            ['typed as the folder went', '**/api/drive/spaces', unlisted, false],
             [
                 'typed as the check failed',
                 '**/api/groups/*/rosters*',
                 (route: Route) => route.abort(),
+                true,
             ],
         ] as const) {
             await openEditor(sam.page);
             const held = await hold(sam.page, pattern, respond);
-            await comeBack(sam.page);
-            await expect.poll(held.asked, { timeout: 60_000 }).toBeGreaterThan(0);
+            // Again and again: a check already under way takes no second one.
+            await expect
+                .poll(
+                    async () => {
+                        await comeBack(sam.page);
+                        return held.asked();
+                    },
+                    { timeout: 60_000, intervals: [5_000] },
+                )
+                .toBeGreaterThan(0);
             await retype(sam.page, text);
             held.answer();
             await expect.poll(async () => (await drafts(sam.page)).length).toBe(1);
-            // Past the editor's own delay and the check's end, whatever the screen shows by then.
+            // Past the editor's own delay and the check's end. Without an answer he goes on where he
+            // was; without its folder the editor may close.
             await sam.page.waitForTimeout(4_000);
+            if (stays) {
+                await expect(editor(sam.page)).toContainText(text);
+                await retype(sam.page, `${text}, and on`);
+            }
             await held.restore();
             await openEditor(sam.page);
             await sam.page

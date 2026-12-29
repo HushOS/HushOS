@@ -16,9 +16,22 @@ import {
     type SQL,
 } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import { keepFamilySpace } from './earlier-versions';
 import { dropSentFiles, endAddLinks } from './add-links-end';
 import { retireWorkspaceObjects } from './retire-objects';
 import { db } from './client';
+import {
+    beginTakeover,
+    endTakeover,
+    endTakeoverOf,
+    endUnnamedTakeover,
+    isSuspended,
+    isTakeover,
+    namedStandIn,
+    runningTakeover,
+    takeoverWait,
+    takesOverIn,
+} from './takeovers';
 import {
     activeRotation,
     rotationRuns,
@@ -35,7 +48,13 @@ import { admissionFits, lockPool } from './pool';
 import { pgCode } from './readiness';
 import type { RequestHalves } from './record-signatures';
 import { unheldWorkspaceCondition } from './reports';
-import { endDisallowedShares, oweLinkChoices } from './family-shares';
+import {
+    endDisallowedShares,
+    oweAddLinkChoices,
+    settleDepartures,
+    oweLinkChoices,
+    type AddLinkAnswers,
+} from './family-shares';
 import {
     rootWorkIn,
     rotateNodeIn,
@@ -63,9 +82,11 @@ import {
     groupMemberships,
     groupBillingCustomers,
     groupBillingSubscriptions,
+    driveVersionSettings,
     groupCheckouts,
     groupRosters,
     groupStorage,
+    groupTakeovers,
     groups,
     personalPlanEndings,
     users,
@@ -268,8 +289,8 @@ export type ChainRoute =
     | { kind: 'admit'; userId: string; seatLimitDefault: number }
     /* PATCH member: the target's roles, and only theirs. */
     | { kind: 'member'; userId: string }
-    /* Remove: the active target is marked left. */
-    | { kind: 'remove'; userId: string }
+    /* Remove: the active target is marked left, and what becomes of their links for adding files. */
+    | { kind: 'remove'; userId: string; addLinks?: AddLinkAnswers }
     /* A new area, listed at version 1 on the roster. */
     | { kind: 'area'; area: AreaInput }
     /* An area's key rotation, listed on the roster at the next version. */
@@ -277,7 +298,12 @@ export type ChainRoute =
     /* A family folder's deletion: its tombstone on the roster (docs/groups-design.md 2.10). */
     | { kind: 'retire'; workspaceId: string }
     /* A succession on its own, no roster. */
-    | { kind: 'succession' };
+    | { kind: 'succession' }
+    /*
+     * The stand-in takes over (docs/groups-design.md 3.7): the statement that brings the new family key,
+     * and the list under it, on which they gain `members`.
+     */
+    | { kind: 'takeover' };
 
 export type Head = {
     rosterVersion: number;
@@ -358,6 +384,10 @@ export type ChainResult =
      * resend the same bytes (docs/groups-server.md 3).
      */
     | { status: 'members-changed'; reason: string }
+    /* The stand-in's 30 days aren't over, or nothing runs (null): stopped, or never asked. */
+    | { status: 'takeover-not-due'; readyAt: Date | null }
+    /* A manager has paused the stand-in: they finish once that ends (placeHold). */
+    | { status: 'held' }
     /* The group already has as many areas as the instance allows. */
     | { status: 'area-limit'; limit: number }
     /* The person being admitted is in another family now (one family per account). */
@@ -1193,11 +1223,18 @@ async function lockAreas(tx: Tx, groupId: string) {
  * area); every share and link they granted there (a link they kept would
  * otherwise outlive them, re-sealed by every rotation); and every share
  * granted to them there (they leave the group's files, not just its keys).
- * Shares other members made to people outside the group stay. Every area
+ * Shares other members made to people outside the group stay, and so do their
+ * links that let people add files, which a manager then decides about. Every area
  * they could reach (by a grant, a self-grant or a share to them) is marked
  * due for rotation.
  */
-async function revokeAccess(tx: Tx, groupId: string, userId: string, how: 'left' | 'removed') {
+async function revokeAccess(
+    tx: Tx,
+    groupId: string,
+    userId: string,
+    how: 'left' | 'removed',
+    addLinks?: AddLinkAnswers,
+) {
     // Somebody who leaves while a manager has them paused counts as removed: nothing they know of the
     // family's links goes on for it. Asked before the pause goes with their membership.
     const owes = how === 'removed' || (await liveHold(tx, groupId, userId)) ? 'removed' : 'left';
@@ -1268,15 +1305,16 @@ async function revokeAccess(tx: Tx, groupId: string, userId: string, how: 'left'
                     isNull(driveLinks.record),
                 ),
             );
-        // One that lets people add files doesn't outlive them: they know its address, and only
-        // their devices could take in what it brought: that goes too (docs/editable-links-design.md 11).
-        const theirs = and(
-            inArray(driveAddLinks.workspaceId, areaIds),
-            eq(driveAddLinks.makerUserId, userId),
-        )!;
-        await dropSentFiles(tx, theirs);
-        await endAddLinks(tx, theirs);
         await oweLinkChoices(tx, groupId, owes);
+        // Of those that let people add files, only what they made; what was sent stays for the family.
+        await oweAddLinkChoices(
+            tx,
+            groupId,
+            userId,
+            owes,
+            how === 'left' ? 'going' : 'removal',
+            addLinks,
+        );
     }
     if (reached.size > 0)
         await tx
@@ -1497,17 +1535,20 @@ export async function createGroup(input: {
  * cache the caller's checks produced. In order, under the lock:
  *
  * 1. the uploader must have signed what it uploads, and be an active
- *    `members` holder;
+ *    `members` holder (a take-over's is the stand-in, who becomes one);
  * 2. a call whose every statement is stored already is a replay; one only
  *    partly stored is stale;
  * 3. an admission must fit the seats, counted now (before the revision, so a
  *    racing second admission learns it is out of seats, not merely stale);
  * 4. `expectedRevision` must still be the chain's, or the result is `stale`
  *    with the stored winner;
- * 5. departures due to be marked left come first;
+ * 5. departures due to be marked left come first. A take-over doesn't wait for
+ *    them, since nobody else could sign that list, and settles none: they stay
+ *    due, and the new manager's next list marks them;
  * 6. the route's diff policy holds against the server's memberships, and the
  *    roster drops a holder exactly when the stored roles say it does;
- * 7. everything is written, the head moves and the revision goes up by one.
+ * 7. everything is written, the head moves and the revision goes up by one. A
+ *    take-over by somebody the list no longer names as the stand-in ends.
  */
 export async function appendChain(input: {
     groupId: string;
@@ -1541,6 +1582,14 @@ export async function appendChain(input: {
             (input.seals?.length ?? 0) > 0)
     )
         return { status: 'invalid', reason: 'area-delete' };
+    // A take-over's statement and its list are stored together, by its own route, with nothing beside
+    // the seals of the new key.
+    const takeover = route.kind === 'takeover';
+    if (
+        (succession !== undefined && isTakeover(succession.statement)) !== takeover ||
+        (takeover && ((input.rotations?.length ?? 0) > 0 || (input.grants?.length ?? 0) > 0))
+    )
+        return { status: 'invalid', reason: 'takeover-shape' };
     if (
         (roster && roster.signerUserId !== uploader) ||
         (succession && succession.signerUserId !== uploader)
@@ -1556,7 +1605,8 @@ export async function appendChain(input: {
                 // The crypto checks ask the same of the roster's signer; this is the server's own state.
                 const uploaderRoles = (await activeMembers(tx, groupId, [uploader])).get(uploader);
                 if (!uploaderRoles) return refuse({ status: 'not-member' });
-                if (!uploaderRoles.includes('members')) return refuse({ status: 'forbidden' });
+                if (!takeover && !uploaderRoles.includes('members'))
+                    return refuse({ status: 'forbidden' });
                 if (
                     roster &&
                     (roster.changes.length > 0 ||
@@ -1643,15 +1693,48 @@ export async function appendChain(input: {
                 // 4. The chain the caller checked against must still be the chain.
                 if (group.chainRevision !== input.expectedRevision)
                     return refuse(await staleResult(tx, groupId, roster, succession));
+                if (takeover) {
+                    const refused = await takeoverRefusal(tx, groupId, uploader);
+                    if (refused) return refuse(refused);
+                }
 
                 let head = headOf(group);
                 let successionDue = group.successionDue;
+                const storeSuccession = async (next: ParsedSuccession) => {
+                    if (
+                        next.oldVersion !== head.groupKeyVersion ||
+                        next.newVersion !== next.oldVersion + 1 ||
+                        next.lastRosterVersion !== head.rosterVersion ||
+                        !next.lastRosterDigest.equals(head.rosterDigest)
+                    )
+                        invalid('succession-head');
+                    await tx.insert(groupKeySuccessions).values({
+                        groupId,
+                        oldVersion: next.oldVersion,
+                        newVersion: next.newVersion,
+                        lastRosterVersion: next.lastRosterVersion,
+                        lastRosterDigest: next.lastRosterDigest,
+                        newEd25519PublicKey: next.newEd25519PublicKey,
+                        newMlDsaPublicKey: next.newMlDsaPublicKey,
+                        signerUserId: next.signerUserId,
+                        signerMlDsaPublicKey: next.signerMlDsaPublicKey,
+                        digest: successionDigest!,
+                        statement: next.statement,
+                        ed25519Signature: next.ed25519Signature,
+                        mlDsaSignature: next.mlDsaSignature,
+                        signerSignature: next.signerSignature,
+                    });
+                    head = { ...head, groupKeyVersion: next.newVersion };
+                    successionDue = false;
+                };
                 if (roster) {
                     if (successionDue) return refuse({ status: 'succession-due' });
+                    // The one succession that comes before its list, which is under the new key.
+                    if (takeover) await storeSuccession(succession!);
                     if (
                         roster.version !== group.rosterVersion + 1 ||
                         !roster.previousDigest?.equals(group.rosterDigest) ||
-                        roster.groupKeyVersion !== group.groupKeyVersion
+                        roster.groupKeyVersion !== head.groupKeyVersion
                     )
                         invalid('roster-head');
                     if (route.kind === 'admit' && target?.state !== 'accepted')
@@ -1674,13 +1757,14 @@ export async function appendChain(input: {
                             .map((change) => change.userId),
                     );
                     const pending = [...departed.keys()].filter((userId) => !marked.has(userId));
-                    if (pending.length > 0)
+                    if (pending.length > 0 && !takeover)
                         return refuse({ status: 'left-due', userIds: pending.sort() });
                     await tx.insert(groupRosters).values(rosterRow(groupId, roster, rosterDigest!));
                     await recordCommitments(tx, groupId, roster);
                     // A sharing setting turned off or narrowed ends what it no longer allows, in
                     // this very transaction (docs/family-sharing-design.md 4).
                     await endDisallowedShares(tx, groupId, roster.statement);
+                    await endUnnamedTakeover(tx, groupId, roster.statement);
                     // 6. The diff policy, and whether a holder is dropped.
                     const dropsHolder = await applyRoster(
                         tx,
@@ -1700,40 +1784,16 @@ export async function appendChain(input: {
                      * someone the server no longer seals to).
                      */
                     if (dropsHolder && !succession) invalid('succession-required');
-                    if (departed.size > 0)
+                    if (departed.size > 0 && !takeover) {
                         await tx
                             .delete(groupDepartures)
                             .where(eq(groupDepartures.groupId, groupId));
+                        await settleDepartures(tx, groupId);
+                    }
                     head = { ...head, rosterVersion: roster.version, rosterDigest: rosterDigest! };
                     successionDue = dropsHolder;
                 }
-                if (succession) {
-                    if (
-                        succession.oldVersion !== head.groupKeyVersion ||
-                        succession.newVersion !== succession.oldVersion + 1 ||
-                        succession.lastRosterVersion !== head.rosterVersion ||
-                        !succession.lastRosterDigest.equals(head.rosterDigest)
-                    )
-                        invalid('succession-head');
-                    await tx.insert(groupKeySuccessions).values({
-                        groupId,
-                        oldVersion: succession.oldVersion,
-                        newVersion: succession.newVersion,
-                        lastRosterVersion: succession.lastRosterVersion,
-                        lastRosterDigest: succession.lastRosterDigest,
-                        newEd25519PublicKey: succession.newEd25519PublicKey,
-                        newMlDsaPublicKey: succession.newMlDsaPublicKey,
-                        signerUserId: succession.signerUserId,
-                        signerMlDsaPublicKey: succession.signerMlDsaPublicKey,
-                        digest: successionDigest!,
-                        statement: succession.statement,
-                        ed25519Signature: succession.ed25519Signature,
-                        mlDsaSignature: succession.mlDsaSignature,
-                        signerSignature: succession.signerSignature,
-                    });
-                    head = { ...head, groupKeyVersion: succession.newVersion };
-                    successionDue = false;
-                }
+                if (succession && !takeover) await storeSuccession(succession);
                 const listKey = roster?.signerMlDsaPublicKey;
                 if (route.kind === 'area')
                     await insertArea(tx, groupId, uploader, route.area, listKey);
@@ -1787,6 +1847,8 @@ export async function classifyResend(input: {
     uploaderUserId: string;
     roster?: { version: number; statement: Buffer };
     succession?: { oldVersion: number; statement: Buffer };
+    /* A take-over's: from the stand-in, who manages the family only once it has landed. */
+    takeover?: boolean;
 }): Promise<ChainResult> {
     const { groupId, roster, succession } = input;
     if (!roster && !succession) return { status: 'invalid', reason: 'empty' };
@@ -1799,7 +1861,8 @@ export async function classifyResend(input: {
                     input.uploaderUserId,
                 );
                 if (!roles) return { status: 'not-member' as const };
-                if (!roles.includes('members')) return { status: 'forbidden' as const };
+                if (!input.takeover && !roles.includes('members'))
+                    return { status: 'forbidden' as const };
                 const storedR = roster ? await storedRoster(tx, groupId, roster.version) : null;
                 const storedS = succession
                     ? await storedSuccession(tx, groupId, succession.oldVersion)
@@ -1831,6 +1894,7 @@ const sameRoles = (a: readonly GroupRole[], b: readonly GroupRole[]) =>
  * - The removed person, active, becomes removed, and loses their access.
  * - Any other active entry must be an active member; its roles may change
  *   only on the member route, and only the target's.
+ * - A take-over changes one entry: the stand-in's, which gains `members`.
  * - Any other left entry must be someone the server has as gone (left,
  *   removed, departed, or whose account is gone).
  * - Afterwards someone active still holds `members`, and someone `billing`.
@@ -1851,6 +1915,8 @@ async function applyRoster(
             ? route.userId
             : null;
     if (target && !byUser.has(target)) invalid(`${route.kind}-entry`);
+    if (route.kind === 'takeover' && (changes.length !== 1 || !byUser.has(uploader)))
+        invalid('takeover-entry');
     const stored = new Map(
         changes.length === 0
             ? []
@@ -1879,6 +1945,11 @@ async function applyRoster(
                       .for('update', { of: groupMemberships })
               ).map((row) => [row.userId, row]),
     );
+    // A manager who is paused may remove somebody and turn links off, but keeps none open (keepAddLink). Asked
+    // before the removal, which may end the pause with whoever placed it.
+    const said = route.kind === 'remove' ? route.addLinks : undefined;
+    const answers =
+        said?.keep && (await liveHold(tx, groupId, uploader)) ? { stop: said.stop } : said;
     const now = new Date();
     let dropsHolder = false;
     for (const change of changes) {
@@ -1914,6 +1985,14 @@ async function applyRoster(
                 dropsHolder ||= heldBefore;
                 // Of the family's links it is the removal it was meant to be.
                 await oweLinkChoices(tx, groupId, 'removed', { leftOnly: true });
+                await oweAddLinkChoices(
+                    tx,
+                    groupId,
+                    change.userId,
+                    'removed',
+                    'late-removal',
+                    answers,
+                );
                 continue;
             }
             if (member?.state !== 'active') membersChanged('remove-target');
@@ -1922,7 +2001,8 @@ async function applyRoster(
                 .update(groupMemberships)
                 .set({ state: 'removed', leftAt: now, updatedAt: now })
                 .where(where);
-            await revokeAccess(tx, groupId, change.userId, 'removed');
+            await keepFamilySpace(tx, groupId, change.userId);
+            await revokeAccess(tx, groupId, change.userId, 'removed', answers);
         } else if (change.status === 'active') {
             if (member?.state !== 'active') membersChanged('entry-not-member');
             if (!sameRoles(member!.roles, change.roles)) {
@@ -1940,7 +2020,14 @@ async function applyRoster(
                         member!.roles.filter((role) => role !== 'members'),
                         change.roles,
                     );
-                if (!continued && (route.kind !== 'member' || change.userId !== target))
+                const takesOver =
+                    route.kind === 'takeover' &&
+                    sameRoles([...member!.roles, 'members'], change.roles);
+                if (
+                    !continued &&
+                    !takesOver &&
+                    (route.kind !== 'member' || change.userId !== target)
+                )
                     invalid('role-change');
                 await tx
                     .update(groupMemberships)
@@ -2140,9 +2227,15 @@ async function payerHold(tx: Tx, groupId: string, userId: string) {
  * areas): the `billing` holder or the last `members` holder may not go while
  * others remain; the last active member dissolves the group; anyone else loses
  * their access at once and is recorded as due to be marked left. Someone
- * accepted but not admitted simply withdraws.
+ * accepted but not admitted simply withdraws. `withDrive`: their own drive goes too, by the
+ * caller's hand, who has yet to lock it: nothing is written to it.
  */
-async function depart(tx: Tx, groupId: string, userId: string): Promise<LeaveResult> {
+async function depart(
+    tx: Tx,
+    groupId: string,
+    userId: string,
+    { withDrive = false } = {},
+): Promise<LeaveResult> {
     const [membership] = await tx
         .select()
         .from(groupMemberships)
@@ -2166,6 +2259,7 @@ async function depart(tx: Tx, groupId: string, userId: string): Promise<LeaveRes
     if (others.length === 0) {
         if (await billedPlan(tx, groupId)) return { status: 'billed' };
         await leave();
+        if (!withDrive) await keepFamilySpace(tx, groupId, userId);
         await revokeAccess(tx, groupId, userId, 'left');
         await tx
             .update(groups)
@@ -2181,6 +2275,8 @@ async function depart(tx: Tx, groupId: string, userId: string): Promise<LeaveRes
     const blocked = blocker(membership.roles, others);
     if (blocked) return { status: blocked };
     await leave();
+    await endTakeoverOf(tx, groupId, userId);
+    if (!withDrive) await keepFamilySpace(tx, groupId, userId);
     await revokeAccess(tx, groupId, userId, 'left');
     await tx
         .insert(groupDepartures)
@@ -2365,7 +2461,7 @@ export async function departAllForDeletion(
          * pool, against the order uploads take them. Nothing is mis-charged without it: an
          * upload of theirs racing the deletion is deleted with the workspace.
          */
-        const result = await depart(tx, groupId, userId);
+        const result = await depart(tx, groupId, userId, { withDrive: true });
         if (
             result.status === 'organizer' ||
             result.status === 'last-holder' ||
@@ -2453,6 +2549,122 @@ async function liveHold(tx: Tx, groupId: string, userId: string) {
             ),
         );
     return row !== undefined;
+}
+
+/* ------------------------------------------------------------------------- */
+/* The stand-in taking over (docs/groups-design.md 3.7)                       */
+/* ------------------------------------------------------------------------- */
+
+export type AskResult =
+    | { status: 'running'; readyAt: Date }
+    /* The last one began less than 30 days ago. */
+    | { status: 'wait'; readyAt: Date }
+    | { status: 'not-member' | 'forbidden' | 'held' | 'unavailable' };
+
+/* Route 31: the person the family's newest list names asks, and the 30 days start. A resend starts nothing. */
+export async function askTakeover(groupId: string, userId: string): Promise<AskResult> {
+    return answering<AskResult>(
+        () =>
+            db.transaction(async (tx): Promise<AskResult> => {
+                const group = await lockGroup(tx, groupId);
+                if (!group || !(await activeMembers(tx, groupId, [userId])).has(userId))
+                    return { status: 'not-member' };
+                if (
+                    (await namedStandIn(tx, groupId, group.rosterVersion)) !== userId ||
+                    (await isSuspended(tx, userId, { wait: true }))
+                )
+                    return { status: 'forbidden' };
+                const running = await runningTakeover(tx, groupId);
+                if (running) return { status: 'running', readyAt: running.readyAt };
+                if (await liveHold(tx, groupId, userId)) return { status: 'held' };
+                const wait = await takeoverWait(tx, groupId);
+                if (wait) return { status: 'wait', readyAt: wait };
+                return { status: 'running', readyAt: await beginTakeover(tx, groupId, userId) };
+            }),
+        async () => ({ status: 'unavailable' }),
+    );
+}
+
+export type StopResult =
+    | { status: 'ok'; stopped: boolean }
+    | { status: 'not-member' | 'forbidden' | 'unavailable' };
+
+/* Route 32: a manager stops it, or the stand-in takes it back. */
+export async function stopTakeover(groupId: string, userId: string): Promise<StopResult> {
+    return answering<StopResult>(
+        () =>
+            db.transaction(async (tx): Promise<StopResult> => {
+                const group = await lockGroup(tx, groupId);
+                const roles = group && (await activeMembers(tx, groupId, [userId])).get(userId);
+                if (!roles) return { status: 'not-member' };
+                if (
+                    !roles.includes('members') &&
+                    (await namedStandIn(tx, groupId, group.rosterVersion)) !== userId
+                )
+                    return { status: 'forbidden' };
+                return { status: 'ok', stopped: await endTakeover(tx, groupId) };
+            }),
+        async () => ({ status: 'unavailable' }),
+    );
+}
+
+/* The take-over that runs in a family now, read without its lock: for what its members see. */
+export async function takeoverOf(groupId: string) {
+    return runningTakeover(db, groupId);
+}
+
+/* What keeps the stand-in from finishing now, under the family's lock; null when nothing does. */
+async function takeoverRefusal(
+    tx: Tx,
+    groupId: string,
+    userId: string,
+): Promise<ChainResult | null> {
+    const running = await runningTakeover(tx, groupId);
+    if (running?.userId !== userId) return { status: 'takeover-not-due', readyAt: null };
+    if (!running.due) return { status: 'takeover-not-due', readyAt: running.readyAt };
+    if (await isSuspended(tx, userId)) return { status: 'forbidden' };
+    return (await liveHold(tx, groupId, userId)) ? { status: 'held' } : null;
+}
+
+/*
+ * A manager's request from an app too old to say that they are here (docs/groups-design.md 3.7) ends what
+ * runs in their families, once for each: endTakeover. Read without a lock first, since such an app asks
+ * for something every few seconds and there is almost never anything to end.
+ */
+export async function endTakeoversByOldApp(userId: string) {
+    const manages = and(
+        eq(groupMemberships.userId, userId),
+        eq(groupMemberships.state, 'active'),
+        sql`'members' = any(${groupMemberships.roles})`,
+    );
+    const running = await db
+        .select({ groupId: groupTakeovers.groupId })
+        .from(groupTakeovers)
+        .innerJoin(groupMemberships, eq(groupMemberships.groupId, groupTakeovers.groupId))
+        .where(
+            and(
+                manages,
+                isNotNull(groupTakeovers.standInUserId),
+                eq(groupTakeovers.oldAppEnded, false),
+            ),
+        );
+    for (const { groupId } of running)
+        await db.transaction(async (tx) => {
+            if (!(await lockGroup(tx, groupId))) return;
+            const roles = (await activeMembers(tx, groupId, [userId])).get(userId);
+            if (roles?.includes('members')) await endTakeover(tx, groupId, { oldApp: true });
+        });
+}
+
+/*
+ * In the transaction that suspends an account, before it writes the account: whatever that person asked for
+ * ends, under each of those families' locks, taken in id order as a deletion takes them.
+ */
+export async function endTakeoversOf(tx: Tx, userId: string) {
+    for (const groupId of await takesOverIn(tx, userId)) {
+        await lockGroup(tx, groupId);
+        await endTakeoverOf(tx, groupId, userId);
+    }
 }
 
 /* Holds whose placer no longer holds `members` (or whose account is gone) end. */
@@ -2924,9 +3136,12 @@ export async function listGroupsFor(userId: string) {
             state: groupMemberships.state,
             rosterVersion: groups.rosterVersion,
             groupKeyVersion: groups.groupKeyVersion,
+            standInUserId: groupTakeovers.standInUserId,
+            readyAt: groupTakeovers.readyAt,
         })
         .from(groupMemberships)
         .innerJoin(groups, eq(groups.id, groupMemberships.groupId))
+        .leftJoin(groupTakeovers, eq(groupTakeovers.groupId, groups.id))
         .where(
             and(
                 eq(groupMemberships.userId, userId),
@@ -3833,6 +4048,8 @@ export async function purgeDissolvedFamilies(days: number, limit = 50) {
             await tx.delete(groups).where(eq(groups.id, id));
             // Its open checkout claim, if any (no foreign key: a billing record's table).
             await tx.delete(groupCheckouts).where(eq(groupCheckouts.groupId, id));
+            // And how long its folders kept their earlier versions (schema/storage.ts).
+            await tx.delete(driveVersionSettings).where(eq(driveVersionSettings.groupId, id));
             counts.families++;
         });
     return counts;

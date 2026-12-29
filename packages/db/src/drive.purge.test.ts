@@ -626,11 +626,11 @@ describe('the sweeps', () => {
 
             // A batch that took the only one outside the Trash isn't the last.
             const { workspaceId, userId } = account;
-            await drive.discardSupersededVersions(workspaceId, userId, 1);
+            await drive.discardSupersededVersions(workspaceId, userId, { limit: 1 });
             const between = await drive.getStorageBreakdown(workspaceId);
             expect(between.supersededVersions).toBe(0);
             expect(between.removableVersions).toBe(1);
-            await drive.discardSupersededVersions(workspaceId, userId, 1);
+            await drive.discardSupersededVersions(workspaceId, userId, { limit: 1 });
             const after = await drive.getStorageBreakdown(workspaceId);
             expect([after.removableVersions, after.removableBytes]).toEqual([0, 0n]);
             expect((await storage()).used).toBe(keptNow.ciphertext + trashedNow.ciphertext);

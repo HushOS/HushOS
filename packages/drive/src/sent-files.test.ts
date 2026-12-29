@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { addLinksRepository, authRepository, driveRepository, openAddTicket } from '@hushos/db';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { shutSentFiles } from '../../db/src/add-links-end';
 import { db } from '../../db/src/client';
 import { driveObjectDeletions, driveSentFiles } from '../../db/src/schema';
 import { addLinkInput, closeDatabase, resetDatabase } from '../../db/test/helpers';
@@ -444,30 +445,82 @@ describe('ending', () => {
     });
 });
 
-describe('the clean-up', () => {
-    /* One whose request was cut off while the store was putting it together, over an hour ago. */
-    async function hung() {
+/* One whose request was cut off while the store was putting it together, over an hour ago. */
+async function hung() {
+    const on = await link();
+    const ticket = await on.visit();
+    const { id } = await sending.beginSentFile(on.token, ADDRESS, input(ticket));
+    store.meanwhile = () => Promise.reject(new Error('cut off'));
+    await expect(
+        sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END }),
+    ).rejects.toThrow('cut off');
+    await db.$client.query(
+        "update drive_sent_files set completing_at = now() - interval '61 minutes' where id = $1",
+        [id],
+    );
+    return on;
+}
+const sweep = (head: () => Promise<{ size: number } | null>) =>
+    endAddLinks({
+        primary: {
+            head,
+            abortMultipart: async (key: string) => void store.dropped.push(key),
+        } as unknown as ObjectStore,
+    });
+
+/* A family's manager was asked about the link, and has kept it by now: it takes files again (family-add-links.test.ts). */
+const shutMeanwhile = (id: string) => db.transaction((tx) => shutSentFiles(tx, [id]));
+
+describe('what was on its way when its link was shut', () => {
+    test('is over for good, which the page is told as it is, and starts over', async () => {
+        const on = await link();
+        const ticket = await on.visit();
+        const asked = input(ticket);
+        const { id } = await sending.beginSentFile(on.token, ADDRESS, asked);
+        await shutMeanwhile(on.id);
+        const over = { code: 'not-found', status: 404, message: 'This upload no longer exists.' };
+        const { token } = on;
+        await expect(
+            sending.sentFilePartUrls(token, ADDRESS, { ticket, id, from: 1, count: 1 }),
+        ).rejects.toMatchObject(over);
+        await expect(
+            sending.completeSentFile(token, ADDRESS, { ticket, id, ...END }),
+        ).rejects.toMatchObject(over);
+        await expect(sending.beginSentFile(token, ADDRESS, asked)).rejects.toMatchObject({
+            code: 'conflict',
+            status: 409,
+        });
+        expect(await rows()).toMatchObject([{ id, status: 'open' }]);
+        const next = await sending.beginSentFile(token, ADDRESS, input(ticket));
+        await sending.completeSentFile(token, ADDRESS, { ticket, id: next.id, ...END });
+        expect(await sweep(async () => null)).toMatchObject({ received: 0, released: 1 });
+        expect(store.dropped).toEqual([store.opened[0]]);
+        expect(await rows()).toMatchObject([{ id: next.id, status: 'waiting' }]);
+        expect(await storage()).toEqual({ used: BigInt(SIZE), reserved: 0n });
+    });
+
+    test('doesn’t land while the store puts it together, nor when the clean-up finds it whole there', async () => {
         const on = await link();
         const ticket = await on.visit();
         const { id } = await sending.beginSentFile(on.token, ADDRESS, input(ticket));
-        store.meanwhile = () => Promise.reject(new Error('cut off'));
+        store.meanwhile = () => shutMeanwhile(on.id);
         await expect(
             sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END }),
-        ).rejects.toThrow('cut off');
-        await db.$client.query(
-            "update drive_sent_files set completing_at = now() - interval '61 minutes' where id = $1",
-            [id],
-        );
-        return on;
-    }
-    const sweep = (head: () => Promise<{ size: number } | null>) =>
-        endAddLinks({
-            primary: {
-                head,
-                abortMultipart: async (key: string) => void store.dropped.push(key),
-            } as unknown as ObjectStore,
+        ).rejects.toMatchObject({ code: 'not-found', message: 'This upload no longer exists.' });
+        expect(await db.select().from(driveObjectDeletions)).toHaveLength(1);
+        await shutMeanwhile((await hung()).id);
+        expect(await sweep(async () => ({ size: SIZE }))).toMatchObject({
+            received: 0,
+            released: 1,
         });
+        expect(store.dropped).toEqual([store.opened[1]]);
+        expect(await rows()).toEqual([]);
+        expect(await storage()).toEqual({ used: 0n, reserved: 0n });
+        expect(await db.select().from(driveObjectDeletions)).toHaveLength(2);
+    });
+});
 
+describe('the clean-up', () => {
     test('receives one the store has whole, and lets go of one it hasn’t', async () => {
         await hung();
         expect(await sweep(async () => ({ size: SIZE }))).toEqual({

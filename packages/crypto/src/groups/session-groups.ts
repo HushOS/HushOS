@@ -59,6 +59,7 @@ import { digestHex, sameKeyDigest } from '../primitives/fingerprint';
 import { requireAccepted } from '../trust/accepted';
 import type { DriveNodeEnvelopes, DriveOpenedNode } from '../session';
 import type { GuardEntry } from '../trust/first-seen';
+import type { SignerPin } from '../trust/writer-keys';
 import {
     acceptKept,
     acceptRosters,
@@ -105,6 +106,7 @@ import {
     sealAreaGrant,
     sealGroupKey,
     signGroupSuccession,
+    signGroupTakeover,
     signRoster,
     type GroupKeyPair,
     type GroupPublicKey,
@@ -120,6 +122,7 @@ import {
     nextPolicies,
     policyOf,
     standInOf,
+    takeoverRoster,
     unknownPolicies,
     type SharingPolicy,
 } from './policies';
@@ -365,10 +368,16 @@ export type ServedChain = {
 export type GroupWriter = {
     userId: string;
     pinned: WriterPin | null;
-    served: ServedKeys | null;
+    served: (ServedKeys & { keysSignature?: string }) | null;
     links: MemberLink[] | null;
     gone?: boolean;
-    personal: { current: string; retired: string[]; seen?: boolean } | null;
+    personal: {
+        current: string;
+        retired: string[];
+        seen?: boolean;
+        onlyVersion2?: string[];
+        pin?: SignerPin;
+    } | null;
 };
 /* driveRotateNodes in a group's area: whose roster judges each record before it is signed again. */
 export type GroupRotationTrust = {
@@ -818,6 +827,21 @@ export type GroupRequests = {
      * when it isn't due. Nothing is kept of it: the call carries the new key to this account too.
      */
     groupLargerKey: { groupId: string; kems: Record<string, string> };
+    /*
+     * Taking the family over as the stand-in its list names (docs/groups-design.md 3.7). `kems`: the
+     * ML-KEM keys of everybody else who manages it, those their entries name, an earlier identity's
+     * too; this account's own is the open identity's, whatever is said here.
+     * `left`: who has left though the list still names them, whom the new key isn't sealed to. Where
+     * the list names earlier keys of this account, `links` lead from them to its present ones and
+     * `history` has the identity they are of. Nothing is kept of it, as of groupLargerKey.
+     */
+    groupTakeover: {
+        groupId: string;
+        kems: Record<string, string>;
+        left?: string[];
+        links?: MemberLink[];
+        history?: AnyIdentityEnvelope[];
+    };
     groupVerify: {
         groupId: string;
         workspaceId: string;
@@ -1089,6 +1113,11 @@ export type GroupResults = {
     groupGrants: { grants: GrantWire[] };
     groupReseal: { seals: SealWire[] };
     groupLargerKey: { succession: SignedStatementWire; seals: SealWire[] } | null;
+    groupTakeover: {
+        takeover: SignedStatementWire;
+        roster: SignedStatementWire;
+        seals: SealWire[];
+    };
     groupVerify: {
         /* False: the member list isn't loaded or didn't verify, so an `unchecked` below says nothing of the record. */
         loaded: boolean;
@@ -1762,6 +1791,9 @@ const ORGANIZER_FIRST = 'Make someone else the organizer first.';
 /* The core's NOT_MANAGER, NOT_CHECKED, UNCHANGED and SELF_TAKE. */
 const NOT_MANAGER = 'Only someone who manages the family can change its members.';
 const NOT_CHECKED = 'Check their words first.';
+const NOT_FOLLOWING = 'This change does not follow the family’s member list.';
+const NOT_THE_STAND_IN = 'You aren’t the stand-in for this family.';
+const NOT_THE_LISTED_KEYS = 'The family’s member list names other keys of yours.';
 const ADMIT_AS_MEMBER = 'Let them in first. Roles are given afterwards.';
 const UNCHANGED = 'That doesn’t change their roles.';
 const SELF_TAKE = 'Ask another manager to take this role from you.';
@@ -2120,6 +2152,24 @@ export function createGroupSession(host: GroupHost) {
         if (!chain) throw new CryptoError(NO_CHAIN);
         return chain;
     }
+    /*
+     * The last step of every call that signs or seals for a family, with nothing awaited after it: still
+     * the session it `began` in (`generation` as it was then), and the family's list and key still the
+     * ones it was built on.
+     * The key alone can be replaced and leave the list as it was. The twin of the core's
+     * call_still_holds.
+     */
+    function callStillHolds(began: number, builtOn: AcceptedRosters) {
+        if (generation !== began) throw new CryptoError(NOT_THIS_ACCOUNT);
+        const now = chains.get(builtOn.groupId);
+        return (
+            now?.rosterDigest === builtOn.rosterDigest &&
+            now.groupKeyVersion === builtOn.groupKeyVersion
+        );
+    }
+    function requireCallHolds(began: number, builtOn: AcceptedRosters) {
+        if (!callStillHolds(began, builtOn)) throw new CryptoError(NOT_FOLLOWING);
+    }
     function areasOf(groupId: string) {
         return opened.get(groupId) ?? new Map<string, { idSeed: string; version: number }>();
     }
@@ -2277,10 +2327,9 @@ export function createGroupSession(host: GroupHost) {
             me: { userId: me.userId, identities },
             cache: chain.cache,
         });
-        if (accepted.status !== 'accepted')
-            throw new CryptoError('This change does not follow the family’s member list.');
+        if (accepted.status !== 'accepted') throw new CryptoError(NOT_FOLLOWING);
         if (accepted.roster.rosterVersion !== chain.roster.rosterVersion + 1)
-            throw new CryptoError('This change does not follow the family’s member list.');
+            throw new CryptoError(NOT_FOLLOWING);
         if (succession && accepted.groupKeyVersion !== chain.groupKeyVersion + 1)
             throw new CryptoError('The family’s new key would not be taken.');
         if (accepted.successionDue)
@@ -2296,13 +2345,15 @@ export function createGroupSession(host: GroupHost) {
         writers: GroupWriter[],
         trusted: Map<string, TrustedSigner>,
     ) {
+        const { userId, served, history } = host.identity();
         return recordVerdicts({
             groupId,
             workspaceId,
             reading,
             writers,
             trusted,
-            me: host.identity().userId,
+            me: userId,
+            own: { current: served, retired: history },
             areas: Object.fromEntries(
                 [...areasOf(groupId)].map(([at, area]) => [at, area.version]),
             ),
@@ -2459,7 +2510,7 @@ export function createGroupSession(host: GroupHost) {
     async function signerFor(
         chain: AcceptedRosters,
         next: { members: RosterMember[] },
-        op: GroupStageOp,
+        history: AnyIdentityEnvelope[] = [],
     ): Promise<{ keys: HybridSigningKey; mlDsaPublicKey: string; zero: () => void }> {
         const me = host.identity();
         const before = rosterEntry(chain.roster, me.userId);
@@ -2470,12 +2521,11 @@ export function createGroupSession(host: GroupHost) {
                 zero: () => {},
             };
         const after = next.members.find((member) => member.userId === me.userId);
-        const history = op.kind === 'foldIn' || op.kind === 'remove' ? op.history : undefined;
         if (!(await entryNames(after, me.served)))
             throw new CryptoError(
                 'Your entry on the family’s member list is not your current keys. Fold in your new keys first.',
             );
-        for (const envelope of history ?? []) {
+        for (const envelope of history) {
             if (envelope.version === 1) continue;
             const served = publicIdentityOf(envelope);
             if (!(await entryNames(before, served))) continue;
@@ -3812,6 +3862,7 @@ export function createGroupSession(host: GroupHost) {
     }
 
     async function stage(input: GroupRequests['groupStage']): Promise<GroupResults['groupStage']> {
+        const began = generation;
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
         const groupId = chain.groupId;
@@ -4070,7 +4121,11 @@ export function createGroupSession(host: GroupHost) {
                 })),
                 ...(op.kind === 'retire' ? { retireAreas: [op.workspaceId] } : {}),
             });
-            signer = await signerFor(chain, roster, op);
+            signer = await signerFor(
+                chain,
+                roster,
+                op.kind === 'foldIn' || op.kind === 'remove' ? op.history : undefined,
+            );
             // An admission grants every live folder's key: each must be open here before anything is signed.
             if (op.kind === 'admit')
                 for (const workspaceId of Object.keys(chain.areaKeys).sort())
@@ -4140,23 +4195,22 @@ export function createGroupSession(host: GroupHost) {
             } finally {
                 root.fill(0);
             }
+            const code =
+                op.kind === 'admit'
+                    ? await joinCode(
+                          stagedChain.rosterDigest,
+                          stagedChain.groupKey,
+                          stagedChain.groupKeyVersion,
+                      )
+                    : null;
+            requireCallHolds(began, chain);
             staged.set(outboxId, { groupId, op: op.kind, chain: stagedChain, secrets });
             kept = true;
             return {
                 outboxId,
                 body,
                 stagedEnvelope,
-                joinCode:
-                    op.kind === 'admit'
-                        ? {
-                              rosterVersion: next,
-                              code: await joinCode(
-                                  stagedChain.rosterDigest,
-                                  stagedChain.groupKey,
-                                  stagedChain.groupKeyVersion,
-                              ),
-                          }
-                        : null,
+                joinCode: code && { rosterVersion: next, code },
                 needsCheck,
                 replaced: parts.replaced,
                 carries: parts.carries,
@@ -4345,6 +4399,7 @@ export function createGroupSession(host: GroupHost) {
     async function restage(
         input: GroupRequests['groupRestage'],
     ): Promise<GroupResults['groupRestage']> {
+        const began = generation;
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
         const groupId = chain.groupId;
@@ -4419,6 +4474,7 @@ export function createGroupSession(host: GroupHost) {
                     ...(body.rotation ? { rotation: swap(body.rotation) } : {}),
                 };
             }
+            requireCallHolds(began, chain);
             dropStaged(record.outboxId);
             staged.set(record.outboxId, { groupId, op: record.op, chain: stagedChain, secrets });
             kept = true;
@@ -4437,6 +4493,7 @@ export function createGroupSession(host: GroupHost) {
     async function grantsOwed(
         input: GroupRequests['groupGrants'],
     ): Promise<GroupResults['groupGrants']> {
+        const began = generation;
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
         // Folder and person ids lowercase (the core's grants_body), each owed grant once.
@@ -4472,12 +4529,14 @@ export function createGroupSession(host: GroupHost) {
                 ),
             );
         }
+        requireCallHolds(began, chain);
         return { grants };
     }
 
     async function reseal(
         input: GroupRequests['groupReseal'],
     ): Promise<GroupResults['groupReseal']> {
+        const began = generation;
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
         const seed = seeds.get(seedSlot(chain.groupId, chain.groupKeyVersion));
@@ -4490,6 +4549,7 @@ export function createGroupSession(host: GroupHost) {
                 throw new CryptoError('The group key is sealed only to members who hold it.');
             seals.push(await sealTo(chain, seed, chain.groupKeyVersion, entry!, kems));
         }
+        requireCallHolds(began, chain);
         return { seals };
     }
 
@@ -4502,6 +4562,7 @@ export function createGroupSession(host: GroupHost) {
     async function largerKey(
         input: GroupRequests['groupLargerKey'],
     ): Promise<GroupResults['groupLargerKey']> {
+        const began = generation;
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
         const { groupId } = chain;
@@ -4558,11 +4619,81 @@ export function createGroupSession(host: GroupHost) {
             const seals: SealWire[] = [];
             for (const holder of holders)
                 seals.push(await sealTo(after, larger, after.groupKeyVersion, holder, kems));
+            // Another list or key meanwhile: nothing to replace here, the next check looks again.
+            if (!callStillHolds(began, chain)) return null;
             return { succession: wire(succession), seals };
         } finally {
             larger.fill(0);
             zeroPair(old);
             zeroPair(next);
+        }
+    }
+
+    /*
+     * Taking over as the stand-in the list names (docs/groups-design.md 3.7): the statement, the one
+     * list it allows and the new family key sealed to everybody who manages the family on it, taken
+     * here as every member's app will take them, or nothing is given back. Both are signed with the
+     * keys the list before names (signerFor); newer ones of this account go into its entry.
+     */
+    async function takeOver(
+        asked: GroupRequests['groupTakeover'],
+    ): Promise<GroupResults['groupTakeover']> {
+        // What it was asked at the call, whatever becomes of the caller's lists while it waits.
+        const input = structuredClone(asked);
+        const began = generation;
+        requireGuardKept(input.groupId);
+        const chain = committed(input.groupId);
+        const { groupId, roster: last } = chain;
+        const me = host.identity();
+        if (standInOf(last) !== me.userId) throw new CryptoError(NOT_THE_STAND_IN);
+        const own = await foldInEntry(
+            rosterEntry(last, me.userId)!,
+            me.served,
+            input.links ?? [],
+            last.rosterVersion + 1,
+        );
+        if (own.needsCheck) throw new CryptoError(NOT_THE_LISTED_KEYS);
+        const newVersion = chain.groupKeyVersion + 1;
+        const roster = takeoverRoster(last, chain.rosterDigest, newVersion, {
+            signerUserId: me.userId,
+            members: [own.entry],
+        });
+        const seed = newGroupSeed();
+        let pair: GroupKeyPair | null = null;
+        let signer: Awaited<ReturnType<typeof signerFor>> | null = null;
+        try {
+            signer = await signerFor(chain, roster, input.history);
+            pair = await groupKeyPair(seed, newGroupKeySet(me.served, chain.groupKey));
+            const takeover = await signGroupTakeover(
+                {
+                    groupId,
+                    oldVersion: chain.groupKeyVersion,
+                    newVersion,
+                    oldEd25519PublicKey: chain.groupKey.ed25519PublicKey,
+                    oldMlDsaPublicKey: chain.groupKey.mlDsaPublicKey,
+                    newEd25519PublicKey: pair.publicKey.ed25519PublicKey,
+                    newMlDsaPublicKey: pair.publicKey.mlDsaPublicKey,
+                    lastRosterVersion: last.rosterVersion,
+                    lastRosterDigest: chain.rosterDigest,
+                    signerUserId: me.userId,
+                },
+                pair,
+                signer.keys,
+            );
+            const signed = await signRoster(roster, pair, signer.keys);
+            const after = await stageChain(chain, signed, takeover);
+            const left = new Set((input.left ?? []).map((id) => id.toLowerCase()));
+            left.delete(me.userId);
+            const seals: SealWire[] = [];
+            for (const holder of after.roster.members)
+                if (activeWith(holder, 'members') && !left.has(holder.userId))
+                    seals.push(await sealTo(after, seed, newVersion, holder, input.kems));
+            requireCallHolds(began, chain);
+            return { takeover: wire(takeover), roster: wire(signed), seals };
+        } finally {
+            seed.fill(0);
+            signer?.zero();
+            zeroPair(pair);
         }
     }
 
@@ -4616,6 +4747,11 @@ export function createGroupSession(host: GroupHost) {
                         metadataStatements(metadataStatement, decode(node.metadataEnvelope)),
                     node.metadataSigner,
                     node.metadataSignature,
+                    () => ({
+                        record: 'metadata',
+                        statement: metadataStatement,
+                        envelope: decode(node.metadataEnvelope),
+                    }),
                 );
             const versions: GroupResults['groupVerify']['nodes'][number]['versions'] = [];
             for (const version of node.versions ?? []) {
@@ -4661,6 +4797,13 @@ export function createGroupSession(host: GroupHost) {
                     async () => versionStatements(statement, decode(version.contentKeyEnvelope)),
                     version.signer,
                     version.signature,
+                    // One in suite 4 says what its bytes are, and no row brings that yet: it reads `newer-app`.
+                    () => ({
+                        record: 'version',
+                        statement,
+                        envelope: decode(version.contentKeyEnvelope),
+                        bytes: 'unread',
+                    }),
                 );
                 past?.key?.fill(0);
                 versions.push({ id: version.id, ...result, ...under });
@@ -5021,6 +5164,8 @@ export function createGroupSession(host: GroupHost) {
                 return grantsOwed(message.input);
             case 'groupLargerKey':
                 return largerKey(message.input);
+            case 'groupTakeover':
+                return takeOver(message.input);
             case 'groupReseal':
                 return reseal(message.input);
             case 'groupVerify':

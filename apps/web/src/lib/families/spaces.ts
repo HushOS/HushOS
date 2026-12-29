@@ -15,6 +15,7 @@ import { isLeaving } from '@/lib/auth/auth-view';
 import {
     contactPins,
     familyCheckedOnAccount,
+    guardRevision,
     marksKeyReady,
     identityInUse,
     openIdentity,
@@ -32,16 +33,21 @@ import {
     forgetSpace,
     onSpacesClosed,
     pruneSpaces,
-    refuseChange,
     registerSpace,
     saidKept,
 } from '@/lib/drive/drive';
 import { folderWalkLock } from '@/lib/drive/folder-walk-lock';
-import { FOLDER_GONE } from '@/lib/drive/space-registry';
+import { FAMILY_NOT_ACCEPTED, FOLDER_GONE } from '@/lib/drive/space-registry';
 import { NotYet } from '@/lib/drive/transfers/held-files';
 import { driveApi, writeGate } from '@/lib/drive/drive-api';
 import { familyContext, type FamilyDetail } from '@/lib/families/families';
-import { checkingFamily, familySynced, onFamilySynced } from '@/lib/families/families-keys';
+import {
+    familyClosed,
+    onFamilySynced,
+    standing,
+    standingFolder,
+    stands,
+} from '@/lib/families/families-keys';
 import type { DeviceFamily } from '@/lib/families/device-family-state';
 import { familyIndexed, forgetFamilyIndex } from '@/lib/families/family-index-state';
 import { countFinishedRotation } from '@/lib/drive/rotation';
@@ -53,6 +59,7 @@ import { groupsApi } from '@/lib/groups/api';
 import { provideRotations } from '@/lib/groups/client';
 import { errorCopy } from '@/lib/groups/copy';
 import { stageChange } from '@/lib/groups/outbox';
+import { closesFamily } from '@/lib/groups/refused';
 import { createRotationSource } from '@/lib/groups/rotations';
 import {
     endingWords,
@@ -64,6 +71,7 @@ import {
 import { seeSharesWith } from '@/lib/families/see-shares';
 import { AREA_MIRROR_PREFIX } from '@/lib/groups/store';
 import {
+    checkGroup,
     syncGroup,
     syncLocked,
     waitsForKeyChange,
@@ -127,26 +135,46 @@ function viewOf(state: AreaState): WorkspaceView {
  * since a member may replace their keys. Without the members' keys, their
  * request having failed, for seconds only, so a page of listings doesn't ask
  * again row by row. `sure`: a check something is signed by asks again at once.
+ * What this device's guard notes of their keys goes in too, so they are kept
+ * only while the guard stays as it was, and for those seconds only where it
+ * couldn't be read: then what a member wrote reads as it would without a note.
  */
 const WRITERS_FOR_MS = 60_000;
 const UNLOADED_FOR_MS = 10_000;
 type Judges = { writers: GroupWriter[]; loaded: boolean };
 const writers = new Map<
     string,
-    { contacts: Record<string, Pin>; at: number; unloaded: boolean; judges: Promise<Judges> }
+    {
+        contacts: Record<string, Pin>;
+        /* The guard's revision the notes are of; null while they are read, which itself may write to it. */
+        guard: number | null;
+        at: number;
+        unloaded: boolean;
+        judges: Promise<Judges>;
+    }
 >();
 async function judgesFor(userId: string, groupId: string, sure = false) {
     const contacts = await contactPins(userId);
     const held = writers.get(groupId);
     const keptFor = held?.unloaded ? (sure ? 0 : UNLOADED_FOR_MS) : WRITERS_FOR_MS;
-    if (held && held.contacts === contacts && Date.now() - held.at < keptFor) return held.judges;
-    const judges = groupWriters(familyContext(userId), groupId, contacts);
-    const kept = { contacts, at: Date.now(), unloaded: false, judges };
-    writers.set(groupId, kept);
+    const asBefore = held?.guard === null || held?.guard === guardRevision();
+    if (held && held.contacts === contacts && asBefore && Date.now() - held.at < keptFor)
+        return held.judges;
+    let unread = false;
+    const kept = { contacts, guard: null as number | null, at: Date.now(), unloaded: false };
+    const judges = trustedSigners(userId)
+        .catch(() => ((unread = true), {}))
+        .then((noted) => {
+            kept.guard = guardRevision();
+            return groupWriters(familyContext(userId), groupId, contacts, noted);
+        });
+    const entry = Object.assign(kept, { judges });
+    writers.set(groupId, entry);
     judges.then(
         // From when it failed, however long the request took to.
-        ({ loaded }) => loaded || Object.assign(kept, { unloaded: true, at: Date.now() }),
-        () => writers.get(groupId) === kept && writers.delete(groupId),
+        ({ loaded }) =>
+            (loaded && !unread) || Object.assign(kept, { unloaded: true, at: Date.now() }),
+        () => writers.get(groupId) === entry && writers.delete(groupId),
     );
     return judges;
 }
@@ -256,7 +284,7 @@ function register(area: Area) {
         checkNow: async (wanted) => {
             await checkFamily(area.userId, area.groupId);
             const state = areas.get(workspaceId)?.state;
-            if (refused.has(area.groupId) || !state) return;
+            if (!standing(area.groupId) || !state) return;
             // The server and the member list disagree, as they do while a key change is being made:
             // that is for the next check to settle.
             if (state.write === 'keys-changed') throw new NotYet(changeRefusal(state)!);
@@ -275,20 +303,56 @@ function register(area: Area) {
 }
 
 /*
+ * A family folder for whoever means to open or change it, asked of what stands for its family at that
+ * moment (families-keys.ts) and of nothing carried from before: throws, in words for the person, once an
+ * answer closed the family or let the folder go. As its client has it, where that is newer.
+ */
+function folderNow(userId: string, groupId: string, workspaceId: string) {
+    if (!standing(groupId)) throw new Error(FAMILY_NOT_ACCEPTED);
+    const state = standingFolder(groupId, workspaceId);
+    if (!state) throw new Error(FOLDER_GONE);
+    return heldArea(userId, groupId, workspaceId)?.state ?? state;
+}
+/*
+ * Every folder's client, as the family stands: for a page of it, whose check may have been told before
+ * this module was loaded to hear it. From then on they follow by themselves (`onFamilySynced`).
+ */
+export function followFamily(userId: string, groupId: string) {
+    const folders = standing(groupId)?.areas.map((area) => area.workspaceId);
+    if (!folders) return;
+    for (const id of folders) areaClient(userId, groupId, folderNow(userId, groupId, id));
+    pruneAreas(groupId, folders);
+}
+
+/* The same for whoever opens it: its key opened here too, and its top folder is there, as search asks. */
+function openableNow(userId: string, groupId: string, workspaceId: string) {
+    const state = folderNow(userId, groupId, workspaceId);
+    if (!state.opened || !state.view.root) throw new Error(FAMILY_NOT_ACCEPTED);
+    return state;
+}
+
+/*
  * Opens a family folder's client (the workspace view, the identity), then, in
  * the background, what an open Drive keeps going: the catalogue from its own
- * mirror and the uploads this device left unfinished in it.
+ * mirror and the uploads this device left unfinished in it. The one way in:
+ * whoever asks, and however old the list they ask from, only what stands opens.
  */
-export async function openArea(userId: string, groupId: string, state: AreaState) {
-    const client = areaClient(userId, groupId, state);
+export async function openArea(
+    userId: string,
+    groupId: string,
+    { workspaceId }: Pick<AreaState, 'workspaceId'>,
+) {
+    const client = areaClient(userId, groupId, openableNow(userId, groupId, workspaceId));
     const opened = await client.open(userId);
+    // The family may have ended while it opened, or a newer check found its key no longer opens.
+    openableNow(userId, groupId, workspaceId);
     void client
-        .buildCatalogue(state.workspaceId)
+        .buildCatalogue(workspaceId)
         .then(() => {
-            if (client.catalogueState.phase === 'ready') dropDeviceSpace(state.workspaceId);
+            if (client.catalogueState.phase === 'ready') dropDeviceSpace(workspaceId);
         })
         .catch(() => {});
-    void restoreTransfers(state.workspaceId);
+    void restoreTransfers(workspaceId);
     return { client, ...opened };
 }
 
@@ -318,7 +382,6 @@ export function pruneAreas(groupId: string, keep: readonly string[]) {
         if (area.groupId === groupId && !keep.includes(workspaceId)) areas.delete(workspaceId);
     pruneSpaces(groupId, keep);
     writers.delete(groupId);
-    listed.set(groupId, new Set(keep));
 }
 
 /* ------------------------------------------------------------------------ */
@@ -327,25 +390,18 @@ export function pruneAreas(groupId: string, keep: readonly string[]) {
 
 /* Each family's name, as the server gives it: where its folders' items say they are. */
 const familyNames = new Map<string, string>();
-/* The folders each family's latest sync listed: a pass started before a later sync opens no other. */
-const listed = new Map<string, Set<string>>();
 /* One pass per family at a time, each after the last. */
 const indexing = new Map<string, Promise<void>>();
 /* How many passes each family has queued or running. */
 const opening = new Map<string, number>();
-/*
- * Families whose latest sync did not accept them (a fork or another refusal of what was served, not
- * checked on this account, waiting, wiped): nothing of their folders shows in search or Recent
- * until one does. A sync that failed to reach the server changes nothing.
- */
-const refused = new Set<string>();
 
 /*
- * Whether search and Recent may read a family folder's catalogue: its family's latest sync
- * accepted it and opened the folder's key here, as the family's own pages require.
+ * Whether search and Recent may read a family folder's catalogue, and anything be changed in it: its
+ * family stands with this folder in it (families-keys.ts), and the folder's key opened here, as the
+ * family's own pages require.
  */
 function searchable(groupId: string, workspaceId: string) {
-    if (refused.has(groupId)) return false;
+    if (!standingFolder(groupId, workspaceId)) return false;
     const state = areas.get(workspaceId)?.state;
     return Boolean(state?.opened && state.view.root);
 }
@@ -383,7 +439,6 @@ export function openForSearch(
     turn: number,
 ) {
     familyNames.set(groupId, family);
-    listed.set(groupId, new Set(states.map((state) => state.workspaceId)));
     if (typeof indexedDB === 'undefined') {
         familyIndexed(groupId, turn, false);
         return Promise.resolve();
@@ -395,21 +450,21 @@ export function openForSearch(
     const run = (indexing.get(groupId) ?? Promise.resolve()).then(async () => {
         await ownCatalogueSettled();
         let whole = true;
-        for (const passed of states) {
+        for (const { workspaceId } of states) {
             // Locked or signed out meanwhile: the next unlock's sync starts again.
             if (authClient.store.getState().unlockedUserId !== userId || isLeaving()) return;
-            // A later sync let the folder go, or did not accept the family: never opened from
-            // this pass's older view.
-            if (refused.has(groupId) || !listed.get(groupId)?.has(passed.workspaceId)) continue;
+            // A later sync let the folder go, or closed the family: never opened from this pass's
+            // older view.
+            if (!standingFolder(groupId, workspaceId)) continue;
             // As a later sync left it: a key that no longer opens here is not opened for search.
-            const state = areas.get(passed.workspaceId)?.state ?? passed;
+            const state = folderNow(userId, groupId, workspaceId);
             if (!state.opened || !state.view.root) {
                 whole = false;
                 continue;
             }
             try {
                 const { client } = await openArea(userId, groupId, state);
-                await client.buildCatalogue(state.workspaceId);
+                await client.buildCatalogue(workspaceId);
                 whole &&= client.catalogueState.phase === 'ready';
             } catch {
                 /* Tried again at the family's next sync. */
@@ -466,17 +521,12 @@ function followAreas() {
  */
 onFamilySynced((groupId, result) => {
     // No answer: what is shown stays, and the families' Trash takes no write until one comes.
-    const unanswered = result.status === 'failed' && !result.refused;
-    if (unanswered) familyChecked(groupId, 'unanswered');
-    if (groupId === null || unanswered) return familyFoldersChanged();
+    if (groupId === null || (result.status === 'failed' && !closesFamily(result))) {
+        familyChecked(groupId, 'unanswered');
+        return familyFoldersChanged();
+    }
     familyChecked(groupId, result.status === 'accepted' ? 'accepted' : 'refused');
     if (result.status === 'wiped') pruneAreas(groupId, []);
-    // Search and Recent follow the latest answer at once; a pass queued before it opens nothing.
-    if (result.status === 'accepted') refused.delete(groupId);
-    else {
-        refused.add(groupId);
-        listed.set(groupId, new Set());
-    }
     if (result.status !== 'accepted') return familyFoldersChanged();
     for (const state of result.areas) {
         const held = areas.get(state.workspaceId);
@@ -651,7 +701,7 @@ const walks = familyWalks({
     walkFolder,
     sync: async (userId, groupId) => {
         const result = await checkFamily(userId, groupId);
-        return result.status === 'accepted' ? result.areas : null;
+        return result.status === 'accepted' && stands(groupId, result) ? result.areas : null;
     },
     unlockedUser: () => authClient.store.getState().unlockedUserId,
     online: () => typeof navigator === 'undefined' || navigator.onLine !== false,
@@ -666,11 +716,7 @@ const walks = familyWalks({
     },
 });
 /* One check of a family made now, and everyone here told what it came to. */
-async function checkFamily(userId: string, groupId: string) {
-    const result = await checkingFamily(groupId, () => syncGroup(familyContext(userId), groupId));
-    familySynced(groupId, result);
-    return result;
-}
+const checkFamily = (userId: string, groupId: string) => checkGroup(familyContext(userId), groupId);
 export function walkArea(userId: string, groupId: string, rotation: WalkTarget): Promise<void> {
     return walks.walk(userId, groupId, rotation);
 }
@@ -750,9 +796,9 @@ export function seeFamilyShares(
         folder: (workspaceId) => {
             const area = areas.get(workspaceId);
             if (!area || area.userId !== userId || area.groupId !== groupId) return null;
-            return area.state.write === 'writable' && searchable(groupId, workspaceId)
-                ? area.client
-                : null;
+            // Asked too by a removal sent again at a start, before any check has said how the family
+            // stands: a folder the worker opened as writable will do, unless an answer closed the family.
+            return area.state.write === 'writable' && !familyClosed(groupId) ? area.client : null;
         },
     });
 }
@@ -838,7 +884,12 @@ export async function areaOf(
     // This device's copies before the server: a listing takes a request for every 500 items, and
     // the page draws nothing, nor has its folder opened first, until it knows whose it is.
     for (const state of open)
-        if (await areaClient(userId, groupId, state).keeps(state.workspaceId, folderId))
+        if (
+            await areaClient(userId, groupId, folderNow(userId, groupId, state.workspaceId)).keeps(
+                state.workspaceId,
+                folderId,
+            )
+        )
             return state.workspaceId;
     for (const state of open) {
         const { client } = await openArea(userId, groupId, state);
@@ -875,24 +926,20 @@ export function deleteFamilyFolder(userId: string, groupId: string, workspaceId:
 /*
  * Renames a family folder, for those who manage the family: its top folder's record sealed
  * again through the folder's own client, so the record is judged by the family's member list.
- * `state` is the folder as the page last synced it; the client's own, if a sync kept one
- * since, wins. A folder gone or no longer writable here is refused before anything is
- * signed. The client is opened without its catalogue: a rename needs only the top folder.
- * Everyone sees the new name at their next sync.
+ * Which folder is `state`'s; how it is now is what stands for the family. A folder gone, or no
+ * longer writable here, is refused before anything is signed. The client is opened without its
+ * catalogue: a rename needs only the top folder. Everyone sees the new name at their next sync.
  */
 export async function renameFamilyFolder(
     userId: string,
     groupId: string,
-    state: AreaState | undefined,
+    state: Pick<AreaState, 'workspaceId'> | undefined,
     name: string,
     /* The name the person saw when they started: another manager's rename since is never written over unseen. */
     shown: string,
 ) {
-    // A folder a sync let go of here since the page last drew it: refused, never registered
-    // again from the page's older snapshot (a later sync that lists it again registers it).
-    if (state && refuseChange(state.workspaceId) === FOLDER_GONE) throw new Error(FOLDER_GONE);
-    const now = (state && areas.get(state.workspaceId)?.state) ?? state;
-    if (!now) throw new Error('This folder is no longer in the family.');
+    if (!state) throw new Error('This folder is no longer in the family.');
+    const now = folderNow(userId, groupId, state.workspaceId);
     if (now.write !== 'writable' || !now.view.root)
         throw new Error('This folder can’t be changed on this device right now.');
     if (now.name !== shown)

@@ -14,8 +14,11 @@ import {
     addVisitResponse,
     beginSentFileResponse,
     cancelledResponse,
+    closedResponse,
     deletedWaitingResponse,
+    driveAddLinksResponse,
     fileReportResponse,
+    madeAddLinkResponse,
     myAddLinksResponse,
     openAddLinkResponse,
     partUrlsResponse,
@@ -30,9 +33,12 @@ import {
     bytesSchema,
     cursorSchema,
     describeFailure,
+    documentEnvelopeSchema,
     epochSchema,
     guards,
     idSeedSchema,
+    keyEnvelopeSchema,
+    keyNameSchema,
     linkHeadersSchema,
     linkSpaceSchema,
     linkTokenSchema,
@@ -59,6 +65,8 @@ const sealFields = {
     hasPassword: t.Boolean(),
 };
 const endSchema = t.String({ format: 'date-time' });
+/* 0 for a document that isn't there. */
+const documentVersionSchema = t.Integer({ minimum: 0, maximum: 2147483646 });
 /* 340 to 4,180 bytes in steps; the service checks the steps (DROP_BODY). */
 const dropBodySchema = t.String({ minLength: 454, maxLength: 5574, pattern: '^[A-Za-z0-9_-]+$' });
 
@@ -233,8 +241,17 @@ const routes = new Elysia()
                         ...sealFields,
                         spaceLimit: linkSpaceSchema,
                         expiresAt: endSchema,
+                        // In a family's folder: its document with the link in it, over the version it was made from.
+                        document: t.Optional(
+                            t.Object({
+                                over: documentVersionSchema,
+                                envelope: documentEnvelopeSchema,
+                                workspaceKeyVersion: epochSchema,
+                            }),
+                        ),
+                        replaces: t.Optional(uuidSchema),
                     }),
-                    response: { 200: addLinkResponse },
+                    response: { 200: madeAddLinkResponse },
                 },
                 async ({ user, params, body }) =>
                     addLinks.createAddLink(user.id, body.workspaceId, params.id, body),
@@ -249,6 +266,15 @@ const routes = new Elysia()
                 async ({ user, params, query }) =>
                     addLinks.listAddLinks(user.id, query.workspaceId, params.id),
             )
+            // A whole drive's, with what else its document still needs an entry for.
+            .get(
+                '/drive/workspaces/:id/add-links',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    response: { 200: driveAddLinksResponse },
+                },
+                async ({ user, params }) => addLinks.listDriveAddLinks(user.id, params.id),
+            )
             .get(
                 '/drive/add-links/mine',
                 { response: { 200: myAddLinksResponse } },
@@ -261,7 +287,13 @@ const routes = new Elysia()
                     body: t.Object({
                         workspaceId: uuidSchema,
                         generation: epochSchema,
-                        seal: t.Optional(t.Object(sealFields)),
+                        // A manager who changes somebody else's link sends no record.
+                        seal: t.Optional(
+                            t.Object({
+                                ...sealFields,
+                                makerRecord: t.Optional(sealFields.makerRecord),
+                            }),
+                        ),
                         title: t.Optional(sealFields.title),
                         titleWas: t.Optional(sealFields.title),
                         spaceLimit: t.Optional(linkSpaceSchema),
@@ -271,6 +303,36 @@ const routes = new Elysia()
                 },
                 async ({ user, params, body }) =>
                     addLinks.updateAddLink(user.id, body.workspaceId, params.id, body),
+            )
+            // A manager's, once whoever made it has gone: it goes on as it is.
+            .post(
+                '/drive/add-links/:id/keep',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({ workspaceId: uuidSchema, since: endSchema }),
+                    response: { 200: addLinkResponse },
+                },
+                async ({ user, params, body }) =>
+                    addLinks.keepAddLink(user.id, body.workspaceId, params.id, body.since),
+            )
+            // Its entry isn't in the folder's document, which this device read at `documentVersion`.
+            .post(
+                '/drive/add-links/:id/lost',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({
+                        workspaceId: uuidSchema,
+                        documentVersion: documentVersionSchema,
+                    }),
+                    response: { 200: addLinkResponse },
+                },
+                async ({ user, params, body }) =>
+                    addLinks.loseAddLink(
+                        user.id,
+                        body.workspaceId,
+                        params.id,
+                        body.documentVersion,
+                    ),
             )
             .delete(
                 '/drive/add-links/:id',
@@ -295,14 +357,19 @@ const routes = new Elysia()
                 async ({ user, params, body }) =>
                     addLinks.undoAddLink(user.id, body.workspaceId, params.id, body.waitingUntil),
             )
-            // What was sent, for the link's maker: to take in, or to delete.
+            // What was sent, for whoever holds the drive to take in, and for the maker or a manager to delete.
             .get(
                 '/drive/add-links/waiting',
                 {
-                    query: t.Object({ after: cursorSchema }),
+                    // `everyone`: from an app that takes in what others' links brought too.
+                    query: t.Object({
+                        after: cursorSchema,
+                        everyone: t.Optional(t.Literal('1')),
+                    }),
                     response: { 200: waitingFilesResponse },
                 },
-                async ({ user, query }) => takingIn.waitingFiles(user.id, query.after),
+                async ({ user, query }) =>
+                    takingIn.waitingFiles(user.id, query.after, query.everyone === '1'),
             )
             .post(
                 '/drive/add-links/waiting/take-in',
@@ -323,16 +390,46 @@ const routes = new Elysia()
                                 versionId: uuidSchema,
                                 versionIdSeed: idSeedSchema,
                                 contentKeyEnvelope: versionEnvelopeSchema,
+                                keyId: t.Optional(keyNameSchema),
                                 versionSignature: recordSignatureSchema,
+                                mends: t.Optional(keyEnvelopeSchema),
                             }),
                             uploadBatchSize,
                         ),
                         halves: halvesSchema(2 * MAX_UPLOAD_BATCH),
+                        // The device reads each file back, and says so (waiting/close).
+                        readBack: t.Optional(t.Boolean()),
                     }),
                     response: { 200: takenInResponse },
                 },
                 async ({ user, body }) =>
-                    takingIn.takeIn(user.id, body.workspaceId, body.files, body.halves),
+                    takingIn.takeIn(
+                        user.id,
+                        body.workspaceId,
+                        body.files,
+                        body.halves,
+                        body.readBack,
+                    ),
+            )
+            .post(
+                '/drive/add-links/waiting/close',
+                {
+                    body: t.Object({
+                        workspaceId: uuidSchema,
+                        files: t.Array(
+                            t.Object({
+                                linkId: uuidSchema,
+                                id: uuidSchema,
+                                objectId: uuidSchema,
+                                takenSeq: t.Integer({ minimum: 0 }),
+                            }),
+                            uploadBatchSize,
+                        ),
+                    }),
+                    response: { 200: closedResponse },
+                },
+                async ({ user, body }) =>
+                    takingIn.closeTaken(user.id, body.workspaceId, body.files),
             )
             .delete(
                 '/drive/add-links/:id/waiting/:fileId',

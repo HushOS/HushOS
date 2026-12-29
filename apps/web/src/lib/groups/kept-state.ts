@@ -49,6 +49,28 @@ export async function sealState(
 }
 export const familyState = async (ctx: Keeping, groupId: string): Promise<FamilyState | null> =>
     openState(ctx, groupId, await ctx.store.state(ctx.userId, groupId));
+/*
+ * How a family accepted in this tab stands by what this device keeps, for a check that got no answer:
+ * another tab may have had one since. Null while nothing here says it is over, or that can't be read.
+ */
+export async function closedHere(
+    ctx: Keeping,
+    groupId: string,
+): Promise<'ended' | 'refused' | null> {
+    const row = await ctx.store.state(ctx.userId, groupId);
+    // An accepted check leaves a record and a state: with neither, another tab wiped the family.
+    if (!row) return (await ctx.store.chain(ctx.userId, groupId)) ? null : 'ended';
+    // Closed while its state couldn't be sealed (closeState): an end and a fork look alike.
+    if (!row.envelope) return 'refused';
+    const state = await openState(ctx, groupId, row).catch((error: unknown) => {
+        if (row.ended) return null;
+        throw error;
+    });
+    if (state?.trust === 'suspended') return 'refused';
+    // Noted whoever met it, a leave that found this account out of it already included (noteEnd). A
+    // leave nobody answered notes none.
+    return row.ended || state?.membership === 'removed' ? 'ended' : null;
+}
 /* A part of the family's state changed, where one is kept: a family never checked here has none. */
 export function changeState(
     ctx: Keeping,

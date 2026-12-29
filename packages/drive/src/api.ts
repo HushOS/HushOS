@@ -2,7 +2,7 @@ import type { WorkspaceKeyEnvelope } from '@hushos/crypto';
 import type { ServedLink, UpgradeLink } from '@hushos/crypto/identity-v3';
 import type { Made } from '@hushos/crypto/made';
 import type { Ring } from '@hushos/crypto/ring';
-import type { Capabilities, DriveErrorCode } from './protocol';
+import type { Capabilities, DriveErrorCode, VersionTime } from './protocol';
 
 /*
  * What the Drive client needs from the server. The web app implements it over the
@@ -887,6 +887,8 @@ export type UploadRefusedView = {
         conflicted?: boolean;
         currentVersionId?: string | null;
         freeBytes?: string;
+        /* `unavailable`, and when to ask again: earlier versions are making room. */
+        retryInSeconds?: number;
         /* `bad-signature`, because the account has moved to version 3 keys: sign again with those. */
         identity?: 'upgraded';
     };
@@ -980,7 +982,9 @@ export type RestoreVersionRefusal =
     | 'unavailable'
     | 'invalid'
     | 'bad-signature'
-    | 'conflict';
+    | 'conflict'
+    /* It is bigger than the file is now, and the drive's files have no room for that. */
+    | 'over-quota';
 export type RestoreVersionResult =
     | { id: string; status: 'restored'; node: NodeView }
     | {
@@ -1209,13 +1213,21 @@ export type LinkWriterView = {
     lastKeyEpoch: number | null;
 };
 /*
- * A link that lets whoever has it add files to a folder (docs/editable-links-design.md 3). Every
- * member of the drive sees that it is there; `maker` is only for whoever made it.
+ * A link that lets whoever has it add files to a folder (docs/editable-links-design.md 3 and 19). Every
+ * member of the drive sees that it is there; `maker` is only for whoever made it, and `manage` for the
+ * managers of a family, of a link that somebody else made.
  */
 export type AddLinkView = {
     id: string;
     nodeId: string;
+    /* Once its maker has no account, the link's own id: no person has it, and no two such links share it. */
     madeById: string;
+    /*
+     * In a family's folder, what its managers have still to choose, and since when, which an answer names. Its
+     * maker 'left', and it goes on; or they were 'removed', and it takes nothing; or the folder's document
+     * 'lost' it, and it takes nothing until it has a new address.
+     */
+    choice?: { after: 'left' | 'removed' | 'lost'; since: string };
     hasPassword: boolean;
     /* Bytes, as a decimal string; null for no limit of its own. */
     spaceLimit: string | null;
@@ -1229,13 +1241,32 @@ export type AddLinkView = {
         salt: string;
         title: string;
         record: string;
+        /*
+         * The password the record is of, where a manager gave the link another since: it is good for putting the
+         * link's entry back into the folder's document, and for nothing else.
+         */
+        recordGeneration?: number;
         /* Files that wait to be taken in (WaitingFilesView). */
         waiting: number;
         /* All it brought that is still here, those included; bytes as a decimal string. */
         files: number;
         bytes: string;
     } | null;
+    /* As `maker` has them. */
+    manage?: {
+        generation: number;
+        salt: string;
+        title: string;
+        waiting: number;
+        files: number;
+        bytes: string;
+    };
 };
+/*
+ * Every link of a drive whose entry in its document is still needed: the live ones, and those that ended
+ * with files that wait or that nobody has read back yet. Any other may be left out of the document.
+ */
+export type DriveAddLinksView = { links: AddLinkView[]; ended: { id: string; nodeId: string }[] };
 
 /*
  * A folder's live links, and what can be undone of any it has or had, for whoever may turn that
@@ -1245,6 +1276,7 @@ export type AddLinksView = {
     links: AddLinkView[];
     undo: {
         linkId: string;
+        /* As AddLinkView has it. */
         madeById: string;
         /* Null while it is live, and past its date until the server has ended it. */
         endedAt: string | null;
@@ -1260,8 +1292,11 @@ export type AddLinksView = {
 };
 
 /*
- * What waits for somebody who made such links, wherever it is: each link that has something, live or
- * ended, with what opens it, and the files. `after` asks for more, null when there is none.
+ * What came through links that let people add files and waits for this account, wherever it is: each link
+ * that has something, live or ended, and the files. `after` asks for more, null when there is none.
+ *
+ * Asked for `everyone`, what came through any link of the families this account is in, and what was taken in
+ * and never read back; without it, what came through links it made.
  */
 export type WaitingFilesView = {
     links: {
@@ -1269,9 +1304,14 @@ export type WaitingFilesView = {
         workspaceId: string;
         /* The folder it was sent to. */
         nodeId: string;
-        generation: number;
-        /* The maker's record, sealed under a key of their settings key. */
-        record: string;
+        /* Only of `everyone`, as AddLinkView has it. */
+        madeById?: string;
+        /*
+         * The maker's record, sealed under a key of their settings key, and the password it is of: for the maker
+         * alone. Always there without `everyone`.
+         */
+        generation?: number;
+        record?: string;
         ended: boolean;
         /* That folder and those above it, the outermost first. */
         path: string[];
@@ -1294,6 +1334,8 @@ export type WaitingFileView = {
     contentNonce: string;
     ciphertextSize: string;
     receivedAt: string;
+    /* It was taken in as this file a while ago, and nobody has said since that the file opens. */
+    taken?: { nodeId: string; versionId: string; takenSeq: number };
     /* The object itself, for a while: its last chunk proves the sizes the drop gives. */
     url: string;
     urlExpiresAt: string;
@@ -1306,16 +1348,31 @@ export type TakeInInput = {
     versionId: string;
     versionIdSeed: string;
     contentKeyEnvelope: string;
+    /* The name of the file's key (@hushos/crypto/history). */
+    keyId?: string;
     versionSignature: string;
+    /*
+     * It was taken in already and the file doesn't open: sealed anew, under the same ids and in its place, with
+     * another key epoch. This is the file's key envelope as this device read it. Refused with `conflict` once
+     * anything has changed the file, new keys of its folder included: it then stays as it is.
+     */
+    mends?: string;
 };
 /*
- * What became of one, `id` the drop's, in the order asked: a file, nothing (`gone`: another device
- * took it in, or it was deleted), or refused, and it waits on.
+ * What became of one, `id` the drop's, in the order asked: a file (another device's, maybe), nothing
+ * (`gone`: it was deleted), or refused, and it waits on. `takenSeq` only with `readBack` in a family's folder,
+ * and until somebody has closed it: what this device then closes it with.
  */
 export type TakenInView =
-    | { id: string; status: 'taken'; node: NodeView }
+    | { id: string; status: 'taken'; node: NodeView; takenSeq?: number }
     | { id: string; status: 'gone' }
     | UploadRefusedView;
+/*
+ * One that a device read back and that opens, as it was given to that device: `takenSeq` from the answer to
+ * taking it in, or from the list. One sealed anew since, or another under the same `id`, stays, and nothing says
+ * so but the number that closed.
+ */
+export type ClosedInput = { linkId: string; id: string; objectId: string; takenSeq: number };
 
 /* What its token opens, for anyone: sealed, but for whether there is a password. */
 export type OpenAddLinkView = {
@@ -1341,6 +1398,8 @@ export type AddLinkSealInput = {
     passHash: string;
     hasPassword: boolean;
 };
+/* A family folder's document of links as the crypto worker made it, over the version it read. */
+export type AddLinksDocument = { over: number; envelope: string; workspaceKeyVersion: number };
 export type AddLinkInput = AddLinkSealInput & {
     linkId: string;
     linkIdSeed: string;
@@ -1348,12 +1407,19 @@ export type AddLinkInput = AddLinkSealInput & {
     /* Bytes, as a decimal string; null for no limit of its own. */
     spaceLimit: string | null;
     expiresAt: string;
+    /* With the link in it: always on a family's folder, and never in My files. */
+    document?: AddLinksDocument;
+    /* A new address: the link on the same folder that ends for this one. */
+    replaces?: string;
 };
 export type AddLinkChange = {
     /* The link's as this device last had it: `stale` when its password was changed since. */
     generation: number;
-    /* A new password, with the title sealed under it; `title` alone otherwise. */
-    seal?: AddLinkSealInput;
+    /*
+     * A new password, with the title sealed under it; `title` alone otherwise. A manager who changes somebody
+     * else's link has no record to send, and the maker always one.
+     */
+    seal?: Omit<AddLinkSealInput, 'makerRecord'> & { makerRecord?: string };
     title?: string;
     /*
      * With `seal`, when its title is only the one the link had: that one, as it was sealed. `stale`
@@ -1457,6 +1523,26 @@ export type StorageBreakdown = {
      * from before it.
      */
     removableBytes?: string;
+    /*
+     * When the last of those was replaced, null where there are none. Sent back as `upTo` when they are
+     * discarded, it leaves alone what is saved over after this answer. Left out by a server from before it, which
+     * refuses nothing and heeds no `upTo` either.
+     */
+    removableUpTo?: string | null;
+};
+
+/* How long a drive keeps its earlier versions: somebody's own files, or all of a family's folders. Dates as ISO. */
+export type VersionTimeView = {
+    /* What was chosen, or a year where nobody has. It stays when a plan ends and counts again with the next. */
+    chosen: VersionTime;
+    /* What counts: '30 days' without a plan. Null where the family's plan can't be read just now. */
+    now: VersionTime | null;
+    /* When `chosen` begins to count, a day after a shorter time was chosen. Null where it does already. */
+    changesAt: string | null;
+    /* With the plan gone: when versions older than 30 days begin to be deleted. Null once they are, or with a plan. */
+    goesAt: string | null;
+    /* Whether this person may choose another now: on a plan, for their own files or a family they manage. */
+    mayChoose: boolean;
 };
 
 /*

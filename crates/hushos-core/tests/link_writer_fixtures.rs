@@ -100,6 +100,7 @@ fn both_languages_links_are_vouched_for_and_what_they_wrote_is_taken() {
             },
             retired: vec![],
             seen: false,
+            only_version2: vec![],
         };
         let vouched = link_vouched_by_maker(word, keys.clone(), bytes(said, "signature"), Some(maker));
         let place =

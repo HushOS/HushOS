@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { GroupContext } from '@/lib/groups/context';
+import { noAnswer } from '@/lib/groups/test-harness';
 import { beforeEach, expect, test, vi } from 'vitest';
 
 /*
@@ -13,6 +14,8 @@ import { beforeEach, expect, test, vi } from 'vitest';
  */
 const world = vi.hoisted(() => ({
     sync: (): unknown => ({}),
+    /* What is told once a check is through, before whoever asked goes on. */
+    meanwhile: (_groupId: string) => {},
     list: (): unknown => ({ groups: [] }),
     sent: [] as string[],
 }));
@@ -38,23 +41,41 @@ vi.mock('@/lib/groups/outbox', () => ({
     resumeOutbox: async () => ({ notices: [] }),
     stageChange: async () => ({}),
 }));
+async function judged(groupId: string) {
+    const { familySynced } = await import('./families-keys');
+    const { failedSync } = await import('@/lib/groups/refused');
+    try {
+        const result = await world.sync();
+        familySynced(groupId, result as never);
+        world.meanwhile(groupId);
+        return { result };
+    } catch (error) {
+        familySynced(groupId, failedSync(error));
+        return { result: failedSync(error), error };
+    }
+}
 vi.mock('@/lib/groups/sync', () => ({
     listFamilies: async (ctx: GroupContext) => (await ctx.api.listGroups()).groups,
-    syncGroup: async () => world.sync(),
-    syncLocked: async () => world.sync(),
-    // As the real one: one family's failure is its own result.
-    syncAll: async (_ctx: unknown, groups: { id: string }[]) =>
-        new Map(
-            await Promise.all(
-                groups.map(async ({ id }) => {
-                    try {
-                        return [id, await world.sync()] as const;
-                    } catch (error) {
-                        return [id, { status: 'failed', error: String(error) }] as const;
-                    }
-                }),
-            ),
-        ),
+    // As the real ones: what each family came to is told, and in a pass one's failure is its own.
+    checkGroup: async (_ctx: unknown, groupId: string) => {
+        const { result, error } = await judged(groupId);
+        if (error) throw error;
+        return result;
+    },
+    hearOtherTabs: async () => {},
+    syncAll: async (
+        _ctx: unknown,
+        groups: { id: string }[],
+        after: (groupId: string, result: unknown) => void,
+    ) => {
+        const out = new Map<string, unknown>();
+        for (const { id } of groups) {
+            const { result } = await judged(id);
+            out.set(id, result);
+            after(id, result);
+        }
+        return out;
+    },
 }));
 vi.mock('@/lib/families/family-work', () => ({ startFamilyWork: () => {} }));
 const { beginTrash, driveClient, registerSpace } = await import('@/lib/drive/drive');
@@ -68,7 +89,7 @@ const accepted = () => ({
     notices: [],
 });
 const offline = () => {
-    throw new Error('offline');
+    throw noAnswer();
 };
 const item = { node: { id: 'a', workspaceId: 'ws', parentId: 'root' }, ancestors: [] } as never;
 const remove = async () => (await beginTrash('g1').purge([item])).gone;
@@ -76,6 +97,7 @@ const remove = async () => (await beginTrash('g1').purge([item])).gone;
 beforeEach(() => {
     world.sent = [];
     world.sync = accepted;
+    world.meanwhile = () => {};
     world.list = () => ({ groups: [{ id: 'g1', state: 'left', roles: [] }] });
     registerSpace('ws', {
         groupId: 'g1',
@@ -102,7 +124,7 @@ test('the app-wide pass: one family’s failure, or no list of families at all, 
     await syncFamilies('u1');
     expect(await remove()).toEqual(['ws:a']);
     world.list = offline;
-    await expect(syncFamilies('u1')).rejects.toThrow('offline');
+    await expect(syncFamilies('u1')).rejects.toThrow('no answer');
     expect(await remove()).toEqual([]);
     expect(world.sent).toEqual(['a', 'a']);
 }, 20_000);
@@ -166,3 +188,31 @@ test('an indexing that outlives its check says nothing once a later check refuse
     await syncFamilies('u1');
     await waitFor(() => expect(familyIndexOf('g2').known).toBe('whole'));
 });
+
+test.each(['the app-wide pass', 'a page'])(
+    'nor is one begun by a check that was closed since, for %s',
+    async (who) => {
+        const { familySynced } = await import('./families-keys');
+        world.sync = () => ({
+            status: 'accepted',
+            areas: [],
+            notices: [],
+            view: { rosterVersion: 1 },
+        });
+        world.meanwhile = (groupId) => familySynced(groupId, { status: 'wiped' });
+        const summary = { id: 'g3', state: 'active', roles: [], name: 'Holm', rosterVersion: 1 };
+        world.list = () => ({ groups: [summary] });
+        const client = new QueryClient();
+        if (who === 'a page') {
+            const page = renderHook(() => useFamilySync('u1', 'g3', summary as never), {
+                wrapper: ({ children }: { children: ReactNode }) => (
+                    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+                ),
+            });
+            await waitFor(() => expect(page.result.current.data?.result.status).toBe('wiped'));
+            page.unmount();
+        } else await syncFamilies('u1');
+        expect(familyIndexOf('g3')).toMatchObject({ known: 'partial', running: false });
+        client.clear();
+    },
+);

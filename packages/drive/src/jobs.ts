@@ -2,6 +2,7 @@ import {
     driveRepository,
     endExpiredAddLinks,
     groupsRepository,
+    makeRoom as clearRoom,
     reportsRepository,
     sentFilesRepository,
     versionsRepository,
@@ -421,6 +422,9 @@ export async function endAddLinks({ primary }: Pick<Stores, 'primary'>) {
     }
     return { ended, received, released };
 }
+
+/* Earlier versions that uploads were let in beside go, wherever that is. Every minute, so it has most of one. */
+export const makeRoom = (milliseconds = 45_000) => clearRoom(milliseconds);
 
 /* Accounting drift, for the log. */
 export async function auditUsage(sample = 50) {

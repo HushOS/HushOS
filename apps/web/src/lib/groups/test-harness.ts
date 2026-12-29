@@ -426,6 +426,43 @@ export function harness(
     };
 }
 
+/* The family with this account in it and one folder, which opens here. What it changed, for a test to put back. */
+export function withFolder(h: ReturnType<typeof harness>, root: object | null = null) {
+    const { rosters } = h.ctx.api;
+    const accept = h.results.groupAccept!;
+    const accepted: typeof accept = (input) => {
+        const result = accept(input) as { view: object };
+        const members = [{ userId: USER, status: 'active', roles: [] }];
+        return {
+            ...result,
+            view: { ...result.view, areas: { [AREA]: 1 }, retiredAreas: [], members },
+        };
+    };
+    h.results.groupAccept = accepted;
+    h.results.groupOpenArea = ({ workspaceId }) => ({
+        version: 1,
+        writable: false,
+        reason: 'root-unknown',
+        selfGrantToStore: null,
+        pinArea: { groupId: GROUP, workspaceId, version: 1 },
+    });
+    const area = {
+        workspaceId: AREA,
+        idSeed: 'seed',
+        workspaceKeyVersion: 1,
+        changeSeq: 1,
+        root,
+        rotation: null,
+        grant: null,
+        selfGrant: null,
+    };
+    const spaces = async () => ({
+        spaces: [{ space: { kind: 'group', groupId: GROUP }, areas: [area] }],
+    });
+    Object.assign(h.ctx.api, { spaces });
+    return { accepted, rosters };
+}
+
 /* For a context whose test keeps no drafts. */
 export const noDrafts: GroupContext['drafts'] = {
     read: async () => ({ ends: new Map(), stays: new Set() }),

@@ -18,6 +18,7 @@ import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import {
     CheckingLine,
     ForkAlert,
+    NotInFamily,
     NoticeList,
     useFamilyNotices,
 } from '@/components/families/family-alerts';
@@ -75,6 +76,7 @@ import type { GroupSummary } from '@/lib/groups/api';
 import type { GroupNotice } from '@/lib/groups/context';
 import { errorCopy, leftDueCopy, leftWho } from '@/lib/groups/copy';
 import { authError } from '@/lib/platform/form';
+import { unreadable } from '@/lib/platform/no-answer';
 
 /* The organizer's first name when it is someone else: who the hard warning says to tell. */
 function organizerOf(
@@ -332,9 +334,10 @@ export function FamilyPage({
                 )}
             >
                 <div className="flex flex-col gap-2 empty:hidden">
-                    {sync.isPlaceholderData && !unchecked && result?.status === 'accepted' && (
-                        <CheckingLine family={family} />
-                    )}
+                    {sync.isPlaceholderData &&
+                        !unchecked &&
+                        !sync.isError &&
+                        result?.status === 'accepted' && <CheckingLine family={family} />}
                     {result?.status === 'fork' && (
                         <ForkAlert
                             family={family}
@@ -353,14 +356,7 @@ export function FamilyPage({
                             </AlertAction>
                         </Alert>
                     )}
-                    {result?.status === 'wiped' && (
-                        <Alert variant="warning">
-                            <AlertTitle>You’re not in {family} any more</AlertTitle>
-                            <AlertDescription>
-                                What this device kept of it is cleared.
-                            </AlertDescription>
-                        </Alert>
-                    )}
+                    {result?.status === 'wiped' && <NotInFamily family={family} />}
                     {ownWrong && (
                         <Alert variant="warning" data-own-entry="wrong">
                             <AlertTitle>{family} has your account wrong on this device</AlertTitle>
@@ -614,7 +610,7 @@ export function FamilyPeople({ checkoutId }: { checkoutId?: string }) {
                     <SkeletonRows rows={2} />
                 </div>
             )}
-            {detail.isError && (
+            {unreadable(detail) && (
                 <EmptyState
                     icon={UsersIcon}
                     title="This family couldn’t be opened"

@@ -74,6 +74,33 @@ class NodeCacheTest {
         }
     }
 
+    /*
+     * What a family's item was held as is dropped just as a write puts its newer row, some twenty thousand times over. Fails if the
+     * write's row loses that it came through the ledger: the file just saved is then reported missing.
+     */
+    @Test
+    fun aRowPutAsItsOlderOneIsDroppedKeepsWhereItCameFrom() {
+        val cache = NodeCache { own }
+        val turn = java.util.concurrent.CyclicBarrier(2)
+        val rounds = 20_000
+        val olds = List(rounds) { row(theirs, "node-$it") }
+        val news = List(rounds) { row(theirs, "node-$it") }
+        val writes = kotlin.concurrent.thread { for (now in news) { turn.await(); cache.put(now, serverKey, viaLedger = true); turn.await() } }
+        for ((round, old) in olds.withIndex()) {
+            cache.put(old, ownKey, viaLedger = true)
+            val was = cache.entry(theirs, old.id)!!
+            turn.await()
+            cache.drop(old.id, was, keyToo = true)
+            turn.await()
+            val now = cache.entry(theirs, old.id)
+            if (now == null || now.row !== news[round] || now.key !== serverKey || !now.ledger) writes.interrupt()
+            assertSame("round $round", news[round], now?.row)
+            assertSame("round $round", serverKey, now?.key)
+            assertEquals("round $round", true, now?.ledger)
+        }
+        writes.join()
+    }
+
     @Test
     fun aShareWhoseNodeIsInAnotherWorkspaceIsRefused() {
         val cache = cacheWithOwnNode()
