@@ -5,6 +5,8 @@ import { MAX_SUCCESSION_LINKS } from '../groups/succession-path';
 import { digestHex } from '../primitives/fingerprint';
 import { isMlDsa87PublicKey } from '../primitives/identity-signatures';
 import { decode } from '../primitives/keys';
+import type { Writer } from '../primitives/signature-batch';
+import type { TrustedSigner } from '../primitives/signatures';
 import { keysAt, onlyVersion2Keys, servedKeyDigest, type ReplacedKeys } from './pins';
 
 /*
@@ -195,4 +197,32 @@ export function pairsIn(userId: string, { current, retired }: PersonKeys, seen =
             : [];
     const [present = null] = pair(current);
     return writerOf(userId, { current: present, retired: retired.flatMap(pair) }, seen);
+}
+
+/*
+ * The keys a kept version 1 signature is checked with: those of the key version the change names, whichever version
+ * that identity is. An upgrade keeps the Ed25519 key, so one from before it is under the present key still. Null where
+ * nobody of that version is known.
+ */
+export function versionOnePair(
+    writer: Writer,
+    { current, retired }: PersonKeys,
+    { seen, onlyVersion2: never }: Pick<TrustedSigner, 'seen' | 'onlyVersion2'> = {},
+): TrustedWriter | null {
+    if (writer.kind !== 'account') return null;
+    const at = [current, ...retired].find((keys) => keys.keyVersion === writer.keyVersion);
+    if (!at) return null;
+    const pair = (keys: IdentityKeys) => ({
+        writer: { ...writer, keyVersion: keys.keyVersion },
+        signingPublicKey: decode(keys.signingPublicKey, 32),
+        // Version 1 has no such half.
+        mlDsaPublicKey: new Uint8Array(),
+    });
+    const present = at.signingPublicKey === current.signingPublicKey;
+    return {
+        current: pair(present ? at : current),
+        retired: present ? [] : [pair(at)],
+        seen,
+        onlyVersion2: never,
+    };
 }

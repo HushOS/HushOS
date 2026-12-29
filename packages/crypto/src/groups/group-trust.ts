@@ -2751,11 +2751,13 @@ export async function groupIntegrityOf(
  * form that came after this app blames nobody, whoever it names.
  */
 export async function groupVersionTwoIntegrity(
-    given: Parameters<typeof versionTwoIntegrity>[0],
-    trust: GroupWriterTrust,
-    personal: Vouched | null,
+    ...given: [
+        row: Parameters<typeof versionTwoIntegrity>[0],
+        trust: GroupWriterTrust,
+        personal: Vouched | null,
+    ]
 ): Promise<{ integrity: GroupIntegrity; via: string | null }> {
-    const row = { ...given, signature: copyOf(given.signature) };
+    const [row, trust, personal] = structuredClone(given);
     if ((await versionTwoIntegrity(row, null)) === 'newer-app')
         return { integrity: 'newer-app', via: null };
     return groupVerdictOf(trust, true, (by) => {
@@ -2778,13 +2780,14 @@ export type Vouched = { signer: TrustedSigner; keys?: PersonKeys | null };
  * groupIntegrityOf over any check of one signature under the keys it is given (Rust's group_integrity): the group's
  * word for them, or null where it has none, and the reader's own keys count.
  */
-async function groupVerdictOf(
-    trust: GroupWriterTrust,
+export async function groupVerdictOf(
+    given: GroupWriterTrust,
     signed: boolean,
     check: (by: Vouched | null) => Promise<RowVerdict>,
 ): Promise<{ integrity: GroupIntegrity; via: string | null }> {
     // No signature is unsigned whatever the roster says: an unloaded roster must not hide a stripped one.
     if (!signed) return { integrity: 'unsigned', via: null };
+    const trust = structuredClone(given);
     // Without the writer's served identity and links, a key their chain retired may be missing.
     const unknown = (integrity: RowVerdict, linksLoaded: boolean): RowVerdict =>
         integrity === 'bad-signature' && !linksLoaded ? 'unchecked' : integrity;

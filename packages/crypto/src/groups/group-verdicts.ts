@@ -9,6 +9,7 @@ import {
     type GroupWriterTrust,
     type Vouched,
 } from './group-trust';
+import { groupKeptIntegrity, isKeptInVersion2, type NamedPerson } from './kept-records';
 import { edHalf, isLonger, type ProofOf } from '../drive/row-verdict';
 import type { SignedRecord } from '../drive/signed-records';
 import { keysOfPin, type PersonKeys } from '../trust/writer-keys';
@@ -97,6 +98,19 @@ export function recordVerdicts(input: VerdictInput) {
             personal: trusted.get(id) ?? null,
         };
     };
+    /* This account as itself, anybody else by this person's own pin of them; null for nobody pinned. */
+    const personalOf = async (id: string): Promise<Vouched | null> => {
+        const signer = trusted.get(id);
+        if (!signer) return null;
+        if (id === me) return { signer, keys: own ?? null };
+        const writer = byId.get(id);
+        const pin = writer?.personal?.pin;
+        const served = {
+            mlDsaPublicKey: writer?.served?.mlDsaPublicKey ?? null,
+            links: writer?.links ?? [],
+        };
+        return { signer, keys: pin ? await keysOfPin(id, pin, served) : null };
+    };
     /*
      * A re-keyed record's verdicts (design 2.8): its origin's, as its writer's
      * trust says, and the re-keyer's, as theirs does. `nodeKey` is the node's
@@ -108,6 +122,21 @@ export function recordVerdicts(input: VerdictInput) {
         rekeyer: string | null,
     ) => {
         try {
+            if (isKeptInVersion2(record)) {
+                const named = async (userId: string | null): Promise<NamedPerson> => {
+                    const id = userId?.toLowerCase() ?? null;
+                    const { trust } = await rekeyedTrustOf(id);
+                    return { trust, personal: id ? await personalOf(id) : null };
+                };
+                const [origin, by] = [await named(record.origin.signerId), await named(rekeyer)];
+                return await groupKeptIntegrity(
+                    record,
+                    nodeKey,
+                    rekeyer?.toLowerCase() ?? null,
+                    { origin, rekeyer: by },
+                    proofOf,
+                );
+            }
             const origin = await rekeyedTrustOf(record.origin.signerId);
             const by = await rekeyedTrustOf(rekeyer);
             return await groupRekeyedIntegrityOf(record, nodeKey, {
@@ -123,19 +152,6 @@ export function recordVerdicts(input: VerdictInput) {
                 bound: null,
             };
         }
-    };
-    /* This account as itself, anybody else by this person's own pin of them; null for nobody pinned. */
-    const personalOf = async (id: string): Promise<Vouched | null> => {
-        const signer = trusted.get(id);
-        if (!signer) return null;
-        if (id === me) return { signer, keys: own ?? null };
-        const writer = byId.get(id);
-        const pin = writer?.personal?.pin;
-        const served = {
-            mlDsaPublicKey: writer?.served?.mlDsaPublicKey ?? null,
-            links: writer?.links ?? [],
-        };
-        return { signer, keys: pin ? await keysOfPin(id, pin, served) : null };
     };
     /* `record`: what a version 2 signature is over; without it one is unchecked. */
     const check = async (
@@ -221,8 +237,9 @@ export function judgeWith(verdict: RecordVerdicts): RecordJudge {
             );
             // Bytes that do not bind to the writer's record (a broken wrap, the wrong epoch,
             // a key this device does not hold): the copy is re-sealed, never vouched for.
-            if (checked.bound !== true) return 'resealed';
+            // One in a form that came after this app is refused below: what it is can't be told.
             integrity = checked.origin.integrity;
+            if (checked.bound !== true && integrity !== 'newer-app') return 'resealed';
         } else
             integrity = (await verdict(record.statements, record.signer, record.signature))
                 .integrity;

@@ -19,10 +19,15 @@ import {
 } from '../primitives/signatures';
 import { packRecordSignature } from '../drive/record-signature';
 import { edHalf } from '../drive/row-verdict';
-import { recordStatement, type RecordForm, type SignedRecord } from '../drive/signed-records';
+import {
+    recordStatement,
+    type KeptOrigin,
+    type RecordForm,
+    type SignedRecord,
+} from '../drive/signed-records';
 import { signBatch, type BatchProof } from '../primitives/signature-batch';
 import { servedKeyDigest } from '../trust/pins';
-import { recordVerdicts } from './group-verdicts';
+import { judgeWith, recordVerdicts } from './group-verdicts';
 import type { MemberLink } from '../account/identity-v3';
 import { signIdentity } from '../primitives/identity-signatures';
 import { openV3Known, sealV3 } from '../primitives/sealing-v3';
@@ -574,6 +579,22 @@ describe('a version 2 record in a family folder', () => {
         // They came with the new keys: whose the old ones were is nothing the list says.
         const chain = await listOf(replaced.entry([]));
         expect(await read(row, replaced, { chain, links })).toBe('unchecked');
+        // Nor under one from before somebody else's keys, which this person has for that member.
+        const left = await listOf(
+            kim3.entry([]),
+            { ...replaced.entry([]), sinceVersion: 1 },
+            { ...replaced.entry([], 3, 'left'), sinceVersion: 1 },
+        );
+        const { signingPublicKey, encryptionPublicKey, mlDsaPublicKey } = sam.served;
+        const pinned = {
+            keyVersion: 1,
+            encryptionPublicKey,
+            signingPublicKey,
+            mlDsaPublicKeyHash: (await servedKeyDigest(mlDsaPublicKey))!,
+            trustedVia: null,
+        };
+        expect(await read(row, replaced, { chain: left, links })).toBe('former-member');
+        expect(await read(row, replaced, { chain: left, links, pinned })).toBe('unchecked');
         // Never tried under another pair than the one it names.
         const named = await signedBy2({ ...kim3, keyVersion: replaced.keyVersion });
         expect(await read(named, replaced, { chain, links })).toBe('bad-signature');
@@ -635,7 +656,9 @@ describe('a version 2 record in a family folder', () => {
     test('goes by this person’s own keys, and by their pin of somebody the list doesn’t name', async () => {
         const row = await signedBy2(kim3);
         const chain = await listOf(sam.entry([]));
-        expect(await read(row, kim3, { chain, me: kim3 })).toBe('verified');
+        // Their own is theirs by their own keys, on the list or not.
+        for (const list of [chain, await listOf(kim3.entry([]))])
+            expect(await read(row, kim3, { chain: list, me: kim3 })).toBe('verified');
         expect(await read(row, kim3, { chain })).toBe('unknown-signer');
         const personal = {
             current: kim3.served.signingPublicKey,
@@ -649,6 +672,266 @@ describe('a version 2 record in a family folder', () => {
         };
         expect(await read(row, kim3, { chain, personal })).toBe('verified');
         expect(await read(row, kim3, { chain, personal, served: null })).toBe('unchecked');
+    });
+});
+
+/* One a key change kept, where its writer or whoever made the change signed in version 2. */
+describe('a record locked again in a family folder', () => {
+    const [old, key] = [pattern(32, 221), pattern(32, 222)];
+    const seal = (name: string, under: Uint8Array) =>
+        sealMetadata({ name, mime: null, size: 9, modified: null }, under, RECORD);
+    let sealed: Uint8Array, replaced: Person, link: MemberLink;
+    beforeAll(async () => {
+        sealed = await seal('budget.ods', old);
+        ({ next: replaced, link } = await replaceKeys(kim3));
+    });
+    const proofs = new Map<string, BatchProof>();
+    const half = (signature: Uint8Array) => encode(edHalf(signature));
+    /* `by`'s signature of version 2 as a row has it, its lattice half kept in `proofs`. */
+    const sign2 = async (
+        by: Person,
+        signed: SignedRecord,
+        as: { form: 'written' | 'saved' } | { form: 'rekeyed'; origin: KeptOrigin },
+    ) => {
+        const writer = { kind: 'account' as const, userId: by.userId, keyVersion: by.keyVersion };
+        const message = await recordStatement(signed, { ...as, writer });
+        const { signature, places } = await signBatch([message], writer, by.signer.mlDsaSecretKey);
+        const kept = as.form === 'rekeyed' ? as.origin : null;
+        const row = packRecordSignature({
+            form: as.form,
+            writer: 'account',
+            version: by.keyVersion,
+            linkId: null,
+            originVersion: kept?.writer.kind === 'account' ? kept.writer.keyVersion : null,
+            held: kept?.held ?? false,
+            signature: await signStatement(message, by.signer.signingKey),
+        });
+        proofs.set(half(row), { ...places[0]!, signature });
+        return row;
+    };
+    const nameOf = (envelope: Uint8Array): SignedRecord => ({
+        record: 'metadata',
+        statement: RECORD,
+        envelope,
+    });
+    /* What `writer` signed in version `inVersions[0]`, locked again by `by` in version `inVersions[1]`. */
+    const lockedAgain = async (
+        writer: Person,
+        by: Person,
+        inVersions: readonly [1 | 2, 1 | 2] = [2, 2],
+        { envelope, named = writer.keyVersion }: { envelope?: Uint8Array; named?: number } = {},
+    ): Promise<RekeyedRecord> => {
+        const now = envelope ?? (await rekeyEnvelope(sealed, old, key, metadataContext(RECORD)));
+        const signature =
+            inVersions[0] === 2
+                ? await sign2(writer, nameOf(sealed), { form: 'written' })
+                : await signStatement(
+                      await metadataStatement(RECORD, sealed),
+                      writer.signer.signingKey,
+                  );
+        const keyEnvelope = await wrapOriginKey(originOpeningKey(sealed, old), key, {
+            workspaceId: AREA,
+            nodeId: NODE,
+            keyEpoch: 2,
+            record: { kind: 'metadata', metadataVersion: 1 },
+            originEnvelope: sealed,
+        });
+        const origin = { envelope: sealed, signerId: writer.userId, signature, keyEnvelope };
+        const rekeySignature =
+            inVersions[1] === 2
+                ? await sign2(by, nameOf(now), {
+                      form: 'rekeyed',
+                      origin: {
+                          writer: { kind: 'account', userId: writer.userId, keyVersion: named },
+                          envelope: sealed,
+                          signature: edHalf(signature),
+                          keyEpoch: 2,
+                          keyEnvelope,
+                          held: true,
+                      },
+                  })
+                : await signStatement(
+                      await metadataRekeyedStatement({ ...RECORD, keyEpoch: 2 }, now, origin),
+                      by.signer.signingKey,
+                  );
+        return {
+            record: 'metadata',
+            statement: RECORD,
+            keyEpoch: 2,
+            envelope: now,
+            origin,
+            rekeySignature,
+        };
+    };
+    /* A list for each entry of Kim's, Maya's own beside it. */
+    const listOf = async (manager: Person, ...entries: ReturnType<Person['entry']>[]) => {
+        const own = await history();
+        for (const entry of entries)
+            await own.roster(manager, [manager.entry([...MANAGER]), entry]);
+        return acceptedOf(own, [maya, maya3, kim, kim3, replaced]);
+    };
+    type Writers = Parameters<typeof recordVerdicts>[0]['writers'];
+    const verdictsOf = (
+        chain: AcceptedRosters,
+        served: readonly Person[],
+        links: MemberLink[] = [],
+        over: Partial<Writers[number]> = {},
+        without: readonly Uint8Array[] = [],
+    ) =>
+        recordVerdicts({
+            groupId: GROUP,
+            workspaceId: AREA,
+            reading: { status: 'accepted', chain },
+            writers: served.map((who) => ({
+                userId: who.userId,
+                pinned: null,
+                served: who.served,
+                links: who.userId === kim.userId ? links : [],
+                personal: null,
+                ...(who.userId === kim.userId ? over : {}),
+            })),
+            trusted: new Map(),
+            me: sam.userId,
+            areas: { [AREA]: 1 },
+            proofOf: (ed) =>
+                without.some((row) => half(row) === encode(ed))
+                    ? null
+                    : (proofs.get(encode(ed)) ?? null),
+        });
+    const read = async (
+        record: RekeyedRecord,
+        by: Person | null,
+        ...of: Parameters<typeof verdictsOf>
+    ) => {
+        const said = await verdictsOf(...of).rekeyed(record, key, by?.userId ?? null);
+        return [said.origin.integrity, said.rekeyer.integrity, said.bound];
+    };
+
+    test('is its writer’s, whoever locked it, and a former member’s after they left', async () => {
+        const chain = await listOf(maya3, kim3.entry([]));
+        const left = await listOf(maya3, kim3.entry([]), kim3.entry([], 2, 'left'));
+        const people = [maya3, kim3];
+        const row = await lockedAgain(kim3, maya3);
+        expect(await read(row, maya3, chain, people)).toEqual(['verified', 'verified', true]);
+        expect(await read(row, maya3, left, people)).toEqual(['former-member', 'verified', true]);
+        const hers = await lockedAgain(maya3, kim3);
+        expect(await read(hers, kim3, left, people)).toEqual(['verified', 'former-member', true]);
+        // Either half held back is that person's alone, and accuses nobody.
+        const [writers, lockers] = [row.origin.signature!, row.rekeySignature!];
+        const without = (one: Uint8Array) => read(row, maya3, chain, people, [], {}, [one]);
+        expect(await without(writers)).toEqual(['unchecked', 'verified', true]);
+        expect(await without(lockers)).toEqual(['verified', 'unchecked', true]);
+        // Something else than what was written, as whoever locked it signed.
+        const swapped = await lockedAgain(kim3, maya3, [2, 2], { envelope: await seal('x', key) });
+        // That needs nobody's keys but hers.
+        for (const over of [{}, { served: null, links: null }]) {
+            const reads = await read(swapped, maya3, chain, people, [], over);
+            expect(reads).toEqual(['bad-signature', 'verified', false]);
+        }
+    });
+
+    test('is one signature of version 1 over one of version 2, and the other way round', async () => {
+        // Whoever locks it is on version 2 keys still.
+        const chain = await listOf(maya, kim3.entry([]));
+        const mixed = await lockedAgain(kim3, maya, [2, 1]);
+        const people = [maya, kim3];
+        expect(await read(mixed, maya, chain, people)).toEqual(['verified', 'verified', true]);
+        const held = await read(mixed, maya, chain, people, [], {}, [mixed.origin.signature!]);
+        expect(held).toEqual(['unchecked', 'verified', true]);
+        // Kim wrote in version 1 before her upgrade, which kept that key, and before she replaced it.
+        const later = await listOf(maya3, kim.entry([]));
+        const before = await lockedAgain(kim, maya3, [1, 2]);
+        const upgraded = await read(before, maya3, later, [maya3, kim3], [kimLink]);
+        expect(upgraded).toEqual(['verified', 'verified', true]);
+        const since = await read(before, maya3, later, [maya3, replaced], [kimLink, link]);
+        expect(since).toEqual(['retired-key', 'verified', true]);
+    });
+
+    test('isn’t anybody’s in version 1 under a key that never signed it', async () => {
+        const chain = await listOf(maya3, kim.entry([]));
+        const row = await lockedAgain(replaced, maya3, [1, 2]);
+        const reads = await read(row, maya3, chain, [maya3, replaced], [kimLink, link]);
+        expect(reads).toEqual(['bad-signature', 'verified', true]);
+    });
+
+    test('accuses nobody where the keys or the form can’t be told', async () => {
+        const chain = await listOf(maya3, kim3.entry([]));
+        const people = [maya3, kim3];
+        const row = await lockedAgain(kim3, maya3);
+        const gone = { served: null, links: null };
+        expect(await read(row, maya3, chain, people, [], gone)).toEqual([
+            'unchecked',
+            'verified',
+            true,
+        ]);
+        expect(await read(row, maya3, chain, [kim3])).toEqual(['verified', 'unchecked', true]);
+        const stranger = await lockedAgain(kim3, sam3);
+        const others = await verdictsOf(chain, people).rekeyed(stranger, key, 'nobody');
+        expect(others.rekeyer.integrity).toBe('unknown-signer');
+        // Nobody's name on it, or on the change.
+        for (const inVersions of [
+            [2, 2],
+            [1, 2],
+        ] as const) {
+            const one = await lockedAgain(inVersions[0] === 2 ? kim3 : kim, maya3, inVersions);
+            const nameless = { ...one, origin: { ...one.origin, signerId: null } } as RekeyedRecord;
+            const said = await read(nameless, maya3, chain, people);
+            expect(said).toEqual(['unknown-signer', 'unchecked', null]);
+        }
+        expect(await read(row, null, chain, people)).toEqual(['unchecked', 'unchecked', null]);
+        // A version nobody knows of the writer.
+        const odd = await lockedAgain(kim, maya3, [1, 2], { named: 9 });
+        expect(await read(odd, maya3, chain, people)).toEqual(['unchecked', 'verified', true]);
+        // One that names another version than the record it keeps is no change anybody signed.
+        const other = await lockedAgain(kim3, maya3, [2, 2], { named: 9 });
+        expect(await read(other, maya3, chain, people)).toEqual([
+            'unchecked',
+            'bad-signature',
+            null,
+        ]);
+        const newer = (signature: Uint8Array) =>
+            Uint8Array.from(signature, (byte, at) => (at === 1 ? 9 : byte));
+        const [rekeySignature, signature] = [row.rekeySignature!, row.origin.signature!].map(newer);
+        const conflict = {
+            pinned: {
+                keyVersion: 1,
+                encryptionPublicKey: sam.served.encryptionPublicKey,
+                signingPublicKey: sam.served.signingPublicKey,
+                mlDsaPublicKeyHash: (await servedKeyDigest(sam.served.mlDsaPublicKey))!,
+                trustedVia: null,
+            },
+        };
+        const later = [
+            { ...row, rekeySignature: rekeySignature! },
+            { ...row, origin: { ...row.origin, signature: signature! } },
+        ] as RekeyedRecord[];
+        for (const over of [{}, conflict])
+            for (const one of later)
+                expect(await read(one, maya3, chain, people, [], over)).toEqual([
+                    'newer-app',
+                    'newer-app',
+                    null,
+                ]);
+        const hers = await lockedAgain(maya3, kim3);
+        const hersLater = { ...hers, rekeySignature: newer(hers.rekeySignature!) };
+        const says = await read(hersLater, kim3, chain, people, [], conflict);
+        expect(says).toEqual(['newer-app', 'newer-app', null]);
+        // Known to be somebody else's by this person's own pin: that is said, and not of Maya.
+        const said = await read(row, maya3, chain, people, [], conflict);
+        expect(said).toEqual(['key-conflict', 'verified', true]);
+
+        // None of these is copied under a signature of one's own; what can be told is.
+        const judge = async (record: RekeyedRecord, over: Partial<Writers[number]> = {}) =>
+            judgeWith(verdictsOf(chain, people, [], over))({
+                statements: () => metadataStatements(RECORD, record.envelope),
+                signer: maya3.userId,
+                signature: null,
+                rekeyed: { record, nodeKey: key, rekeyer: maya3.userId },
+            });
+        expect(await judge(row)).toBe('ordinary');
+        await expect(judge(row, gone)).rejects.toThrow('couldn’t check who wrote this');
+        for (const one of later)
+            await expect(judge(one)).rejects.toThrow('couldn’t check who wrote this');
     });
 });
 

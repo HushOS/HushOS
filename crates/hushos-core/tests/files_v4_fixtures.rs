@@ -41,7 +41,12 @@ fn both_halves_of_both_languages_signatures_hold() {
             let (record, form, writer) = case(&web, at);
             let link = matches!(writer, RecordWriter::Link { .. });
             let by = s(at, "by");
-            let trusted = Some(TrustedWriter { current: keys(&web, &by), retired: vec![], seen: false });
+            let trusted = Some(TrustedWriter {
+                current: keys(&web, &by),
+                retired: vec![],
+                seen: false,
+                only_version2: vec![],
+            });
             let signature = Some(b(signed, "signature"));
             let listed = record_integrity(
                 record.clone(),

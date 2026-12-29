@@ -1698,7 +1698,7 @@ pub fn link_writer(value: &Value) -> Option<Value> {
                 word.clone(),
                 public(fixture).unwrap(),
                 shape::bytes(said, "signature").unwrap(),
-                Some(TrustedWriter { current, retired: vec![], seen: false }),
+                Some(TrustedWriter { current, retired: vec![], seen: false, only_version2: vec![] }),
             );
             if vouched.is_some() {
                 let is = |served: &str, key: &str| {
@@ -2024,6 +2024,7 @@ fn mixed_record(value: &Value) -> Option<Value> {
             current: keys(of.get("current")?)?,
             retired: of.get("retired")?.as_array()?.iter().map(keys).collect::<Option<_>>()?,
             seen: of.get("seen")?.as_bool()?,
+            only_version2: vec![],
         }))
     };
     let trust = match value.get("trust")? {

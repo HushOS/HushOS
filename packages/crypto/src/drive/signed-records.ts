@@ -1,3 +1,4 @@
+import { sameBytes } from '../primitives/canonical';
 import { CryptoError } from '../primitives/errors';
 import { copyOf } from '../primitives/keys';
 import {
@@ -178,12 +179,15 @@ export type WriterKeys = {
 };
 /*
  * The keys a reader trusts for one writer: the present ones and those they
- * replaced. `seen`: nobody compared words, as for TrustedSigner.
+ * replaced. `seen`: nobody compared words, as for TrustedSigner. `onlyVersion2`:
+ * as there, those of the Ed25519 keys that never signed version 1, under which a
+ * kept version 1 signature isn't valid.
  */
 export type TrustedWriter = {
     current: WriterKeys;
     retired: readonly WriterKeys[];
     seen?: boolean;
+    onlyVersion2?: readonly Uint8Array[];
 };
 
 export const writerKeysCopy = (keys: WriterKeys): WriterKeys => ({
@@ -196,6 +200,7 @@ const trustedCopy = (trusted: TrustedWriter | null): TrustedWriter | null =>
         ...trusted,
         current: writerKeysCopy(trusted.current),
         retired: trusted.retired.map(writerKeysCopy),
+        onlyVersion2: trusted.onlyVersion2?.map(copyOf),
     };
 
 /*
@@ -552,7 +557,7 @@ function versionPosition(version: VersionStatement) {
  * The kept record's verdict by a version 1 signature, tried as each of its
  * three forms under the one pair of keys the statement of the key change
  * names. It says nothing of a file's bytes, so it is none for a file in suite 4,
- * and no link ever signed in it.
+ * and no link ever signed in it, nor anybody under a key that came after it.
  */
 async function versionOneVerdict(
     kept: SignedRecord,
@@ -562,6 +567,9 @@ async function versionOneVerdict(
     const pair = keysOf(origin.writer, trusted);
     if (!pair) return 'unknown-signer';
     if (origin.writer.kind === 'link') return 'bad-signature';
+    const { signingPublicKey } = pair.keys;
+    if (trusted!.onlyVersion2?.some((never) => sameBytes(never, signingPublicKey)))
+        return 'bad-signature';
     if (kept.record === 'version' && kept.statement.contentSuite === SIGNED_CONTENT_SUITE)
         return 'bad-signature';
     try {
@@ -570,7 +578,7 @@ async function versionOneVerdict(
                 ? await metadataStatements(kept.statement, kept.envelope)
                 : await versionStatements(kept.statement, kept.envelope);
         const by = (message: Uint8Array) =>
-            verifyStatement(message, origin.signature, pair.keys.signingPublicKey);
+            verifyStatement(message, origin.signature, signingPublicKey);
         const written = await by(forms.ordinary);
         const saved = !written && (await by(forms.saved));
         const resealed = !written && !saved && (await by(forms.resealed));
