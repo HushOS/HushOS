@@ -560,6 +560,17 @@ describe('purging a dissolved family', () => {
         expect(await rows(s.driveObjectDeletions, undefined)).toBe(1);
     });
 
+    test('how long its folders kept their earlier versions goes with it, and nobody else’s does', async () => {
+        const [gone, other] = [await dissolvedFamily(), await dissolvedFamily()];
+        for (const { groupId } of [gone, other])
+            await db.insert(s.driveVersionSettings).values({ groupId, keep: '10 years' });
+        await dissolvedAgo(gone.groupId, DAYS + 1);
+        await dissolvedAgo(other.groupId, 1);
+        expect((await purge()).families).toBe(1);
+        const left = await db.select().from(s.driveVersionSettings);
+        expect(left.map((row) => row.groupId)).toEqual([other.groupId]);
+    });
+
     test('billing and refund records are kept, by the family’s id', async () => {
         const family = await dissolvedFamily();
         expect(

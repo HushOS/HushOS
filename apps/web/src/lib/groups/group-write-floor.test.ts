@@ -1,9 +1,13 @@
 import { checkClient, parseMinimums } from '@hushos/drive/protocol';
-import { GROUP_WRITE_HEADER, GROUP_WRITE_PROTOCOL } from '@hushos/groups/protocol';
+import {
+    GROUP_WRITE_HEADER,
+    GROUP_WRITE_HERE,
+    GROUP_WRITE_PROTOCOL,
+} from '@hushos/groups/protocol';
 import { describe, expect, test } from 'vitest';
 // The source, not the module: importing the handlers needs a whole server environment.
 import clientSource from '@/lib/platform/api-client.ts?raw';
-import { followsGroupWrites, groupWriteMinimums } from './group-write-floor';
+import { followsGroupWrites, groupWriteMinimums, tooOldToSayHere } from './group-write-floor';
 import { HUSHOS_VERSION } from '@/lib/platform/version';
 
 /*
@@ -72,4 +76,24 @@ describe('the family-change version floor', () => {
         // Drive's own minimum, when higher, is the floor here as well.
         expect(groupWriteMinimums(parseMinimums('web/999.1.0'), none).get('web')).toBe('999.1.0');
     });
+});
+
+test('too old to say “I’m here” is a tab with a number from before it, or an app below the floor, and never a request that names none', () => {
+    const minimums = parseMinimums('ios/1.18.0,android/1.18.0');
+    const tooOld = (client?: string, number?: number) =>
+        tooOldToSayHere(
+            new Headers({
+                ...(client ? { 'HushOS-Client': client } : {}),
+                ...(number === undefined ? {} : { [GROUP_WRITE_HEADER]: String(number) }),
+            }),
+            minimums,
+        );
+    expect(tooOld('web/1.18.0')).toBe(true);
+    expect(tooOld('web/99.0.0', GROUP_WRITE_HERE - 1)).toBe(true);
+    expect(tooOld('web/1.18.0', GROUP_WRITE_HERE)).toBe(false);
+    expect(tooOld('ios/1.17.9')).toBe(true);
+    expect(tooOld('android/1.17.9')).toBe(true);
+    expect(tooOld('ios/1.18.0')).toBe(false);
+    expect(tooOld()).toBe(false);
+    expect(tooOld(undefined, 1)).toBe(false);
 });

@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
     checkNextRoster,
     checkNextSuccession,
+    checkNextTakeover,
     type ServedIdentity,
     type StoredChain,
 } from '@hushos/crypto/group-trust';
@@ -15,11 +16,13 @@ import {
     areaGrantHolds,
     groupKeySealHolds,
     parseGroupSuccession,
+    parseGroupTakeover,
     parseSuccessionOrTakeover,
     parseRoster,
     rosterEntry,
     type Roster,
     type RosterMember,
+    type GroupKeySuccession,
     type SignedGroupStatement,
 } from '@hushos/crypto/groups';
 import { encodeLink, type ServedLink } from '@hushos/crypto/identity-v3';
@@ -57,6 +60,7 @@ import { WORKSPACE_DOCUMENT_BYTES, WORKSPACE_DOCUMENT_KINDS } from '@hushos/driv
 import { sendGroupInvitation } from '@hushos/emails/server';
 import { appEnv } from '@hushos/env/app';
 import { groupsEnv } from '@hushos/env/groups';
+import { identityV3 } from '@hushos/env/identity-v3';
 import { storageEnv } from '@hushos/env/storage';
 import type {
     AreaWire,
@@ -117,6 +121,14 @@ const invalid = (reason: string) => new GroupError('invalid', REFUSED, 400, { re
 const notMember = () => new GroupError('not-member', 'This group does not exist.', 404);
 const forbidden = (message = 'Only someone who manages the group can do that.') =>
     new GroupError('forbidden', message, 403);
+const paused = () => new GroupError('held', 'Another manager paused your changes for now.', 409);
+const takeoverNotDue = (readyAt: Date | null) =>
+    new GroupError(
+        'takeover-not-due',
+        readyAt ? 'The 30 days aren’t over yet.' : 'Ask to take over first, then wait 30 days.',
+        409,
+        { readyAt: readyAt?.toISOString() ?? null },
+    );
 const unavailable = () =>
     new GroupError('unavailable', 'Groups are temporarily unavailable. Please try again.', 503);
 
@@ -505,6 +517,12 @@ function sameKeys(a: RosterMember, b: RosterMember) {
 /* Checking a roster and a succession                                         */
 /* ------------------------------------------------------------------------- */
 
+/* An account's ML-DSA keys by digest, as acceptance looks a signer's up. */
+const mlDsaKeysOf = (identities: readonly IdentityRow[]) =>
+    Object.fromEntries(
+        identities.map((identity) => [sha(identity.mlDsaPublicKey), b64(identity.mlDsaPublicKey)]),
+    );
+
 type CheckedRoster = {
     roster: Roster;
     digest: string;
@@ -519,12 +537,15 @@ type CheckedRoster = {
  * changed entry moved back to an identity older than the one its entry named
  * before (decision Q6). An entry marked left with the keys the head names
  * needs no identity, so a deleted account's departure can always be marked.
+ * With `takeover`, the statement it comes with, the two are checked together:
+ * neither is taken alone.
  */
 async function checkRoster(
     group: GroupRow,
     chain: StoredChain,
     wire: SignedStatementWire,
     uploader: string,
+    takeover?: SignedGroupStatement,
 ): Promise<CheckedRoster> {
     const signed = signedOf(wire);
     let roster: Roster;
@@ -535,10 +556,8 @@ async function checkRoster(
     }
     if (roster.groupId !== group.id || roster.kind !== group.kind) throw invalid('roster-group');
     if (roster.signerUserId !== uploader) throw forbidden('A roster is uploaded by its signer.');
-    // No list may name a stand-in before the switch that starts them. Brief 2 of the stand-in (the
-    // server's part, docs/groups-design.md 3.7) puts that switch in this place.
-    if (standInOf(roster) !== null) throw invalid('stand-in');
     const previous = chain.roster;
+    checkStandInNamed(roster, previous);
     const changedKeys = roster.members.filter((entry) => {
         const before = rosterEntry(previous, entry.userId);
         return !before || !sameKeys(before, entry);
@@ -555,24 +574,18 @@ async function checkRoster(
         if (now && was && now.keyVersion < was.keyVersion) throw invalid('rollback');
     }
     const signerKeys = identities.get(uploader) ?? [];
+    const mlDsaKeys = mlDsaKeysOf(signerKeys);
+    const theirs = Object.fromEntries(
+        changedKeys.map((entry) => [
+            entry.userId,
+            (identities.get(entry.userId) ?? []).map(served),
+        ]),
+    );
     let next: StoredChain;
     try {
-        next = await checkNextRoster(
-            chain,
-            signed,
-            Object.fromEntries(
-                signerKeys.map((identity) => [
-                    sha(identity.mlDsaPublicKey),
-                    b64(identity.mlDsaPublicKey),
-                ]),
-            ),
-            Object.fromEntries(
-                changedKeys.map((entry) => [
-                    entry.userId,
-                    (identities.get(entry.userId) ?? []).map(served),
-                ]),
-            ),
-        );
+        next = takeover
+            ? await checkNextTakeover(chain, takeover, signed, mlDsaKeys, theirs)
+            : await checkNextRoster(chain, signed, mlDsaKeys, theirs);
     } catch {
         throw invalid('roster-chain');
     }
@@ -604,6 +617,19 @@ async function checkRoster(
         commitments: commitmentsOf(roster),
     } as groupsRepository.ParsedRoster;
     return { roster, digest: next.rosterDigest, next, parsed };
+}
+
+/*
+ * A list names a stand-in only once the switch is on (docs/groups-design.md 3.7). Off again, a family that
+ * has one goes on changing its list, and nobody else is named. There is room in one call for the seals of
+ * everybody who manages the family and the stand-in, or taking over could never be stored.
+ */
+function checkStandInNamed(roster: Roster, previous: Roster) {
+    const named = standInOf(roster);
+    if (named === null) return;
+    if (!identityV3.identity && named !== standInOf(previous)) throw invalid('stand-in');
+    const managers = roster.members.filter((entry) => activeWith(entry, 'members')).length;
+    if (managers >= MAX_SEALS_PER_CALL) throw invalid('stand-in-managers');
 }
 
 /*
@@ -640,16 +666,7 @@ async function checkSuccession(
     const signerKeys = (await groupsRepository.identitiesOf([uploader])).get(uploader) ?? [];
     let next: StoredChain;
     try {
-        next = await checkNextSuccession(
-            chain,
-            signed,
-            Object.fromEntries(
-                signerKeys.map((identity) => [
-                    sha(identity.mlDsaPublicKey),
-                    b64(identity.mlDsaPublicKey),
-                ]),
-            ),
-        );
+        next = await checkNextSuccession(chain, signed, mlDsaKeysOf(signerKeys));
     } catch {
         throw invalid('succession-chain');
     }
@@ -658,11 +675,20 @@ async function checkSuccession(
         (identity) => sha(identity.mlDsaPublicKey) === signerEntry?.mlDsaPublicKeyDigest,
     );
     if (!signerMlDsa) throw invalid('signer-key');
+    return { next, parsed: successionRow(signed, succession, signerMlDsa, signerMlDsa) };
+}
+
+/* A checked succession or take-over as it is stored: signed under `signer`'s key, the new one made by `maker`. */
+function successionRow(
+    signed: SignedGroupStatement,
+    succession: GroupKeySuccession,
+    signer: IdentityRow,
+    maker: IdentityRow,
+) {
     const newMlDsaPublicKey = Buffer.from(succession.newMlDsaPublicKey, 'base64url');
     const replaced = Buffer.from(succession.oldMlDsaPublicKey, 'base64url').length;
-    if (!mayMakeGroupKey(newMlDsaPublicKey.length, signerMlDsa, replaced))
-        throw invalid('group-key');
-    const parsed = {
+    if (!mayMakeGroupKey(newMlDsaPublicKey.length, maker, replaced)) throw invalid('group-key');
+    return {
         ...statementRow(signed),
         oldVersion: succession.oldVersion,
         newVersion: succession.newVersion,
@@ -671,9 +697,45 @@ async function checkSuccession(
         newEd25519PublicKey: Buffer.from(succession.newEd25519PublicKey, 'base64url'),
         newMlDsaPublicKey,
         signerUserId: succession.signerUserId,
-        signerMlDsaPublicKey: signerMlDsa.mlDsaPublicKey,
+        signerMlDsaPublicKey: signer.mlDsaPublicKey,
     } as groupsRepository.ParsedSuccession;
-    return { next, parsed };
+}
+
+/*
+ * A take-over checked as every device will check it (docs/groups-design.md 3.7): the statement and its list
+ * together. The size of the new family key goes by the keys the stand-in's entry names on that list, which
+ * may be newer than the ones both are signed with.
+ */
+async function checkTakeover(
+    group: GroupRow,
+    chain: StoredChain,
+    call: { takeover: SignedStatementWire; roster: SignedStatementWire },
+    uploader: string,
+) {
+    const signed = signedOf(call.takeover);
+    let takeover: GroupKeySuccession;
+    try {
+        takeover = parseGroupTakeover(signed.statement);
+    } catch {
+        throw invalid('takeover');
+    }
+    if (takeover.groupId !== group.id) throw invalid('takeover-group');
+    if (takeover.signerUserId !== uploader)
+        throw forbidden('A take-over is uploaded by its signer.');
+    const checked = await checkRoster(group, chain, call.roster, uploader, signed);
+    const own = (await groupsRepository.identitiesOf([uploader])).get(uploader) ?? [];
+    const before = rosterEntry(chain.roster, uploader);
+    const after = rosterEntry(checked.roster, uploader);
+    const signer = own.find(
+        (identity) => sha(identity.mlDsaPublicKey) === before?.mlDsaPublicKeyDigest,
+    );
+    const present = own.find((identity) => after && names(after, identity));
+    if (!signer || !present) throw invalid('signer-key');
+    return {
+        ...checked,
+        succession: successionRow(signed, takeover, signer, present),
+        identities: own,
+    };
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1024,6 +1086,10 @@ function chainAnswer(result: groupsRepository.ChainResult): Head & { replayed: b
                     targetEpoch: result.targetEpoch,
                 },
             );
+        case 'takeover-not-due':
+            throw takeoverNotDue(result.readyAt);
+        case 'held':
+            throw paused();
         case 'area-limit':
             throw new GroupError(
                 'area-limit',
@@ -1212,10 +1278,14 @@ async function writeChain(
  * places, and the repository only compares them (classifyResend): nothing
  * unchecked is ever handed to a write, whatever the revision is by then.
  */
-async function answerResend(
+async function answerResend(...resend: Parameters<typeof classifyResend>) {
+    return chainAnswer(await classifyResend(...resend));
+}
+async function classifyResend(
     groupId: string,
     uploader: string,
     call: { roster?: SignedStatementWire; succession?: SignedStatementWire },
+    { takeover = false }: { takeover?: boolean } = {},
 ) {
     let roster: { version: number; statement: Buffer } | undefined;
     let succession: { oldVersion: number; statement: Buffer } | undefined;
@@ -1226,19 +1296,19 @@ async function answerResend(
         }
         if (call.succession) {
             const statement = bytes(call.succession.statement, null, 'statement');
-            succession = { oldVersion: parseGroupSuccession(statement).oldVersion, statement };
+            const parse = takeover ? parseGroupTakeover : parseGroupSuccession;
+            succession = { oldVersion: parse(statement).oldVersion, statement };
         }
     } catch {
         throw invalid('statement');
     }
-    return chainAnswer(
-        await groupsRepository.classifyResend({
-            groupId,
-            uploaderUserId: uploader,
-            roster,
-            succession,
-        }),
-    );
+    return groupsRepository.classifyResend({
+        groupId,
+        uploaderUserId: uploader,
+        roster,
+        succession,
+        takeover,
+    });
 }
 
 /*
@@ -1338,9 +1408,10 @@ async function requireGrantsOwed(
 async function requireSealsCoverHolders(
     groupId: string,
     head: Roster,
-    seals: readonly groupsRepository.SealInput[],
+    seals: readonly Pick<groupsRepository.SealInput, 'groupKeyVersion' | 'holderUserId'>[],
     groupKeyVersion: number,
     admitted: string | null,
+    refusal: () => GroupError = () => invalid('succession-seals'),
 ) {
     const active = new Set(await groupsRepository.listActiveMemberIds(groupId, null, 100_000));
     if (admitted) active.add(admitted);
@@ -1353,7 +1424,7 @@ async function requireSealsCoverHolders(
         .map((seal) => seal.holderUserId)
         .sort();
     if (holders.length !== sealed.length || holders.some((holder, i) => holder !== sealed[i]))
-        throw invalid('succession-seals');
+        throw refusal();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1613,9 +1684,17 @@ export async function listGroups(userId: string) {
             state: group.state,
             rosterVersion: group.rosterVersion,
             groupKeyVersion: group.groupKeyVersion,
+            ...(group.state === 'active' && group.standInUserId && group.readyAt
+                ? takeoverView({ userId: group.standInUserId, readyAt: group.readyAt })
+                : {}),
         })),
     };
 }
+
+/* A stand-in taking over, as every member of the family sees it: left out while none runs. */
+const takeoverView = (running: { userId: string; readyAt: Date }) => ({
+    takeover: { userId: running.userId, readyAt: running.readyAt.toISOString() },
+});
 
 /* Route 3's `due`: `grants` for every active member, the rest for `members` holders only. */
 export type GroupDue = {
@@ -1644,6 +1723,8 @@ export async function getGroup(userId: string, groupId: string) {
         used: await groupsRepository.seatsUsed(groupId),
         limit: group.seatLimit ?? seatLimitDefault(),
     };
+    const running =
+        found.membership.state === 'active' ? await groupsRepository.takeoverOf(groupId) : null;
     let due: GroupDue | undefined;
     if (found.membership.state === 'active')
         due = { grants: await groupsRepository.fillableGrants(groupId, userId) };
@@ -1696,6 +1777,7 @@ export async function getGroup(userId: string, groupId: string) {
                 roles: member.roles,
             })),
         seats,
+        ...(running ? takeoverView(running) : {}),
         ...(due ? { due } : {}),
     };
 }
@@ -1767,18 +1849,33 @@ function withReplaced(
 }
 
 /*
+ * The ML-KEM key an entry names, when it isn't the account's present one. Every identity an account had is
+ * kept (moveIdentityOn), and a list never names another, so it is there as long as the account is. Whoever
+ * seals to it checks it against the entry's digest.
+ */
+function listedKem(entry: RosterMember, identities: readonly IdentityRow[]) {
+    const listed = identities.find((identity) => names(entry, identity));
+    return !listed || listed.current ? {} : { listedKemPublicKey: b64(listed.kemPublicKey) };
+}
+
+/*
  * Route 6: the identity and succession links (consent included) of every
  * entry on the head roster, those marked left among them, in user id order a
  * page of accounts at a time: what verdicts and seal openers need, which the
  * contacts routes serve only one at a time. A former member's records still
  * need their links to tell a retired key from a stranger's; an account that is
- * gone has no identity and no links (null and []).
+ * gone has no identity and no links (null and []). Where the head still names
+ * earlier keys of theirs, `listedKemPublicKey` is the ML-KEM key it names: what
+ * is sealed to them goes to that one until a list names their present keys.
  */
 export async function getIdentities(userId: string, groupId: string, after: string | null) {
     const found = await membershipOf(groupId, userId, 'active');
     const head = await groupsRepository.getRoster(groupId, found.group.rosterVersion);
     if (!head) throw unavailable();
-    const ids = [...new Set(parseRoster(head.statement).members.map((entry) => entry.userId))]
+    const entries = new Map(
+        parseRoster(head.statement).members.map((entry) => [entry.userId, entry]),
+    );
+    const ids = [...entries.keys()]
         .sort()
         .filter((memberId) => after === null || memberId > after.toLowerCase());
     const page = ids.slice(0, IDENTITY_PAGE);
@@ -1796,6 +1893,7 @@ export async function getIdentities(userId: string, groupId: string, after: stri
         out.push({
             userId: memberId,
             identity: current ? served(current) : null,
+            ...listedKem(entries.get(memberId)!, identities.get(memberId) ?? []),
             links: links
                 .filter((link) => until === null || link.replacedAt <= until)
                 .flatMap((link) => encodeLink(link).map((served) => withReplaced(served, link))),
@@ -1918,6 +2016,159 @@ export async function postSuccession(
             cache: storedRecord(next),
         }),
     );
+}
+
+/* ------------------------------------------------------------------------- */
+/* The stand-in taking over (docs/groups-design.md 3.7)                       */
+/* ------------------------------------------------------------------------- */
+
+/* Asking and taking over wait for the switch. Stopping doesn't: what began while it was on can be stopped. */
+function requireTakeovers() {
+    if (!identityV3.identity)
+        throw new GroupError('unsupported', 'This server does not offer this yet.', 409);
+}
+
+/* Route 31: the stand-in asks, and may take over 30 days later. */
+export async function askTakeover(userId: string, groupId: string) {
+    await membershipOf(groupId, userId, 'active');
+    requireTakeovers();
+    const result = await groupsRepository.askTakeover(groupId, userId);
+    switch (result.status) {
+        case 'running':
+            return { userId, readyAt: result.readyAt.toISOString() };
+        case 'wait':
+            throw new GroupError(
+                'takeover-wait',
+                'Somebody asked less than 30 days ago. Try again later.',
+                409,
+                { readyAt: result.readyAt.toISOString() },
+            );
+        case 'held':
+            throw paused();
+        case 'forbidden':
+            throw forbidden('Only the family’s stand-in can do that.');
+        case 'not-member':
+            throw notMember();
+        case 'unavailable':
+            throw unavailable();
+    }
+}
+
+/* Route 32: somebody who manages the family stops it, or the stand-in takes it back. */
+export async function stopTakeover(userId: string, groupId: string) {
+    await membershipOf(groupId, userId, 'active');
+    const result = await groupsRepository.stopTakeover(groupId, userId);
+    switch (result.status) {
+        case 'ok':
+            return { stopped: result.stopped };
+        case 'forbidden':
+            throw forbidden();
+        case 'not-member':
+            throw notMember();
+        case 'unavailable':
+            throw unavailable();
+    }
+}
+
+/*
+ * Route 33: the stand-in takes over. The statement and its list are checked together, the new family key's
+ * seals go to exactly those who manage the family on that list and are still in it, and all of it is stored
+ * in one step. Neither departures nor folder keys that somebody is owed hold it up, and it needs no plan.
+ */
+export async function finishTakeover(
+    userId: string,
+    groupId: string,
+    call: {
+        expectedRevision: number;
+        takeover: SignedStatementWire;
+        roster: SignedStatementWire;
+        seals: SealWire[];
+    },
+) {
+    const { group } = await membershipOf(groupId, userId, 'active');
+    requireTakeovers();
+    const { chain, revision } = await storedChain(group);
+    if (revision !== call.expectedRevision)
+        return answerResend(
+            groupId,
+            userId,
+            { roster: call.roster, succession: call.takeover },
+            { takeover: true },
+        );
+    const refused = await takeoverRefused(groupId, userId);
+    if (refused) {
+        // The same call, sent twice, may have landed since this one read the family.
+        const landed = await classifyResend(
+            groupId,
+            userId,
+            { roster: call.roster, succession: call.takeover },
+            { takeover: true },
+        );
+        if (landed.status === 'replayed') return chainAnswer(landed);
+        throw refused;
+    }
+    const budget = rosterBudget(groupId);
+    await budget.check();
+    const checked = await checkTakeover(group, chain, call, userId);
+    checkAreaRows(checked.roster, []);
+    const { groupKeyVersion } = checked.next;
+    if (call.seals.some((seal) => seal.groupKeyVersion !== groupKeyVersion))
+        throw invalid('seal-key-version');
+    // A manager who left since the stand-in's device read the family, or whose account is gone: it makes the
+    // call again. Asked before the seals are checked, which takes the keys an account has.
+    const covered = () =>
+        requireSealsCoverHolders(
+            groupId,
+            checked.roster,
+            call.seals,
+            groupKeyVersion,
+            null,
+            () => new GroupError('members-changed', REFUSED, 409, { reason: 'takeover-seals' }),
+        );
+    await covered();
+    const seals = await checkSeals(
+        groupId,
+        call.seals,
+        checked.roster,
+        groupKeyVersion,
+        rosterLookup(groupId, { roster: checked.roster, digest: checked.digest }),
+        userId,
+        checked.identities,
+    ).catch(async (error: unknown) => {
+        // An account that went just now took its keys with it: that is the answer then.
+        await covered();
+        throw error;
+    });
+    const result = await groupsRepository.appendChain({
+        groupId,
+        uploaderUserId: userId,
+        expectedRevision: call.expectedRevision,
+        route: { kind: 'takeover' },
+        roster: checked.parsed,
+        succession: checked.succession,
+        seals,
+        cache: storedRecord(checked.next),
+    });
+    if (result.status === 'ok') await budget.charge();
+    return chainAnswer(result);
+}
+
+/*
+ * Null once the caller's own runs and its 30 days are over, else what to answer. Asked again under the
+ * family's lock (appendChain).
+ */
+async function takeoverRefused(groupId: string, userId: string) {
+    const running = await groupsRepository.takeoverOf(groupId);
+    if (running?.userId !== userId) return takeoverNotDue(null);
+    return running.due ? null : takeoverNotDue(running.readyAt);
+}
+
+/*
+ * A request from an app too old to know a take-over (docs/groups-design.md 3.7). It counts as somebody who
+ * manages the family being here, once: their phone may ask by itself while nobody uses it.
+ */
+export async function endTakeoversByOldApp(userId: string) {
+    await groupsRepository.endTakeoversByOldApp(userId);
 }
 
 /*
@@ -2616,7 +2867,7 @@ export async function hold(userId: string, groupId: string, targetId: string) {
         case 'placed':
             return { heldUntil: result.expiresAt.toISOString() };
         case 'held':
-            throw new GroupError('held', 'Another manager paused your changes for now.', 409);
+            throw paused();
         case 'not-member':
             throw notMember();
         case 'forbidden':
@@ -2776,7 +3027,7 @@ export async function putPreviousRoot(
         case 'forbidden':
             throw forbidden();
         case 'held':
-            throw new GroupError('held', 'Another manager paused your changes for now.', 409);
+            throw paused();
         case 'area':
             throw invalid('area');
         case 'not-rotating':
@@ -2905,19 +3156,35 @@ export function groupsEnabled() {
     return groupsEnv.GROUPS_ENABLED;
 }
 
-/* The head statement's size and the group's area count, for the wrapper's per-group body cap. */
+/*
+ * The head statement's size and the group's area count, for the wrapper's per-group body cap. With
+ * `takeover`, also for the stand-in whose take-over is due; for anybody else it is refused here, before
+ * the body is read.
+ */
 export async function rosterBodyContext(
     userId: string,
     groupId: string,
+    { takeover = false }: { takeover?: boolean } = {},
 ): Promise<
     | { status: 'not-member' | 'not-holder' }
     | { status: 'ok'; headStatementBytes: number; areas: number }
 > {
-    const found = await groupsRepository.getGroupFor(groupId, userId);
+    let found = await groupsRepository.getGroupFor(groupId, userId);
     // A stranger or a former member: the wipe answer. Anyone else in the group is only refused.
     if (!found) return { status: 'not-member' };
-    if (found.membership.state !== 'active' || !found.membership.roles.includes('members'))
-        return { status: 'not-holder' };
+    if (found.membership.state !== 'active') return { status: 'not-holder' };
+    // Somebody who manages the family already, on this route, sends again what has landed.
+    if (!found.membership.roles.includes('members')) {
+        if (!takeover) return { status: 'not-holder' };
+        requireTakeovers();
+        const refused = await takeoverRefused(groupId, userId);
+        if (refused) {
+            // Theirs may have landed since they were read: they manage the family now.
+            const now = await groupsRepository.getGroupFor(groupId, userId);
+            if (!now?.membership.roles.includes('members')) throw refused;
+            found = now;
+        }
+    }
     const head = await groupsRepository.getRoster(groupId, found.group.rosterVersion);
     return {
         status: 'ok',

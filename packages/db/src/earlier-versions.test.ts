@@ -5,6 +5,7 @@ import {
     pastCount,
     pastSize,
     settingNow,
+    spaceKept,
     timeOf,
     type DrivePlan,
     type EarlierVersion,
@@ -197,6 +198,7 @@ describe('how long a drive keeps the monthly ones', () => {
         live: false,
         endedAt: null,
         space: null,
+        ended: [],
         goneAt: null,
         monthly: false,
         keep: '10 years',
@@ -220,5 +222,26 @@ describe('how long a drive keeps the monthly ones', () => {
         expect(gone(NOW - 30 * DAY, NOW - 300 * DAY).keep).toBe('30 days');
         // Seen gone long ago, a plan again since, and that one ended too.
         expect(gone(NOW - 300 * DAY, NOW - 30 * DAY + 1).keep).toBe('10 years');
+    });
+
+    const kept = (over: Partial<DrivePlan>) => spaceKept({ ...drive, ...over }, 10n);
+    test('the most space an ended plan gave, beside a new one for 30 days or until that gives any', () => {
+        const ended = [
+            { at: NOW - 30 * DAY - 1, space: 50n },
+            { at: NOW - 30 * DAY, space: 20n },
+        ];
+        expect(kept({ ended })).toBe(50n);
+        expect(kept({ ended, live: true, space: 10n })).toBe(20n);
+        // A family's, without its first payment.
+        expect(kept({ ended, live: true, space: null })).toBe(50n);
+    });
+    test('and nothing to go by where that isn’t known, or there is none', () => {
+        expect(kept({ known: false })).toBeNull();
+        expect(kept({ ended: [{ at: NOW - DAY, space: null }] })).toBeNull();
+        // It had a plan of which nothing is left to read.
+        expect(kept({ monthly: true })).toBeNull();
+        expect(kept({ goneAt: NOW - 400 * DAY })).toBeNull();
+        expect(spaceKept(drive, 0n)).toBeNull();
+        expect(kept({})).toBe(10n);
     });
 });

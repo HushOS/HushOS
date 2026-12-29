@@ -1,6 +1,6 @@
 # Version history
 
-Status: **decided, 22 December 2026** (section 12). Of section 11, steps 1 (#733, without 1b), 2 (#679) and 3 are built, and of step 4 the rule: sections 1 and 2 on the server, without the replica's 3 days, behind `DRIVE_KEEP_VERSIONS_ENABLED`, which is off. Nothing of section 3 is built, nor the setting's API or a screen, and the switch waits for them. Read against main at `0e23a1387`, PR #679 at `9f51854b3` (its branch on this Mac, ahead of what is pushed), `docs/editable-links-design.md` (PR #686) at `fe6f94981` and `docs/identity-v3-design.md` (PR #690) at `0991f6dee`.
+Status: **decided, 22 December 2026** (section 12). Of section 11, steps 1 (#733, without 1b), 2 (#679) and 3 are built, and of step 4 the rule, the space and the setting: sections 1 and 2 and most of 3 on the server, behind `DRIVE_KEEP_VERSIONS_ENABLED`, which is off. Not built: the mail before a plan's older versions go, and every screen. The switch waits for them. Read against main at `0e23a1387`, PR #679 at `9f51854b3` (its branch on this Mac, ahead of what is pushed), `docs/editable-links-design.md` (PR #686) at `fe6f94981` and `docs/identity-v3-design.md` (PR #690) at `0991f6dee`.
 
 The weakest parts, first:
 
@@ -66,7 +66,9 @@ Programs that save by themselves through the Mac app have no session, and each s
 
 1. Those written through a link that nobody has taken as theirs.
 2. Those that were the file for the shortest time, from when they became it (`ready_at`) to when they were replaced. The version before may be long gone, so the time between two that are left would say something else. So what is left is spread over the month, and a burst of saves loses to a version that stood for a week.
-3. Those of the last 24 hours only when nothing else is left, protected ones (below) after them, and the newest earlier version never.
+3. Those of the last 24 hours only when nothing else is left, and protected ones (below) after them.
+
+The newest earlier version goes for neither of these two. Only a drive that holds twice its space takes it (section 3), in this same order.
 
 ### When somebody else saves over it
 
@@ -100,7 +102,7 @@ Earlier versions of one file that is worked on all the time, with the setting at
 The last row is a mail archive or a virtual machine in a synced folder. One such file would fill a Plus drive. So:
 
 - **On a paid plan one file's earlier versions take at most a tenth of the drive's space, and at most 50 GB.** On Free there is no such limit, and age alone decides: a tenth of its space is little, and "every version of the last 30 days" is to hold there. Past that they go in the order of section 1. The newest earlier version always stays, however big, **and so does every protected one**: they stand over the limit, and only a drive that is itself too full takes them (section 3). A 12 GB file that an editor saves over twice keeps the owner's version, though its history is then 24 GB on Plus. On Plus the last row stops near 20 GB, $0.51, as long as one person saves it.
-- **A version that goes because of a limit leaves the replica after 3 days, not 30.** Otherwise the limit saves nothing on the replica: 720 GB of leftovers, $5 a month beside the $0.51. With 3 days it is 72 GB, $0.50. Three days are enough to notice a fault in the clearing, and everything else keeps its 30.
+- **A version that goes because of a limit, or to make room, leaves the replica after 3 days, not 30.** Unless another version of the file or a copy had the same bytes: then they keep the 30 of that one. With 30 the limit saves nothing on the replica: 720 GB of leftovers, $5 a month beside the $0.51. With 3 days it is 72 GB, $0.50. Three days are enough to notice a fault in the clearing, and everything else keeps its 30.
 
 Versions use the space of the plan, so nobody can store more than their plan holds, but for the week in section 3. A person with 20 busy documents adds 7 GB, or 23 cents a month with the leftovers. Large files saved often add far more; the limit is there for them. It is also why the setting isn't "until space runs out".
 
@@ -114,7 +116,10 @@ Rows: I estimate 0.7 KB a version in Postgres, and about 1 KB after the identity
 - **The database asks for a reason.** A trigger refuses to have a marked earlier version deleted by a statement that doesn't say why. For its age it refuses one that was replaced less than 30 days ago or is guarded, whatever the statement says. So a server from before the rule fails at such a file and loses nothing.
 - **In doubt it stays:** a version whose writer isn't known is somebody else's. One that waits for a manager's device is left out of every clean-up. A drive whose owner or plan isn't known isn't judged by month or size. That is a family that never had a plan, and one that has a plan billing can't read. Nor are its members' own files then, whatever they were granted themselves.
 - **How long the monthly ones stay** is one row for each drive or family (`drive_version_settings`), a year without one. A shorter time counts a day after it was chosen, a longer one at once. Once a plan ends, what it said holds for 30 more days, from its end or from when the worker first saw that, whichever is later. A family's plan ends on one date for its folders and for its members' own files, taken from the plans it had: billing empties its storage row as a plan ends. A server without billing is as on a paid plan.
-- **Known limits.** The worker looks at drives with monthly versions from the lowest id in every run, about 0.5 ms each: it has to go on where the last run stopped before there are 100,000 of them. And of a file from an "add files" link that was taken in before files said so themselves, every emptied row stays, not one.
+- **Who chooses, and when.** The owner of a drive, or any manager of a family for all of its folders, asked again under the drive's lock. Every member sees what is chosen and what counts (`version-time`). Without a plan nothing can be chosen, since nothing would come of it; what was chosen stays and counts again with the next plan.
+- **Every drive has its turn.** The worker looks at drives with monthly versions about 0.5 ms each, and a run goes on after the last drive the one before got to (`drive_rounds`).
+- **Known limit.** "Remove earlier versions" goes by the time a version was replaced, in milliseconds. A save in the very millisecond of the last one that was counted, or after the server's clock was set back, may lose the version it replaced with them, as if it had come before the question.
+- **Known limit.** Of a file from an "add files" link that was taken in before files said so themselves, every emptied row stays, not one.
 - **What an operator granted** is a plan for as long as it runs. What invitations brought is not.
 - **Every save, copy and restore names its key** (`key_id`). While the switch is on, an app that doesn't is told to update. Only a file taken in from an "add files" link is still made without: its one version is named by the next key change, and the next save over it names its own.
 
@@ -124,9 +129,10 @@ Versions count towards the space of the drive they are in: the person's own, or 
 
 **Earlier versions only ever use space nothing else needs.**
 
-- `used` is split in two: **live** (what files are now, the Trash included) and **earlier versions**. A new counter, `history_bytes`, changes in the same transactions as `used_bytes`.
+- `used_bytes` is split in two: **live** (what files are now, the Trash and what waits from "add files" links included) and **earlier versions**, which are the rest. A counter, `present_bytes`, is what files are now. A trigger on the file's row keeps it, so a server from before it can't make it wrong. A drive that hasn't been counted yet is checked as before, by everything in it.
 - **An upload is checked against live space only.** It never fails because of old versions, and waits for them to be cleared only at twice the plan's size (below). It isn't credited with the bytes it will replace: until it lands there are two copies, as now. A credit would have to be held by one upload at a time, since several can be open against one file and each may end up beside it as a second file. All it would buy is swapping a big file in a drive that files alone fill.
-- **Room is made afterwards**, by the worker, whenever used is over the allowance: the versions replaced longest ago go first.
+- **Room is made afterwards**, by the worker, within a minute or so and only once an upload was let in over the allowance: the versions replaced longest ago go first, across the whole drive or pool. Room is owed by the drive or the pool (`drive_room`), never by whoever uploaded: they may leave or delete their account the same minute. It clears about 1,000 versions a minute, each of another file, and more where they are of the same.
+- **Only versions a file keeps by this rule go.** One from before the file kept more has its 30 days.
 - **An upload through a link makes no room.** For it, earlier versions count, and it is told there is no more room. Otherwise a stranger could upload an owner's history away.
 - **A restore moves bytes from earlier versions to live, and the replaced ones the other way,** in one transaction. If that makes live space grow, it takes the same check as an upload, under the same lock: live, plus what uploads under way have reserved, plus the growth. Past the allowance it is refused with "Not enough room", and if live space doesn't grow, never, in an account over its allowance too. A file replaced by a small one, the room then filled, and the big one wanted back is the case that meets it. The old version stays where it is and can still be opened and downloaded. The same in a family's pool.
 
@@ -138,25 +144,32 @@ Versions count towards the space of the drive they are in: the person's own, or 
 | One that had been the file for a day or more when it was replaced | 7 days                        |
 | The newest earlier version of a file                              | 7 days                        |
 
-The first two are `guard_until`; the last is asked when making room.
+The first two are `guard_until`; the last is asked when making room. The database asks all three again as a version is deleted (`file_versions_retained`).
 
 This is the part that matters in an attack. If a program encrypts 150 GB of a 200 GB drive, the new files need the room of the old ones. Making room by deleting the oldest would delete the only good copies. With this, the uploads go through **and** the good versions stay for a week, over the plan's size, on us, however many times it rewrites them.
 
 - **What it costs us:** for ransomware in a full Plus drive, 200 GB for 7 days, $1.20, once.
 - **The worst case is a second plan's worth for as long as somebody keeps at it.** Two accounts replacing each other's files all month: 200 GB more on Plus, $5 a month, and whatever they shed stays on the replica for 30 days (section 2).
-- **It is bounded, and there the promise ends.** The worker clears after the fact and may be behind, so clearing alone is no limit. Under the drive's lock an upload is refused once everything stored and everything reserved, itself included, would pass twice the allowance: "Making room. Try again in a few minutes." The apps try it again by themselves, as they do for a busy drive. This is the one time earlier versions hold up an upload, and it passes by itself, because past one plan's worth over the allowance protected versions go too, in the order of section 1: the ones that had been there for months go last, and those a link replaced don't go. "30 days when somebody else saves over it" is therefore true in every drive that isn't a whole plan over its size, and the security page has to say it so.
+- **It is bounded, and there the promise ends.** The worker clears after the fact and may be behind, so clearing alone is no limit. Under the drive's lock an upload has to wait once everything stored and everything reserved, itself included, would pass twice the allowance: "Making room. Try again in a few minutes." The apps try it again by themselves, as they do for a busy drive. This is the one time earlier versions hold up an upload, and it passes by itself: for an upload that waits, whatever making room never takes goes too, in the order of section 1, a file's newest earlier version among it. Only what a link replaced stays, for as long as it is protected. The row of who owes room says the largest upload that waits, and only until the worker has looked once or as much came in. The worker reads it anew before each file. Whoever still waits asks again within minutes. So no protected version goes for an upload that is in already, or that nobody wants any more. A move is held to twice the allowance with all that it reserves.
+- **What was there before an attack is safe up to a second plan's worth.** Such an upload has to fit beside the live files in the first plan's worth, or it is refused and nothing goes. So protected versions only go where earlier versions alone are more than the whole plan. The files as they were before never are: they fitted in it. They could only go for protected versions that stood even longer, as when every file was also saved by somebody else that month. Then those that were the file for the shortest time go first, whether they are the newest or not. In a pool, each part is counted up to a whole GB, so it is up to that much less for each.
+- "30 days when somebody else saves over it" is therefore true in every drive that isn't a whole plan over its size, and the security page has to say it so.
 - **After the week** a full drive does lose its own overwritten versions. The person has seven days to notice. With room to spare they stay as section 1 says.
 
 What still refuses an upload: files and Trash alone fill the plan. The "Not enough room" dialog then offers the Trash. "Remove earlier versions" leaves it, because it would no longer help.
 
-In a family pool each part's live bytes are rounded up to a whole GB before they are compared, as today, so a refusal says no more about another member. Room is made across the whole pool, longest ago first.
+In a family pool each part's live bytes are rounded up to a whole GB before they are compared, as today, so a refusal says no more about another member. Room is made across the whole pool, longest ago first, until its parts, counted so, fit.
 
-When a paid plan ends, versions past 30 days go 30 days later, not at once. Nothing is removed for space then: that happens only after an upload, and an account over its allowance can't upload.
+**When a paid plan ends,** versions past 30 days go 30 days later, not at once. For space, the plan that ended goes on counting with all it gave: the person can upload again as far as the free space goes, checked against live files alone, and nothing goes to make room until the drive holds more than it did on the plan. Beside a new plan the old one counts for 30 days, and before that one's first payment is in, for as long as it takes. Where the old space can't be told, nothing goes for space, and uploads are checked by everything in the drive.
+
+- **What an ended plan costs us at most** is its space until its older versions go: today without an end, and 30 days and however long the mail about it waits once that is built. A full Plus drive is $5 a month.
+- **A family's plan that ends** leaves its folders with no space at all, so nothing is uploaded and nothing goes. A member's own files, theirs again, go by the family's size as their old space. Those of a member who left, or was removed, go by what the plan gave on that day, or as it ended if that was before. It is written to their own drive as they go (`family_until`, `family_space`), so it stands whatever the family pays for later, while they wait to be let in again, and once the family is deleted for good. After more than one family the larger counts. For whoever left before this was written down it isn't known, and nothing goes there.
+
+**A counter that is wrong** must not delete a version or refuse an upload. Before a run deletes anything, the counters of all the drives concerned are held against their rows. Where they differ nothing goes, an error is logged, and the drive is counted again under its lock, which whatever changes a counter holds as well. The next run goes by that. An upload that would be refused has the drives counted again first, at most once an hour for each.
 
 **The control**, in Account → Storage:
 
 - "Keep earlier versions for: 30 days, 1 year, 10 years". Free shows "30 days", with no choice.
-- "Earlier versions, 12 GB. They make room by themselves when you need it." and **Delete earlier versions**, which asks once, with the size, and deletes all of them.
+- "Earlier versions, 12 GB. They make room by themselves when you need it." and **Delete earlier versions**, which asks once, with the size, and deletes all of them. All of those it asked about: the storage answer says when the last of them was replaced (`removableUpTo`), the app sends that back (`upTo`), and what somebody saves over in the meantime stays. A server's clock instead would take a save that was under way with it. Released apps send nothing, and there everything goes, as now.
 - Choosing a shorter time asks with the number and size that go.
 - A file at one of its limits says so in its list: "This file is large or saved often, so fewer versions are kept."
 

@@ -1,5 +1,15 @@
-import { isProductVersion, compareVersions } from '@hushos/drive/protocol';
-import { GROUP_WRITE_PROTOCOL } from '@hushos/groups/protocol';
+import {
+    CLIENT_HEADER,
+    compareVersions,
+    isProductVersion,
+    meetsMinimum,
+    parseClientHeader,
+} from '@hushos/drive/protocol';
+import {
+    GROUP_WRITE_HEADER,
+    GROUP_WRITE_HERE,
+    GROUP_WRITE_PROTOCOL,
+} from '@hushos/groups/protocol';
 
 /*
  * The client floor on family-changing routes (docs/optional-verification.md
@@ -66,4 +76,18 @@ export function followsGroupWrites(
 ) {
     if (client !== 'web') return true;
     return (groupWriteNumber(header) ?? 0) >= minimum;
+}
+
+/*
+ * Whether a request comes from an app too old to say "I'm here" while a family's stand-in takes over
+ * (docs/groups-design.md 3.7): one below its lowest version (`minimums`, the family-changing routes'), or a
+ * web tab whose family-write number is from before that call. A request that names no app isn't one: every
+ * app sends its name, so it says nothing about who is there.
+ */
+export function tooOldToSayHere(headers: Headers, minimums: ReadonlyMap<string, string>) {
+    const client = parseClientHeader(headers.get(CLIENT_HEADER));
+    if (!client) return false;
+    const minimum = minimums.get(client.name);
+    if (minimum !== undefined && !meetsMinimum(client, minimum)) return true;
+    return !followsGroupWrites(client.name, headers.get(GROUP_WRITE_HEADER), GROUP_WRITE_HERE);
 }

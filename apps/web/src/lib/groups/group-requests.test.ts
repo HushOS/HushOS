@@ -73,7 +73,7 @@ function setup(overrides: Partial<GroupRequestDeps> = {}) {
             seen.handled.push({ path: new URL(req.url).pathname, bytes });
             return Response.json({ ok: true }, { headers: { 'Cache-Control': 'max-age=600' } });
         },
-        log: { set: () => undefined, error: () => void (seen.errors += 1) },
+        log: () => ({ set: () => undefined, error: () => void (seen.errors += 1) }),
         describeFailure: () => ({}),
         ...overrides,
     };
@@ -156,6 +156,46 @@ describe('roster routes', () => {
         );
         expect(malformed.status).toBe(404);
         expect(asked).toBe(false);
+    });
+
+    test('taking over is asked about as such, no other route is, and a refusal keeps what it says', async () => {
+        const asked: [string, boolean][] = [];
+        const limit = rosterBodyLimit(10_000, 2, 'none');
+        const { handle, seen } = setup({
+            rosterContext: async (_, group, { takeover }) => {
+                asked.push([group, takeover]);
+                return { status: 'ok', headStatementBytes: 10_000, areas: 2 };
+            },
+        });
+        const path = `groups/${GROUP}/takeover/finish`;
+        const post = (to: string, size: number) => handle(request('POST', to, streamed(size).body));
+        expect((await post(path, limit)).status).toBe(200);
+        expect((await post(path, limit + 1)).status).toBe(413);
+        await post(`groups/${GROUP}/rosters`, 1);
+        await post(`groups/${GROUP}/leave`, 1);
+        expect(asked).toEqual([
+            [GROUP, true],
+            [GROUP, true],
+            [GROUP, false],
+        ]);
+        expect(seen.handled).toHaveLength(3);
+
+        const readyAt = '2027-01-28T10:00:00.000Z';
+        const early = setup({
+            rosterContext: async () => {
+                throw Object.assign(new Error('Not yet.'), {
+                    status: 409,
+                    code: 'takeover-not-due',
+                    data: { readyAt },
+                });
+            },
+        });
+        const { body, state } = streamed();
+        const refused = await early.handle(request('POST', path, body));
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'takeover-not-due', data: { readyAt } });
+        expect(state.pulled).toBeLessThanOrEqual(CHUNK);
+        expect(early.seen.handled).toEqual([]);
     });
 
     test("the cap follows the group's head: exactly the cap passes, one byte more is 413", async () => {
@@ -384,6 +424,32 @@ describe('answers', () => {
         const response = await handle(request('GET', 'groups'));
         expect(response.headers.get('Cache-Control')).toBe('private, no-store');
         expect(response.headers.get('Vary')).toBe('Cookie');
+    });
+
+    test('two requests at once each write to their own log', async () => {
+        const logs: Record<string, unknown>[] = [];
+        const waiting: (() => void)[] = [];
+        const { handle } = setup({
+            log: () => {
+                const own: Record<string, unknown> = {};
+                logs.push(own);
+                return {
+                    set: ({ group }) => void Object.assign(own, group),
+                    error: () => undefined,
+                };
+            },
+            handle: async (req) => {
+                await new Promise<void>((resolve) => waiting.push(resolve));
+                return new Response(null, { status: req.method === 'GET' ? 200 : 409 });
+            },
+        });
+        const read = handle(request('GET', `groups/${GROUP}`));
+        await vi.waitFor(() => expect(waiting).toHaveLength(1));
+        const write = handle(request('POST', `groups/${GROUP}/rosters`, streamed(2).body));
+        await vi.waitFor(() => expect(waiting).toHaveLength(2));
+        for (const resolve of waiting) resolve();
+        await Promise.all([read, write]);
+        expect(logs.map((own) => own.outcome)).toEqual(['success', 'rejected']);
     });
 
     test('an unexpected failure is 503 and logged, never its message', async () => {

@@ -95,7 +95,7 @@ async function familyOf(tx: Tx, workspaceId: string) {
  * this package's own tests store; refusing or ending nothing then is the
  * cautious answer either way.
  */
-function rosterOf(statement: Buffer) {
+export function rosterOf(statement: Buffer) {
     try {
         return parseRoster(new Uint8Array(statement));
     } catch {
