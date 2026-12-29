@@ -5,13 +5,7 @@ import { db } from './client';
 import type { Tx } from './drive';
 import { namedStandIn, rosterOf } from './family-shares';
 import { groupTakeovers, users } from './schema';
-import {
-    FINAL_NOTICE_HOURS,
-    LAST_REMINDER,
-    oweAsked,
-    oweNamed,
-    oweStopped,
-} from './takeover-notices';
+import { oweAsked, oweNamed, oweStopped, readyFrom, takeoverReadyAt } from './takeover-notices';
 
 /*
  * The row of a family's stand-in taking over (docs/groups-design.md 3.7). Everything here that writes runs
@@ -24,14 +18,6 @@ import {
 const TAKEOVER_HOURS = 30 * 24;
 /* How long a row that only says that an old app ended the last one is kept. */
 const OLD_APP_ENDED_DAYS = 365;
-
-/*
- * From when the stand-in can take over: `ready_at`, once the last reminder is written. Until then never sooner
- * than it would leave the managers, if it were written now: a worker that didn't run for days still owes it.
- * Not now(), the transaction's start: the family's lock may have been waited for since.
- */
-const readyFrom = sql`case when ${groupTakeovers.reminded} >= ${LAST_REMINDER} then ${groupTakeovers.readyAt} else greatest(${groupTakeovers.readyAt}, statement_timestamp() + make_interval(hours => ${FINAL_NOTICE_HOURS})) end`;
-export const takeoverReadyAt = sql<Date>`${readyFrom}`.mapWith(groupTakeovers.readyAt);
 
 /* The take-over that runs in a family, and whether it can be finished now. Null when none does. */
 export async function runningTakeover(tx: Tx | typeof db, groupId: string) {

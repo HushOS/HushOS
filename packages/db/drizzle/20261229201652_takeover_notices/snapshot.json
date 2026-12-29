@@ -2,7 +2,7 @@
     "type": "diff",
     "version": "10",
     "dialect": "postgres",
-    "id": "9c9eb8e0-ea58-4eb9-9565-9b22f29971d0",
+    "id": "e57f4093-d602-4d8b-b39a-a39030e0b03f",
     "prevIds": ["76b3b919-0195-420b-b2cc-e2b8fced1528"],
     "footprints": [
         {
@@ -373,6 +373,22 @@
             "row": {
                 "schema": "public",
                 "table": "group_takeover_notices",
+                "name": "outcome",
+                "type": "text",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_takeover_notices",
                 "name": "created_at",
                 "type": "timestamp with time zone",
                 "typeSchema": null,
@@ -587,7 +603,7 @@
                 "schema": "public",
                 "table": "group_takeover_notices",
                 "name": "group_takeover_notices_valid",
-                "value": "\"kind\" in ('named', 'asked', 'soon', 'stopped', 'ready', 'done') and \"channel\" in ('push', 'mail') and (\"kind\" = 'named') = (\"began_at\" is null) and (\"event_id\" is null or \"channel\" = 'push')",
+                "value": "\"kind\" in ('named', 'asked', 'soon', 'stopped', 'ready', 'done') and \"channel\" in ('push', 'mail') and (\"kind\" = 'named') = (\"began_at\" is null) and (\"event_id\" is null or \"channel\" = 'push') and (\"outcome\" is null or (\"channel\" = 'mail' and \"outcome\" in ('failed', 'sent')))",
                 "entityType": "checks"
             }
         },
@@ -597,7 +613,7 @@
                 "schema": "public",
                 "table": "group_takeovers",
                 "name": "group_takeovers_reminded_valid",
-                "value": "\"reminded\" between 0 and 3",
+                "value": "\"reminded\" between 0 and 4",
                 "entityType": "checks"
             }
         },

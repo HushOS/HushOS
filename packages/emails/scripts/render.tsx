@@ -309,6 +309,7 @@ const takeoverNeeds: Record<FamilyTakeoverKind, string[]> = {
     soon: [...always, T.standInName, T.standInEmail, T.when, T.day],
     done: [...always, T.standInName, T.standInEmail],
     'asked-self': [...always, T.when],
+    'soon-self': [...always, T.when, T.day],
     ready: always,
     'done-self': always,
 };

@@ -9,6 +9,7 @@ import {
 } from '@hushos/db';
 import { db } from '../../db/src/client';
 import {
+    groupHolds,
     groupTakeoverNotices,
     groupTakeovers,
     groups as families,
@@ -26,7 +27,6 @@ import {
     naming,
     refusal,
     row,
-    runs,
     stop,
     takingOver,
     walker,
@@ -66,11 +66,15 @@ async function wholeFamily() {
 const clear = (fam: Family) =>
     db.delete(groupTakeoverNotices).where(eq(groupTakeoverNotices.groupId, fam.groupId));
 
-/* One run of the worker, and whom it told what: `<who>: <kind>`, for a mail `<who>: mail <kind>`. */
-async function told(people: Record<string, Member>, { mail = true } = {}) {
+/*
+ * One run of the worker, and whom it told what: `<who>: <kind>`, for a mail `<who>: mail <kind>`. What a run finds
+ * after its mails goes with the next, so that comes first here too. `dead`: whose mailbox takes nothing.
+ */
+async function told(people: Record<string, Member>, { mail = true, dead = [] as Member[] } = {}) {
     const name = (find: (who: Member) => boolean) =>
         Object.entries(people).find(([, who]) => find(who))?.[0] ?? 'somebody else';
     const said: string[] = [];
+    await notices.passTakeovers();
     if (mail) await notices.remindTakeovers();
     const pushes = await notices.sendTakeoverPushes(async (event) => {
         const [stored] = await db
@@ -81,19 +85,22 @@ async function told(people: Record<string, Member>, { mail = true } = {}) {
     });
     const mails = mail
         ? await notices.sendTakeoverMails(async (notice) => {
+              if (dead.some((who) => who.email === notice.email)) throw new Error('no mailbox');
               said.push(
                   `${name((who) => who.email === notice.email)}: mail ${notice.kind} as ${notice.as}`,
               );
           })
         : { failure: undefined };
-    expect([pushes.failure, mails.failure]).toEqual([undefined, undefined]);
+    expect(pushes.failure).toBeUndefined();
+    if (!dead.length) expect(mails.failure).toBeUndefined();
+    expect((await notices.passTakeovers()).failure).toBeUndefined();
     return said.sort();
 }
 const owed = () => db.select().from(groupTakeoverNotices);
 /* The time for which a row a worker had is left alone is over. */
 const later = () =>
     db.update(groupTakeoverNotices).set({ retryAfter: sql`now() - interval '1 second'` });
-/* The 30 days end `seconds` from now, and no reminder was written. */
+/* The 30 days end `seconds` from now, and the reminders have come as far as `reminded`: not at all. */
 const unreminded = async (fam: Family, seconds: number, reminded = 0) => {
     await endsIn(fam, seconds);
     await db
@@ -170,7 +177,7 @@ describe('who is told', () => {
             [7 * DAY + 60, []],
             [7 * DAY - 60, reminder],
             [DAY + 60, []],
-            [DAY - 60, reminder],
+            [DAY - 60, [...reminder, 'sam: mail soon as stand-in']],
             [60, []],
             [-60, ['sam: mail ready as stand-in', 'sam: takeover-ready']],
             [-DAY, []],
@@ -181,7 +188,7 @@ describe('who is told', () => {
             expect([seconds, await told(people)]).toEqual([seconds, says]);
             expect([seconds, await told(people)]).toEqual([seconds, []]);
         }
-        expect((await row(fam))!.reminded).toBe(3);
+        expect((await row(fam))!.reminded).toBe(4);
     });
 
     test('that a manager stopped it: the stand-in and that manager, and no other', async () => {
@@ -412,10 +419,11 @@ describe('nobody takes over before the last reminder', () => {
             'maya: takeover-soon',
             'rita: mail soon as manager',
             'rita: takeover-soon',
+            'sam: mail soon as stand-in',
         ]);
         expect((await refusal(finish(fam, sam, call))).code).toBe('takeover-not-due');
         const { readyAt, reminded } = (await row(fam))!;
-        expect(reminded).toBe(2);
+        expect(reminded).toBe(3);
         expect((readyAt.getTime() - Date.now()) / 1000 / HOUR).toBeCloseTo(23, 1);
         await db.update(groupTakeovers).set({ readyAt: sql`now() - interval '1 second'` });
         expect(await finish(fam, sam, call)).toMatchObject({ groupKeyVersion: 2 });
@@ -449,23 +457,173 @@ describe('nobody takes over before the last reminder', () => {
         expect((await row(fam))!.reminded).toBe(0);
     });
 
-    test('the reminder and the finishing at once: whichever has the family first, it isn’t finished without a day', async () => {
-        for (const reminderFirst of [true, false]) {
+    test('the last reminder being out and the finishing at once: it isn’t finished without a day', async () => {
+        for (const outFirst of [true, false]) {
             const { fam, ...people } = await wholeFamily();
             const { maya, rita, sam } = people;
             await ask(fam, sam);
             const call = await takingOver(fam, sam, { holders: [maya, rita, sam] });
             await unreminded(fam, -1, 1);
-            const remind = () => notices.remindTakeovers();
+            await notices.remindTakeovers();
+            await notices.sendTakeoverMails(async () => {});
+            const out = () => notices.passTakeovers();
             const finishing = () => finish(fam, sam, call);
-            const [one, two] = await (reminderFirst
-                ? atOnce(fam, remind, finishing)
-                : atOnce(fam, finishing, remind));
-            expect(reminderFirst ? two : one).toBe('takeover-not-due');
-            expect(reminderFirst ? one : two).toMatchObject({ reminded: 1, failure: undefined });
-            expect(await runs(fam)).toBe(true);
+            const [one, two] = await (outFirst
+                ? atOnce(fam, out, finishing)
+                : atOnce(fam, finishing, out));
+            expect(outFirst ? two : one).toBe('takeover-not-due');
+            expect(outFirst ? one : two).toMatchObject({ out: 1, failure: undefined });
+            expect((await row(fam))!.readyAt.getTime()).toBeGreaterThan(
+                Date.now() + 22 * HOUR * 1000,
+            );
             await db.delete(groupTakeovers);
         }
+    });
+
+    /* The last reminder is written, and none of its mails was tried. */
+    const lastWritten = async (fam: Family, sam: Member) => {
+        await ask(fam, sam);
+        await clear(fam);
+        await unreminded(fam, DAY - 60, 1);
+        await notices.remindTakeovers();
+        expect((await row(fam))!.reminded).toBe(2);
+    };
+
+    test('a provider that takes nothing all the while: refused, and allowed 23 hours after the first mail got through', async () => {
+        const { fam, ...people } = await wholeFamily();
+        const { maya, rita, sam } = people;
+        await lastWritten(fam, sam);
+        const call = await takingOver(fam, sam, { holders: [maya, rita, sam] });
+        const all = [maya, rita, sam];
+        for (const seconds of [HOUR, -DAY, -5 * DAY]) {
+            await unreminded(fam, seconds, 2);
+            await later();
+            await told(people, { dead: all });
+            expect((await row(fam))!.reminded).toBe(2);
+            expect((await refusal(finish(fam, sam, call))).code).toBe('takeover-not-due');
+        }
+        // Told once a day to whoever runs the server.
+        expect(await notices.takeoversWithoutMail()).toBe(1);
+        await later();
+        expect(await told(people, { dead: [maya, sam] })).toEqual(['rita: mail soon as manager']);
+        const { readyAt, reminded } = (await row(fam))!;
+        expect(reminded).toBe(3);
+        expect((readyAt.getTime() - Date.now()) / 1000 / HOUR).toBeCloseTo(23, 1);
+        expect((await refusal(finish(fam, sam, call))).code).toBe('takeover-not-due');
+        // Those that failed are still tried, and the time stays.
+        await later();
+        expect(await told(people)).toEqual([
+            'maya: mail soon as manager',
+            'sam: mail soon as stand-in',
+        ]);
+        expect((await row(fam))!.readyAt).toEqual(readyAt);
+        expect(await owed()).toEqual([]);
+        await db.update(groupTakeovers).set({ readyAt: sql`now() - interval '1 second'` });
+        expect(await finish(fam, sam, call)).toMatchObject({ groupKeyVersion: 2 });
+    });
+
+    test('an only manager whose mailbox is gone keeps nobody out, once the stand-in’s own mail is taken', async () => {
+        const { fam, maya, sam } = await walker();
+        await lastWritten(fam, sam);
+        const call = await takingOver(fam, sam);
+        // Both refused: nothing shows that mail goes out at all.
+        await told({ maya, sam }, { dead: [maya, sam] });
+        expect((await row(fam))!.reminded).toBe(2);
+        await later();
+        expect(await told({ maya, sam }, { dead: [maya] })).toEqual(['sam: mail soon as stand-in']);
+        expect((await row(fam))!.reminded).toBe(3);
+        await endsIn(fam, -1);
+        expect(await finish(fam, sam, call)).toMatchObject({ groupKeyVersion: 2 });
+    });
+
+    test('one mail taken isn’t enough while another wasn’t tried, and it goes once', async () => {
+        const { fam, sam } = await wholeFamily();
+        await lastWritten(fam, sam);
+        const mailed: string[] = [];
+        for (const [most, reminded] of [
+            [1, 2],
+            [1, 2],
+            [10, 3],
+        ] as const) {
+            await notices.sendTakeoverMails(async ({ email }) => {
+                mailed.push(email);
+            }, most);
+            await notices.passTakeovers();
+            expect((await row(fam))!.reminded).toBe(reminded);
+            await later();
+        }
+        // Nor is one that was taken sent again meanwhile.
+        expect(mailed).toHaveLength(3);
+        expect(new Set(mailed).size).toBe(3);
+    });
+
+    test('a worker that stops before it wrote that a mail went: sent again, and nobody finishes meanwhile', async () => {
+        const { fam, ...people } = await wholeFamily();
+        await lastWritten(fam, people.sam);
+        await db.delete(groupTakeoverNotices).where(eq(groupTakeoverNotices.channel, 'push'));
+        // The provider has the mail and the worker is gone.
+        let reached: () => void;
+        const sending = new Promise<void>((done) => (reached = done));
+        void notices.sendTakeoverMails(() => {
+            reached();
+            return new Promise(() => {});
+        });
+        await sending;
+        expect(await told(people)).toHaveLength(2);
+        expect((await row(fam))!.reminded).toBe(2);
+        await later();
+        expect(await told(people)).toHaveLength(1);
+        expect((await row(fam))!.reminded).toBe(3);
+    });
+
+    test('a worker that stops after it: the next one goes on without another mail', async () => {
+        const { fam, ...people } = await wholeFamily();
+        await lastWritten(fam, people.sam);
+        await notices.sendTakeoverMails(async () => {});
+        await later();
+        const said = await told(people);
+        expect(said.filter((one) => one.includes('mail'))).toEqual([]);
+        expect((await row(fam))!.reminded).toBe(3);
+        expect(await owed()).toEqual([]);
+    });
+
+    test('whoever manages the family by then is owed it first, and whoever doesn’t any more isn’t waited for', async () => {
+        const { fam, ...people } = await wholeFamily();
+        const { rita, sam, pat } = people;
+        await lastWritten(fam, sam);
+        await authRepository.setUserSuspended(rita.userId, true);
+        // It was taken for Maya and the stand-in, and just then Pat begins to manage the family.
+        expect(await notices.sendTakeoverMails(async () => {})).toMatchObject({
+            mailed: 2,
+            dropped: 1,
+        });
+        await notices.sendTakeoverPushes(async () => {});
+        await db.execute(
+            sql`update group_memberships set roles = '{members}' where user_id = ${pat.userId}`,
+        );
+        expect(await notices.passTakeovers()).toMatchObject({ out: 0, failure: undefined });
+        expect((await row(fam))!.reminded).toBe(2);
+        expect(await told(people)).toEqual(['pat: mail soon as manager', 'pat: takeover-soon']);
+        expect((await row(fam))!.reminded).toBe(3);
+    });
+
+    test('mails of it dropped as too old are owed again, so it isn’t shut out for good', async () => {
+        const { fam, ...people } = await wholeFamily();
+        await lastWritten(fam, people.sam);
+        await db.update(groupTakeoverNotices).set({ createdAt: sql`now() - interval '31 days'` });
+        await notices.dropOldTakeoverNotices();
+        expect(await owed()).toEqual([]);
+        expect(await told(people)).toHaveLength(5);
+        expect((await row(fam))!.reminded).toBe(3);
+    });
+
+    test('a stop leaves nothing of a mail that went', async () => {
+        const { fam, ...people } = await wholeFamily();
+        await lastWritten(fam, people.sam);
+        await notices.sendTakeoverMails(async () => {}, 1);
+        await stop(fam, people.maya);
+        await told(people);
+        expect(await owed()).toEqual([]);
     });
 
     test('the reminder and a stop at once: a stopped one gets none', async () => {
@@ -478,7 +636,7 @@ describe('nobody takes over before the last reminder', () => {
             () => stop(fam, people.maya),
             () => notices.remindTakeovers(),
         );
-        expect(reminded).toMatchObject({ reminded: 0, failure: undefined });
+        expect(reminded).toMatchObject({ done: 0, failure: undefined });
         expect((await owed()).map(({ kind }) => kind)).toEqual(['stopped', 'stopped']);
     });
 
@@ -489,10 +647,10 @@ describe('nobody takes over before the last reminder', () => {
         await unreminded(fam, DAY - 60);
         const remind = () => notices.remindTakeovers();
         expect(await atOnce(fam, remind, remind)).toEqual([
-            { reminded: 1, failure: undefined },
-            { reminded: 0, failure: undefined },
+            { done: 1, failure: undefined },
+            { done: 0, failure: undefined },
         ]);
-        expect(await owed()).toHaveLength(4);
+        expect(await owed()).toHaveLength(5);
     });
 
     test('a worker that can’t send mail writes none, tells the devices, and the operator can count it', async () => {
@@ -509,11 +667,39 @@ describe('nobody takes over before the last reminder', () => {
         expect(await notices.takeoversWithoutMail()).toBe(1);
         await clear(fam);
         expect(await notices.takeoversWithoutMail()).toBe(0);
-        // The last reminder is overdue.
-        await unreminded(fam, -60, 1);
-        expect(await notices.takeoversWithoutMail()).toBe(1);
+        // The last reminder is overdue, written or not.
+        for (const reminded of [1, 2]) {
+            await unreminded(fam, -60, reminded);
+            expect(await notices.takeoversWithoutMail()).toBe(1);
+        }
+        await unreminded(fam, -60, 3);
+        expect(await notices.takeoversWithoutMail()).toBe(0);
         await stop(fam, people.maya);
         expect(await notices.takeoversWithoutMail()).toBe(0);
+    });
+
+    test('once the last reminder is out, that they can take over goes to the devices without mail settings too', async () => {
+        const { fam, ...people } = await wholeFamily();
+        await ask(fam, people.sam);
+        await clear(fam);
+        await endsIn(fam, -1);
+        expect(await told(people, { mail: false })).toEqual(['sam: takeover-ready']);
+        // The mail waits for settings that work.
+        expect(await told(people)).toEqual(['sam: mail ready as stand-in']);
+    });
+
+    test('a notice that was late says the time that counts now', async () => {
+        const { fam, ...people } = await wholeFamily();
+        await ask(fam, people.sam);
+        await unreminded(fam, HOUR);
+        const before = Date.now();
+        await told(people, { mail: false });
+        const events = await db.select().from(notificationEvents);
+        expect(events).toHaveLength(4);
+        for (const { data } of events)
+            expect(Date.parse((data as { readyAt: string }).readyAt)).toBeGreaterThanOrEqual(
+                before + 23 * HOUR * 1000 - 1000,
+            );
     });
 
     test('one family’s failure holds up no other', async () => {
@@ -532,7 +718,7 @@ describe('nobody takes over before the last reminder', () => {
         );
         try {
             const outcome = await notices.remindTakeovers();
-            expect(outcome.reminded).toBe(1);
+            expect(outcome.done).toBe(1);
             expect(outcome.failure).toBeDefined();
         } finally {
             await db.execute(sql`drop function broken cascade`);
@@ -584,6 +770,40 @@ describe('each goes once, and none is skipped', () => {
         expect(await db.select().from(notificationEvents)).toHaveLength(2);
         await later();
         expect(await told({ maya, sam }, { mail: false })).toEqual([]);
+    });
+
+    test('turned off before a push is tried again: only what can’t be turned off is', async () => {
+        const { fam, ...people } = await wholeFamily();
+        await ask(fam, people.sam);
+        const stopping = await notices.sendTakeoverPushes(async () => {
+            throw new Error('gone');
+        });
+        expect(stopping.failed).toBe(4);
+        for (const who of Object.values(people))
+            await notificationsRepository.putSettings(who.userId, { family: false });
+        await later();
+        expect(await told(people, { mail: false })).toEqual([
+            'maya: takeover-asked',
+            'rita: takeover-asked',
+            'sam: takeover-asked',
+        ]);
+    });
+
+    test('that they can take over waits while a manager has paused the stand-in', async () => {
+        const { fam, ...people } = await wholeFamily();
+        await ask(fam, people.sam);
+        await clear(fam);
+        await endsIn(fam, -1);
+        await db.insert(groupHolds).values({
+            groupId: fam.groupId,
+            userId: people.sam.userId,
+            heldBy: people.maya.userId,
+            expiresAt: sql`now() + interval '15 minutes'`,
+        });
+        for (let run = 0; run < 2; run++) expect(await told(people)).toEqual([]);
+        await db.update(groupHolds).set({ expiresAt: sql`now() - interval '1 second'` });
+        expect(await told(people)).toEqual(['sam: mail ready as stand-in', 'sam: takeover-ready']);
+        expect(await told(people)).toEqual([]);
     });
 
     test('two workers at once record one event and send one mail', async () => {
@@ -687,16 +907,22 @@ describe('each goes once, and none is skipped', () => {
         await ask(fam, people.sam);
         await unreminded(fam, -5 * DAY);
         await notices.remindTakeovers();
-        const { readyAt } = (await row(fam))!;
-        const mails: [string, string, Date | null][] = [];
-        await notices.sendTakeoverMails(async ({ as, kind, readyAt: at }) => {
-            mails.push([as, kind, at]);
+        const mails: { as: string; kind: string; readyAt: Date | null }[] = [];
+        await notices.sendTakeoverMails(async (notice) => {
+            mails.push(notice);
         });
-        expect(mails.sort(([a], [b]) => a.localeCompare(b))).toEqual([
-            ['manager', 'soon', readyAt],
-            ['manager', 'soon', readyAt],
-            ['stand-in', 'asked', readyAt],
+        expect(mails.map(({ as, kind }) => `${kind} as ${as}`).sort()).toEqual([
+            'soon as manager',
+            'soon as manager',
+            'soon as stand-in',
         ]);
+        await notices.passTakeovers();
+        // Never sooner than a mail said.
+        const { readyAt } = (await row(fam))!;
+        for (const mail of mails) {
+            expect(mail.readyAt!.getTime()).toBeLessThanOrEqual(readyAt.getTime());
+            expect(mail.readyAt!.getTime()).toBeGreaterThan(Date.now() + 22 * HOUR * 1000);
+        }
     });
 });
 

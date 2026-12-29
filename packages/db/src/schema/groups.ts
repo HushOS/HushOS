@@ -435,8 +435,8 @@ export const groupHolds = pgTable(
  * ended by such an app. The row then stays until that asking uses it up, a year at most.
  *
  * `reminded`: what this asking's time has brought so far (takeover-notices.ts): 1 the reminder a week before,
- * 2 the last one, a day before, 3 that the stand-in was told they can. Nobody takes over before the last
- * one, and `ready_at` moves on when that is late.
+ * 2 the last one, a day before, is written, 3 it is out, 4 the stand-in was told that they can. Nobody takes
+ * over before the last one is out, and `ready_at` moves on when that is late.
  */
 export const groupTakeovers = pgTable(
     'group_takeovers',
@@ -457,7 +457,7 @@ export const groupTakeovers = pgTable(
             .on(table.standInUserId)
             .where(sql`${table.standInUserId} is not null`),
         check('group_takeovers_times_valid', sql`${table.readyAt} > ${table.beganAt}`),
-        check('group_takeovers_reminded_valid', sql`${table.reminded} between 0 and 3`),
+        check('group_takeovers_reminded_valid', sql`${table.reminded} between 0 and 4`),
     ],
 );
 
@@ -469,7 +469,8 @@ export const groupTakeovers = pgTable(
  *
  * `began_at`: which asking it is about; null for `named`, which is about none. `event_id`: the push's event is
  * recorded (notification_events), and only the devices may still have to be pinged. `retry_after`: a worker has
- * it, or sending it failed; after that time the next one tries.
+ * it, or sending it failed; after that time the next one tries. `outcome`: the provider refused this mail so
+ * far, or took it. One that was taken stays only while the last reminder isn't out, which it is judged by.
  */
 export type TakeoverNoticeKind = 'named' | 'asked' | 'soon' | 'stopped' | 'ready' | 'done';
 export const groupTakeoverNotices = pgTable(
@@ -490,6 +491,7 @@ export const groupTakeoverNotices = pgTable(
         beganAt: timestamp('began_at', { withTimezone: true }),
         eventId: uuid('event_id'),
         retryAfter: timestamp('retry_after', { withTimezone: true }),
+        outcome: text().$type<'failed' | 'sent'>(),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     },
     (table) => [
@@ -500,7 +502,7 @@ export const groupTakeoverNotices = pgTable(
         index('group_takeover_notices_stand_in_idx').on(table.standInUserId),
         check(
             'group_takeover_notices_valid',
-            sql`${table.kind} in ('named', 'asked', 'soon', 'stopped', 'ready', 'done') and ${table.channel} in ('push', 'mail') and (${table.kind} = 'named') = (${table.beganAt} is null) and (${table.eventId} is null or ${table.channel} = 'push')`,
+            sql`${table.kind} in ('named', 'asked', 'soon', 'stopped', 'ready', 'done') and ${table.channel} in ('push', 'mail') and (${table.kind} = 'named') = (${table.beganAt} is null) and (${table.eventId} is null or ${table.channel} = 'push') and (${table.outcome} is null or (${table.channel} = 'mail' and ${table.outcome} in ('failed', 'sent')))`,
         ),
     ],
 );

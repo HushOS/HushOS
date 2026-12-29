@@ -11,7 +11,7 @@ import { afterAll, beforeAll, expect, test } from 'vitest';
  * migration ends. And what a server from before it left can still be told of.
  */
 
-const NOTICES = '20261229185504_takeover_notices';
+const NOTICES = '20261229201652_takeover_notices';
 const migrationsFolder = fileURLToPath(new URL('../drizzle', import.meta.url));
 const all = readMigrationFiles({ migrationsFolder });
 

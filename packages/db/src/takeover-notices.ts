@@ -1,12 +1,19 @@
 import { identityV3 } from '@hushos/env/identity-v3';
 import { notificationsEnv } from '@hushos/env/notifications';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from './client';
 import type { Tx } from './drive';
 import { namedStandIn } from './family-shares';
-import { memberHoldersOf, recordEvent, securityTargets, type RecordedEvent } from './notifications';
 import {
+    memberHoldersOf,
+    recordEvent,
+    securityTargets,
+    wantsKind,
+    type RecordedEvent,
+} from './notifications';
+import {
+    groupHolds,
     groupMemberships,
     groupTakeoverNotices,
     groupTakeovers,
@@ -21,21 +28,32 @@ import {
  * Who is told of a family's stand-in (docs/groups-design.md 3.7, "Who is told"). What happens writes what is
  * owed in its own transaction, under the family's lock (the functions called `owe…`), and records nothing
  * there: recording locks accounts, and somebody's suspension or another family could wait on those the other
- * way round. The worker does the rest: the reminders as their time comes (remindTakeovers), then the pushes
- * and the mails.
+ * way round. The worker does the rest: the reminders as their time comes (remindTakeovers), the pushes and the
+ * mails, and what follows from them (passTakeovers).
  *
  * Everything is asked again just before it goes, so nobody hears of an asking that is over, and nobody who
  * left, or whom an operator suspended, hears anything. Each goes once, and a worker that stops in the middle
  * can send one twice, never skip one: a row is deleted only after it went.
  */
 
-/* `reminded` once the managers' last reminder is written. */
-export const LAST_REMINDER = 2;
+/* `reminded`, the steps of an asking's time (schema/groups.ts). */
+const WEEK = 1;
+const LAST_WRITTEN = 2;
+const LAST_OUT = 3;
+const TOLD_READY = 4;
 /*
- * Nobody takes over sooner than this after the last reminder. It goes a day before the end, so one that is less
- * than an hour late changes nothing.
+ * Nobody takes over sooner than this after the last reminder is out. It goes a day before the end, so one that is
+ * less than an hour late changes nothing.
  */
-export const FINAL_NOTICE_HOURS = 23;
+const FINAL_NOTICE_HOURS = 23;
+/*
+ * From when the stand-in can take over: `ready_at`, once the last reminder is out. Until then never sooner than it
+ * would leave the managers, if it were out now. So a time that was said is never later than the one that counts.
+ * Not now(), the transaction's start: the family's lock may have been waited for since.
+ */
+const readyIfOutNow = sql`greatest(${groupTakeovers.readyAt}, statement_timestamp() + make_interval(hours => ${FINAL_NOTICE_HOURS}))`;
+export const readyFrom = sql`case when ${groupTakeovers.reminded} >= ${LAST_OUT} then ${groupTakeovers.readyAt} else ${readyIfOutNow} end`;
+export const takeoverReadyAt = sql<Date>`${readyFrom}`.mapWith(groupTakeovers.readyAt);
 
 /* What isn't sent any more: past the time an event can be fetched too. Whoever it was for wasn't told. */
 const OWED_DAYS = 30;
@@ -84,18 +102,34 @@ async function owe(
 }
 
 /* What was still owed about this family and says less than what comes now. */
-async function drop(tx: Tx, groupId: string, kinds: TakeoverNoticeKind[], userIds: string[]) {
-    if (userIds.length)
-        await tx
-            .delete(groupTakeoverNotices)
-            .where(
-                and(
-                    eq(groupTakeoverNotices.groupId, groupId),
-                    inArray(groupTakeoverNotices.kind, kinds),
-                    inArray(groupTakeoverNotices.userId, userIds),
-                ),
-            );
+async function drop(
+    tx: Tx,
+    groupId: string,
+    kinds: TakeoverNoticeKind[],
+    userIds: string[],
+    channel?: 'mail',
+) {
+    await tx
+        .delete(groupTakeoverNotices)
+        .where(
+            and(
+                eq(groupTakeoverNotices.groupId, groupId),
+                inArray(groupTakeoverNotices.kind, kinds),
+                inArray(groupTakeoverNotices.userId, userIds),
+                channel && eq(groupTakeoverNotices.channel, channel),
+            ),
+        );
 }
+/* The mails of a last reminder that were taken: kept only to tell that it is out. */
+const forgetTaken = (tx: Tx, groupId: string) =>
+    tx
+        .delete(groupTakeoverNotices)
+        .where(
+            and(
+                eq(groupTakeoverNotices.groupId, groupId),
+                eq(groupTakeoverNotices.outcome, 'sent'),
+            ),
+        );
 
 /* The family's newest list names somebody the list before didn't. */
 export async function oweNamed(tx: Tx, groupId: string, standInUserId: string) {
@@ -128,6 +162,7 @@ export async function oweStopped(
     standInUserId: string,
     by: string | null,
 ) {
+    await forgetTaken(tx, groupId);
     const managers = by ? [by] : await memberHoldersOf(groupId, tx);
     await owe(
         tx,
@@ -153,70 +188,170 @@ export async function oweDone(tx: Tx, groupId: string, standInUserId: string) {
 /* The time that passes                                                       */
 /* ------------------------------------------------------------------------- */
 
-/* What of `reminded` an asking's time has come to by now. The last step waits for the one before it. */
-const reached = sql<number>`case
-    when ${groupTakeovers.reminded} >= ${LAST_REMINDER} and ${groupTakeovers.readyAt} <= statement_timestamp() then 3
-    when ${groupTakeovers.readyAt} - make_interval(hours => ${LAST_REMINDER_HOURS}) <= statement_timestamp() then ${LAST_REMINDER}::int
-    when ${groupTakeovers.readyAt} - make_interval(hours => ${REMINDER_HOURS}) <= statement_timestamp() then 1
-    else 0 end`;
+const hoursBefore = (hours: number) =>
+    sql`${groupTakeovers.readyAt} - make_interval(hours => ${hours}) <= statement_timestamp()`;
+/* The reminder whose time has come. */
+const reached = sql<number>`case when ${hoursBefore(LAST_REMINDER_HOURS)} then ${LAST_WRITTEN}::int when ${hoursBefore(REMINDER_HOURS)} then ${WEEK} else 0 end`;
+const reminderDue = sql`(${groupTakeovers.standInUserId} is not null and ${reached} > ${groupTakeovers.reminded})`;
 
-/*
- * The reminders that are due, and that somebody can take over now. Called only by a worker that can send mail,
- * and with the switch on: nobody takes over before the last reminder was written, and an absent manager's one
- * chance to hear of it is the mail. After a time in which no worker ran only the last one is written, and the
- * family's managers have nearly the whole day all the same: `ready_at` moves on with it, in this transaction,
- * under the lock that taking over asks under.
- */
-export async function remindTakeovers() {
-    const outcome = { reminded: 0, failure: undefined as unknown };
+/* Does one thing in every family it is due in, under the family's lock. One that fails holds up none after it. */
+async function inEach(due: SQL, step: (tx: Tx, groupId: string) => Promise<boolean>) {
+    const outcome = { done: 0, failure: undefined as unknown };
     if (!identityV3.identity) return outcome;
-    const due = await db
+    const families = await db
         .select({ groupId: groupTakeovers.groupId })
         .from(groupTakeovers)
         .innerJoin(groups, and(eq(groups.id, groupTakeovers.groupId), isNull(groups.dissolvedAt)))
-        .where(
-            sql`${groupTakeovers.standInUserId} is not null and ${reached} > ${groupTakeovers.reminded}`,
-        )
+        .where(due)
         .orderBy(asc(groupTakeovers.readyAt))
         .limit(500);
-    for (const { groupId } of due)
+    for (const { groupId } of families)
         try {
-            if (await db.transaction((tx) => remind(tx, groupId))) outcome.reminded++;
+            const done = await db.transaction(async (tx) => {
+                await tx
+                    .select({ id: groups.id })
+                    .from(groups)
+                    .where(eq(groups.id, groupId))
+                    .for('update');
+                return step(tx, groupId);
+            });
+            if (done) outcome.done++;
         } catch (error) {
-            // One family that fails holds up none after it.
             outcome.failure ??= error;
         }
     return outcome;
 }
-
-async function remind(tx: Tx, groupId: string) {
-    await tx.select({ id: groups.id }).from(groups).where(eq(groups.id, groupId)).for('update');
-    // Asked again under the lock: another worker may have been here, or somebody stopped it.
+/* One step on, asked again under the lock: another worker may have been here, or somebody stopped it. */
+async function stepOn(
+    tx: Tx,
+    groupId: string,
+    due: SQL,
+    set: { reminded: number | SQL; readyAt?: SQL },
+) {
     const [row] = await tx
         .update(groupTakeovers)
-        .set({
-            reminded: reached,
-            readyAt: sql`case when ${reached} = ${LAST_REMINDER} then greatest(${groupTakeovers.readyAt}, statement_timestamp() + make_interval(hours => ${FINAL_NOTICE_HOURS})) else ${groupTakeovers.readyAt} end`,
-        })
-        .where(
-            and(
-                eq(groupTakeovers.groupId, groupId),
-                sql`${groupTakeovers.standInUserId} is not null and ${reached} > ${groupTakeovers.reminded}`,
-            ),
-        )
+        .set(set)
+        .where(and(eq(groupTakeovers.groupId, groupId), due))
         .returning({
             standInUserId: groupTakeovers.standInUserId,
             reminded: groupTakeovers.reminded,
         });
+    return row?.standInUserId ? { ...row, standInUserId: row.standInUserId } : null;
+}
+
+/*
+ * Writes the reminders that are due. Called only by a worker that can send mail, and with the switch on: an absent
+ * manager's one chance to hear of it is the mail. After a time in which no worker ran only the last one is written.
+ *
+ * The last one goes by mail to the stand-in too. When a family's only manager has a mailbox that is gone, that
+ * theirs is taken shows that mail goes out at all.
+ */
+export function remindTakeovers() {
+    return inEach(reminderDue, async (tx, groupId) => {
+        const row = await stepOn(tx, groupId, reminderDue, { reminded: reached });
+        if (!row) return false;
+        const { standInUserId } = row;
+        const managers = (await memberHoldersOf(groupId, tx)).sort();
+        const last = row.reminded === LAST_WRITTEN;
+        // It says all that an earlier one still unsent would, with the date as it is now.
+        await drop(tx, groupId, ['asked', 'soon'], managers);
+        if (last) await drop(tx, groupId, ['asked'], [standInUserId], 'mail');
+        await owe(
+            tx,
+            { groupId, standInUserId, kind: 'soon' },
+            { push: managers, mail: last ? [...managers, standInUserId] : managers },
+        );
+        return true;
+    });
+}
+
+const written = sql`(${groupTakeovers.standInUserId} is not null and ${groupTakeovers.reminded} = ${LAST_WRITTEN})`;
+const over = sql`(${groupTakeovers.standInUserId} is not null and ${groupTakeovers.reminded} = ${LAST_OUT} and ${groupTakeovers.readyAt} <= statement_timestamp())`;
+/*
+ * What needs no mail of its own, so a worker that can't send any does it too: that a last reminder is out, from
+ * which the managers have nearly a day, and that somebody can take over now.
+ */
+export async function passTakeovers() {
+    const out = await inEach(written, lastOut);
+    const ready = await inEach(over, async (tx, groupId) => {
+        const row = await stepOn(tx, groupId, over, { reminded: TOLD_READY });
+        if (!row) return false;
+        const { standInUserId } = row;
+        await drop(tx, groupId, ['asked', 'soon'], [standInUserId]);
+        await owe(
+            tx,
+            { groupId, standInUserId, kind: 'ready' },
+            { push: [standInUserId], mail: [standInUserId] },
+        );
+        return true;
+    });
+    return { out: out.done, ready: ready.done, failure: out.failure ?? ready.failure };
+}
+
+/*
+ * The last reminder is out once the provider took one of its mails and every other was tried. So one mailbox that
+ * is gone blocks nothing, and a provider that takes no mail does, like settings that are missing.
+ *
+ * Judged by who manages the family now: whoever began to since it was written, or whose mail was dropped as too
+ * old, is owed theirs first.
+ */
+async function lastOut(tx: Tx, groupId: string) {
+    const [row] = await tx
+        .select({ standInUserId: groupTakeovers.standInUserId, beganAt: groupTakeovers.beganAt })
+        .from(groupTakeovers)
+        .where(and(eq(groupTakeovers.groupId, groupId), written));
     if (!row?.standInUserId) return false;
-    const about = { groupId, standInUserId: row.standInUserId };
-    const [kind, to] =
-        row.reminded > LAST_REMINDER
-            ? (['ready', [row.standInUserId]] as const)
-            : (['soon', (await memberHoldersOf(groupId, tx)).sort()] as const);
-    // It says all that an earlier one still unsent would, with the date as it is now.
-    await drop(tx, groupId, ['asked', 'soon'], [...to]);
-    await owe(tx, { ...about, kind }, { push: [...to], mail: [...to] });
+    const { standInUserId } = row;
+    const managers = await tx
+        .select({ userId: groupMemberships.userId })
+        .from(groupMemberships)
+        .innerJoin(users, and(eq(users.id, groupMemberships.userId), isNull(users.suspendedAt)))
+        .where(
+            and(
+                eq(groupMemberships.groupId, groupId),
+                eq(groupMemberships.state, 'active'),
+                sql`'members' = any(${groupMemberships.roles})`,
+            ),
+        )
+        .orderBy(groupMemberships.userId);
+    const mails = new Map(
+        (
+            await tx
+                .select({
+                    userId: groupTakeoverNotices.userId,
+                    outcome: groupTakeoverNotices.outcome,
+                })
+                .from(groupTakeoverNotices)
+                .innerJoin(
+                    groupTakeovers,
+                    and(
+                        eq(groupTakeovers.groupId, groupTakeoverNotices.groupId),
+                        eq(groupTakeovers.beganAt, groupTakeoverNotices.beganAt),
+                    ),
+                )
+                .where(
+                    and(
+                        eq(groupTakeoverNotices.groupId, groupId),
+                        eq(groupTakeoverNotices.kind, 'soon'),
+                        eq(groupTakeoverNotices.channel, 'mail'),
+                    ),
+                )
+        ).map(({ userId, outcome }) => [userId, outcome]),
+    );
+    const missing = managers.map(({ userId }) => userId).filter((userId) => !mails.has(userId));
+    const everyone = [...managers.map(({ userId }) => userId), standInUserId];
+    if (everyone.some((userId) => !mails.has(userId))) {
+        await owe(
+            tx,
+            { groupId, standInUserId, kind: 'soon' },
+            { push: missing, mail: everyone.filter((userId) => !mails.has(userId)) },
+        );
+        return false;
+    }
+    if (everyone.some((userId) => !mails.get(userId)) || ![...mails.values()].includes('sent'))
+        return false;
+    await stepOn(tx, groupId, written, { reminded: LAST_OUT, readyAt: readyIfOutNow });
+    await forgetTaken(tx, groupId);
     return true;
 }
 
@@ -229,7 +364,7 @@ const sendable = () =>
     identityV3.identity
         ? undefined
         : sql`${groupTakeoverNotices.kind} not in ('asked', 'soon', 'ready')`;
-const free = sql`(${groupTakeoverNotices.retryAfter} is null or ${groupTakeoverNotices.retryAfter} <= statement_timestamp())`;
+const free = sql`(${groupTakeoverNotices.outcome} is distinct from 'sent' and (${groupTakeoverNotices.retryAfter} is null or ${groupTakeoverNotices.retryAfter} <= statement_timestamp()))`;
 const taken = sql`statement_timestamp() + make_interval(mins => ${RETRY_AFTER_MINUTES})`;
 
 /* Never tried first, oldest first, then those that failed, by when. */
@@ -251,6 +386,20 @@ const owed = (channel: 'push' | 'mail', limit: number) =>
 
 const settled = (id: string, on: Tx | typeof db = db) =>
     on.delete(groupTakeoverNotices).where(eq(groupTakeoverNotices.id, id));
+
+const mark = async (
+    id: string,
+    set: Partial<typeof groupTakeoverNotices.$inferInsert>,
+    only?: SQL,
+) =>
+    (
+        await db
+            .update(groupTakeoverNotices)
+            .set(set)
+            .where(and(eq(groupTakeoverNotices.id, id), only))
+            .returning({ id: groupTakeoverNotices.id })
+    ).length > 0;
+const ofLastReminder = sql`${groupTakeoverNotices.kind} = 'soon' and exists (select 1 from ${groupTakeovers} where ${groupTakeovers.groupId} = ${groupTakeoverNotices.groupId} and ${groupTakeovers.beganAt} = ${groupTakeoverNotices.beganAt} and ${written})`;
 
 /* Drops what nobody could be told in 30 days; says how many. */
 export async function dropOldTakeoverNotices() {
@@ -277,8 +426,11 @@ export type TakeoverNotice = {
 const standInMember = alias(groupMemberships, 'stand_in_member');
 const standInAccount = alias(users, 'stand_in_account');
 
-/* A notice as it is true now, for the person as they are now; null when there is nothing to tell them. */
-async function currently(on: Tx | typeof db, id: string): Promise<TakeoverNotice | null> {
+/*
+ * A notice as it is true now, for the person as they are now; null when there is nothing to tell them, and `later`
+ * when it isn't so for the moment: a manager paused the stand-in (route 27), who then can't take over.
+ */
+async function currently(on: Tx | typeof db, id: string): Promise<TakeoverNotice | 'later' | null> {
     const n = groupTakeoverNotices;
     const same = sql`(${groupTakeovers.standInUserId} is not null and ${groupTakeovers.beganAt} = ${n.beganAt})`;
     const [row] = await on
@@ -296,7 +448,8 @@ async function currently(on: Tx | typeof db, id: string): Promise<TakeoverNotice
                 email: standInAccount.email,
             },
             standInManages: sql<boolean>`coalesce(${standInMember.state} = 'active' and 'members' = any(${standInMember.roles}), false)`,
-            readyAt: groupTakeovers.readyAt,
+            readyAt: takeoverReadyAt,
+            held: sql<boolean>`exists (select 1 from ${groupHolds} where ${groupHolds.groupId} = ${n.groupId} and ${groupHolds.userId} = ${n.standInUserId} and ${groupHolds.expiresAt} > statement_timestamp())`,
             // The asking it is about runs now, or another one does.
             runs: sql<boolean>`coalesce(${same}, false)`,
             another: sql<boolean>`coalesce(${groupTakeovers.standInUserId} is not null and not ${same}, false)`,
@@ -325,12 +478,13 @@ async function currently(on: Tx | typeof db, id: string): Promise<TakeoverNotice
         named: async () =>
             (await namedStandIn(on, row.groupId, row.rosterVersion)) === row.standIn.userId,
         asked: async () => row.runs,
-        soon: async () => row.runs && row.manages,
+        soon: async () => row.runs && (row.manages || self),
         stopped: async () => !row.another,
         ready: async () => row.runs,
         done: async () => row.standInManages,
     }[row.kind];
     if (!(await holds())) return null;
+    if (row.kind === 'ready' && row.held) return 'later';
     return {
         kind: row.kind,
         as: self ? 'stand-in' : row.manages ? 'manager' : 'member',
@@ -422,14 +576,15 @@ async function recordPush(
         .for('update');
     if (!row) return 'taken';
     const notice = notificationsEnv.NOTIFICATIONS_ENABLED ? await currently(tx, id) : null;
+    if (notice === 'later') return 'taken';
     if (!notice) {
         await settled(id, tx);
         return null;
     }
     const { kind, data } = eventOf(notice);
-    // Recorded by a worker that stopped before its pings had gone.
+    // Recorded by a worker that stopped before its pings had gone. They may have turned it off since.
     const event = row.eventId
-        ? {
+        ? (await wantsKind(userId, kind, tx)) && {
               id: row.eventId,
               class: NOTIFICATION_KINDS[kind],
               ...(await securityTargets(userId, tx)),
@@ -450,8 +605,8 @@ async function recordPush(
 /*
  * Sends the mails that are owed through `send`, one at a time. Each is taken first, by an update only one
  * worker can win, for RETRY_AFTER_MINUTES, then read, then sent, then deleted. So one that fails, or whose
- * worker stops, needs nothing written: it comes up again after that time, behind those never tried, and one
- * address that always fails holds up nobody else.
+ * worker stops, comes up again after that time, behind those never tried, and one address that always fails holds
+ * up nobody else.
  */
 export async function sendTakeoverMails(
     send: (notice: TakeoverNotice) => Promise<void>,
@@ -466,6 +621,10 @@ export async function sendTakeoverMails(
             .returning({ id: groupTakeoverNotices.id });
         if (!mine) continue;
         const notice = await currently(db, id);
+        if (notice === 'later') {
+            await mark(id, { retryAfter: null });
+            continue;
+        }
         // Nor is a mail for somebody who neither manages the family nor asked.
         if (!notice || notice.as === 'member') {
             await settled(id);
@@ -477,10 +636,12 @@ export async function sendTakeoverMails(
         } catch (error) {
             outcome.failed++;
             outcome.failure ??= error;
+            await mark(id, { outcome: 'failed' });
             if (outcome.failed >= FAILURES_PER_RUN) break;
             continue;
         }
-        await settled(id);
+        // One of a last reminder stays until that is out; any other is done with.
+        if (!(await mark(id, { outcome: 'sent' }, ofLastReminder))) await settled(id);
         outcome.mailed++;
     }
     return outcome;
@@ -488,17 +649,17 @@ export async function sendTakeoverMails(
 
 /*
  * The families in which somebody is taking over and mail isn't getting through: one is owed for more than a
- * day, or the last reminder is overdue, without which nobody takes over. For the operator, who has to act.
+ * day, or the last reminder isn't out in time, without which nobody takes over. For the operator, who has to act.
  */
 export async function takeoversWithoutMail() {
     if (!identityV3.identity) return 0;
-    const late = sql`exists (select 1 from ${groupTakeoverNotices} where ${groupTakeoverNotices.groupId} = ${groupTakeovers.groupId} and ${groupTakeoverNotices.channel} = 'mail' and ${groupTakeoverNotices.createdAt} < now() - interval '1 day')`;
+    const late = sql`exists (select 1 from ${groupTakeoverNotices} where ${groupTakeoverNotices.groupId} = ${groupTakeovers.groupId} and ${groupTakeoverNotices.channel} = 'mail' and ${groupTakeoverNotices.outcome} is distinct from 'sent' and ${groupTakeoverNotices.createdAt} < now() - interval '1 day')`;
     const [row] = await db
         .select({ families: sql<number>`count(*)::int` })
         .from(groupTakeovers)
         .innerJoin(groups, and(eq(groups.id, groupTakeovers.groupId), isNull(groups.dissolvedAt)))
         .where(
-            sql`${groupTakeovers.standInUserId} is not null and (${late} or (${groupTakeovers.reminded} < ${LAST_REMINDER} and ${groupTakeovers.readyAt} < now()))`,
+            sql`${groupTakeovers.standInUserId} is not null and (${late} or (${groupTakeovers.reminded} < ${LAST_OUT} and ${groupTakeovers.readyAt} < now()))`,
         );
     return row!.families;
 }

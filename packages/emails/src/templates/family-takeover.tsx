@@ -16,7 +16,7 @@ import {
 /*
  * A family's stand-in taking over (docs/groups-design.md 3.7, "Who is told"). To whoever manages the
  * family: that the stand-in asked (`asked`), that they soon can (`soon`), that they did (`done`). To the
- * stand-in, whose phone somebody else may have: that they asked (`asked-self`), can now (`ready`) and did
+ * stand-in, whose phone somebody else may have: that they asked (`asked-self`), soon can (`soon-self`), can now (`ready`) and did
  * (`done-self`). The names are the ones people typed, made harmless by the server (takeover.ts); the time
  * is written by it, in UTC, since a day alone could be over already where the reader is.
  *
@@ -34,7 +34,14 @@ const label = {
     color: '#5a6380',
 };
 
-export type FamilyTakeoverKind = 'asked' | 'soon' | 'done' | 'asked-self' | 'ready' | 'done-self';
+export type FamilyTakeoverKind =
+    | 'asked'
+    | 'soon'
+    | 'done'
+    | 'asked-self'
+    | 'soon-self'
+    | 'ready'
+    | 'done-self';
 
 export default function FamilyTakeover({
     kind = 'asked',
@@ -73,6 +80,7 @@ export default function FamilyTakeover({
     const toStandIn =
         'You get this because you are this family’s stand-in. It can’t be turned off.';
     const running = `${standInName} asked to take over “${groupName}” as its stand-in. Open HushOS to stop this. Otherwise ${standInName} can also manage the family from ${when}.`;
+    const waiting = `You can take over “${groupName}” from ${when} if nobody who manages it opens HushOS before then. If this wasn’t you, take it back in HushOS and change your password.`;
     const copy = {
         asked: {
             heading: `${standInName} asked to take over your family.`,
@@ -94,7 +102,13 @@ export default function FamilyTakeover({
         },
         'asked-self': {
             heading: 'You asked to take over your family.',
-            body: `You can take over “${groupName}” from ${when} if nobody who manages it opens HushOS before then. If this wasn’t you, take it back in HushOS and change your password.`,
+            body: waiting,
+            facts: [family, from],
+            footer: toStandIn,
+        },
+        'soon-self': {
+            heading: `You can take over your family from ${day}.`,
+            body: waiting,
             facts: [family, from],
             footer: toStandIn,
         },

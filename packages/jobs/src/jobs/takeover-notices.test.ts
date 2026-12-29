@@ -13,6 +13,7 @@ const repository = vi.hoisted(() => ({
     waiting: 0,
     reminders: 0,
     pushes: 0,
+    passed: 0,
     owed: [] as unknown[],
     failure: undefined as unknown,
 }));
@@ -21,7 +22,11 @@ vi.mock('@hushos/db', () => ({
         dropOldTakeoverNotices: async () => 0,
         remindTakeovers: async () => {
             repository.reminders++;
-            return { reminded: 0 };
+            return { done: 0 };
+        },
+        passTakeovers: async () => {
+            repository.passed++;
+            return { out: 0, ready: 0 };
         },
         sendTakeoverPushes: async (ping: (event: unknown) => Promise<void>) => {
             repository.pushes++;
@@ -72,6 +77,7 @@ beforeEach(() => {
         waiting: 0,
         reminders: 0,
         pushes: 0,
+        passed: 0,
         owed: [],
         failure: undefined,
     });
@@ -99,7 +105,7 @@ describe('without its settings', () => {
     ])('%s: no reminder is written, the devices are pinged, and it runs on', async (...given) => {
         const run = await worker(given[1]);
         await run();
-        expect(repository).toMatchObject({ reminders: 0, pushes: 1 });
+        expect(repository).toMatchObject({ reminders: 0, pushes: 1, passed: 1 });
         expect(origins).toEqual([given[2]]);
         const complete = await worker(SETTINGS);
         await complete();
@@ -171,6 +177,11 @@ describe('the mails', () => {
         [
             { kind: 'asked', as: 'stand-in' },
             'You asked to take over your family',
+            'You can take over “Walker” from 27 January 2027, 10:14 UTC if nobody who manages it opens HushOS before then.',
+        ],
+        [
+            { kind: 'soon', as: 'stand-in' },
+            'You can take over your family from 27 January 2027',
             'You can take over “Walker” from 27 January 2027, 10:14 UTC if nobody who manages it opens HushOS before then.',
         ],
         [

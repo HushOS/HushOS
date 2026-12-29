@@ -28,7 +28,6 @@ import {
     isSuspended,
     isTakeover,
     runningTakeover,
-    takeoverReadyAt,
     takeoverWait,
     takesOverIn,
 } from './takeovers';
@@ -43,7 +42,7 @@ import {
 } from './drive';
 import { ENDED_SUBSCRIPTION_STATUSES } from './billing';
 import { recordDissolveNotices } from './dissolve-notices';
-import { oweDone } from './takeover-notices';
+import { oweDone, takeoverReadyAt } from './takeover-notices';
 import { madeFor } from './ids';
 import { admissionFits, lockPool } from './pool';
 import { pgCode } from './readiness';

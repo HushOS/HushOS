@@ -66,14 +66,14 @@ export const stop = (fam: Family, who: Member) => groups.stopTakeover(who.userId
 export const row = async (fam: Family) =>
     (await db.select().from(groupTakeovers).where(eq(groupTakeovers.groupId, fam.groupId)))[0];
 export const runs = async (fam: Family) => Boolean((await row(fam))?.standInUserId);
-/* Time passes: the row's 30 days end `seconds` from now, and its last reminder went a day before that. */
+/* Time passes: the row's 30 days end `seconds` from now, and its last reminder was out a day before that. */
 export const endsIn = (fam: Family, seconds: number) =>
     db
         .update(groupTakeovers)
         .set({
             beganAt: sql`now() + make_interval(secs => ${seconds}, hours => -720)`,
             readyAt: sql`now() + make_interval(secs => ${seconds})`,
-            reminded: 2,
+            reminded: 3,
         })
         .where(eq(groupTakeovers.groupId, fam.groupId));
 

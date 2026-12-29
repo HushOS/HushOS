@@ -1,7 +1,7 @@
 -- Who is told of a family's stand-in taking over (docs/groups-design.md 3.7; src/takeover-notices.ts): what is owed and
 -- not sent yet, how far a take-over's reminders have come, and the eight kinds of notice.
--- "reminded" begins at 0 for a take-over that runs already: it can be finished only after its last reminder, which the
--- worker then owes it.
+-- "reminded" begins at 0 for a take-over that runs already: it can be finished only once its last reminder is out, which
+-- the worker then owes it.
 -- Hand-edited: this header and the locks.
 -- Locks: SHARE ROW EXCLUSIVE on "groups" and "users", which the new table's foreign keys take, and ACCESS EXCLUSIVE on
 -- "group_takeovers" (its column) and "notification_events" (its check), together or not at all, as in
@@ -40,8 +40,9 @@ CREATE TABLE "group_takeover_notices" (
 	"began_at" timestamp with time zone,
 	"event_id" uuid,
 	"retry_after" timestamp with time zone,
+	"outcome" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "group_takeover_notices_valid" CHECK ("kind" in ('named', 'asked', 'soon', 'stopped', 'ready', 'done') and "channel" in ('push', 'mail') and ("kind" = 'named') = ("began_at" is null) and ("event_id" is null or "channel" = 'push'))
+	CONSTRAINT "group_takeover_notices_valid" CHECK ("kind" in ('named', 'asked', 'soon', 'stopped', 'ready', 'done') and "channel" in ('push', 'mail') and ("kind" = 'named') = ("began_at" is null) and ("event_id" is null or "channel" = 'push') and ("outcome" is null or ("channel" = 'mail' and "outcome" in ('failed', 'sent'))))
 );--> statement-breakpoint
 ALTER TABLE "group_takeovers" ADD COLUMN "reminded" smallint DEFAULT 0 NOT NULL;--> statement-breakpoint
 CREATE INDEX "group_takeover_notices_due_idx" ON "group_takeover_notices" ("channel","retry_after");--> statement-breakpoint
@@ -52,5 +53,5 @@ CREATE INDEX "group_takeover_notices_stand_in_idx" ON "group_takeover_notices" (
 ALTER TABLE "group_takeover_notices" ADD CONSTRAINT "group_takeover_notices_group_id_groups_id_fkey" FOREIGN KEY ("group_id") REFERENCES "groups"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "group_takeover_notices" ADD CONSTRAINT "group_takeover_notices_user_id_users_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "group_takeover_notices" ADD CONSTRAINT "group_takeover_notices_stand_in_user_id_users_id_fkey" FOREIGN KEY ("stand_in_user_id") REFERENCES "users"("id") ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE "group_takeovers" ADD CONSTRAINT "group_takeovers_reminded_valid" CHECK ("reminded" between 0 and 3);--> statement-breakpoint
+ALTER TABLE "group_takeovers" ADD CONSTRAINT "group_takeovers_reminded_valid" CHECK ("reminded" between 0 and 4);--> statement-breakpoint
 ALTER TABLE "notification_events" DROP CONSTRAINT "notification_events_kind_valid", ADD CONSTRAINT "notification_events_kind_valid" CHECK (kind in ('new-device', 'device-removed', 'devices-removed', 'password-attempts', 'two-step-on', 'two-step-off', 'two-step-app-added', 'two-step-app-removed', 'backup-codes-made', 'backup-code-used', 'phrase-used', 'phrase-replaced', 'password-reset', 'account-key-rotated', 'step-failed', 'change-step-failed', 'totp-frozen', 'two-step-key-added', 'two-step-key-removed', 'key-counter', 'two-step-device-added', 'two-step-device-removed', 'approval-request', 'shared', 'family-invitation', 'family-waiting', 'link-files', 'link-quarter', 'link-half', 'link-full', 'stand-in-named', 'takeover-asked', 'takeover-asked-family', 'takeover-soon', 'takeover-stopped', 'takeover-ready', 'takeover-done', 'takeover-done-family'));

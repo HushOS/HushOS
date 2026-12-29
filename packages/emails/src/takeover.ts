@@ -57,7 +57,9 @@ export function composeTakeoverMail(to: string, input: TakeoverMail) {
         asked: toStandIn
             ? (['asked-self', 'You asked to take over your family'] as const)
             : (['asked', `${name} asked to take over your family`] as const),
-        soon: ['soon', `${name} can take over your family from ${from}`] as const,
+        soon: toStandIn
+            ? (['soon-self', `You can take over your family from ${from}`] as const)
+            : (['soon', `${name} can take over your family from ${from}`] as const),
         ready: ['ready', 'You can take over your family now'] as const,
         done: toStandIn
             ? (['done-self', 'You now manage your family'] as const)

@@ -146,6 +146,12 @@ const SETTING_OF: Partial<Record<NotificationKind, 'shared' | 'family'>> = {
     'takeover-done-family': 'family',
 };
 
+/* Whether this person has a kind on; one that has no setting always is. */
+export async function wantsKind(userId: string, kind: NotificationKind, on: Tx | typeof db = db) {
+    const setting = SETTING_OF[kind];
+    return !setting || (await getSettings(userId, on))[setting];
+}
+
 /* The events a device may be handed: the account's, and the ones that are its alone. */
 const forDevice = (deviceId: string) =>
     or(isNull(notificationEvents.deviceId), eq(notificationEvents.deviceId, deviceId));
@@ -260,8 +266,7 @@ export async function recordEvent(
     on: Tx | typeof db = db,
 ): Promise<RecordedEvent | null> {
     const eventClass = NOTIFICATION_KINDS[input.kind];
-    const setting = SETTING_OF[input.kind];
-    if (setting && !(await getSettings(input.userId, on))[setting]) return null;
+    if (!(await wantsKind(input.userId, input.kind, on))) return null;
     const now = input.now ?? new Date();
     return on.transaction(async (tx) => {
         const id = await insertEvent(tx, { ...input, now });

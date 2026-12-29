@@ -162,7 +162,7 @@ Without the email settings:
 - The plan is still set to end.
 - The worker logs `Plan ending email not sent` or `Family dissolved emails not sent` each time it tries.
 - The dissolved family emails wait a week for settings that work, then are left unsent.
-- No stand-in can take a family over: the people who manage it have to be told by email first. Once a day the worker logs `Mails about a family’s take-over are not going out`, with how many families wait. The same line comes when the settings are there and no email gets through.
+- No stand-in can take a family over: the people who manage it have to be told by email first. The same holds while your email provider takes no email at all. One address that refuses email doesn't matter. Once a day the worker logs `Mails about a family’s take-over are not going out`, with how many families wait. The same line comes when the settings are there and an email hasn't got through for a day.
 
 `compose.yaml` passes them to both services.
 
@@ -2725,7 +2725,7 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
-#### Who is told when a family's stand-in takes over (`20261229185504_takeover_notices`)
+#### Who is told when a family's stand-in takes over (`20261229201652_takeover_notices`)
 
 - Adds the table `group_takeover_notices`, the column `group_takeovers.reminded`, and eight kinds to the check on `notification_events.kind`. No row changes. Nobody can name a stand-in yet, so nothing is sent.
 - `notification_events` and `group_takeovers` are locked, reads included, and writes of `users` and `groups` wait, until the migration commits: milliseconds, in which it reads the notifications once (30 days of them at most). An autovacuum of one of them is ended for it. It takes the locks together or not at all and tries again for 30 seconds. Not had in time, the migration fails with nothing applied. Run it again.
