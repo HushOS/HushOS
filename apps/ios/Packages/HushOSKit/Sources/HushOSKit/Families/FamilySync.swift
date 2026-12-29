@@ -502,6 +502,8 @@ public actor FamilySync: FamilyJudge {
     public func list() async throws -> [GroupSummary] {
         let groups: [GroupSummary]
         do { groups = try await api.listGroups().filter { FamilyRecords.valid($0.id) } } catch {
+            // Called off by whoever asked, a stopped pass of photo backup too: that says nothing of any family.
+            if Task.isCancelled || BackupTurn.current.map({ (try? $0.mayWork()) == nil }) == true { throw error }
             // No list, no check of any family in it: nothing kept is changed until one ends accepted again.
             standing.removeAll()
             await vault.familyChecked(nil, accepted: false)

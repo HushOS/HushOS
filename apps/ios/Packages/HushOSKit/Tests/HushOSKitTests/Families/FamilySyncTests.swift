@@ -143,6 +143,11 @@ extension OnFakeDrive {
             server.heldRelease.signal()
             try await goes.value
             #expect(phone.vault.areaLedger.isArea(workspaceId: family.workspaceId) && said.withLock { $0 } == 0)
+
+            // A pass that is over as it asks for the list: an open editor of the family goes on saving.
+            #expect(sync.lastCheckAccepted(id))
+            await #expect(throws: (any Error).self) { try await BackupTurn.$current.withValue(second) { _ = try await sync.list() } }
+            #expect(sync.lastCheckAccepted(id))
         }
 
         /*
