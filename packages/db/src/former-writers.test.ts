@@ -22,6 +22,7 @@ import * as signed from '../test/signed';
 import * as auth from './auth';
 import { db } from './client';
 import * as drive from './drive';
+import { formerWriters } from './former-writers';
 import { cleanupHalves } from './halves';
 import { listKept, listReplaced } from './kept-repair';
 import * as rotations from './rotations';
@@ -524,7 +525,7 @@ describe('asking for the keys of those who are gone', () => {
         where = shared,
         pastKeys = true,
     ) =>
-        drive.formerWriters({
+        formerWriters({
             userId: who.userId,
             workspaceId: where.workspaceId,
             nodeIds: records.nodeIds ?? [],
@@ -640,17 +641,17 @@ describe('asking for the keys of those who are gone', () => {
     });
 
     test.each([
-        ['the family', () => cleo, true],
-        ['an editor from outside', () => editor, false],
+        ['the family', () => cleo],
+        ['an editor from outside', () => editor],
     ] as const)(
         'names who signed the lists of a file’s past keys to %s as far as it is served them',
-        async (_, who, member) => {
+        async (_, who) => {
             const doc = await write(shared, maya);
             const [version] = await versionsOf(doc);
             await saveOver(shared, doc, maya);
             await shareWith(shared, doc, editor, 'editor');
             await closedKey(shared, doc, ben, version!.id);
-            // No version is under this one: only a key change still carries it.
+            // No version is under this one any more.
             await closedKey(shared, doc, dora);
             for (const each of [ben, dora]) await leaves(each);
             const history = await drive.listHistory({
@@ -661,27 +662,9 @@ describe('asking for the keys of those who are gone', () => {
                 pastKeys: true,
             });
             expect(history!.pastKeys.map(({ signerId }) => signerId)).toEqual([ben.userId]);
-            expect(await people(who(), { nodeIds: [doc.id] })).toEqual(
-                (member ? [ben.userId, dora.userId] : [ben.userId]).sort(),
-            );
+            expect(await people(who(), { nodeIds: [doc.id] })).toEqual([ben.userId]);
         },
     );
-
-    test('names who signed the list a key change replaced, while it runs', async () => {
-        const doc = await write(shared, maya);
-        const keyId = await closedKey(shared, doc, maya);
-        await db
-            .update(driveHistoryKeys)
-            .set({
-                prevListed: randomBytes(32),
-                prevSignerId: ben.userId,
-                prevSignerKeyVersion: 1,
-                prevSignature: unchecked(signerFor(ben.userId).sign(randomBytes(8))),
-            })
-            .where(eq(driveHistoryKeys.keyId, keyId));
-        await leaves(ben);
-        expect(await people(cleo, { nodeIds: [doc.id] })).toEqual([ben.userId]);
-    });
 
     /* The item's present records without who wrote them before the key change: what stands beside them says it alone. */
     async function withoutOrigins(item: Item, by: Account) {

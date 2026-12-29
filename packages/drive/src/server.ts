@@ -16,7 +16,12 @@ import {
     type UploadRow,
     type VersionRow,
 } from '@hushos/db';
-import { familySharesRepository, keptRepository, restoreRepository } from '@hushos/db';
+import {
+    familySharesRepository,
+    formerWritersRepository,
+    keptRepository,
+    restoreRepository,
+} from '@hushos/db';
 import { log, sanitizeFailure } from '@hushos/logging';
 import {
     documentPadStep,
@@ -467,7 +472,7 @@ export async function formerWriters(
         );
     await limited(`drive:former-writers:user:${userId}`, FORMER_WRITERS_PER_MINUTE, 60_000);
     if (!(await driveRepository.canReadIn(userId, workspaceId))) throw noWorkspace();
-    const people = await driveRepository.formerWriters({
+    const people = await formerWritersRepository.formerWriters({
         ...records,
         userId,
         workspaceId,

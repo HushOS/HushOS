@@ -4918,7 +4918,7 @@ export async function listVersions(workspaceId: string, nodeId: string, asking?:
  * Whether somebody with this access to a file is told of its earlier versions: where the server keeps past keys, not who
  * may only view it.
  */
-const seesEarlier = (access: Access | null, pastKeys: boolean) =>
+export const seesEarlier = (access: Access | null, pastKeys: boolean) =>
     !pastKeys || (access !== null && atLeast(access.role, 'editor'));
 
 /* How many versions a page of a file's history has. */
@@ -6677,7 +6677,7 @@ export async function authorizeVersions(userId: string, workspaceId: string, ver
     });
 }
 /* What the caller may do with the item each of these rows is of, by the item's id. */
-async function accessByNode(tx: Tx, userId: string, rows: readonly { nodeId: string }[]) {
+export async function accessByNode(tx: Tx, userId: string, rows: readonly { nodeId: string }[]) {
     const byNode = new Map<string, Access | null>();
     for (const { nodeId } of rows) {
         if (byNode.has(nodeId)) continue;
@@ -6685,98 +6685,6 @@ async function accessByNode(tx: Tx, userId: string, rows: readonly { nodeId: str
         byNode.set(nodeId, chain && !chain.purged ? await accessFor(tx, userId, chain) : null);
     }
     return byNode;
-}
-
-/*
- * The kept keys of whoever deleted their account and is named by these records, which are those the caller is served:
- * who wrote an item's name or a version, and who locked it again since; of a file also who signed the lists of its past
- * keys (listHistory). Of an item, too, whoever is named by what stands in for it: for a member, its records of before a
- * key change that runs (rotations.ts, workNodes); for who holds the drive, what moves, renames and key changes replaced
- * (listKept, listReplaced, lookAt). A record the caller can't open is left out, and somebody who has an account, alike.
- */
-export async function formerWriters(input: {
-    userId: string;
-    workspaceId: string;
-    nodeIds: string[];
-    versionIds: string[];
-    pastKeys: boolean;
-}) {
-    const { userId, workspaceId, nodeIds, versionIds, pastKeys } = input;
-    return db.transaction(async (tx) => {
-        const nodes = await tx
-            .select({
-                nodeId: driveNodes.id,
-                signerId: driveNodes.metadataSignerId,
-                writerId: driveNodes.metadataOriginSignerId,
-            })
-            .from(driveNodes)
-            .where(
-                and(
-                    inArray(driveNodes.id, nodeIds),
-                    eq(driveNodes.workspaceId, workspaceId),
-                    // Nobody has been shown a file whose upload isn't finished (listChildren).
-                    isNotNull(driveNodes.changeSeq),
-                ),
-            );
-        const versions = await tx
-            .select({
-                nodeId: fileVersions.nodeId,
-                signerId: fileVersions.signerId,
-                writerId: fileVersions.originSignerId,
-                supersededAt: fileVersions.supersededAt,
-            })
-            .from(fileVersions)
-            .where(
-                and(
-                    inArray(fileVersions.id, versionIds),
-                    eq(fileVersions.workspaceId, workspaceId),
-                    eq(fileVersions.status, 'ready'),
-                ),
-            );
-        const access = await accessByNode(tx, userId, [...nodes, ...versions]);
-        const opened = [
-            ...nodes,
-            ...versions.filter(
-                (row) => !row.supersededAt || seesEarlier(access.get(row.nodeId) ?? null, pastKeys),
-            ),
-        ].filter(({ nodeId }) => access.get(nodeId));
-        const items = (may: (access: Access) => boolean) =>
-            uuids(
-                nodes.flatMap(({ nodeId }) => {
-                    const theirs = access.get(nodeId);
-                    return theirs && may(theirs) ? [nodeId] : [];
-                }),
-            );
-        const own = items((theirs) => theirs.role === 'owner');
-        const held = (await isHolder(tx, workspaceId, userId)) ? own : uuids([]);
-        const { rows: beside } = await tx.execute<{ id: string }>(sql`
-            select signer as id from drive_history_keys k
-            where k.node_id = any(${items(() => true)}) and exists (
-                select 1 from file_versions v
-                where v.node_id = k.node_id and v.key_id = k.key_id and v.status = 'ready'
-                  and (v.superseded_at is null
-                       or v.node_id = any(${items((theirs) => seesEarlier(theirs, pastKeys))})))
-            union
-            select unnest(array[signer, prev_signer]) from drive_history_keys where node_id = any(${own})
-            union
-            select unnest(array[prev_metadata_signer, prev_metadata_origin_signer]) from drive_nodes
-            where id = any(${own}) and prev_metadata_key_epoch = prev_key_epoch
-            union
-            select unnest(array[metadata_signer, metadata_origin_signer]) from drive_kept_names
-            where node_id = any(${held})
-            union
-            select unnest(array[signer, origin_signer]) from drive_replaced_parts where node_id = any(${held})`);
-        const named = [
-            ...opened.flatMap(({ signerId, writerId }) => [signerId, writerId]),
-            ...beside.map(({ id }) => id),
-        ].filter((id) => id !== null);
-        // Only of an account that is gone are any kept.
-        return tx
-            .select({ ...formerSealerColumns, links: driveFormerSealers.links })
-            .from(driveFormerSealers)
-            .where(inArray(driveFormerSealers.userId, named))
-            .orderBy(driveFormerSealers.userId);
-    });
 }
 
 /* Whether the caller may draw key epochs in a workspace they are not a member of: any live editor share. */
@@ -7174,7 +7082,7 @@ export async function listNodeShares(workspaceId: string, nodeId: string) {
         .orderBy(asc(driveShares.createdAt));
 }
 
-const formerSealerColumns = {
+export const formerSealerColumns = {
     id: driveFormerSealers.userId,
     keyVersion: driveFormerSealers.keyVersion,
     identityVersion: driveFormerSealers.version,
