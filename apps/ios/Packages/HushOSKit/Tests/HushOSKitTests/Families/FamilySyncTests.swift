@@ -2189,7 +2189,7 @@ final class FamilyServer: @unchecked Sendable {
     func listing(_ id: String, in workspaceId: String, after: String? = nil) -> (Int, Any) {
         lock.withLock {
             guard let folder = tree[id], workspaceId.isEmpty || folder.workspaceId.lowercased() == workspaceId.lowercased() else {
-                return (404, ["message": "This item no longer exists."])
+                return (404, ["code": "not-found", "message": "This item no longer exists."])
             }
             // In or under the trash: the server lists none of it.
             if underTrash(id) { return (409, ["code": "trashed", "message": "This item is in the trash. Restore it first."]) }
@@ -2427,7 +2427,7 @@ final class FamilyServer: @unchecked Sendable {
             }
         case ("POST", let rest) where rest.count == 3 && rest[0] == "nodes":
             return lock.withLock {
-                guard let node = tree[rest[1]] else { return (404, ["message": "This item no longer exists."]) }
+                guard let node = tree[rest[1]] else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
                 let changed: NodeView
                 if rest[2] == "metadata", !metadataAnswers.isEmpty { return metadataAnswers.removeFirst() }
                 switch rest[2] {

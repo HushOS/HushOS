@@ -72,7 +72,10 @@ import Testing
         #expect(said.workspaces.mapValues(\.gone) == (gone.isEmpty ? [:] : [drive: gone]))
         // A proxy's or a hotel's page says nothing of anybody's items.
         #expect(ItemsSaid(status, Data("<html>".utf8), to: request(path, "POST", body)).workspaces.isEmpty)
-        if status == 403 { #expect(ItemsSaid(status, Data(#"{"message":"Sign in to the Wi-Fi"}"#.utf8), to: request(path)).workspaces.isEmpty) }
+        // Nor one with words, but no code of HushOS's.
+        for method in ["GET", "POST"] {
+            #expect(ItemsSaid(status, Data(#"{"message":"No.","data":{"currentVersionId":null}}"#.utf8), to: request(path, method, body)).workspaces.isEmpty)
+        }
         #expect(ItemsSaid(status, Data("{}".utf8), to: request(path, "POST", body)).workspaces.isEmpty)
     }
 
@@ -104,8 +107,9 @@ import Testing
         #expect(try await asked("/uploads/U/complete", 409, "parent-trashed") == [])
         for (last, over) in [("complete", #"{"status":"completed","node":null}"#), ("abort", #"{"aborted":true}"#)] {
             try await begin()
-            for (status, page) in [(200, "<html>Sign in to the Wi-Fi</html>"), (200, "{}"), (404, "{}"), (404, #"{"message":"Not Found"}"#)] {
-                _ = try await asked("/uploads/U/\(last)", status, "", page)
+            for (status, page) in [(200, "<html>Sign in to the Wi-Fi</html>"), (200, "{}"), (404, "{}"), (404, #"{"message":"Not Found"}"#),
+                                   (403, #"{"message":"Forbidden"}"#), (409, #"{"message":"Conflict","data":{"currentVersionId":null}}"#), (410, #"{"message":"Gone"}"#)] {
+                #expect(try await asked("/uploads/U/\(last)", status, "", page) == [], "\(last): \(status) \(page)")
                 #expect(try await asked("/uploads/U/complete", 409, "parent-trashed") == [["p"]], "\(last): \(status) \(page)")
             }
             #expect(try await asked("/uploads/U/\(last)", 200, "", over) == [])

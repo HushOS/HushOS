@@ -1142,7 +1142,7 @@ public actor FamilyFilesSource {
                 let here = await keptHere(ref, gate) != nil
                 let asked: Vault.FileAsked?, item: Opened, kept: KeptObject?
                 do {
-                    let found = try await answered(within: here ? patience : nil, vault.api, for: [NoesToAll.families, groupId, ref.workspaceId.lowercased()]) { try await self.ask(ref, apart: here) }
+                    let found = try await answered(within: here ? patience : nil) { try await self.ask(ref, apart: here) }
                     (asked, item) = (found, found.item)
                     kept = await vault.keptObject(item, found.opened.content.plaintextSize, family: groupId, gate)
                 } catch where Offline.unanswered(error) {
@@ -1170,7 +1170,10 @@ public actor FamilyFilesSource {
                 return (file, item)
             }
             // As at the end of `serving`, with nothing waited for since: removed, or the lock switched on, as the last of it was written.
-            if let alone, !alone.stands { throw Vault.unreached }
+            if let alone {
+                if let no = vault.api.standing.no(for: [.families, .of(id: groupId), .of(id: ref.workspaceId)]) { throw no }
+                guard alone.stands else { throw Vault.unreached }
+            }
             try allowed()
             return copied
         } catch {

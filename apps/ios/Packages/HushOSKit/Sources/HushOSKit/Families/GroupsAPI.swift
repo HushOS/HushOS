@@ -351,17 +351,18 @@ public final class GroupsAPI: Sendable {
     }
 
     private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], as type: T.Type) async throws -> T {
+        let request = try drive.apiRequest(path, query: query)
         let status: Int
         let data: Data
         do {
-            (status, data) = try await drive.send(try drive.apiRequest(path, query: query))
+            (status, data) = try await drive.send(request)
         } catch DriveAPIError.transport {
             throw GroupsAPIError(status: 0, code: nil, message: GroupsAPIError.noAnswer)
         }
         if status == 401 { throw DriveAPIError.notAuthenticated(session: drive.session.tag) }
         // A read is refused so only below the server's minimum for the app; a write's own 426 names what that write needs.
         if status == 426 {
-            await drive.heardTooOld(data)
+            await drive.heardTooOld(data, to: request)
             throw DriveAPIError.server(426, AppUpdate.words)
         }
         // Every route answers with JSON. A page in its place (a Wi-Fi sign-in, a proxy), or nothing, is no answer.

@@ -48,6 +48,8 @@ extension OnFakeDrive {
         let family: FamilyFixture
         let server: FamilyServer
         let phone: FamilyFixture.Phone
+        /* The vault of another location in the same process, as the extension makes it: the own drive and the families have one each. */
+        let elsewhere: Vault
         let source: FamilyFilesSource
         let records: FamilyDomainRecords
         let domains: FamilyFilesDomains
@@ -93,6 +95,8 @@ extension OnFakeDrive {
             shared.session = await phone.vault.session
             await domains.accepted(f.groupId, name: "Lindqvist family", workspaces: [f.workspaceId], owner: AccountOwner(phone.vault.session), observed: records.generation(f.groupId),
                                    session: phone.vault.copySession).value
+            let session = await phone.vault.session
+            elsewhere = Vault(api: DriveAPI(session: session, configuration: Auth.testTransport!), session: session)
             source = FamilyFilesSource(groupId: f.groupId, vault: phone.vault, sync: phone.sync, records: records, temporary: downloads, sharedSession: { shared.session })
             await phone.vault.useMirror(try #require(Mirror(url: mirrorFile)), page: 100)
         }
@@ -473,35 +477,19 @@ extension OnFakeDrive {
         }
     }
 
-    /*
-     * The same of a no to anything a file waits for, whatever is asked after it: about the item, asked for this file, or about none, in a
-     * request that something else began. Fails if the limit's own word comes in its place, with which a copy opens.
-     */
-    @Test(arguments: [true, false]) func aNoIsWaitedForWhoeverAsked(aboutTheItem: Bool) async throws {
+    /* The same whatever is asked after it. Fails if the limit's own word comes in its place, with which a copy opens. */
+    @Test func aNoIsWaitedForWhateverIsAskedAfterIt() async throws {
         try await on(.own) { world in
-            let (api, workspace) = (world.phone.vault.api, world.workspace)
-            world.answers(to: aboutTheItem ? "/children" : "/changes", 404, World.said("not-found"))
-            let asking: @Sendable () async throws -> Void = {
-                do {
-                    if aboutTheItem { _ = try await api.children(of: world.folder.id, workspaceId: workspace, after: nil) } else { _ = try await api.changes(workspaceId: workspace, since: 0) }
-                } catch {
-                    try await Task.sleep(for: .milliseconds(1500))
-                    throw error
-                }
-            }
-            // Begun once the clock runs, by a task that isn't the file's.
-            let (begin, started) = AsyncStream.makeStream(of: Void.self)
-            let others = Task {
-                for await _ in begin { return try await asking() }
-            }
+            let (api, workspace, folder) = (world.phone.vault.api, world.workspace, world.folder.id)
+            world.answers(to: "/children", 404, World.said("not-found"))
             await #expect {
-                try await answered(within: .milliseconds(500), api, for: [workspace.lowercased()]) {
-                    if aboutTheItem { return try await asking() }
-                    started.yield()
-                    try await others.value
+                try await answered(within: .milliseconds(500)) {
+                    do { _ = try await api.children(of: folder, workspaceId: workspace, after: nil) } catch {
+                        try await Task.sleep(for: .milliseconds(1500))
+                        throw error
+                    }
                 }
             } throws: { if case DriveAPIError.notFound = $0 { true } else { false } }
-            started.finish()
         }
     }
 
@@ -531,22 +519,23 @@ extension OnFakeDrive {
 
     /*
      * Two files are opened by an extension that has just started, both waiting for the one request for the drive. The server says the
-     * app is too old, and looking into that takes longer than the limit. Fails if either is given its copy: also one that came after
-     * the no was heard, and waits for the same request.
+     * app is too old, and looking into that takes longer than the limit, and then nobody answers or the app is served after all. Fails
+     * if either is given its copy: also one that came after the no was heard, and waits for the same request.
      */
-    @Test(arguments: [false, true]) func aNoToWhatFilesShareDecidesForEach(late: Bool) async throws {
+    @Test(arguments: [false, true], [false, true]) func aNoToWhatFilesShareDecidesForEach(late: Bool, served: Bool) async throws {
         try await on(.own) { world in
             await world.phone.vault.adoptAsSaved()
             world.offline()
             #expect(try await world.opens(), "nothing here would open without the no")
             try FileManager.default.removeItem(at: world.downloads)
-            // Looked into, nobody answers: an app that is owed an update would not be looked into again.
+            // Never said to be too old: an app that is owed an update would not be looked into again.
             let asked = Mutex(0)
             world.server.lock.withLock {
                 world.server.everything = { _, path in
                     guard path.hasSuffix("/api/drive/workspace") else { return nil }
                     let second = asked.withLock { $0 += 1; return $0 == 2 }
-                    return second ? (0, [:]) : (426, ["message": "No.", "code": "unsupported"])
+                    if second { return served ? (401, ["message": "No.", "code": "signed-out"]) : (0, [:]) }
+                    return (426, ["message": "No.", "code": "unsupported"])
                 }
             }
             let workspace: @Sendable (URLRequest) -> Bool = { $0.url?.path.hasSuffix("/api/drive/workspace") == true }
@@ -570,15 +559,15 @@ extension OnFakeDrive {
 
     /* What something else in the extension is told while a file's address is asked for, and whether that says no to the file too. */
     enum Heard: CaseIterable, Sendable {
-        case tooOld, drive, unknownCode, family
-        case proxy, thumbnails, trash, restore, restoreUnclear, otherFamily
+        case tooOld, workspace, drive, unknownCode, family, families, familyFeed
+        case proxy, thumbnails, trash, restore, restoreUnclear, otherFamily, newFamily
 
-        static let ofTheirOwn = allCases.filter { $0 != .family }, ofAFamily: [Heard] = [.tooOld, .family, .otherFamily, .drive]
-        func closes(_ drive: Drive) -> Bool { [.tooOld, .unknownCode, .family, .restoreUnclear].contains(self) || self == .drive && drive == .own }
+        static let ofTheirOwn = allCases.filter { ![.family, .families, .familyFeed].contains($0) }, ofAFamily: [Heard] = [.tooOld, .workspace, .family, .families, .familyFeed, .newFamily, .otherFamily, .drive]
+        func closes(_ drive: Drive) -> Bool { [.tooOld, .unknownCode, .family, .families, .familyFeed, .restoreUnclear].contains(self) || [.drive, .workspace].contains(self) && drive == .own }
     }
 
     /*
-     * A file's address gets no answer: no connection. Meanwhile something else was told no. Fails if the kept copy opens past a no to
+     * A file's address gets no answer: no connection. Meanwhile another location's vault was told no to something else. Fails if the kept copy opens past a no to
      * every file (the app is too old, the drive or the family is refused), or stays shut for one that says nothing of it: about other
      * items, to a write alone, of another family, or of something in front of the server.
      */
@@ -586,11 +575,14 @@ extension OnFakeDrive {
     func aNoToAllIsTheAnswerWhereThereIsNoOther(drive: Drive, heard: Heard) async throws {
         try await on(drive) { world in
             try await world.listed()
-            let (api, workspace, version, family) = (world.phone.vault.api, world.family.personal, world.place.versionId, world.family.groupId)
+            let (api, workspace, version, family) = (world.elsewhere.api, world.family.personal, world.place.versionId, world.family.groupId)
             let other = UUID().uuidString.lowercased(), looks = Mutex(0)
             func no(_ status: Int, _ code: String) -> (Int, [String: String]) { (status, ["message": "No.", "code": code]) }
             let (route, said): (String, (Int, [String: String])) = switch heard {
-            case .tooOld: ("/workspace", no(426, "unsupported"))
+            case .tooOld, .workspace: ("/workspace", no(426, "unsupported"))
+            case .families: ("/groups", no(403, "forbidden"))
+            case .newFamily: ("/groups", no(403, "forbidden"))
+            case .familyFeed: ("/changes", no(404, "not-found"))
             case .drive: ("/changes", no(404, "not-found"))
             case .unknownCode: ("/changes", no(404, "a-word-of-later"))
             case .proxy: ("/changes", (404, ["message": "no Route matched with those values"]))
@@ -604,8 +596,8 @@ extension OnFakeDrive {
                 world.server.everything = { _, path in
                     if path.hasSuffix("/versions/\(version)/url") { return (0, [:]) }
                     // Whether the app is too old: not at all, or no answer.
-                    if path.hasSuffix("/workspace"), heard != .tooOld || looks.withLock({ $0 += 1; return $0 > 1 }) {
-                        return heard == .restoreUnclear ? (0, [:]) : (401, ["message": "No.", "code": "signed-out"])
+                    if path.hasSuffix("/workspace"), ![.tooOld, .workspace].contains(heard) || looks.withLock({ $0 += 1; return $0 > 1 }) {
+                        return [.tooOld, .restoreUnclear].contains(heard) ? (0, [:]) : (401, ["message": "No.", "code": "signed-out"])
                     }
                     return path.hasSuffix(route) ? said : nil
                 }
@@ -615,7 +607,10 @@ extension OnFakeDrive {
             #expect(await world.server.arrived())
             await #expect(throws: (any Error).self) {
                 switch heard {
-                case .tooOld: _ = try await api.workspace()
+                case .tooOld, .workspace: _ = try await api.workspace()
+                case .families: _ = try await GroupsAPI(drive: api).listGroups()
+                case .newFamily: _ = try await api.performDataPublic(try api.mutationPublic("/groups", body: ["name": "x"]))
+                case .familyFeed: _ = try await api.changes(workspaceId: world.workspace, since: 0)
                 case .drive, .unknownCode, .proxy: _ = try await api.changes(workspaceId: workspace, since: 0)
                 case .thumbnails: _ = try await api.thumbnails(workspaceId: workspace, versionIds: [version])
                 case .trash: _ = try await api.performDataPublic(try api.mutationPublic("/workspaces/\(workspace)/trash-batch", body: ["nodeIds": [other]]))
@@ -633,27 +628,109 @@ extension OnFakeDrive {
         }
     }
 
+    /* When the other location hears its no, and what HushOS says to it after that. */
+    enum Since: CaseIterable, Sendable { case nothing, afterTheLimit, overAfterTheLimit, good, goodToAnEarlierOne, goodToSomethingElse, page, empty }
+
     /*
-     * The server's 426 is being looked into as a file's own request fails. Fails if the file doesn't wait for what that brings, or
-     * waits without end where it brings nothing.
+     * Another location's vault hears that the drive's feed, or the family, is refused, in a word this version doesn't know, so nothing
+     * of it goes on the disk; then there is no network. Fails if the copy opens before HushOS gives that vault a good answer to the
+     * same question, asked later, or stays shut once it did. A no counts as well where the file's own limit was over by then; Files is
+     * told of a session that is over, which it asks the person to sign in for.
      */
-    @Test(arguments: [nil, true, false] as [Bool?]) func aNoBeingLookedIntoIsWaitedFor(tooOld: Bool?) async throws {
-        let noes = NoesToAll(), (ends, end) = AsyncStream.makeStream(of: Void.self), (begun, begin) = AsyncStream.makeStream(of: Void.self)
-        let look = Task {
-            await noes.lookedInto {
-                begin.yield()
-                for await _ in ends { break }
-                return tooOld == true ? DriveAPI.tooOld : nil
+    @Test(arguments: Drive.allCases, Since.allCases) func aNoToAllStandsUntilItIsTakenBack(drive: Drive, since: Since) async throws {
+        try await on(drive) { world in
+            try await world.listed()
+            let (api, workspace, family) = (world.elsewhere.api, world.family.personal, world.family.groupId)
+            let route = drive == .own ? "/changes" : "/groups/\(family)"
+            let ask: @Sendable () async -> Bool = {
+                do {
+                    if drive == .own { _ = try await api.changes(workspaceId: workspace, since: 0) } else { _ = try await GroupsAPI(drive: api).group(family) }
+                    return true
+                } catch { return false }
+            }
+            let everyRoute = { @Sendable in world.server.lock.withLock { world.server.everything = nil } }
+            if since == .afterTheLimit || since == .overAfterTheLimit {
+                let version = world.place.versionId
+                world.server.lock.withLock { world.server.holds = { $0.url?.path.hasSuffix("/versions/\(version)/url") == true } }
+                let heard = Mutex(false)
+                await world.phone.vault.setBeforeChunk { _ in
+                    world.answers(to: route, since == .afterTheLimit ? 403 : 401, World.said(since == .afterTheLimit ? "a-word-of-later" : "signed-out"))
+                    #expect(await ask() == false)
+                    heard.withLock { $0 = true }
+                }
+                await #expect { try await world.open(patience: .milliseconds(300)) } throws: {
+                    if case DriveAPIError.notAuthenticated = $0 { return since == .overAfterTheLimit }
+                    if case DriveAPIError.server = $0 { return since == .afterTheLimit }
+                    return false
+                }
+                world.server.heldRelease.signal()
+                #expect(heard.withLock { $0 }, "it wasn't the copy kept here that was being read")
+                #expect(world.plain.isEmpty)
+                return
+            }
+            if since == .goodToAnEarlierOne { world.server.lock.withLock { world.server.holds = { $0.url?.path.hasSuffix(route) == true } } }
+            let earlier = since == .goodToAnEarlierOne ? Task { await ask() } : nil
+            if earlier != nil { #expect(await world.server.arrived()) }
+            world.answers(to: route, 403, World.said("a-word-of-later"))
+            #expect(await ask() == false)
+            everyRoute()
+            switch since {
+            case .nothing, .afterTheLimit, .overAfterTheLimit: break
+            case .good: #expect(await ask())
+            case .goodToAnEarlierOne:
+                world.server.heldRelease.signal()
+                #expect(await earlier?.value == true)
+            case .goodToSomethingElse:
+                if drive == .own {
+                    world.answers(to: "/workspace", 200, ["workspaceId": workspace])
+                    _ = try? await api.workspace()
+                } else {
+                    world.answers(to: "/rosters", 200, ["rosters": [String]()])
+                    _ = try? await GroupsAPI(drive: api).rosters(family, after: 0)
+                }
+            case .page, .empty:
+                world.answers(to: route, 200, since == .page ? World.said("page") : [String: String]())
+                #expect(await ask() == false)
+            }
+            world.offline()
+            if since == .good {
+                #expect(try await world.opens())
+            } else {
+                await #expect(throws: (any Error).self) { try await world.open() }
+                #expect(world.plain.isEmpty)
             }
         }
-        for await _ in begun { break }
-        Task {
-            try await Task.sleep(for: tooOld == nil ? .seconds(4) : .milliseconds(300))
-            end.yield()
+    }
+
+    /*
+     * A no is its session's. Fails if the same account, signed in anew, or another one is refused for it, if the session it was said to isn't, or if a session
+     * that was only taken for over stays refused here once it is let back in.
+     */
+    @Test func aNoGoesWithItsSession() async throws {
+        let origin = "https://\(UUID().uuidString).test"
+        func session(_ token: String, _ user: String) -> StandingNoes { .of(SharedKeychain.Session(origin: origin, token: token, userId: user)) }
+        let feed = URLRequest(url: try #require(URL(string: origin + "/api/drive/workspaces/DRIVE/changes")))
+        session("t", "u").heard(404, Data(#"{"message":"No.","code":"not-found"}"#.utf8), to: feed, asked: 0)
+        #expect(session("t", "u").no(for: [.of(id: "DRIVE")]) != nil)
+        session("out", "u").heard(401, Data(#"{"message":"No.","code":"signed-out"}"#.utf8), to: feed, asked: 0)
+        #expect(session("out", "u").no(for: [.of(id: "drive")]) == nil)
+        #expect(session("new", "u").no(for: [.of(id: "drive")]) == nil)
+        #expect(session("t", "other").no(for: [.of(id: "drive")]) == nil)
+    }
+
+    /*
+     * Files asks what changed, and the server says that the drive itself is gone. Fails if its rows stay on the disk: an extension
+     * started afresh, with no network, would open what is kept of it.
+     */
+    @Test(arguments: ["/changes", "/workspace"]) func aDriveRefusedToFilesIsGoneForTheNextStart(route: String) async throws {
+        try await on(.own) { world in
+            let mirror = try #require(Mirror(url: world.mirrorFile))
+            try #require(mirror.chain(world.workspace, world.file.node.id) != nil)
+            if route == "/workspace" { await world.phone.vault.adoptAsSaved() }
+            world.answers(to: route, 404, World.said("not-found"))
+            await #expect(throws: (any Error).self) { _ = try await world.phone.vault.changes(since: 0) }
+            #expect(mirror.chain(world.workspace, world.file.node.id) == nil)
         }
-        let said = try await noes.settled(since: noes.now, for: [NoesToAll.own], within: tooOld == nil ? .milliseconds(300) : .seconds(30))
-        #expect((said != nil) == (tooOld != false))
-        await look.value
     }
 
     // MARK: What the extension heard

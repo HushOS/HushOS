@@ -63,12 +63,11 @@ struct ItemsSaid: Sendable, Equatable {
          * and both are in doubt. A new version refused because the file has another one by now names no change, and says that much.
          */
         func gone(_ status: Int, _ said: [String: Any]) -> Set<String> {
-            // Without the server's words it is from something in between.
-            guard said["message"] is String else { return [] }
-            let code = said["code"] as? String
+            // Without the server's words and code it is from something in between.
+            guard let code = DriveAPI.ownCode(said) else { return [] }
             if status == 404 { return items.union(folders) }
             // To a write it may say only that this person can't change the item, or for now, who may open it all the same.
-            if status == 403, code != nil, reads { return items }
+            if status == 403, reads { return items }
             if status == 409, code == "trashed" { return items }
             // One that names no folder is about the item's own.
             if status == 409, code == "parent-trashed" { return folders.isEmpty ? items : folders }

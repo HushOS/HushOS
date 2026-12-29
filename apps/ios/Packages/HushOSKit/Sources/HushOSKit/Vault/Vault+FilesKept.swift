@@ -10,7 +10,8 @@ import HushOSCore
  * whose network swallows everything gets ten seconds for the whole asking, and only where the copy passes that rule already;
  * otherwise the request's own thirty stay.
  *
- * Any doubt about the copy is as if there were none: the file comes from the server, or can't be reached. Before it is handed
+ * What HushOS refused of all files of the drive meanwhile, or before and not taken back since, closes the copy (`StandingNoes`).
+ * Any doubt about it is as if there were none: the file comes from the server, or can't be reached. Before it is handed
  * over, all of it is asked once more.
  */
 extension Offline {
@@ -42,21 +43,11 @@ extension Offline {
 
 /*
  * What `ask` answers, or that nobody did once `limit` is over: it is cancelled then, and what it still says is for nobody.
- * Without a limit, and once the server said no to what `ask` needs (`DriveAPI.noes`), it takes as long as it takes: a no may
- * still be made sense of by then, or be on its way out of `ask`. A no to all files of `whose` that came meanwhile
- * (`NoesToAll`), whoever heard it, is the answer where nobody gave another.
+ * Without a limit, and once the server said no to something `ask` asked (`DriveAPI.noes`), it takes as long as it takes: a no
+ * may still be made sense of by then, or be on its way out of `ask`.
  */
-func answered<T: Sendable>(within limit: Duration?, _ api: DriveAPI, for whose: Set<String>, _ ask: @escaping @Sendable () async throws -> T) async throws -> T {
-    let before = api.noesToAll.now
-    do {
-        guard let limit else { return try await ask() }
-        return try await answered(within: limit, api, for: whose, since: before, ask)
-    } catch where Offline.unanswered(error) {
-        throw try await api.noesToAll.settled(since: before, for: whose) ?? error
-    }
-}
-
-private func answered<T: Sendable>(within limit: Duration, _ api: DriveAPI, for whose: Set<String>, since before: UInt64, _ ask: @escaping @Sendable () async throws -> T) async throws -> T {
+func answered<T: Sendable>(within limit: Duration?, _ ask: @escaping @Sendable () async throws -> T) async throws -> T {
+    guard let limit else { return try await ask() }
     let (answers, first) = AsyncThrowingStream.makeStream(of: T.self)
     let noes = Vault.Counter()
     let asking = Task {
@@ -67,7 +58,7 @@ private func answered<T: Sendable>(within limit: Duration, _ api: DriveAPI, for 
     }
     let clock = Task {
         try await Task.sleep(for: limit)
-        guard noes.now == 0, api.noesToAll.since(before, for: whose) == nil else { return }
+        guard noes.now == 0 else { return }
         first.finish(throwing: DriveAPIError.transport(DriveAPIError.noReply))
     }
     defer {
@@ -96,8 +87,7 @@ extension Vault {
         let here = keptHere(id, gate) != nil
         let asked: FileAsked?, item: Opened, rootId: String, kept: KeptObject?
         do {
-            let whose = Set([NoesToAll.own, workspaceFromDevice()?.workspaceId.lowercased()].compactMap(\.self))
-            let found = try await answered(within: here ? patience : nil, api, for: whose) { try await self.ask(id, apart: here) }
+            let found = try await answered(within: here ? patience : nil) { try await self.ask(id, apart: here) }
             (asked, item, rootId) = (found.asked, found.asked.item, found.rootId)
             kept = keptObject(item, found.asked.opened.content.plaintextSize, family: nil, gate)
         } catch where Offline.unanswered(error) {
@@ -129,6 +119,7 @@ extension Vault {
             // Signed out or another account in, by the app: this process hears of it here first.
             guard Auth.currentSession == session else { throw SessionOver() }
             if asked == nil {
+                if let no = api.standing.no(for: [.own, .of(id: item.node.workspaceId)]) { throw no }
                 guard let now = keptHere(id, gate), now.object.place == kept?.place else { throw Self.unreached }
                 // Renamed or moved by the app meanwhile: as it is now.
                 last = now.item

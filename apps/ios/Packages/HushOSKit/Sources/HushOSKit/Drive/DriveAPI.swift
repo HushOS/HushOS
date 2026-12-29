@@ -141,13 +141,10 @@ public final class DriveAPI: Sendable {
     let calls = SessionCalls()
     /* Hears what the server says of items before whoever asked does (`exchange`): the vault that answers for the Files app. */
     let ear = ItemsEar()
-    /*
-     * Counts the noes: a no that came is an answer, however long what is made of it takes (`answered(within:)`). One about an item
-     * counts for the file it was asked for, in whichever task (`noes`). One about the drive itself, a session or an app too old is
-     * every file's of it that is being asked for, also where another began the request they wait for (`noesToAll`).
-     */
+    /* Counts the noes about an item, for the file it was asked for, in whichever task: one that came is an answer, however long what is made of it takes (`answered(within:)`). */
     @TaskLocal static var noes: Vault.Counter?
-    let noesToAll = NoesToAll()
+    /* The noes to all files of a drive, which stand for every vault of this session. */
+    var standing: StandingNoes { .of(session) }
     static let tooOld = DriveAPIError.server(426, AppUpdate.words)
 
     /*
@@ -316,15 +313,14 @@ public final class DriveAPI: Sendable {
     ]
 
     /* A 426's body: whether the app is too old for the server altogether (AppUpdate). Over with the session, which then says nothing. */
-    func heardTooOld(_ body: Data) async {
-        await noesToAll.lookedInto {
-            let all = await AppUpdate.heard(body, session.origin) { request in
-                // A pass of photo backup that may not work any more leaves the question to whoever asks next.
-                try BackupTurn.current?.mayWork()
-                return try await answer(request)
-            }
-            return all ? Self.tooOld : nil
+    func heardTooOld(_ body: Data, to refused: URLRequest) async {
+        let asked = standing.now
+        let serves = await AppUpdate.heard(body, session.origin) { request in
+            // A pass of photo backup that may not work any more leaves the question to whoever asks next.
+            try BackupTurn.current?.mayWork()
+            return try await answer(request)
         }
+        if serves == true { standing.lookedInto(refused, asked: asked) }
     }
 
     /*
@@ -332,6 +328,7 @@ public final class DriveAPI: Sendable {
      * What it says of items goes to `ear` here, before it goes to anybody, and before a refusal becomes an error.
      */
     private func exchange(_ request: URLRequest, _ kept: Dispatch? = nil) async throws -> (status: Int, data: Data) {
+        let asked = standing.now
         let (data, response): (Data, URLResponse)
         if let kept {
             (data, response) = try await dispatch(request, kept)
@@ -340,38 +337,16 @@ public final class DriveAPI: Sendable {
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         SessionVerdicts.heard(status, session)
-        if Self.isNo(status, data) {
-            _ = Self.noes?.next()
-            noToAll(request, status, data)
-        }
+        if let noes = Self.noes, Self.isNo(status, data) { _ = noes.next() }
+        standing.heard(status, data, to: request, asked: asked)
         try await ear.heard(request, status, data)
         return (status, data)
     }
 
     /* Whether an answer may decide against what was asked (`Offline.unanswered` says it of the error made of it). */
-    private static func isNo(_ status: Int, _ body: Data) -> Bool {
+    static func isNo(_ status: Int, _ body: Data) -> Bool {
         if (200 ..< 300).contains(status) || [0, 408, 429].contains(status) || status >= 500 && status != 501 { return false }
         return status == 401 || status == 426 || (try? JSONSerialization.jsonObject(with: body)) != nil
-    }
-
-    /*
-     * A no to more than who asked: any 401, and of the reads that all files of a drive wait for (the drive, its feed, the families)
-     * one in this server's own words, whatever the code. Whether a write's 426 is about more than that write is looked into.
-     */
-    private func noToAll(_ request: URLRequest, _ status: Int, _ data: Data) {
-        if status == 401 { return noesToAll.heard(.notAuthenticated(session: session.tag), for: NoesToAll.everyone) }
-        guard request.httpMethod ?? "GET" == "GET", let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any], Self.ownCode(body) != nil else { return }
-        if status == 426 { return noesToAll.heard(Self.tooOld, for: NoesToAll.everyone) }
-        let parts = (request.url?.pathComponents ?? []).map { $0.lowercased() }
-        let whose: String? = switch parts.last {
-        case "workspace": NoesToAll.own
-        case "spaces", "groups": NoesToAll.families
-        case "changes": Self.workspace(of: request)?.lowercased()
-        case "rosters", "identities": parts.dropLast().last
-        default: parts.dropLast().last == "groups" ? parts.last : nil
-        }
-        // Not as one of the item's own (404, 403), for which Files would take the file away.
-        if let whose { noesToAll.heard(.server(DriveAPIError.own, body["message"] as? String ?? DriveAPIError.noReply), for: whose) }
     }
 
     /* `perform` without the decoding: the body as it came, once the status said it is an answer. */
@@ -397,7 +372,7 @@ public final class DriveAPI: Sendable {
                 throw HeldDeleteUnsupported()
             }
             if status == 426 {
-                await heardTooOld(data)
+                await heardTooOld(data, to: request)
                 throw DriveAPIError.server(426, AppUpdate.words)
             }
             // One without the server's words is from something in between, and says nothing of the item (`DiskSaver.gone`).
@@ -835,7 +810,7 @@ public final class DriveAPI: Sendable {
         if aborted.has(uploadId) { return .aborted }
         guard let request = try? mutation("/uploads/\(uploadId)/abort", body: ["workspaceId": workspaceId]),
               let (status, data) = try? await send(request) else { return .unknown }
-        if status == 426 { await heardTooOld(data) }
+        if status == 426 { await heardTooOld(data, to: request) }
         if status == 403 || status == 404, !Self.isOwnRefusal(status, try? JSONSerialization.jsonObject(with: data) as? [String: Any]) { return .unknown }
         switch status {
         case 200 ..< 300:
