@@ -28,6 +28,7 @@ import {
     draftWhen,
     LATE_SAID_AFTER_MS,
     lookUpDraft,
+    notKept,
     savesSettled,
     type LateEditor,
     type StoredDraft,
@@ -541,6 +542,17 @@ describe('when a draft was written', () => {
  * An answer that comes after the editor stopped waiting. Whatever it finds, the wait ends one way: until
  * it does nothing typed is kept, and an end nobody hears of loses the text without a word.
  */
+/* Fails if one reason’s end takes back what is said for the other, or an old file’s follows the text into a copy. */
+test('unsaved text is said not to be kept until each reason for it is over', () => {
+    const none = { unread: null, failed: false };
+    const both = notKept(notKept(none, { unread: 'the file' }), { failed: true });
+    expect(both).toEqual({ unread: 'the file', failed: true });
+    expect(notKept(both, { unread: null })).toEqual({ unread: null, failed: true });
+    expect(notKept(both, { failed: false })).toEqual({ unread: 'the file', failed: false });
+    expect(notKept(both, { writingTo: 'a copy' })).toEqual({ unread: null, failed: true });
+    expect(notKept(both, { writingTo: 'the file' })).toEqual(both);
+});
+
 describe('a lookup that answers late', () => {
     const stored: StoredDraft = { draft: draft('typed before'), owner: THEIRS };
     /* An editor whose first text comes when `show` says so, and what became of the answer. */

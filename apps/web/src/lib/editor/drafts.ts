@@ -474,6 +474,21 @@ export async function answerLate<Offer>(
     }
 }
 
+/*
+ * Why what is typed may not be kept on this device, said in one line while either holds: a file's draft
+ * is unread, so nothing is written over it (`unread`, that file), or the last write failed (`failed`).
+ * Neither's end says anything of the other, so each goes by its own; an unread draft also stops
+ * mattering once the text is written to another file (`writingTo`, after a copy).
+ */
+export type NotKept = { unread: string | null; failed: boolean };
+export function notKept(
+    was: NotKept,
+    news: { unread: string | null } | { failed: boolean } | { writingTo: string },
+): NotKept {
+    if ('writingTo' in news) return was.unread === news.writingTo ? was : { ...was, unread: null };
+    return { ...was, ...news };
+}
+
 /* About two seconds after a change, and no more often while typing. */
 export const DRAFT_WRITE_DELAY_MS = 2_000;
 

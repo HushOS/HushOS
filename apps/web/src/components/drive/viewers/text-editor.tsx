@@ -40,6 +40,7 @@ import {
     useCallback,
     useEffect,
     useLayoutEffect,
+    useReducer,
     useRef,
     useState,
     type ReactNode,
@@ -76,6 +77,7 @@ import {
     draftWhen,
     answerLate,
     lookUpDraft,
+    notKept,
     savesSettled,
     type DraftOwner,
     type DraftSnapshot,
@@ -667,8 +669,9 @@ export function TextEditor({
         versionId: null,
         known: true,
     });
-    /* The last draft couldn't be kept (quota, past the limit): said in one quiet line. */
-    const [draftNotKept, setDraftNotKept] = useState(false);
+    /* What is typed may not be kept (drafts.ts notKept): said in one quiet line. */
+    const [unkept, tellUnkept] = useReducer(notKept, { unread: null, failed: false });
+    const draftNotKept = unkept.unread !== null || unkept.failed;
     const writer = useRef<DraftWriter | null>(null);
     /* Whether the editor on screen takes changes (a read-only file's never writes a draft). */
     const editableNow = useRef(false);
@@ -839,10 +842,10 @@ export function TextEditor({
                         },
                         resume: () => {
                             draftPending.current = null;
-                            // Text typed while it was read is kept from here.
-                            if (dirtyNow.current) writer.current?.changed();
+                            // Text typed while it was read is kept from here, a cell being typed in too.
+                            if (changedNow()) writer.current?.changed();
                         },
-                        said: setDraftNotKept,
+                        said: (unread) => tellUnkept({ unread: unread ? slotKey(asked) : null }),
                     });
                 };
                 const ask = text.editable && !draftAsked.current ? place : null;
@@ -886,7 +889,7 @@ export function TextEditor({
                     draftAsked.current = true;
                     // Nothing is written to this file's slot until its draft has been read.
                     draftPending.current = waiting || unread ? slotKey(ask) : null;
-                    if (unread) setDraftNotKept(true);
+                    if (unread) tellUnkept({ unread: slotKey(ask) });
                     if (waiting) answered(waiting, ask);
                 }
                 if (found) setOffer(found);
@@ -903,7 +906,7 @@ export function TextEditor({
             active = false;
             void reader?.close();
         };
-    }, [loadFrom, attempt, beside, onTarget, onRead, setOffer, store, onScreen]);
+    }, [loadFrom, attempt, beside, onTarget, onRead, setOffer, store, onScreen, changedNow]);
 
     /* Read when the editor closes: the offer still up, and whether the person chose to leave. */
     const offerShown = useCallback(() => offerNow.current !== null, []);
@@ -980,7 +983,7 @@ export function TextEditor({
             ended: () => !deviceSession.open(),
             store,
             onKept: (kept) => {
-                if (mounted.current) setDraftNotKept(!kept);
+                if (mounted.current) tellUnkept({ failed: !kept });
             },
         });
         writer.current = made;
@@ -1381,6 +1384,8 @@ export function TextEditor({
             // already be someone else's). Unknown, the next save asks the stale question. A copy
             // is still signed from the version the text was read from, never this row.
             target.current = savedTarget(target.current, file, versionId, session);
+            const place = placeNow();
+            if (place) tellUnkept({ writingTo: slotKey(place) });
             // The header names and marks `file` from here only if it lists this very version (a copy's row, as
             // located); a save's row from before it never does (lib/editor/editor-marks.ts nextRead).
             onRead(versionId, file);
@@ -1390,7 +1395,7 @@ export function TextEditor({
             void writer.current?.flush();
             void invalidateFolders(queryClient, file.parentId);
         },
-        [queryClient, markDirty, onRead],
+        [queryClient, markDirty, onRead, placeNow],
     );
 
     /* "Discard your changes?" is open, or was answered Discard: nothing starts a save. */
@@ -1637,8 +1642,8 @@ export function TextEditor({
         current.dispatch({ effects: editability.current.reconfigure(fixed(!endedNow.current)) });
         current.focus();
         // Typed before a late offer came: kept from here.
-        if (dirtyNow.current) writer.current?.changed();
-    }, [setOffer]);
+        if (changedNow()) writer.current?.changed();
+    }, [setOffer, changedNow]);
     /*
      * Restore: the draft's text in place of the opened one, as an unsaved edit (Undo goes back), in the
      * session's format it was typed under. Someone saved since: the stale choices at once, and a save
