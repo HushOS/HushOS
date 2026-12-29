@@ -178,11 +178,14 @@ class NodeCache(private val ownWorkspace: () -> String?) {
         ledgerOpened.remove(entry(workspaceId, nodeId))
     }
 
-    /* A row and its key, under the workspace the row says it is in. */
+    /*
+     * A row and its key, under the workspace the row says it is in, in place of what is held of it and in one step: the screens read
+     * without a lock, and find the row from before or this one, never none.
+     */
     fun put(row: Opened, key: ByteArray, viaLedger: Boolean = false) = kept {
-        putKey(row.node.workspaceId, row.id, key)
-        if (viaLedger) ledgerOpened.add(entry(row.node.workspaceId, row.id)) else ledgerOpened.remove(entry(row.node.workspaceId, row.id))
-        val was = change(row.node.workspaceId, row.id) { mine, _ -> mine to row }
+        if (!viaLedger) ledgerOpened.remove(entry(row.node.workspaceId, row.id))
+        val was = change(row.node.workspaceId, row.id) { _, _ -> key to row }
+        if (viaLedger) ledgerOpened.add(entry(row.node.workspaceId, row.id))
         unread.remove(entry(row.node.workspaceId, row.id))
         gone[row.id]?.remove(canonical(row.node.workspaceId))
         tell(row.node.workspaceId, row.id, was, row)
@@ -194,6 +197,16 @@ class NodeCache(private val ownWorkspace: () -> String?) {
     /* Drops the row to be read again (its key stays, for children still wrapped under it). */
     fun forget(workspaceId: String, nodeId: String) {
         change(workspaceId, nodeId) { key, _ -> key to null }?.let { tell(workspaceId, nodeId, it, null) }
+    }
+
+    /* Drops `was`, which its newer copy didn't open in place of, and with `keyToo` its key; not once another row took its place. */
+    fun drop(was: Opened, keyToo: Boolean) {
+        val (ws, id) = was.node.workspaceId to was.id
+        var dropped = false
+        change(ws, id) { key, row -> dropped = row === was; if (dropped) key.takeUnless { keyToo } to null else key to row }
+        if (!dropped) return
+        if (keyToo) ledgerOpened.remove(entry(ws, id))
+        tell(ws, id, was, null)
     }
 
     /* Drops the row because the server said it is gone: `gone` answers for it until it comes back. */

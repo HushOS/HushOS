@@ -26,6 +26,7 @@ import com.hushos.app.data.vault.familyGuardKept
 import com.hushos.app.data.vault.forgetWorkspaces
 import com.hushos.app.data.vault.holdAsFamilyWorkspaces
 import com.hushos.app.data.vault.isFamilyWorkspace
+import com.hushos.app.data.vault.openListed
 import com.hushos.app.data.vault.refuseFamilyWrite
 import com.hushos.app.data.vault.sweepFamilyCopies
 import org.json.JSONObject
@@ -576,6 +577,37 @@ class FamilySyncTest {
         assertEquals("second version", out.readText())
         // Still the family's: judged by its member list, Sam's rename verified by the family.
         assertNull(phone.sync.verdicts(listOf(after.node), family.groupId).single().mark)
+    }
+
+    /*
+     * Another member's new version, and the folder's own row listed afresh: the screens find the row from before until the new one is
+     * open, never none, which they take for gone. One that stops opening here goes, and is said not to open. Fails if a row is dropped
+     * before the one that takes its place is there, or if one that doesn't open now leaves its older copy to be read.
+     */
+    @Test
+    fun aRowStaysUntilItsNewerCopyIsOpenAndGoesWhereThatDoesntOpen() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val phone = family.phone()
+        accepted(phone)
+        fun version() = phone.vault.item(family.workspaceId, family.fileId)?.node?.currentVersion?.id
+        val file = phone.vault.listChildren(family.rootId).single()
+        val top = phone.vault.item(family.workspaceId, family.rootId)!!.node
+        val before = file.node.currentVersion!!.id
+        server.newVersion(family.fileId, "second version".toByteArray())
+        val after = server.node(family.fileId).versions.first().id
+        val seen = ArrayList<Pair<Boolean, String?>>()
+        phone.vault.whileLedgerOpens = { seen.add((phone.vault.item(family.workspaceId, family.rootId) != null) to version()) }
+        phone.vault.listChildren(family.rootId)
+        phone.vault.openListed(top)
+        phone.vault.whileLedgerOpens = null
+        assertEquals(listOf(true to before, true to after), listOf(seen.first(), seen.last()))
+        assertTrue("missing for a moment: $seen", seen.all { (there, version) -> there && version != null })
+        assertEquals(after, version())
+
+        server.damage(family.fileId)
+        assertEquals(listOf(family.fileId), phone.vault.list(family.rootId, family.workspaceId).unread.map { it.id })
+        assertNull(phone.vault.item(family.workspaceId, family.fileId))
+        assertNull(phone.vault.nodes.key(family.workspaceId, family.fileId))
     }
 
     /*

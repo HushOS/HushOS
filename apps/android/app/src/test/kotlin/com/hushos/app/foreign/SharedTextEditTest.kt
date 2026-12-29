@@ -38,6 +38,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -379,6 +380,72 @@ class SharedTextEditTest {
         server.beforeAnswer = null
         assertEquals(null, model.state.value.reading)
         assertEquals("This file changed. Try again.", model.state.value.notice?.text)
+    }
+
+    /*
+     * The editor is closed just as the sync that follows its save files the row the save brought: the reader asks for the new text all the
+     * same. Fails if the row is nowhere for a moment while it is filed: the reader then goes on showing the text from before, unsaid.
+     */
+    @Test
+    fun theReaderReadsWhatWasSavedWhileItsRowIsFiled() {
+        servesFiles()
+        val file = server.file(server.root, "Notes.md", "mine".toByteArray(), mime = "text/markdown")
+        shows(file)
+        eventually("Edit is there") { editable() != null }
+        model.edit(editable()!!)
+        val editor = model.textEdit!!
+        eventually("the text is open") { editor.phase == TextEdit.Phase.Editing }
+        val before = server.node(file).version!!.id
+        val (filing, closed) = java.util.concurrent.CountDownLatch(1) to java.util.concurrent.CountDownLatch(1)
+        model.currentVault!!.beforeKept = {
+            if (filing.count > 0 && server.node(file).version!!.id != before) { filing.countDown(); check(closed.await(60, java.util.concurrent.TimeUnit.SECONDS)) }
+        }
+        try {
+            editor.buffer.append(", and more")
+            editor.markEdited()
+            editor.save()
+            eventually("it is saved, and its row is filed") { !editor.saving && filing.count == 0L }
+            assertNotNull("a file that is there is never missing", model.itemIn(server.workspace, file))
+            model.closeEditor()
+            assertTrue("the new text is asked for", model.state.value.reading!!.waiting)
+        } finally { closed.countDown(); model.currentVault!!.beforeKept = null }
+        eventually("a text is there") { model.state.value.reading?.waiting != true }
+        assertEquals("mine, and more", text(model.state.value.reading!!))
+    }
+
+    /*
+     * A key change drops every row until they are read again, and the editor is closed meanwhile: what was saved is read, found by the file
+     * the editor had. Deleted elsewhere instead, the reader closes and says so. Fails if no row is taken for nothing to do.
+     */
+    @Test
+    fun theReaderReadsWhatWasSavedWhileNoRowIsHeldAndClosesWhereTheFileIsGone() {
+        servesFiles()
+        val file = server.file(server.root, "Notes.md", "mine".toByteArray(), mime = "text/markdown")
+        shows(file)
+        fun saved(more: String) {
+            eventually("Edit is there") { editable() != null }
+            model.edit(editable()!!)
+            val editor = model.textEdit!!
+            eventually("the text is open") { editor.phase == TextEdit.Phase.Editing }
+            val before = editor.target.node.currentVersion!!.id
+            editor.buffer.append(more)
+            editor.markEdited()
+            editor.save()
+            eventually("it is saved") { !editor.saving && editor.target.node.currentVersion?.id != before }
+            eventually("and listed") { model.state.value.folders[server.root]?.single { it.id == file }?.node?.currentVersion?.id == editor.target.node.currentVersion?.id }
+        }
+        saved(", and more")
+        model.currentVault!!.nodes.forgetRows()
+        model.closeEditor()
+        assertTrue("the new text is asked for", model.state.value.reading!!.waiting)
+        eventually("a text is there") { model.state.value.reading?.waiting != true }
+        assertEquals("mine, and more", text(model.state.value.reading!!))
+
+        saved(" again")
+        model.currentVault!!.remove(server.workspace, file)
+        model.closeEditor()
+        assertEquals(null, model.state.value.reading)
+        assertEquals("This file no longer exists.", model.state.value.notice?.text)
     }
 
     /* `text` saved over the file by another vault here (the upload worker's); this one's rows still name the version before it. */

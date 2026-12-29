@@ -152,6 +152,7 @@ class DamagedItemTest {
         server.damage(damaged)
         vault.sync()
         assertEquals(listOf(damaged), vault.list(folder).unreadIds())
+        assertEquals("its older copy doesn't stand in for it", null, vault.item(damaged))
         server.bury(damaged)
         vault.sync()
         assertEquals(emptyList<String>(), vault.list(folder).unreadIds())

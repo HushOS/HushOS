@@ -2950,11 +2950,17 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * `replace` (a listing's own rows): a row of this drive or a share served differently from the one held, and not older,
      * is opened afresh and kept in its place once it opened; until then, and if it can't be opened, the held one stays.
+     * `afresh`: opened again even if it is served as the one held, which goes if it doesn't open now. A family's always goes then.
+     * Whichever it is, the held one answers until the new one takes its place: a screen that asks meanwhile would take none for gone.
      */
-    fun open(served: NodeView, replace: Boolean = false): Opened {
+    fun open(served: NodeView, replace: Boolean = false, afresh: Boolean = false): Opened {
         var node = served
-        checkSuite(node.envelopeSuite)
         val family = isFamilyWorkspace(node.workspaceId)
+        var was: Opened? = null
+        try { checkSuite(node.envelopeSuite) } catch (later: Exception) {
+            if (afresh) nodes.row(node.workspaceId, node.id)?.takeUnless { node.olderThan(it.node) }?.let { nodes.drop(it, keyToo = family) }
+            throw later
+        }
         // Before anything held is let go of for it; asked again where the ledger opens it.
         if (family) requireOpeningStands(node.workspaceId)
         nodes.row(node.workspaceId, node.id)?.let { held ->
@@ -2964,16 +2970,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // A family folder's row is answered from the cache only when its area ledger opened it: one a share mount
             // left there goes, and the ledger is asked.
             val trusted = !family || nodes.viaLedger(node.workspaceId, node.id)
-            if (trusted && (sameRecords(held.node, node) || node.olderThan(held.node))) return held
-            if (!family && !replace) return held
+            if (trusted && (!afresh && sameRecords(held.node, node) || node.olderThan(held.node))) return held
+            if (!family && !replace && !afresh) return held
             // Its envelopes, where only the mirror has them: what is held stays when they can't be read back (RowUnread).
             node = node.whole()
-            if (family) {
-                nodes.forget(node.workspaceId, node.id)
-                nodes.dropKey(node.workspaceId, node.id)
-            }
+            if (!trusted) nodes.drop(held, keyToo = true) else if (family || afresh) was = held
         }
         node = node.whole()
+        return try { openWhole(node, family) } catch (error: Throwable) { was?.let { nodes.drop(it, keyToo = family) }; throw error }
+    }
+
+    /* The rest of `open`, for a row with its envelopes in it: opened, and kept in place of what is held of it. */
+    private fun openWhole(node: NodeView, family: Boolean): Opened {
         // One id, one workspace on this phone where a family is involved: a family row whose id another workspace's row
         // holds (a personal file, a share), or a row of another workspace whose id a family row holds, is refused, so no
         // lookup or list keyed by node id can mix a family's item with another's (a server serving colliding ids).
@@ -3525,8 +3533,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 // delete it there (a family's file, for everyone in it).
                 if ((entry.ancestors + entry.node).any { !it.workspaceId.equals(ws, ignoreCase = true) }) continue
                 entry.ancestors.forEach { runCatching { open(it) } }
-                forget(entry.node.workspaceId, entry.node.id)
-                runCatching { open(entry.node) }.onSuccess { result.add(TrashItem(it, entry.parentTrashed, folderName(entry.node.parentId), foldersAbove(it))) }
+                runCatching { open(entry.node, afresh = true) }.onSuccess { result.add(TrashItem(it, entry.parentTrashed, folderName(entry.node.parentId), foldersAbove(it))) }
                     .onFailure { unread.add(UnreadTrash(entry.node.id, entry.ancestors.map { above -> above.id }.toSet())) }
             }
             after = page.nextCursor
