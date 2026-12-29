@@ -21,16 +21,7 @@ vi.mock('./storage', () => ({
 
 import { versionStatement } from '../../db/src/signatures';
 import { closeDatabase, resetDatabase, signerFor } from '../../db/test/helpers';
-import {
-    epoch,
-    file,
-    folder,
-    keyEnvelope,
-    member,
-    minted,
-    root,
-    type Account,
-} from '../test/fixtures';
+import { file, folder, member, minted, root, uploadInput, type Account } from '../test/fixtures';
 import * as server from './server';
 
 /*
@@ -38,8 +29,7 @@ import * as server from './server';
  * served for as long as a file has one earlier version. Once it keeps more, each way to make a version asks for it,
  * and the person is told to update.
  */
-const SIZE = 1_048_592n;
-const paddedMetadata = () => randomBytes(24 + 256 + 16);
+const SIZE = 1n << 20n;
 const b64 = (bytes: Buffer) => bytes.toString('base64url');
 
 let owner: Account;
@@ -55,106 +45,91 @@ beforeEach(async () => {
 afterAll(closeDatabase);
 
 type Named = { keyId?: string };
-const nodeId = () => target.id;
-/* The record of a version of `node` with these bytes, signed. */
-function record(node: string, versionId: string, objectId: string, contentSuite: number) {
-    const contentKeyEnvelope = randomBytes(contentSuite === 1 ? 72 : 84);
-    const statement = versionStatement({
-        workspaceId: owner.workspaceId,
-        nodeId: node,
-        versionId,
-        objectId,
-        contentSuite,
-        contentKeyEnvelope,
-    });
+/* The file's versions as they are now: the present one, and the one before it. */
+async function versions() {
+    const { versions: all, currentVersionId } = (await driveRepository.listVersions(
+        owner.workspaceId,
+        target.id,
+    ))!;
+    const present = all.find((version) => version.id === currentVersionId)!;
+    return { present, before: all.find((version) => version !== present) };
+}
+/* A new version of `nodeId` with these bytes: its ids and its record, signed. */
+function version(nodeId: string, objectId: string) {
+    const { id: versionId, seed: versionIdSeed } = minted('version', owner.workspaceId);
+    const contentKeyEnvelope = randomBytes(84);
+    const { workspaceId } = owner;
+    const statement = { workspaceId, nodeId, versionId, objectId, contentSuite: 3 };
     return {
+        versionId,
+        versionIdSeed,
         contentKeyEnvelope: b64(contentKeyEnvelope),
-        versionSignature: b64(signerFor(owner.userId).sign(statement)),
+        versionSignature: b64(
+            signerFor(owner.userId).sign(versionStatement({ ...statement, contentKeyEnvelope })),
+        ),
     };
 }
-async function begin(named: Named) {
-    const version = minted('version', owner.workspaceId);
+async function save(named: Named) {
     const object = minted('object', owner.workspaceId);
-    const listed = await driveRepository.listVersions(owner.workspaceId, nodeId());
-    return server.beginUpload(owner.userId, owner.workspaceId, {
+    const { upload } = await server.beginUpload(owner.userId, owner.workspaceId, {
         node: {
             existing: true,
-            id: nodeId(),
+            id: target.id,
             keyEpoch: target.keyEpoch,
-            expectedVersionId: listed!.currentVersionId,
+            expectedVersionId: (await versions()).present.id,
             expectedParentId: into.id,
         },
-        versionId: version.id,
-        versionIdSeed: version.seed,
+        ...version(target.id, object.id),
         objectId: object.id,
         objectIdSeed: object.seed,
-        ...record(nodeId(), version.id, object.id, 3),
         contentNonce: b64(randomBytes(16)),
         contentSuite: 3,
         chunkCount: 1,
         ciphertextSize: SIZE.toString(),
         ...named,
     });
+    await driveRepository.startCompleting(owner.workspaceId, upload.id);
+    const done = await driveRepository.finishCompleting(owner.workspaceId, upload.id, SIZE);
+    expect(done.status).toBe('published');
 }
 async function copy(named: Named) {
-    const node = minted('node', owner.workspaceId);
-    const version = minted('version', owner.workspaceId);
-    const { objectId, id } = target.currentVersion!;
-    return server.copyNode(owner.userId, owner.workspaceId, nodeId(), {
-        sourceVersionId: id,
-        node: {
-            id: node.id,
-            idSeed: node.seed,
-            parentId: into.id,
-            keyEpoch: await epoch(owner.workspaceId),
-            parentKeyEpoch: into.keyEpoch,
-            keyEnvelope: b64(keyEnvelope()),
-            metadataEnvelope: b64(paddedMetadata()),
-            metadataSignature: b64(randomBytes(64)),
-        } as Parameters<typeof server.copyNode>[3]['node'],
-        versionId: version.id,
-        versionIdSeed: version.seed,
-        ...record(node.id, version.id, objectId!, 3),
+    const { node } = await uploadInput(owner, owner, into);
+    const { present } = await versions();
+    await server.copyNode(owner.userId, owner.workspaceId, target.id, {
+        sourceVersionId: present.id,
+        node,
+        ...version(node.id, present.objectId!),
         ...named,
     });
 }
 async function restore(named: Named) {
-    const version = minted('version', owner.workspaceId);
-    return server.restoreVersions(owner.userId, owner.workspaceId, [
+    const { present, before } = await versions();
+    const { results } = await server.restoreVersions(owner.userId, owner.workspaceId, [
         {
-            nodeId: nodeId(),
-            keyEnvelope: b64(randomBytes(72)),
-            fromVersionId: target.currentVersion!.id,
-            expectedVersionId: target.currentVersion!.id,
-            versionId: version.id,
-            versionIdSeed: version.seed,
-            ...record(nodeId(), version.id, target.currentVersion!.objectId!, 3),
+            nodeId: target.id,
+            keyEnvelope: b64(target.keyEnvelope!),
+            fromVersionId: before!.id,
+            expectedVersionId: present.id,
+            ...version(target.id, before!.objectId!),
             ...named,
-        } as Parameters<typeof server.restoreVersions>[2][number],
+        },
     ]);
+    expect(results).toMatchObject([{ status: 'restored' }]);
 }
-const code = (made: Promise<unknown>) =>
-    made.then(
-        () => 200,
-        (error: unknown) =>
-            error instanceof server.DriveError && error.status !== 400
-                ? error.status
-                : String(error),
-    );
 
-const ways: [string, (named: Named) => Promise<unknown>][] = [
-    ['a save', begin],
+test.each([
+    ['a save', save],
     ['a copy', copy],
     ['a restore', restore],
-];
-test.each(ways)(
-    '%s without its key’s name is refused only while more are kept',
-    async (_, make) => {
-        const keyId = b64(randomBytes(32));
-        const before = [await code(make({})), await code(make({ keyId }))];
-        expect(before).not.toContain(426);
-        setting.on = true;
-        expect(await code(make({}))).toBe(426);
-        expect(await code(make({ keyId }))).toBe(before[1]);
-    },
-);
+])('%s without its key’s name is refused only while more are kept', async (_, make) => {
+    const named = { keyId: b64(randomBytes(16)) };
+    await save(named);
+    await make({});
+    await make(named);
+    setting.on = true;
+    await expect(make({})).rejects.toMatchObject({
+        status: 426,
+        message: 'Update HushOS to save this.',
+    });
+    await make(named);
+});
