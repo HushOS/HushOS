@@ -123,8 +123,8 @@ export function rosterDocument(data: Buffer) {
         format,
         // Format 3's policies, known and unknown; none at all reads as an empty list.
         policies: Array.from({ length: p.consumeIntegralInRange(0, 3) }, () => ({
-            name: plausible(p, ['downloads', 'sharing', 'sharing', 'zones', 'Sharing']),
-            value: plausible(p, ['everyone', 'managers', 'off', 'none', 'Off']),
+            name: plausible(p, ['downloads', 'sharing', 'sharing', 'standIn', 'zones', 'Sharing']),
+            value: plausible(p, ['everyone', 'managers', 'off', 'none', 'Off', USERS[0]!]),
         })),
     };
     return new TextEncoder().encode(JSON.stringify(roster));

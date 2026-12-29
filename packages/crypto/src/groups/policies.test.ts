@@ -3,11 +3,13 @@ import shared from '../../../../crates/hushos-core/fixtures/group-policies.json'
 import {
     GROUP_POLICIES,
     changedPolicies,
+    checkPolicyChange,
     maySharePolicy,
     nextPolicies,
     UNKNOWN_POLICY,
 } from './policies';
 import { person } from './group-testkit';
+import type { Roster } from './groups';
 
 /*
  * The policy registry (docs/family-sharing-design.md 1) is one list on every
@@ -32,6 +34,21 @@ describe('group policies', () => {
         expect(allowed('managers', false)).toEqual([true, false, true]);
         expect(maySharePolicy({}, manager, { active: true })).toBe(false);
         expect(maySharePolicy(at('everyone'), undefined, { active: false })).toBe(false);
+    });
+
+    it('lets nobody without `members` change who the stand-in is', async () => {
+        const [manager, member] = [
+            (await person(1)).entry(['members']),
+            (await person(2)).entry([]),
+        ];
+        const before = {
+            members: [manager, member],
+            policies: [{ name: 'standIn', value: member.userId }],
+        } as unknown as Roster;
+        const cleared = (signerUserId: string) => () =>
+            checkPolicyChange(before, { ...before, signerUserId, policies: [] });
+        expect(cleared(manager.userId)).not.toThrow();
+        expect(cleared(member.userId)).toThrow('can’t be changed by the person who signed');
     });
 
     it('changes only known policies, and nothing while one is unknown', () => {

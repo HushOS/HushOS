@@ -7,6 +7,13 @@
             "default": "off",
             "changedBy": "members",
             "server": ["drive.share", "drive.link", "groups.roster"]
+        },
+        "standIn": {
+            "kinds": ["family"],
+            "values": "member",
+            "default": "none",
+            "changedBy": "members",
+            "server": []
         }
     },
     "area": "80558a81-8dfc-8914-8447-0417b55e2ec5",
