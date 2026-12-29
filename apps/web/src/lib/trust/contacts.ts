@@ -710,7 +710,8 @@ export async function compareAndSetSettings(
 
 /*
  * Compare-and-set save: re-read, apply the change, seal under the next version,
- * and retry once if another device saved in between.
+ * and retry once if another device saved in between. `onConflict` hears of every such save, whatever comes
+ * after it: what the caller read before is out of date from then on.
  */
 export async function saveSettings(
     queryClient: QueryClient | undefined,
@@ -720,6 +721,7 @@ export async function saveSettings(
     ) => LoadedSettings['settings'] | Promise<LoadedSettings['settings']>,
     /* Runs before each attempt is sent, with the stored sequence it must land over. */
     beforeSend?: (expectedVersion: number) => Promise<void>,
+    onConflict?: () => void,
 ) {
     for (let attempt = 0; attempt < 2; attempt++) {
         const current = await readSettings(userId, true, true);
@@ -746,8 +748,10 @@ export async function saveSettings(
             });
             return next;
         } catch (error) {
+            const conflict = /another device/.test(String((error as Error).message));
+            if (conflict) onConflict?.();
             // The next attempt reads afresh: forgetSettingsRead below, before it starts.
-            if (attempt === 0 && /another device/.test(String((error as Error).message))) continue;
+            if (attempt === 0 && conflict) continue;
             throw error;
         } finally {
             // Landed, refused or unknown: the next reader reads the settings again.
@@ -1147,6 +1151,8 @@ async function guardedView(userId: string) {
  * one transaction. Only then is the act done; a lost answer, a crash or a
  * failed write between leaves the pending record for the next attempt to
  * settle. `change` must write a pin of `target`'s keys, or the act stops.
+ * Where another device saved meanwhile and this save then came to nothing, for
+ * whatever reason, the act has to be decided again (TrustMovedError).
  * Under the account's lock.
  */
 async function commitTrust(
@@ -1181,7 +1187,16 @@ async function commitTrust(
             throw new GuardUnsavedError(error);
         }
     };
-    const saved = await saveSettings(queryClient ?? boundQueryClient, userId, change, pending);
+    let conflicted = false;
+    const saved = await saveSettings(
+        queryClient ?? boundQueryClient,
+        userId,
+        change,
+        pending,
+        () => (conflicted = true),
+    ).catch((error: unknown) => {
+        throw conflicted ? new TrustMovedError(error) : error;
+    });
     const pin = pinOf(saved.contacts, contactId)?.pin ?? null;
     if (!pin || (await keyCommitment(pin)) !== keys) throw new TrustMovedError();
     return {
@@ -1473,7 +1488,8 @@ const notesLeft = (held: { onlyVersion2?: string[] }, more: unknown) =>
 
 /*
  * A pin of the served keys that doesn't say yet that they never signed version 1 (onlyVersion2Keys), with that
- * noted: one an older app made. And with what this device's entry for the same keys notes, for the other devices.
+ * noted: one an older app made. And with what this device's entry for the same keys notes, for the other devices, and
+ * what the pin noted when it was read, for an older app may save it without that meanwhile.
  * Only once their keys statement holds: a pin's digests don't cover the key version, and a server could call an
  * upgraded key somebody's first. Nobody waits for a note that can't be saved: it is missing, which reads as before,
  * and the next look tries again. In full settings it is tried once until they change (`at`), and this device's
@@ -1488,7 +1504,8 @@ async function withNotes(
     served: Served,
     at: number,
 ): Promise<{ pin: Pin; entry: GuardEntry | null }> {
-    const keys = withOnlyVersion2(entry?.onlyVersion2, onlyVersion2Keys([served]));
+    const held = withOnlyVersion2(pin.onlyVersion2, entry?.onlyVersion2);
+    const keys = withOnlyVersion2(held, onlyVersion2Keys([served]));
     const looked = `${userId} ${contactId}`;
     if (!notesLeft(pin, keys) || withoutRoom.get(looked) === at) return { pin, entry };
     try {
@@ -1508,14 +1525,9 @@ async function withNotes(
             },
         );
     } catch (error) {
-        const said = error instanceof Error ? error.message : '';
-        if (
-            error instanceof TrustMovedError ||
-            error instanceof GuardRacedError ||
-            /another device/.test(said)
-        )
-            throw new TrustMovedError();
-        if (said !== CONTACTS_FULL) return { pin, entry };
+        if (error instanceof TrustMovedError) throw error;
+        if (error instanceof GuardRacedError) throw new TrustMovedError(error);
+        if (!(error instanceof Error) || error.message !== CONTACTS_FULL) return { pin, entry };
         withoutRoom.set(looked, at);
         return {
             pin: { ...pin, onlyVersion2: withOnlyVersion2(pin.onlyVersion2, keys) },
@@ -1790,8 +1802,8 @@ const keptPin = (settings: LoadedSettings['settings'], current: Pin, target: Pin
  */
 export class TrustMovedError extends Error {
     override name = 'TrustMovedError';
-    constructor() {
-        super('Your contacts changed on another device. Try again.');
+    constructor(cause?: unknown) {
+        super('Your contacts changed on another device. Try again.', { cause });
     }
 }
 

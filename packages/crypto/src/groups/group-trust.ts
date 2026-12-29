@@ -2567,6 +2567,7 @@ export async function groupWriterTrust(input: {
  * what the server says of them. `keys` are all they have had along their verified chain: nobody signs a list again
  * because its signer has new keys or has left, and the file's entry names the very list. Null for somebody who was
  * never on the member list. `unchecked` when that, or their keys, can't be told now: nothing may be decided from it.
+ * Every key counts for a version 1 list, one that never signed version 1 too: `trust.signer` doesn't say which those are.
  */
 export function pastKeySigner(
     reading: GroupReading,

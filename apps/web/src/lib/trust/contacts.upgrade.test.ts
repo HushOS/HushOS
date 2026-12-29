@@ -605,6 +605,49 @@ describe('a contact who began on version 3', () => {
         });
         await expect(trustGrantee(ME, MAYA, contact)).rejects.toBeInstanceOf(GranteeRefusedError);
         expect(moved).toEqual([]);
+        // Removed there, and then the settings didn't load to try again: that she moved was seen all the same.
+        const settings = auth.settings.getMockImplementation()!;
+        for (const [fails, refused] of [
+            [1, GranteeRefusedError],
+            [Infinity, TypeError],
+        ] as const) {
+            await replace(held);
+            auth.saveSettings.mockImplementationOnce(async (input) => {
+                await replace(without);
+                let left: number = fails;
+                auth.settings.mockImplementation(async () => {
+                    if (left-- > 0) throw new TypeError('Failed to fetch');
+                    return settings();
+                });
+                return save(input);
+            });
+            await expect(trustGrantee(ME, MAYA, contact)).rejects.toBeInstanceOf(refused);
+            auth.settings.mockImplementation(settings);
+        }
+    });
+
+    test('keeps what the pin noted when an older app saves it without that meanwhile', async () => {
+        const { serve, stored, replace, pin } = await world();
+        const contact = (await began()).served();
+        serve(contact);
+        await addContact(query, ME, MAYA_EMAIL);
+        const noted = (await began()).served().signingPublicKey;
+        const older = await olderPin(contact, 'seen');
+        const held = await stored();
+        await replace({ ...held, contacts: { [MAYA]: { ...older, onlyVersion2: [noted] } } });
+        const rpc = auth.rpc.getMockImplementation()!;
+        auth.rpc.mockImplementation(async (operation, input) => {
+            const said = await rpc(operation, input);
+            if (operation === 'identityVerifyKeys') {
+                auth.rpc.mockImplementation(rpc);
+                await replace({ ...held, contacts: { [MAYA]: older } });
+            }
+            return said;
+        });
+        await trustGrantee(ME, MAYA, contact);
+        const both = [noted, contact.signingPublicKey];
+        expect((await pin()).onlyVersion2).toEqual(both);
+        expect((await signers()).onlyVersion2).toEqual(both);
     });
 
     test('has her new keys noted where an older app followed her to them first', async () => {
