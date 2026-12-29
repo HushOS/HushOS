@@ -67,15 +67,15 @@ const clear = (fam: Family) =>
     db.delete(groupTakeoverNotices).where(eq(groupTakeoverNotices.groupId, fam.groupId));
 
 /*
- * One run of the worker, and whom it told what: `<who>: <kind>`, for a mail `<who>: mail <kind>`. What a run finds
- * after its mails goes with the next, so that comes first here too. `dead`: whose mailbox takes nothing.
+ * One run of the worker, in the order of its job (packages/jobs/src/jobs/takeover-notices.ts, whose test holds it to
+ * that), and whom it told what: `<who>: <kind>`, for a mail `<who>: mail <kind>`. `dead`: whose mailbox takes nothing.
  */
 async function told(people: Record<string, Member>, { mail = true, dead = [] as Member[] } = {}) {
     const name = (find: (who: Member) => boolean) =>
         Object.entries(people).find(([, who]) => find(who))?.[0] ?? 'somebody else';
     const said: string[] = [];
-    await notices.passTakeovers();
     if (mail) await notices.remindTakeovers();
+    await notices.passTakeovers();
     const pushes = await notices.sendTakeoverPushes(async (event) => {
         const [stored] = await db
             .select()
@@ -617,6 +617,73 @@ describe('nobody takes over before the last reminder', () => {
         expect((await row(fam))!.reminded).toBe(3);
     });
 
+    test('families that wait for a provider keep none after them from being looked at', async () => {
+        const all = [await wholeFamily(), await wholeFamily(), await wholeFamily()].sort((a, b) =>
+            a.fam.groupId < b.fam.groupId ? -1 : 1,
+        );
+        for (const { fam, sam } of all) await lastWritten(fam, sam);
+        // Only the last one's mails were taken, and the page has room for one family.
+        const { fam, sam } = all[2]!;
+        await db
+            .update(groupTakeoverNotices)
+            .set({ outcome: 'failed' })
+            .where(eq(groupTakeoverNotices.channel, 'mail'));
+        await db
+            .update(groupTakeoverNotices)
+            .set({ outcome: 'sent' })
+            .where(
+                and(
+                    eq(groupTakeoverNotices.groupId, fam.groupId),
+                    eq(groupTakeoverNotices.channel, 'mail'),
+                ),
+            );
+        expect(await notices.passTakeovers(1)).toEqual({ out: 1, ready: 0, failure: undefined });
+        expect((await row(fam))!.reminded).toBe(3);
+        await endsIn(fam, -1);
+        expect(await notices.passTakeovers(1)).toEqual({ out: 0, ready: 1, failure: undefined });
+        expect((await owed()).filter(({ kind }) => kind === 'ready')).toEqual([
+            expect.objectContaining({ userId: sam.userId, channel: 'push' }),
+            expect.objectContaining({ userId: sam.userId, channel: 'mail' }),
+        ]);
+    });
+
+    test('a week’s mail that failed isn’t a try at the last one, for somebody who manages again', async () => {
+        const { fam, ...people } = await wholeFamily();
+        const { rita, sam } = people;
+        await ask(fam, sam);
+        await clear(fam);
+        const ritas = (roles: string) =>
+            db.execute(
+                sql`update group_memberships set roles = ${roles}::text[] where user_id = ${rita.userId}`,
+            );
+        await unreminded(fam, 7 * DAY - 60);
+        await told(people, { dead: [rita] });
+        // The last one is written while she doesn't manage the family.
+        await ritas('{}');
+        await unreminded(fam, DAY - 60, 1);
+        await notices.remindTakeovers();
+        await ritas('{members}');
+        expect(await told(people)).toEqual([
+            'maya: mail soon as manager',
+            'maya: takeover-soon',
+            'rita: mail soon as manager',
+            'rita: takeover-soon',
+            'sam: mail soon as stand-in',
+        ]);
+        expect((await row(fam))!.reminded).toBe(3);
+    });
+
+    test('a stand-in whose last reminder failed hears that they can, and not the date that is past', async () => {
+        const { fam, ...people } = await wholeFamily();
+        await lastWritten(fam, people.sam);
+        await told(people, { dead: [people.sam] });
+        expect((await row(fam))!.reminded).toBe(3);
+        await unreminded(fam, -60, 3);
+        await later();
+        expect(await told(people)).toEqual(['sam: mail ready as stand-in', 'sam: takeover-ready']);
+        expect(await told(people)).toEqual([]);
+    });
+
     test('a stop leaves nothing of a mail that went', async () => {
         const { fam, ...people } = await wholeFamily();
         await lastWritten(fam, people.sam);
@@ -789,6 +856,64 @@ describe('each goes once, and none is skipped', () => {
         ]);
     });
 
+    test('a push tried again is the event that was recorded, whatever its person is in the family by then', async () => {
+        const { fam, ...people } = await wholeFamily();
+        const { maya, rita, sam, pat } = people;
+        await ask(fam, sam);
+        await notices.sendTakeoverPushes(async () => {
+            throw new Error('gone');
+        });
+        for (const who of [maya, rita, sam, pat])
+            await notificationsRepository.putSettings(who.userId, { family: false });
+        // Rita was told as a manager, Pat as anybody else.
+        await db.execute(
+            sql`update group_memberships set roles = case when user_id = ${pat.userId} then '{members}'::text[] else '{}'::text[] end where user_id in (${rita.userId}, ${pat.userId})`,
+        );
+        await later();
+        const pinged: string[] = [];
+        const outcome = await notices.sendTakeoverPushes(async (event) => {
+            const [stored] = await db
+                .select({ userId: notificationEvents.userId })
+                .from(notificationEvents)
+                .where(eq(notificationEvents.id, event.id));
+            pinged.push(`${stored!.userId} ${event.kind} ${event.class}`);
+        });
+        expect(outcome).toMatchObject({ pushed: 3, dropped: 1, failed: 0 });
+        expect(pinged.sort()).toEqual(
+            [maya, rita, sam].map((who) => `${who.userId} takeover-asked security`).sort(),
+        );
+    });
+
+    test('however many wait for a pause to end, they hold up no other family', async () => {
+        const paused = [await wholeFamily(), await wholeFamily()];
+        const until = new Date(Date.now() + 15 * 60_000);
+        for (const { fam, maya, sam } of paused) {
+            await ask(fam, sam);
+            await clear(fam);
+            await endsIn(fam, -1);
+            await db.insert(groupHolds).values({
+                groupId: fam.groupId,
+                userId: sam.userId,
+                heldBy: maya.userId,
+                expiresAt: until,
+            });
+        }
+        await notices.passTakeovers();
+        const { fam, ...people } = await wholeFamily();
+        await ask(fam, people.sam);
+        // Each run has room for the two that wait.
+        for (let run = 0; run < 2; run++) {
+            await notices.sendTakeoverPushes(async () => {}, 2);
+            await notices.sendTakeoverMails(async () => {}, 2);
+        }
+        const left = await owed();
+        expect(left.filter(({ groupId }) => groupId === fam.groupId)).toHaveLength(3);
+        // Those that wait come up as soon as the pause is over, and none before.
+        const waiting = left.filter(({ kind }) => kind === 'ready');
+        expect(waiting).toHaveLength(4);
+        for (const { retryAfter } of waiting) expect(retryAfter).toEqual(until);
+    });
+
     test('that they can take over waits while a manager has paused the stand-in', async () => {
         const { fam, ...people } = await wholeFamily();
         await ask(fam, people.sam);
@@ -802,6 +927,7 @@ describe('each goes once, and none is skipped', () => {
         });
         for (let run = 0; run < 2; run++) expect(await told(people)).toEqual([]);
         await db.update(groupHolds).set({ expiresAt: sql`now() - interval '1 second'` });
+        await later();
         expect(await told(people)).toEqual(['sam: mail ready as stand-in', 'sam: takeover-ready']);
         expect(await told(people)).toEqual([]);
     });

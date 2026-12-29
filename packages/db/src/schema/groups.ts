@@ -469,8 +469,9 @@ export const groupTakeovers = pgTable(
  *
  * `began_at`: which asking it is about; null for `named`, which is about none. `event_id`: the push's event is
  * recorded (notification_events), and only the devices may still have to be pinged. `retry_after`: a worker has
- * it, or sending it failed; after that time the next one tries. `outcome`: the provider refused this mail so
- * far, or took it. One that was taken stays only while the last reminder isn't out, which it is judged by.
+ * it, sending it failed, or it waits for a pause to end; after that time the next one tries. `outcome`: the
+ * provider refused this mail so far, or took it. One that was taken stays only while the last reminder isn't
+ * out, which it is judged by.
  */
 export type TakeoverNoticeKind = 'named' | 'asked' | 'soon' | 'stopped' | 'ready' | 'done';
 export const groupTakeoverNotices = pgTable(

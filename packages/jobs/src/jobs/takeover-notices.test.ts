@@ -11,9 +11,8 @@ type Notices = typeof takeoverNoticesRepository;
 type Notice = Parameters<Parameters<Notices['sendTakeoverMails']>[0]>[0];
 const repository = vi.hoisted(() => ({
     waiting: 0,
-    reminders: 0,
-    pushes: 0,
-    passed: 0,
+    /* What the job did, in its order. */
+    steps: [] as string[],
     owed: [] as unknown[],
     failure: undefined as unknown,
 }));
@@ -21,19 +20,20 @@ vi.mock('@hushos/db', () => ({
     takeoverNoticesRepository: {
         dropOldTakeoverNotices: async () => 0,
         remindTakeovers: async () => {
-            repository.reminders++;
+            repository.steps.push('remind');
             return { done: 0 };
         },
         passTakeovers: async () => {
-            repository.passed++;
+            repository.steps.push('pass');
             return { out: 0, ready: 0 };
         },
         sendTakeoverPushes: async (ping: (event: unknown) => Promise<void>) => {
-            repository.pushes++;
+            repository.steps.push('push');
             await ping({ id: 'event', kind: 'takeover-asked' });
             return { pushed: 1, dropped: 0, failed: 0 };
         },
         sendTakeoverMails: async (send: (notice: unknown) => Promise<void>) => {
+            repository.steps.push('mail');
             for (const notice of repository.owed) await send(notice);
             return {
                 mailed: repository.owed.length,
@@ -75,9 +75,7 @@ const printed = vi.spyOn(console, 'info').mockImplementation(() => {});
 beforeEach(() => {
     Object.assign(repository, {
         waiting: 0,
-        reminders: 0,
-        pushes: 0,
-        passed: 0,
+        steps: [],
         owed: [],
         failure: undefined,
     });
@@ -105,11 +103,13 @@ describe('without its settings', () => {
     ])('%s: no reminder is written, the devices are pinged, and it runs on', async (...given) => {
         const run = await worker(given[1]);
         await run();
-        expect(repository).toMatchObject({ reminders: 0, pushes: 1, passed: 1 });
+        expect(repository.steps).toEqual(['pass', 'push', 'pass']);
         expect(origins).toEqual([given[2]]);
+        repository.steps.length = 0;
         const complete = await worker(SETTINGS);
         await complete();
-        expect(repository).toMatchObject({ reminders: 1, pushes: 2 });
+        // What is over by now is settled before anything goes, so that nobody hears a date that is past.
+        expect(repository.steps).toEqual(['remind', 'pass', 'push', 'mail', 'pass']);
     });
 
     test('an operator hears it once a day, with how many families wait, and not while none does', async () => {

@@ -1881,7 +1881,7 @@ The other members are the better check: they are told at the start, and they kno
     - What failed is still tried again until the end. When the next asking may begin stays as it was: 30 days after this one did.
 - **Somebody who left while no manager was there** is still active on the list. A take-over doesn't wait for that (`left-due`), since it could never be done. Marking them `left` with new folder keys is the new manager's next list, as after any departure.
 - **Folder keys that somebody is still owed** don't hold it up either.
-- **While a manager has paused the stand-in's changes** (route 27), they can't ask or take over. A pause ends by itself after 15 minutes. One that began before it goes on, and can be finished afterwards.
+- **While a manager has paused the stand-in's changes** (route 27), they can't ask or take over. A pause ends by itself after 15 minutes. One that began before it goes on, and can be finished afterwards. The notice that it can be waits until then too.
 - **A suspension that is lifted** doesn't bring back what it ended. The stand-in asks again.
 - **With the switch off again,** what runs can be stopped and not finished. A family that has a stand-in goes on changing its list, with the same name on it or none.
 - **At most 99 managers.** One call carries 100 seals (`MAX_SEALS_PER_CALL`), one of them for the stand-in. The server refuses a list that names a stand-in beside more managers than that. Only a very large self-hosted group could reach it.

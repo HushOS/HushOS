@@ -1,6 +1,6 @@
 import { identityV3 } from '@hushos/env/identity-v3';
 import { notificationsEnv } from '@hushos/env/notifications';
-import { and, asc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from './client';
 import type { Tx } from './drive';
@@ -19,6 +19,7 @@ import {
     groupTakeovers,
     groups,
     NOTIFICATION_KINDS,
+    notificationEvents,
     users,
     type NotificationKind,
     type TakeoverNoticeKind,
@@ -64,6 +65,8 @@ const FAILURES_PER_RUN = 3;
 /* The reminders, in hours before the end. */
 const REMINDER_HOURS = 7 * 24;
 const LAST_REMINDER_HOURS = 24;
+/* How many families are read at a time. */
+const FAMILIES = 500;
 
 /* ------------------------------------------------------------------------- */
 /* What is owed, written where it happens                                     */
@@ -106,7 +109,7 @@ async function drop(
     tx: Tx,
     groupId: string,
     kinds: TakeoverNoticeKind[],
-    userIds: string[],
+    userIds?: string[],
     channel?: 'mail',
 ) {
     await tx
@@ -115,7 +118,7 @@ async function drop(
             and(
                 eq(groupTakeoverNotices.groupId, groupId),
                 inArray(groupTakeoverNotices.kind, kinds),
-                inArray(groupTakeoverNotices.userId, userIds),
+                userIds && inArray(groupTakeoverNotices.userId, userIds),
                 channel && eq(groupTakeoverNotices.channel, channel),
             ),
         );
@@ -194,32 +197,41 @@ const hoursBefore = (hours: number) =>
 const reached = sql<number>`case when ${hoursBefore(LAST_REMINDER_HOURS)} then ${LAST_WRITTEN}::int when ${hoursBefore(REMINDER_HOURS)} then ${WEEK} else 0 end`;
 const reminderDue = sql`(${groupTakeovers.standInUserId} is not null and ${reached} > ${groupTakeovers.reminded})`;
 
-/* Does one thing in every family it is due in, under the family's lock. One that fails holds up none after it. */
-async function inEach(due: SQL, step: (tx: Tx, groupId: string) => Promise<boolean>) {
+/*
+ * Does one thing in every family it is due in, under the family's lock. One that fails holds up none after it, nor
+ * do those that stay due, however many wait for a provider: each run comes to every family, a page at a time.
+ */
+async function inEach(due: SQL, page: number, step: (tx: Tx, groupId: string) => Promise<boolean>) {
     const outcome = { done: 0, failure: undefined as unknown };
     if (!identityV3.identity) return outcome;
-    const families = await db
-        .select({ groupId: groupTakeovers.groupId })
-        .from(groupTakeovers)
-        .innerJoin(groups, and(eq(groups.id, groupTakeovers.groupId), isNull(groups.dissolvedAt)))
-        .where(due)
-        .orderBy(asc(groupTakeovers.readyAt))
-        .limit(500);
-    for (const { groupId } of families)
-        try {
-            const done = await db.transaction(async (tx) => {
-                await tx
-                    .select({ id: groups.id })
-                    .from(groups)
-                    .where(eq(groups.id, groupId))
-                    .for('update');
-                return step(tx, groupId);
-            });
-            if (done) outcome.done++;
-        } catch (error) {
-            outcome.failure ??= error;
-        }
-    return outcome;
+    for (let after: string | undefined; ;) {
+        const families = await db
+            .select({ groupId: groupTakeovers.groupId })
+            .from(groupTakeovers)
+            .innerJoin(
+                groups,
+                and(eq(groups.id, groupTakeovers.groupId), isNull(groups.dissolvedAt)),
+            )
+            .where(and(due, after ? gt(groupTakeovers.groupId, after) : undefined))
+            .orderBy(asc(groupTakeovers.groupId))
+            .limit(page);
+        for (const { groupId } of families)
+            try {
+                const done = await db.transaction(async (tx) => {
+                    await tx
+                        .select({ id: groups.id })
+                        .from(groups)
+                        .where(eq(groups.id, groupId))
+                        .for('update');
+                    return step(tx, groupId);
+                });
+                if (done) outcome.done++;
+            } catch (error) {
+                outcome.failure ??= error;
+            }
+        if (families.length < page) return outcome;
+        after = families.at(-1)!.groupId;
+    }
 }
 /* One step on, asked again under the lock: another worker may have been here, or somebody stopped it. */
 async function stepOn(
@@ -246,15 +258,17 @@ async function stepOn(
  * The last one goes by mail to the stand-in too. When a family's only manager has a mailbox that is gone, that
  * theirs is taken shows that mail goes out at all.
  */
-export function remindTakeovers() {
-    return inEach(reminderDue, async (tx, groupId) => {
+export function remindTakeovers(page = FAMILIES) {
+    return inEach(reminderDue, page, async (tx, groupId) => {
         const row = await stepOn(tx, groupId, reminderDue, { reminded: reached });
         if (!row) return false;
         const { standInUserId } = row;
         const managers = (await memberHoldersOf(groupId, tx)).sort();
         const last = row.reminded === LAST_WRITTEN;
         // It says all that an earlier one still unsent would, with the date as it is now.
-        await drop(tx, groupId, ['asked', 'soon'], managers);
+        await drop(tx, groupId, ['asked'], managers);
+        // Whoever it was for: a try at the week's mail must never count as one at the last (lastOut).
+        await drop(tx, groupId, ['soon']);
         if (last) await drop(tx, groupId, ['asked'], [standInUserId], 'mail');
         await owe(
             tx,
@@ -271,9 +285,9 @@ const over = sql`(${groupTakeovers.standInUserId} is not null and ${groupTakeove
  * What needs no mail of its own, so a worker that can't send any does it too: that a last reminder is out, from
  * which the managers have nearly a day, and that somebody can take over now.
  */
-export async function passTakeovers() {
-    const out = await inEach(written, lastOut);
-    const ready = await inEach(over, async (tx, groupId) => {
+export async function passTakeovers(page = FAMILIES) {
+    const out = await inEach(written, page, lastOut);
+    const ready = await inEach(over, page, async (tx, groupId) => {
         const row = await stepOn(tx, groupId, over, { reminded: TOLD_READY });
         if (!row) return false;
         const { standInUserId } = row;
@@ -427,10 +441,13 @@ const standInMember = alias(groupMemberships, 'stand_in_member');
 const standInAccount = alias(users, 'stand_in_account');
 
 /*
- * A notice as it is true now, for the person as they are now; null when there is nothing to tell them, and `later`
- * when it isn't so for the moment: a manager paused the stand-in (route 27), who then can't take over.
+ * A notice as it is true now, for the person as they are now; null when there is nothing to tell them, and until
+ * when it waits if it isn't so for the moment: a manager paused the stand-in (route 27), who then can't take over.
  */
-async function currently(on: Tx | typeof db, id: string): Promise<TakeoverNotice | 'later' | null> {
+async function currently(
+    on: Tx | typeof db,
+    id: string,
+): Promise<TakeoverNotice | { until: Date } | null> {
     const n = groupTakeoverNotices;
     const same = sql`(${groupTakeovers.standInUserId} is not null and ${groupTakeovers.beganAt} = ${n.beganAt})`;
     const [row] = await on
@@ -449,7 +466,7 @@ async function currently(on: Tx | typeof db, id: string): Promise<TakeoverNotice
             },
             standInManages: sql<boolean>`coalesce(${standInMember.state} = 'active' and 'members' = any(${standInMember.roles}), false)`,
             readyAt: takeoverReadyAt,
-            held: sql<boolean>`exists (select 1 from ${groupHolds} where ${groupHolds.groupId} = ${n.groupId} and ${groupHolds.userId} = ${n.standInUserId} and ${groupHolds.expiresAt} > statement_timestamp())`,
+            heldUntil: groupHolds.expiresAt,
             // The asking it is about runs now, or another one does.
             runs: sql<boolean>`coalesce(${same}, false)`,
             another: sql<boolean>`coalesce(${groupTakeovers.standInUserId} is not null and not ${same}, false)`,
@@ -471,6 +488,14 @@ async function currently(on: Tx | typeof db, id: string): Promise<TakeoverNotice
             and(eq(standInMember.groupId, n.groupId), eq(standInMember.userId, n.standInUserId)),
         )
         .leftJoin(groupTakeovers, eq(groupTakeovers.groupId, n.groupId))
+        .leftJoin(
+            groupHolds,
+            and(
+                eq(groupHolds.groupId, n.groupId),
+                eq(groupHolds.userId, n.standInUserId),
+                sql`${groupHolds.expiresAt} > statement_timestamp()`,
+            ),
+        )
         .where(eq(n.id, id));
     if (!row) return null;
     const self = row.userId === row.standIn.userId;
@@ -484,7 +509,7 @@ async function currently(on: Tx | typeof db, id: string): Promise<TakeoverNotice
         done: async () => row.standInManages,
     }[row.kind];
     if (!(await holds())) return null;
-    if (row.kind === 'ready' && row.held) return 'later';
+    if (row.kind === 'ready' && row.heldUntil) return { until: row.heldUntil };
     return {
         kind: row.kind,
         as: self ? 'stand-in' : row.manages ? 'manager' : 'member',
@@ -541,7 +566,7 @@ export async function sendTakeoverPushes(
     for (const notice of await owed('push', limit))
         try {
             const event = await db.transaction((tx) => recordPush(tx, notice));
-            if (event === 'taken') continue;
+            if (event === 'not now') continue;
             if (event === null) {
                 outcome.dropped++;
                 continue;
@@ -564,7 +589,7 @@ export async function sendTakeoverPushes(
 async function recordPush(
     tx: Tx,
     { id, groupId, userId }: { id: string; groupId: string; userId: string },
-): Promise<TakeoverPush | 'taken' | null> {
+): Promise<TakeoverPush | 'not now' | null> {
     // The family, then the account, then the row, as link-notices.ts takes them: while the family's row is
     // held nobody leaves it, and an account that is being deleted takes its rows here with it.
     await tx.select({ id: groups.id }).from(groups).where(eq(groups.id, groupId)).for('key share');
@@ -574,22 +599,37 @@ async function recordPush(
         .from(groupTakeoverNotices)
         .where(and(eq(groupTakeoverNotices.id, id), free))
         .for('update');
-    if (!row) return 'taken';
+    if (!row) return 'not now';
     const notice = notificationsEnv.NOTIFICATIONS_ENABLED ? await currently(tx, id) : null;
-    if (notice === 'later') return 'taken';
+    if (notice && 'until' in notice) {
+        // Not due till then, so that however many wait they hold up no other.
+        await tx
+            .update(groupTakeoverNotices)
+            .set({ retryAfter: notice.until })
+            .where(eq(groupTakeoverNotices.id, id));
+        return 'not now';
+    }
     if (!notice) {
         await settled(id, tx);
         return null;
     }
-    const { kind, data } = eventOf(notice);
-    // Recorded by a worker that stopped before its pings had gone. They may have turned it off since.
-    const event = row.eventId
+    // Recorded by a worker that stopped before its pings had gone. It is what it was then, whatever they are in the
+    // family now, and they may have turned that off since.
+    const [recorded] = row.eventId
+        ? await tx
+              .select({ id: notificationEvents.id, kind: notificationEvents.kind })
+              .from(notificationEvents)
+              .where(eq(notificationEvents.id, row.eventId))
+        : [];
+    const now = eventOf(notice);
+    const kind = recorded?.kind ?? now.kind;
+    const event = recorded
         ? (await wantsKind(userId, kind, tx)) && {
-              id: row.eventId,
+              id: recorded.id,
               class: NOTIFICATION_KINDS[kind],
               ...(await securityTargets(userId, tx)),
           }
-        : await recordEvent({ userId, kind, data }, tx);
+        : await recordEvent({ userId, ...now }, tx);
     if (!event) {
         // They turned it off.
         await settled(id, tx);
@@ -621,8 +661,8 @@ export async function sendTakeoverMails(
             .returning({ id: groupTakeoverNotices.id });
         if (!mine) continue;
         const notice = await currently(db, id);
-        if (notice === 'later') {
-            await mark(id, { retryAfter: null });
+        if (notice && 'until' in notice) {
+            await mark(id, { retryAfter: notice.until });
             continue;
         }
         // Nor is a mail for somebody who neither manages the family nor asked.

@@ -9,8 +9,8 @@ import { failed } from './failed';
 /*
  * What a family's stand-in taking over owes its members (docs/groups-design.md 3.7, "Who is told"): the
  * reminders as their time comes, the pushes, the mails, and what follows from those
- * (packages/db/src/takeover-notices.ts). Each minute; with nobody taking over it reads two small tables by an index. One wide event a run that did
- * something.
+ * (packages/db/src/takeover-notices.ts). Each minute; with nobody taking over it reads two small tables by an
+ * index. One wide event a run that did something.
  *
  * The mail module and the app origin are loaded here, not with the worker: both read settings when they load,
  * and a worker an operator gave none must still start. Without them the pushes go to the phones and no mail
@@ -25,6 +25,8 @@ export async function groupsTakeoverNotices(
         const { send, appOrigin, failure } = await settings();
         const expired = await notices.dropOldTakeoverNotices();
         const time = send ? await notices.remindTakeovers() : { done: 0, failure: undefined };
+        // Before anything goes, so that what has come true since the last run is said and not what it replaces.
+        const before = await notices.passTakeovers();
         const pushes = await notices.sendTakeoverPushes((push) =>
             pingDevices(push, push.kind, appOrigin),
         );
@@ -44,18 +46,19 @@ export async function groupsTakeoverNotices(
                   });
               })
             : { mailed: 0, dropped: 0, failed: 0, failure: undefined };
-        const passed = await notices.passTakeovers();
+        const after = await notices.passTakeovers();
         const counts = {
             reminded: time.done,
-            out: passed.out,
-            ready: passed.ready,
+            out: before.out + after.out,
+            ready: before.ready + after.ready,
             pushed: pushes.pushed,
             mailed: mails.mailed,
             dropped: pushes.dropped + mails.dropped,
             failed: pushes.failed + mails.failed,
             expired,
         };
-        const cause = time.failure ?? pushes.failure ?? mails.failure ?? passed.failure;
+        const cause =
+            time.failure ?? before.failure ?? pushes.failure ?? mails.failure ?? after.failure;
         did = Object.values(counts).some(Boolean) || Boolean(cause);
         event.set({ takeovers: counts, ...(cause ? { failure: sanitizeFailure(cause) } : {}) });
         await sayWaiting(failure ?? mails.failure);
