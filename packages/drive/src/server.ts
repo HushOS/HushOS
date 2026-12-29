@@ -32,7 +32,7 @@ import {
 } from '@hushos/crypto/drive';
 import { base64urlLength, SIZES } from '@hushos/crypto/sizes';
 import type {
-    FormerWriters,
+    RecordWriters,
     HistoryPage,
     ResealedLink,
     KeptConfirmation,
@@ -96,7 +96,8 @@ import {
     PERSONAL_DOCUMENT_KINDS,
     MAX_COPIES_CHECK,
     COPIES_CHECKS_PER_MINUTE,
-    MAX_FORMER_WRITER_RECORDS,
+    MAX_WRITER_RECORDS,
+    WRITERS_PER_MINUTE,
     FORMER_WRITERS_PER_MINUTE,
     type Capabilities,
     type DriveErrorCode,
@@ -450,30 +451,45 @@ function publicIdentity(i: {
     };
 }
 /*
- * The keys of whoever is gone and is named by records the caller can open (FormerWriters in api.ts). Never asked by
- * an account's id, which would tell anybody whether that account is still there.
+ * The keys of whoever is named by records the caller can open (RecordWriters in api.ts): everybody but the caller, or
+ * only those who are gone. Never asked by an account's id, which would tell anybody whether that account is still
+ * there, and the server whose keys a device already has.
  */
-export async function formerWriters(
+export const recordWriters = (...asked: AskedWriters) =>
+    writersOf(asked, `drive:writers:user:${asked[0]}`, WRITERS_PER_MINUTE, (records) =>
+        formerWritersRepository.recordWriters(records),
+    );
+export const formerWriters = (...asked: AskedWriters) =>
+    writersOf(
+        asked,
+        `drive:former-writers:user:${asked[0]}`,
+        FORMER_WRITERS_PER_MINUTE,
+        (records) => formerWritersRepository.formerWriters(records),
+    );
+type AskedWriters = [
     userId: string,
     workspaceId: string,
     records: { nodeIds: string[]; versionIds: string[] },
     /* Whether this server keeps past keys: a viewer is told of a file's present version alone then, as in listHistory. */
-    pastKeys = false,
-): Promise<FormerWriters> {
-    const asked = records.nodeIds.length + records.versionIds.length;
-    if (asked < 1 || asked > MAX_FORMER_WRITER_RECORDS)
+    pastKeys?: boolean,
+];
+async function writersOf(
+    [userId, workspaceId, { nodeIds, versionIds }, pastKeys = false]: AskedWriters,
+    limit: string,
+    perMinute: number,
+    find: (
+        records: Parameters<typeof formerWritersRepository.recordWriters>[0],
+    ) => ReturnType<typeof formerWritersRepository.recordWriters>,
+): Promise<RecordWriters> {
+    const asked = nodeIds.length + versionIds.length;
+    if (asked < 1 || asked > MAX_WRITER_RECORDS)
         throw new DriveError(
             'invalid',
-            `Ask about between 1 and ${MAX_FORMER_WRITER_RECORDS} items at a time.`,
+            `Ask about between 1 and ${MAX_WRITER_RECORDS} items at a time.`,
         );
-    await limited(`drive:former-writers:user:${userId}`, FORMER_WRITERS_PER_MINUTE, 60_000);
+    await limited(limit, perMinute, 60_000);
     if (!(await driveRepository.canReadIn(userId, workspaceId))) throw noWorkspace();
-    const people = await formerWritersRepository.formerWriters({
-        ...records,
-        userId,
-        workspaceId,
-        pastKeys,
-    });
+    const people = await find({ nodeIds, versionIds, userId, workspaceId, pastKeys });
     return {
         people: people.map(({ id, links, ...keys }) => ({ id, ...publicIdentity(keys), links })),
     };

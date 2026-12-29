@@ -32,11 +32,11 @@ import {
     versionsDiscardedResponse,
     epochsResponse,
     rekeysDueResponse,
+    recordWritersResponse,
     signatureHalvesResponse,
     workspaceGrantsResponse,
     fileReportResponse,
     foldersResponse,
-    formerWritersResponse,
     copiesCheckedResponse,
     keptConfirmedResponse,
     keptResponse,
@@ -1410,8 +1410,23 @@ const cases: Record<string, Case> = {
         stray: (v) => [...v.batches, ...v.records],
         required: ['two', (v) => delete v.records[0].batch],
     },
+    'POST /drive/workspaces/:id/writers': {
+        schema: recordWritersResponse,
+        samples: {
+            // One who replaced their keys by hand and then upgraded.
+            two: {
+                people: [
+                    { id: owner, ...identityV3, links: [replaced, upgraded.upgrade] },
+                    { id: editor, ...identityV2, links: [] },
+                ],
+            } satisfies Reply<typeof drive.recordWriters>,
+            none: { people: [] } satisfies Reply<typeof drive.recordWriters>,
+        },
+        stray: (v) => [...v.people, ...v.people.flatMap((person: any) => person.links)],
+        required: ['two', (v) => delete v.people[0].keyVersion],
+    },
     'POST /drive/workspaces/:id/former-writers': {
-        schema: formerWritersResponse,
+        schema: recordWritersResponse,
         samples: {
             // One who replaced their keys by hand and then upgraded.
             two: {
@@ -2051,7 +2066,8 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/workspaces/:id/epochs': epochsResponse,
     'GET /api/drive/workspaces/:id/rekeys': rekeysDueResponse,
     'POST /api/drive/workspaces/:id/signature-halves': signatureHalvesResponse,
-    'POST /api/drive/workspaces/:id/former-writers': formerWritersResponse,
+    'POST /api/drive/workspaces/:id/writers': recordWritersResponse,
+    'POST /api/drive/workspaces/:id/former-writers': recordWritersResponse,
     'GET /api/drive/workspaces/:id/grants': workspaceGrantsResponse,
     'POST /api/drive/workspaces/:id/root': rootResponse,
     'POST /api/drive/folders': foldersResponse,

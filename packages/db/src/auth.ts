@@ -2457,6 +2457,19 @@ const linkFields = {
     consent: accountIdentityHistory.successionConsent,
     replacedAt: accountIdentityHistory.replacedAt,
 };
+/* Every link of these accounts by their id, in order and as they are served. `on`: the read it belongs to. */
+export async function linksOf(on: Pick<typeof db, 'select'>, userIds: string[]) {
+    const out = new Map<string, ServedLink[]>();
+    if (!userIds.length) return out;
+    const rows = await on
+        .select({ userId: accountIdentityHistory.userId, ...linkFields })
+        .from(accountIdentityHistory)
+        .where(inArray(accountIdentityHistory.userId, userIds))
+        .orderBy(asc(accountIdentityHistory.keyVersion));
+    for (const { userId, ...link } of rows)
+        out.set(userId, [...(out.get(userId) ?? []), ...encodeLink(link)]);
+    return out;
+}
 export type IdentityLinkRow = NonNullable<Awaited<ReturnType<typeof successionChain>>>[number];
 
 /*

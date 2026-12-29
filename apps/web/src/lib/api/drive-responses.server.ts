@@ -851,8 +851,8 @@ export const signatureHalvesResponse = t.Object({
         t.Object({ id: t.String(), batch: t.Integer(), index: t.Integer(), path: t.String() }),
     ),
 });
-/* POST /drive/workspaces/:id/former-writers: the keys of people the records name who are gone (FormerWriters). */
-export const formerWritersResponse = t.Object({
+/* POST /drive/workspaces/:id/writers and /former-writers: the keys of people the records name (RecordWriters). */
+export const recordWritersResponse = t.Object({
     people: t.Array(
         t.Object({ id: t.String(), ...servedIdentityFields, links: t.Array(identityLink) }),
     ),

@@ -1045,12 +1045,12 @@ export type ServedIdentity = {
     upgrade?: { kind: 'upgrade' } & UpgradeLink;
 };
 /*
- * The public keys of people who deleted their account and whom some records still name, each person once, with every
- * link between the keys they had (docs/identity-v3-design.md 4). Asked by the records, up to
- * MAX_FORMER_WRITER_RECORDS. The server vouches for none of it: a reader holds the keys to the family's member list,
- * or to a pin of their own.
+ * The public keys of people whom some records name, each person once, with every link between the keys they had
+ * (docs/identity-v3-design.md 4). Asked by the records, up to MAX_WRITER_RECORDS: of `writers`, everybody but whoever
+ * asks; of `former-writers`, those alone who deleted their account. The server vouches for none of it: a reader holds
+ * the keys to the family's member list, or to a pin of their own.
  */
-export type FormerWriters = {
+export type RecordWriters = {
     people: (Omit<ServedIdentity, 'upgrade'> & { id: string; links: ServedLink[] })[];
 };
 /* A share received: the node as a root of its own, and the granter's key to check against a pin. */
