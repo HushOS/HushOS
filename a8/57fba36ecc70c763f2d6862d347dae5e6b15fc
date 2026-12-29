@@ -1,0 +1,58 @@
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_520b30ce0a8621 14
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_0afecd46bce5a8 1542-1545
+packages/db/src/earlier-versions.ts
+  s_4677cab5ae2f49::t_68d6cf14655e72 333-336,338,341-344,346-348,350-362,369-374,380-382,386,449,473,544,553,579-580,592
+packages/db/src/version-time.ts
+  s_4677cab5ae2f49::t_322f6096a1b77f 32
+packages/jobs/src/client.ts
+  s_4677cab5ae2f49::t_3598a24b9ac620 24,62,232
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_3a27b2c433f60c 45
+packages/db/src/schema/storage.ts
+  s_4677cab5ae2f49::t_f0b3dd670f72be 2-12,118-120,128-158
+  s_4677cab5ae2f49::t_98af6d3fc54a5d 159-160
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_2a58b7c0b12405 119,154-157,169,1831,2763-2768
+docs/version-history-design.md
+  s_4677cab5ae2f49::t_885fcf1ae156bf 3,118,162,164-168,404
+packages/db/drizzle/20261229191311_versions_notices/migration.sql
+  s_4677cab5ae2f49::t_c4fdfd03766ffc 1-25
+packages/db/drizzle/20261229191311_versions_notices/snapshot.json
+  s_4677cab5ae2f49::t_1699243a6b10f3 1-299
+packages/db/src/clear-versions.test.ts
+  s_4677cab5ae2f49::t_3558a62bec680c 45,92,94,443-445
+packages/db/src/earlier-versions.test.ts
+  s_4677cab5ae2f49::t_03a7898a9a2c94 12-13,205,218-220,224-250,264-273
+packages/db/src/keep-versions.random.test.ts
+  s_4677cab5ae2f49::t_d482653c67ed07 42,47,253-257,272-274,278-279,363,365,608,610-611,666-700,712,747-748
+packages/db/src/version-notices.test.ts
+  s_4677cab5ae2f49::t_e1ebe8979b5aa4 1-567
+packages/db/src/version-notices.ts
+  s_4677cab5ae2f49::t_553c836873e40e 1-305
+packages/db/src/version-time.test.ts
+  s_4677cab5ae2f49::t_9a60ae077b8c78 171-173,186-190,201-203
+packages/jobs/src/jobs/version-notices.test.ts
+  s_4677cab5ae2f49::t_ee1f9fb4dc9d74 1-99
+packages/jobs/src/jobs/version-notices.ts
+  s_4677cab5ae2f49::t_0e0180e57c024d 1-57
+packages/jobs/src/worker.ts
+  s_4677cab5ae2f49::t_bf9ce51be93df5 16,254-257
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a857fba36ecc70c763f2d6862d347dae5e6b15fc",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
