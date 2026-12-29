@@ -21,6 +21,7 @@ import {
     formerWritersRepository,
     keptRepository,
     restoreRepository,
+    versionTimeRepository,
 } from '@hushos/db';
 import { log, sanitizeFailure } from '@hushos/logging';
 import {
@@ -46,6 +47,7 @@ import type {
     ShareRecordView,
     SignatureHalves,
     UploadRefusedView,
+    VersionTimeView,
 } from './api';
 import { objectKey, primaryStore } from './storage';
 import { groupsEnv } from '@hushos/env/groups';
@@ -103,6 +105,7 @@ import {
     FORMER_WRITERS_PER_MINUTE,
     type Capabilities,
     type DriveErrorCode,
+    type VersionTime,
 } from './protocol';
 
 /*
@@ -144,6 +147,7 @@ export function capabilities(): Capabilities {
         ...(storageEnv.DRIVE_ADD_LINKS_ENABLED ? { addLinks: true as const } : {}),
         ...(storageEnv.DRIVE_EDIT_LINKS_ENABLED ? { editLinks: true as const } : {}),
         ...(storageEnv.PHOTOS_ENABLED ? { photos: true as const } : {}),
+        ...(versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED ? { keepVersions: true as const } : {}),
     };
 }
 
@@ -2032,7 +2036,41 @@ export async function storageBreakdown(userId: string, workspaceId: string) {
         supersededBytes: breakdown.supersededBytes.toString(),
         supersededVersions: breakdown.supersededVersions,
         removableBytes: breakdown.removableBytes.toString(),
+        removableUpTo: breakdown.removableUpTo,
     };
+}
+
+/* How long a drive keeps its earlier versions (docs/version-history-design.md 1), for its members to see. */
+export async function versionTime(userId: string, workspaceId: string): Promise<VersionTimeView> {
+    await requireMember(userId, workspaceId);
+    const time = await versionTimeRepository.readVersionTime(workspaceId, userId);
+    if (!time) throw noWorkspace();
+    const date = (at: number | null) => (at === null ? null : new Date(at).toISOString());
+    return { ...time, changesAt: date(time.changesAt), goesAt: date(time.goesAt) };
+}
+
+const notYoursToChoose = () =>
+    forbidden('Only a family manager can choose how long versions are kept.');
+export async function chooseVersionTime(userId: string, workspaceId: string, keep: VersionTime) {
+    await requireHolder(userId, workspaceId, notYoursToChoose);
+    switch (await versionTimeRepository.chooseVersionTime(workspaceId, userId, keep)) {
+        case 'forbidden':
+            throw notYoursToChoose();
+        case 'no-plan':
+            throw new DriveError(
+                'conflict',
+                'You need a paid plan to choose how long versions are kept.',
+                409,
+            );
+        case 'unknown':
+            throw new DriveError(
+                'unavailable',
+                'The plan couldn’t be checked. Try again later.',
+                503,
+            );
+        case 'ok':
+            return versionTime(userId, workspaceId);
+    }
 }
 
 /*
@@ -2120,25 +2158,35 @@ export function documentRefused(
     );
 }
 
+/* Whether it is a moment as getStorageBreakdown writes one, and one there is: no 30 February. */
+const isMoment = (text: string) => {
+    const [, second] = /^(2\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d)\.\d{6}Z$/.exec(text) ?? [];
+    const at = new Date(`${second}Z`);
+    return !Number.isNaN(at.getTime()) && at.toISOString() === `${second}.000Z`;
+};
+
 /*
  * Removes every file's earlier version now, a batch at a time; current versions are never touched.
  * Refused part of the way too, once the person no longer manages the family: the rest stay.
- * What `remaining` and `removable` count: DriveApi.
+ * What `remaining` and `removable` count: DriveApi. With `upTo`, the `removableUpTo` of the storage somebody was shown,
+ * both the removal and what it says is left are about those alone.
  */
 export async function discardSupersededVersions(
     userId: string,
     workspaceId: string,
-    batch?: number,
+    { batch, upTo }: { batch?: number; upTo?: string } = {},
 ) {
+    if (upTo !== undefined && !isMoment(upTo))
+        throw new DriveError('invalid', 'That is not a time.', 400);
     await requireHolder(userId, workspaceId, notEveryVersion);
     const { status, purged } = await driveRepository.discardSupersededVersions(
         workspaceId,
         userId,
-        batch,
+        { limit: batch, upTo },
     );
     if (status === 'forbidden') throw notEveryVersion();
-    const left = await driveRepository.getStorageBreakdown(workspaceId);
-    return { purged, remaining: left.supersededVersions, removable: left.removableVersions };
+    const left = await driveRepository.countSupersededVersions(workspaceId, upTo);
+    return { purged, remaining: left.superseded, removable: left.removable };
 }
 
 /*

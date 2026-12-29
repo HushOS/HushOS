@@ -2,7 +2,7 @@ import type { WorkspaceKeyEnvelope } from '@hushos/crypto';
 import type { ServedLink, UpgradeLink } from '@hushos/crypto/identity-v3';
 import type { Made } from '@hushos/crypto/made';
 import type { Ring } from '@hushos/crypto/ring';
-import type { Capabilities, DriveErrorCode } from './protocol';
+import type { Capabilities, DriveErrorCode, VersionTime } from './protocol';
 
 /*
  * What the Drive client needs from the server. The web app implements it over the
@@ -1523,6 +1523,26 @@ export type StorageBreakdown = {
      * from before it.
      */
     removableBytes?: string;
+    /*
+     * When the last of those was replaced, null where there are none. Sent back as `upTo` when they are
+     * discarded, it leaves alone what is saved over after this answer. Left out by a server from before it, which
+     * refuses nothing and heeds no `upTo` either.
+     */
+    removableUpTo?: string | null;
+};
+
+/* How long a drive keeps its earlier versions: somebody's own files, or all of a family's folders. Dates as ISO. */
+export type VersionTimeView = {
+    /* What was chosen, or a year where nobody has. It stays when a plan ends and counts again with the next. */
+    chosen: VersionTime;
+    /* What counts: '30 days' without a plan. Null where the family's plan can't be read just now. */
+    now: VersionTime | null;
+    /* When `chosen` begins to count, a day after a shorter time was chosen. Null where it does already. */
+    changesAt: string | null;
+    /* With the plan gone: when versions older than 30 days begin to be deleted. Null once they are, or with a plan. */
+    goesAt: string | null;
+    /* Whether this person may choose another now: on a plan, for their own files or a family they manage. */
+    mayChoose: boolean;
 };
 
 /*

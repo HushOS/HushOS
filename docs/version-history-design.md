@@ -1,6 +1,6 @@
 # Version history
 
-Status: **decided, 22 December 2026** (section 12). Of section 11, steps 1 (#733, without 1b), 2 (#679) and 3 are built, and of step 4 the rule and the space: sections 1 and 2 and most of 3 on the server, behind `DRIVE_KEEP_VERSIONS_ENABLED`, which is off. Not built: the setting's API, the mail before a plan's older versions go, and every screen. The switch waits for them. Read against main at `0e23a1387`, PR #679 at `9f51854b3` (its branch on this Mac, ahead of what is pushed), `docs/editable-links-design.md` (PR #686) at `fe6f94981` and `docs/identity-v3-design.md` (PR #690) at `0991f6dee`.
+Status: **decided, 22 December 2026** (section 12). Of section 11, steps 1 (#733, without 1b), 2 (#679) and 3 are built, and of step 4 the rule, the space and the setting: sections 1 and 2 and most of 3 on the server, behind `DRIVE_KEEP_VERSIONS_ENABLED`, which is off. Not built: the mail before a plan's older versions go, and every screen. The switch waits for them. Read against main at `0e23a1387`, PR #679 at `9f51854b3` (its branch on this Mac, ahead of what is pushed), `docs/editable-links-design.md` (PR #686) at `fe6f94981` and `docs/identity-v3-design.md` (PR #690) at `0991f6dee`.
 
 The weakest parts, first:
 
@@ -116,7 +116,10 @@ Rows: I estimate 0.7 KB a version in Postgres, and about 1 KB after the identity
 - **The database asks for a reason.** A trigger refuses to have a marked earlier version deleted by a statement that doesn't say why. For its age it refuses one that was replaced less than 30 days ago or is guarded, whatever the statement says. So a server from before the rule fails at such a file and loses nothing.
 - **In doubt it stays:** a version whose writer isn't known is somebody else's. One that waits for a manager's device is left out of every clean-up. A drive whose owner or plan isn't known isn't judged by month or size. That is a family that never had a plan, and one that has a plan billing can't read. Nor are its members' own files then, whatever they were granted themselves.
 - **How long the monthly ones stay** is one row for each drive or family (`drive_version_settings`), a year without one. A shorter time counts a day after it was chosen, a longer one at once. Once a plan ends, what it said holds for 30 more days, from its end or from when the worker first saw that, whichever is later. A family's plan ends on one date for its folders and for its members' own files, taken from the plans it had: billing empties its storage row as a plan ends. A server without billing is as on a paid plan.
-- **Known limits.** The worker looks at drives with monthly versions from the lowest id in every run, about 0.5 ms each: it has to go on where the last run stopped before there are 100,000 of them. And of a file from an "add files" link that was taken in before files said so themselves, every emptied row stays, not one.
+- **Who chooses, and when.** The owner of a drive, or any manager of a family for all of its folders, asked again under the drive's lock. Every member sees what is chosen and what counts (`version-time`). Without a plan nothing can be chosen, since nothing would come of it; what was chosen stays and counts again with the next plan.
+- **Every drive has its turn.** The worker looks at drives with monthly versions about 0.5 ms each, and a run goes on after the last drive the one before got to (`drive_rounds`).
+- **Known limit.** "Remove earlier versions" goes by the time a version was replaced, in milliseconds. A save in the very millisecond of the last one that was counted, or after the server's clock was set back, may lose the version it replaced with them, as if it had come before the question.
+- **Known limit.** Of a file from an "add files" link that was taken in before files said so themselves, every emptied row stays, not one.
 - **What an operator granted** is a plan for as long as it runs. What invitations brought is not.
 - **Every save, copy and restore names its key** (`key_id`). While the switch is on, an app that doesn't is told to update. Only a file taken in from an "add files" link is still made without: its one version is named by the next key change, and the next save over it names its own.
 
@@ -166,7 +169,7 @@ In a family pool each part's live bytes are rounded up to a whole GB before they
 **The control**, in Account → Storage:
 
 - "Keep earlier versions for: 30 days, 1 year, 10 years". Free shows "30 days", with no choice.
-- "Earlier versions, 12 GB. They make room by themselves when you need it." and **Delete earlier versions**, which asks once, with the size, and deletes all of them.
+- "Earlier versions, 12 GB. They make room by themselves when you need it." and **Delete earlier versions**, which asks once, with the size, and deletes all of them. All of those it asked about: the storage answer says when the last of them was replaced (`removableUpTo`), the app sends that back (`upTo`), and what somebody saves over in the meantime stays. A server's clock instead would take a save that was under way with it. Released apps send nothing, and there everything goes, as now.
 - Choosing a shorter time asks with the number and size that go.
 - A file at one of its limits says so in its list: "This file is large or saved often, so fewer versions are kept."
 

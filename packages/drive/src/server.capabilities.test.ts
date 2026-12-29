@@ -35,3 +35,11 @@ test('capabilities say nothing of Photos until PHOTOS_ENABLED is true: clients s
     for (const off of ['false', '', undefined])
         expect(await capabilitiesWith(off, 'PHOTOS_ENABLED')).not.toHaveProperty('photos');
 });
+
+test('capabilities say that more versions are kept, and for a time to choose, only on a server that keeps them', async () => {
+    expect((await capabilitiesWith('true', 'DRIVE_KEEP_VERSIONS_ENABLED')).keepVersions).toBe(true);
+    for (const off of ['false', '', undefined])
+        expect(await capabilitiesWith(off, 'DRIVE_KEEP_VERSIONS_ENABLED')).not.toHaveProperty(
+            'keepVersions',
+        );
+});
