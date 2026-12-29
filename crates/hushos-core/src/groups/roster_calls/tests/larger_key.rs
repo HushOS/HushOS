@@ -124,6 +124,29 @@ fn a_larger_key_goes_only_to_the_keys_the_list_names() {
 }
 
 #[test]
+fn no_larger_key_is_given_back_once_the_list_or_the_key_moved_on_or_the_account_locked() {
+    let m = upgraded(&[1]);
+    let made = |happens: &dyn Fn(&History) -> Box<dyn Fn(&AreaLedger)>| {
+        let (ledger, listed) = m.listed();
+        let mut h = m.f.h.clone();
+        h.rosters.push(signed_of(&listed["roster"]));
+        h.statements.push(parse_roster(&h.rosters.last().unwrap().statement).unwrap());
+        meanwhile(happens(&h), || m.larger(&ledger, m.now.kems()))
+    };
+    let people: Vec<&Person> = m.f.p.iter().chain(&m.now.p).collect();
+    for at in [0, 1] {
+        let moved = made(&|h| {
+            let [later, replaced] = moved_on(h, &m.now.p[0], &people);
+            let chain = if at == 0 { later } else { replaced };
+            Box::new(move |ledger| ledger.commit(Arc::clone(&chain)).unwrap())
+        });
+        assert_eq!(moved.unwrap(), None);
+    }
+    let locked = made(&|_| Box::new(|ledger| ledger.clear()));
+    assert_eq!(locked.unwrap_err().to_string(), NOT_THIS_ACCOUNT);
+}
+
+#[test]
 fn a_manager_still_on_version_2_leaves_the_family_s_key_as_it_is() {
     let m = upgraded(&[3]);
     let (ledger, _) = m.listed();
