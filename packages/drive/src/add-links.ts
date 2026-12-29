@@ -15,13 +15,20 @@ import type {
     AddLinkSealInput,
     AddLinksView,
     AddLinkView,
+    DriveAddLinksView,
     OpenAddLinkView,
 } from './api';
 import {
     b64,
+    badRecord,
     decodeEnvelope,
+    DOCUMENT_LIMITS,
+    documentEnvelope,
+    documentRefused,
+    documentView,
     DriveError,
     familySharing,
+    folderOwedKeys,
     frozen,
     hashToken,
     limitLink,
@@ -44,31 +51,44 @@ import {
     tooDeep,
     trashed,
 } from './server';
-import { linkChanged, requireOpen, visiting } from './sent-files';
+import { linkChanged, linkHeld, requireOpen, visiting } from './sent-files';
 
 /*
  * Links that let whoever has them add files to a folder and see nothing of it
  * (docs/editable-links-design.md 3, 7 and 17). The maker's half first, then the visitor's.
  *
  * Not offered yet: nothing here can be reached unless DRIVE_ADD_LINKS_ENABLED is on (the web app's
- * api/add-links.server.ts), and it stays off until files sent through a link can be taken in.
+ * api/add-links.server.ts), and it stays off until every app takes in what any member's link brought.
  */
 
-const sealed = (input: AddLinkSealInput) => ({
+const sealed = (input: Omit<AddLinkSealInput, 'makerRecord'>) => ({
     salt: decodeEnvelope(input.salt, 16),
     box: decodeEnvelope(input.box, SIZES.addFiles.box),
     title: decodeEnvelope(input.title, SIZES.addFiles.title),
-    makerRecord: decodeEnvelope(input.makerRecord, SIZES.addFiles.makerRecord),
     passHash: decodeEnvelope(input.passHash, 32),
     hasPassword: input.hasPassword,
 });
+const recorded = (record: string) => decodeEnvelope(record, SIZES.addFiles.makerRecord);
 
 type Row = Awaited<ReturnType<typeof addLinksRepository.listAddLinks>>[number];
+/* Whoever made it, or the link itself: an id that names no person, and no other link's (AddLinkView). */
+const madeBy = (makerUserId: string | null, linkId: string) => makerUserId ?? linkId;
 function addLinkView(row: Row): AddLinkView {
+    const counted = (of: NonNullable<Row['manage']>) => ({
+        generation: of.generation,
+        salt: b64(of.salt),
+        title: b64(of.title),
+        waiting: of.waiting,
+        files: of.files,
+        bytes: of.bytes,
+    });
     return {
         id: row.id,
         nodeId: row.nodeId,
-        madeById: row.makerUserId,
+        madeById: madeBy(row.makerUserId, row.id),
+        ...(row.choice && row.choiceSince
+            ? { choice: { after: row.choice, since: row.choiceSince.toISOString() } }
+            : {}),
         hasPassword: row.hasPassword,
         spaceLimit: row.spaceLimit?.toString() ?? null,
         expiresAt: row.expiresAt.toISOString(),
@@ -76,19 +96,15 @@ function addLinkView(row: Row): AddLinkView {
         lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
         createdAt: row.createdAt.toISOString(),
         maker: row.maker && {
-            generation: row.maker.generation,
-            salt: b64(row.maker.salt),
-            title: b64(row.maker.title),
+            ...counted(row.maker),
             record: b64(row.maker.makerRecord),
-            waiting: row.maker.waiting,
-            files: row.maker.files,
-            bytes: row.maker.bytes,
+            ...(row.maker.recordGeneration === null
+                ? {}
+                : { recordGeneration: row.maker.recordGeneration }),
         },
+        ...(row.manage ? { manage: counted(row.manage) } : {}),
     };
 }
-/* A link as its maker has it, who alone makes and changes one. */
-const makersView = (row: Omit<Row, 'maker'> & NonNullable<Row['maker']>) =>
-    addLinkView({ ...row, maker: row });
 
 const linkEnded = () => new DriveError('not-found', 'This link no longer exists.', 404);
 
@@ -101,8 +117,10 @@ export async function createAddLink(
     requireMadeFor(workspaceId, [{ kind: 'link', id: input.linkId, seed: input.linkIdSeed }]);
     await requireMember(userId, workspaceId);
     if (!TOKEN_PATTERN.test(input.token)) throw new DriveError('invalid', 'Invalid link token.');
+    const { document } = input;
     const result = await addLinksRepository.createAddLink({
         ...sealed(input),
+        makerRecord: recorded(input.makerRecord),
         id: input.linkId,
         workspaceId,
         nodeId,
@@ -110,6 +128,13 @@ export async function createAddLink(
         tokenHash: hashToken(input.token),
         spaceLimit: linkSpace(input.spaceLimit),
         expiresAt: linkEndDate(input.expiresAt),
+        document: document && {
+            version: document.over,
+            envelope: documentEnvelope(document.envelope),
+            keyVersion: document.workspaceKeyVersion,
+            limits: DOCUMENT_LIMITS,
+        },
+        replaces: input.replaces,
     });
     switch (result.status) {
         case 'not-found':
@@ -132,9 +157,35 @@ export async function createAddLink(
             );
         case 'conflict':
             throw new DriveError('conflict', 'A link with this id already exists.', 409);
+        // An app from before they were any member's to take in says nothing of the document.
+        case 'document':
+            throw document
+                ? badRecord()
+                : new DriveError('unsupported', 'Update HushOS to make this link.', 409);
+        case 'refused-document':
+            throw documentRefused(result.put);
+        case 'folder-owed-keys':
+            throw folderOwedKeys();
+        case 'replaced-gone':
+            throw linkEnded();
+        case 'forbidden':
+            throw notYours();
         case 'ok':
-            return { link: makersView(result.link) };
+            return {
+                link: addLinkView(result.link),
+                ...(result.document ? { document: documentView(result.document) } : {}),
+            };
     }
+}
+
+/* A drive's links, of any folder, for keeping its document and for whoever manages the family. */
+export async function listDriveAddLinks(
+    userId: string,
+    workspaceId: string,
+): Promise<DriveAddLinksView> {
+    await requireMember(userId, workspaceId);
+    const { links, ended } = await addLinksRepository.listDriveAddLinks(workspaceId, userId);
+    return { links: links.map(addLinkView), ended };
 }
 
 export async function listAddLinks(
@@ -149,7 +200,7 @@ export async function listAddLinks(
         links: links.map(addLinkView),
         undo: undo.map(({ makerUserId, endedAt, waitingUntil, ...counts }) => ({
             ...counts,
-            madeById: makerUserId,
+            madeById: madeBy(makerUserId, counts.linkId),
             endedAt: endedAt?.toISOString() ?? null,
             waitingUntil: waitingUntil?.toISOString() ?? null,
         })),
@@ -177,7 +228,11 @@ export async function updateAddLink(
         workspaceId,
         linkId,
         generation: input.generation,
-        seal: input.seal && sealed(input.seal),
+        seal: input.seal && {
+            ...sealed(input.seal),
+            makerRecord:
+                input.seal.makerRecord === undefined ? null : recorded(input.seal.makerRecord),
+        },
         title:
             input.title === undefined
                 ? undefined
@@ -193,13 +248,74 @@ export async function updateAddLink(
         case 'not-found':
             throw linkEnded();
         case 'forbidden':
-            throw new DriveError('forbidden', 'Only whoever made this link can change it.', 403);
+            throw new DriveError(
+                'forbidden',
+                'Only whoever made this link, or a family manager, can change it.',
+                403,
+            );
         case 'stale':
             throw stale();
         case 'family-sharing':
             throw familySharing();
+        case 'folder-owed-keys':
+            throw folderOwedKeys();
+        case 'record':
+            throw badRecord();
         case 'ok':
-            return { link: makersView(result.link) };
+            return { link: addLinkView(result.link) };
+    }
+}
+
+/* A manager keeps the link as it is, after whoever made it went. `since`: the choice they were shown. */
+export async function keepAddLink(
+    userId: string,
+    workspaceId: string,
+    linkId: string,
+    since: string,
+) {
+    await requireMember(userId, workspaceId);
+    return chosen(
+        await addLinksRepository.keepAddLink({
+            workspaceId,
+            linkId,
+            userId,
+            since: new Date(since),
+        }),
+    );
+}
+/* A manager's device found the link missing from the folder's document, which it read at this version. */
+export async function loseAddLink(
+    userId: string,
+    workspaceId: string,
+    linkId: string,
+    documentVersion: number,
+) {
+    await requireMember(userId, workspaceId);
+    return chosen(
+        await addLinksRepository.loseAddLink({ workspaceId, linkId, userId, documentVersion }),
+    );
+}
+type Chosen =
+    | Awaited<ReturnType<typeof addLinksRepository.keepAddLink>>
+    | Awaited<ReturnType<typeof addLinksRepository.loseAddLink>>;
+function chosen(result: Chosen) {
+    switch (result.status) {
+        case 'not-found':
+            throw linkEnded();
+        case 'forbidden':
+            throw notYours();
+        // Its maker is there, and their device puts it back.
+        case 'makers':
+        case 'stale':
+            throw stale();
+        case 'lost':
+            throw new DriveError(
+                'choice-owed',
+                'Give this link a new address, or turn it off.',
+                409,
+            );
+        case 'ok':
+            return { link: addLinkView(result.link) };
     }
 }
 
@@ -248,15 +364,17 @@ export async function undoAddLink(
 /*
  * The first of the two things a stranger can ask: what a token names. Limited per address, then per
  * link, by the counts view links have (limitLink). A token that never was, one of a link that ended,
- * one past its date and one of a suspended account get one answer, from the same single query.
+ * one past its date and one of a suspended account get one answer.
  *
  * All of it is sealed or says nothing: the token alone, from a proxy's log say, shows only that a
  * link is there and has a password.
  */
 export async function openAddLink(token: string, address: string): Promise<OpenAddLinkView> {
     await limitLink(token, address);
-    const link = await addLinksRepository.resolveAddLink(hashToken(token));
-    if (!link) throw linkGone();
+    const found = await addLinksRepository.resolveAddLink(hashToken(token));
+    requireOpen(found.status);
+    if (found.status !== 'ok') throw linkGone();
+    const { link } = found;
     void addLinksRepository.touchAddLink(link.id).catch(() => {});
     return {
         link: {
@@ -286,8 +404,10 @@ export async function startAddVisit(
 ) {
     await limitLink(token, address);
     const given = hashToken(decodeEnvelope(pass, 32));
-    const link = await addLinksRepository.resolveAddLink(hashToken(token));
+    const found = await addLinksRepository.resolveAddLink(hashToken(token));
+    const link = found.status === 'ok' ? found.link : null;
     const right = timingSafeEqual(given, link?.passHash ?? NO_PASS);
+    requireOpen(found.status);
     if (!link) throw linkGone();
     // The page knows a wrong password before it asks (the box doesn't open), so this is one that
     // was changed since the page was opened. That the link is there, its token already showed.
@@ -321,13 +441,15 @@ export async function reportAddPage(
     const { workspaceId, makerUserId } = found.link;
     requireMadeFor(workspaceId, [{ kind: 'report', id: input.id, seed: input.reportIdSeed }]);
     await limitReports(actor);
-    if (actor.userId === makerUserId)
+    // Nobody signed in, and a maker who is gone, are both null.
+    if (actor.userId !== null && actor.userId === makerUserId)
         throw new DriveError('invalid', 'You cannot report your own link.', 409);
     const result = await reportsRepository.createPageReport(visit, {
         ...reportFiling(actor, input),
         title: decodeEnvelope(input.title, SIZES.addFiles.title),
     });
     if (result.status === 'gone') throw linkGone();
+    if (result.status === 'held') throw linkHeld();
     if (result.status === 'changed') throw linkChanged();
     return reportFiled(result);
 }

@@ -51,6 +51,13 @@ export const DOCUMENT_KINDS: readonly string[] = ['tags', 'family-shares'];
  * (docs/photos-design.md 3.3). No client writes it yet.
  */
 export const PERSONAL_DOCUMENT_KINDS: readonly string[] = ['backup'];
+/*
+ * Kinds kept only in a family's folder. `add-links`: what opens the files sent through its links for adding
+ * files (docs/editable-links-design.md 19). Written only while a server has those links on
+ * (DRIVE_ADD_LINKS_ENABLED), since an app from before them can't carry it through a key change; a key change
+ * brings it whenever the folder has one, so turning them off again stops none.
+ */
+export const FAMILY_DOCUMENT_KINDS: readonly string[] = ['add-links'];
 export const WORKSPACE_DOCUMENT_BYTES = 2 * DOCUMENT_ENVELOPE_MAX_BYTES;
 
 /*
@@ -213,7 +220,8 @@ export type DriveErrorCode =
     | 'forbidden'
     /*
      * A family manager paused this person's changes for now (a hold): writes are refused until it
-     * lifts, membership and access unchanged. Not `forbidden`: nothing has ended.
+     * lifts, membership and access unchanged. Not `forbidden`: nothing has ended. To whoever has a
+     * link: it takes nothing for now (423 of one for adding files, 403 of one for editing).
      */
     | 'held'
     /* A workspace document write would pass WORKSPACE_DOCUMENT_KINDS or WORKSPACE_DOCUMENT_BYTES. */
@@ -250,7 +258,10 @@ export type DriveErrorCode =
      * password or address until it has them.
      */
     | 'folder-owed-keys'
-    /* A view link can't start to edit at an address somebody took with them (LinkChoiceView, in `choice`). */
+    /*
+     * A view link can't start to edit at an address somebody took with them (LinkChoiceView, in `choice`); or a
+     * link for adding files can't be kept, since its files would open for nobody.
+     */
     | 'choice-owed';
 
 /* ------------------------------------------------------------------------- */

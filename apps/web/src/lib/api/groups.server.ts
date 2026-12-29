@@ -64,6 +64,9 @@ import {
     familySharesResponse,
 } from '@/lib/api/groups-responses.server';
 
+/* Ids of links, which a removal answers for. Any it has no room for is shut, and answered after. */
+const linkAnswersSchema = t.Array(uuidSchema, { maxItems: 500 });
+
 /* Families (docs/groups-server.md 4): groups and invitations, served only with GROUPS_ENABLED. */
 export const groupsApi = new Elysia()
     .use(guards)
@@ -318,7 +321,17 @@ export const groupsApi = new Elysia()
                 {
                     groupWrite: true,
                     params: memberParams,
-                    body: t.Object({ ...rosterCallFields, endsLapsed: endsLapsedSchema }),
+                    body: t.Object({
+                        ...rosterCallFields,
+                        endsLapsed: endsLapsedSchema,
+                        // The links for adding files this person made. An app that names none shuts them all.
+                        addLinks: t.Optional(
+                            t.Object({
+                                keep: t.Optional(linkAnswersSchema),
+                                stop: t.Optional(linkAnswersSchema),
+                            }),
+                        ),
+                    }),
                     response: { 200: chainHeadResponse },
                 },
                 async ({ user, params, body }) =>

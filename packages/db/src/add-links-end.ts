@@ -16,13 +16,13 @@ import {
  * (schema/drive.ts), so this only has to say when.
  *
  * Every act that takes a link's folder or its maker away calls this beside the shares and links it
- * ends: a folder deleted for good or removed by an operator, a family folder or a family that ends,
- * a member who leaves, a sharing setting that no longer allows the maker. No key change is due for
+ * ends: a folder deleted for good or removed by an operator, a family folder or a family that ends, a
+ * sharing setting that no longer allows the maker, a removal that says so. No key change is due for
  * any of them: such a link never opened the folder.
  *
- * What was sent and still waits is the maker's to take in after that too, so it stays, and with it
- * the one thing that opens it (the maker's record). Where nobody will be able to, or there is no
- * folder left, the caller lets the files go besides (dropSentFiles).
+ * What was sent and still waits is taken in after that too, so it stays, and with it the maker's record,
+ * which in My files is the one thing that opens it. Where there is no folder left, the caller lets the
+ * files go besides (dropSentFiles).
  */
 export async function endAddLinks(tx: Tx | typeof db, which: SQL) {
     const ended = await tx
@@ -68,7 +68,9 @@ export async function holdsAddLinks(tx: Tx, nodeId: string) {
  * file's own columns or its link's. One statement however many there are. In the caller's
  * transaction, under the drive's lock, as every write that counts bytes.
  *
- * Answers with how many. An upload still open at the store is closed there by whoever has its row;
+ * One that was taken in and not closed yet loses its row alone: its object and its bytes are the file's.
+ *
+ * Answers with how many it let go of. An upload still open at the store is closed there by whoever has its row;
  * one nobody closes the store drops by itself after three days.
  */
 export async function dropSentFiles(tx: Tx, which: SQL) {
@@ -79,7 +81,7 @@ export async function dropSentFiles(tx: Tx, which: SQL) {
             returning ${driveSentFiles.objectId}, ${driveSentFiles.status} as sent
         ),
         objects as (
-            delete from ${driveObjects} using gone where ${driveObjects.id} = gone.object_id
+            delete from ${driveObjects} using gone where ${driveObjects.id} = gone.object_id and gone.sent <> 'taken'
             returning ${driveObjects.id}, ${driveObjects.workspaceId}, ${driveObjects.objectKey},
                 ${driveObjects.ciphertextSize}, ${driveObjects.status}, ${driveObjects.replicatedAt},
                 ${driveObjects.copyBegun}, gone.sent

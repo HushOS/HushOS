@@ -8,10 +8,14 @@ import {
     decodeEnvelope,
     DriveError,
     envelopes,
+    forbidden,
     frozen,
     inTurn,
+    keyEnvelope,
+    givenKeyName,
     nodeView,
     notFound,
+    notYours,
     parentTrashed,
     requestHalves,
     requireMadeFor,
@@ -30,15 +34,19 @@ import {
 import { primaryStore } from './storage';
 
 /*
- * The maker's side of what was sent through a link (docs/editable-links-design.md 3): what waits for
- * them, taking it into the drive, and deleting it instead. The server can open none of it. It moves
+ * What was sent through a link, for whoever holds the drive (docs/editable-links-design.md 3 and 19): what
+ * waits, taking it in, saying that it was read back, and deleting it instead. The server can open none of it. It moves
  * no bytes and takes the device's word for nothing but what is inside: who asks, where it goes and
  * under which keys are asked again as each file goes in (@hushos/db, take-in.ts).
  */
 
-/* What waits for this account, in every drive, a page at a time. */
-export async function waitingFiles(userId: string, after?: string): Promise<WaitingFilesView> {
-    const { rows, more } = await takeInRepository.listWaitingFiles(userId, after);
+/* What waits for this account, in every drive, a page at a time; `everyone` as WaitingFilesView says. */
+export async function waitingFiles(
+    userId: string,
+    after?: string,
+    everyone = false,
+): Promise<WaitingFilesView> {
+    const { rows, more } = await takeInRepository.listWaitingFiles(userId, after, everyone);
     const store = primaryStore();
     const urlExpiresAt = new Date(Date.now() + DOWNLOAD_URL_TTL_SECONDS * 1000).toISOString();
     const links = new Map(
@@ -48,8 +56,11 @@ export async function waitingFiles(userId: string, after?: string): Promise<Wait
                 id: row.linkId,
                 workspaceId: row.workspaceId,
                 nodeId: row.nodeId,
-                generation: row.generation,
-                record: b64(row.makerRecord),
+                ...(everyone ? { madeById: row.makerUserId ?? row.linkId } : {}),
+                ...(row.record && {
+                    generation: row.record.generation,
+                    record: b64(row.record.makerRecord),
+                }),
                 ended: row.endedAt !== null,
                 path: row.path,
                 trashed: row.trashed,
@@ -69,6 +80,9 @@ export async function waitingFiles(userId: string, after?: string): Promise<Wait
             contentNonce: b64(row.contentNonce),
             ciphertextSize: row.ciphertextSize.toString(),
             receivedAt: row.receivedAt.toISOString(),
+            ...(row.takenNodeId && row.takenVersionId
+                ? { taken: { nodeId: row.takenNodeId, versionId: row.takenVersionId } }
+                : {}),
             url: await store.presignGet(row.objectKey, DOWNLOAD_URL_TTL_SECONDS),
             urlExpiresAt,
         })),
@@ -81,20 +95,22 @@ type Arriving = Unproven<Omit<TakeInInput, 'node'>, 'versionIdSeed'> & {
 };
 /*
  * Up to MAX_UPLOAD_BATCH at once, each in a transaction of its own: one refused stops none beside it.
- * Answers as TakenInView (api.ts) says.
+ * Answers as TakenInView (api.ts) says. `readBack`: in a family's folder each is kept, as sent, until a
+ * device has read the file back (closeTaken).
  */
 export async function takeIn(
     userId: string,
     workspaceId: string,
     files: Arriving[],
     sent?: SignatureHalves,
+    readBack = false,
 ) {
     // A drop's id is its sender's choice, and one's own only within its link.
     const ids = files.map((file) => `${file.linkId}:${file.id}`);
     await requireUploadBatch('take-in', userId, workspaceId, ids);
     const halves = requestHalves(sent);
     const results = await inTurn(files, (file) =>
-        tried(() => takeInOne(userId, workspaceId, file, halves)),
+        tried(() => takeInOne(userId, workspaceId, file, readBack, halves)),
     );
     return {
         results: results.map((result, at) =>
@@ -107,6 +123,7 @@ async function takeInOne(
     userId: string,
     workspaceId: string,
     { id, linkId, node, ...file }: Arriving,
+    readBack: boolean,
     halves?: RequestHalves,
 ) {
     requireMadeFor(workspaceId, [
@@ -123,9 +140,12 @@ async function takeInOne(
         version: {
             id: file.versionId,
             contentKeyEnvelope: versionEnvelope(file.contentKeyEnvelope),
+            keyId: givenKeyName(file),
             signature: signature(file.versionSignature),
         },
         halves,
+        readBack,
+        mends: file.mends === undefined ? undefined : keyEnvelope(file.mends),
     });
     switch (result.status) {
         case 'ok':
@@ -133,6 +153,12 @@ async function takeInOne(
             return { id, status: 'taken' as const, node: nodeView(result.node) };
         case 'gone':
             return { id, status: 'gone' as const };
+        case 'forbidden':
+            throw forbidden(
+                'Only whoever made the link, or a family manager, can choose another folder.',
+            );
+        case 'changed':
+            throw new DriveError('conflict', 'This file has changed since.', 409);
         case 'not-found':
             throw notFound();
         case 'parent-trashed':
@@ -158,6 +184,16 @@ async function takeInOne(
     }
 }
 
+/* These were read back and open: what was sent of them goes. One that has gone already is no matter. */
+export async function closeTaken(
+    userId: string,
+    workspaceId: string,
+    files: { linkId: string; id: string }[],
+) {
+    await requireMember(userId, workspaceId);
+    return { closed: await takeInRepository.closeTaken(userId, workspaceId, files) };
+}
+
 /* Deletes one that waits, for good. One that is gone already is deleted as asked. */
 export async function deleteWaiting(
     userId: string,
@@ -165,5 +201,7 @@ export async function deleteWaiting(
     at: { linkId: string; id: string },
 ) {
     await requireMember(userId, workspaceId);
-    return { deleted: await takeInRepository.deleteWaitingFile(userId, { workspaceId, ...at }) };
+    const what = await takeInRepository.deleteWaitingFile(userId, { workspaceId, ...at });
+    if (what === 'forbidden') throw notYours();
+    return { deleted: what === 'deleted' };
 }

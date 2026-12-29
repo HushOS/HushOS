@@ -11,7 +11,7 @@ import { driveAddLinks, driveObjects, driveSentFiles, fileVersions } from './sch
 
 /*
  * Files sent through a link that lets people add files (docs/editable-links-design.md 3, 5 and 7),
- * from the first byte until they wait for the maker: an upload that belongs to a visit and makes no
+ * from the first byte until they wait to be taken in: an upload that belongs to a visit and makes no
  * item. The bytes are reserved and counted in the drive the folder is in.
  *
  * The whole of a visitor's standing is asked in the transaction that acts, and again when an upload
@@ -36,10 +36,13 @@ export type Visit = Pick<AddTicket, 'linkId' | 'generation' | 'visitId'> & { tok
 /*
  * The link a visit is on, if it still takes files, asked by the token and compared with the ticket:
  * a ticket for one link says nothing with the token of another. `changed`: under a new password.
+ * `held`: it is there, and takes nothing for now (addLinkOpen).
  */
 async function visited(tx: Tx, visit: Visit) {
-    const link = await addLinkOpen(tx, eq(driveAddLinks.tokenHash, visit.tokenHash));
-    if (!link || link.id !== visit.linkId) return { status: 'gone' as const };
+    const found = await addLinkOpen(tx, eq(driveAddLinks.tokenHash, visit.tokenHash));
+    if (found.status !== 'ok') return found;
+    const { link } = found;
+    if (link.id !== visit.linkId) return { status: 'gone' as const };
     if (link.generation !== visit.generation) return { status: 'changed' as const };
     return { status: 'ok' as const, link };
 }
@@ -102,7 +105,7 @@ const ofVisit = (visit: Visit, id: string) =>
  * What a link has brought that is still here: sent and whole or on its way, or taken in and stored,
  * as an earlier version and in the Trash too, each once also where it was restored since: that version has the
  * same bytes. What a person made of it is theirs (file_versions, `writer_link`). `whole` leaves out what is on
- * its way.
+ * its way. One taken in whose row is kept yet is counted as the file it is.
  */
 async function held(tx: Tx, linkId: string, visitId: string | null) {
     const unfinished = sql`${driveSentFiles.status} <> 'waiting'`;
@@ -118,7 +121,7 @@ async function held(tx: Tx, linkId: string, visitId: string | null) {
         })
         .from(driveSentFiles)
         .innerJoin(driveObjects, eq(driveObjects.id, driveSentFiles.objectId))
-        .where(eq(driveSentFiles.linkId, linkId));
+        .where(and(eq(driveSentFiles.linkId, linkId), ne(driveSentFiles.status, 'taken')));
     const [taken] = await tx
         .select({ files, bytes })
         .from(driveObjects)
@@ -267,8 +270,8 @@ export async function wasTakenIn(visit: Visit, objectId: string) {
 
 /*
  * The last step, by the request or by the clean-up when that was cut off: whole at the store at the
- * size it was begun with, the file waits for the maker. The link is asked all over again, by its id:
- * stopped, under another password or with less space since, it takes nothing and the bytes go.
+ * size it was begun with, the file waits to be taken in. The link is asked all over again, by its id:
+ * stopped, shut, under another password or with less space since, it takes nothing and the bytes go.
  */
 export async function finishReceiving(at: SentFileRow, storedSize: bigint | null) {
     return db.transaction(async (tx) => {
@@ -277,15 +280,17 @@ export async function finishReceiving(at: SentFileRow, storedSize: bigint | null
             of: driveSentFiles,
         });
         if (!row) return { status: 'gone' as const };
-        if (row.status === 'waiting') return { status: 'received' as const };
+        if (row.status === 'waiting' || row.status === 'taken')
+            return { status: 'received' as const };
         if (row.status !== 'completing') return { status: 'not-completing' as const };
         const refuse = async <S extends string>(status: S) => {
             await dropSentFiles(tx, eq(driveSentFiles.objectId, row.objectId));
             return { status };
         };
         if (storedSize !== row.ciphertextSize) return refuse('size-mismatch');
-        const link = await addLinkOpen(tx, eq(driveAddLinks.id, row.linkId));
-        if (!link) return refuse('gone');
+        const found = await addLinkOpen(tx, eq(driveAddLinks.id, row.linkId));
+        if (found.status !== 'ok') return refuse(found.status);
+        const { link } = found;
         if (link.generation !== row.generation) return refuse('changed');
         if (link.spaceLimit !== null && (await held(tx, link.id, null)).bytes > link.spaceLimit) {
             await noteFull(tx, link.id);
@@ -339,8 +344,9 @@ export async function cancelSentFile(visit: Visit, id: string) {
 }
 
 /*
- * What the clean-up looks at: uploads past their time, those of a link that ended (nothing of theirs
- * can land), and any the store has been putting together for an hour, whose request was cut off.
+ * What the clean-up looks at: uploads past their time, those of a link that ended or that a manager has
+ * still to decide about (nothing of theirs can land), and any the store has been putting together for an
+ * hour, whose request was cut off.
  */
 export async function listUnfinishedSentFiles(limit = 200) {
     const now = new Date();
@@ -356,6 +362,7 @@ export async function listUnfinishedSentFiles(limit = 200) {
                     or(
                         lte(driveSentFiles.expiresAt, now),
                         sql`${driveAddLinks.revokedAt} is not null`,
+                        inArray(driveAddLinks.choice, ['removed', 'lost']),
                     ),
                 ),
                 and(
@@ -376,7 +383,7 @@ export async function releaseSentFile(at: SentFileRow) {
             tx,
             and(
                 eq(driveSentFiles.objectId, at.objectId),
-                sql`${driveSentFiles.status} <> 'waiting'`,
+                inArray(driveSentFiles.status, ['open', 'completing']),
             )!,
         );
         return dropped > 0;

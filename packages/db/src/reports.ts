@@ -344,10 +344,13 @@ export async function createPageReport(visit: Visit, input: ReportFiling & { tit
         const samePage = and(isNull(driveReports.nodeId), eq(driveReports.linkId, link.id));
         const already = await openAlready(tx, input, samePage!);
         if (already) return { status: 'duplicate' as const, reportId: already };
-        const [maker] = await tx
-            .select({ email: users.email })
-            .from(users)
-            .where(eq(users.id, link.makerUserId));
+        // Nobody, once whoever made it has no account: the link can be ended, and no one suspended.
+        const [maker] = link.makerUserId
+            ? await tx
+                  .select({ email: users.email })
+                  .from(users)
+                  .where(eq(users.id, link.makerUserId))
+            : [];
         const report = await fileRow(tx, filing, {
             workspaceId: link.workspaceId,
             linkId: link.id,

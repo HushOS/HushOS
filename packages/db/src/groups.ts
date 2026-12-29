@@ -35,7 +35,12 @@ import { admissionFits, lockPool } from './pool';
 import { pgCode } from './readiness';
 import type { RequestHalves } from './record-signatures';
 import { unheldWorkspaceCondition } from './reports';
-import { endDisallowedShares, oweLinkChoices } from './family-shares';
+import {
+    endDisallowedShares,
+    oweAddLinkChoices,
+    oweLinkChoices,
+    type AddLinkAnswers,
+} from './family-shares';
 import {
     rootWorkIn,
     rotateNodeIn,
@@ -268,8 +273,8 @@ export type ChainRoute =
     | { kind: 'admit'; userId: string; seatLimitDefault: number }
     /* PATCH member: the target's roles, and only theirs. */
     | { kind: 'member'; userId: string }
-    /* Remove: the active target is marked left. */
-    | { kind: 'remove'; userId: string }
+    /* Remove: the active target is marked left, and what becomes of their links for adding files. */
+    | { kind: 'remove'; userId: string; addLinks?: AddLinkAnswers }
     /* A new area, listed at version 1 on the roster. */
     | { kind: 'area'; area: AreaInput }
     /* An area's key rotation, listed on the roster at the next version. */
@@ -1193,11 +1198,18 @@ async function lockAreas(tx: Tx, groupId: string) {
  * area); every share and link they granted there (a link they kept would
  * otherwise outlive them, re-sealed by every rotation); and every share
  * granted to them there (they leave the group's files, not just its keys).
- * Shares other members made to people outside the group stay. Every area
+ * Shares other members made to people outside the group stay, and so do their
+ * links that let people add files, which a manager then decides about. Every area
  * they could reach (by a grant, a self-grant or a share to them) is marked
  * due for rotation.
  */
-async function revokeAccess(tx: Tx, groupId: string, userId: string, how: 'left' | 'removed') {
+async function revokeAccess(
+    tx: Tx,
+    groupId: string,
+    userId: string,
+    how: 'left' | 'removed',
+    addLinks?: AddLinkAnswers,
+) {
     // Somebody who leaves while a manager has them paused counts as removed: nothing they know of the
     // family's links goes on for it. Asked before the pause goes with their membership.
     const owes = how === 'removed' || (await liveHold(tx, groupId, userId)) ? 'removed' : 'left';
@@ -1268,15 +1280,9 @@ async function revokeAccess(tx: Tx, groupId: string, userId: string, how: 'left'
                     isNull(driveLinks.record),
                 ),
             );
-        // One that lets people add files doesn't outlive them: they know its address, and only
-        // their devices could take in what it brought: that goes too (docs/editable-links-design.md 11).
-        const theirs = and(
-            inArray(driveAddLinks.workspaceId, areaIds),
-            eq(driveAddLinks.makerUserId, userId),
-        )!;
-        await dropSentFiles(tx, theirs);
-        await endAddLinks(tx, theirs);
         await oweLinkChoices(tx, groupId, owes);
+        // Of those that let people add files, only what they made; what was sent stays for the family.
+        await oweAddLinkChoices(tx, groupId, userId, owes, addLinks);
     }
     if (reached.size > 0)
         await tx
@@ -1914,6 +1920,23 @@ async function applyRoster(
                 dropsHolder ||= heldBefore;
                 // Of the family's links it is the removal it was meant to be.
                 await oweLinkChoices(tx, groupId, 'removed', { leftOnly: true });
+                const [departure] = await tx
+                    .select({ at: groupDepartures.departedAt })
+                    .from(groupDepartures)
+                    .where(
+                        and(
+                            eq(groupDepartures.groupId, groupId),
+                            eq(groupDepartures.userId, change.userId),
+                        ),
+                    );
+                await oweAddLinkChoices(
+                    tx,
+                    groupId,
+                    change.userId,
+                    'removed',
+                    route.addLinks,
+                    departure!.at,
+                );
                 continue;
             }
             if (member?.state !== 'active') membersChanged('remove-target');
@@ -1922,7 +1945,7 @@ async function applyRoster(
                 .update(groupMemberships)
                 .set({ state: 'removed', leftAt: now, updatedAt: now })
                 .where(where);
-            await revokeAccess(tx, groupId, change.userId, 'removed');
+            await revokeAccess(tx, groupId, change.userId, 'removed', route.addLinks);
         } else if (change.status === 'active') {
             if (member?.state !== 'active') membersChanged('entry-not-member');
             if (!sameRoles(member!.roles, change.roles)) {

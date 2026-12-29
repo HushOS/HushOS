@@ -475,7 +475,7 @@ describe('a link that ended while files wait', () => {
         const before = await heldByAddLink(on.id);
         await taken(await waiting(on));
         expect(await heldByAddLink(on.id)).toEqual(expect.arrayContaining(before));
-        expect((await links.resolveAddLink(on.tokenHash))?.id).toBe(on.id);
+        expect((await links.resolveAddLink(on.tokenHash)).link?.id).toBe(on.id);
     });
 
     test('an upload that never became whole keeps nothing', async () => {

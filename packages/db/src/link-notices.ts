@@ -2,6 +2,7 @@ import { notificationsEnv } from '@hushos/env/notifications';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { db } from './client';
 import type { Tx } from './drive';
+import { inFamily } from './family-shares';
 import { memberHoldersOf, recordEvent, type RecordedEvent } from './notifications';
 import { storageFigures } from './pool';
 import { driveAddLinks, groups, users, workspaces, type LinkNotice } from './schema';
@@ -34,7 +35,7 @@ export async function noteReceived(
     const fresh = passed.filter((kind) => !told.includes(kind));
     // Past both at once, half says it all.
     const news = fresh.slice(-1);
-    // The day starts as the maker is told (recordNotices), not here.
+    // The day starts as somebody is told (recordNotices), not here.
     if (!filesToldAt || Date.now() - filesToldAt.getTime() >= FILES_AGAIN_MS)
         news.push('link-files');
     if (!news.length) return;
@@ -75,7 +76,8 @@ async function noticesOf(tx: Tx, linkId: string) {
 
 /*
  * Records what is due, of any link: so what a process that stopped left undone goes with the next.
- * Its maker is told; of the space also whoever manages the family, when the folder is a family's.
+ * Its maker is told; of the space also whoever manages the family, when the folder is a family's. Once
+ * the maker is no longer in the family its managers hear of both, and the maker of neither.
  *
  * `say` is given each link's as they are recorded, before the next link: what is recorded is no
  * longer due, so it must not be lost with a later one that fails. One that fails keeps what it has
@@ -112,7 +114,7 @@ function recordNotices(link: {
     id: string;
     nodeId: string;
     workspaceId: string;
-    makerUserId: string;
+    makerUserId: string | null;
     groupId: string | null;
 }) {
     return db.transaction(async (tx) => {
@@ -127,7 +129,9 @@ function recordNotices(link: {
                 .where(eq(groups.id, link.groupId))
                 .for('key share');
         const managers = link.groupId ? await memberHoldersOf(link.groupId, tx) : [];
-        const everyone = [...new Set([link.makerUserId, ...managers])].sort();
+        const maker = link.makerUserId;
+        const there = !link.groupId || (maker && (await inFamily(tx, link.groupId, maker)));
+        const everyone = [...new Set([...(there ? [maker!] : []), ...managers])].sort();
         await tx
             .select({ id: users.id })
             .from(users)
@@ -143,7 +147,7 @@ function recordNotices(link: {
         if (!held?.due.length) return recorded;
         const data = { workspaceId: link.workspaceId, nodeId: link.nodeId, linkId: link.id };
         for (const kind of held.due)
-            for (const userId of kind === 'link-files' ? [link.makerUserId] : everyone) {
+            for (const userId of kind === 'link-files' && there ? [maker!] : everyone) {
                 const event = await recordEvent({ userId, kind, data }, tx);
                 if (event) recorded.push({ ...event, kind });
             }
