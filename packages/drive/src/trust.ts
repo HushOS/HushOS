@@ -3,6 +3,7 @@ import type { ContactPin } from '@hushos/crypto/contacts';
 import { linkEnds } from '@hushos/crypto/identity-links';
 import type { MemberLink } from '@hushos/crypto/identity-v3';
 import {
+    allOnlyVersion2,
     onlyVersion2Keys,
     pinKeysOfServed,
     pinTrust,
@@ -232,7 +233,7 @@ export async function signersFromPins(contacts: Record<string, Pin>): Promise<Dr
     for (const pin of Object.values(contacts)) {
         const trust = await pinTrust(pin);
         if (trust !== 'verified' && trust !== 'seen') continue;
-        const onlyVersion2 = withOnlyVersion2(pin.onlyVersion2);
+        const onlyVersion2 = allOnlyVersion2(pin.onlyVersion2);
         signers[pin.userId] = {
             current: pin.signingPublicKey,
             retired: [...(pin.previousSigningKeys ?? [])],
@@ -321,6 +322,7 @@ export async function pinOfServed(
     };
 }
 
+type PinnedKeys = Pick<Pin, 'encryptionPublicKey' | 'signingPublicKey' | 'mlDsaPublicKeyHash'>;
 /*
  * The identities a chain that held passed through, oldest first: the keys
  * before every link from where the chain starts. It starts as the core's
@@ -329,7 +331,7 @@ export async function pinOfServed(
  * the real chain adds nothing. Only call it with a chain that held.
  */
 export async function keysPassedThrough(
-    pin: Pin,
+    pin: PinnedKeys,
     links: readonly MemberLink[],
 ): Promise<ReplacedKeys[]> {
     const passed = await Promise.all(
@@ -352,7 +354,7 @@ export async function keysPassedThrough(
  * Those of their signing keys that a chain that held shows never signed version 1 (onlyVersion2Keys), the last
  * one's among them. It starts where keysPassedThrough does.
  */
-export async function onlyVersion2Along(pin: Pin, links: readonly MemberLink[]) {
+export async function onlyVersion2Along(pin: PinnedKeys, links: readonly MemberLink[]) {
     const { length } = await keysPassedThrough(pin, links);
     if (!length) return [];
     const chain = links.slice(-length).map(linkEnds);

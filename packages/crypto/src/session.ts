@@ -227,7 +227,7 @@ import {
     openDocument,
     openDocumentText,
 } from './drive/drive';
-import { historyKeyId, type ListSigner } from './drive/history';
+import { historyKeyId, listSignerOf, type ListSigner } from './drive/history';
 import { underPastKey, type Listed, type PastKey } from './drive/past-versions';
 import { isLonger, versionTwoIntegrity, type RowVerdict } from './drive/row-verdict';
 import type { SignedRecord } from './drive/signed-records';
@@ -2560,10 +2560,7 @@ export function createCryptoSession() {
     function personalCloser(trusted: Map<string, TrustedSigner>): Closer {
         const me = identityKey!.userId.toLowerCase();
         const own = trusted.get(me)!;
-        return (userId) =>
-            userId.toLowerCase() === me
-                ? { keys: [own.current, ...own.retired], linksLoaded: true }
-                : null;
+        return (userId) => (userId.toLowerCase() === me ? listSignerOf(own, true) : null);
     }
     function familyCloser(workspaceId: string, group: GroupRotationTrust): Closer {
         return (userId) => {
@@ -4373,7 +4370,7 @@ export function createCryptoSession() {
                     if (id !== owner) return null;
                     const keys = trusted.get(id);
                     if (!keys) return 'unchecked';
-                    return { keys: [keys.current, ...keys.retired], linksLoaded: id === me };
+                    return listSignerOf(keys, id === me);
                 };
                 for (const node of message.input.nodes) {
                     if (

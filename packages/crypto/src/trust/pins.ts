@@ -181,14 +181,18 @@ export function onlyVersion2Keys(
  */
 export const ONLY_VERSION_2_MAX = 64;
 /*
- * The keys noted for a person with `more` after them, each once: only ever added to, so what two devices noted is
- * joined. It is true of a key for good, whoever has it noted and whatever the pin moves on to. The settings may hold
- * anything here: what is no key is left out.
+ * The keys noted for a person with `more` after them, each once, as they are stored: only ever added to, so what two
+ * devices noted is joined. It is true of a key for good, whoever has it noted and whatever the pin moves on to.
  */
-export function withOnlyVersion2(held: unknown, more: unknown = []): string[] {
+export const withOnlyVersion2 = (held: unknown, more: unknown = []): string[] =>
+    allOnlyVersion2(held, more).slice(0, ONLY_VERSION_2_MAX);
+/*
+ * All that any of these lists notes, as a check goes by it: the room there is to store them drops none here. The
+ * settings may hold anything: what is no key is left out.
+ */
+export function allOnlyVersion2(...lists: unknown[]): string[] {
     const all: string[] = [];
-    for (const key of [held, more].flatMap((list) => (Array.isArray(list) ? list : []))) {
-        if (all.length === ONLY_VERSION_2_MAX) break;
+    for (const key of lists.flatMap((list) => (Array.isArray(list) ? list : []))) {
         try {
             canonicalKey(key);
         } catch {
@@ -684,9 +688,16 @@ export type GuardEntry = {
  * keys that match nothing.
  */
 export async function nextGuardEntry(
-    previous: GuardEntry | null,
-    pin: PinKeys & { onlyVersion2?: string[] },
+    before: GuardEntry | null,
+    given: PinKeys & { onlyVersion2?: string[] },
 ): Promise<GuardEntry> {
+    // The caller may change either while a digest is awaited: what is remembered is what was handed in.
+    const previous = before && {
+        ...before,
+        previousSigningKeys: [...before.previousSigningKeys],
+    };
+    const pin = { ...given };
+    const onlyVersion2 = withOnlyVersion2(before?.onlyVersion2, given.onlyVersion2);
     const trust = await pinTrust(pin);
     if (trust !== 'verified' && trust !== 'seen')
         throw new CryptoError('Only a verified or first-seen pin is remembered.');
@@ -699,7 +710,6 @@ export async function nextGuardEntry(
         !replaced.includes(previous.signingPublicKey)
     )
         replaced.push(previous.signingPublicKey);
-    const onlyVersion2 = withOnlyVersion2(previous?.onlyVersion2, pin.onlyVersion2);
     return {
         revision: (previous?.revision ?? 0) + 1,
         keyVersion: pin.keyVersion ?? null,

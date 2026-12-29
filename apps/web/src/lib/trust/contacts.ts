@@ -7,6 +7,7 @@ import {
 } from '@hushos/auth/client';
 import {
     CONTACTS_FULL,
+    allOnlyVersion2,
     contactRemoved,
     keyCommitment,
     nextGuardEntry,
@@ -1092,8 +1093,9 @@ async function rememberKeys(
  * the settings with nothing for it in the guard yet (a new device, a browser
  * signed back into) is written to the guard before it is used, so a later
  * change made on another device is met here as a change, never as first
- * use. A guard that cannot be read or written fails the caller, so nothing is
- * judged or shown as theirs.
+ * use; what the settings note of keys an entry holds is written to it as well
+ * (withOnlyVersion2). A guard that cannot be read or written fails the caller,
+ * so nothing is judged or shown as theirs.
  */
 async function guardedView(userId: string) {
     return withGuardLock(userId, async () => {
@@ -1112,7 +1114,8 @@ async function guardedView(userId: string) {
         const due = new Set(pending.keys());
         for (const pin of Object.values(settings.contacts)) {
             const id = pin.userId.toLowerCase();
-            if (entries.has(id)) continue;
+            const entry = entries.get(id);
+            if (entry && !notesLeft(entry, pin.onlyVersion2)) continue;
             const trust = await pinTrust(pin);
             if (trust === 'verified' || trust === 'seen') due.add(id);
         }
@@ -1120,10 +1123,16 @@ async function guardedView(userId: string) {
             for (const contactId of due) {
                 const pin = pinOf(settings.contacts, contactId)?.pin ?? null;
                 const { entry, kept } = await guardFor(userId, contactId, pin, at);
-                if (entry !== null || pin === null) continue;
+                if (pin === null) continue;
                 const trust = await pinTrust(pin);
-                if (trust === 'verified' || trust === 'seen')
-                    await rememberKeys(userId, contactId, null, pin, kept);
+                if (trust !== 'verified' && trust !== 'seen') continue;
+                // Never from a pin of other keys: those the entry holds stay, and so do its notes.
+                if (
+                    entry === null ||
+                    (notesLeft(entry, pin.onlyVersion2) &&
+                        (await agreement(entry, pin)) === 'agrees')
+                )
+                    await rememberKeys(userId, contactId, entry, pin, kept);
             }
             [entries] = await read();
         }
@@ -1372,8 +1381,15 @@ async function stand(
         if (entry === null) return changed();
         const keys = await servedCommitment(served);
         if (keys === null || keys !== (await keyCommitment(pin))) return changed();
-        if (!(await chainTo(contactId, entry, served, follow))) return changed();
-        if (act) entry = await rememberKeys(userId, contactId, entry, pin, kept);
+        const chain = await chainTo(contactId, entry, served, follow);
+        if (!chain) return changed();
+        // The keys alone don't say what the chain shows of them, and the entry it led from goes.
+        const onlyVersion2 = withOnlyVersion2(
+            pin.onlyVersion2,
+            await onlyVersion2Along(entry, chain.links),
+        );
+        if (act)
+            entry = await rememberKeys(userId, contactId, entry, { ...pin, onlyVersion2 }, kept);
     }
     const comparison = await comparePin(pin, served);
     if (comparison === 'same') {
@@ -1457,10 +1473,12 @@ const notesLeft = (held: { onlyVersion2?: string[] }, more: unknown) =>
 
 /*
  * A pin of the served keys that doesn't say yet that they never signed version 1 (onlyVersion2Keys), with that
- * noted: one an older app made. Only once their keys statement holds: a pin's digests don't cover the key version,
- * and a server could call an upgraded key somebody's first. Nobody waits for it and nothing fails for it: a note
- * that can't be saved now is missing, which reads as before, and the next look tries again. In full settings it
- * is tried once until they change (`at`), and this device's guard alone keeps it.
+ * noted: one an older app made. And with what this device's entry for the same keys notes, for the other devices.
+ * Only once their keys statement holds: a pin's digests don't cover the key version, and a server could call an
+ * upgraded key somebody's first. Nobody waits for a note that can't be saved: it is missing, which reads as before,
+ * and the next look tries again. In full settings it is tried once until they change (`at`), and this device's
+ * guard alone keeps it. Settings that moved meanwhile are another matter (TrustMovedError): the pin may be gone, or
+ * of other keys, so whoever asked decides again from them.
  */
 async function withNotes(
     userId: string,
@@ -1470,7 +1488,7 @@ async function withNotes(
     served: Served,
     at: number,
 ): Promise<{ pin: Pin; entry: GuardEntry | null }> {
-    const keys = onlyVersion2Keys([served]);
+    const keys = withOnlyVersion2(entry?.onlyVersion2, onlyVersion2Keys([served]));
     const looked = `${userId} ${contactId}`;
     if (!notesLeft(pin, keys) || withoutRoom.get(looked) === at) return { pin, entry };
     try {
@@ -1490,7 +1508,14 @@ async function withNotes(
             },
         );
     } catch (error) {
-        if (!(error instanceof Error) || error.message !== CONTACTS_FULL) return { pin, entry };
+        const said = error instanceof Error ? error.message : '';
+        if (
+            error instanceof TrustMovedError ||
+            error instanceof GuardRacedError ||
+            /another device/.test(said)
+        )
+            throw new TrustMovedError();
+        if (said !== CONTACTS_FULL) return { pin, entry };
         withoutRoom.set(looked, at);
         return {
             pin: { ...pin, onlyVersion2: withOnlyVersion2(pin.onlyVersion2, keys) },
@@ -2067,7 +2092,7 @@ export async function trustGrantee(
     served: Served,
     { follow = false, sealUnsaved = false }: { follow?: boolean; sealUnsaved?: boolean } = {},
 ): Promise<TrustedGrantee> {
-    return withGuardLock(userId, async () => {
+    const decide = async (): Promise<TrustedGrantee> => {
         const look = (keys: Served) =>
             stand(userId, granteeUserId, keys, { act: true, follow, sealUnsaved });
         let standing = await look(served);
@@ -2100,7 +2125,8 @@ export async function trustGrantee(
             encryptionPublicKey: standing.pin.encryptionPublicKey,
             kemPublicKey: served.kemPublicKey,
         };
-    });
+    };
+    return withGuardLock(userId, () => decidedAgain(decide));
 }
 
 /* Behind the share dialog: the pinned contact's served identity, checked against the pin. */
@@ -2398,7 +2424,7 @@ export async function trustedSigners(userId: string) {
                     // What this device noted holds beside a copy of the settings without it.
                     effective[key] = {
                         ...pin,
-                        onlyVersion2: withOnlyVersion2(pin.onlyVersion2, entry?.onlyVersion2),
+                        onlyVersion2: allOnlyVersion2(pin.onlyVersion2, entry?.onlyVersion2),
                     };
                 else if (entry)
                     effective[key] = {

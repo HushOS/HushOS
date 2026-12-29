@@ -107,7 +107,7 @@ const signerCopy = (known: TrustedSigner): TrustedSigner => ({
     onlyVersion2: known.onlyVersion2?.map(copyOf),
 });
 /* The same without the keys that never signed version 1: `current` null where it is one. */
-const inVersionOne = ({ current, retired, onlyVersion2 = [] }: TrustedSigner) => {
+export const inVersionOne = ({ current, retired, onlyVersion2 = [] }: TrustedSigner) => {
     const may = (key: Uint8Array) => !onlyVersion2.some((never) => sameBytes(never, key));
     return { current: may(current) ? current : null, retired: retired.filter(may) };
 };

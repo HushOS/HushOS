@@ -3,7 +3,14 @@ import { encodeStatement, sameBytes, uuid } from '../primitives/canonical';
 import { CryptoError } from '../primitives/errors';
 import { copyOf, encode } from '../primitives/keys';
 import { proofCopy, sameWriter, verifyBatch, type BatchProof } from '../primitives/signature-batch';
-import { count, digest, signStatement, verifyStatement } from '../primitives/signatures';
+import {
+    count,
+    digest,
+    inVersionOne,
+    signStatement,
+    verifyStatement,
+    type TrustedSigner,
+} from '../primitives/signatures';
 import { SIZES } from '../primitives/sizes';
 import { ENVELOPE_NONCE_BYTES, KEY_BYTES } from './drive';
 import { readRecordSignature, type ServedSignature } from './record-signature';
@@ -291,6 +298,15 @@ export async function checkedHistoryListV2(
  * be missing. Null for nobody who may; `unchecked` while that can't be told.
  */
 export type ListSigner = { keys: readonly Uint8Array[]; linksLoaded: boolean } | 'unchecked' | null;
+
+/*
+ * Somebody who may, by the keys known of them, but for those that never signed version 1: only a list of that version
+ * is held to these (historyListBy).
+ */
+export function listSignerOf(known: TrustedSigner, linksLoaded: boolean): ListSigner {
+    const { current, retired } = inVersionOne(known);
+    return { keys: [...(current ? [current] : []), ...retired], linksLoaded };
+}
 
 /*
  * checkedHistoryList by whoever may sign it: the statement's digest, null for a list that doesn't hold. A signature of

@@ -2285,11 +2285,13 @@ describe('writer signatures', () => {
         const verify = async (
             nodes: unknown[],
             signers: Record<string, { current: string; retired: string[]; seen?: boolean }> = {},
+            owner?: string,
         ) =>
             (
                 (await call('driveVerify', {
                     workspaceId: WS,
                     signers,
+                    owner,
                     nodes: nodes as never,
                 })) as {
                     nodes: {
@@ -2420,6 +2422,41 @@ describe('writer signatures', () => {
         ] as const) {
             const [found] = await verify(underPast, { [INTRUDER]: keys as never });
             expect(found!.versions[0]).toMatchObject({ integrity, listed: 'listed' });
+        }
+        // A list the drive's owner closed it with, by a key noted as never having signed version 1: not by its word.
+        const theirList = await signHistoryList(
+            {
+                version: 1,
+                ...of,
+                closes: { key: keyId },
+                signer: { userId: INTRUDER, keyVersion: 1 },
+            },
+            1,
+            await digestOf(listed),
+            intruder.privateKey,
+        );
+        const byThem = {
+            ...pastKey,
+            signerId: INTRUDER,
+            signature: encode(theirList.signature),
+            keyEnvelope: encode(
+                await sealHistoryEntry({ ...of, keyId, keyEpoch: 2 }, decode(nodeKey), {
+                    key: past,
+                    list: theirList.statementDigest,
+                    upgrade: null,
+                    reserved: null,
+                }),
+            ),
+        };
+        for (const [noted, said] of [
+            [{}, 'listed'],
+            [{ onlyVersion2: [later] }, 'listed'],
+            [{ onlyVersion2: [current] }, 'unchecked'],
+        ] as const) {
+            const signers = { [INTRUDER]: { current, retired: [], ...noted } };
+            const rows = [{ ...file, keyEpoch: 2, versions: [{ ...theirs, pastKey: byThem }] }];
+            const [found] = await verify(rows, signers as never, INTRUDER);
+            expect(found!.versions[0]).toMatchObject({ listed: said });
         }
         // Under a first-seen pin's key (docs/optional-verification.md 2.6): the signature holds,
         // and the record reads as seen, never as verified; under a verified pin's, verified;

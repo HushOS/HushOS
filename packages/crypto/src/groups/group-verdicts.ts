@@ -7,7 +7,7 @@ import {
     type GroupReading,
     type GroupWriterTrust,
 } from './group-trust';
-import type { ListSigner } from '../drive/history';
+import { listSignerOf, type ListSigner } from '../drive/history';
 import { decode } from '../primitives/keys';
 import type { GroupWriter, RecordJudge } from './session-groups';
 import {
@@ -146,7 +146,7 @@ export function recordVerdicts(input: VerdictInput) {
     const listSigner = async (userId: string): Promise<ListSigner> => {
         const id = userId.toLowerCase();
         const own = id === me ? trusted.get(id) : undefined;
-        if (own) return { keys: [own.current, ...own.retired], linksLoaded: true };
+        if (own) return listSignerOf(own, true);
         const trust = await trustOf(id).catch(() => null);
         return pastKeySigner(reading, id, trust ?? { trust: 'unchecked' });
     };

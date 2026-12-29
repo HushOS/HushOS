@@ -110,7 +110,7 @@ import {
 } from './primitives/signatures';
 import { signHybridV3, verifyHybridV3 } from './primitives/signatures-v3';
 import { createIdentityV3, publicIdentityV3, replaceIdentityV3 } from './account/identity-v3';
-import { pinKeysOfServed } from './trust/pins';
+import { nextGuardEntry, pinKeysOfServed } from './trust/pins';
 import { pairsOf } from './trust/writer-keys';
 
 /*
@@ -400,6 +400,20 @@ const TABLE: Record<string, Record<string, Asked>> = {
                 [{ signed, signerId: by.userId, signature: packed, proof }, { writer: trusted }],
                 (verdict) => verdict === 'verified',
             );
+        },
+    },
+    'trust/pins': {
+        nextGuardEntry: async () => {
+            const [root, userId] = [random(32), uuid(6)];
+            const old = await createIdentityV3(root, userId);
+            const { identity } = await replaceIdentityV3(root, userId, old);
+            const pinOf = async (keys: ReturnType<typeof publicIdentityV3>) => ({
+                ...(await pinKeysOfServed(keys, 'verified')),
+                onlyVersion2: [keys.signingPublicKey],
+            });
+            const before = await nextGuardEntry(null, await pinOf(publicIdentityV3(old)));
+            const earlier = { ...before, previousSigningKeys: [encode(random(32))] };
+            await ask(nextGuardEntry, [earlier, await pinOf(publicIdentityV3(identity))]);
         },
     },
     'trust/writer-keys': {
@@ -869,7 +883,7 @@ const OWED: Record<string, string> = {
         'createSettingsKey hkdf openSettings openSettingsKey rewrapSettingsKey sealSettings',
     'trust/first-seen': 'firstSeenOfLegacy guardAgrees',
     'trust/pins':
-        'entryCommitment keyCommitment nextGuardEntry pinKeysOfServed pinTrust pinVerified servedKeyDigest',
+        'entryCommitment keyCommitment pinKeysOfServed pinTrust pinVerified servedKeyDigest',
     'trust/record-acceptance': 'acceptFromRecord',
     'trust/rollback-marks':
         'openRollbackMarks rollbackMarksSlot sealRollbackMarks updateRollbackMarks',
