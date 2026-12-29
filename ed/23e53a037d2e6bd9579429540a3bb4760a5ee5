@@ -1,0 +1,14 @@
+packages/db/src/rotations.version2.test.ts
+  h_f7ba60a6997566 657
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ed23e53a037d2e6bd9579429540a3bb4760a5ee5",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
