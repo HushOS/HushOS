@@ -1055,7 +1055,6 @@ pub(crate) fn succession_bytes(succession: &GroupKeySuccession) -> CoreResult<Ve
 }
 
 /* `["hushos/group/key-takeover",1,groupId,...]` with a succession's fields, and its version 2 form. */
-#[cfg(any(test, feature = "fuzzing"))]
 pub(crate) fn takeover_bytes(takeover: &GroupKeySuccession) -> CoreResult<Vec<u8>> {
     key_change_bytes(TAKEOVER, takeover)
 }
@@ -1159,7 +1158,6 @@ pub fn group_succession_sign(
 }
 
 /* Signs a take-over: the group signature with the new key (its seed), and the stand-in's own. */
-#[cfg(test)]
 pub(crate) fn takeover_sign(
     takeover: &GroupKeySuccession,
     new_seed: &[u8],

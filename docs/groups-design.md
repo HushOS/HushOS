@@ -1774,7 +1774,7 @@ The payer changes tiers, between tiers billed the same way.
 
 ### 3.7 When nobody who manages the family comes back
 
-**Agreed 28 December 2026.** Built so far: the policy that names a stand-in, and the check of a take-over in both cores. No server takes a list that names one yet, nothing makes a take-over, and no app offers it.
+**Agreed 28 December 2026.** Built so far: the policy that names a stand-in, and the check of a take-over in both cores. No server takes a list that names one yet, and no app offers it. Both cores can make a take-over.
 
 A member list is signed by somebody who holds `members` on the list before it (2.4). So a family whose only manager is gone for good goes on opening and changing its files, and can never again invite, let in, remove or change who manages it.
 
@@ -1826,6 +1826,14 @@ Condition 4 is the one exception to two rules, and only for a list that comes wi
 A list names the version of its key and not the key, so one list can be signed under two new keys and both take-overs hold. It is decided as between two successions from one key: the person's mark at that version chooses, and without one the family's lists are refused. No device ever goes by an order, so no two end on different keys.
 
 What comes after a take-over is tied to its list or a later one. After a succession the next one may be tied to the same list, since the key between them may have signed none. The key of a take-over always signed list `n+1`, so a succession out of it that is tied to list `n` is ignored.
+
+**Making one** (`groupTakeover`, Rust `takeover_body`) gives the statement, the list and the new family key sealed to everybody who manages the family on that list, the stand-in included. Before anything is given back, it is taken on the device as every other member's app will take it, and the list and the family key it was made on still have to be the ones the device holds.
+
+- Each seal goes only to the ML-KEM key that the holder's entry names. The app gives everybody else's, an earlier identity's too; the stand-in's own is taken from their open identity. With one missing or another in its place, nothing is made.
+- Whoever has left, though the list still names them, gets no seal. The app says who that is.
+- It is made with the stand-in's present keys. One whose entry names their earlier keys signs with those. Signed links have to lead from them to the present ones, which go into the entry.
+- The new family key is an ML-DSA-87 one when the stand-in has version 3 keys, or when the family's was one already.
+- The app holds nothing back for later: the stand-in's own seal brings them the key once the call has landed.
 
 A take-over statement without its list is ignored. A succession signed by a manager and tied to the same list goes first. A manager's own next list that was never answered is no mark, so it raises no warning either: their app reads the family's list and says that the change has to be made again. The person's marks are compared as for any other list, so a device that knows another family key at that version raises the warning.
 

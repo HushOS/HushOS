@@ -99,6 +99,8 @@ const KEY_NOT_TAKEN: &str = "The family’s new key would not be taken.";
 const SUCCESSION_WITH_IT: &str = "The family’s key must be replaced in the same change.";
 const STALE_ENTRY: &str =
     "Your entry on the family’s member list is not your current keys. Fold in your new keys first.";
+const NOT_THE_STAND_IN: &str = "You aren’t the stand-in for this family.";
+const NOT_THE_LISTED_KEYS: &str = "The family’s member list names other keys of yours.";
 const EARLIER_KEYS_NEEDED: &str = "Your earlier keys are needed to sign this. Unlock again and retry.";
 /* The worker's words for RosterCall::OpenKeyFirst, where there is no other answer to give. */
 const NO_SEED: &str = "Open the family’s key first.";
@@ -830,6 +832,15 @@ fn new_outbox_id() -> String {
     format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
 }
 
+/* Whether `served` are this account's keys now: none of the identities the app knows of it is newer. */
+fn is_present(me: &OwnIdentities, served: &ServedKeys) -> bool {
+    me.identities.iter().max_by_key(|keys| keys.key_version).is_none_or(|newest| {
+        newest.key_version < served.key_version
+            || (newest.key_version == served.key_version
+                && newest.ml_dsa_public_key == served.ml_dsa_public_key)
+    })
+}
+
 impl AreaLedger {
     /*
      * The identity of this account that `entry` names, opened from the ones before: only for the
@@ -892,14 +903,7 @@ impl AreaLedger {
         // An upgrade keeps the signing key, so it no longer tells this account's keys now from those before it: never back
         // from the newest one opened here, but for the ones the list still names, under which a member's own word counts.
         let listed = !manager && entry_names(mine, &served);
-        let newest = me.identities.iter().max_by_key(|keys| keys.key_version);
-        if !listed
-            && newest.is_some_and(|keys| {
-                keys.key_version > served.key_version
-                    || (keys.key_version == served.key_version
-                        && keys.ml_dsa_public_key != served.ml_dsa_public_key)
-            })
-        {
+        if !listed && !is_present(&me, &served) {
             return Err(input(OPEN_IDENTITY));
         }
         let keys = own_identity_open(account.user_id.clone(), root.to_vec(), identity)
@@ -1500,9 +1504,7 @@ impl AreaLedger {
             }
         });
         // Under the lock: the session and the committed chain this was built on, or nothing is kept.
-        let Some((user_id, store_key)) =
-            self.call_still_holds(group_id, state.generation, &chain.roster_digest)?
-        else {
+        let Some((user_id, store_key)) = self.call_still_holds(group_id, state.generation, &chain)? else {
             return Ok(RosterCall::SyncFirst);
         };
         let outbox_id = new_outbox_id();
@@ -2139,7 +2141,7 @@ impl AreaLedger {
                 None => by_area.push((owed.workspace_id.clone(), vec![grant])),
             }
         }
-        if self.call_still_holds(&group_id, state.generation, &chain.roster_digest)?.is_none() {
+        if self.call_still_holds(&group_id, state.generation, &chain)?.is_none() {
             return Ok(GrantsCall::SyncFirst);
         }
         let requests = by_area
@@ -2269,6 +2271,7 @@ thread_local! {
 
 pub(crate) mod larger_key;
 mod removal;
+mod takeover;
 pub use removal::*;
 
 #[cfg(test)]
