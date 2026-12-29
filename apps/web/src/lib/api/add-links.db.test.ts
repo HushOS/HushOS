@@ -857,6 +857,10 @@ test('it has an end date, a year away at most, when it is made and whenever that
         });
         expect(changed.status, `changed: ${expiresAt}`).toBe(status);
     }
+    const nothing = { workspaceId: who.workspaceId, generation: 1 };
+    expect((await who.call('PATCH', `/add-links/${link.id}`, nothing)).body).toMatchObject({
+        code: 'invalid',
+    });
 });
 
 test('it takes 100 MB of space or more, or no limit', async () => {

@@ -330,7 +330,8 @@ export async function createReport(input: CreateReport) {
 /*
  * Reports the page of an "add files" link, by whoever is on a visit there. `title` is the sealed
  * title their page showed: the report keeps the server's own, and one that has changed since is
- * refused (`stale`), so the evidence is what they saw and what was put there. The report is about whoever put it.
+ * refused (`stale`), so the evidence is what they saw and what was put there. The report is about whoever put it, and
+ * is never theirs to make (`own`): asked here, where nobody can change the title in between.
  */
 export async function createPageReport(visit: Visit, input: ReportFiling & { title: Buffer }) {
     return db.transaction(async (tx) => {
@@ -339,6 +340,9 @@ export async function createPageReport(visit: Visit, input: ReportFiling & { tit
         const { link } = found;
         const { title, ...filing } = input;
         if (!link.title.equals(title)) return { status: 'stale' as const };
+        // Nobody signed in, and a title nobody is named for, are both null.
+        if (input.reporterUserId !== null && input.reporterUserId === link.titleBy)
+            return { status: 'own' as const };
         if (!(await sealedToAll(tx, input.keys))) return { status: 'operators-changed' as const };
         // An item's report names a link too, and a view link may have this one's id.
         const samePage = and(isNull(driveReports.nodeId), eq(driveReports.linkId, link.id));

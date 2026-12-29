@@ -594,19 +594,22 @@ describe('a report of its page', () => {
         await createTestIdentity(operatorUserId);
         await setTestAdmin(operatorUserId);
         const link = await to.made(f.member);
-        const about = async () => {
+        const reported = async (reporterUserId: string | null = null) => {
             const { title, generation } = await to.row(link.id);
             const { visit } = sentFileInput(link, { generation });
-            const result = await createPageReport(visit, {
+            return createPageReport(visit, {
                 id: randomUUID(),
                 title: title!,
                 category: 'malware',
                 reason: 'It asks for passports.',
-                reporterUserId: null,
+                reporterUserId,
                 reporterEmail: null,
                 reporterAddressHash: randomBytes(32),
                 keys: [{ operatorUserId, keyEnvelope: randomBytes(1224) }],
             });
+        };
+        const about = async () => {
+            const result = await reported();
             if (result.status !== 'ok') throw new Error(result.status);
             return [result.report.uploaderUserId, result.report.uploaderEmail];
         };
@@ -636,6 +639,9 @@ describe('a report of its page', () => {
         expect(await about()).toEqual(maker);
         await change(f.creator, { title: randomBytes(442) });
         expect(await about()).toEqual(manager);
+        // Never theirs to make, and the maker's by now.
+        expect(await reported(f.creator.userId)).toEqual({ status: 'own' });
+        expect((await reported(f.member.userId)).status).toBe('ok');
         await change(f.creator, { seal: true, titleWas: true });
         expect(await about()).toEqual(manager);
         // The maker says it is the manager's title still, which nobody here can check.
@@ -1073,7 +1079,7 @@ describe('a file that was taken in and is read back', () => {
     });
 
     test('isn’t closed by an answer about an earlier drop of the same id', async () => {
-        const { file, read } = await open();
+        const { file, input, node, read } = await open();
         expect(await closeTaken(f.member.userId, f.areaId, [read])).toBe(1);
         // Its sender chose the id, and may again.
         const on = {
@@ -1085,6 +1091,12 @@ describe('a file that was taken in and is read back', () => {
         const { read: second } = await to.takenIn(f.creator, next, true);
         for (const late of [read, { ...second!, objectId: read.objectId }])
             expect(await closeTaken(f.member.userId, f.areaId, [late])).toBe(0);
+        // Asked again for the first, it is told of that file, and of nothing to close it with.
+        expect(await signed.takeIn({ ...input, readBack: true })).toMatchObject({
+            status: 'taken',
+            node: { id: node.id },
+            takenSeq: null,
+        });
         expect(await sentRows()).toEqual([next.id]);
     });
 

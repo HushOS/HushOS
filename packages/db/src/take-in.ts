@@ -204,7 +204,7 @@ export async function takeInSentFile(input: TakeIn) {
         const { groupId } = file;
         if (file.status === 'taken') {
             const held = input.mends && (await unchanged(tx, input, file));
-            if (!held) return takenBefore(tx, input, file.takenSeq);
+            if (!held) return takenBefore(tx, input, file);
             if (held.status !== 'ok') return held;
         } else if (
             groupId &&
@@ -294,7 +294,7 @@ async function unchanged(
 async function takenBefore(
     tx: Tx,
     input: NewFile & { linkId: string },
-    takenSeq: number | null = null,
+    file?: { takenNodeId: string | null; takenVersionId: string | null; takenSeq: number | null },
 ) {
     if (!(await holdsWorkspace(tx, input.userId, input.workspaceId)))
         return { status: 'gone' as const };
@@ -313,7 +313,9 @@ async function takenBefore(
         );
     if (!version) return { status: 'gone' as const };
     const [node] = await selectNodes(tx, [version.nodeId]);
-    return { status: 'taken' as const, node: node!, takenSeq };
+    // The drop there is by this id may be a later one, whose file is another.
+    const its = file?.takenNodeId === input.node.id && file.takenVersionId === input.version.id;
+    return { status: 'taken' as const, node: node!, takenSeq: its ? file.takenSeq : null };
 }
 
 /* What a device read back: the drop, its object, and which sealing of the file made of it (`takenSeq`). */

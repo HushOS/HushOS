@@ -106,6 +106,7 @@ function addLinkView(row: Row): AddLinkView {
     };
 }
 
+const ownLink = () => new DriveError('invalid', 'You cannot report your own link.', 409);
 const linkEnded = () => new DriveError('not-found', 'This link no longer exists.', 404);
 
 export async function createAddLink(
@@ -220,6 +221,9 @@ export async function updateAddLink(
     input: AddLinkChange,
 ) {
     await requireMember(userId, workspaceId);
+    const changes = [input.seal, input.title, input.expiresAt, input.spaceLimit];
+    if (changes.every((change) => change === undefined))
+        throw new DriveError('invalid', 'Nothing to change.');
     // The title goes with the seal: beside one, it would have been sealed under the old password.
     if (input.seal && input.title !== undefined)
         throw new DriveError('invalid', 'Send the title with the new password.');
@@ -441,9 +445,8 @@ export async function reportAddPage(
     const { workspaceId, titleBy } = found.link;
     requireMadeFor(workspaceId, [{ kind: 'report', id: input.id, seed: input.reportIdSeed }]);
     await limitReports(actor);
-    // Nobody signed in, and a title nobody is named for, are both null.
-    if (actor.userId !== null && actor.userId === titleBy)
-        throw new DriveError('invalid', 'You cannot report your own link.', 409);
+    // Said before it counts as a report; createPageReport asks again.
+    if (actor.userId !== null && actor.userId === titleBy) throw ownLink();
     const result = await reportsRepository.createPageReport(visit, {
         ...reportFiling(actor, input),
         title: decodeEnvelope(input.title, SIZES.addFiles.title),
@@ -451,5 +454,6 @@ export async function reportAddPage(
     if (result.status === 'gone') throw linkGone();
     if (result.status === 'held') throw linkHeld();
     if (result.status === 'changed') throw linkChanged();
+    if (result.status === 'own') throw ownLink();
     return reportFiled(result);
 }
