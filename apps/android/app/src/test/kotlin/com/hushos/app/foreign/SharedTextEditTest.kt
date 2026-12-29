@@ -174,8 +174,11 @@ class SharedTextEditTest {
         val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
         try {
             assertTrue(AppLock.turnOn(app, com.hushos.app.data.drive.Shared.session(app)!!, name, key))
+            val write = keptHeld()
             AppLock.lock(app)
+            repeat(20) { main(); Thread.sleep(10) }
             assertEquals("not before it is written", AppLock.State.COVERED, AppLock.state.value)
+            write()
             eventually("locked") { AppLock.state.value == AppLock.State.LOCKED && model.state.value.gate == Gate.LOCKED }
             assertTrue(AppLock.unlock(app, name, key))
             eventually("the editor is open again") { model.textEdit.let { it != null && it !== editor && it.phase == TextEdit.Phase.Editing } }
@@ -572,8 +575,11 @@ class SharedTextEditTest {
         }
         try {
             assertTrue(AppLock.turnOn(app, com.hushos.app.data.drive.Shared.session(app)!!, name, key))
+            val write = keptHeld()
             AppLock.lock(app)
+            repeat(20) { main(); Thread.sleep(10) }
             assertEquals("not before it is written", AppLock.State.COVERED, AppLock.state.value)
+            write()
             val again = lockAndOpen(editor) { server.newVersion(file, "theirs".toByteArray()) }
             assertEquals(listOf(turn), again.operations)
             assertTrue(again.edited && again.markUnknown)
@@ -635,6 +641,39 @@ class SharedTextEditTest {
         } finally { server.beforeAnswer = null; AppLock.forget() }
     }
 
+    /*
+     * The text is on the disk before the main thread is done asking for it: the write goes on in place, and asks for the lock from within
+     * the lock. Fails if that one doesn't end it, or if the outer one, which was told to wait, covers it up again or lets go of the text.
+     */
+    @Test
+    fun aTextWrittenAtOnceLocksAtOnce() {
+        val app = RuntimeEnvironment.getApplication()
+        val file = server.file(server.root, "t.txt", "mine".toByteArray())
+        model.refresh(server.root)
+        eventually("the file is listed") { model.state.value.folders[server.root]?.any { it.id == file } == true }
+        model.edit(model.state.value.folders.getValue(server.root).single { it.id == file })
+        val editor = model.textEdit!!
+        eventually("the text is open") { editor.phase == TextEdit.Phase.Editing }
+        val atOnce = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) = Thread(block).run { start(); join() }
+        }
+        TextEdit::class.java.getDeclaredField("draftLane").apply { isAccessible = true }.set(editor, atOnce)
+        editor.buffer.append(", and more")
+        editor.markEdited()
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        try {
+            assertTrue(AppLock.turnOn(app, com.hushos.app.data.drive.Shared.session(app)!!, name, key))
+            AppLock.lock(app)
+            assertEquals(AppLock.State.LOCKED, AppLock.state.value)
+            eventually("locked") { model.state.value.gate == Gate.LOCKED }
+            assertTrue(AppLock.unlock(app, name, key))
+            eventually("the editor is open again") { model.textEdit.let { it != null && it !== editor && it.phase == TextEdit.Phase.Editing } }
+            val again = model.textEdit!!
+            assertEquals("mine, and more", again.offer?.draft?.text ?: again.buffer.toString())
+        } finally { AppLock.forget() }
+    }
+
     /* A picture's unsaved changes, put away for `file` as the lock does it, with the photo they were made on. */
     private fun keepPictureOf(file: com.hushos.app.data.vault.Opened) {
         val work = com.hushos.app.data.editor.PictureWork(file.node.currentVersion!!.id, file.node.currentVersion!!.id, server.root,
@@ -644,15 +683,21 @@ class SharedTextEditTest {
     }
 
     /*
-     * Edit on `file`, whose photo is still to be read until what this gives is called. It is held in the drafts' turns, which the editor waits
-     * for first: what is kept comes from the phone, so no answer of the server's holds it, and one read at once would be open already.
+     * Edit on `file`, whose photo is still to be read until what this gives is called: the editor waits for the drafts' turns first. What is
+     * kept comes from the phone, so no answer of the server's holds it, and one read at once would be open already.
      */
     private fun editHeld(file: com.hushos.app.data.vault.Opened): () -> Unit {
-        val read = kotlinx.coroutines.CompletableDeferred<Unit>()
-        lane().turn(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)) { read.await() }
+        val read = keptHeld()
         model.editImage(file)
         assertEquals(com.hushos.app.ui.viewers.ImageEdit.Phase.Loading, model.imageEdit!!.phase)
-        return { read.complete(Unit) }
+        return read
+    }
+
+    /* Nothing asked of the drafts from here is written or read until what this gives is called. */
+    private fun keptHeld(): () -> Unit {
+        val turn = kotlinx.coroutines.CompletableDeferred<Unit>()
+        lane().turn(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)) { turn.await() }
+        return { turn.complete(Unit) }
     }
 
     private fun lane() = DriveViewModel::class.java.getDeclaredField("draftLane").apply { isAccessible = true }.get(model) as com.hushos.app.data.editor.DraftLane
