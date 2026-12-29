@@ -7,9 +7,11 @@ import * as auth from '@hushos/auth/server';
 import { guardAuthMutation, readSessionToken } from '@hushos/auth/http';
 import * as billing from '@hushos/billing/server';
 import { authRepository } from '@hushos/db';
+import { identityV3 } from '@hushos/env/identity-v3';
 import { storageEnv } from '@hushos/env/storage';
 import * as groups from '@hushos/groups/server';
 import { createGroupRequestHandler } from '@/lib/groups/group-requests';
+import { tooOldToSayHere } from '@/lib/groups/group-write-floor';
 import { bodyCap, boundBody, bodyCaps } from '@/lib/platform/server/body-caps';
 import { useLogger } from '@/lib/platform/server/logging.server';
 import { authApi } from '@/lib/api/auth.server';
@@ -24,6 +26,7 @@ import { notificationsApi } from '@/lib/api/notifications.server';
 import { systemApi } from '@/lib/api/system.server';
 import {
     describeFailure,
+    groupWriteFloor,
     requestAddress,
     requestContext,
     requireClient,
@@ -110,6 +113,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
     }
     const pathname = new URL(request.url).pathname;
     if (pathname === '/api/billing/webhook') return handleBillingWebhook(request);
+    await noticeOldApp(request);
     if (/^\/api\/(groups|invitations)(\/|$)/.test(pathname)) return handleGroupRequest(request);
     // Every other write is read under its route's cap before anything parses it (lib/platform/server/body-caps.ts).
     if (!pathname.startsWith('/api/auth/')) {
@@ -260,6 +264,23 @@ async function handleBillingWebhook(request: Request): Promise<Response> {
         log.set({ billing: { webhook: 'failed', failure: describeFailure(error) } });
         log.error(new Error('Billing webhook failed.'));
         return Response.json({ message: 'Try again later.' }, { status: 503 });
+    }
+}
+
+/*
+ * An app too old to say "I'm here" while a family's stand-in takes over (docs/groups-design.md 3.7) counts
+ * as somebody who manages the family being here, with whatever it asks for. Asked before anything else, since
+ * such an app may be refused at every route. It never fails the request, and with the switch off, when
+ * nobody can take over, it isn't asked.
+ */
+async function noticeOldApp(request: Request) {
+    if (!identityV3.identity || !groups.groupsEnabled()) return;
+    if (!tooOldToSayHere(request.headers, groupWriteFloor)) return;
+    try {
+        const user = await auth.peekSessionUser(readSessionToken(request));
+        if (user) await groups.endTakeoversByOldApp(user.id);
+    } catch (error) {
+        useLogger().set({ failure: describeFailure(error) });
     }
 }
 

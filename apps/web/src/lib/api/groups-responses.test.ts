@@ -25,6 +25,8 @@ import {
     rostersResponse,
     selfGrantResponse,
     storedResponse,
+    takeoverResponse,
+    takeoverStoppedResponse,
     familySharesResponse,
 } from '@/lib/api/groups-responses.server';
 import { loadApi, type ApiRoute } from '@/test/api-app';
@@ -82,6 +84,8 @@ const family = {
     groupKeyVersion: 2,
     revision: 9,
 };
+/* A stand-in taking over. */
+const takeover = { userId: member, readyAt: iso(28) };
 const head = { version: 4, digest: b64(32, 1), revision: 9, groupKeyVersion: 2 };
 // A roster or succession as stored: the statement, the group's hybrid signature, the signer's own.
 const signed = (fill: number) => ({
@@ -150,6 +154,7 @@ const managerView: Detail = {
         { userId: newcomer, name: 'Charles', email: null, state: 'accepted', roles: [] },
         { userId: otherGroup, name: 'Mary', email: null, state: 'left', roles: ['guardian'] },
     ],
+    takeover,
     seats: { used: 2, limit: 5 },
     due: {
         grants: [{ workspaceId: area, userId: member }],
@@ -272,6 +277,7 @@ const cases: Record<string, Case> = {
                         state: 'active',
                         rosterVersion: 4,
                         groupKeyVersion: 2,
+                        takeover,
                     },
                     {
                         id: otherGroup,
@@ -286,7 +292,7 @@ const cases: Record<string, Case> = {
             } satisfies Reply<typeof groups.listGroups>,
             none: { groups: [] } satisfies Reply<typeof groups.listGroups>,
         },
-        stray: (v) => v.groups,
+        stray: (v) => [...v.groups, v.groups[0]?.takeover].filter(Boolean),
         strayIn: ['active in one, waiting for another'],
         required: ['active in one, waiting for another', (v) => delete v.groups[1].state],
     },
@@ -308,7 +314,7 @@ const cases: Record<string, Case> = {
             } satisfies Detail,
         },
         stray: (v) =>
-            [v.group, v.head, v.seats, v.due, ...v.members, ...(v.due?.grants ?? [])]
+            [v.group, v.head, v.seats, v.due, v.takeover, ...v.members, ...(v.due?.grants ?? [])]
                 .concat(v.due?.holds ?? [])
                 .filter(Boolean),
         required: ['a manager, everything due', (v) => delete v.head.digest],
@@ -358,6 +364,7 @@ const cases: Record<string, Case> = {
                     {
                         userId: newcomer,
                         identity: identity(3),
+                        listedKemPublicKey: b64(1184, 5),
                         links: [{ ...upgrade, replaced }, upgrade, replacement],
                     },
                 ],
@@ -599,6 +606,22 @@ const cases: Record<string, Case> = {
         strayIn: [],
         required: ['held', (v) => delete v.heldUntil],
     },
+    'POST /groups/:id/takeover': {
+        schema: takeoverResponse,
+        samples: {
+            asked: takeover satisfies Reply<typeof groups.askTakeover>,
+        },
+        stray: () => [],
+        strayIn: [],
+        required: ['asked', (v) => delete v.readyAt],
+    },
+    'POST /groups/:id/takeover/stop': {
+        schema: takeoverStoppedResponse,
+        samples: { stopped: { stopped: true } satisfies Reply<typeof groups.stopTakeover> },
+        stray: () => [],
+        strayIn: [],
+        required: ['stopped', (v) => delete v.stopped],
+    },
     'POST /groups/:id/leave': {
         schema: leftResponse,
         samples: {
@@ -793,6 +816,9 @@ const expectedSchemas: Record<string, { 200?: AnySchema; 201?: AnySchema }> = {
     'POST /api/groups/:id/members/:userId/decline': { 200: declinedResponse },
     'POST /api/groups/:id/members/:userId/hold': { 200: heldResponse },
     'POST /api/groups/:id/leave': { 200: leftResponse },
+    'POST /api/groups/:id/takeover': { 200: takeoverResponse },
+    'POST /api/groups/:id/takeover/stop': { 200: takeoverStoppedResponse },
+    'POST /api/groups/:id/takeover/finish': { 200: chainHeadResponse },
     'POST /api/groups/:id/areas': { 200: chainHeadResponse },
     'POST /api/groups/:id/areas/:workspaceId/grants': { 200: storedResponse },
     'PUT /api/groups/:id/areas/:workspaceId/self-grant': { 200: selfGrantResponse },

@@ -1774,7 +1774,7 @@ The payer changes tiers, between tiers billed the same way.
 
 ### 3.7 When nobody who manages the family comes back
 
-**Agreed 28 December 2026.** Built so far: the policy that names a stand-in, and the check of a take-over in both cores. No server takes a list that names one yet, and no app offers it. Both cores can make a take-over.
+**Agreed 28 December 2026.** Built so far: the policy that names a stand-in, making and checking a take-over in both cores, and the server's part except for the notices ("Who is told"). All of it waits for a switch that is off (`identityV3.identity`): the server takes no list that names a stand-in, and nobody can ask or take over. No app offers it yet.
 
 A member list is signed by somebody who holds `members` on the list before it (2.4). So a family whose only manager is gone for good goes on opening and changing its files, and can never again invite, let in, remove or change who manages it.
 
@@ -1829,7 +1829,7 @@ What comes after a take-over is tied to its list or a later one. After a success
 
 **Making one** (`groupTakeover`, Rust `takeover_body`) gives the statement, the list and the new family key sealed to everybody who manages the family on that list, the stand-in included. Before anything is given back, it is taken on the device as every other member's app will take it, and the list and the family key it was made on still have to be the ones the device holds.
 
-- Each seal goes only to the ML-KEM key that the holder's entry names. The app gives everybody else's, an earlier identity's too; the stand-in's own is taken from their open identity. With one missing or another in its place, nothing is made.
+- Each seal goes only to the ML-KEM key that the holder's entry names. The app gives everybody else's: `listedKemPublicKey` where route 6 has one, which is an earlier identity's key that the list still names, else the one in `identity`; the stand-in's own is taken from their open identity. With one missing or another in its place, nothing is made.
 - Whoever has left, though the list still names them, gets no seal. The app says who that is.
 - It is made with the stand-in's present keys. One whose entry names their earlier keys signs with those. Signed links have to lead from them to the present ones, which go into the entry.
 - The new family key is an ML-DSA-87 one when the stand-in has version 3 keys, or when the family's was one already.
@@ -1876,14 +1876,18 @@ The other members are the better check: they are told at the start, and they kno
 - **They run from the asking,** not from when a manager was last seen. The managers are told on the first day and have the whole time, and the server has to work out nothing about anybody's past.
 - **Somebody who left while no manager was there** is still active on the list. A take-over doesn't wait for that (`left-due`), since it could never be done. Marking them `left` with new folder keys is the new manager's next list, as after any departure.
 - **Folder keys that somebody is still owed** don't hold it up either.
+- **While a manager has paused the stand-in's changes** (route 27), they can't ask or take over. A pause ends by itself after 15 minutes. One that began before it goes on, and can be finished afterwards.
+- **A suspension that is lifted** doesn't bring back what it ended. The stand-in asks again.
+- **With the switch off again,** what runs can be stopped and not finished. A family that has a stand-in goes on changing its list, with the same name on it or none.
 - **At most 99 managers.** One call carries 100 seals (`MAX_SEALS_PER_CALL`), one of them for the stand-in. The server refuses a list that names a stand-in beside more managers than that. Only a very large self-hosted group could reach it.
 
 **What counts as opening HushOS.** A manager's app is in front and unlocked, or a browser tab is loaded and unlocked, or brought back to the front. The app asks for its families then anyway. If the answer says that a take-over is running, it says "I'm here" and that stops it. The manager doesn't have to find or press anything.
 
 - **Not counted:** syncing in the background, photo backup, fetching a notice, the Files app and the Finder, a tab left open. A phone that lies charging in a drawer would otherwise stop it for ever.
 - **A manager who can no longer sign doesn't stop it.** Whoever started over, and holds none of the keys their entry names, can't manage the family any more, though the list still calls them a manager. Their app says nothing and shows them that a take-over is running. Otherwise the stand-in couldn't help in the case of 2.4 unless that person stayed away for 30 days. Afterwards the new manager lets them back in.
-- **An app too old to say it** counts with any request it makes. A mistake then favours the manager.
-- **What the server learns is one thing:** that a manager opened HushOS while a take-over was running. It keeps no new date otherwise. The row goes with the end, except when it began, for 30 days, for the limit above.
+- **An app too old to say it** counts with any request it makes, and ends a take-over **once**. A mistake then favours the manager. But such an app may also ask by itself, with nobody using it, such as on a computer that is always on. Counted every time, it would keep every take-over from finishing. So when an old app ended the last one, the next is ended only by an app that says "I'm here", by the stop route or by a list. The managers are told of that asking too, and have the whole 30 days again.
+    - Old is an app below the lowest version for family changes, or a browser tab whose family-write number is from before "I'm here" (`GROUP_WRITE_HERE`). A request that names no app doesn't count: every app sends its name.
+- **What the server learns is one thing:** that a manager opened HushOS while a take-over was running. It keeps no new date otherwise. With the end, the stand-in's name goes from the row. When it began stays for 30 days, for the limit above. That an old app ended it stays until the next one has ended, or for a year, without a name or a time of its own.
 
 #### Afterwards
 
