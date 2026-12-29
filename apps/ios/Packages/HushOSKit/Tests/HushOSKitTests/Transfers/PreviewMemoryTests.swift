@@ -46,9 +46,10 @@ import UniformTypeIdentifiers
         }
     }
 
+    /* For as long as it takes: `noisy-tiles` has GitHub's Mac at work for ten seconds and more, and `make` waits for thirty. */
     static func take(_ file: URL, room: Int) async -> (Data?, Int) {
         let before = Footprint.now, peak = Footprint.Peak()
-        let made = await Thumbnails.make(for: file, name: file.lastPathComponent, mime: nil, room: room)
+        let made = await Thumbnails.drawn(file, name: file.lastPathComponent, mime: nil, room: room)
         return (made, peak.stop() - before)
     }
 
