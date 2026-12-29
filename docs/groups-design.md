@@ -1773,7 +1773,9 @@ The payer changes tiers, between tiers billed the same way.
 
 ### 3.7 When nobody who manages the family comes back
 
-**Agreed 28 December 2026, not built.** A member list is signed by somebody who holds `members` on the list before it (2.4). So a family whose only manager is gone for good goes on opening and changing its files, and can never again invite, let in, remove or change who manages it.
+**Agreed 28 December 2026.** Built so far: the policy that names a stand-in. No server takes a list that names one yet, and no app offers it.
+
+A member list is signed by somebody who holds `members` on the list before it (2.4). So a family whose only manager is gone for good goes on opening and changing its files, and can never again invite, let in, remove or change who manages it.
 
 Two answers:
 
@@ -1802,7 +1804,10 @@ The stand-in never holds the family's key before taking over. What lets them sig
 
 ```
 ["hushos/group/key-takeover",1,groupId,oldVersion,newVersion,oldEd25519PublicKey,oldMlDsaPublicKey,newEd25519PublicKey,newMlDsaPublicKey,lastRosterVersion,lastRosterDigest,signerUserId]
+["hushos/group/key-takeover",2,groupId,oldVersion,newVersion,oldSet,newSet,oldEd25519PublicKey,oldMlDsaPublicKey,newEd25519PublicKey,newMlDsaPublicKey,lastRosterVersion,lastRosterDigest,signerUserId]
 ```
+
+Version 1 leads from one ML-DSA-65 key to another. Version 2 leads to an ML-DSA-87 one and names both sizes, as a succession does (`docs/identity-v3-design.md` 3). Nothing leads from 87 to 65.
 
 The fields are a succession's (2.5). The name differs, so neither passes for the other. It carries the stand-in's identity signature, and a group signature by the **new** key, which shows that they hold it. It is served among the successions.
 
@@ -1812,6 +1817,8 @@ Taking over is that statement and the next list, in one call. A device accepts t
 2. The statement names the chain's current family key as the old one, is tied to list `n` by version and digest, and brings a key the family never had. An ML-DSA-87 key is never followed by a smaller one.
 3. It is signed with the keys the stand-in's entry names on list `n`.
 4. List `n+1` is signed by the stand-in, under the new key, and changes **only** this: their own entry gains `members`, and `standIn` becomes `none`. Their entry may take their own newer keys in the same step. No other entry, no other policy, no folder.
+
+**Newer keys on that entry get no trust from the take-over.** They are a claim of whoever signed the list, like the keys on any entry of any list. Whoever has a pin of that person follows signed links from the pinned keys to the new ones, or gets the warning. The server refuses keys that never were that person's.
 
 Condition 4 is the one exception to two rules, and only for a list that comes with a valid take-over statement: its signer needn't hold `members` on the list before (2.4), and `standIn` goes to `none` although only `members` may change it (`checkPolicyChange`).
 

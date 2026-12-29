@@ -143,7 +143,10 @@ fn every_format_3_chain_is_accepted_with_the_policies_its_head_sets() {
     let open = accepted(&fixture, "open", None);
     assert_eq!(open.roster().format, 3);
     assert_eq!(policies(&open), [pair("sharing", "everyone")]);
-    assert_eq!(open.policies(), GroupPolicies { sharing: SharingPolicy::Everyone, unknown_policies: false });
+    assert_eq!(
+        open.policies(),
+        GroupPolicies { sharing: SharingPolicy::Everyone, unknown_policies: false, stand_in: None }
+    );
     let narrowing = accepted(&fixture, "narrowing", None);
     assert_eq!(narrowing.policies().sharing, SharingPolicy::Managers);
     // Version 1 lists nothing: off, as a format 1 or 2 roster reads.
@@ -151,7 +154,10 @@ fn every_format_3_chain_is_accepted_with_the_policies_its_head_sets() {
     assert_eq!(accepted(&fixture, "narrowing", Some(2)).policies().sharing, SharingPolicy::Everyone);
     let newer = accepted(&fixture, "newer", None);
     assert_eq!(policies(&newer), [pair("publicLinks", "never"), pair("sharing", "everyone")]);
-    assert_eq!(newer.policies(), GroupPolicies { sharing: SharingPolicy::Everyone, unknown_policies: true });
+    assert_eq!(
+        newer.policies(),
+        GroupPolicies { sharing: SharingPolicy::Everyone, unknown_policies: true, stand_in: None }
+    );
     // Who may share now: everyone in the open family, only managers in the narrowed one.
     let member = s(&fixture["people"]["2"], "userId");
     let manager = s(&fixture["people"]["1"], "userId");

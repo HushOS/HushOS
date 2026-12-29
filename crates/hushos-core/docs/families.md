@@ -120,10 +120,14 @@ docs/family-sharing-design.md 1.
 
 - Format 3 is format 2 with one more field, `policies = [[name,value],...]`, sorted by name, each once, at most 64 (`Roster.policies`, uniffi default `[]`). Formats 1 and 2 carry none, and every policy reads as its default.
 - `GROUP_POLICIES` is the registry, held to `fixtures/group-policies.json` by both twins. The first entry is `sharing` (`off`, `managers`, `everyone`; default `off`; families; changed by `members`).
+- The second is `standIn`: `none` (the default) or one member's account id (`PolicyValues::Member`); families; changed by `members` (docs/groups-design.md 3.7).
+    - `check_stand_in`, in `roster_rules`: on every list that names somebody, they are active and don't hold `members`.
+    - `roster_next` writes `none` by itself where the new list takes them off or lets them manage, beside an unknown policy too. Named in the very change that does so, they are refused.
+    - Continue over a pin nobody compared clears the name as it takes `members` (`roster_after(.., drop_stand_in)`).
 - A known name must be allowed for the group's kind, at a value the registry lists. An unknown name passes with any value the grammar allows, is carried unchanged by `roster_next`, and blocks any policy change (`UNKNOWN_POLICY`).
 - `roster_rules` refuses a changed known policy unless the signer is active with its registry role on the roster before.
 - `roster_next(.., policies)` (uniffi default none) moves the chain to format 3 the first time a policy is set; `AreaLedger::policies_body` is the phones' call (route 7).
-- `AcceptedRosters::policies()` (`GroupPolicies { sharing, unknown_policies }`) and `may_share(user_id)` are what the apps read.
+- `AcceptedRosters::policies()` (`GroupPolicies { sharing, unknown_policies, stand_in }`) and `may_share(user_id)` are what the apps read.
 
 ## Building rosters
 

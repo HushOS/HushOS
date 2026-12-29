@@ -7,7 +7,7 @@ import {
     STORED_ACCEPTANCE,
 } from '../trust/accepted';
 import { NOTHING_LISTED, RETIRED, rowsAfter } from './area-keys';
-import { checkPolicyChange, nextPolicies } from './policies';
+import { checkPolicyChange, checkStandIn, nextPolicies, withoutLostStandIn } from './policies';
 import { ascending, bytesOf, digestOf, integer, uuid } from '../primitives/canonical';
 import { CryptoError, refusedChain } from '../primitives/errors';
 import {
@@ -1261,6 +1261,8 @@ async function rosterRules(
         throw new CryptoError(NO_HOLDER);
     // A policy (format 3) is changed only by a signer holding the role the registry names.
     checkPolicyChange(previous?.roster, roster);
+    // Whoever is named the stand-in is an active member who doesn't manage the group (3.7).
+    checkStandIn(roster);
     if (copies) {
         const key = state.keys[roster.groupKeyVersion - 1]!;
         let groupSigned = false;
@@ -2179,6 +2181,11 @@ export async function nextRoster(
          * change is made at all (UNKNOWN_POLICY).
          */
         policies?: Readonly<Record<string, string>>;
+        /*
+         * Names nobody the stand-in any more: they are let back in under keys nothing vouches for
+         * (groupStage's foldIn). One the new list takes off or lets manage is cleared without it.
+         */
+        dropStandIn?: boolean;
     },
 ): Promise<Roster> {
     requireAccepted(chain);
@@ -2193,6 +2200,12 @@ export async function nextRoster(
         format,
         retire: options.retireAreas,
     });
+    // A stand-in named in this very change is refused where the list doesn't allow them, never
+    // quietly left out.
+    const asked = nextPolicies(chain.roster, options.policies);
+    const policies = Object.hasOwn(options.policies ?? {}, 'standIn')
+        ? asked
+        : withoutLostStandIn(asked, members, options.dropStandIn === true);
     const version = chain.roster.rosterVersion + 1;
     const roster: Roster = {
         groupId: chain.groupId,
@@ -2214,7 +2227,7 @@ export async function nextRoster(
             .sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0)),
         areas,
         ...(format !== 1 ? { format } : {}),
-        ...(format === 3 ? { policies: nextPolicies(chain.roster, options.policies) } : {}),
+        ...(format === 3 ? { policies } : {}),
     };
     const statement = rosterStatement(roster);
     // The very rules acceptance applies, from the chain's cache, signatures aside.

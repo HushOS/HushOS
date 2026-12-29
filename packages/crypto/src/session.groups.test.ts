@@ -3354,8 +3354,14 @@ describe('the write version (F9)', () => {
         expect(staged.body.rotations ?? []).toEqual([]);
         await alice.call('groupDrop', { outboxId: staged.outboxId });
         f.server.store(staged.body);
-        expect((await f.sync(alice, f.marks.alice)).view.policies).toEqual({ sharing: 'everyone' });
-        expect((await f.sync(bob, f.marks.bob)).view.policies).toEqual({ sharing: 'everyone' });
+        expect((await f.sync(alice, f.marks.alice)).view.policies).toEqual({
+            sharing: 'everyone',
+            standIn: null,
+        });
+        expect((await f.sync(bob, f.marks.bob)).view.policies).toEqual({
+            sharing: 'everyone',
+            standIn: null,
+        });
         // Unchanged again: refused, nothing signed.
         await expect(
             alice.call('groupStage', {
@@ -4990,6 +4996,63 @@ describe('one’s own identity', () => {
                 selfGrant: null,
             }),
         ).resolves.toMatchObject({ version: 1 });
+    });
+
+    test.each([
+        ['stays named over a verified pin', BOB, true],
+        ['is named no more over one nobody compared', BOB, false],
+        ['stays named where it is somebody else who comes back', CAROL, false],
+    ])('a stand-in and keys no link reaches: %s', async (_, standIn, verified) => {
+        const f = await family();
+        const { alice, bob, groupId, ws, server, marks } = f;
+        const carol = await account(CAROL);
+        await checkWords(alice, bob, carol);
+        const kems = { [BOB]: bob.served.kemPublicKey, [CAROL]: carol.served.kemPublicKey };
+        const ops: CryptoRequests['groupStage']['op'][] = [
+            { kind: 'admit', userId: CAROL, served: carol.served, roles: [], invitation: null },
+            { kind: 'policies', policies: { standIn } },
+        ];
+        for (const [index, op] of ops.entries()) {
+            const call = await alice.call('groupStage', {
+                groupId,
+                expectedRevision: 2 + index,
+                op,
+                kems,
+            });
+            if (call.outboxId === null) throw new Error('nothing staged');
+            await alice.call('groupDrop', { outboxId: call.outboxId });
+            server.store(call.body);
+            await f.sync(alice, marks.alice);
+        }
+        expect((await f.sync(alice, marks.alice)).view.policies.standIn).toBe(standIn);
+        // Bob started over: new keys, and no link from the ones the list names.
+        const served = publicIdentity(await createIdentity(bob.root, BOB, 2));
+        const pin = await pinOf({ userId: BOB, served });
+        alice.settings.contacts![BOB] = verified ? pin : { ...pin, fingerprint: '' };
+        await saveSettings(alice);
+        await loadSettings(alice);
+        const staged = await alice.call('groupStage', {
+            groupId,
+            expectedRevision: 4,
+            op: {
+                kind: 'foldIn',
+                members: [{ userId: BOB, served, links: [] }],
+                continued: [BOB],
+                rotations: [
+                    { workspaceId: ws, targetEpoch: 7, root: f.rootInput(), documents: [] },
+                ],
+            },
+            kems,
+        });
+        if (staged.outboxId === null) throw new Error('nothing staged');
+        const roster = parseRoster(decode(staged.body.roster.statement));
+        expect(roster.members.find((entry) => entry.userId === BOB)).toMatchObject({
+            status: 'active',
+            signingPublicKey: served.signingPublicKey,
+        });
+        expect(roster.policies).toEqual([
+            { name: 'standIn', value: verified || standIn === CAROL ? standIn : 'none' },
+        ]);
     });
 
     test('after an upgrade, one’s entry takes the new keys, signed with the old ones, and they sign what follows', async () => {

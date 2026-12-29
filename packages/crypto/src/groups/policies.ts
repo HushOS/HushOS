@@ -1,3 +1,4 @@
+import { uuid } from '../primitives/canonical';
 import { CryptoError } from '../primitives/errors';
 import type { GroupKind, GroupRole, Roster, RosterMember } from './groups';
 
@@ -11,8 +12,9 @@ import type { GroupKind, GroupRole, Roster, RosterMember } from './groups';
  * it from here) and the Rust core (crates/hushos-core/src/groups/policies.rs)
  * hold the same entries, pinned by crates/hushos-core/fixtures/group-policies.json.
  * A name defines, once and for good: the group kinds that may carry it, its
- * values, its default when absent (every policy of a format 1 or 2 roster),
- * the role that changes it, and what the server enforces of it.
+ * values (or that it names a member), its default when absent (every policy of
+ * a format 1 or 2 roster), the role that changes it, and what the server
+ * enforces of it.
  *
  * A name this client does not know is carried as it stands: the roster still
  * verifies, and a roster this client signs keeps it unchanged. It refuses to
@@ -22,7 +24,8 @@ import type { GroupKind, GroupRole, Roster, RosterMember } from './groups';
 
 export type PolicyDefinition = {
     kinds: readonly GroupKind[];
-    values: readonly string[];
+    /* The values it takes, or `member`: `none`, or the account id of one member (a lowercase uuid). */
+    values: readonly string[] | 'member';
     default: string;
     /* The role a roster's signer holds, on the roster before, to change it. */
     changedBy: GroupRole;
@@ -42,10 +45,22 @@ export const GROUP_POLICIES = {
         changedBy: 'members',
         server: ['drive.share', 'drive.link', 'groups.roster'],
     },
+    /*
+     * The member who may take over a family nobody manages any more (docs/groups-design.md 3.7):
+     * active and without `members` on every list that names them (checkStandIn).
+     */
+    standIn: {
+        kinds: ['family'],
+        values: 'member',
+        default: 'none',
+        changedBy: 'members',
+        server: [],
+    },
 } as const satisfies Record<string, PolicyDefinition>;
 
 export type PolicyName = keyof typeof GROUP_POLICIES;
-export type PolicyValue<N extends PolicyName> = (typeof GROUP_POLICIES)[N]['values'][number];
+type Values<V> = V extends readonly string[] ? V[number] : string;
+export type PolicyValue<N extends PolicyName> = Values<(typeof GROUP_POLICIES)[N]['values']>;
 export type SharingPolicy = PolicyValue<'sharing'>;
 /* A roster's policies as its statement lists them, known or not. */
 export type RosterPolicy = { name: string; value: string };
@@ -59,9 +74,21 @@ const VALUE = /^[\x20\x21\x23-\x5b\x5d-\x7e]{1,1024}$/;
 export const UNKNOWN_POLICY = 'Update HushOS to change these settings.';
 const BAD_POLICY = 'Invalid group policy.';
 const NOT_ALLOWED = 'This setting can’t be changed by the person who signed this member list.';
+/* A list that names as its stand-in somebody who isn't an active member, or who manages the group. */
+export const NOT_A_STAND_IN = 'The stand-in has to be a member who doesn’t manage the family.';
 
 export function knownPolicy(name: string): name is PolicyName {
     return Object.hasOwn(GROUP_POLICIES, name);
+}
+
+function allows({ values }: PolicyDefinition, value: string) {
+    if (values !== 'member') return values.includes(value);
+    if (value === 'none') return true;
+    try {
+        return uuid(value, 'user id') === value;
+    } catch {
+        return false;
+    }
 }
 
 /*
@@ -87,7 +114,7 @@ export function policyParts(policies: readonly RosterPolicy[] | undefined, kind:
         const name: string = policy.name;
         if (knownPolicy(name)) {
             const definition: PolicyDefinition = GROUP_POLICIES[name];
-            if (!definition.kinds.includes(kind) || !definition.values.includes(policy.value))
+            if (!definition.kinds.includes(kind) || !allows(definition, policy.value))
                 throw new CryptoError(BAD_POLICY);
         }
         return [policy.name, policy.value];
@@ -104,6 +131,28 @@ export function policyOf<N extends PolicyName>(
 ): PolicyValue<N> {
     const listed = roster.policies?.find((policy) => policy.name === name);
     return (listed?.value ?? GROUP_POLICIES[name].default) as PolicyValue<N>;
+}
+
+/* The account id of the stand-in `roster` names, or null for none. */
+export function standInOf(roster: Pick<Roster, 'policies'>) {
+    const named = policyOf(roster, 'standIn');
+    return named === 'none' ? null : named;
+}
+
+/* Whether the person `userId` may be named the stand-in on a list with `members`. */
+function mayStandIn(members: readonly RosterMember[], userId: string) {
+    const entry = members.find((member) => member.userId === userId);
+    return entry?.status === 'active' && !entry.roles.includes('members');
+}
+
+/*
+ * The rule every list that names a stand-in keeps: they are active on that same list and don't
+ * hold `members`. So a list that takes them off, or lets them manage, names nobody, and somebody
+ * let in again later isn't the stand-in unasked.
+ */
+export function checkStandIn(roster: Pick<Roster, 'policies' | 'members'>) {
+    const named = standInOf(roster);
+    if (named !== null && !mayStandIn(roster.members, named)) throw new CryptoError(NOT_A_STAND_IN);
 }
 
 /* Whether `roster` lists a policy this client does not know. */
@@ -168,6 +217,23 @@ export function nextPolicies(
     return [...next]
         .map(([name, value]) => ({ name, value }))
         .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/*
+ * `policies`, a next roster's, with `none` where they name a stand-in its `members` no longer allow
+ * (checkStandIn), or one the caller says to `drop`. Not a change anybody asks for: it is done beside a
+ * policy this client does not know too, since a removal never waits for an update.
+ */
+export function withoutLostStandIn(
+    policies: readonly RosterPolicy[],
+    members: readonly RosterMember[],
+    drop: boolean,
+): RosterPolicy[] {
+    const named = standInOf({ policies: [...policies] });
+    if (named === null || (!drop && mayStandIn(members, named))) return [...policies];
+    return policies.map((policy) =>
+        policy.name === 'standIn' ? { ...policy, value: GROUP_POLICIES.standIn.default } : policy,
+    );
 }
 
 /*
