@@ -106,7 +106,7 @@ export function asReplaced(
     return { linkOwn, guardUntil: days ? new Date(at.getTime() + days * DAY_MS) : null };
 }
 
-/* The present version replaced: an earlier one from now, with what the rule goes by. The others there are marked too. */
+/* The present version replaced: an earlier one from now, with what the rule goes by, and so are the others. */
 export async function markReplaced(
     tx: Tx,
     input: { nodeId: string; displacedId: string; saver: Saver; at: Date },
@@ -137,10 +137,20 @@ export async function markReplaced(
             ...('linkId' in saver && { linkReplaced: true }),
         })
         .where(eq(fileVersions.id, displacedId));
-    // Those from before the file kept more: from here on they go by the same rule.
-    await tx
+    await adoptEarlier(tx, nodeId);
+}
+/*
+ * The earlier versions from before the file kept more go by the same rule from here on. Nobody wrote down who
+ * replaced them, or for how long they had been the file: they are guarded as somebody else's.
+ */
+export const adoptEarlier = (tx: Tx, nodeId: string) =>
+    tx
         .update(fileVersions)
-        .set({ retained: true })
+        .set({
+            retained: true,
+            guardUntil: sql`greatest(${fileVersions.guardUntil},
+                ${fileVersions.supersededAt} + make_interval(days => ${EVERY_VERSION_DAYS}))`,
+        })
         .where(
             and(
                 eq(fileVersions.nodeId, nodeId),
@@ -149,7 +159,6 @@ export async function markReplaced(
                 eq(fileVersions.retained, false),
             ),
         );
-}
 
 export async function countEarlier(tx: Tx, nodeId: string) {
     const { rows } = await tx.execute<{ count: number }>(sql`

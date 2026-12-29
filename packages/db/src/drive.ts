@@ -41,6 +41,7 @@ import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { SIZES } from '@hushos/crypto/sizes';
 import { mayDelete } from './deletes';
 import {
+    adoptEarlier,
     clock,
     countEarlier,
     earlierVersions,
@@ -4015,11 +4016,13 @@ async function publishUpload(
         const keeps = await keepsMore(tx, row.nodeId);
         const which = eq(fileVersions.id, displacedId);
         await purgeVersions(tx, row.workspaceId, row.nodeId, which, 'person');
-        if (keeps)
+        if (keeps) {
+            await adoptEarlier(tx, row.nodeId);
             await tx
                 .update(fileVersions)
                 .set({ retained: true, weigh: true })
                 .where(eq(fileVersions.id, row.versionId));
+        }
     } else if (displacedId)
         await supersede(tx, {
             workspaceId: row.workspaceId,

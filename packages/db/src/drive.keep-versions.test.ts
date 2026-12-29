@@ -157,6 +157,23 @@ describe('a save', () => {
         await begun.finish();
         expect(new Set(await ids())).toEqual(new Set([past.id, was]));
         expect((await versionRow(past.id)).retained).toBe(true);
+        // Nobody wrote down who replaced it: it is guarded, from when that was.
+        expect(await guarded(past.id)).toBe(30);
+    });
+
+    test('in an editing session begun before more were kept leaves the version from before it', async () => {
+        setting.on = false;
+        const other = await family.file(top);
+        const was = await currentOf(other);
+        const session = randomUUID();
+        const one = await saveOver(family, other, manager.userId, { id: session, amends: null });
+        expect((await versionRow(was)).retained).toBe(false);
+        setting.on = true;
+        await saveOver(family, other, manager.userId, { id: session, amends: one });
+        expect(await ids(other)).toEqual([was]);
+        // By the rule from before it would go after 30 days, the month's last or not.
+        expect((await versionRow(was)).retained).toBe(true);
+        expect(await guarded(was)).toBe(30);
     });
 
     test('in an editing session takes the place of the session’s own version, and of no other', async () => {
