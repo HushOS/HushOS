@@ -1,0 +1,71 @@
+compose.yaml
+  s_4677cab5ae2f49::t_039bdf9eabca9d 138
+docs/drive-design.md
+  s_4677cab5ae2f49::t_198328a40bc217 958,1043
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_b5d2e6d2881831 1736,1811-1831,2723-2728
+docs/version-history-design.md
+  s_4677cab5ae2f49::t_f9fbabd734b7d1 3,38,68,102,107-118,419
+packages/db/src/drive.purge.test.ts
+  s_4677cab5ae2f49::t_d09e2811171c0f 17,28-30,418
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_bbeafce3502611 42-54,3058,3921-3928,3937,3939-3941,3943-3969,3979,3982,3999,4013-4020,4028,4841,5010-5015,5123-5136,5139-5148,5213-5214,5273,5296-5300,5302,5308,5311,5409,5947-5948,5952-5953,5955-5958,5963-5964,5966-5967,5969-5970
+packages/db/src/drive.versions.test.ts
+  s_4677cab5ae2f49::t_fe791fdaab6fe8 26,36-38,124,452,486-492,498,509-513
+packages/db/src/history.ts
+  s_4677cab5ae2f49::t_c04cfd521fc4b7 404-413,518-520
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_bbce4bcfd76b99 31
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_30e2393f1028b6 14
+packages/db/src/restore.ts
+  s_4677cab5ae2f49::t_7c0bc9acdebb38 16,124,157,176-179,191-192
+packages/db/src/rotations.replaced.test.ts
+  s_4677cab5ae2f49::t_d1695e90e2b16c 26,47-49,915-916,921,1005
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_b346cfa266e943 333-355,375-387
+packages/db/src/schema/storage.ts
+  s_4677cab5ae2f49::t_6ac13ed3dd0af2 4,65-95
+packages/db/test/history-device.ts
+  s_15a0e118ee5ba4::t_bbf8efd849889f 250-251,276,305-306
+packages/db/test/kept-device.ts
+  s_4677cab5ae2f49::t_77c7380c221731 191-196,216
+packages/db/test/signed.ts
+  s_4677cab5ae2f49::t_c2274dffffda93 261,265,290
+packages/drive/src/jobs.ts
+  s_4677cab5ae2f49::t_ad8f31dadd288d 7,19,369-373,375,377,385-386,395
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_ee760e8ea2f1eb 66-67
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_9e41533532235c 46,1284-1288,1290-1295
+packages/env/package.json
+  s_4677cab5ae2f49::t_d8d6c5192982b1 16
+packages/env/src/server.ts
+  s_4677cab5ae2f49::t_0a1fb2afa2e45e 7,12-25
+turbo.json
+  s_4677cab5ae2f49::t_33ee2fdcba4bf0 59,144
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d5e9d401cbdb04aa926c0dc6f12974447d1d94c6",
+  "prompts": {},
+  "sessions": {
+    "s_15a0e118ee5ba4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "90da6d19-2a27-47a0-b414-2a2158d6b21d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
