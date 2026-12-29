@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { generateKey, openVersion, sealVersion } from '@hushos/crypto/drive';
-import { historyKeyId, historyListBy, openHistoryEntry } from '@hushos/crypto/history';
+import {
+    historyKeyId,
+    historyListBy,
+    openHistoryEntry,
+    sealHistoryEntry,
+} from '@hushos/crypto/history';
 import { packRecordSignature } from '@hushos/crypto/record-signature';
 import type { PastRepair } from '@hushos/crypto/replaced-history';
 import { rekeyRing } from '@hushos/crypto/ring';
@@ -14,7 +19,7 @@ import * as drive from '../src/drive';
 import type { HistoryWork, PastKeys, RingInput } from '../src/history';
 import * as rotations from '../src/rotations';
 import { driveHistoryKeys, fileVersions, driveObjects } from '../src/schema';
-import { historyListStatement, listedVersion, versionStatement } from '../src/signatures';
+import { digest, historyListStatement, listedVersion, versionStatement } from '../src/signatures';
 
 /*
  * A device in a change of keys that leaves a file's earlier versions as they are (src/history.ts): it has only what
@@ -248,7 +253,10 @@ export async function change(
             sending: {
                 by?: string;
                 held?: readonly Item[];
-                ring?: (ring: RingInput) => RingInput | null | Promise<RingInput | null>;
+                ring?: (
+                    ring: RingInput,
+                    next: { key: Uint8Array; epoch: number },
+                ) => RingInput | null | Promise<RingInput | null>;
                 /* The app knows no past keys. */
                 old?: boolean;
                 key?: Uint8Array;
@@ -281,7 +289,7 @@ export async function change(
             const had = sending.before && file ? { ...history!, ...history!.before! } : history;
             const made = file ? await ringOf(drives, item, from, next, had, sending.held) : null;
             const taken = made && { ...made, fromBefore: !!sending.before };
-            const ring = sending.ring ? await sending.ring(taken!) : taken;
+            const ring = sending.ring ? await sending.ring(taken!, next) : taken;
             const batch = await signed.signedBatch(
                 {
                     ...run,
@@ -412,7 +420,10 @@ export async function linesOf(file: Item, listVersion: 1 | 2) {
     );
     return Buffer.concat(lines.sort((a, b) => a.compare(b)));
 }
-/* An account on version 3 keys signs each list in version 2, over the lines of `lines`. */
+/*
+ * An account on version 3 keys signs each list in version 2, over the lines of `lines`, and the entries it seals name
+ * those lists.
+ */
 export function signs(
     drive: { workspaceId: string },
     file: Item,
@@ -421,8 +432,12 @@ export function signs(
     statement: 1 | 2 = 2,
 ) {
     const lists: Signed[] = [];
-    const ring = async (made: RingInput): Promise<RingInput> => {
+    const ring = async (
+        made: RingInput,
+        next: { key: Uint8Array; epoch: number },
+    ): Promise<RingInput> => {
         const listed = await linesOf(file, lines);
+        const named = new Map<string, string>();
         const closes = made.closes.map(({ keyId }) => {
             const message = historyListStatement(statement, {
                 workspaceId: drive.workspaceId,
@@ -434,6 +449,7 @@ export function signs(
             });
             const signature = signerFor(by).sign(message);
             lists.push({ message, ed25519: signature });
+            named.set(keyId.toString('hex'), digest(message));
             const head = { form: 'written', writer: 'account', version: 2 } as const;
             const none = { linkId: null, originVersion: null, held: false };
             return {
@@ -441,7 +457,26 @@ export function signs(
                 signature: Buffer.from(packRecordSignature({ ...head, ...none, signature })),
             };
         });
-        return { ...made, closes };
+        const entries = [];
+        for (const { keyId, keyEnvelope } of made.entries) {
+            const list = named.get(keyId.toString('hex'));
+            const at = {
+                workspaceId: drive.workspaceId,
+                nodeId: file.id,
+                keyId,
+                keyEpoch: next.epoch,
+            };
+            const again = async (envelope: Buffer) => {
+                const entry = await openHistoryEntry(at, next.key, envelope);
+                const names = { ...entry, list: Buffer.from(list!, 'base64url') };
+                return buffer(await sealHistoryEntry(at, next.key, names));
+            };
+            entries.push({
+                keyId,
+                keyEnvelope: list && keyEnvelope ? await again(keyEnvelope) : keyEnvelope,
+            });
+        }
+        return { ...made, closes, entries };
     };
     return { lists, ring };
 }

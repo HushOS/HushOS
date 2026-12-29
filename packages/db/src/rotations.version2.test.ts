@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { sealVersion } from '@hushos/crypto/drive';
-import { checkedHistoryListV2 } from '@hushos/crypto/history';
+import { checkedHistoryListV2, openHistoryEntry } from '@hushos/crypto/history';
 import { packRecordSignature, readRecordSignature } from '@hushos/crypto/record-signature';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
@@ -684,7 +684,7 @@ describe('a record signed in version 2', () => {
 });
 
 describe('the list that ends a past key', () => {
-    /* An entry's list as a reader checks it: both halves, by its signer's keys. */
+    /* An entry's list as a reader checks it: both halves, by its signer's keys, and that the entry names it. */
     async function reads(drive: Drive, file: Item, by: string) {
         const [entry] = await entriesOf(file.id);
         const read = readRecordSignature(entry!.signature);
@@ -710,7 +710,12 @@ describe('the list that ends a past key', () => {
             signer,
         };
         const keys = { ...keysOf(by), writer: { kind: 'account' as const, ...signer } };
-        return checkedHistoryListV2(list, entry!.listed, read.signature, proof, keys);
+        const held = await checkedHistoryListV2(list, entry!.listed, read.signature, proof, keys);
+        const { keyId, keyEpoch, keyEnvelope } = entry!;
+        const at = { workspaceId: drive.workspaceId, nodeId: file.id, keyId, keyEpoch };
+        const names = (await openHistoryEntry(at, file.key, keyEnvelope!)).list;
+        expect(held).toEqual(names);
+        return held;
     }
 
     test('is one of version 2 from an account on version 3 keys, and reads as one', async () => {
@@ -724,7 +729,7 @@ describe('the list that ends a past key', () => {
         const [entry] = await entriesOf(file.id);
         expect(entry).toMatchObject({ signerId: owner.userId, signerKeyVersion: 2 });
         expect(entry!.listed).toEqual(await linesOf(file, 2));
-        expect(await reads(own, file, owner.userId)).toBeInstanceOf(Uint8Array);
+        expect(await reads(own, sent.now, owner.userId)).toBeInstanceOf(Uint8Array);
         // One for the folder, two for the file, one for the list.
         expect(await stillWholeLater()).toBe(4);
     });
@@ -870,7 +875,7 @@ describe('the list that ends a past key', () => {
         // A manager's device compares a member's list with the lines of the version that list is.
         const page = (await db.transaction((tx) => pastPage(tx, [file.id]))).get(file.id)!;
         expect(page.entries).toMatchObject([{ waits: true, rest: entry!.listed }]);
-        expect(await reads(family, file, carol.userId)).toBeInstanceOf(Uint8Array);
+        expect(await reads(family, done.now, carol.userId)).toBeInstanceOf(Uint8Array);
     });
 
     test('holds after the account that wrote a version on it is gone, and so do later changes', async () => {
@@ -886,10 +891,10 @@ describe('the list that ends a past key', () => {
 
         const next = await change(family, above.now, manager.userId);
         const above2 = await next.send(above.now, area);
-        expect((await next.send(once.now, above2.now)).status).toBe('ok');
-        expect(await next.finish()).toBe(true);
+        const last = await next.send(once.now, above2.now);
+        expect([last.status, await next.finish()]).toEqual(['ok', true]);
         const [after] = await entriesOf(start.id);
         expect([after!.listed, after!.signature]).toEqual([closed!.listed, closed!.signature]);
-        expect(await reads(family, start, manager.userId)).toBeInstanceOf(Uint8Array);
+        expect(await reads(family, last.now, manager.userId)).toBeInstanceOf(Uint8Array);
     });
 });

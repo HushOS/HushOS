@@ -342,7 +342,6 @@ describe('members who upgraded', () => {
         test('goes on the list with the one who removes somebody', async () => {
             const f = await family();
             await manages(f, f.mallory);
-            await f.alice.upgradeKeys(f.a);
             await f.bob.upgradeKeys(f.b);
             await owes(f.bob);
             const { view } = await synced(f.a, f.groupId);
@@ -352,6 +351,7 @@ describe('members who upgraded', () => {
                 demoteFirst: true,
             });
             expect(gone.status).toBe('removed');
+            expect(await entry(f.a, f, f.bob)).toMatchObject({ keyVersion: 2 });
         });
 
         test('with no link to their keys, keeps nothing that can’t land', async () => {
@@ -900,7 +900,7 @@ describe('the family’s key', () => {
         await f.alice.upgradeKeys(f.a);
         await drive.startRotation(f.alice.userId, a.ws, one!.id);
         expect((await due(f.a, f.groupId)).done).not.toContain('larger-key');
-        const at = await f.a.open(f.groupId);
+        const at = await f.b.open(f.groupId);
         const { nodeId, targetEpoch } = at.state.view.rotation!;
         await at.client.walkRotation({ nodeId, targetEpoch });
         expect((await due(f.a, f.groupId)).done).toEqual(['larger-key']);
@@ -935,7 +935,6 @@ describe('a share out of a family folder', () => {
         const [had] = (await drive.listSharedWithMe(userId)).shares;
         const carol = await deviceOf(f.carol, []);
         await f.carol.upgradeKeys(carol);
-        await f.alice.upgradeKeys(f.a);
 
         const { view } = await synced(f.a, f.groupId);
         const gone = await removeMember(f.a.ctx, f.groupId, {
