@@ -6102,11 +6102,17 @@ export async function purgeExpiredTrash(retentionDays: number, limit = 100) {
  * Asked again under the lock of each one's own transaction, so somebody who stops managing the family
  * or leaves it meanwhile deletes no more: `forbidden`, with what went before it gone. A current version is
  * never touched, whatever its timestamps say: the check is on the node's pointer, not the row.
+ * `upTo`: only those replaced by then, as getStorageBreakdown said, so that what somebody saves over after the
+ * question stays. Without it, as apps from before it ask, whatever is there.
  */
-export async function discardSupersededVersions(workspaceId: string, deleter: string, limit = 200) {
+export async function discardSupersededVersions(
+    workspaceId: string,
+    deleter: string,
+    { limit = 200, upTo }: { limit?: number; upTo?: string } = {},
+) {
     /* Whether `version` is one of them, asked as they are picked and again under the lock: it may have come back. */
     const there = (version: SQL) => sql`(
-        ${isEarlier(version)} and ${version}.workspace_id = ${workspaceId}
+        ${isEarlier(version)} and ${version}.workspace_id = ${workspaceId} and ${replacedBy(version, upTo)}
         and not exists (select 1 from drive_nodes n
                         where n.id = ${version}.node_id and n.current_version_id = ${version}.id))`;
     const { rows } = await db.execute<{ id: string; node_id: string }>(sql`
@@ -6169,14 +6175,21 @@ export async function deleteExpiredTombstones(tombstoneDays: number, limit = 100
     });
 }
 
+/* Whether an earlier version was replaced by then, or, where nobody says when, at all. */
+const replacedBy = (version: SQL, upTo: string | undefined) =>
+    upTo === undefined ? sql`true` : sql`${version}.superseded_at <= ${upTo}::timestamptz`;
+
 /*
  * What a person could free without losing anything current: bytes held by
  * everything in the trash (trashed roots and all beneath them, with what
  * waits to be taken in there) and by earlier versions of files. Both count against quota until purged.
  * `superseded` leaves out those of files in the trash, which `trash` has. `removable` is what
- * discardSupersededVersions takes, those too.
+ * discardSupersededVersions takes, those too, and `removableUpTo` when the last of them was replaced, to the
+ * microsecond, null where there is none. That one and no clock: a save whose version isn't among them yet has read its
+ * time already. It did so with the drive's lock, though, which it had after all of these were there.
+ * `upTo`: of the earlier versions, only those replaced by then.
  */
-export async function getStorageBreakdown(workspaceId: string) {
+export async function getStorageBreakdown(workspaceId: string, upTo?: string) {
     const [row] = await db.transaction(async (tx) => {
         await tx.execute(NO_JIT);
         const { rows } = await tx.execute<{
@@ -6186,6 +6199,7 @@ export async function getStorageBreakdown(workspaceId: string) {
             superseded_versions: number;
             removable_bytes: string;
             removable_versions: number;
+            removable_up_to: string | null;
         }>(sql`
             with recursive trashed as (
                 select id from drive_nodes
@@ -6210,7 +6224,8 @@ export async function getStorageBreakdown(workspaceId: string) {
                   and l.node_id in (select id from trashed)
             ),
             removable as (
-                select v.id, v.node_id, v.object_id, v.node_id in (select id from trashed) as in_trash,
+                select v.id, v.node_id, v.object_id, v.superseded_at,
+                       v.node_id in (select id from trashed) as in_trash,
                        -- Freed by deleting them all: not what the present version was restored from.
                        case when exists (select 1 from file_versions p
                                          where p.id = n.current_version_id and p.object_id = v.object_id)
@@ -6220,7 +6235,7 @@ export async function getStorageBreakdown(workspaceId: string) {
                 join drive_objects o on o.id = v.object_id
                 where v.workspace_id = ${workspaceId}
                   and v.status = 'ready'
-                  and v.superseded_at is not null
+                  and v.superseded_at is not null and ${replacedBy(sql`v`, upTo)}
                   and n.current_version_id is distinct from v.id
                   and n.purged_at is null
             ),
@@ -6234,7 +6249,9 @@ export async function getStorageBreakdown(workspaceId: string) {
                     as superseded_bytes,
                 (select count(*) from removable where not in_trash)::int as superseded_versions,
                 (select coalesce(sum(bytes), 0) from removable_objects)::text as removable_bytes,
-                (select count(*) from removable)::int as removable_versions
+                (select count(*) from removable)::int as removable_versions,
+                (select to_char(max(superseded_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') from removable)
+                    as removable_up_to
         `);
         return rows;
     });
@@ -6245,6 +6262,7 @@ export async function getStorageBreakdown(workspaceId: string) {
         supersededVersions: row?.superseded_versions ?? 0,
         removableBytes: BigInt(row?.removable_bytes ?? '0'),
         removableVersions: row?.removable_versions ?? 0,
+        removableUpTo: row?.removable_up_to ?? null,
     };
 }
 
