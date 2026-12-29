@@ -245,9 +245,10 @@ export async function clearEarlierVersions(milliseconds: number) {
 
 /*
  * The emptied rows of versions that went `days` ago or longer, of files that keep more than one: there could be a
- * thousand more a month for one file. Its upload's row goes with it. Not one that anything still names or asks for:
- * an upload that isn't over or that somebody may ask about, the present version, a record a rotation dropped, what
- * waits for a manager's device, a report.
+ * thousand more a month for one file. Its upload's row goes with it, whose sender may ask no longer than for a file
+ * that was deleted for good (hadLanded): that one's row stays TOMBSTONE_DAYS too. Not one that anything else still
+ * names or asks for: an upload that isn't over, the present version, a record a rotation dropped, what waits for a
+ * manager's device, a report, or the only one that says that a link brought the file.
  */
 export async function removeEmptied(days: number, milliseconds: number, limit = 2_000) {
     const until = Date.now() + milliseconds;
@@ -257,10 +258,11 @@ export async function removeEmptied(days: number, milliseconds: number, limit = 
         const { rows } = await db.execute<{ id: string; at: string; free: boolean }>(sql`
             select v.id, v.purged_at::text as at, (
                 v.status = 'purged' and not v.key_id_waits
-                and exists (select 1 from drive_nodes n where n.id = v.node_id and n.purged_at is null)
+                and exists (select 1 from drive_nodes n where n.id = v.node_id and n.purged_at is null
+                            and (v.writer_link is null or n.created_link is not null))
                 and not exists (select 1 from drive_nodes n where n.current_version_id = v.id)
                 and not exists (select 1 from drive_uploads u where u.version_id = v.id
-                                and (u.status not in ('completed', 'aborted') or u.begun_by is not null))
+                                and u.status not in ('completed', 'aborted'))
                 and not exists (select 1 from drive_replaced_parts p
                                 where p.node_id = v.node_id and p.version_id = v.id)
                 and not exists (select 1 from drive_origin_drops d

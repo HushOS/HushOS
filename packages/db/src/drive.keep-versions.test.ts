@@ -37,7 +37,7 @@ import {
 import { account, driveOf, holdKey, type Account, type Item } from '../test/kept-device';
 import * as signed from '../test/signed';
 import { createAddLink } from './add-links';
-import { clearEarlierVersions } from './clear-versions';
+import { clearEarlierVersions, removeEmptied } from './clear-versions';
 import { db } from './client';
 import * as drive from './drive';
 import { MAX_EARLIER_VERSIONS } from './earlier-versions';
@@ -533,7 +533,8 @@ test('a key change is told to read again when a version it lists has gone since,
     expect((await send(async () => {})).status).toBe('ok');
 });
 
-test('a file taken in from a link names no key: saved over and after a key change its first version is there, opens, and is guarded', async () => {
+/* A file that somebody sent through a link, taken in by the link's maker. */
+async function takenIn() {
     const maker = await account();
     await holdOwnWorkspace(maker);
     const own = driveOf(maker.workspaceId, maker.userId);
@@ -582,6 +583,11 @@ test('a file taken in from a link names no key: saved over and after a key chang
     });
     expect(taken.status).toBe('ok');
     expect(await versionRow(first)).toMatchObject({ keyId: null, retained: true });
+    return { own, root, inbox, item, first, record, context };
+}
+
+test('a file taken in from a link names no key: saved over and after a key change its first version is there, opens, and is guarded', async () => {
+    const { own, root, inbox, item, first, record, context } = await takenIn();
     // Two days the file before anybody saves: a week's guard, though nobody made it theirs.
     await setVersion(first, { readyAt: ago('2 days') });
     await saveOver(own, item);
@@ -602,3 +608,30 @@ test('a file taken in from a link names no key: saved over and after a key chang
     const read = await readsPast(own, now, { id: first, context });
     expect(read).toMatchObject({ contentKey: record.contentKey, listed: true });
 });
+
+test.each([
+    ['says so itself', false],
+    ['was taken in before files said so', true],
+])(
+    'a file a link brought %s: with that version long deleted nobody’s device signs it as their own',
+    async (_, before) => {
+        const { own, root, inbox, item, first } = await takenIn();
+        const plain = await own.file(inbox);
+    await saveOver(own, item);
+        await drive.discardVersion(own.workspaceId, first, own.owner);
+        await setVersion(first, { purgedAt: ago('91 days') });
+        if (before)
+            await db
+                .update(driveNodes)
+                .set({ createdLink: null })
+                .where(eq(driveNodes.id, item.id));
+        expect(await removeEmptied(90, 60_000)).toBe(before ? 0 : 1);
+
+        const run = await change(own, inbox);
+        const above = await run.send(inbox, root);
+        // As a file of their own it does, and this one only as somebody else’s.
+        expect((await run.send(plain, above.now)).status).toBe('ok');
+        expect((await run.send(item, above.now)).status).toBe('unsupported');
+        expect((await run.send(item, above.now, { forms: { name: 'saved' } })).status).toBe('ok');
+    },
+);

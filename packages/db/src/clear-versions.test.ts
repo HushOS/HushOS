@@ -827,16 +827,19 @@ describe('the emptied rows of deleted versions', () => {
         expect(await removeEmptied(90, 60_000)).toBe(0);
     });
 
+    /* In a family its sender may ask of an upload that landed, for as long as of a file deleted for good. */
+    test('go after that time too where the upload says who began it', async () => {
+        const [old, recent] = [await emptied(91), await emptied(89)];
+        await db.update(driveUploads).set({ begunBy: owner.userId });
+        expect(await removeEmptied(90, 60_000)).toBe(1);
+        expect([await there(old), await there(recent)]).toEqual([false, true]);
+    });
+
     const stays: Record<string, (id: string) => Promise<unknown>> = {
         'an upload that isn’t over': (id) =>
             db.execute(sql`update drive_uploads set status = 'completing', completing_at = now(),
                                object_id = (select object_id from file_versions v where v.status = 'ready' limit 1)
                            where version_id = ${id}`),
-        'an upload whose sender may ask what became of it': (id) =>
-            db
-                .update(driveUploads)
-                .set({ begunBy: owner.userId })
-                .where(eq(driveUploads.versionId, id)),
         'a record that waits for a manager’s device': (id) =>
             db.insert(driveReplacedParts).values({
                 workspaceId: own.workspaceId,

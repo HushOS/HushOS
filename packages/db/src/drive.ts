@@ -1256,15 +1256,22 @@ async function versionVouchedFor(tx: Tx, versionId: string) {
     );
 }
 /*
- * Which of these a link brought. Any version of theirs says so, since only taking in sets it and
- * always on a new item; those rows are an index of their own, empty where nobody makes such links.
+ * Which of these a link brought: the item says so itself. One taken in before items did (`created_link`) has only
+ * its versions to say it, of which the one that came by the link stays for that when it is emptied (removeEmptied).
  */
 export async function broughtByLink(tx: Pick<Tx, 'select'>, nodeIds: string[]) {
     const rows = await tx
-        .select({ nodeId: fileVersions.nodeId })
-        .from(fileVersions)
-        .where(and(isNotNull(fileVersions.writerLink), inArray(fileVersions.nodeId, nodeIds)));
-    return new Set(rows.map(({ nodeId }) => nodeId));
+        .select({ id: driveNodes.id })
+        .from(driveNodes)
+        .where(
+            and(
+                inArray(driveNodes.id, nodeIds),
+                sql`(${driveNodes.createdLink} is not null or exists (
+                    select 1 from file_versions v
+                    where v.node_id = ${driveNodes.id} and v.writer_link is not null))`,
+            ),
+        );
+    return new Set(rows.map(({ id }) => id));
 }
 
 /* A node's name and its version's record as they are about to be stored, as both versions of a signature have them. */
