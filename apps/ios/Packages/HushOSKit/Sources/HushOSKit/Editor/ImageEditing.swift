@@ -677,7 +677,7 @@ public struct ImageSaveState: Equatable, Sendable {
         case .newFile:
             known = [:]
             apart = false
-        case .replaced(let purge): owesPurgeNotice = purge != nil && purge != .deleted
+        case .replaced(let purge): (self.purge, owesPurgeNotice) = (purge, purge != nil && purge != .deleted)
         }
         if let versionId { known[versionId] = ImageShown(operations: edit.operations, location: hasLocation && !edit.removeDetails) }
     }
@@ -687,6 +687,8 @@ public struct ImageSaveState: Equatable, Sendable {
      * editor never closes before they acknowledged it.
      */
     public private(set) var owesPurgeNotice = false
+    /* What became of the last Replace and delete's earlier versions: the notice's words, for an editor built again too. */
+    public private(set) var purge: HistoryPurge?
 
     public mutating func acknowledged() { owesPurgeNotice = false }
 

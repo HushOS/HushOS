@@ -456,7 +456,7 @@ struct StorageFullSheet: View {
     @State private var loss: WaitingLoss?
     @State private var tries = 0
     /* What each question is about, as it was pressed: what goes is held to that. */
-    @State private var emptying = DeletionAsk<(plan: EmptyTrashPlan, loss: WaitingLoss)>()
+    @State private var emptying = DeletionAsk<EmptyTrashAsk>()
     @State private var removing: EarlierVersions.Asked?
 
     private var waiting: [TransferRowModel] { rows.filter(\.noRoom) }
@@ -480,12 +480,12 @@ struct StorageFullSheet: View {
                 }
                 Section {
                     if trash > 0 {
-                        Button { if let loss { askToEmpty(loss) } } label: { option("trash", "Empty trash", busy == "trash" ? "Emptying…" : "Frees \(formatSpace(trash))") }
+                        Button { askToEmpty() } label: { option("trash", "Empty trash", busy == "trash" ? "Emptying…" : "Frees \(formatSpace(trash))") }
                             .disabled(busy != nil || loss == nil || loss == .failed)
                             .confirmationDialog(emptying.what.map { TrashWords.emptyTitle($0.plan, in: .mine) } ?? "", isPresented: $emptying.shown, titleVisibility: .visible, presenting: emptying.what) { _ in
                                 Button("Empty Trash", role: .destructive) { free(.trash) }
                             } message: { asked in
-                                Text([TrashWords.emptying(asked.plan, in: .mine), asked.loss.words(asked.plan.going.count == 1 ? "its link" : "their links")].compactMap(\.self).joined(separator: " "))
+                                Text([TrashWords.emptying(asked.plan, in: .mine), WaitingLoss.known(asked.waiting).words(asked.plan.going.count == 1 ? "its link" : "their links")].compactMap(\.self).joined(separator: " "))
                             }
                             .alpineRow()
                         if let loss, loss != .known(0) { WaitingLossLine(loss: loss, through: "links to what’s in the Trash") { tries += 1 }.alpineRow() }
@@ -546,15 +546,16 @@ struct StorageFullSheet: View {
         .contentShape(Rectangle())
     }
 
-    /* Its list may never have been read here: the question says what is in it now, as the Trash's own does, and where that can't be read that all of it goes. */
-    private func askToEmpty(_ loss: WaitingLoss) {
+    /* Both what is in it and what waits there are read for each question. Without the second nothing is asked, and its line offers another try. */
+    private func askToEmpty() {
         let token = emptying.begin(), session = store.sessionKey
         busy = "asking"
         Task {
-            let plan = await store.trashToEmpty()
+            let asked = await store.askToEmptyTrash()
             busy = nil
             guard session == store.sessionKey else { return }
-            if let plan { emptying.counted((plan, loss), token) }
+            loss = asked.map { .known($0.waiting) } ?? .failed
+            if let asked { emptying.counted(asked, token) }
         }
     }
 

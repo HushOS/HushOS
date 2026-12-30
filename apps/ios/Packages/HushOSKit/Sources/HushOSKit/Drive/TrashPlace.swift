@@ -265,6 +265,23 @@ public struct EmptyTrashPlan: Sendable {
     func unreadInside(_ ids: Set<String>) -> Int { unread.filter { !$0.above.isDisjoint(with: ids) }.count }
 }
 
+/*
+ * What Empty trash asks about where the Trash isn't on screen: its list and what waits there from links, both read for this question.
+ * `read` is nil where the list couldn't be read now, whatever an earlier read left: the question names no number then, as all of it
+ * goes. Without an answer on what waits there is no question, and nothing is deleted.
+ */
+public struct EmptyTrashAsk: Sendable {
+    public let plan: EmptyTrashPlan
+    public let waiting: Int
+
+    @MainActor public static func of(read: () async -> TrashList?, waiting: () async -> Int?, refused: (TrashRow) -> TrashRefused?) async -> EmptyTrashAsk? {
+        let list = await read() ?? TrashList()
+        // After the list: what waits in a folder that came meanwhile counts too.
+        guard let files = await waiting() else { return nil }
+        return EmptyTrashAsk(plan: EmptyTrashPlan(list, refused: refused), waiting: files)
+    }
+}
+
 // MARK: - Words
 
 /* The words that differ between the two, and those about what stays (the web's, with "this phone"; Android says the same). */

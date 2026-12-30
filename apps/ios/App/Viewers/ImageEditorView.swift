@@ -52,7 +52,6 @@ struct ImageEditorScreen: View {
     private var frozen: Bool { marking.list.frozen }
     /* "Saved. An earlier version couldn’t be deleted…" is up, and whether a close waits on its OK. */
     @State private var purgeNotice = false
-    @State private var purgeNoticeWords = ""
     @State private var closeAfterNotice = false
     /*
      * The session's saves: the edit as last opened or saved (anything else is a change), whether a location is left to ask
@@ -251,7 +250,7 @@ struct ImageEditorScreen: View {
             Text(EditorWords.leaveText(shown.name))
         }
         // Replace and delete saved, but an earlier version is still in the history: said until acknowledged.
-        .alert(purgeNoticeWords, isPresented: $purgeNotice) {
+        .alert(ImageEditing.saved(saveState.purge), isPresented: $purgeNotice) {
             Button(ImageWords.ok) {
                 saveState.acknowledged()
                 revision += 1
@@ -880,7 +879,6 @@ struct ImageEditorScreen: View {
             case .saved(let landed, let versionId):
                 landedVersion(landed, versionId: versionId, session: using, edit: edit, .replaced(purge))
                 status = ImageEditing.saved(purge)
-                purgeNoticeWords = ImageEditing.saved(purge)
                 // The upload is saved whatever the purge did; an earlier version left is said in an alert the person
                 // acknowledges, and the editor doesn't close before that.
                 if saveState.owesPurgeNotice { purgeNotice = true }

@@ -235,6 +235,25 @@ import Testing
      * Single rows that didn't open, in folders that did: one inside a folder that goes is deleted with it and one on its own
      * stays. Fails if the confirm or the result says any of it stays when the server deletes it, or calls the Trash empty.
      */
+    /*
+     * Empty trash asked from Not enough room. Fails if a list that couldn't be read now gives a number, if what waits from links is
+     * counted before the list is there, or if it is asked without that count.
+     */
+    @Test @MainActor func emptyingFromElsewhereAsksByWhatIsThereNow() async throws {
+        var steps: [String] = []
+        func ask(_ list: TrashList?, waiting: Int?) async -> EmptyTrashAsk? {
+            await EmptyTrashAsk.of(read: { steps.append("list"); return list }, waiting: { steps.append("waiting"); return waiting }, refused: { _ in nil })
+        }
+        let read = try #require(await ask(TrashList(rows: [row("a"), row("b")]), waiting: 3))
+        #expect(steps == ["list", "waiting"] && read.waiting == 3)
+        #expect(TrashWords.emptyTitle(read.plan, in: .mine) == "Delete all 2 items forever?")
+        let unread = try #require(await ask(nil, waiting: 0))
+        #expect(TrashWords.emptyTitle(unread.plan, in: .mine) == "Empty the Trash?")
+        #expect(TrashWords.emptying(unread.plan, in: .mine) == "Everything in the Trash is deleted for good. This can’t be undone.")
+        let uncounted = await ask(TrashList(rows: [row("a")]), waiting: nil)
+        #expect(uncounted?.waiting == nil)
+    }
+
     @Test func aRowThatDidntOpenGoesWithItsFolderOrStays() {
         let inside = UnreadTrash(id: "x", above: ["Trips", "top"]), alone = UnreadTrash(id: "y", above: ["top"])
         let list = TrashList(rows: [loose, trips], unread: [inside, alone])

@@ -1301,6 +1301,9 @@ extension ImageSaveState {
         #expect(state.close(saving) == .acknowledgePurge)
         state.acknowledged()
         #expect(state.close(saving) == .close)
+        // An editor built again has only this state. Fails if its notice then sends somebody to Versions who may not delete them there.
+        state.landed(saving, as: "theirs", .replaced(.notYours))
+        #expect(state.close(saving) == .acknowledgePurge && ImageEditing.saved(state.purge) == "Saved, but earlier versions are still there.")
         // A full purge owes nothing; unsaved changes still ask.
         state.landed(saving, as: "again", .replaced(.deleted))
         #expect(state.close(saving) == .close)
