@@ -1,4 +1,5 @@
 import { SIGNED_CONTENT_SUITE } from '../drive/content-v4';
+import type { HeldHalves } from '../drive/held-halves';
 import { namedVersion, readRecordSignature, rowWriter } from '../drive/record-signature';
 import { edHalf, isLonger, type ProofOf } from '../drive/row-verdict';
 import {
@@ -44,6 +45,7 @@ export async function groupKeptIntegrity(
     rekeyerId: string | null,
     named: { rekeyer: NamedPerson; origin: NamedPerson },
     proofOf: ProofOf,
+    halves?: HeldHalves,
 ): Promise<GroupRekeyedVerdict> {
     const [record, key, { origin: writer, rekeyer: by }] = structuredClone([
         given,
@@ -52,7 +54,7 @@ export async function groupKeptIntegrity(
     ] as const);
     const whose = { origin: writer, rekeyer: { ...by, trust: asRekeyer(by.trust) } };
     const known = { rekeyer: keysHeld(whose.rekeyer), origin: keysHeld(whose.origin) };
-    const { origin, rekeyer, bound } = await joined(record, key, rekeyerId, known, proofOf)
+    const { origin, rekeyer, bound } = await joined(record, key, rekeyerId, known, proofOf, halves)
         .catch((): OriginVerdicts => nothing('unchecked'))
         .finally(() => key?.fill(0));
     const said = async (
@@ -107,6 +109,7 @@ async function joined(
     rekeyerId: string | null,
     known: Known,
     proofOf: ProofOf,
+    halves?: HeldHalves,
 ): Promise<OriginVerdicts> {
     // A file in suite 4 says what its bytes are, and no row brings that yet.
     if (record.record === 'version' && record.statement.contentSuite >= SIGNED_CONTENT_SUITE)
@@ -146,6 +149,7 @@ async function joined(
             },
             nodeKey,
             { rekeyer: known.rekeyer?.signer ?? null, origin: pairsOf(signerId, known.origin) },
+            halves,
         );
         return held(verdicts, isKeyChange(signature) ? null : namedVersion(signature), null);
     }
@@ -203,6 +207,7 @@ async function joined(
             rekeyer: pairsOf(rekeyerId, known.rekeyer),
             origin: form ? pairsOf(signerId, known.origin) : inVersion1(),
         },
+        halves,
     );
     return held(verdicts, version, by.version);
 }

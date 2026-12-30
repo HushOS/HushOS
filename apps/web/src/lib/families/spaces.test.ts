@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import type * as driveClientModule from '@hushos/drive/client';
 import type { DriveNode } from '@hushos/drive/client';
+import { newWait } from '@hushos/drive/act-wait';
 import { RECORD_UNSURE } from '@hushos/drive/trust';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type * as contactsModule from '@/lib/trust/contacts';
@@ -230,6 +231,36 @@ test('what somebody wrote whose account is gone is checked by the keys the serve
     await given.options!.verify!(AREA, [theirs(longer)], true);
     expect(judged()).toMatchObject({ signs: true, writers: [kept] });
     expect(writers).toHaveBeenCalledTimes(1);
+});
+
+test('what a person does hands its judges the halves it was given, and waits for people as long as it may', async () => {
+    const GUEST = 'a0000000-0000-4000-8000-000000000008';
+    const checks = vi.mocked(authClient.rpc);
+    const halves = { batches: [], records: [] };
+    const theirs = { ...record, metadataSigner: GUEST, metadataSignature: 'A'.repeat(102) };
+    const writers = vi.spyOn(driveApi, 'writers').mockReturnValue(new Promise(() => {}));
+    const wait = { ...newWait(), left: 20 };
+    await given.options!.verify!(AREA, [theirs as never], true, { halves, wait });
+    expect(checks.mock.lastCall![1]).toMatchObject({ halves, signs: true });
+    // What goes on by the check has none made without an answer about somebody it is about, whom nobody here knows.
+    const by = (id: string, longer = true) => [
+        { kind: 'node' as const, id: record.id, people: [{ id, longer }] },
+    ];
+    const made = checks.mock.calls.length;
+    const whole = (records: ReturnType<typeof by>) =>
+        given.options!.verify!(AREA, [theirs as never], true, { halves, wait, whole: records });
+    await expect(whole(by(GUEST))).rejects.toThrow(RECORD_UNSURE);
+    expect(checks.mock.calls).toHaveLength(made);
+    await whole(by(GUEST, false));
+    await whole(by('somebody-else'));
+    const named = [{ kind: 'node' as const, id: 'other', people: [{ id: GUEST, longer: true }] }];
+    expect(await given.options!.rotationTrust!(true, named, wait)).toMatchObject({
+        unanswered: [GUEST],
+    });
+    expect(writers).toHaveBeenCalledTimes(1);
+    // A listing is given none.
+    await given.options!.verify!(AREA, [record as never]);
+    expect(checks.mock.lastCall![1]).not.toHaveProperty('halves');
 });
 
 test('a check for files waiting to go in opens the folder, which no page or index may have done', async () => {

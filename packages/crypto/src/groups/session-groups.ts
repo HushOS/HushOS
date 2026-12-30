@@ -60,6 +60,7 @@ import { requireAccepted } from '../trust/accepted';
 import type { DriveNodeEnvelopes, DriveOpenedNode } from '../session';
 import type { GuardEntry } from '../trust/first-seen';
 import type { SignerPin } from '../trust/writer-keys';
+import { createHeldHalves } from '../drive/held-halves';
 import { proofsIn, type ServedHalves } from '../drive/row-verdict';
 import { recordOfRow, type SignedRecord } from '../drive/signed-records';
 import {
@@ -391,6 +392,8 @@ export type GroupRotationTrust = {
     writers: GroupWriter[];
     /* The lattice halves of the records judged, as the server hands them out. */
     halves?: ServedHalves;
+    /* Whom those in version 2 name of whose keys no answer came, whether or not anybody here knows them. */
+    unanswered?: readonly string[];
 };
 
 /*
@@ -2156,6 +2159,8 @@ export function createGroupSession(host: GroupHost) {
     const devices = createDeviceLedgers();
     /* The session's succession verification cache (groupWriterTrust's `verified`). */
     const verified = new Map<string, boolean>();
+    /* The lattice halves that held in this session: a check still out as it ends adds to the one it began with. */
+    let heldHalves = createHeldHalves();
 
     const seedSlot = (groupId: string, version: number) => `${groupId}:${version}`;
 
@@ -2306,6 +2311,7 @@ export function createGroupSession(host: GroupHost) {
         refused.clear();
         opened.clear();
         verified.clear();
+        heldHalves = createHeldHalves();
         settingsPins = null;
         joinFamilies.clear();
         usedJoins.clear();
@@ -2373,6 +2379,7 @@ export function createGroupSession(host: GroupHost) {
             ),
             verified,
             proofOf: proofsIn(halves),
+            held: heldHalves,
             signs,
         });
     }

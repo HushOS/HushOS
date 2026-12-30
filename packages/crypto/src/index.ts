@@ -1,4 +1,5 @@
 export * from './protocol';
+export type { ServedWriter } from './trust/writer-keys';
 export { CryptoError, RefusedError, SavedAccessError } from './primitives/errors';
 export type { PhraseReading } from './account/recovery';
 export {

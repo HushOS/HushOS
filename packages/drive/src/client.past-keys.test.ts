@@ -1,6 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { createCryptoSession, type CryptoRequests, type CryptoResults } from '@hushos/crypto';
+import {
+    createCryptoSession,
+    type CryptoRequests,
+    type CryptoResults,
+    type DriveSigners,
+} from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { createIdentity } from '@hushos/crypto/identity';
 import { generateKey, openNodeKey, openVersion } from '../../crypto/src/drive/drive';
@@ -708,7 +713,9 @@ describe('versions of a file whose key has changed', () => {
         first: () => Promise<unknown> = async () => {},
         more: Partial<DriveApi> = {},
         /* The keys of the people who wrote here, asked for each check. */
-        signers = async () => ({ [editor.userId]: { current: editorsKey(), retired: [] } }),
+        signers: () => Promise<DriveSigners> = async () => ({
+            [editor.userId]: { current: editorsKey(), retired: [] },
+        }),
     ) {
         const { userId, workspaceId } = owner;
         const sent: string[] = [];
@@ -859,7 +866,21 @@ describe('versions of a file whose key has changed', () => {
             (await client.versions(await row())).find(({ id }) => id === past.id)!;
         expect(await shown()).toMatchObject({ integrity: 'unchecked', listed: 'listed' });
         await expect(client.restoreVersion(await row(), past.id)).rejects.toThrow(RECORD_UNSURE);
+        // Nor for somebody who doesn't know them, for whom the check would say so: its half isn't there.
+        const other = await listed(file.id, undefined, undefined, async () => ({}));
+        const theirRow = await other.row();
+        await expect(other.client.restoreVersion(theirRow, past.id)).rejects.toThrow(RECORD_UNSURE);
         expect(await rowOf(file.id)).toEqual(was);
+        // Nor is the look at that list made in a session that is over: only a missing half is a reason for it.
+        const halves = vi.fn(async () => {
+            left.client.close();
+            await left.client.open(owner.userId);
+            return { batches: [], records: [] };
+        });
+        const left = await listed(file.id, undefined, { signatureHalves: halves });
+        const leftRow = await left.row();
+        await expect(left.client.restoreVersion(leftRow, past.id)).rejects.toThrow('locked');
+        expect(halves).toHaveBeenCalledTimes(1);
         // Another record in its place than the key was closed with: that much is known, whoever wrote it.
         await signed();
         expect(await shown()).toMatchObject({ integrity: 'unchecked', listed: 'unlisted' });

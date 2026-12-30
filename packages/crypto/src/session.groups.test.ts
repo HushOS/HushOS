@@ -34,6 +34,7 @@ import {
     type SuccessionLink,
 } from './account/identity';
 import {
+    openIdentityV3,
     publicIdentityV3,
     replaceIdentityV3,
     upgradeToV3,
@@ -57,10 +58,13 @@ import {
     wrapNodeKey,
     wrapPreviousRootKey,
 } from './drive/drive';
+import { halfId } from './drive/half-id';
 import { packRecordSignature } from './drive/record-signature';
+import { recordStatement } from './drive/signed-records';
 import { historyKeyId, openHistoryEntry, sealHistoryEntry, signHistoryList } from './drive/history';
 import { digestOf, lineOf } from './drive/ring';
 import { decode, encode } from './primitives/keys';
+import { signBatch } from './primitives/signature-batch';
 import { takeoverRoster } from './groups/policies';
 import { keyCommitment, type GroupPin } from './trust/pins';
 import {
@@ -3843,6 +3847,70 @@ describe('group verdicts', () => {
         // Forms that came after this app blame nobody: of the signature, or of the file alone.
         expect(await verify(later, ALICE)).toEqual(['newer-app', 'newer-app']);
         expect(await verify(row, ALICE, 4)).toEqual(['bad-signature', 'newer-app']);
+    });
+
+    test('a member’s record in version 2 needs its half once, until a lock', async () => {
+        const f = await family();
+        const { alice, bob, ws, groupId } = f;
+        const { signed } = await bobsFolder(f);
+        const { identity, link } = await upgradeToV3(
+            bob.root,
+            BOB,
+            bob.identity as IdentityEnvelopeV2,
+        );
+        const keys = await openIdentityV3(bob.root, BOB, identity);
+        const by = { kind: 'account' as const, userId: BOB, keyVersion: identity.keyVersion };
+        const { id: nodeId, kind, metadataVersion, metadataEnvelope } = signed;
+        const statement = { workspaceId: ws, nodeId, kind, metadataVersion };
+        const message = await recordStatement(
+            { record: 'metadata', statement, envelope: decode(metadataEnvelope) },
+            { form: 'written', writer: by },
+        );
+        const metadataSignature = encode(
+            packRecordSignature({
+                form: 'written',
+                writer: 'account',
+                version: by.keyVersion,
+                linkId: null,
+                originVersion: null,
+                held: false,
+                signature: await signStatement(message, keys.signingKey),
+            }),
+        );
+        const { signature, places } = await signBatch([message], by, keys.mlDsaSecretKey);
+        const [{ count, index, path }] = places as [(typeof places)[number]];
+        const halves = {
+            batches: [{ count, signature: encode(signature) }],
+            records: [{ id: halfId(metadataSignature)!, batch: 0, index, path: encode(path) }],
+        };
+        const links = [{ kind: 'upgrade' as const, ...link }];
+        const said = async (given?: typeof halves) => {
+            const { nodes } = await alice.call('groupVerify', {
+                groupId,
+                workspaceId: ws,
+                writers: [writer({ links }, publicIdentityV3(identity))],
+                nodes: [{ ...signed, metadataSignature }],
+                ...(given ? { halves: given } : {}),
+            });
+            return nodes[0]!.metadata;
+        };
+        expect(await said()).toBe('unchecked');
+        expect(await said(halves)).toBe('verified');
+        expect(await said()).toBe('verified');
+        alice.session.reset();
+        await alice.restore();
+        await alice.call('identityOpen', { userId: ALICE, identity: alice.identity });
+        await f.sync(alice, f.marks.alice);
+        await alice.call('groupOpenArea', {
+            groupId,
+            workspaceId: ws,
+            idSeed: f.area.idSeed,
+            servedVersion: 1,
+            grant: null,
+            selfGrant: f.area.selfGrant,
+        });
+        expect(await said()).toBe('unchecked');
+        expect(await said(halves)).toBe('verified');
     });
 
     test('a first-seen pin, which the web passes as the family’s word: other keys in the entry are a key conflict, the same keys the family’s word', async () => {
