@@ -1,0 +1,27 @@
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_df8a030b02942d 394
+apps/ios/App/Sharing/Sharing.swift
+  s_4677cab5ae2f49::t_cf9e5f30f49098 67,360-361,443-444
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ImageClean.swift
+  s_4677cab5ae2f49::t_f748a0dba34c44 421-422,428-435,438-439,502
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Versions.swift
+  s_4677cab5ae2f49::t_13efa9b4b440bc 198-199
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ImageCleanTests.swift
+  s_4677cab5ae2f49::t_807ab45548df08 33-35,102-104,108,596-613
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9ec4f9164a9b33ed3cc5286916b7568c9465279c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
