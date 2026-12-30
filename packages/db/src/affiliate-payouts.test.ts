@@ -1,7 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { closeDatabase, createTestAccount, lockObserver, resetDatabase } from '../test/helpers';
+import {
+    behindRow,
+    closeDatabase,
+    createTestAccount,
+    lockObserver,
+    resetDatabase,
+} from '../test/helpers';
+import { noteDisputes, noteRefunds } from './affiliate-refunds';
+import { readingStamp } from './billing';
 import { db } from './client';
 import * as growth from './growth';
 import { affiliateChanges, affiliateEarnings, affiliates } from './schema';
@@ -148,7 +156,7 @@ describe('mark as paid', () => {
         await sold(nia.id, 31 * DAY);
         const { orderId } = await sold(nia.id, 32 * DAY);
         const page = await shown(nia.id, { usd: 4000 });
-        expect(await growth.withdrawEarning(orderId)).toBe('withdrawn');
+        await growth.withdrawEarning(orderId);
         await expect(growth.markEarningsPaid(nia.id, page, operator)).rejects.toEqual(changed);
         expect(await earnings(nia.id)).toMatchObject({ usd: { ready: 2000, paid: 0 } });
     });
@@ -238,6 +246,145 @@ describe('mark as paid', () => {
     });
 });
 
+/* What went back of this order in all, by now. */
+const refund = async (orderId: string, amount: number, currency = 'usd') =>
+    noteRefunds(new Map([[orderId, { [currency]: amount }]]), await readingStamp());
+const pay = async (id: string, ready: Record<string, number>) =>
+    growth.markEarningsPaid(id, await shown(id, ready), operator);
+const lastChange = async () =>
+    (await growth.listAffiliateChanges({ offset: 0, limit: 1 })).changes[0]!;
+
+describe('a refund after the payout', () => {
+    test('waits below zero for the next payout, comes off it once, and is paid again if it fails', async () => {
+        const nia = await affiliate();
+        const first = await sold(nia.id, 40 * DAY);
+        await pay(nia.id, { usd: 2000 });
+        const { payoutId, paidAt } = (await db.select().from(affiliateEarnings))[0]!;
+        await refund(first.orderId, 10_000);
+        expect(await earnings(nia.id)).toEqual({
+            usd: { waiting: 0, nextReadyAt: null, ready: -2000, paid: 2000 },
+        });
+        expect(await growth.affiliateStats(nia.id)).toMatchObject({ orders: 0 });
+        // Nobody is asked for it.
+        for (const ready of [{}, { usd: -2000 }] as Record<string, number>[])
+            await expect(pay(nia.id, ready), JSON.stringify(ready)).rejects.toEqual(changed);
+        for (const ago of [33, 32]) await sold(nia.id, ago * DAY);
+        await sold(nia.id, 2 * DAY);
+        expect(await pay(nia.id, { usd: 2000 })).toMatchObject({ paid: { usd: 2000 } });
+        expect(await lastChange()).toMatchObject({
+            after: { paid: { usd: 2000 }, off: { usd: 2000 } },
+        });
+        // Paid out twice 20.00 in all, for the two orders that stay.
+        expect(await earnings(nia.id)).toMatchObject({
+            usd: { waiting: 2000, ready: 0, paid: 4000 },
+        });
+        const orderOf = async () =>
+            (await growth.listAffiliateOrders(nia.id, { offset: 0, limit: 9 })).orders.find(
+                ({ orderId }) => orderId === first.orderId,
+            );
+        expect(await orderOf()).toMatchObject({
+            amount: 0,
+            due: 0,
+            state: 'paid',
+            refunded: 'whole',
+            paidAt,
+            settledAt: expect.any(Date),
+            parts: [{ amount: 0 }],
+        });
+        const [row] = await db
+            .select()
+            .from(affiliateEarnings)
+            .where(eq(affiliateEarnings.orderId, first.orderId));
+        expect(row).toMatchObject({ payoutId, paidAt, paidAmount: 0 });
+        // The refund failed at the bank after all.
+        await refund(first.orderId, 0);
+        expect(await orderOf()).toMatchObject({ due: 2000, refunded: null });
+        await pay(nia.id, { usd: 2000 });
+        expect(await earnings(nia.id)).toMatchObject({ usd: { ready: 0, paid: 6000 } });
+    });
+
+    test('of part of an order leaves the rest, before the payout and after it', async () => {
+        const nia = await affiliate();
+        const { orderId } = await sold(nia.id, 31 * DAY);
+        await refund(orderId, 2500);
+        await pay(nia.id, { usd: 1500 });
+        expect(await lastChange()).toMatchObject({ after: { paid: { usd: 1500 } } });
+        await refund(orderId, 5000);
+        expect(await earnings(nia.id)).toMatchObject({ usd: { ready: -500, paid: 1500 } });
+    });
+
+    test('in one currency leaves what is ready in another, and waits for its own', async () => {
+        const nia = await affiliate();
+        const euros = await sold(nia.id, 40 * DAY, 'eur');
+        await pay(nia.id, { eur: 2000 });
+        await refund(euros.orderId, 10_000, 'eur');
+        await sold(nia.id, 31 * DAY);
+        await pay(nia.id, { usd: 2000 });
+        expect((await lastChange()).after).toEqual({ paid: { usd: 2000 } });
+        expect(await earnings(nia.id)).toMatchObject({
+            eur: { ready: -2000, paid: 2000 },
+            usd: { ready: 0, paid: 2000 },
+        });
+    });
+
+    test('that came since the page was read is refused, also where the sum stays the same', async () => {
+        const nia = await affiliate();
+        const [one, two] = [await sold(nia.id, 31 * DAY), await sold(nia.id, 32 * DAY)];
+        await refund(one.orderId, 5000);
+        const page = await shown(nia.id, { usd: 3000 });
+        await refund(one.orderId, 0);
+        await refund(two.orderId, 5000);
+        await expect(growth.markEarningsPaid(nia.id, page, operator)).rejects.toEqual(changed);
+        // And while the operator's request waits for another payout of the same rows.
+        const again = await shown(nia.id, { usd: 3000 });
+        await expect(
+            behindRow(
+                {
+                    text: 'select 1 from affiliate_earnings where order_id = $1 for update',
+                    values: [one.orderId],
+                },
+                () => growth.markEarningsPaid(nia.id, again, operator),
+                () => refund(two.orderId, 6000),
+            ),
+        ).rejects.toEqual(changed);
+        expect(await earnings(nia.id)).toMatchObject({ usd: { ready: 2800, paid: 0 } });
+    });
+
+    test('that fails after a payout makes the same sum due again, which an old page can’t mark', async () => {
+        const nia = await affiliate();
+        const { orderId } = await sold(nia.id, 31 * DAY);
+        await refund(orderId, 5000);
+        const page = await shown(nia.id, { usd: 1000 });
+        await growth.markEarningsPaid(nia.id, page, operator);
+        await refund(orderId, 0);
+        expect(await earnings(nia.id)).toMatchObject({ usd: { ready: 1000, paid: 1000 } });
+        await expect(growth.markEarningsPaid(nia.id, page, operator)).rejects.toEqual(changed);
+        // Nor after it went and came back once more, with the same sums paid out as then.
+        const second = await shown(nia.id, { usd: 1000 });
+        await growth.markEarningsPaid(nia.id, second, operator);
+        await refund(orderId, 5000);
+        await sold(nia.id, 31 * DAY);
+        await pay(nia.id, { usd: 1000 });
+        await refund(orderId, 0);
+        expect(await earnings(nia.id)).toMatchObject({ usd: { ready: 1000 } });
+        await expect(growth.markEarningsPaid(nia.id, second, operator)).rejects.toEqual(changed);
+    });
+
+    test('a disputed payment waits without a day, and is ready once the dispute is won', async () => {
+        const nia = await affiliate();
+        const { orderId } = await sold(nia.id, 31 * DAY);
+        const dispute = async (how: 'open' | null) =>
+            noteDisputes(new Map([[orderId, how]]), await readingStamp());
+        await dispute('open');
+        expect(await earnings(nia.id)).toEqual({
+            usd: { waiting: 2000, nextReadyAt: null, ready: 0, paid: 0 },
+        });
+        await expect(pay(nia.id, { usd: 2000 })).rejects.toEqual(changed);
+        await dispute(null);
+        await pay(nia.id, { usd: 2000 });
+    });
+});
+
 describe('what a removed one leaves', () => {
     test('is nothing only if they never sold, brought a sign-up, had somebody below or another discount', async () => {
         const plain = await affiliate('plain');
@@ -251,11 +398,10 @@ describe('what a removed one leaves', () => {
         await growth.attributeSignup({ userId: fan.userId, code: inviter.code });
         const below = await affiliate('below', above.id);
         await growth.moveAffiliate(below.id, null, operator);
-        // Their only order was refunded whole, and nothing of it is left but its id.
+        // Their only order was refunded whole.
         const refunded = await affiliate('refunded');
         const { orderId } = await sold(refunded.id, DAY);
-        expect(await growth.withdrawEarning(orderId)).toBe('withdrawn');
-        expect(await growth.withdrawEarning(orderId)).toBe('none');
+        await growth.withdrawEarning(orderId);
         // They had another discount before; who used that one, nobody can say.
         const another = await affiliate('another');
         await growth.updateAffiliate(another.id, { providerDiscountId: 'disc_newer' });

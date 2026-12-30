@@ -6,7 +6,8 @@
     "type": "module",
     "exports": {
         "./server": "./src/service.ts",
-        "./takeover": "./src/takeover.ts"
+        "./takeover": "./src/takeover.ts",
+        "./affiliates": "./src/affiliates.ts"
     },
     "scripts": {
         "typecheck": "tsc --noEmit",

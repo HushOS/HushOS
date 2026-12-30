@@ -39,6 +39,16 @@ export function formatSpace(bytes: string | number, locale = LOCALE) {
     return Number(bytes) >= GIB ? formatQuota(bytes, locale) : formatBytes(bytes);
 }
 
+type Stored = { usedBytes: string; filesBytes?: string };
+/*
+ * Files and the Trash, which is what a plan has to hold: earlier versions make room by themselves on one. Where the
+ * server doesn't keep them, that is all there is (`filesBytes`).
+ */
+export const filesIn = (storage: Stored) => BigInt(storage.filesBytes ?? storage.usedBytes);
+/* What takes room in this account's storage as it is: earlier versions too, unless the server says that they make room. */
+export const roomTaken = (storage: Stored & { versionsMakeRoom?: boolean }) =>
+    storage.versionsMakeRoom ? filesIn(storage) : BigInt(storage.usedBytes);
+
 /* Minor units and an ISO currency code, as Polar reports them; whole amounts drop the cents. */
 export function formatMoney(amount: number, currency: string, locale = LOCALE) {
     return new Intl.NumberFormat(locale, {

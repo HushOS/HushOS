@@ -38,7 +38,7 @@ import { toast } from '@/components/ui/toast';
 import { allBelow, chainAbove, moveWords, placesFor } from '@/lib/admin/affiliate-tree';
 import { affiliatesQueryOptions } from '@/lib/billing/growth';
 import { growthApi } from '@/lib/billing/growth-api';
-import { money, NOTHING, owed, readyAmounts } from '@/lib/billing/earnings';
+import { NOTHING, owed, ready as readyLine, readyAmounts } from '@/lib/billing/earnings';
 import { noAnswer } from '@/lib/platform/no-answer';
 
 /*
@@ -241,7 +241,7 @@ export function MarkAsPaid({
     /* As the page's own button, not a row's. */
     large?: boolean;
 }) {
-    const ready = money(affiliate.stats.earnings, 'ready');
+    const ready = readyLine(affiliate.stats.earnings);
     if (ready === NOTHING) return null;
     return (
         <Button
@@ -460,7 +460,7 @@ function PaidQuestion({
     asOf: string;
     onPaid: (shown: ShownReady, done: string) => void;
 }) {
-    const ready = money(affiliate.stats.earnings, 'ready');
+    const ready = readyLine(affiliate.stats.earnings);
     const facts = [
         { label: 'Account', value: affiliate.accountEmail ?? affiliate.pendingEmail },
         { label: 'Notes', value: affiliate.notes },

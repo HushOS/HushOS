@@ -1,6 +1,7 @@
+import type { StorageAllowance } from '@hushos/auth/api';
 import type { BillingSubscription, Catalogue, FamilyPlan, Plan } from '@hushos/billing/api';
 import { DEFAULT_CURRENCY, planStanding, planTierName } from '@hushos/billing/protocol';
-import { formatMoney, formatQuota } from '@/lib/platform/format';
+import { filesIn, formatBytes, formatMoney, formatQuota } from '@/lib/platform/format';
 
 export type Tier = {
     key: string;
@@ -318,4 +319,23 @@ export function pricingLede(family: readonly FamilyOffer[]) {
     return family.length
         ? `${same} A family plan covers up to ${max} people, with folders you share.`
         : `${same} Paid plans add space, and nothing else.`;
+}
+
+/*
+ * What another plan of their own means for what somebody stores, before they take it. Its space comes in place of
+ * the present plan's, beside whatever else the account was given. Files that don't fit stop uploads; earlier versions
+ * that don't, make room. Null where all of it fits, and where the server keeps one version of a file or hasn't said.
+ */
+export function planRoomWords(
+    storage: StorageAllowance | null | undefined,
+    live: Pick<Plan, 'quotaBytes'>,
+    next: Pick<Plan, 'quotaBytes'>,
+) {
+    if (!storage || storage.pool || storage.filesBytes === undefined) return null;
+    const space = BigInt(storage.quotaBytes) - BigInt(live.quotaBytes) + BigInt(next.quotaBytes);
+    if (filesIn(storage) > space)
+        return `Your files take ${formatBytes(storage.filesBytes)}. You can’t upload until you make room.`;
+    return storage.versionsMakeRoom && BigInt(storage.usedBytes) > space
+        ? 'Earlier versions make room when space is needed.'
+        : null;
 }

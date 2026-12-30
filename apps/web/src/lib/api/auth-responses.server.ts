@@ -40,6 +40,7 @@ export const storageResponse = t.Object({
             quotaBytes: t.String(),
             usedBytes: t.String(),
             filesBytes: t.Optional(t.String()),
+            versionsMakeRoom: t.Optional(t.Boolean()),
             reservedBytes: t.String(),
             availableBytes: t.String(),
             pool: t.Nullable(t.Object({ groupId: t.String(), name: t.String() })),

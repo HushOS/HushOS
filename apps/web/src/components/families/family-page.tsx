@@ -22,7 +22,10 @@ import {
     NoticeList,
     useFamilyNotices,
 } from '@/components/families/family-alerts';
+import { FamilyVersions } from '@/components/account/remove-versions';
+import { VersionTimeSetting } from '@/components/drive/version-time';
 import { FamilyPlan, FamilyStorage, useFamilyPlanGate } from '@/components/families/family-billing';
+import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import { CarriedShares, FamilySharing } from '@/components/families/family-sharing';
 import { KEY_CHANGE_POLL_MS } from '@/components/families/family-space';
 import { InviteDialog } from '@/components/families/invite-dialog';
@@ -189,14 +192,21 @@ export function FamilyPage({
     // new family folder: the pool is empty until it is paid.
     const plan = useFamilyPlanGate(userId, groupId);
     const billing = useQuery(familyBillingQueryOptions(userId, groupId));
+    const keptMore = useQuery(capabilitiesQueryOptions);
 
     const result = sync.data?.result;
     // Let in, but this device holds nothing of the family yet: the join screen joins it.
     if (result?.status === 'unchecked')
         return <Navigate to="/app/families/$groupId/join" params={{ groupId }} replace />;
     // Nothing for this person in Plan and storage (no plan, or none sold): People, where a plan is chosen.
-    const planTab = planTabShown(billing.data);
-    if (tab === 'plan' && billing.data && !planTab) return <Navigate to="/app/family" replace />;
+    // Its managers find there how long the folders' versions are kept, whatever is sold.
+    const keeps = manager && keptMore.data?.keepVersions === true;
+    const planTab =
+        planTabShown(billing.data) ||
+        (keeps && result?.status === 'accepted' && result.areas.length > 0);
+    const mayYet = manager && (keptMore.isPending || (keeps && sync.isPending));
+    if (tab === 'plan' && billing.data && !planTab && !mayYet)
+        return <Navigate to="/app/family" replace />;
 
     const names = firstNames(detail.data);
     const unchecked = sync.data?.fromPass === true;
@@ -332,7 +342,7 @@ export function FamilyPage({
                     </DropdownMenuContent>
                 </DropdownMenu>
             </PageHeader>
-            <Tabs family={family} tab={tab} plan={planTab} />
+            <Tabs family={family} tab={tab} plan={planTab} sold={billing.data?.enabled !== false} />
 
             {/* Spaced by what is in it, so it takes no room when nothing is. */}
             <div
@@ -515,7 +525,18 @@ export function FamilyPage({
  * Links, as Shared's and Trash's tabs are, so each opens in a new window and Back works. Four of
  * them are wider than a small phone: the row scrolls sideways, and the open one is brought into view.
  */
-function Tabs({ family, tab, plan }: { family: string; tab: FamilyTab; plan: boolean }) {
+function Tabs({
+    family,
+    tab,
+    plan,
+    sold,
+}: {
+    family: string;
+    tab: FamilyTab;
+    plan: boolean;
+    /* Whether this server sells plans at all. */
+    sold: boolean;
+}) {
     const row = useRef<HTMLDivElement>(null);
     useEffect(() => {
         const at = row.current;
@@ -549,7 +570,7 @@ function Tabs({ family, tab, plan }: { family: string; tab: FamilyTab; plan: boo
                             : 'border-transparent text-muted-foreground hover:text-foreground',
                     )}
                 >
-                    {at.label}
+                    {at.tab === 'plan' && !sold ? 'Storage' : at.label}
                 </Link>
             ))}
         </div>
@@ -695,8 +716,19 @@ export function FamilySharingTab() {
  * charge the bank holds) is said there and here, beside the rows it sends them to.
  */
 export function FamilyPlanTab() {
-    const { userId, groupId, family, summary } = useFamilyPage();
+    const { userId, groupId, family, summary, manager, sync } = useFamilyPage();
     const billing = useQuery(familyBillingQueryOptions(userId, groupId));
+    const { data: capabilities } = useQuery(capabilitiesQueryOptions);
+    const result = sync.data?.result;
+    // One time for all of them, and removed together: any folder answers for the others. Only as this page's own check
+    // found them (`fromPass`), like whatever else a manager changes here.
+    const folders =
+        manager &&
+        sync.data?.fromPass !== true &&
+        capabilities?.keepVersions &&
+        result?.status === 'accepted'
+            ? result.areas.map((area) => area.workspaceId)
+            : [];
     if (billing.isPending) return <SkeletonRows rows={3} />;
     if (!billing.data)
         return (
@@ -729,7 +761,14 @@ export function FamilyPlanTab() {
                 roles={summary.roles}
                 onCheckoutSeen={() => undefined}
             />
-            <FamilyStorage userId={userId} groupId={groupId} />
+            <FamilyStorage userId={userId} groupId={groupId}>
+                {folders[0] && (
+                    <>
+                        <FamilyVersions userId={userId} family={family} folders={folders} />
+                        <VersionTimeSetting workspaceId={folders[0]} />
+                    </>
+                )}
+            </FamilyStorage>
         </Sections>
     );
 }

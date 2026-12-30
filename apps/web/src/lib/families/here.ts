@@ -46,11 +46,10 @@ import { openedByItself } from '@/lib/platform/own-reload';
  * who was here at most ten minutes before, out of thirty days.
  */
 export const OPENING_HOLDS_MS = 10 * 60_000;
-/* A list asked for this shortly before an opening settles it: it isn't read again then (familiesQueryOptions). */
-const JUST_READ_MS = 15_000;
 /*
  * One up to this old is acted on if it names a take-over: the server knows whether that still runs, and ending
- * one that doesn't is nothing. One that names none says nothing of what began since, and settles nothing.
+ * one that doesn't is nothing. One that names none settles an opening only if it was asked for since: one
+ * could have begun after an earlier one.
  */
 const FRESH_MS = 5 * 60_000;
 /* The focus that comes with a tab brought back is the same opening, and the app reads the list for that. */
@@ -114,7 +113,7 @@ export function watchHere(queryClient: QueryClient, userId: string) {
         if (!list) return null;
         const families = takenOver(list.groups, userId).map((family) => family.id);
         const age = at - list.askedAt;
-        return age <= (families.length > 0 ? FRESH_MS : JUST_READ_MS) ? new Set(families) : null;
+        return age <= (families.length > 0 ? FRESH_MS : 0) ? new Set(families) : null;
     };
 
     async function once() {

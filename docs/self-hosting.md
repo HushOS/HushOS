@@ -111,6 +111,7 @@ The worker runs background jobs with [pg-boss](https://pgboss.io). pg-boss keeps
 | Two-step re-seal       | Every ten minutes                              | Moves authenticator secrets sealed under an older two-step key to the current one. See [Two-step sign-in](#two-step-sign-in)                                                                                                                                 |
 | Billing reconciliation | Daily                                          | Re-reads every billing customer from the provider, when billing is enabled. Queues the end of any pooled family member's personal plan still live or not yet refunded                                                                                        |
 | Affiliates' codes      | Every five minutes                             | Ends the codes of paused, removed and deleted affiliates at Polar, and brings those of resumed ones back, where that didn't go through at once. Only with billing on. See [Pausing and removing](#pausing-and-removing)                                      |
+| Refunds of orders      | Daily                                          | Reads every refund and dispute from Polar, for the commissions on their orders. Only with billing on. See [Refunded and disputed orders](#refunded-and-disputed-orders)                                                                                      |
 | Dissolved family plans | When queued                                    | Sets a dissolved family's plan that can still charge, or a renewing plan whose payer is no longer in the family, to end at its period's end, with no refund. See [Dissolved families](#dissolved-families)                                                   |
 | End personal plans     | When queued                                    | Ends a family member's own personal plan at Polar once their files draw from the family's pool, and refunds the unused days. See [Members who pay for a personal plan](#members-who-pay-for-a-personal-plan)                                                 |
 | Expire uploads         | Hourly                                         | Aborts uploads past their expiry. Finishes ones that stalled while completing when the store holds the object                                                                                                                                                |
@@ -836,8 +837,9 @@ Each affiliate gets:
 Commissions:
 
 - are recorded from Polar's `order.paid` webhook, once per order;
-- wait for 30 days from the moment the customer paid, by when the order can't be refunded any more. A commission recorded by a version older than 2.0.0 counts from when it was recorded;
+- wait for 30 days from the moment the customer paid. A commission recorded by a version older than 2.0.0 counts from when it was recorded;
 - are ready after that. Paying them is done outside HushOS. **Mark as paid** then marks exactly the earnings the page showed. If those changed meanwhile (a refund, or another operator's payout), nothing is marked and the page says so;
+- follow what goes back of their order. See [Refunded and disputed orders](#refunded-and-disputed-orders);
 - are kept as a payout with its amounts, the time and the operator, in `affiliate_changes`. There is no way to undo one in HushOS.
 
 An affiliate can be placed below another one, three levels deep. An order then pays everyone from the seller up out of the top one's commission, never more than that. The menu of each affiliate at `/app/admin/affiliates` has **Add below** and **Move**, and their page shows their orders and every change made to them. The discount of somebody added below is that of the one at the top unless another is given.
@@ -850,6 +852,21 @@ A creator whose HushOS account is linked sees their code and earnings on their o
 - Without one, it earns for the affiliate its customer signed up through.
 - Without that too, it earns for the affiliate whose code the customer used last before it, by when the orders were paid. HushOS keeps every order with an affiliate's discount for that, also one with nothing to pay (`affiliate_customers`, deleted with the customer's account). It gives them no discount at a later checkout.
 - Without billing, affiliates can still be enrolled and attributed, but no discount exists to apply.
+
+#### Refunded and disputed orders
+
+A commission is on what the customer paid and kept paid. When part of an order's net amount is refunded, the same part of everybody's commission on it goes. An order refunded whole, or whose dispute was lost, earns nothing.
+
+- **Not paid out yet**: the commission gets smaller, or goes. The day it is ready stays the same.
+- **Paid out already**: what was paid too much comes off that affiliate's next payout. Until then **Ready** is less by it. Below zero it waits for later commission, and there is no **Mark as paid**.
+- **The payment is disputed**: what isn't paid out waits until the dispute is decided. It also waits from the moment Polar refuses a refund by HushOS for a dispute.
+- **A refund that fails after all** gives back what it took.
+
+The affiliate's page says of each order what was refunded and what comes off. The amounts are by currency, and a refund in another currency than the order's takes nothing off; the worker logs those orders.
+
+HushOS learns of refunds from Polar's `order.refunded` and `refund.*` events, and once a day the worker reads every refund and every dispute (the **Refunds of orders** job). Disputes are read by that job only, so a new one shows up to a day later. The access token needs `refunds:read` and `disputes:read`. Without one of them, commissions don't follow what it is for, and the worker logs which is missing. Without `disputes:read`, a commission that waits for a dispute goes on waiting, however that ends; the first daily run after you grant it settles that. One reading takes up to 50,000 refunds and 50,000 disputes; if Polar lists more, the worker logs it and changes nothing.
+
+What Polar says is kept in `affiliate_order_refunds`, by order id.
 
 #### Pausing and removing
 
@@ -870,8 +887,9 @@ If an affiliate is deleted in the moment one of their orders is recorded, that o
 
 - The web server logs an error, `Commission not recorded: its affiliate was removed while the order was paid`.
 - The log names the order, discount, affiliate, code and currency, under `billing` in its console output (JSON in production).
-- `owed` lists each affiliate the order owes something, with the amount: the removed one, and any above them, by their commission when it was paid. It is empty if the order was paid after the removal.
+- `owed` lists each affiliate the order owes something, with the amount: the removed one, and any above them, by their commission when it was paid, less what was refunded by then. It is empty if the order was paid after the removal.
 - Pay those by hand. HushOS keeps the order as settled this way and records no commission for it later.
+- If that order is refunded whole later, an error says so once: `An order whose commission was to be paid by hand was refunded whole`. If a refund of it fails after that, HushOS doesn't log it: look at the order at Polar before paying anything. A refund of part of it isn't logged.
 
 ### Codes made at Polar
 
@@ -1100,7 +1118,7 @@ The hosted service sells storage plans through [Polar](https://polar.sh) as merc
 
 - always: `checkouts:write`, `customers:read`, `customers:write`, `customer_sessions:write`, `subscriptions:read`, `subscriptions:write`, `orders:read`, `products:read`;
 - with families on: `members:write`, `refunds:read` and `refunds:write`;
-- for affiliates: `discounts:read` and `discounts:write`;
+- for affiliates: `discounts:read`, `discounts:write`, `refunds:read` and `disputes:read`;
 - for `bun run polar:seed` runs that change products: `products:write`.
 
 The token needs no scopes beyond those.
@@ -1502,8 +1520,9 @@ The refund:
 
 Affiliate commission on an order refunded whole:
 
-- An unpaid commission is taken back. The order is kept (`affiliate_withdrawn_orders`), so a delivery arriving after never records it again.
-- One already paid out is marked (`affiliate_earnings.order_refunded_at`) and logged at error level once, for an operator to settle with the affiliate.
+- It earns nothing from then on, also while Polar doesn't list the refund yet. What was paid out of it comes off the affiliate's next payout. See [Refunded and disputed orders](#refunded-and-disputed-orders).
+- An order whose commission wasn't recorded yet is kept (`affiliate_withdrawn_orders`), so a delivery arriving after never records it.
+- If Polar refuses the refund because the payment is disputed, the dispute decides about the commission instead.
 
 ##### More than one plan
 
@@ -1582,7 +1601,10 @@ Subscribe the webhook endpoint to these events:
 - `customer.*`;
 - `subscription.*`;
 - `order.*`;
-- `refund.updated`. It tells HushOS at once when a refund it made fails after it succeeded. Without it, the daily reconcile finds it, up to a day later.
+- `refund.created`, for the commissions of affiliates;
+- `refund.updated`. It tells HushOS at once when a refund fails after it succeeded.
+
+Without the refund events, HushOS finds refunds in its daily runs, up to a day later.
 
 Set the endpoint's API version to `2026-10`, the version HushOS calls the API with.
 
@@ -1747,7 +1769,7 @@ Drive keeps file bytes in an S3-compatible bucket and the folder tree in Postgre
 Browsers upload to and download from the bucket directly, through presigned URLs. So:
 
 - the bucket's endpoint must be reachable from every browser, not only from the containers;
-- it needs a CORS rule allowing `PUT` and `GET` (with the `Range` header) from `APP_ORIGIN` and exposing `ETag`.
+- it needs a CORS rule allowing `PUT` and `GET` (with the `Range` header) from `APP_ORIGIN` and exposing `ETag`. Allow the headers `x-amz-checksum-sha256`, `x-amz-content-sha256` and `content-md5` as well, for [what is to come](#checking-uploads-at-the-store).
 
 ### The download service worker
 
@@ -1766,6 +1788,7 @@ Browsers upload to and download from the bucket directly, through presigned URLs
 | `STORAGE_BUCKET`                                                                                                                                                                         | One bucket per instance                                                                                                                                                                                               |
 | `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`                                                                                                                                     | Credentials scoped to that bucket                                                                                                                                                                                     |
 | `STORAGE_FORCE_PATH_STYLE`                                                                                                                                                               | `true` for Garage and most self-hosted stores, `false` for R2, B2 and S3                                                                                                                                              |
+| `STORAGE_PART_CHECK`                                                                                                                                                                     | Optional, `auto` by default. How the store checks what it is sent. See [Checking uploads at the store](#checking-uploads-at-the-store).                                                                               |
 | `DRIVE_MAX_FILE_BYTES`                                                                                                                                                                   | Per-file upload limit; default 32 GiB, at most just under 78 GiB                                                                                                                                                      |
 | `DRIVE_CLIENT_MINIMUMS`                                                                                                                                                                  | Optional. The oldest client version the Drive API still serves, per client name, as product versions. See [Client minimums](#client-minimums).                                                                        |
 | `DRIVE_PAST_KEYS_ENABLED`                                                                                                                                                                | Optional, off by default. Leave it off: not every app is ready for it, and it stays on once it was on. See [Earlier versions in a key change](#earlier-versions-in-a-key-change).                                     |
@@ -1804,6 +1827,28 @@ Without the settings nothing is copied any more, and new deletions only reach th
 update drive_object_deletions set done_at = now()
 where done_at is null and primary_deleted_at is not null;
 ```
+
+#### Checking uploads at the store
+
+An app sends a file in parts, straight to the store. For a file whose stored bytes are signed, it gives the server the hash of each part first, and the address it gets is good for a part with that hash alone: the hash is a header that is signed into the address, and a store that looks at it refuses any other bytes. A part that was damaged on its way is then sent again at once, instead of being found when somebody opens the file. The apps refuse such a file in any case.
+
+Nothing uploads this way yet, so this has no effect until a later version says so in its release notes. You can prepare the bucket's CORS rule before that.
+
+| `STORAGE_PART_CHECK` | The header that carries the hash                   |
+| -------------------- | -------------------------------------------------- |
+| `sha256-checksum`    | `x-amz-checksum-sha256`                            |
+| `sha256-payload`     | `x-amz-content-sha256`                             |
+| `md5`                | `content-md5`                                      |
+| `auto` (default)     | The first of these that the store is seen to check |
+| `off`                | None: the store takes whatever arrives             |
+
+- Stores differ in which header they look at, and some take one they never compare with the bytes. So the web server tries it when it starts, and once a day: it sends a few parts of 1 KB, right and wrong ones, to objects under `part-check/`, and deletes them again. What a stopped server leaves there, the worker deletes later.
+- The bundled Garage checks `sha256-checksum` and `md5`. Cloudflare R2 checks `sha256-payload` and `md5`. Other stores haven't been tried; `auto` finds out.
+- With a form set by hand, no other is used. If the store doesn't check it, the log says so as an error, and uploads go on without a check.
+- If the store checks none of them, uploads go on too, and the log says so at every start.
+- Until the store has answered once, such an upload is told to try again in a minute. After that, a store that can't be asked changes nothing. The log says each time why it gave no answer; if it never does, set a form by hand or `off`.
+- The bucket's CORS rule must allow the header, or uploads from the web fail; the log says so if it doesn't. The bundled Garage allows every header.
+- The web service's credentials need the same rights as for uploads, and no more.
 
 #### Client minimums
 
@@ -2815,17 +2860,23 @@ To roll back to the previous release:
 - `groups` and `drive_version_settings` are locked, reads included, and writes of `workspace_storage` wait, until the migration commits: milliseconds. It takes the three locks together or not at all and tries again for 30 seconds. Where something still reads or writes `groups`, requests that need that table wait behind each try, up to five seconds. Not had in time, the migration fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 
+#### A file sent through a link says what form it is in (`20261230160605_sent_file_box`)
+
+- Lets the sealed details of a file on its way in come with the end of its upload: `key_envelope` and `body` of `drive_sent_files` may be empty while a file is still being sent, and are emptied for those. The table is locked, reads included, for milliseconds. Nothing reads or writes it unless `DRIVE_ADD_LINKS_ENABLED=true`.
+- With that setting on, files sent before this and still waiting can't be opened after it: take them in first. One that is left shows in the folder as damaged, takes up its space, and can only be deleted. Pages for adding files that are open need a reload, and a file under way starts over. No release had the setting.
+- Rolling back can leave the schema, with `DRIVE_ADD_LINKS_ENABLED` unset: the previous release and this one can't open each other's sent files.
+
+#### Uploads in the new form of stored files (`20261230151224_upload_hashes`)
+
+- Adds the table `drive_upload_hashes` and the columns `part_check` and `hashed_parts` to `drive_uploads`, for uploads in the form that [the migration before it](#room-for-a-new-form-of-stored-files-20261230034905_content_suite_4) made room for. The server doesn't take them yet, so all of it stays empty.
+- No row is rewritten. `drive_uploads` alone is locked, reads included, while it is read once: 0.1 s with a million uploads, measured on a laptop. The migration waits at most five seconds for the lock (`lock_timeout`), and requests that need the table wait behind it. Not had by then, it fails with nothing applied. Run it again.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+
 #### Room for a new form of stored files (`20261230034905_content_suite_4`)
 
 - Lets the database hold files in a form whose writer signs the stored bytes as well. It adds the table `drive_object_hashes` and a column `content_root` to `drive_objects`, `drive_origin_drops` and `drive_report_items`. No app writes that form yet and the server takes no upload of it, so all of it stays empty.
 - No row is rewritten. `drive_objects`, `file_versions`, `drive_origin_drops` and `drive_report_items` are locked together, reads included, until the migration commits: 0.3 s with a million stored files and a million versions, measured on a laptop. It tries for the locks for 30 seconds. Where something still reads or writes `drive_objects`, requests that need that table wait behind each try, up to five seconds. An autovacuum of one of the four is ended and starts again later. Not had by then, it fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
-
-#### A file sent through a link says what form it is in (`20261230102110_sent_file_box`)
-
-- Lets the sealed details of a file on its way in come with the end of its upload: `key_envelope` and `body` of `drive_sent_files` may be empty while a file is still being sent, and are emptied for those. The table is locked, reads included, for milliseconds. Nothing reads or writes it unless `DRIVE_ADD_LINKS_ENABLED=true`.
-- With that setting on, files sent before this and still waiting can't be opened after it: take them in first. One that is left shows in the folder as damaged, takes up its space, and can only be deleted. Pages for adding files that are open need a reload, and a file under way starts over. No release had the setting.
-- Rolling back can leave the schema, with `DRIVE_ADD_LINKS_ENABLED` unset: the previous release and this one can't open each other's sent files.
 
 #### The email before older versions go (`20261230005249_versions_notices`)
 
@@ -3172,3 +3223,22 @@ SQL
 - From then on, an order without a discount earns for the affiliate whose code its customer used last, if they signed up through nobody. Orders recorded before stay as they are.
 - With a split-role setup, the default privileges cover the new table.
 - Containers of the previous release beside the new ones go on recording orders, but don't keep whose code was used. An order with nothing to pay that one of them handles leaves nothing to go by later, so replace them soon after the migration.
+
+#### Refunds of affiliates' orders release (`20261230081440_affiliate_refunds`)
+
+- Creates `affiliate_order_refunds` and adds two empty columns to `affiliate_earnings` (`paid_amount`, `settled_at`), with a check. Nothing is rewritten.
+- It takes `affiliate_earnings` whole until drizzle's transaction commits: milliseconds. It waits for it for up to 5 seconds, then fails and can be run again.
+- Before the upgrade, give the Polar access token `disputes:read`, and `refunds:read` if it hasn't got it, and subscribe the webhook endpoint to `refund.created`. See [Access token scopes](#access-token-scopes).
+- The worker reads every refund and dispute there ever was on its first start. Commissions on orders refunded before are corrected then: look at the affiliates' pages before the next payout. A commission that an earlier version logged as paid out on an order refunded whole, for you to settle, counts as settled (`order_refunded_at`): nothing more comes off for it.
+- With a split-role setup, the default privileges cover the new table.
+- **Mark as paid** in a container of the previous release marks commissions whole, whatever was refunded. What is too much comes off the next payout. Don't use it during the rollout.
+
+#### Affiliates' own page release (`20261230151302_affiliate_own_page`)
+
+- Creates two tables; both start empty, and nothing is rewritten.
+    - `affiliate_former_handles`: the slugs and codes affiliates have given up, as hashes without a key. Codes are public while they are in use, and no account is named.
+    - `affiliate_invitations`: the open invitations affiliates have sent, with the address each went to. A row goes when it is answered or taken back, and the cleanup job deletes one 14 days after it was sent.
+- It holds `users` and `affiliates` against writes, trying for up to 5 seconds, until drizzle's transaction commits: milliseconds.
+- With a split-role setup, the default privileges cover the new tables.
+- A code changed through a container of the previous release isn't kept there, but it is in the record of changes, which is asked too. Such a container doesn't know that an open invitation holds a code: if an operator gives it to somebody there, whoever was invited needs a new invitation.
+- Without `OPAQUE_SERVER_SETUP`, the limits on invitations, and that nobody is invited again by the same person for a year after saying no, start over when the server restarts, as every rate limit does.
