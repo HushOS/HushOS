@@ -116,6 +116,7 @@ import com.hushos.core.linkGrantee
 import com.hushos.app.data.families.eachStep
 import com.hushos.app.data.families.familyRecordHolds
 import com.hushos.app.data.families.noteFamilyShare
+import com.hushos.app.data.families.unansweredFamilyShare
 import com.hushos.app.data.families.requireMayShare
 import com.hushos.app.data.families.endGrant
 import com.hushos.app.data.families.FamilyWords
@@ -1281,7 +1282,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* Out of the ledger first (saved before the server hears of it), so no rotation ever seals it again. */
     /* False only for a family link whose removal from the family's list is still owed (END_UNLISTED). */
     fun revokeLink(link: LinkView, item: Opened): Boolean {
-        if (isFamilyWorkspace(item.node.workspaceId)) return endFamilyShare(item, linkGrantee(link.id.lowercase())) { api.revokeLink(link.id, item.node.workspaceId) }
+        if (isFamilyWorkspace(item.node.workspaceId)) return endFamilyShare(item, linkGrantee(link.id.lowercase()), link.record) { api.revokeLink(link.id, item.node.workspaceId) }
         refuseFamilyWrite(item.node.workspaceId)
         var held = false
         updateSettings { held = held || it.ledger.hasLink(link.id, item.id); it.removeLink(link.id) }
@@ -1324,7 +1325,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * A share or link ended in a family folder (endGrant), `grantee` as the row pressed names them. The item's new keys
      * come after (rekeyFamilyItem: docs/family-sharing-design.md 4, as built).
      */
-    private fun endFamilyShare(item: Opened, grantee: String, end: () -> Unit): Boolean = endGrant(item.node.workspaceId, item.id, grantee, end)
+    private fun endFamilyShare(item: Opened, grantee: String, record: com.hushos.core.SignedShareRecord?, end: () -> Unit): Boolean =
+        endGrant(item.node.workspaceId, item.id, grantee, record, end)
 
     /*
      * Changes a link's password (`password`: null keeps it, "" removes it) and or its
@@ -1653,9 +1655,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
         record?.let { body.put("record", it.json()) }
         val share = try {
             grant(item, body) { api.createShare(item.id, it, expectedVersionId, onSend) }
-        } catch (refused: ApiError) {
+        } catch (error: Exception) {
+            if (record != null && com.hushos.app.data.families.unanswered(error)) unansweredFamilyShare(item.node.workspaceId, item.id, contact.userId)
             // A family share's own refusals, in the person's words: someone in the family, or someone another member shared it with.
-            throw com.hushos.app.data.families.familyShareRefusal(refused) ?: refused
+            throw (error as? ApiError)?.let { com.hushos.app.data.families.familyShareRefusal(it) } ?: error
         }
         val made = ShareResult(share, grantee.trustChanged)
         if (record != null) {
@@ -1677,7 +1680,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* Out of the ledger first (saved before the revoke and the rotation after it), so no rotation seals to them again. */
     /* False only for a family share whose removal from the family's list is still owed (END_UNLISTED). */
     fun revokeShare(share: OwnedShare, item: Opened): Boolean {
-        if (isFamilyWorkspace(item.node.workspaceId)) return endFamilyShare(item, share.granteeId) { api.revokeShare(share.id, item.node.workspaceId) }
+        if (isFamilyWorkspace(item.node.workspaceId)) return endFamilyShare(item, share.granteeId, share.record) { api.revokeShare(share.id, item.node.workspaceId) }
         refuseFamilyWrite(item.node.workspaceId)
         var held = false
         updateSettings { held = held || it.ledger.hasShare(item.id, share.granteeId); it.removeShare(item.id, share.granteeId) }

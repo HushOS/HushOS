@@ -965,6 +965,10 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun rotateNodes(workspaceId: String, nodeId: String, nodes: JSONArray): List<Pair<String, String>> =
         write(workspaceId, "/nodes/$nodeId/rotation/nodes?$KNOWS_PAST_KEYS", JSONObject().put("workspaceId", workspaceId).put("nodes", nodes)).getJSONArray("results").objects().map { it.optString("id") to it.getString("status") }
 
+    /* An item's `shares` or `links` as served, for what goes by the answer whole or not at all. */
+    fun grantRows(nodeId: String, workspaceId: String, list: String): org.json.JSONArray =
+        get("/nodes/$nodeId/$list" + q("workspaceId" to workspaceId)).getJSONArray(list)
+
     fun shares(nodeId: String, workspaceId: String): List<OwnedShare> =
         get("/nodes/$nodeId/shares" + q("workspaceId" to workspaceId)).getJSONArray("shares").objects().map(OwnedShare::from)
 
