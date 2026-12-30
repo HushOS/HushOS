@@ -1,0 +1,43 @@
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_eb41248dd2d63c 488,491
+crates/hushos-core/fixtures/version-two-cases.json
+  s_4677cab5ae2f49::t_3b5897783ecf39 1537-1562,1807-1894
+crates/hushos-core/src/drive/past.rs
+  s_4677cab5ae2f49::t_e84eff9898b35d 24,745-756,762
+crates/hushos-core/src/drive/record_verdicts.rs
+  s_4677cab5ae2f49::t_5b8bbdeb825d92 202-203,214-215,233-246,248-254,267,269-276
+crates/hushos-core/src/drive/ring.rs
+  s_4677cab5ae2f49::t_bbe11ae486d783 921-932,939-948
+crates/hushos-core/src/drive/signature_halves.rs
+  s_4677cab5ae2f49::t_7a3bcc3b270184 13,174,177-178,193-210,221-223,226-228
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_162bcf0322b804 59,2376-2383,2385,2390-2394,2449,2456,2473,2475,5965-5971
+crates/hushos-core/src/groups/area_ledger/tests/replaced.rs
+  s_4677cab5ae2f49::t_c1022579da7c9d 344-347
+crates/hushos-core/src/groups/version_two_family_cases_tests.rs
+  s_4677cab5ae2f49::t_cb58588e0759e1 225-231,237,261,300
+crates/hushos-core/tests/version_two_cases.rs
+  s_4677cab5ae2f49::t_fa0a40d50a2d1b 215-216,224-272
+packages/crypto/scripts/version-two-cases.ts
+  s_4677cab5ae2f49::t_e722dc33f225b3 594-600,684-728,772
+packages/crypto/src/drive/signed-records.ts
+  s_4677cab5ae2f49::t_045bdffe9b5e7a 85-86
+packages/crypto/src/drive/version-two-cases.test.ts
+  s_4677cab5ae2f49::t_2d4323e6f468f3 45-70
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9d44fb7f0e6bccf01bcdf9efd714177c81284eb5",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
