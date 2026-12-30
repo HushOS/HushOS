@@ -16,6 +16,8 @@ class EarlierVersionsTest {
         /* The batch, by its number, that lands and loses its answer. */
         var losesAnswer = 0
         var failure: Exception = Unreachable()
+        /* Whether the figures can't be read again either. */
+        var silent = false
         /* What happens before the figures are read again. */
         var beforeFigures: () -> Unit = {}
 
@@ -34,7 +36,7 @@ class EarlierVersionsTest {
             return if (asked.size == losesAnswer) Result.failure(failure) else Result.success(EmptyTrashResult(minOf(going.size, limit), 0, if (tells) maxOf(going.size - limit, 0) else null))
         }
 
-        fun remove(stands: () -> Boolean = { true }) = runBlocking { EarlierVersions.remove(RemovalShown.of(figures(), 0, false)!!, stands, { batch(it) }, { beforeFigures(); figures() }) }
+        fun remove(stands: () -> Boolean = { true }) = runBlocking { EarlierVersions.remove(RemovalShown.of(figures(), 0, false)!!, stands, { batch(it) }, { beforeFigures(); if (silent) null else figures() }) }
     }
 
     /*
@@ -65,13 +67,15 @@ class EarlierVersionsTest {
 
     /*
      * The last batch lands without an answer, and somebody saves over a file before the figures are read: what is there then isn't
-     * what was asked about. Fails if that is said to have failed, with its size, or to be done. A refusal took nothing, and says so.
+     * what was asked about. Nor is anything known where the figures can't be read either. Fails if that is said to have failed, with
+     * its size, or to be done. A refusal took nothing, and says so.
      */
     @Test
     fun whatCameSinceIsNeverSaidToBeLeft() {
         val lost = Drive(1, 2, 3).apply { losesAnswer = 2; beforeFigures = { there.add(9) } }
         assertEquals(EarlierVersions.Removed.Unsure, lost.remove())
         assertEquals(2, lost.asked.size)
+        assertEquals(EarlierVersions.Removed.Unsure, Drive(1, 2, 3).apply { losesAnswer = 2; silent = true }.remove())
         val refused = Drive(1, 2, 3).apply { losesAnswer = 2; failure = ApiError(403, "No"); beforeFigures = { there.add(9) } }
         assertNull((refused.remove() as EarlierVersions.Removed.Left).bytes)
     }

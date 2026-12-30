@@ -66,7 +66,7 @@ object EarlierVersions {
         data object All : Removed
         /* Some are still there. `bytes`: how much, once part of it went; null where that isn't known. `why`: null where the server just took no more. */
         data class Left(val bytes: Long?, val why: Throwable?) : Removed
-        /* No answer to the last of it, and what is there now may all have been replaced since the question: nobody can tell. */
+        /* No answer to the last of it, and what is there now can't be read or may all have been replaced since the question: nobody can tell. */
         data object Unsure : Removed
         /* The session it began in is over: nothing more was sent, and nobody is told. */
         data object Over : Removed
@@ -94,11 +94,11 @@ object EarlierVersions {
         val now = figures()
         if (!stands()) return Removed.Over
         if (now?.removable?.any == false) return Removed.All
-        val newer = now != null && later(now.removableUpTo, shown.upTo)
+        val untold = now == null || later(now.removableUpTo, shown.upTo)
         // A refusal took nothing; anything else may have landed.
         val unanswered = why != null && why !is NotAuthenticated && (why as? ApiError)?.status !in 400..499
-        if (unanswered && newer) return Removed.Unsure
-        return Removed.Left(now?.removable?.bytes?.takeIf { gone > 0 && it > 0 && !newer }, why)
+        if (unanswered && untold) return Removed.Unsure
+        return Removed.Left(now?.removable?.bytes?.takeIf { gone > 0 && it > 0 && !untold }, why)
     }
 
     /* Whether some there now may have been replaced after `shown`; where either says no time, they may. */
