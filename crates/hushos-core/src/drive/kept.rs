@@ -1210,7 +1210,9 @@ impl KeptKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drive::drive::{version_context, version_reseal};
     use crate::primitives::bytes::{encode, random};
+    use crate::primitives::envelope::{open, seal};
     use crate::{metadata_seal, version_seal, CoreError};
 
     const WORKSPACE: &str = "11111111-1111-4111-8111-111111111111";
@@ -1330,6 +1332,34 @@ mod tests {
             };
             let envelope = node_wrap_checked(&child, under, &content).unwrap();
             assert_eq!(kept.open_node(child, envelope).unwrap(), content);
+        }
+    }
+
+    /* The key opens it, and it names chunks of a size only a later app knows: not a damaged file, and it says so. */
+    #[test]
+    fn a_later_app_s_record_under_a_kept_key_is_not_called_damaged() {
+        let Swapped { kept, right, swapped, .. } = swapped();
+        let version = VersionContext {
+            workspace_id: WORKSPACE.into(),
+            node_id: id(1),
+            version_id: id(8),
+            object_id: id(9),
+        };
+        let context = version_context(&version, 4).unwrap();
+        for under in [right, swapped] {
+            let content = ContentKey {
+                key: random(32).into(),
+                plaintext_size: 5,
+                thumbnail_bytes: 0,
+                thumbnail_hash: None,
+            };
+            let sealed = version_reseal(version.clone(), 4, under.clone(), content).unwrap();
+            let mut record = open(&under, &sealed, &context).unwrap();
+            // The chunk size stands last.
+            *record.last_mut().unwrap() ^= 1;
+            let later = seal(&under, &record, &context).unwrap();
+            let refused = kept.open_version(version.clone(), 1, 4, later, None);
+            assert!(matches!(refused, Err(CoreError::UnknownSuite(_))));
         }
     }
 
