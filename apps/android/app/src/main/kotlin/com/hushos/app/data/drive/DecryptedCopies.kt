@@ -1,6 +1,7 @@
 package com.hushos.app.data.drive
 
 import com.hushos.app.data.families.FamilyRecords
+import com.hushos.app.data.transfers.FailedTransfers
 import com.hushos.app.data.transfers.WriteBacks
 import java.io.File
 
@@ -154,18 +155,55 @@ object FamilyCopies {
     /* A folder with an unsent edit, by the target beside it: the family it is in, and the account that made it. */
     data class Unsent(val workspaceId: String, val family: String, val account: String?)
 
-    /* Every one of them. `missed` is called for each folder or target the phone wouldn't read, which may be another. */
-    fun unsent(files: File, missed: () -> Unit = {}): Set<Unsent> {
+    /*
+     * `unread`: the folders with something the phone can't read, or that says nothing, and no failed save's row that says it instead;
+     * true where the disk may give it another time. Not `all`: there may be folders that weren't seen.
+     */
+    class Unsents(val named: Set<Unsent>, val unread: Map<String, Boolean>, val all: Boolean)
+
+    fun unsent(files: File): Unsents {
         val top = File(files, "${WriteBacks.EDITS}/family")
-        return top.walkTopDown().onFail { _, _ -> missed() }.filter { it.isFile && it.name.endsWith(".json") }.mapNotNullTo(HashSet()) { target ->
+        fun folderOf(at: File) = at.relativeTo(top).path.substringBefore('/').lowercase()
+        val named = HashSet<Unsent>()
+        val unread = HashMap<String, Boolean>()
+        var all = true
+        val rows = runCatching { FailedTransfers(File(files, FailedTransfers.FILE)).stored() }
+        for (row in rows.getOrDefault(emptyList())) {
+            val edit = row.file?.let(::File)?.takeIf { it.startsWith(top) && it.exists() } ?: continue
+            val stage = row.stage ?: continue
+            WriteBacks.decodeTarget(stage)?.family?.let { named.add(Unsent(folderOf(edit), it, WriteBacks.accountOf(stage))) }
+        }
+        top.walkTopDown().onFail { at, _ -> if (at == top) all = false else unread[folderOf(at)] = true }.filter { it.isFile && it.name.endsWith(".json") }.forEach { target ->
             val text = try { target.readText() } catch (_: java.io.IOException) {
                 // Sent or dismissed meanwhile, it is nothing missed.
-                if (!java.nio.file.Files.notExists(target.toPath())) missed()
-                return@mapNotNullTo null
+                if (!java.nio.file.Files.notExists(target.toPath())) unread[folderOf(target)] = true
+                return@forEach
             }
-            WriteBacks.decodeTarget(text)?.family?.let { Unsent(target.relativeTo(top).path.substringBefore('/').lowercase(), it, WriteBacks.accountOf(text)) }
+            val family = WriteBacks.decodeTarget(text)?.family
+            if (family != null) named.add(Unsent(folderOf(target), family, WriteBacks.accountOf(text))) else unread.merge(folderOf(target), rows.isFailure) { a, b -> a || b }
         }
+        return Unsents(named, unread, all)
     }
+
+    /*
+     * The unsent edits of a folder nothing left can say whose it is, looked at as a family ended: put aside under the folder's name,
+     * where nothing opens, offers or sends them, for as long as a draft is kept (`dropUnknown`). Whether they are.
+     */
+    fun setAside(files: File, workspaceId: String): Boolean {
+        val from = edits(files, workspaceId) ?: return true
+        val now = System.currentTimeMillis()
+        val to = File(files, "$UNKNOWN/${from.name}-$now")
+        to.parentFile?.mkdirs()
+        return from.renameTo(to) && to.setLastModified(now)
+    }
+
+    fun dropUnknown(files: File) {
+        val before = System.currentTimeMillis() - 30 * 86_400_000L
+        File(files, UNKNOWN).listFiles().orEmpty().filter { it.lastModified() < before }.forEach { it.deleteRecursively() }
+    }
+
+    /* Beside the edits, not among them: whatever goes over those never meets one. AccountStore lists it so it goes with the account. */
+    const val UNKNOWN = "edits-unknown"
 
     /* The unsent edits in these folders of a family that ended. Whether all of them went. */
     fun deleteEdits(files: File, workspaceIds: Collection<String>): Boolean = workspaceIds.mapNotNull { edits(files, it) }.map { it.deleteRecursively() }.all { it }

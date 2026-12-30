@@ -1436,7 +1436,7 @@ object TransferQueue {
         // Every delete below is made under the wipe's lock, only while the account it began for is still here: a sign-out
         // (and another sign-in) partway through stops it, so it never deletes what the next account has on disk.
         fun stillItsAccount(body: () -> Unit): Boolean = Reservations.whileAccount(generation) { body(); true } == true
-        if (startup && !stillItsAccount { runCatching { WriteBacks.dropStaged(context) } }) return
+        if (startup && !stillItsAccount { runCatching { WriteBacks.dropStaged(context); FamilyCopies.dropUnknown(context.filesDir) } }) return
         Reservations.whileAccount(generation) {
             // Numbers that can't be read rebuilt first, so nothing old is published again from what they bounded.
             File(context.filesDir, WriteBacks.NUMBERS).listFiles()?.filter { !it.name.endsWith(".incoming") }?.forEach { runCatching { WriteBacks.repair(context, it.name) } }

@@ -297,6 +297,7 @@ extension FamilySync {
                         }
                     }
                     await vault.familyGuardKept(debt)
+                    try await finishUnread(groupId, with: Array(chain.areaKeys().keys))
                     try records.put(userId: userId, groupId: groupId, FamilyRecords.Row(envelope: record, rosterVersion: chain.roster().rosterVersion,
                                                                                         areas: keptAreas(groupId, of: Array(chain.areaKeys().keys)),
                                                                                         areasProven: true))

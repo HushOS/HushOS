@@ -408,7 +408,10 @@ class FamilySyncTest {
         }
     }
 
-    /* Fails if a note of an unfinished end that can't be read just now counts as none: the family would open with what is unsaved still there. */
+    /*
+     * Fails if a note of an unfinished end that can't be read counts as none (the family would open with what is unsaved still there), or
+     * if it shuts a family that let them in again.
+     */
     @Test
     fun anUnfinishedEndThatCantBeReadIsNoAnswer() {
         family.storePin(family.pin(listOf(family.r1, family.r2)))
@@ -424,9 +427,6 @@ class FamilySyncTest {
         val next = family.phone(phone.folder)
         val note = phone.folder.walkTopDown().single { it.isFile && it.extension == "end" }
         assertTrue(note.setReadable(false))
-        assertTrue(next.sync.sync(family.summary) is FamilyState.Failed)
-        assertTrue(held(next))
-        assertTrue(note.setReadable(true))
         accepted(next)
         assertFalse(held(next))
         assertFalse(note.exists())
@@ -562,6 +562,50 @@ class FamilySyncTest {
         assertEquals(listOf(FamilyState.Wiped), next.sync.listReconciling().second.map { it.state })
         assertFalse(held(next))
         assertEquals(emptyList<String>(), next.sync.unsettled(emptyList()))
+    }
+
+    /*
+     * The family ends while the note of its folders, the one thing that still names them, can't be read (or nothing can be written
+     * either). Then the server's list leaves the family out for good, or they are let in again, the note readable by then or not. Fails
+     * if the end counts as finished, if it isn't asked about again, if the family opens with what is unsaved still there, or if a note
+     * nobody can read keeps it shut.
+     */
+    @Test
+    fun anEndThatCantReadEverythingIsFinishedLater() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        for (then in listOf("left out", "let in", "let in, still unreadable", "let in, was never written")) {
+            family.notMember = false
+            family.listed = true
+            val phone = family.phone()
+            accepted(phone)
+            keep(phone)
+            phone.sync.dropRecord(family.groupId)
+            phone.vault.close()
+            startAgain()
+            val next = family.phone(phone.folder)
+            fun notes() = phone.folder.listFiles()!!.filter { it.extension == "end" || it.extension == "areas" }
+            val areas = notes().single()
+            assertTrue(areas.setReadable(false))
+            if (then.endsWith("written")) assertTrue(phone.folder.setWritable(false))
+            family.listed = false
+            family.notMember = true
+            assertTrue(then, next.sync.listReconciling().second.single().state.let { it is FamilyState.Failed && it.removal })
+            assertTrue(then, held(next))
+            assertTrue(phone.folder.setWritable(true))
+            assertEquals(then, !then.endsWith("written"), notes().any { it.extension == "end" })
+            if (!then.endsWith("unreadable")) assertTrue(areas.setReadable(true))
+            if (then == "left out") {
+                assertEquals(listOf(FamilyState.Wiped), next.sync.listReconciling().second.map { it.state })
+            } else {
+                family.notMember = false
+                family.listed = true
+                accepted(next)
+            }
+            assertFalse(then, held(next))
+            assertEquals(then, emptyList<File>(), notes())
+            assertEquals(then, emptyList<String>(), if (then == "left out") next.sync.unsettled(emptyList()) else emptyList())
+            next.vault.close()
+        }
     }
 
     /* Somebody signs out once an end is finished and before the screens are told. Fails if whoever signs in next is told of it. */

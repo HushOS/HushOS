@@ -437,7 +437,7 @@ class FamilySync(
                 return FamilyState.Failed(FamilyWords.error(failed), removal = true)
             }
             // A closed vault's wipe lets go of nothing (it waits for this session's next look): not settled either.
-            if (records.read(userId, groupId) != null) return null
+            if (records.read(userId, groupId) != null || records.ending(userId, groupId)) return null
             names.remove(groupId)
             settledUnlisted.add(groupId.lowercase())
             FamilyState.Wiped
@@ -747,40 +747,74 @@ class FamilySync(
      * The family ended for this account: the server said it isn't in it (a wipe that couldn't finish included), or its member list
      * forked. The one place that acts on it, whoever found the end: what is unsaved in its folders goes (the text editor's, and what
      * other apps wrote and was never sent), in every folder the device record, a note or an edit itself names, then the screens are told which folders they were
-     * (FamilyEnds). First of all that goes: a stop anywhere later leaves the family's record, and the next check does the rest. False
-     * when something stayed, which is no finished end either: it is noted on the disk until then, or held by the process where the
-     * phone won't write that either, and the next check finishes it before it asks the server anything (`finishEnd`). Whoever signed
-     * in since is told nothing.
+     * (FamilyEnds). First of all that is changed, the end is noted, whatever is known of it yet: on the disk, or held by the process
+     * where the phone won't write that. While it is noted the family isn't accepted again, and a stop anywhere later leaves the note for
+     * the next check, which goes on before it asks the server anything (`finishEnd`). Only here is the note taken away: once all that
+     * was found is gone, and nothing that may name more was unreadable. Whoever signed in since is told nothing.
+     * `whole`: these are all the folders the family has, by a member list just checked, so no note has to be read for them.
      * A member list that is refused is no end: the core's refusal doesn't say whether it is forged, older, or in a form this version
      * can't read. Nor is a check that only failed for now.
      */
-    private fun end(groupId: String, workspaces: List<String>): Boolean {
+    private fun end(groupId: String, workspaces: List<String>, whole: Boolean = false): Ending {
         // Another session's phone now: what is unsaved, and the editors open, are none of this one's. Its own check finds the end.
-        if (vault.closed) return false
+        if (vault.closed) return Ending.Stayed
         step?.invoke("end")
         // With what an earlier one left, and never this account's own drive, whatever a member list names.
+        val earlier = runCatching { records.readEnd(userId, groupId) }
         val noted = runCatching { records.readAreas(userId, groupId) }
-        var workspaces = (workspaces + runCatching { records.readEnd(userId, groupId) }.getOrNull().orEmpty() + noted.getOrDefault(emptyList()))
-            .filter { !it.equals(vault.ownWorkspaceId, ignoreCase = true) }
-        val edits = vault.endFamilyEdits(groupId, workspaces) { found, all ->
+        var workspaces = (workspaces + earlier.getOrNull().orEmpty() + noted.getOrDefault(emptyList())).filter { !it.equals(vault.ownWorkspaceId, ignoreCase = true) }
+        // A note there that can't be read says that much, and may name more than is known now: it stays as it is.
+        fun writeNote() { if (earlier.isSuccess) records.putEnd(userId, groupId, workspaces.map { it.lowercase() }.distinct().sorted()) }
+        if (runCatching { writeNote() }.isFailure) return Ending.Stayed
+        val edits = vault.endFamilyEdits(groupId, workspaces, records.endedLongAgo(userId, groupId),
+            elsewhere = { !ownedBy(it, groupId) || records.namedElsewhere(userId, groupId, it) }) { found ->
             workspaces = found
-            // Noted before any of it goes: an edit's target is the last thing that names some folders.
-            if (found.isNotEmpty() || !all) runCatching { records.putEnd(userId, groupId, found) }
+            // Before any of it goes: an edit's target is the last thing that names some folders.
+            runCatching { writeNote() }
             step?.invoke("drafts")
         }
-        // Still noted, the next check would take what is unsaved by then.
-        val gone = vault.removeDrafts(DraftStore.of(vault.context), workspaces) && edits && noted.isSuccess && records.deleteEnd(userId, groupId)
+        val gone = vault.removeDrafts(DraftStore.of(vault.context), workspaces) && edits.gone
+        val ending = when {
+            !gone -> Ending.Stayed
+            !whole && !(earlier.isSuccess && noted.isSuccess && edits.looked) -> Ending.Unread
+            records.deleteEnd(userId, groupId) -> Ending.Over
+            else -> Ending.Stayed
+        }
         step?.invoke("told")
         // Locked meanwhile, too: with the note gone, nothing else tells the editor that waits to open again.
         val another = Shared.session(vault.context)?.let { it.token != vault.api.session.token } == true
         records.unlessOver({ another || vault.closed && !vault.locked }) { FamilyEnds.post(userId, workspaces) }
-        return gone
+        return ending
     }
 
-    /* An end found before whose deletion isn't finished is finished first, whatever the server says now: they may have been let in again. */
-    internal fun finishEnd(groupId: String) {
-        val left = records.readEnd(userId, groupId) ?: return
-        if (!end(groupId, left)) throw FamilyRecords.Unsaved()
+    /*
+     * What came of an end. `Unread`: all that was found is gone, but something that may name more of it can't be read. `Stayed`:
+     * something is still there. The note stays with both.
+     */
+    private enum class Ending { Over, Unread, Stayed }
+
+    /* The families whose end waits only for what can't be read. */
+    private val unread: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /*
+     * An end found before that isn't finished goes on first, whatever the server says now: they may have been let in again. One that
+     * is only `Unread` may be asked about, and is finished with the folders the answer names (`finishUnread`), before it is accepted.
+     */
+    internal fun finishEnd(groupId: String) = finishEnd(groupId, null)
+
+    /* As a member list that checked is about to be accepted: `folders` are the family's now, so nothing unreadable keeps it shut. */
+    internal fun finishUnread(groupId: String, folders: Collection<String>) {
+        if (groupId.lowercase() in unread) finishEnd(groupId, folders.filter { ownedBy(it, groupId) })
+    }
+
+    private fun finishEnd(groupId: String, folders: List<String>?) {
+        unread.remove(groupId.lowercase())
+        if (!records.ending(userId, groupId)) return
+        when (end(groupId, knownAreas(groupId) + folders.orEmpty(), whole = folders != null)) {
+            Ending.Over -> Unit
+            Ending.Unread -> unread.add(groupId.lowercase())
+            Ending.Stayed -> throw FamilyRecords.Unsaved()
+        }
     }
 
     /* Tests only: before each step of an end and of the wipe it begins, by its name; what is thrown here is HushOS stopped there. */
@@ -887,6 +921,7 @@ class FamilySync(
                         throw error
                     }
                     vault.familyGuardKept(debt)
+                    finishUnread(groupId, answer.chain.areaKeys().keys)
                     val key = vault.unlockAccount()
                     try {
                         records.put(userId, groupId, FamilyRecords.Row(answer.record, answer.chain.roster().rosterVersion, keptAreas(groupId, answer.chain.areaKeys().keys))) {
@@ -1079,7 +1114,7 @@ class FamilySync(
         vault.familyState.checkEnded(groupId, ok = false)
         val user = vault.api.session.userId
         val areas = everyArea(groupId)
-        if (!end(groupId, areas)) throw FamilyRecords.Unsaved()
+        if (end(groupId, areas) != Ending.Over) throw FamilyRecords.Unsaved()
         step?.invoke("note")
         val noted = if (vault.closed) null else KeptRemovals.note(vault.context, user, vault.ledgerGeneration, groupId, null, nameOf(groupId), tell = true, hold = true)
         // Nothing goes while the core keeps the family (its guard not stored): the note is taken back, and the next answer tries again.

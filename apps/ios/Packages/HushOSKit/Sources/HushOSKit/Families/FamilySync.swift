@@ -260,6 +260,8 @@ public actor FamilySync: FamilyJudge {
     private var groupsOf: [String: String] = [:]
     /* Families route 2 stopped listing that this session wiped on the server's not-member: not asked about again unless listed again. */
     private var settledUnlisted: Set<String> = []
+    /* The families whose end waits only for what can't be read (`finishEnd`). */
+    private var unread: Set<String> = []
     /* A 401 a sync met, until the app takes it (takeEnded). */
     var endedBy: (any Error)?
     /*
@@ -557,8 +559,8 @@ public actor FamilySync: FamilyJudge {
             let ended = try await exclusive(groupId) { () async throws -> Bool in
                 guard try await self.notMember(groupId) else { return false }
                 if await self.unlisted(listed).contains(groupId.lowercased()) {
-                    _ = await self.removedInTurn(groupId)
-                    await self.settle(groupId)
+                    // One that couldn't finish is asked about again.
+                    if case .wiped = await self.removedInTurn(groupId).state, await self.nothingLeft(groupId) { await self.forgetSession(groupId) }
                 }
                 return true
             }
@@ -666,8 +668,10 @@ public actor FamilySync: FamilyJudge {
         settledUnlisted.insert(groupId.lowercased())
     }
 
-    /* As above, once nothing of the family's record is left here. */
-    private func settle(_ groupId: String) { if records.read(userId: userId, groupId: groupId) == nil { forgetSession(groupId) } }
+    /* Whether its record and the note of its end are gone. */
+    private func nothingLeft(_ groupId: String) -> Bool {
+        records.read(userId: userId, groupId: groupId) == nil && !records.ending(userId: userId, groupId: groupId)
+    }
 
     /* Route 3 as the last sync read it: who is in the family, named by the server. */
     public func detail(_ groupId: String) -> GroupDetail? { details[groupId] }
@@ -1031,34 +1035,65 @@ public actor FamilySync: FamilyJudge {
     /*
      * The family ended for this account: the server said it isn't in it (a wipe that couldn't finish included), or its member list
      * forked. The one place that acts on it, whoever found the end: what is unsaved in its folders goes, those only the device record
-     * knows included, then the screens are told which folders they were (`FamilyEnds`). First of all that goes: a stop anywhere later
-     * leaves the family's record, and the next check does the rest. False when something stayed, which is no finished end either: it is
-     * noted on the disk until then, or held by the process where the phone won't write that either, and the next check finishes it
-     * before it asks the server anything (`finishEnd`). Whoever signed in since is told nothing.
+     * knows included, then the screens are told which folders they were (`FamilyEnds`). First of all that is changed, the end is noted,
+     * whatever is known of it yet: on the disk, or held by the process where the phone won't write that. While it is noted the family
+     * isn't accepted again, and a stop anywhere later leaves the note for the next check, which goes on before it asks the server
+     * anything (`finishEnd`). Only here is the note taken away: once all that was found is gone, and nothing that may name more was
+     * unreadable. Whoever signed in since is told nothing.
+     * `whole`: these are all the folders the family has, by a member list just checked, so no note has to be read for them.
      * A member list that is refused is no end: the core's refusal doesn't say whether it is forged, older, or in a form this version
      * can't read. Nor is a check that only failed for now.
      */
-    private func end(_ groupId: String, _ workspaces: [String]) async -> Bool {
+    private func end(_ groupId: String, _ workspaces: [String], whole: Bool = false) async -> Ending {
         // Another session's phone now: what is unsaved, and the editors open, are none of this one's. Its own check finds the end.
-        guard session.stands else { return false }
+        guard session.stands else { return .stayed }
         await step?("end")
         // With what an earlier one left, and the folders of a record that went before.
+        var earlier: [String]? = nil
+        var read = true
+        do { earlier = try records.end(userId: userId, groupId: groupId) } catch { read = false }
         let noted = try? records.areas(userId: userId, groupId: groupId)
-        let workspaces = Set(workspaces + ((try? records.end(userId: userId, groupId: groupId)) ?? []) + (noted ?? [])).sorted()
-        if !workspaces.isEmpty { records.noteEnd(userId: userId, groupId: groupId, workspaces) }
+        let workspaces = Set((workspaces + (earlier ?? []) + (noted ?? [])).map { $0.lowercased() }).sorted()
+        // A note there that can't be read says that much, and may name more than is known now: it stays as it is.
+        if read { records.noteEnd(userId: userId, groupId: groupId, workspaces) }
         await step?("drafts")
-        // Still noted, the next check would take what is unsaved by then.
-        let gone = await vault.removeDrafts(in: workspaces, store: drafts) && noted != nil && records.endFinished(userId: userId, groupId: groupId)
+        let gone = await vault.removeDrafts(in: workspaces, store: drafts)
+        let ending: Ending = if !gone { .stayed } else if !whole && !(read && noted != nil) { .unread }
+            else { records.endFinished(userId: userId, groupId: groupId) ? .over : .stayed }
         await step?("told")
         // Locked meanwhile, too: with the note gone, nothing else tells the editor that waits to open again.
         session.whileSignedIn { vault.familyEnds.post(workspaces, of: userId) }
-        return gone
+        return ending
     }
 
-    /* An end found before whose deletion isn't finished is finished first, whatever the server says now: they may have been let in again. */
-    func finishEnd(_ groupId: String) async throws {
-        guard let left = try records.end(userId: userId, groupId: groupId) else { return }
-        guard await end(groupId, left) else { throw FamilyRecords.RecordsError.busy }
+    /*
+     * What came of an end. `unread`: all that was found is gone, but something that may name more of it can't be read. `stayed`:
+     * something is still there. The note stays with both.
+     */
+    private enum Ending { case over, unread, stayed }
+
+    /*
+     * An end found before that isn't finished goes on first, whatever the server says now: they may have been let in again. One that
+     * is only `unread` may be asked about, and is finished with the folders the answer names (`finishUnread`), before it is accepted.
+     */
+    func finishEnd(_ groupId: String) async throws { try await finishEnd(groupId, with: nil) }
+
+    /* As a member list that checked is about to be accepted: `folders` are the family's now, so nothing unreadable keeps it shut. */
+    func finishUnread(_ groupId: String, with folders: [String]) async throws {
+        guard unread.contains(groupId.lowercased()) else { return }
+        var theirs: [String] = []
+        for folder in folders where await owned(folder, by: groupId) { theirs.append(folder) }
+        try await finishEnd(groupId, with: theirs)
+    }
+
+    private func finishEnd(_ groupId: String, with folders: [String]?) async throws {
+        unread.remove(groupId.lowercased())
+        guard records.ending(userId: userId, groupId: groupId) else { return }
+        switch await end(groupId, await knownAreas(groupId) + (folders ?? []), whole: folders != nil) {
+        case .over: break
+        case .unread: unread.insert(groupId.lowercased())
+        case .stayed: throw FamilyRecords.RecordsError.busy
+        }
     }
 
     /* Tests only: before each step of an end and of the wipe it begins, by its name. One that never returns is HushOS stopped there. */
@@ -1239,6 +1274,7 @@ public actor FamilySync: FamilyJudge {
                 // What it held and the folders proven this family's (opened under it before): a roster's word never names
                 // another's for cleanup, and nothing it held is let go of here.
                 let areas = keptAreas(groupId, of: Array(chain.areaKeys().keys))
+                try await finishUnread(groupId, with: Array(chain.areaKeys().keys))
                 let stands = try await vault.drafts(drafts, stand: asked, in: Array(chain.areaKeys().keys))
                 do {
                     try records.put(userId: userId, groupId: groupId, FamilyRecords.Row(envelope: record, rosterVersion: chain.roster().rosterVersion, areas: areas,
@@ -1524,7 +1560,7 @@ public actor FamilySync: FamilyJudge {
      */
     func wipe(_ groupId: String) async throws {
         let areas = await knownAreas(groupId)
-        guard await end(groupId, areas) else { throw FamilyRecords.RecordsError.busy }
+        guard await end(groupId, areas) == .over else { throw FamilyRecords.RecordsError.busy }
         await step?("note")
         // Noted on the disk before the core lets go, so a stop anywhere after it leaves nothing of it kept; without the note
         // the family isn't let go of yet. Another session's phone now: its kept files are none of this one's.

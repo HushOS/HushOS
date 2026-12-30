@@ -559,19 +559,29 @@ fun Vault.forgetFamilyCopies(ids: Collection<String>) {
 /*
  * What other apps wrote to the files of a family that ended and that was never sent, deleted: only FamilySync.end asks. First
  * `found` hears every folder it is in: `ids`, and those only an edit's own target still names, which goes with the edit. The
- * folders are let go of in the same hold of the copies lock, so no edit is made in them, or closed, in between. False when
- * something stayed or couldn't be looked at, or the session is over.
+ * folders are let go of in the same hold of the copies lock, so no edit is made in them, or closed, in between.
+ * What can't be read goes by its path in a folder of the family's. In any other folder it is left alone when that is somebody
+ * else's (another edit in it or `elsewhere` says so); where nothing says whose it is, it is put aside, never deleted: what says
+ * nothing at once, what the disk wouldn't give only once the end is noted for long (`old`), as it may give it the next time.
  */
-internal fun Vault.endFamilyEdits(groupId: String, ids: Collection<String>, found: (folders: List<String>, all: Boolean) -> Unit): Boolean = synchronized(familyCopiesLock) {
-    if (closed) return false
-    var all = true
-    val named = FamilyCopies.unsent(context.filesDir) { all = false }.filter { it.family.equals(groupId, ignoreCase = true) }.map { it.workspaceId }
-        .filter { !it.equals(ownWorkspaceId, ignoreCase = true) }
-    val folders = (ids + named).distinctBy { it.lowercase() }
-    found(folders, all)
+internal fun Vault.endFamilyEdits(groupId: String, ids: Collection<String>, old: Boolean, elsewhere: (String) -> Boolean, found: (folders: List<String>) -> Unit): EndedEdits = synchronized(familyCopiesLock) {
+    if (closed) return EndedEdits(gone = false, looked = false)
+    val unsent = FamilyCopies.unsent(context.filesDir)
+    val (named, others) = unsent.named.partition { it.family.equals(groupId, ignoreCase = true) }
+    val folders = (ids + named.map { it.workspaceId }).filter { !it.equals(ownWorkspaceId, ignoreCase = true) }.distinctBy { it.lowercase() }
+    found(folders)
     forgetFamilyCopies(folders)
-    FamilyCopies.deleteEdits(context.filesDir, folders) && all
+    val whose = (folders + others.map { it.workspaceId } + listOfNotNull(ownWorkspaceId)).map { it.lowercase() }.toSet()
+    var looked = unsent.all
+    for ((folder, maybeLater) in unsent.unread) {
+        if (folder in whose || elsewhere(folder)) continue
+        if (maybeLater && !old || !FamilyCopies.setAside(context.filesDir, folder)) looked = false
+    }
+    EndedEdits(FamilyCopies.deleteEdits(context.filesDir, folders), looked)
 }
+
+/* Whether all that was found went, and whether all there is could be looked at. False for both once the session is over. */
+internal class EndedEdits(val gone: Boolean, val looked: Boolean)
 
 /*
  * The allowlist sweep: every family copy folder (cache/opened/family/<workspace>) whose workspace isn't in `keep`, deleted,

@@ -891,7 +891,10 @@ extension OnFakeDrive {
             #expect(await held(next, ref) == 2)
         }
 
-        /* Fails if a note of an unfinished end that can't be read just now counts as none: the family would open with what is unsaved still there. */
+        /*
+         * Fails if a note of an unfinished end that can't be read counts as none (the family would open with what is unsaved still there),
+         * or if it shuts a family that let them in again.
+         */
         @Test func anUnfinishedEndThatCantBeReadIsNoAnswer() async throws {
             let family = try FamilyFixture()
             let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
@@ -904,9 +907,6 @@ extension OnFakeDrive {
             let files = try FileManager.default.contentsOfDirectory(at: phone.records.folder, includingPropertiesForKeys: nil)
             let note = try #require(files.first { $0.pathExtension == "end" }).path
             try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: note)
-            guard case .failed = await phone.sync.sync(family.summary) else { Issue.record("opened"); return }
-            #expect(await held(phone, ref) == 2)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: note)
             guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted again"); return }
             #expect(await held(phone, ref) == 0 && !FileManager.default.fileExists(atPath: note))
         }
@@ -1265,6 +1265,53 @@ extension OnFakeDrive {
             #expect(try await next.sync.listReconciling().removed == [family.groupId])
             #expect(await held(next, ref) == 0)
             #expect(await next.sync.unsettled([]).isEmpty)
+        }
+
+        enum Later: CaseIterable { case leftOut, save, letIn, stillUnreadable, neverWritten }
+
+        /*
+         * The family ends while the note of its folders, the one thing that still names them, can't be read (or nothing can be written
+         * either): found by a list, or by a save on its way in. Then the server's list leaves the family out for good, or they are let in
+         * again, the note readable by then or not. Fails if the end counts as finished, if it isn't asked about again, if the family opens
+         * with what is unsaved still there, or if a note nobody can read keeps it shut.
+         */
+        @Test(arguments: Later.allCases) func anEndThatCantReadEverythingIsFinishedLater(then: Later) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            try await keep(family, phone, ref)
+            try await phone.sync.dropUnreadableRecord(family.groupId)
+            let next = try await family.phone(server, records: phone.records, guards: phone.guards)
+            defer { next.done() }
+            let folder = phone.records.folder
+            func may(_ mode: Int, _ path: String) throws { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: path) }
+            func notes(_ kinds: String...) throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { name in kinds.contains { name.hasSuffix($0) } } }
+            let areas = folder.appendingPathComponent(try #require(notes(".areas").first)).path
+            try may(0, areas)
+            if then == .neverWritten { try may(0o500, folder.path) }
+            server.listed = false
+            server.notMember = true
+            if then == .save {
+                await #expect(throws: FamilyFailure.self) { try await next.sync.ensureOpen(family.groupId) }
+            } else {
+                #expect(try await next.sync.listReconciling().failed.keys.sorted() == [family.groupId])
+            }
+            try may(0o700, folder.path)
+            #expect(await held(next, ref) == 2)
+            #expect(try notes(".end").isEmpty == (then == .neverWritten))
+            if then != .stillUnreadable { try may(0o600, areas) }
+            if then == .leftOut || then == .save {
+                #expect(try await next.sync.listReconciling().removed == [family.groupId])
+                #expect(await next.sync.unsettled([]).isEmpty)
+            } else {
+                server.notMember = false
+                server.listed = true
+                guard case .accepted = await next.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            }
+            #expect(await held(next, ref) == 0)
+            #expect(try notes(".end", ".areas").isEmpty)
         }
 
         /*

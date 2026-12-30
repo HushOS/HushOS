@@ -1521,7 +1521,11 @@ final class BackgroundTransfers {
 
     /* The families something of this account's in the queue belongs to: a failed upload while it has its file, the others until they are done. */
     private var families: Set<String> {
-        Set(records.filter { runnable($0) && ($0.state == .failed ? canRetry($0) : $0.state != .done) }.compactMap { $0.family?.groupId })
+        let ours = records.filter { $0.family != nil && $0.state != .done }
+        guard !ours.isEmpty else { return [] }
+        // Asked once: it reads the keychain.
+        let signedIn = AccountOwner.signedIn
+        return Set(ours.filter { TransferOwnership.of($0.owner, signedIn: signedIn) == .run && ($0.state != .failed || canRetry($0)) }.compactMap { $0.family?.groupId })
     }
 
     /*

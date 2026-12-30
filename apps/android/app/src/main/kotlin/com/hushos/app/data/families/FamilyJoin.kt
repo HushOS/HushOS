@@ -228,6 +228,7 @@ private fun FamilySync.acceptJoin(groupId: String, first: ServedChain, matched: 
                         throw error
                     }
                     vault.familyGuardKept(debt)
+                    finishUnread(groupId, result.chain.areaKeys().keys)
                     records.put(userId, groupId, FamilyRecords.Row(result.record, result.chain.roster().rosterVersion, keptAreas(groupId, result.chain.areaKeys().keys)))
                 } catch (error: Exception) {
                     // A wipe the core refuses keeps its floor; the store's error is the answer.

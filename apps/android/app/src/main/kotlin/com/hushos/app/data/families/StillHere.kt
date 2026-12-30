@@ -15,7 +15,7 @@ import com.hushos.app.data.transfers.WriteBacks
  */
 internal object StillHere {
     fun families(context: Context, userId: String, records: FamilyRecords): Set<String> {
-        val saves = FamilyCopies.unsent(context.filesDir).filter { it.account == null || it.account.equals(userId, ignoreCase = true) }.map { it.family }
+        val saves = FamilyCopies.unsent(context.filesDir).named.filter { it.account == null || it.account.equals(userId, ignoreCase = true) }.map { it.family }
         val failed = FailedTransfers.of(context).all().filter { it.kind == TransferQueue.UPLOAD && it.family != null && !it.sourceGone() }.mapNotNull { it.family }
         return (records.known(userId) + Offline.families(context) + saves + WriteBacks.familiesOf(context) + failed)
             .map { it.lowercase() }.filterTo(HashSet(), FamilyRecords::valid)

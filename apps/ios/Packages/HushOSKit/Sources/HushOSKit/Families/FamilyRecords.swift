@@ -164,6 +164,11 @@ public struct FamilyRecords: Sendable {
         return try left.get()
     }
 
+    /* Whether an end is noted. So too where the phone can't say. */
+    func ending(userId: String, groupId: String) -> Bool {
+        do { return try end(userId: userId, groupId: groupId) != nil } catch { return true }
+    }
+
     /* `end`, under the locks its caller holds. */
     private func endLeft(_ userId: String, _ groupId: String) throws -> [String]? {
         guard let url = file(userId, groupId, "end") else { return nil }
@@ -225,14 +230,18 @@ public struct FamilyRecords: Sendable {
      */
     func noteAreas(userId: String, groupId: String, _ areas: [String]) throws {
         guard let url = file(userId, groupId, "areas") else { throw RecordsError.busy }
-        let all = Set(try self.areas(userId: userId, groupId: groupId) + areas.map { $0.lowercased() }).sorted()
-        guard !all.isEmpty else { return }
         Unbacked.folder(folder)
-        var written = false
+        var outcome: Result<Void, Error> = .failure(RecordsError.busy)
+        // Read and written in one hold of the lock: another process adds to it too.
         _ = whileOpen {
-            FileLock.withLock(lockPath, activity: activity) { written = (try? Data(all.joined(separator: " ").utf8).write(to: url, options: .atomic)) != nil }
+            FileLock.withLock(lockPath, activity: activity) {
+                outcome = Result {
+                    let all = Set(try self.areas(userId: userId, groupId: groupId) + areas.map { $0.lowercased() }).sorted()
+                    if !all.isEmpty { try Data(all.joined(separator: " ").utf8).write(to: url, options: .atomic) }
+                }
+            }
         }
-        guard written else { throw RecordsError.busy }
+        try outcome.get()
     }
 
     /* Throws where the phone can't say. */
@@ -242,7 +251,7 @@ public struct FamilyRecords: Sendable {
         return String(decoding: data, as: UTF8.self).split(separator: " ").map(String.init)
     }
 
-    /* The end is finished: nothing remembers it any more. False when a note of it is still there, or the phone can't say. */
+    /* The end is finished (only `FamilySync.end` says so): nothing remembers it any more. False when a note of it is still there, or the phone can't say. */
     func endFinished(userId: String, groupId: String) -> Bool {
         guard let url = file(userId, groupId, "end"), let areas = file(userId, groupId, "areas") else { return true }
         return whileOpen {

@@ -104,7 +104,9 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
     fun putEnd(userId: String, groupId: String, workspaces: Collection<String>) = synchronized(LOCK) {
         sameSession()
         val note = file(userId, groupId, "end") ?: throw Unsaved()
-        if (runCatching { write(note, workspaces.joinToString(" ")) }.isSuccess) LEFT.remove(note.absolutePath) else LEFT[note.absolutePath] = workspaces.toList()
+        val text = workspaces.joinToString(" ")
+        // One that says so already keeps its date: since when the end is noted (`endedLongAgo`).
+        if (runCatching { note.readText() == text }.getOrDefault(false) || runCatching { write(note, text) }.isSuccess) LEFT.remove(note.absolutePath) else LEFT[note.absolutePath] = workspaces.toList()
         Unit
     }
 
@@ -113,6 +115,16 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
      * a family from being accepted meanwhile). So too where the phone can't say.
      */
     fun ending(userId: String, groupId: String): Boolean = runCatching { readEnd(userId, groupId) != null }.getOrDefault(true)
+
+    /* Whether an end is noted for a day and more: what the disk wouldn't read in all that time is no passing trouble. */
+    fun endedLongAgo(userId: String, groupId: String): Boolean =
+        (file(userId, groupId, "end")?.lastModified() ?: 0L).let { it > 0L && it < System.currentTimeMillis() - 86_400_000L }
+
+    /* Whether something kept here names the folder as another family's than `groupId`. So too where the phone can't say. */
+    fun namedElsewhere(userId: String, groupId: String, workspaceId: String): Boolean = known(userId).any { other ->
+        !other.equals(groupId, ignoreCase = true) && runCatching { read(userId, other)?.areas.orEmpty() + readAreas(userId, other) + readEnd(userId, other).orEmpty() }
+            .fold({ named -> named.any { it.equals(workspaceId, ignoreCase = true) } }, { true })
+    }
 
     /*
      * The folders of a record that goes while the family doesn't (FamilySync.dropRecord), added to those noted before: a draft knows
@@ -134,7 +146,7 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
     /* `body` under the lock a sign-out takes, unless the account was wiped since this store was made, or `over` says its session ended. */
     internal fun unlessOver(over: () -> Boolean, body: () -> Unit): Unit = synchronized(LOCK) { if (GENERATION == generation && !over()) body() }
 
-    /* The end is finished: nothing remembers it any more. False when a note of it is still there, or the phone can't say. */
+    /* The end is finished (only FamilySync.end says so): nothing remembers it any more. False when a note of it is still there, or the phone can't say. */
     fun deleteEnd(userId: String, groupId: String): Boolean = synchronized(LOCK) {
         val note = file(userId, groupId, "end") ?: return true
         if (GENERATION != generation || !open()) return false

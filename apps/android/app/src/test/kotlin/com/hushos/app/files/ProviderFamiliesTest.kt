@@ -2336,11 +2336,12 @@ class ProviderFamiliesTest {
 
     /*
      * HushOS is stopped while it deletes what was never sent of a family no record names any more, the edits' own targets gone first;
-     * or it can't look at all of it. Fails unless the next start finishes the end.
+     * or it can't look at all of it, for a moment or for days. Fails unless the next start finishes the end; what could never be looked
+     * at is put aside then, not deleted.
      */
     @Test
     fun anEndOnlyTheEditsNameIsFinishedAfterAStop() {
-        for (way in listOf("stopped", "unreadable")) {
+        for (way in listOf("stopped", "unreadable", "unreadable for days")) {
             family.notMember = false
             val provider = provider()
             rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
@@ -2356,11 +2357,51 @@ class ProviderFamiliesTest {
             } else {
                 assertTrue(at.setReadable(false))
                 assertTrue(phone.sync.sync(family.summary).let { it is FamilyState.Failed && it.removal })
-                assertTrue(at.setReadable(true))
+                if (way == "unreadable") assertTrue(at.setReadable(true))
+                else File(app.noBackupFilesDir, FamilyRecords.FOLDER).listFiles()!!.single { it.extension == "end" }.setLastModified(System.currentTimeMillis() - 2 * 86_400_000L)
             }
-            assertEquals(way, 1, unsentEdits().size)
+            if (at.canRead()) assertEquals(way, 1, unsentEdits().size)
             assertEquals(way, FamilyState.Wiped, appsPhone().sync.sync(family.summary))
             assertEquals(way, emptyList<File>(), unsentEdits())
+            assertEquals(way, if (way == "unreadable for days") 1 else 0, aside().size)
+            aside().forEach { it.setReadable(true); it.deleteRecursively() }
+        }
+    }
+
+    private fun aside() = File(app.filesDir, FamilyCopies.UNKNOWN).listFiles().orEmpty().toList()
+
+    /*
+     * The family ends with its record gone, and what is written beside an edit says nothing. Fails unless the edit goes where its failed
+     * save's row says that it is this family's; stays where it is while another family's note names the folder; and where nothing says
+     * whose it is, is put aside for as long as a draft is kept, never deleted, offered or sent, and never in the way of the end.
+     */
+    @Test
+    fun anEditThatSaysNothingGoesByWhatElseNamesIt() {
+        for (says in listOf("its row", "another family", "nothing")) {
+            family.notMember = false
+            val provider = provider()
+            rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+            val row = refusedByTheDisk(provider, says)
+            val failed = com.hushos.app.data.transfers.FailedTransfers.of(app)
+            if (says != "its row") failed.forget(row.id)
+            unsentEdits().single().parentFile!!.listFiles()!!.single { it.name.endsWith(".json") }.writeText("{")
+            File(app.noBackupFilesDir, FamilyRecords.FOLDER).deleteRecursively()
+            val phone = appsPhone()
+            if (says == "another family") phone.records.noteAreas(Shared.session(app)!!.userId, UUID.randomUUID().toString(), listOf(family.workspaceId))
+            family.notMember = true
+            assertEquals(says, FamilyState.Wiped, phone.sync.sync(family.summary))
+            assertEquals(says, if (says == "another family") 1 else 0, unsentEdits().size)
+            assertEquals(says, if (says == "nothing") listOf("nothing") else emptyList(), aside().flatMap { it.walkTopDown() }.filter { it.isFile && !it.name.endsWith(".json") }.map { it.readText() })
+            family.notMember = false
+            assertTrue(says, appsPhone().sync.sync(family.summary) is FamilyState.Accepted)
+            failed.forgetWhere { true }
+            TransferQueue.reconcileEdits(app, startup = true)
+            assertEquals(says, emptyList<String>(), failed.all().map { it.name })
+            assertEquals(says, if (says == "nothing") 1 else 0, aside().size)
+            aside().forEach { it.setLastModified(System.currentTimeMillis() - 31 * 86_400_000L) }
+            TransferQueue.reconcileEdits(app, startup = true)
+            assertEquals(says, emptyList<File>(), aside())
+            FamilyCopies.edits(app.filesDir, family.workspaceId)!!.deleteRecursively()
         }
     }
 
