@@ -1,0 +1,19 @@
+apps/web/src/components/drive/file-list.tsx
+  s_01f69efdba56ca::t_7fbce3c000d074 724,727-731
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2b89c8a58febc081b100f3f48b23a90e023a4993",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
