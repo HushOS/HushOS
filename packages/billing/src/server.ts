@@ -721,14 +721,15 @@ export async function grantFamilyOrderRewards(
     },
     paidAt: Date | null = null,
 ) {
-    const recorded = order.metadata?.hushos_payer;
+    const said = order.metadata?.hushos_payer;
+    const recorded = typeof said === 'string' && USER_ID_PATTERN.test(said) ? said : null;
     const payer =
-        typeof recorded === 'string' && USER_ID_PATTERN.test(recorded)
-            ? recorded
-            : ((await billingRepository.getGroupCustomer(groupId))?.payerUserId ?? null);
+        recorded ?? (await billingRepository.getGroupCustomer(groupId))?.payerUserId ?? null;
     await recordAffiliateEarning(
         { ...order, customer: payer ? { external_id: payer } : null },
         paidAt,
+        // Only somebody known to have been at that checkout is remembered as the code's customer.
+        { remember: recorded !== null },
     );
     if (payer) await rewardPaidReferral(payer);
 }
@@ -746,8 +747,11 @@ async function rewardPaidReferral(userId: string) {
 
 /*
  * Commission for a paid order: to the affiliate whose discount the order used,
- * else the one the customer signed up through, and to whoever is above them.
- * Recorded once per order, as it stood at `paidAt`: when Polar says it was paid.
+ * else the one the customer signed up through, else the one whose code they
+ * used last before it, since a discount that has run out is on no later order;
+ * and to whoever is above them. Recorded once per order, as it stood at
+ * `paidAt`: when Polar says it was paid. An order with an affiliate's discount
+ * makes the customer theirs (`remember`), also where there was nothing to pay.
  */
 async function recordAffiliateEarning(
     order: {
@@ -758,13 +762,19 @@ async function recordAffiliateEarning(
         customer?: { external_id?: string | null } | null;
     },
     paidAt: Date | null = null,
+    { remember = true }: { remember?: boolean } = {},
 ) {
     const externalId = order.customer?.external_id ?? null;
     const userId = externalId && USER_ID_PATTERN.test(externalId) ? externalId : null;
+    const byDiscount = order.discount_id
+        ? await growthRepository.findAffiliateByDiscount(order.discount_id)
+        : null;
     const affiliate =
-        (order.discount_id
-            ? await growthRepository.findAffiliateByDiscount(order.discount_id)
-            : null) ?? (userId ? await growthRepository.findAffiliateForCustomer(userId) : null);
+        byDiscount ??
+        (userId
+            ? ((await growthRepository.findAffiliateForCustomer(userId)) ??
+              (await growthRepository.findAffiliateByLastCode(userId, paidAt)))
+            : null);
     if (!affiliate || typeof order.net_amount !== 'number' || !order.currency) return;
     await growthRepository.recordEarning(
         {
@@ -792,6 +802,13 @@ async function recordAffiliateEarning(
                 },
             }),
     );
+    if (remember && byDiscount && userId)
+        await growthRepository.rememberCustomer({
+            affiliateId: byDiscount.id,
+            userId,
+            orderId: order.id,
+            paidAt,
+        });
 }
 
 function rejectsEmail(error: unknown) {

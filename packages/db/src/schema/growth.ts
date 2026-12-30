@@ -272,6 +272,12 @@ export const affiliateEarnings = pgTable(
             .references(() => affiliates.id, { onDelete: 'cascade' }),
         orderId: text('order_id').notNull(),
         depth: integer().notNull().default(0),
+        /*
+         * Who sold the order: whose customer it was. Said on every part, since the seller's own is
+         * not there where their earning had ended. Null on a row from before it was kept: the seller
+         * is whoever has the order's part of depth 0.
+         */
+        sellerId: uuid('seller_id'),
         userId: uuid('user_id').references(() => users.id, { onDelete: 'set null' }),
         currency: text().notNull(),
         // Minor units, as the provider reports them.
@@ -303,6 +309,29 @@ export const affiliateEarnings = pgTable(
             sql`${table.depth} between 0 and 2 and ${table.commissionAmount} >= 0`,
         ),
     ],
+);
+
+/*
+ * Whose code a customer used last: one row an account, from the newest order that carried an
+ * affiliate's discount, one of nothing to pay too, which records no earning. The provider takes a
+ * discount that has run out off the subscription, and the renewals after that say nothing of it.
+ * Read only where neither the order's discount nor a sign-up names an affiliate. No attribution of
+ * a sign-up (`referrals`): it offers no discount at a later checkout. It goes with the account.
+ */
+export const affiliateCustomers = pgTable(
+    'affiliate_customers',
+    {
+        userId: uuid('user_id')
+            .primaryKey()
+            .references(() => users.id, { onDelete: 'cascade' }),
+        affiliateId: uuid('affiliate_id')
+            .notNull()
+            .references(() => affiliates.id, { onDelete: 'cascade' }),
+        // The order that says so, and when it was paid: the newest payment counts, not the last delivery.
+        orderId: text('order_id').notNull(),
+        orderPaidAt: timestamp('order_paid_at', { withTimezone: true }).notNull(),
+    },
+    (table) => [index('affiliate_customers_affiliate_idx').on(table.affiliateId)],
 );
 
 /*

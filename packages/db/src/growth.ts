@@ -10,6 +10,7 @@ import {
     inArray,
     isNotNull,
     isNull,
+    lte,
     ne,
     notLike,
     or,
@@ -25,6 +26,7 @@ import {
     type AffiliateChangeKind,
     type AffiliateChangeValue,
     affiliateChanges,
+    affiliateCustomers,
     affiliateEarnings,
     affiliatePastDiscounts,
     affiliateWithdrawnOrders,
@@ -1015,15 +1017,17 @@ export async function forgetPaidNames(executor: Executor = db, ids?: string[]) {
 
 /*
  * Whether anything hangs on an affiliate: they earned, also from an order refunded since, somebody
- * signed up through them, or somebody was below them once. Such a place is ended and stays; only one
- * that never came to anything goes. An order that earned nothing (a whole month off) is known to the
- * provider alone, which counts who used the discount; of an earlier discount nobody can ask it any
- * more, so having had one is enough.
+ * signed up through them or used their code last, or somebody was below them once. Such a place is
+ * ended and stays; only one that never came to anything goes. An order that earned nothing (a whole
+ * month off) and whose customer used another code since is known to the provider alone, which counts
+ * who used the discount; of an earlier discount nobody can ask it any more, so having had one is
+ * enough.
  */
 // A change without a place above is an unknown among them: no is then unknown too, and means no.
 const inBooks = (id: SQL) => sql<boolean>`coalesce(${id} in (
     select affiliate_id from ${affiliateEarnings}
     union all select affiliate_id from ${referrals}
+    union all select affiliate_id from ${affiliateCustomers}
     union all select unnest(affiliate_ids) from ${affiliateWithdrawnOrders}
     union all select affiliate_id from ${affiliatePastDiscounts}
     union all select (before ->> 'parentId')::uuid from ${affiliateChanges}
@@ -1313,6 +1317,71 @@ export async function findAffiliateForCustomer(userId: string) {
         .innerJoin(affiliates, eq(affiliates.id, referrals.affiliateId))
         .where(and(eq(referrals.referredUserId, userId), eq(referrals.kind, 'affiliate')));
     return row ? { ...row.affiliate, live: row.live } : null;
+}
+
+/*
+ * Keeps whose code a customer used last (`affiliate_customers`), by when the orders were paid
+ * (`paidAt`; without it, now): one delivered late, or again, puts nothing back. Whatever the order
+ * pays, and whoever paid it: somebody in the affiliate's own chain earns nobody anything on a later
+ * order either. The affiliate's row is held before the customer's, as a removal takes them. An
+ * affiliate or an account gone by now leaves nothing to keep.
+ */
+export async function rememberCustomer({
+    affiliateId,
+    userId,
+    orderId,
+    paidAt,
+}: {
+    affiliateId: string;
+    userId: string;
+    orderId: string;
+    paidAt?: Date | null;
+}) {
+    await db.transaction(async (tx) => {
+        const at = paidAt ? sql`${paidAt.toISOString()}::timestamptz` : await clockNow(tx);
+        for (const [table, id] of [
+            [affiliates, affiliateId],
+            [users, userId],
+        ] as const) {
+            const there = await tx
+                .select({ id: table.id })
+                .from(table)
+                .where(eq(table.id, id))
+                .for('key share');
+            if (!there.length) return;
+        }
+        await tx
+            .insert(affiliateCustomers)
+            .values({ userId, affiliateId, orderId, orderPaidAt: at })
+            .onConflictDoUpdate({
+                target: affiliateCustomers.userId,
+                set: {
+                    affiliateId: sql`excluded.affiliate_id`,
+                    orderId: sql`excluded.order_id`,
+                    orderPaidAt: sql`excluded.order_paid_at`,
+                },
+                // Of two paid in one moment always the same one, whichever comes first.
+                setWhere: sql`(excluded.order_paid_at, excluded.order_id) > (${affiliateCustomers.orderPaidAt}, ${affiliateCustomers.orderId})`,
+            });
+    });
+}
+
+/*
+ * The affiliate whose code this customer used last, for an order paid at `paidAt` that says nothing
+ * of one: not somebody whose code they used only after it.
+ */
+export async function findAffiliateByLastCode(userId: string, paidAt: Date | null = null) {
+    const [row] = await db
+        .select({ affiliate: affiliates })
+        .from(affiliateCustomers)
+        .innerJoin(affiliates, eq(affiliates.id, affiliateCustomers.affiliateId))
+        .where(
+            and(
+                eq(affiliateCustomers.userId, userId),
+                paidAt ? lte(affiliateCustomers.orderPaidAt, paidAt) : undefined,
+            ),
+        );
+    return row?.affiliate ?? null;
 }
 
 /*
@@ -1788,6 +1857,7 @@ export async function recordEarning(
                             affiliateId: part.id,
                             orderId: input.orderId,
                             depth: part.depth,
+                            sellerId: input.affiliateId,
                             userId,
                             currency: input.currency,
                             netAmount: input.netAmount,
