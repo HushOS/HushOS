@@ -170,12 +170,8 @@ impl Judge {
      */
     pub(crate) fn list_signer(&self, user_id: &str) -> ListSigner {
         let id = user_id.to_lowercase();
-        let all = |TrustedKeys { current, retired, .. }: TrustedKeys, links_loaded| ListSigner::Known {
-            keys: [current].into_iter().chain(retired).collect(),
-            links_loaded,
-        };
         if let Some(own) = self.trusted.get(&id).filter(|_| id == self.me) {
-            return all(own.clone(), true);
+            return ListSigner::of(own, true);
         }
         if !matches!(self.reading, GroupReading::Accepted { .. }) {
             return ListSigner::Unchecked;
@@ -185,7 +181,9 @@ impl Judge {
         }
         match self.trust_of(&id) {
             GroupWriterTrust::Roster { signer, links_loaded, .. }
-            | GroupWriterTrust::FormerMember { signer, links_loaded, .. } => all(signer, links_loaded),
+            | GroupWriterTrust::FormerMember { signer, links_loaded, .. } => {
+                ListSigner::of(&signer, links_loaded)
+            }
             GroupWriterTrust::Outside
             | GroupWriterTrust::Unchecked
             | GroupWriterTrust::KeyConflict

@@ -2376,6 +2376,7 @@ pub fn roster_entry_new(
         ml_dsa_public_key_hash: Some(pin.ml_dsa_public_key_hash.clone()),
         kem_public_key_hash: Some(pin.kem_public_key_hash.clone()),
         fingerprint: pin.fingerprint.clone(),
+        only_version2: vec![],
     });
     let checked = pin.trusted_via.is_none()
         && matches!(trust, PinTrust::Verified | PinTrust::Seen)
@@ -3085,7 +3086,7 @@ pub(crate) fn writer_trust(
     };
     // An upgrade keeps the Ed25519 key (docs/identity-v3-design.md 1): the key in use is never a replaced one.
     retired.retain(|key| *key != current);
-    let signer = TrustedKeys { current, retired, seen: false };
+    let signer = TrustedKeys { current, retired, seen: false, only_version2: vec![] };
     // A former member still holds their keys, and a signature has no trustworthy date. Marked
     // before any personal pin is consulted: inside the group's areas, leaving is what matters.
     if entry.status == MemberStatus::Left {

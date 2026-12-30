@@ -746,6 +746,7 @@ fn keys_of(entry: &RosterMember) -> PinKeys {
         ml_dsa_public_key_hash: digest_hex(entry.ml_dsa_public_key_digest.clone()).ok(),
         kem_public_key_hash: digest_hex(entry.kem_public_key_digest.clone()).ok(),
         fingerprint: String::new(),
+        only_version2: vec![],
     }
 }
 

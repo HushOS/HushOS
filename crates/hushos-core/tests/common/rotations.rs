@@ -1091,6 +1091,7 @@ pub fn read_back(
         current: base64url_decode(p.served.signing_public_key.clone()).unwrap(),
         retired: vec![],
         seen: false,
+        only_version2: vec![],
     };
     let me = &people[reader - 1];
     let writers: Vec<GroupWriter> = people

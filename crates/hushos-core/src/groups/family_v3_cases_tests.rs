@@ -232,6 +232,7 @@ fn both_languages_send_the_same_admissions_after_an_upgrade() {
             ml_dsa_public_key_hash: Some(s(pin, "mlDsaPublicKeyHash")),
             kem_public_key_hash: Some(s(pin, "kemPublicKeyHash")),
             fingerprint: String::new(),
+            only_version2: vec![],
         };
         let link = upgrade(&cases, &s(case, "upgrade"));
         let commitment = commitment_before_upgrade(case, &s(case, "userId"), pin, &link);

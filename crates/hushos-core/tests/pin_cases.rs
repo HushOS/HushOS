@@ -20,6 +20,25 @@ fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
+/* A list as the apps read one out of the settings, which may hold anything: its strings. */
+fn texts(value: &Value) -> Vec<String> {
+    value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+}
+
+fn guard_entry(entry: &Value) -> GuardEntry {
+    GuardEntry {
+        revision: entry["revision"].as_u64().unwrap(),
+        key_version: entry["keyVersion"].as_u64(),
+        encryption_public_key: text(entry, "encryptionPublicKey").unwrap(),
+        signing_public_key: text(entry, "signingPublicKey").unwrap(),
+        ml_dsa_public_key_hash: text(entry, "mlDsaPublicKeyHash").unwrap(),
+        kem_public_key_hash: text(entry, "kemPublicKeyHash").unwrap(),
+        previous_signing_keys: vec![],
+        verified: entry["verified"].as_bool().unwrap(),
+        only_version2: texts(&entry["onlyVersion2"]),
+    }
+}
+
 /* A pin's key fields as the settings document holds them; a pin without a fingerprint string is not one here. */
 fn pin_keys(pin: &Value) -> PinKeys {
     PinKeys {
@@ -29,6 +48,7 @@ fn pin_keys(pin: &Value) -> PinKeys {
         ml_dsa_public_key_hash: text(pin, "mlDsaPublicKeyHash"),
         kem_public_key_hash: text(pin, "kemPublicKeyHash"),
         fingerprint: text(pin, "fingerprint").unwrap(),
+        only_version2: texts(&pin["onlyVersion2"]),
     }
 }
 
@@ -104,18 +124,7 @@ fn guards_are_the_shared_ones() {
         let guard = match &case["guard"] {
             Value::Null => GuardState::Absent,
             Value::String(state) if state == "unreadable" => GuardState::Unreadable,
-            entry => GuardState::Held {
-                entry: GuardEntry {
-                    revision: entry["revision"].as_u64().unwrap(),
-                    key_version: entry["keyVersion"].as_u64(),
-                    encryption_public_key: text(entry, "encryptionPublicKey").unwrap(),
-                    signing_public_key: text(entry, "signingPublicKey").unwrap(),
-                    ml_dsa_public_key_hash: text(entry, "mlDsaPublicKeyHash").unwrap(),
-                    kem_public_key_hash: text(entry, "kemPublicKeyHash").unwrap(),
-                    previous_signing_keys: vec![],
-                    verified: entry["verified"].as_bool().unwrap(),
-                },
-            },
+            entry => GuardState::Held { entry: guard_entry(entry) },
         };
         let pin = (!case["pin"].is_null()).then(|| pin_keys(&case["pin"]));
         let verdict = match guard_agrees("user".into(), guard, pin, None, vec![]) {
@@ -126,6 +135,62 @@ fn guards_are_the_shared_ones() {
             GuardVerdict::Unchecked => "unchecked",
         };
         assert_eq!(verdict, case["expected"].as_str().unwrap(), "{}", case["name"]);
+    }
+}
+
+#[test]
+fn which_keys_never_signed_version_1_is_the_shared_answer() {
+    for case in cases()["onlyVersion2"].as_array().unwrap() {
+        let identities = case["identities"].as_array().unwrap().iter().map(|one| SigningIdentity {
+            key_version: one["keyVersion"].as_u64().unwrap(),
+            signing_public_key: text(one, "signingPublicKey").unwrap(),
+            ml_dsa_public_key: text(one, "mlDsaPublicKey"),
+        });
+        let found = only_version2_keys(&identities.collect::<Vec<_>>());
+        assert_eq!(found, texts(&case["expected"]), "{}", case["name"]);
+    }
+}
+
+#[test]
+fn notes_are_joined_as_the_shared_cases_say() {
+    let doc = cases();
+    for case in doc["notes"].as_array().unwrap() {
+        let found = only_version2_with(texts(&case["held"]), texts(&case["more"]));
+        assert_eq!(found, texts(&case["expected"]), "{}", case["name"]);
+    }
+    for case in doc["guardNotes"].as_array().unwrap() {
+        let previous = (!case["previous"].is_null()).then(|| guard_entry(&case["previous"]));
+        let next = guard_entry_next(previous, pin_keys(&case["pin"])).unwrap();
+        assert_eq!(next.only_version2, texts(&case["expected"]), "{}", case["name"]);
+    }
+}
+
+#[test]
+fn a_version_1_name_under_a_noted_key_is_the_shared_answer() {
+    let doc = cases();
+    let (at, bytes) = (&doc["versionOne"], |text: &Value| base64url_decode(text.as_str().unwrap().into()));
+    let keys = |list: &Value| texts(list).into_iter().map(|key| base64url_decode(key).unwrap()).collect();
+    for case in at["cases"].as_array().unwrap() {
+        let statement = MetadataStatement {
+            workspace_id: text(&at["statement"], "workspaceId").unwrap(),
+            node_id: text(&at["statement"], "nodeId").unwrap(),
+            kind: NodeKind::File,
+            metadata_version: at["statement"]["metadataVersion"].as_u64().unwrap(),
+        };
+        let trusted = TrustedKeys {
+            current: bytes(&case["current"]).unwrap(),
+            retired: keys(&case["retired"]),
+            seen: false,
+            only_version2: only_version2_noted(vec![texts(&case["onlyVersion2"])]),
+        };
+        let (envelope, signature) = (bytes(&at["envelope"]).unwrap(), bytes(&at["signature"]).unwrap());
+        let said = match metadata_integrity(Some(trusted), statement, envelope, Some(signature)) {
+            Integrity::Verified => "verified",
+            Integrity::RetiredKey => "retired-key",
+            Integrity::BadSignature => "bad-signature",
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(said, case["expected"].as_str().unwrap(), "{}", case["name"]);
     }
 }
 

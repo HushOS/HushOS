@@ -170,6 +170,7 @@ pub use trust::contact_follow::*;
 pub use trust::contact_guard::*;
 pub use trust::contacts::*;
 pub use trust::first_seen::*;
+pub use trust::only_version2::*;
 pub use trust::rollback_marks::*;
 
 /// The statement grammar's parser and encoder, for the fuzz targets in

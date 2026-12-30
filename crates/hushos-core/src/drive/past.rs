@@ -677,7 +677,7 @@ pub struct DriveOwner {
 /// let file = VersionToRead {
 ///     workspace_id: workspace_id.into(), node_id: node_id.into(), version, plaintext_size: None, past_key: None,
 /// };
-/// let keys = TrustedKeys { current: signing_public_key(seed)?, retired: vec![], seen: false };
+/// let keys = TrustedKeys { current: signing_public_key(seed)?, retired: vec![], seen: false, only_version2: vec![] };
 /// let owner = DriveOwner { user_id: me.into(), keys: Some(keys.clone()), whole: true };
 /// let read = version_read(file, node_key.into(), Some(keys), owner);
 /// assert_eq!(read.content.unwrap().plaintext_size, 5);

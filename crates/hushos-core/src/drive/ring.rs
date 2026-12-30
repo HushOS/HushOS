@@ -669,7 +669,7 @@ pub struct PastKeysChange {
 /// let (me, root) = ("00000001-abcd-4abc-8abc-abcdefabcdef", random_bytes(32)?);
 /// let walker = identity_open(me.into(), root.clone(), identity_create(me.into(), root, 1)?)?;
 /// let seed = walker.signing_seed.to_vec();
-/// let keys = TrustedKeys { current: signing_public_key(seed)?, retired: vec![], seen: false };
+/// let keys = TrustedKeys { current: signing_public_key(seed)?, retired: vec![], seen: false, only_version2: vec![] };
 /// let owner = RecordReader { user_id: me.into(), keys };
 /// let fresh_key = random_bytes(32)?;
 /// let change = PastKeysChange {
@@ -728,8 +728,7 @@ pub(crate) fn own_list_signer(owner: &RecordReader, user_id: &str) -> ListSigner
     if !owner.user_id.eq_ignore_ascii_case(user_id) {
         return ListSigner::Nobody;
     }
-    let keys = [&owner.keys.current].into_iter().chain(&owner.keys.retired).cloned().collect();
-    ListSigner::Known { keys, links_loaded: true }
+    ListSigner::of(&owner.keys, true)
 }
 
 #[cfg(test)]
@@ -786,7 +785,7 @@ mod tests {
         let made = crate::identity_create(ME.into(), root.clone(), 1).unwrap();
         let keys = crate::identity_open(ME.into(), root, made).unwrap();
         let current = signing_public_key(keys.signing_seed.to_vec()).unwrap();
-        (keys, TrustedKeys { current, retired: vec![], seen: false })
+        (keys, TrustedKeys { current, retired: vec![], seen: false, only_version2: vec![] })
     }
 
     fn owner(keys: &TrustedKeys) -> RecordReader {
@@ -879,8 +878,12 @@ mod tests {
         assert_eq!(integrity, Integrity::Verified);
 
         // In somebody else's drive a key of theirs may be missing here, and with none loaded nothing is told.
-        let theirs =
-            TrustedKeys { current: signing_public_key(random(32)).unwrap(), retired: vec![], seen: false };
+        let theirs = TrustedKeys {
+            current: signing_public_key(random(32)).unwrap(),
+            retired: vec![],
+            seen: false,
+            only_version2: vec![],
+        };
         for (keys, whole, listed) in [
             (Some(theirs.clone()), false, Listed::Unchecked),
             (Some(theirs), true, Listed::Unlisted),

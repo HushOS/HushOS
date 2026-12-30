@@ -65,7 +65,7 @@ fn people(sam_pin: Option<&Person>) -> FamilyPeople {
     FamilyPeople {
         reader: RecordReader {
             user_id: kim.user_id,
-            keys: TrustedKeys { current, retired: vec![], seen: false },
+            keys: TrustedKeys { current, retired: vec![], seen: false, only_version2: vec![] },
         },
         people: vec![maya, writer(&sam, sam_pin)],
         checked: true,
@@ -445,7 +445,8 @@ fn a_checked_member_who_left_isnt_said_to_be_fine() {
     let kept = session.keep_area(GROUP.into(), FILES.into(), "Lindqvist".into(), guard(2)).unwrap();
     let mut people = people(Some(&sam));
     let current = base64url_decode(sam.served.signing_public_key.clone()).unwrap();
-    people.people[1].writer.personal = Some(TrustedKeys { current, retired: vec![], seen: false });
+    people.people[1].writer.personal =
+        Some(TrustedKeys { current, retired: vec![], seen: false, only_version2: vec![] });
     let envelope = session.keep_people(GROUP.into(), people, guard(2)).unwrap();
     next.open_device(GROUP.into(), list, guard(2), vec![kept]).unwrap();
     next.open_people(GROUP.into(), envelope, "contacts 7".into()).unwrap();
@@ -461,7 +462,8 @@ fn a_checked_contact_the_list_doesnt_name_isnt_said_to_be_fine() {
     let mut people = people(None);
     let mut contact = writer(&five, Some(&five));
     let current = base64url_decode(five.served.signing_public_key.clone()).unwrap();
-    contact.writer.personal = Some(TrustedKeys { current, retired: vec![], seen: false });
+    contact.writer.personal =
+        Some(TrustedKeys { current, retired: vec![], seen: false, only_version2: vec![] });
     people.people.push(contact);
     let envelope = launch.keep(people.clone(), "list 3").unwrap();
     launch.open(&envelope, "contacts 7").unwrap();

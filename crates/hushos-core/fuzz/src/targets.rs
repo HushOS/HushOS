@@ -792,6 +792,7 @@ fn entry_upgrade_kind(value: &Value) -> Option<Value> {
         ml_dsa_public_key_hash: shape::optional_text(pin, "mlDsaPublicKeyHash")?,
         kem_public_key_hash: shape::optional_text(pin, "kemPublicKeyHash")?,
         fingerprint: String::new(),
+        only_version2: vec![],
     };
     // JSON.parse reads 2.0 as 2, so the web can't tell them apart.
     let mut links = value.get("links")?.as_array()?.clone();
@@ -2051,6 +2052,7 @@ fn mixed_record(value: &Value) -> Option<Value> {
                 current: by.current.signing_public_key,
                 retired: by.retired.into_iter().map(|keys| keys.signing_public_key).collect(),
                 seen: by.seen,
+                only_version2: vec![],
             }),
             origin: trusted(trust.get("origin")?)?,
         }),

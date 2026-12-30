@@ -12,6 +12,7 @@ use crate::primitives::bytes::decode;
 use crate::primitives::error::{input, CoreResult};
 use crate::primitives::identity_signatures::{is_lattice_pair, verify_served_identity};
 use crate::trust::contacts::{key_commitment, key_digest, pin_trust, PinKeys, PinTrust};
+use crate::trust::only_version2::{only_version2_keys, only_version2_with, SigningIdentity};
 
 /// The keys the server serves for a contact now, as a pin is compared with
 /// them: the ML-DSA and ML-KEM keys in full, none for an identity that has
@@ -108,7 +109,9 @@ pub fn compare_pin(pin: PinKeys, served: ServedContactKeys) -> PinComparison {
 /// A version 3 pin of keys the server serves: verified (`verified`, as a
 /// words check writes it, with the version 3 fingerprint) or first-seen
 /// (`""`). Refused when the keys would not make a pin of that kind. Only for
-/// an identity whose keys statement holds.
+/// an identity whose keys statement holds, which is also what lets the pin say
+/// that they never signed version 1. A pin that takes another's place keeps
+/// what that one noted ([`crate::only_version2_with`]).
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn pin_of_served(served: ServedKeys, verified: bool) -> CoreResult<PinKeys> {
     let invalid = || input("Invalid identity key.");
@@ -120,6 +123,11 @@ pub fn pin_of_served(served: ServedKeys, verified: bool) -> CoreResult<PinKeys> 
     if served.key_version < 1 || served.key_version > (1 << 53) - 1 {
         return Err(invalid());
     }
+    let only_version2 = only_version2_keys(&[SigningIdentity {
+        key_version: served.key_version,
+        signing_public_key: served.signing_public_key.clone(),
+        ml_dsa_public_key: Some(served.ml_dsa_public_key),
+    }]);
     let mut pin = PinKeys {
         key_version: Some(served.key_version),
         encryption_public_key: served.encryption_public_key,
@@ -127,6 +135,7 @@ pub fn pin_of_served(served: ServedKeys, verified: bool) -> CoreResult<PinKeys> 
         ml_dsa_public_key_hash: Some(key_digest(ml_dsa)),
         kem_public_key_hash: Some(key_digest(kem)),
         fingerprint: String::new(),
+        only_version2,
     };
     let commitment = key_commitment(pin.clone()).ok_or_else(invalid)?;
     if verified {
@@ -170,8 +179,8 @@ pub fn pin_first_seen_of_legacy(
         let link = upgrade?;
         let pinned = PinnedKeys {
             key_version: pin.key_version,
-            encryption_public_key: pin.encryption_public_key,
-            signing_public_key: pin.signing_public_key,
+            encryption_public_key: pin.encryption_public_key.clone(),
+            signing_public_key: pin.signing_public_key.clone(),
             ml_dsa_public_key_hash: digest_of(&link.old_ml_dsa_public_key)?,
         };
         follow_identity_links(user_id.clone(), pinned, keys.clone(), vec![IdentityLink::Upgrade(link)])?;
@@ -179,7 +188,9 @@ pub fn pin_first_seen_of_legacy(
     if !verify_served_identity(&user_id, &served) {
         return None;
     }
-    pin_of_served(keys, false).ok()
+    let next = pin_of_served(keys, false).ok()?;
+    let only_version2 = only_version2_with(pin.only_version2, next.only_version2);
+    Some(PinKeys { only_version2, ..next })
 }
 
 /// What one device keeps per contact, apart from the settings (2.8): the
@@ -198,6 +209,10 @@ pub struct GuardEntry {
     pub kem_public_key_hash: String,
     pub previous_signing_keys: Vec<String>,
     pub verified: bool,
+    /// The keys noted as never having signed version 1, for a pin the guard
+    /// overrules too ([`crate::only_version2_with`]).
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    pub only_version2: Vec<String>,
 }
 
 impl GuardEntry {
@@ -209,6 +224,7 @@ impl GuardEntry {
             ml_dsa_public_key_hash: Some(self.ml_dsa_public_key_hash.clone()),
             kem_public_key_hash: Some(self.kem_public_key_hash.clone()),
             fingerprint: String::new(),
+            only_version2: self.only_version2.clone(),
         }
     }
 }
@@ -301,8 +317,9 @@ pub fn guard_agrees(
 /// opening, Continue, a check, a followed succession): the pin's keys at the
 /// next revision. A signing key the guard held before and the pin does not is
 /// kept as replaced; `verified` says whether this device saw these very keys
-/// verified, through this pin or before. Refused for a pin that is neither
-/// verified nor first-seen.
+/// verified, through this pin or before. What either notes in `only_version2`
+/// is joined: an app that doesn't know the field may have saved the pin
+/// without it. Refused for a pin that is neither verified nor first-seen.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn guard_entry_next(previous: Option<GuardEntry>, pin: PinKeys) -> CoreResult<GuardEntry> {
     let trust = pin_trust(pin.clone());
@@ -318,7 +335,9 @@ pub fn guard_entry_next(previous: Option<GuardEntry>, pin: PinKeys) -> CoreResul
         }
     }
     replaced.retain(|key| *key != pin.signing_public_key);
+    let noted = previous.as_ref().map(|at| at.only_version2.clone()).unwrap_or_default();
     Ok(GuardEntry {
+        only_version2: only_version2_with(noted, pin.only_version2),
         revision: previous.as_ref().map_or(0, |at| at.revision) + 1,
         key_version: pin.key_version,
         encryption_public_key: pin.encryption_public_key,
