@@ -934,6 +934,13 @@ export type HistoryPage = {
         /* Which of the file's keys its record is under, as the server has it: the key that opens it decides. */
         keyId: string | null;
         keyEpoch: number | null;
+        /* When the version it was restored from was the file. Null for any other; left out as `earlier` is. */
+        restoredFromAt?: string | null;
+        /*
+         * Until when it stays, by its age: a file's limits or a full drive can take it sooner. `atLeast`: it may
+         * stay longer. Null for the present version, and where nobody can say; left out as `earlier` is.
+         */
+        stays?: { until: string; atLeast: boolean } | null;
     })[];
     pastKeys: {
         keyId: string;
@@ -955,6 +962,11 @@ export type HistoryPage = {
      * read has it, so that none saved since goes. Null where this account isn't told of them.
      */
     versionChanges: number | null;
+    /*
+     * How many earlier versions there are on all pages, as this one was read, and whether this account may delete
+     * them all at once. Left out by a server that keeps one, and where this account isn't told of them.
+     */
+    earlier?: { versions: number; mayDelete: boolean };
 };
 /* An earlier version restored as a new one on top: its content key under the file's present key, signed. */
 export type RestoreVersionInput = {
@@ -1547,6 +1559,11 @@ export type VersionTimeView = {
     /* Whether this person may choose another now: on a plan, for their own files or a family they manage. */
     mayChoose: boolean;
 };
+/*
+ * What choosing a shorter time deletes a day later, when it begins to count: how many versions, and what that gives
+ * back. Null where it isn't known or couldn't be counted in time, never an older or a guessed one.
+ */
+export type ShorterTimeView = { goes: { versions: number; bytes: string } | null };
 
 /*
  * Presigned GETs for the objects of ready versions. The server does not know
@@ -1755,11 +1772,17 @@ export interface DriveApi {
     storageBreakdown(workspaceId: string): Promise<StorageBreakdown>;
     /*
      * `remaining` leaves out those of files in the Trash: the released phone apps stop at 0, and show a size
-     * without them. `removable` is all that are left; a server from before it leaves it out.
+     * without them. `removable` is all that are left; a server from before it leaves it out. `upTo`: only those
+     * replaced by then (StorageBreakdown's `removableUpTo`).
      */
     discardSupersededVersions(
         workspaceId: string,
+        upTo?: string,
     ): Promise<{ purged: number; remaining: number; removable?: number }>;
+    /* These three only where the server keeps more versions (`keepVersions` in its capabilities). */
+    versionTime(workspaceId: string): Promise<VersionTimeView>;
+    shorterVersionTime(workspaceId: string, keep: VersionTime): Promise<ShorterTimeView>;
+    chooseVersionTime(workspaceId: string, keep: VersionTime): Promise<VersionTimeView>;
     copy(workspaceId: string, sourceNodeId: string, input: CopyInput): Promise<{ node: NodeView }>;
     versions(workspaceId: string, nodeId: string): Promise<{ versions: VersionListView[] }>;
     restoreVersion(workspaceId: string, versionId: string): Promise<{ node: NodeView }>;
@@ -1770,6 +1793,16 @@ export interface DriveApi {
         after?: string | null,
         listsOnce?: boolean,
     ): Promise<HistoryPage>;
+    /*
+     * Every earlier version of a file, or none: 409 `stale` once `seen` isn't how the file is any more, as the first
+     * page of its history had it (`versionChanges`, and `versions`, how many somebody was asked about).
+     */
+    discardHistory(
+        workspaceId: string,
+        nodeId: string,
+        currentId: string,
+        seen: { versionChanges: number; versions?: number },
+    ): Promise<{ discarded: number }>;
     /* Up to 200 files, each answered for itself; a file at most once. */
     restoreVersions(
         workspaceId: string,
