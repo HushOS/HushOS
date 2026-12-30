@@ -5,10 +5,10 @@ import type { AffiliateInvitationMail } from '@hushos/emails/affiliates';
 import { appEnv } from '@hushos/env/app';
 import { log, sanitizeFailure } from '@hushos/logging';
 import { PolarClientError } from '@polar-sh/sdk';
-import { readCode, saidTo } from './affiliate-own';
+import { countTry, readCode, saidTo } from './affiliate-own';
 import type { AffiliateInviteInput, AffiliateInviteTerms, AffiliateInviteView } from './api';
-import { affiliateUrl, withNewDiscount } from './growth';
-import { BillingError, billingEnabled, discountCodeTaken } from './server';
+import { affiliateUrl, assertNotAnOffer, withNewDiscount } from './growth';
+import { BillingError, billingEnabled } from './server';
 
 /*
  * An affiliate's invitations. Whether one may be sent, and what a yes gives, is decided in
@@ -18,7 +18,6 @@ import { BillingError, billingEnabled, discountCodeTaken } from './server';
 
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
-const TRIES_AN_HOUR = 20;
 /* Mails: to one address from anybody, from one account, and from everybody in one tree. */
 const MAILS = {
     address: { limit: 3, windowMs: 30 * DAY_MS },
@@ -77,12 +76,6 @@ function explained(error: unknown) {
     }
 }
 
-/* Each may ask Polar, so also one that is refused counts. */
-async function countTry(key: string) {
-    if (!(await authRepository.consumeRateLimit(bucket(key), TRIES_AN_HOUR, HOUR_MS)))
-        throw new BillingError('Too many tries. Try again in an hour.', 429);
-}
-
 /* Sends an invitation to a place below the account's own, `placeId`. */
 export async function invitePerson(userId: string, placeId: string, input: AffiliateInviteInput) {
     const normalizedEmail = readEmail(input.email);
@@ -95,12 +88,11 @@ export async function invitePerson(userId: string, placeId: string, input: Affil
         commissionBps: input.commissionBps,
         mayBringIn: input.mayBringIn,
     };
-    await countTry(`tries:${userId}`);
+    await countTry(`codes:${userId}`);
     try {
         await invitations.mayInvite(wanted);
         // Asked with nothing held, and before anything is saved. Polar decides at the yes.
-        if (await discountCodeTaken(wanted.code))
-            throw new invitations.AffiliateInvitationError('taken');
+        await assertNotAnOffer({ code: wanted.code });
         if (!(await authRepository.rateLimitHasRoom(noBucket(userId, wanted.normalizedEmail), 1)))
             throw notNow();
     } catch (error) {

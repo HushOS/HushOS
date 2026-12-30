@@ -24,6 +24,7 @@ import {
     deleteProviderDiscount,
     askProviderDiscount,
     coversProduct,
+    discountCodeTaken,
     findProviderDiscount,
     listCatalogue,
     offeredDiscount,
@@ -478,7 +479,10 @@ export async function createAffiliate(input: NewAffiliate, by?: growthRepository
                 },
                 by,
                 tx,
-                () => make({ name: `${name} (${code})`, code, ...terms }),
+                async () => {
+                    await assertNotAnOffer({ slug, code });
+                    return make({ name: `${name} (${code})`, code, ...terms });
+                },
             );
         }),
     );
@@ -581,6 +585,28 @@ async function assertHandleFree(
     });
 }
 
+/*
+ * Nor may a new one be the code of a discount at the provider that isn't the affiliate's `own`:
+ * whoever has the handle stands before it on its page and at checkout. Asked for every handle
+ * somebody gets, whoever gives it and whether or not they have a discount, once the rules here have
+ * let the change through.
+ */
+export async function assertNotAnOffer(
+    handles: { slug?: string; code?: string },
+    own: string | null = null,
+) {
+    const { code } = handles;
+    const slug = handles.slug?.toUpperCase() === code ? undefined : handles.slug;
+    await Promise.all(
+        Object.entries({ code, slug }).map(async ([what, handle]) => {
+            if (handle === undefined || !(await discountCodeTaken(handle, own))) return;
+            throw new BillingError(`A discount at Polar has that ${what} as its code.`, 409, {
+                cause: new growthRepository.AffiliateRuleError('taken'),
+            });
+        }),
+    );
+}
+
 /* What the enrolment form sets about the offer; a patch naming none of them leaves them alone. */
 const TERMS = [
     'name',
@@ -672,6 +698,13 @@ export async function changeAffiliate(
             tx,
             by,
             async () => {
+                await assertNotAnOffer(
+                    {
+                        ...(slug !== row.slug ? { slug } : {}),
+                        ...(code !== row.code ? { code } : {}),
+                    },
+                    row.providerDiscountId,
+                );
                 if (termsChanged && row.providerDiscountId)
                     await updateProviderDiscount(row.providerDiscountId, {
                         name: `${name} (${code})`,

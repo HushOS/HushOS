@@ -193,6 +193,8 @@ const polar = {
     beforeCut: null as (() => Promise<void>) | null,
     /* Discounts cannot be read (a token without discounts:read, an outage). */
     discountsFail: false,
+    /* How long each page of discounts takes, by the clock alone: the test waits for none of it. */
+    slowDiscountsMs: 0,
     /* Orders cannot be read (a token without orders:read, an outage). */
     ordersFail: false,
     /* Runs once as Polar takes the next product change: an admission landing mid-flight. */
@@ -819,6 +821,7 @@ const fakeClient = {
         async list(query: { query?: string | null; page?: number; limit?: number }) {
             polar.calls.push(`discounts.list:${query.query}`);
             if (polar.discountsFail) throw new Error('Polar is down');
+            if (polar.slowDiscountsMs) vi.setSystemTime(Date.now() + polar.slowDiscountsMs);
             const needle = (query.query ?? '').toUpperCase();
             const [page, limit] = [query.page ?? 1, query.limit ?? 10];
             const found = polar.discounts.filter((d) => d.code.toUpperCase().includes(needle));
@@ -1286,6 +1289,7 @@ beforeEach(async () => {
     polar.subscriptions.clear();
     polar.discounts = [];
     polar.discountsFail = false;
+    polar.slowDiscountsMs = 0;
     polar.checkouts = [];
     polar.sessions = [];
     polar.raiseRefusal = null;
@@ -2870,8 +2874,10 @@ describe('affiliates', () => {
         polar.calls = [];
         await growth.updateAffiliate(affiliate.id, { commissionBps: 1000, notes: 'Paid monthly' });
         expect(polar.calls.filter((call) => call.startsWith('discounts.'))).toEqual([]);
-        // Polar refusing the change, a code already there, leaves the affiliate as it was.
-        polar.discounts.push({ code: 'TAKEN', duration: 'forever', basis_points: 1000 });
+        // Polar refusing the change, a code taken there a moment ago, leaves the affiliate as it was.
+        polar.beforeDiscountUpdate = async () => {
+            throw new PolarClientError(422, { error: 'HTTPValidationError' });
+        };
         await expect(growth.updateAffiliate(affiliate.id, { code: 'taken' })).rejects.toThrow(
             /did not accept/,
         );
@@ -2880,6 +2886,48 @@ describe('affiliates', () => {
             commissionBps: 1000,
             notes: 'Paid monthly',
         });
+    });
+
+    test('nobody gets the code of an offer made at Polar, with a discount of their own or without', async () => {
+        const offer = async (code: string) =>
+            (await growth.getOfferLanding(code, '192.0.2.1'))?.kind;
+        const ada = await creator();
+        const { rows } = await rawSql(
+            `insert into affiliates (name, slug, code, percent_off, duration, commission_bps)
+             values ('Bare', 'bare', 'BARE', 10, 'once', 1000) returning id`,
+        );
+        const bare = (rows[0] as { id: string }).id;
+        polar.discounts.push({ code: 'SPRING', duration: 'forever', basis_points: 1000 });
+        const isTaken = { status: 409, message: expect.stringContaining('A discount at Polar') };
+        for (const id of [ada.id, bare])
+            for (const patch of [{ code: 'spring' }, { slug: 'spring' }])
+                await expect(growth.updateAffiliate(id, patch)).rejects.toMatchObject(isTaken);
+        await expect(
+            growth.createAffiliate({
+                name: 'New',
+                slug: 'spring',
+                code: 'new20',
+                percentOff: 20,
+                duration: 'forever',
+                commissionBps: 1000,
+            }),
+        ).rejects.toMatchObject(isTaken);
+        expect(await offer('spring')).toBe('code');
+        expect(polar.discounts.map(({ code }) => code)).toEqual(['CREATOR25', 'SPRING']);
+
+        // Not told is not free.
+        polar.discountsFail = true;
+        await expect(growth.updateAffiliate(bare, { code: 'bare2' })).rejects.toMatchObject({
+            status: 503,
+        });
+        polar.discountsFail = false;
+        expect((await growthRepository.getAffiliate(bare))!.code).toBe('BARE');
+        await growth.updateAffiliate(bare, { code: 'bare2' });
+
+        // Theirs at Polar already: the change went through there, and its save here was lost.
+        polar.discounts[0]!.code = 'CREATOR30';
+        await growth.updateAffiliate(ada.id, { code: 'creator30', slug: 'creator30' });
+        expect((await growthRepository.getAffiliate(ada.id))!.code).toBe('CREATOR30');
     });
 
     test('the name of a creator’s page, typed as the code at sign-up, credits the creator', async () => {
@@ -2894,7 +2942,7 @@ describe('affiliates', () => {
         expect(rows).toEqual([{ affiliate_id: affiliate.id }]);
     });
 
-    test('whoever is above changes a code at Polar and here together, and is told nothing of a refusal but that it was none of theirs', async () => {
+    test('whoever is above changes a code at Polar and here together, and is told that one is taken, but nothing of Polar', async () => {
         const { changePerson, ownAffiliate } = await import('./affiliate-own');
         const { userId, email } = await createTestAccount();
         const ada = await creator();
@@ -2915,14 +2963,20 @@ describe('affiliates', () => {
 
         // A discount of the operator's own that no affiliate has.
         polar.discounts.push({ code: 'SPRING', duration: 'forever', basis_points: 1000 });
-        const refused = await changePerson(userId, seller.id, {
-            code: 'spring',
-            commissionBps: 1000,
-        }).catch((error: unknown) => error);
-        expect(refused).toMatchObject({
+        const change = (code: string) =>
+            changePerson(userId, seller.id, { code, commissionBps: 1000 }).catch(
+                (error: unknown) => error,
+            );
+        expect(await change('spring')).toMatchObject({
+            status: 409,
+            message: 'That code is taken.',
+        });
+        polar.discountsFail = true;
+        expect(await change('summer')).toMatchObject({
             status: 503,
             message: 'That couldn’t be changed. Try again later.',
         });
+        polar.discountsFail = false;
         expect(atPolar().code).toBe('SELLER2');
         expect(await theirs()).toMatchObject({ code: 'SELLER2', commissionBps: 1500 });
 
@@ -4846,6 +4900,32 @@ describe('offers made at Polar', () => {
             code: 'LATE10',
         });
         expect(await growth.getSignupInvite('NOSUCH10', '192.0.2.1')).toBe('unknown');
+    });
+
+    test('a long search for a code ends in time for the checkout, which goes on without it', async () => {
+        const fan = await createTestAccount();
+        await growthRepository.rememberCoupon(fan.userId, 'LONG10');
+        // On the last of ten pages.
+        for (let n = 0; n < 900; n++)
+            polar.discounts.push({ code: `LONG10X${n}`, duration: 'once', basis_points: 1000 });
+        polar.discounts.push({ code: 'LONG10', duration: 'once', basis_points: 1000 });
+        const checkout = () =>
+            billing.startCheckout({ id: fan.userId, name: 'Fan', email: fan.email }, PRO);
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            polar.slowDiscountsMs = 4_000;
+            const from = Date.now();
+            expect(await checkout()).toEqual({ url: 'https://polar.test/checkout' });
+            expect(polar.checkouts.at(-1)).toMatchObject({ discount_id: null });
+            expect(Date.now() - from).toBeLessThan(20_000);
+            // Found where Polar is no slower than it was allowed to be with one page.
+            polar.slowDiscountsMs = 1_400;
+            await growthRepository.rememberCoupon(fan.userId, 'LONG10');
+            await checkout();
+            expect(polar.checkouts.at(-1)).toMatchObject({ discount_id: 'disc_long10' });
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     test('a code the operator made at Polar has a page and rides to checkout without an affiliate', async () => {
