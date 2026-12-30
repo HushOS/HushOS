@@ -1,5 +1,6 @@
 import type { BackupPlace } from '@hushos/crypto/backup-record';
 import type { DriveNode } from '@hushos/drive/client';
+import { MAKING_ROOM } from '@hushos/drive/making-room';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRightIcon } from 'lucide-react';
 import { useState } from 'react';
@@ -41,6 +42,9 @@ import {
 import { folderCapabilities } from '@/lib/drive/folder-capabilities';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { sharedRoles } from '@/lib/drive/shared-folder';
+import { sessionNow } from '@/lib/account/device-session';
+import { toast } from '@/components/ui/toast';
+import { afterWait, copiesOf, useRoomWait } from '@/lib/drive/room-wait';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -236,6 +240,7 @@ function MovePicker({
     });
     const reading = backup.isLoading || seers.isLoading;
 
+    const room = useRoomWait();
     async function submit() {
         if (!destination) return;
         setPending(true);
@@ -245,6 +250,8 @@ function MovePicker({
         const said = seers.data ? (backup.data ?? null) : null;
         const open = seers.data ?? [];
         const record = backupRecord(userId);
+        let copied = 0;
+        const here = sessionNow();
         try {
             if (pick) {
                 if (destination.workspaceId !== pick.workspaceId) return;
@@ -255,7 +262,15 @@ function MovePicker({
                 // Out of someone else's drive a copy is encrypted again under this account's keys.
                 await (fromShare && destination.workspaceId !== sourceWorkspace
                     ? saveCopy(queryClient, nodes, destination, 'drive', setProgress)
-                    : copyInto(queryClient, nodes, destination, setProgress));
+                    : copyInto(
+                          queryClient,
+                          nodes,
+                          destination,
+                          (done) => setProgress((copied = done)),
+                          undefined,
+                          undefined,
+                          room.begin(),
+                      ));
             else {
                 const refused =
                     refuseWrite(destination) ??
@@ -293,8 +308,13 @@ function MovePicker({
             cue('success');
             onOpenChange(false);
         } catch (error) {
+            const ended = afterWait(error, here, () => ({ went: copied, of: copiesOf(nodes) }));
+            if (ended === '') return onOpenChange(false);
             cue('error');
-            setError(driveError(error));
+            const message = ended ?? driveError(error);
+            setError(message);
+            if (mode === 'copy' && room.closed() && here())
+                toast.add({ type: 'error', title: 'Couldn’t copy', description: message });
             await invalidateFolders(queryClient, currentParent, destination.id);
         } finally {
             setPending(false);
@@ -490,7 +510,11 @@ function MovePicker({
                 </p>
             )}
             <DialogFooter>
-                <Button variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>
+                <Button
+                    variant="outline"
+                    onClick={() => (room.making ? room.cancel() : onOpenChange(false))}
+                    disabled={pending && !room.making}
+                >
                     Cancel
                 </Button>
                 <Button onClick={() => void submit()} disabled={pending || disabled || reading}>
@@ -498,13 +522,15 @@ function MovePicker({
                         pending={pending}
                         idle={already && !pick ? 'Already here' : `${verb} here`}
                         busy={
-                            mode === 'copy' || across
-                                ? progress > 0
-                                    ? `${mode === 'copy' ? 'Copying' : 'Moving'}… ${progress}`
-                                    : `${mode === 'copy' ? 'Copying' : 'Moving'}…`
-                                : pick
-                                  ? 'Adding…'
-                                  : 'Moving…'
+                            room.making
+                                ? MAKING_ROOM
+                                : mode === 'copy' || across
+                                  ? progress > 0
+                                      ? `${mode === 'copy' ? 'Copying' : 'Moving'}… ${progress}`
+                                      : `${mode === 'copy' ? 'Copying' : 'Moving'}…`
+                                  : pick
+                                    ? 'Adding…'
+                                    : 'Moving…'
                         }
                     />
                 </Button>

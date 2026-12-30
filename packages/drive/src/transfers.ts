@@ -37,6 +37,7 @@ import {
 import { backoffDelay, nobodyAnswered, type Reach } from './reach';
 import { RECORD_UNSURE } from './trust';
 import { holdFolder } from './walk-holds';
+import { MAKING_ROOM, makingRoom } from './making-room';
 import type { UploadFeed } from './upload-feed';
 import type {
     IdSeeds,
@@ -92,6 +93,7 @@ export type UploadItem = {
     /*
      * While preparing: why it waits before anything is made (a family folder's
      * key change has not reached the folder yet). It carries on by itself.
+     * Or MAKING_ROOM: its drive has none until earlier versions are cleared, and it asks again by itself.
      * While queued: a copy taken up again that only the person can make room for.
      */
     waitingFor?: string | null;
@@ -595,7 +597,7 @@ type Internal = {
     /* Pauses waiting out a key change in this attempt, and when the first began; null when not waiting. */
     keyChangePauses: number;
     keyChangeSince: number | null;
-    /* In a pause between looks: the only part of a key-change wait that holds no slot. */
+    /* In a pause between looks, or until it asks for room again: the only part of such a wait that holds no slot. */
     pausing: boolean;
     /* A produced result (EnqueueInput.produced): never journaled, a version race is `stale`. */
     produced: Produced | null;
@@ -1046,13 +1048,13 @@ export function createTransferManager(options: TransferManagerOptions) {
     }
     function isActive(u: Internal) {
         return (
-            // An upload pausing for a key change holds no slot: others go meanwhile. Looking its
+            // An upload pausing for a key change or for room holds no slot: others go meanwhile. Looking its
             // folder up again and sealing afresh between pauses is work, and takes one.
             ((u.item.status === 'preparing' || u.item.status === 'completing') && !u.pausing) ||
             u.item.status === 'uploading'
         );
     }
-    /* Uploads leaving a key-change pause, each waiting for a slot to seal again in. */
+    /* Uploads leaving such a pause, each waiting for a slot to seal again in. */
     const slotWaiters = new Set<() => void>();
     function slotFreed() {
         return new Promise<void>((resolve) => slotWaiters.add(resolve));
@@ -1304,12 +1306,66 @@ export function createTransferManager(options: TransferManagerOptions) {
             return false;
         }
     }
+    /*
+     * The drive has no room until earlier versions are cleared (making-room.ts): `u` holds its slot no longer, says
+     * so, and goes on once `pause` is over and a slot is free. That is no try, however often. A cancel ends it at
+     * once; a pause holds it, and a resume asks again.
+     */
+    async function waitForRoom(u: Internal, generation: number, pause: number, lock: number) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            await goesOn(u, generation, lock);
+            set(u, { waitingFor: MAKING_ROOM });
+            u.pausing = true;
+            void schedule();
+            await unlessWoken(u, new Promise((resolve) => (timer = setTimeout(resolve, pause))));
+            // Paused, it is in nobody's way.
+            if (parked(u)) void schedule();
+            await goesOn(u, generation, lock);
+            while ([...uploads.values()].filter(isActive).length >= maxActiveFiles) {
+                await unlessWoken(u, slotFreed());
+                await goesOn(u, generation, lock);
+            }
+        } catch (error) {
+            roomFound(u, generation);
+            throw error;
+        } finally {
+            clearTimeout(timer);
+            u.pausing = false;
+        }
+    }
+    function roomFound(u: Internal, generation: number) {
+        if (u.generation === generation && u.item.waitingFor === MAKING_ROOM)
+            set(u, { waitingFor: null });
+    }
+    /*
+     * Drives that make room, each with how many uploads wait for it or are about to ask. As many as go at once, and
+     * no more start there: they would only ask for the same.
+     */
+    function roomWaiters() {
+        const asking = new Map<string, number>();
+        const making = new Set<string>();
+        for (const u of uploads.values()) {
+            if (u.item.status !== 'preparing') continue;
+            asking.set(workspaceOf(u), (asking.get(workspaceOf(u)) ?? 0) + 1);
+            if (u.item.waitingFor === MAKING_ROOM) making.add(workspaceOf(u));
+        }
+        return new Map([...asking].filter(([workspaceId]) => making.has(workspaceId)));
+    }
     async function ask<T>(u: Internal, generation: number, send: () => Promise<T>): Promise<T> {
         const lock = locks;
         for (let tries = 0; ;) {
             try {
-                return await send();
+                const answer = await send();
+                roomFound(u, generation);
+                return answer;
             } catch (error) {
+                const full = makingRoom(error);
+                if (full !== null && !failsAtOnce(u)) {
+                    await waitForRoom(u, generation, full, lock);
+                    continue;
+                }
+                roomFound(u, generation);
                 const passes = passing(error);
                 if (!passes || failsAtOnce(u)) throw error;
                 await goesOn(u, generation, lock);
@@ -2534,7 +2590,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 // Sent again as it is when its answer was lost: the server knows it for the same begin.
                 const request = ask(u, generation, () =>
                     api.beginUpload(workspaceId, input).catch((error: unknown) => {
-                        u.unheard ||= passing(error) !== null;
+                        u.unheard ||= passing(error) !== null && makingRoom(error) === null;
                         throw error;
                     }),
                 );
@@ -3390,10 +3446,16 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (lost) awaitReach();
         try {
             let active = [...uploads.values()].filter(isActive).length;
+            const waiters = roomWaiters();
             for (const id of order) {
                 const u = uploads.get(id)!;
                 if (!startable(u) || active >= maxActiveFiles) continue;
                 if (lost && !failsAtOnce(u)) continue;
+                const beside = waiters.size > 0 ? waiters.get(workspaceOf(u)) : undefined;
+                if (beside !== undefined && !failsAtOnce(u)) {
+                    if (beside >= maxActiveFiles) continue;
+                    waiters.set(workspaceOf(u), beside + 1);
+                }
                 active++;
                 const generation = u.generation;
                 void prepare(u)
@@ -3411,7 +3473,10 @@ export function createTransferManager(options: TransferManagerOptions) {
                         fail(
                             u,
                             wordsOf(u, error, 'The upload could not start.'),
-                            error instanceof DriveApiError ? error.code : null,
+                            // An editor's save doesn't wait for room: in the server's words, not as an outage.
+                            error instanceof DriveApiError && makingRoom(error) === null
+                                ? error.code
+                                : null,
                         );
                     });
             }
