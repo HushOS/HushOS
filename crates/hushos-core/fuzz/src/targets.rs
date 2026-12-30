@@ -50,6 +50,8 @@ pub const TARGETS: &[&str] = &[
     "past",
     "link_writer",
     "signed_v2",
+    "stored_v4",
+    "stored_pieces",
 ];
 
 /// The verdict of `target` on `data`; `None` for a target this crate does not have.
@@ -85,6 +87,8 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "past" => with_json(data, past),
         "link_writer" => with_json(data, link_writer),
         "signed_v2" => with_json(data, signed_v2),
+        "stored_v4" => stored_v4(data),
+        "stored_pieces" => with_json(data, stored_pieces),
         // Not in TARGETS: its twin is the web's archive reader, compared by
         // apps/web/src/lib/archives/differential.ts rather than packages/crypto.
         "archive" => archive(data),
@@ -2315,6 +2319,8 @@ pub fn chunk(data: &[u8]) -> Value {
         nonce: vec![9; 16],
         plaintext_size: size as u64,
         thumbnail_bytes: 0,
+        thumbnail_hash: None,
+        hashes: None,
     };
     let plain: Vec<u8> = (0..size).map(|at| (at * 31) as u8).collect();
     let sealer = ChunkSealer::new(content.clone(), 0).expect("the layout is a file's");
@@ -2361,6 +2367,163 @@ pub fn chunk(data: &[u8]) -> Value {
     ok(
         json!({ "bytes": opened.iter().map(|byte| format!("{byte:02x}")).collect::<String>(), "stored": stored }),
     )
+}
+
+/// A file of content suite 4, by its first bit. Clear: the bytes behind it, cut or filled to 80, as what its version
+/// record holds, opened (`version_open`). Set: a small file with a thumbnail, sealed and then changed as `chunk` has it,
+/// a byte for the thumbnail's length behind the head; its chunk and its thumbnail as the readers give them.
+/// Invariants: a list made of the changed bytes (`HashReader`) holds only if nothing changed, whatever the pieces; the
+/// chunk opens in pieces as in one go; every refusal of changed bytes is `Changed`, and one without the list
+/// `UnknownSuite`; and what was proven and comes back another never makes the whole chunk.
+pub fn stored_v4(data: &[u8]) -> Value {
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let Some((first, rest)) = data.split_first() else { return refused() };
+    if first % 2 == 0 {
+        let mut body = rest.to_vec();
+        body.resize(80, 0);
+        return fuzzing::version_record_v4(&body).map_or_else(refused, |record| {
+            assert_eq!(
+                record.thumbnail_hash.is_some(),
+                record.thumbnail_bytes > 0,
+                "a thumbnail without its hash"
+            );
+            ok(json!({
+                "key": hex(&record.key), "size": record.plaintext_size, "thumbnail": record.thumbnail_bytes,
+                "hash": record.thumbnail_hash.as_deref().map(hex),
+            }))
+        });
+    }
+    let Some((head, changes)) = rest.split_first_chunk::<4>() else { return refused() };
+    let size = u16::from_le_bytes([head[0], head[1]]) as usize % 4097;
+    let step = if head[2] == 0 { usize::MAX } else { head[2] as usize };
+    let mut content = Content {
+        workspace_id: "11111111-1111-4111-8111-111111111111".into(),
+        object_id: "66666666-6666-4666-8666-666666666666".into(),
+        suite: 4,
+        key: vec![7; 32].into(),
+        nonce: vec![9; 16],
+        plaintext_size: size as u64,
+        thumbnail_bytes: u32::from(head[3]),
+        thumbnail_hash: None,
+        hashes: None,
+    };
+    let plain: Vec<u8> = (0..size).map(|at| (at * 31) as u8).collect();
+    let mut sealed = signed_chunk_encrypt(content.clone(), 0, plain).expect("a chunk of its length seals");
+    if head[3] > 0 {
+        let thumbnail = vec![5; head[3] as usize];
+        let made =
+            signed_thumbnail_encrypt(content.clone(), thumbnail).expect("a thumbnail of its length seals");
+        sealed.extend(made.sealed);
+        content.thumbnail_hash = Some(made.hash);
+    }
+    let whole = sealed.clone();
+    let object = StoredObject {
+        object_id: content.object_id.clone(),
+        content_nonce: content.nonce.clone(),
+        object_bytes: whole.len() as u64,
+    };
+    let list = chunk_hash(whole.clone());
+    let root = content_root(object, list.clone()).expect("the object is one");
+    for change in changes.as_chunks::<3>().0.iter().take(16) {
+        let at = u16::from_le_bytes([change[1], change[2]]) as usize % sealed.len().max(1);
+        match change[0] % 3 {
+            0 if !sealed.is_empty() => sealed[at] ^= 1 << (change[0] / 3 % 8),
+            1 => sealed.truncate(at),
+            _ => sealed.push(change[1]),
+        }
+    }
+    let same = sealed == whole;
+    let is_changed = |error: CoreError| matches!(error, CoreError::Changed(_));
+
+    let reader = HashReader::new(content.clone()).expect("the layout is a file's");
+    let read = sealed.chunks(step).try_for_each(|piece| reader.take(piece.to_vec()));
+    match read.and_then(|()| reader.finish(root.clone())) {
+        Ok(_) => assert!(same, "a list made of other bytes held"),
+        Err(error) => assert!(!same && is_changed(error), "the file's own bytes made no list"),
+    }
+    let unlisted = chunk_decrypt(content.clone(), 0, sealed.clone());
+    assert!(matches!(unlisted, Err(CoreError::UnknownSuite(_))), "opened without its list");
+    let checked = content_checked(content.clone(), list, root).expect("the writer's list holds");
+    let opened = chunk_decrypt(checked.clone(), 0, sealed.clone());
+    assert_eq!(opened.is_ok(), same, "a chunk that isn't the listed one opened");
+    let opener = ChunkOpener::new(checked, 0).expect("as before");
+    let proven =
+        sealed.chunks(step).try_for_each(|piece| opener.take(piece.to_vec())).and_then(|()| opener.prove());
+    assert_eq!(proven.is_ok(), same, "in pieces, another answer than in one go");
+    if let Ok(opened) = &opened {
+        let end = opener.sealed_length() as usize;
+        let mut late = sealed[..end].to_vec();
+        late[head[0] as usize % end] ^= 1;
+        let mut out = 0;
+        let ended =
+            late.chunks(step).try_for_each(|piece| opener.open(piece.to_vec()).map(|more| out += more.len()));
+        assert!(
+            ended.is_err() && (size == 0 || out < opened.len()),
+            "changed after its proof, it came out whole"
+        );
+    }
+    let thumbnail = thumbnail_decrypt(content, sealed);
+    ok(json!({
+        "bytes": opened.map_err(|error| assert!(is_changed(error), "changed, and called something else")).ok().map(|bytes| hex(&bytes)),
+        "thumbnail": thumbnail.ok().map(|bytes| hex(&bytes)),
+        "stored": hex(&whole),
+    }))
+}
+
+/// How a server says it cut a stored file (stored_pieces.rs), and where bytes of it are: a case of
+/// `fixtures/stored-pieces-cases.json` without its answers. Invariants: every range is within its piece, and the parts of
+/// a range of the plain file are all of it, each once.
+pub fn stored_pieces(value: &Value) -> Option<Value> {
+    let whole = |value: &Value| value.as_u64().filter(|number| *number <= 9_007_199_254_740_991);
+    let suite = whole(&value["suite"])?.try_into().ok()?;
+    let size = whole(&value["plaintextSize"])?;
+    let thumbnail = whole(&value["thumbnailBytes"])?.try_into().ok()?;
+    let given = value["pieces"].as_array()?.iter().map(|piece| {
+        Some(StoredPiece { from: piece["from"].as_str()?.into(), bytes: piece["bytes"].as_str()?.into() })
+    });
+    let given = given.collect::<Option<Vec<_>>>()?;
+    let lengths: Vec<Option<u64>> = given.iter().map(|piece| piece.bytes.parse().ok()).collect();
+    let within = |at: &PieceRange| {
+        let length = lengths[at.piece as usize].expect("a number, once taken");
+        assert!(at.range.start <= at.range.end && at.range.end < length, "past the end of its piece");
+    };
+    let asks = value["asks"].as_array()?;
+    let Ok(pieces) = StoredPieces::new(suite, size, thumbnail, given) else { return Some(refused()) };
+    let mut out = vec![];
+    for ask in asks {
+        let part = |at: PieceRange| {
+            within(&at);
+            json!({ "piece": at.piece, "start": at.range.start, "end": at.range.end })
+        };
+        out.push(if ask["thumbnail"] == json!(true) {
+            pieces.thumbnail().map(part).ok()
+        } else if !ask["chunk"].is_null() {
+            pieces.chunk(whole(&ask["chunk"])?).map(part).ok()
+        } else {
+            let (offset, length) = (whole(&ask["offset"])?, whole(&ask["length"])?);
+            pieces.plain(offset, length).ok().map(|first| {
+                let mut said = part(first.stored);
+                let more = json!({ "index": first.index, "skip": first.skip, "take": first.take });
+                said.as_object_mut().expect("an object").extend(more.as_object().expect("an object").clone());
+                let (mut at, end) = (offset + first.take, offset + length);
+                // A few of them: a range may be terabytes long.
+                for _ in 0..64 {
+                    if at == end {
+                        break;
+                    }
+                    let next = pieces.plain(at, end - at).expect("the rest of a range that is in the file");
+                    within(&next.stored);
+                    assert!(
+                        next.take > 0 && next.skip == 0 && next.take <= end - at,
+                        "a byte twice, or none"
+                    );
+                    at += next.take;
+                }
+                said
+            })
+        });
+    }
+    Some(ok(json!(out)))
 }
 
 fn photo_json(details: &PhotoDetails) -> Value {
@@ -3611,6 +3774,25 @@ mod tests {
                 let got = verdict["out"].as_array().unwrap().iter().find(|got| got["id"] == wanted["id"]);
                 assert_eq!(got.unwrap()["do"], wanted["do"], "{}", case["name"]);
             }
+        }
+    }
+
+    /* Every shared case of a cut into pieces through its target, its answers as stated by hand. */
+    #[test]
+    fn the_verdict_on_pieces_holds_to_every_case() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/stored-pieces-cases.json");
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let mut asked = case.clone();
+            let expected = match case["asks"].as_array() {
+                Some(asks) => ok(asks.iter().map(|ask| ask["is"].clone()).collect()),
+                None => {
+                    asked["asks"] = json!([]);
+                    refused()
+                }
+            };
+            assert_eq!(stored_pieces(&asked), Some(expected), "{}", case["name"]);
         }
     }
 

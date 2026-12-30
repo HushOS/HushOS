@@ -22,13 +22,14 @@
 //! (`docs/identity-pq-design.md`).
 
 use crate::account::identity::KEM_PUBLIC_KEY_BYTES;
+use crate::drive::content_v4::SIGNED_CONTENT_SUITE;
 use crate::drive::drive::{
     metadata_context, origin_key_context, version_context, version_envelope_len, MetadataContext,
     OriginKeyContext, OriginRecord, VersionContext, KEY_ENVELOPE_BYTES, METADATA_ENVELOPE_MAX_BYTES,
 };
 use crate::primitives::bytes::{decode, encode, expect_len, KEY_BYTES};
 use crate::primitives::envelope::{context, open, open_key, open_with_opening_key};
-use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::primitives::error::{input, upgrade_first, CoreError, CoreResult};
 use crate::primitives::pq::{ml_dsa_sign, ml_dsa_verify, ML_DSA_PUBLIC_KEY_BYTES};
 use crate::primitives::sizes::{ED25519, IDENTITY_2_SIGNATURE};
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
@@ -532,13 +533,26 @@ pub fn metadata_verify(
         .is_ok_and(|message| verify(&signing_public_key, &message, &signature))
 }
 
-/// Signs a content-key envelope as its writer: send as `versionSignature`.
+/*
+ * Refused for a new version of a file in content suite 4 (one saved, restored, copied or taken in): a version 1
+ * signature can't name the stored bytes. A key change isn't one, and still signs with what the account has.
+ */
+pub(crate) fn signable(statement: &VersionStatement) -> CoreResult<()> {
+    if statement.content_suite == SIGNED_CONTENT_SUITE {
+        return Err(upgrade_first());
+    }
+    Ok(())
+}
+
+/// Signs a content-key envelope as its writer: send as `versionSignature`. In content suite 4 this, a copy and a save
+/// from a link are refused with [`crate::CoreError::UpgradeFirst`]: they take a version 2 signature.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn version_sign(
     signing_seed: Vec<u8>,
     statement: VersionStatement,
     content_key_envelope: Vec<u8>,
 ) -> CoreResult<Vec<u8>> {
+    signable(&statement)?;
     sign(&signing_seed, &version_message(&statement, &content_key_envelope)?)
 }
 
@@ -654,6 +668,7 @@ pub fn version_saved_sign(
     statement: VersionStatement,
     content_key_envelope: Vec<u8>,
 ) -> CoreResult<Vec<u8>> {
+    signable(&statement)?;
     sign(&signing_seed, &version_saved_message(&statement, &content_key_envelope)?)
 }
 
@@ -711,7 +726,9 @@ pub(crate) fn metadata_reseal_sign_with(
 }
 
 /// How a rotation or a rename signs a content-key envelope it sealed again;
-/// see [`metadata_reseal_sign`]. `prior` is the old version's verdict.
+/// see [`metadata_reseal_sign`]. `prior` is the old version's verdict. A file
+/// in content suite 4 is signed re-sealed when that is `Unchecked`: there a
+/// version 1 signature is never anything else ([`version_integrity`]).
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn version_reseal_sign(
     signing_seed: Vec<u8>,
@@ -719,7 +736,12 @@ pub fn version_reseal_sign(
     statement: VersionStatement,
     content_key_envelope: Vec<u8>,
 ) -> CoreResult<Vec<u8>> {
-    sign_version_as(reseal_form(prior)?, &signing_seed, &statement, &content_key_envelope)
+    let form = match prior {
+        // Not a check that couldn't run, which trying again would mend: a key change would never get past the file.
+        Integrity::Unchecked if statement.content_suite == SIGNED_CONTENT_SUITE => Form::Resealed,
+        _ => reseal_form(prior)?,
+    };
+    sign_version_as(form, &signing_seed, &statement, &content_key_envelope)
 }
 
 /// How a copy ("Save a copy", or a copy within a drive) signs the new
@@ -765,6 +787,7 @@ pub fn version_copy_sign(
     statement: VersionStatement,
     content_key_envelope: Vec<u8>,
 ) -> CoreResult<Vec<u8>> {
+    signable(&statement)?;
     sign_version_as(copy_form(prior, from_link)?, &signing_seed, &statement, &content_key_envelope)
 }
 
@@ -1223,9 +1246,13 @@ impl Rekeyed {
         }
     }
 
-    pub(crate) fn of_version(node_key: &[u8], record: &RekeyedVersion) -> Rekeyed {
+    /* None for a file in content suite 4 or later, which a version 1 signature doesn't cover (see `version_integrity`). */
+    pub(crate) fn of_version(node_key: &[u8], record: &RekeyedVersion) -> Option<Rekeyed> {
         let s = &record.statement;
-        Rekeyed {
+        if s.content_suite >= SIGNED_CONTENT_SUITE {
+            return None;
+        }
+        Some(Rekeyed {
             opened: Sealed::of_version(record).open(node_key).map(|_| ()),
             origin: version_messages(s, &record.origin.envelope),
             origin_signature: record.origin.signature.clone(),
@@ -1236,7 +1263,7 @@ impl Rekeyed {
                 })
             }),
             rekey_signature: record.rekey_signature.clone(),
-        }
+        })
     }
 
     /*
@@ -1361,14 +1388,15 @@ pub fn metadata_rekeyed_integrity(
     rekeyed_verdict(node_key.map(|key| Rekeyed::of_metadata(&key, &record)), trust)
 }
 
-/// What a reader shows for a re-keyed version; see [`metadata_rekeyed_integrity`].
+/// What a reader shows for a re-keyed version; see [`metadata_rekeyed_integrity`]. In content suite 4 it is unchecked,
+/// as [`version_integrity`] says.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn version_rekeyed_integrity(
     node_key: Option<Vec<u8>>,
     trust: Option<RekeyedTrust>,
     record: RekeyedVersion,
 ) -> RekeyedVerdict {
-    rekeyed_verdict(node_key.map(|key| Rekeyed::of_version(&key, &record)), trust)
+    rekeyed_verdict(node_key.and_then(|key| Rekeyed::of_version(&key, &record)), trust)
 }
 
 /*
@@ -1480,6 +1508,10 @@ pub fn metadata_integrity(
 }
 
 /// What a reader shows for a version; see [`metadata_integrity`].
+///
+/// A version 1 signature doesn't cover a file in content suite 4: it can't name the stored bytes, which is what such a
+/// file is signed for. A signed record of one is `Unchecked` here, whoever signed it ([`crate::record_integrity`]
+/// judges those of version 2), and so is one in a later suite, which this app can't know.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn version_integrity(
     trusted: Option<TrustedKeys>,
@@ -1487,6 +1519,9 @@ pub fn version_integrity(
     content_key_envelope: Vec<u8>,
     signature: Option<Vec<u8>>,
 ) -> Integrity {
+    if statement.content_suite >= SIGNED_CONTENT_SUITE && signature.is_some() {
+        return Integrity::Unchecked;
+    }
     integrity(trusted.as_ref(), version_messages(&statement, &content_key_envelope), signature)
 }
 
@@ -1936,7 +1971,16 @@ mod tests {
             Integrity::Verified
         );
         assert!(version_reseal_sign(seed.clone(), Integrity::Unchecked, version(), envelope.clone()).is_err());
-        assert!(metadata_reseal_sign(seed, Integrity::Unchecked, statement(), envelope).is_err());
+        assert!(
+            metadata_reseal_sign(seed.clone(), Integrity::Unchecked, statement(), envelope.clone()).is_err()
+        );
+
+        // In suite 4 every version 1 verdict is Unchecked: the key change goes on, and vouches for nobody.
+        let signed = VersionStatement { content_suite: SIGNED_CONTENT_SUITE, ..version() };
+        let signature =
+            version_reseal_sign(seed.clone(), Integrity::Unchecked, signed.clone(), envelope.clone())
+                .unwrap();
+        assert!(version_resealed_verify(key(&seed), signed, envelope, signature));
     }
 
     #[test]
@@ -2442,6 +2486,119 @@ mod tests {
                 "{prior:?}"
             );
         }
+    }
+
+    /* The one signature reads as a file's in suite 3 and as nobody's word in suite 4, written or sealed again. */
+    #[test]
+    fn a_version_1_signature_does_not_cover_a_file_in_suite_4() {
+        use crate::{origin_key_wrap, origin_opening_key, version_rekey, version_reseal, ContentKey};
+        let [old, fresh, seed] = [random(32), random(32), random(32)];
+        let me = Some(TrustedKeys {
+            current: signing_public_key(seed.clone()).unwrap(),
+            retired: vec![],
+            seen: false,
+        });
+        for (suite, whole) in [(3, Integrity::Verified), (4, Integrity::Unchecked)] {
+            let id = |n: u8| format!("{n:08x}-1111-4111-8111-111111111111");
+            let place =
+                VersionContext { workspace_id: id(1), node_id: id(2), version_id: id(3), object_id: id(4) };
+            let statement = VersionStatement {
+                workspace_id: id(1),
+                node_id: id(2),
+                version_id: id(3),
+                object_id: id(4),
+                content_suite: suite,
+            };
+            let content = ContentKey {
+                key: random(32).into(),
+                plaintext_size: 5,
+                thumbnail_bytes: 0,
+                thumbnail_hash: None,
+            };
+            let origin = version_reseal(place.clone(), suite, old.clone(), content).unwrap();
+            let signature = sign(&seed, &version_message(&statement, &origin).unwrap()).unwrap();
+            let read =
+                |signature| version_integrity(me.clone(), statement.clone(), origin.clone(), signature);
+            assert_eq!((read(Some(signature.clone())), read(None)), (whole, Integrity::Unsigned));
+
+            // Nor is one written for a new version of it.
+            let (put, at) = (origin.clone(), statement.clone());
+            for written in [
+                version_sign(seed.clone(), at.clone(), put.clone()),
+                version_saved_sign(seed.clone(), at.clone(), put.clone()),
+                version_copy_sign(seed.clone(), Integrity::Unchecked, true, at.clone(), put.clone()),
+                version_copy_sign(seed.clone(), Integrity::Resealed, false, at, put),
+            ] {
+                assert_eq!(matches!(written, Err(CoreError::UpgradeFirst(_))), suite == 4);
+                assert_eq!(written.is_ok(), suite == 3);
+            }
+
+            let envelope = version_rekey(place, suite, old.clone(), fresh.clone(), origin.clone()).unwrap();
+            let wrap = OriginKeyContext {
+                workspace_id: id(1),
+                node_id: id(2),
+                key_epoch: 2,
+                record: OriginRecord::Version { version_id: id(3) },
+                origin_envelope: origin.clone(),
+            };
+            let opening = origin_opening_key(origin.clone(), old.clone()).unwrap();
+            let served = ServedOrigin {
+                envelope: origin,
+                signer_id: Some("sam".into()),
+                signature: Some(signature.clone()),
+                key_envelope: origin_key_wrap(wrap, fresh.clone(), opening).unwrap(),
+            };
+            let named = RecordOrigin {
+                envelope: served.envelope.clone(),
+                signer_id: "sam".into(),
+                signature,
+                key_envelope: served.key_envelope.clone(),
+            };
+            let rekey_signature = Some(
+                version_rekey_sign(seed.clone(), statement.clone(), 2, envelope.clone(), named).unwrap(),
+            );
+            let record =
+                RekeyedVersion { statement, key_epoch: 2, envelope, origin: served, rekey_signature };
+            let trust = RekeyedTrust { origin: me.clone(), rekeyer: me.clone() };
+            let verdict = version_rekeyed_integrity(Some(fresh.clone()), Some(trust), record);
+            assert_eq!((verdict.origin, verdict.rekeyer), (whole, whole));
+        }
+    }
+
+    /* The server names the suite. The signatures hold, and what such a file needs signed can't be known here. */
+    #[test]
+    fn a_version_1_signature_says_nothing_of_a_file_in_a_later_suite() {
+        let [seed, envelope, key_envelope] = [random(32), random(120), random(72)];
+        let me =
+            TrustedKeys { current: signing_public_key(seed.clone()).unwrap(), retired: vec![], seen: false };
+        let statement = VersionStatement { content_suite: 9, ..version() };
+        let signature = sign(&seed, &version_message(&statement, &envelope).unwrap()).unwrap();
+        let read =
+            version_integrity(Some(me.clone()), statement.clone(), envelope.clone(), Some(signature.clone()));
+        assert_eq!(read, Integrity::Unchecked);
+
+        let named = RecordOrigin {
+            envelope: envelope.clone(),
+            signer_id: "sam".into(),
+            signature: signature.clone(),
+            key_envelope: key_envelope.clone(),
+        };
+        let rekeyed = version_rekeyed_message(&statement, 2, &envelope, &named).unwrap();
+        let record = RekeyedVersion {
+            statement,
+            key_epoch: 2,
+            envelope: envelope.clone(),
+            origin: ServedOrigin {
+                envelope,
+                signer_id: Some("sam".into()),
+                signature: Some(signature),
+                key_envelope,
+            },
+            rekey_signature: Some(sign(&seed, &rekeyed).unwrap()),
+        };
+        let trust = RekeyedTrust { origin: Some(me.clone()), rekeyer: Some(me) };
+        let verdict = version_rekeyed_integrity(Some(random(32)), Some(trust), record);
+        assert_eq!((verdict.origin, verdict.rekeyer), (Integrity::Unchecked, Integrity::Unchecked));
     }
 
     /*

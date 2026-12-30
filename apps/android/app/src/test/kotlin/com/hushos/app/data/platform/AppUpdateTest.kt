@@ -113,6 +113,33 @@ class AppUpdateTest {
         assertTrue("no answer", AppUpdate.owed(here.origin))
     }
 
+    /*
+     * The app starts with an update owed and asks again: a file kept here opens for another app only once the server serves this version,
+     * by the answer to that question alone. Fails if the no is known to the screens only.
+     */
+    @Test
+    fun theAnswerToWhetherItIsServedCountsForTheFilesHere() {
+        val app = RuntimeEnvironment.getApplication()
+        val (here, there) = List(2) { server().origin }
+        val session = session(here)
+        Shared.writeSession(app, session)
+        com.hushos.app.data.drive.StandingNoes.load(app)
+        com.hushos.app.data.drive.StandingNoes.clear()
+        fun stands() = com.hushos.app.data.drive.StandingNoes.of(session).stands(setOf("any"))
+        for (origin in listOf(here, there)) AppUpdate.heard(origin, "unsupported")
+        AppUpdate.ask(there)
+        assertFalse("another server's", stands())
+        answer = 503 to """{"message":"Unavailable"}"""
+        AppUpdate.ask(here)
+        assertFalse("no answer", stands())
+        answer = refusal
+        AppUpdate.ask(here)
+        assertTrue(stands())
+        answer = served
+        AppUpdate.ask(here)
+        assertFalse(stands())
+    }
+
     /* Fails if the updated app opens on the screen that asks for the update, or a restart forgets that one is owed. */
     @Test
     fun aRestartKeepsItAndTheUpdatedAppOwesNothing() {

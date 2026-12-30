@@ -178,7 +178,7 @@ internal fun Vault.checkReplaced(ws: String, restored: (RestoredItem) -> Unit): 
         // No longer this device's to see, or a server from before it: nothing until its feed says so again.
         if (error is NotServed) { replacedWalks.remove(ws); keptSaid.computeIfPresent(ws) { _, held -> held.copy(replaced = false) } }
         // No answer or too many questions: the next sync tries again. Else nothing was decided, and it is tried again after a rest.
-        else if (!endsPass(error) && !FamilySync.transient(error)) {
+        else if (!endsPass(error) && !FamilySync.mayPass(error)) {
             replacedWalks.remove(ws)
             whileOpen { looks.again(ws); looks.ended(ws, said.head, moved = false) }
         }
@@ -328,7 +328,7 @@ private fun Vault.putBack(pass: Comparison, restored: (RestoredItem) -> Unit): B
         fun tried() { for (id in under) replacedTries.merge("$ws/$id", 1, Int::plus) }
         val outcome = try { rekeyFamilyItem(ws, target, thawing = pass.nodes[target]?.frozen == true, repair = true) } catch (error: Exception) {
             error.rethrowIfCancelled()
-            if (error is NotAuthenticated || error is NotCaughtUp || endsPass(error) || FamilySync.transient(error) ||
+            if (error is NotAuthenticated || error is NotCaughtUp || endsPass(error) || FamilySync.mayPass(error) ||
                 error is GuardUnsaved || error is GuardUnreadable) throw error
             tried()
             if (error !is WalkStopped) throw error

@@ -9,7 +9,8 @@
 //! `fixtures/past-cases.json` hold the twins to one answer. Change neither
 //! alone.
 
-use crate::drive::drive::{version_open, version_reseal, ContentKey, VersionContext};
+use crate::drive::content_reading::content_suite_known;
+use crate::drive::drive::{version_envelope_len, version_open, version_reseal, ContentKey, VersionContext};
 use crate::drive::history::{
     key_id_of, list_by, HistoryEntry, ListHeld, ListSigner, KEY_ID_BYTES, LISTED_BYTES,
 };
@@ -23,9 +24,9 @@ use crate::groups::group_trust::GroupIntegrity;
 use crate::groups::group_verdicts::{Judge, RecordReader, RecordStatement, RecordVerdict};
 use crate::groups::rotation_records::{RotatingVersion, ServedRekey};
 use crate::primitives::bytes::{decode, expect_len, SecretBytes};
-use crate::primitives::error::{input, CoreResult};
+use crate::primitives::error::{input, CoreError, CoreResult};
 use crate::primitives::signatures::{
-    version_integrity, version_reseal_sign, Integrity, ServedOrigin, TrustedKeys, VersionStatement,
+    signable, version_integrity, version_reseal_sign, Integrity, ServedOrigin, TrustedKeys, VersionStatement,
     MAX_SAFE_INTEGER,
 };
 use crate::trust::only_version2::SigningIdentity;
@@ -543,7 +544,7 @@ pub struct VersionToRead {
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct VersionRead {
-    /// What opens its stored file; none where no key here opens the version.
+    /// What opens its stored file; none where no key here opens the version, and where `unknown_suite` says why not.
     pub content: Option<ContentKey>,
     /// What its own signature says.
     pub verdict: RecordVerdict,
@@ -556,6 +557,10 @@ pub struct VersionRead {
     /// How a new version made of this one is signed ([`version_restore`]); none
     /// while that can't be told.
     pub restore_as: Option<Integrity>,
+    /// The file is stored in a way only a later version of the app knows. Said as that, never as one that is damaged
+    /// or that nobody has the key of.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub unknown_suite: bool,
 }
 
 impl VersionToRead {
@@ -576,6 +581,7 @@ impl VersionToRead {
     /* Under the file's present key, or the past one it is served with. */
     fn open(&self, present: &Secret) -> CoreResult<ContentKey> {
         let version = &self.version;
+        version_envelope_len(version.content_suite)?;
         // A key change found that no key opened it: none is tried, whatever the file's is by now.
         if version.unopened {
             return Err(input(NOTHING_OPENS));
@@ -596,6 +602,10 @@ impl VersionToRead {
             )
         };
         open(present.to_vec()).or_else(|refusal| {
+            // It opened, to something only a later release knows.
+            if matches!(refusal, CoreError::UnknownSuite(_)) {
+                return Err(refusal);
+            }
             let past = self.past_key.as_ref();
             let entry = past.and_then(|past| {
                 self.at().open_entry(&past.key_id, past.key_epoch, past.key_envelope.as_ref()?, [present])
@@ -630,12 +640,16 @@ impl VersionToRead {
             Some(Listed::Unlisted) => Some(Integrity::Resealed),
             Some(Listed::Unchecked) => None,
         };
+        let opened = node_key.map(|key| self.open(key));
+        let unknown_suite = matches!(opened, Some(Err(CoreError::UnknownSuite(_))))
+            || !content_suite_known(self.version.content_suite);
         VersionRead {
-            content: node_key.and_then(|key| self.open(key).ok()),
+            content: opened.and_then(Result::ok),
             verdict,
             listed,
             confirmed: listed.is_none_or(|listed| listed == Listed::Listed),
             restore_as,
+            unknown_suite,
         }
     }
 }
@@ -744,7 +758,8 @@ pub struct RestoredVersion {
 
 /// An earlier version as a new one on top, `version_id`: the same stored
 /// bytes, its record sealed again under `node_key`, the file's present key as
-/// a write may use it, and signed as [`VersionRead::restore_as`] says.
+/// a write may use it, and signed as [`VersionRead::restore_as`] says. A file
+/// in content suite 4 is refused with [`crate::CoreError::UpgradeFirst`].
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn version_restore(
     version: VersionToRead,
@@ -753,6 +768,8 @@ pub fn version_restore(
     restore_as: Integrity,
     signing_seed: SecretBytes,
 ) -> CoreResult<RestoredVersion> {
+    let statement = VersionStatement { version_id: version_id.clone(), ..version.statement() };
+    signable(&statement)?;
     let node_key = Zeroizing::new(node_key.to_vec());
     let content = version.open(&node_key)?;
     let context = VersionContext {
@@ -762,7 +779,6 @@ pub fn version_restore(
         object_id: version.version.object_id.clone(),
     };
     let envelope = version_reseal(context, version.version.content_suite, node_key.to_vec(), content)?;
-    let statement = VersionStatement { version_id, ..version.statement() };
     let signature = version_reseal_sign(signing_seed.to_vec(), restore_as, statement, envelope.clone())?;
     Ok(RestoredVersion { envelope, signature, key_id: key_id_of(&node_key)? })
 }

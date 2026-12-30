@@ -174,7 +174,12 @@ fn main() {
             object_id: uuid(),
         };
         let thumbnail_bytes = thumbnail.as_ref().map_or(0, |t| t.len() as u32);
-        let opened = ContentKey { key: content_key.clone().into(), plaintext_size: size, thumbnail_bytes };
+        let opened = ContentKey {
+            key: content_key.clone().into(),
+            plaintext_size: size,
+            thumbnail_bytes,
+            thumbnail_hash: None,
+        };
         let envelope = version_reseal(ctx.clone(), suite, node_key.clone(), opened).unwrap();
         let content = Content {
             workspace_id: workspace_id.clone(),
@@ -184,6 +189,8 @@ fn main() {
             nonce: content_nonce.clone(),
             plaintext_size: size,
             thumbnail_bytes,
+            thumbnail_hash: None,
+            hashes: None,
         };
         let file = pattern(chunk_length(size, index) as usize, 9);
         let layout = content_layout(suite, size, thumbnail_bytes).unwrap();
@@ -549,6 +556,7 @@ fn main() {
             key: content_key.clone().into(),
             plaintext_size: 1000,
             thumbnail_bytes: 0,
+            thumbnail_hash: None,
         },
         other_version: rekeyed::Written {
             statement: other_version.clone(),
@@ -560,6 +568,7 @@ fn main() {
             key: content_key.clone().into(),
             plaintext_size: 5,
             thumbnail_bytes: 0,
+            thumbnail_hash: None,
         },
         other_node: rekeyed::Written {
             statement: other_node.clone(),

@@ -27,6 +27,7 @@ import {
     ledgerScenarios,
     addLinksCases,
     dropDetailsCases,
+    storedPiecesCases,
     photoCases,
     photoIndexCases,
     repository,
@@ -100,6 +101,31 @@ function statementsOf(served: Json[]) {
 }
 
 export function documents(target: Target): Uint8Array[] {
+    const made = documentsOf(target);
+    return SUITE_READERS.includes(target) ? [...made, ...made.flatMap(inOtherSuites)] : made;
+}
+
+/*
+ * What says which suite a file's content is in, changed alone: the two languages once told records that hadn't the
+ * suite's own form apart, and an edit seldom lands on the one number.
+ */
+const SUITE_READERS: Target[] = ['record_integrity', 'ring', 'past', 'replaced', 'statements'];
+function inOtherSuites(document: Uint8Array): Uint8Array[] {
+    const said = new TextDecoder().decode(document);
+    const places = [...said.matchAll(/"contentSuite":\d+/g)];
+    return [1, 2, 3, 4, 5].flatMap((suite) => {
+        const number = `"contentSuite":${suite}`;
+        return places
+            .filter(([was]) => was !== number)
+            .map(({ 0: was, index }) =>
+                new TextEncoder().encode(
+                    said.slice(0, index) + number + said.slice(index + was.length),
+                ),
+            );
+    });
+}
+
+function documentsOf(target: Target): Uint8Array[] {
     const c = core();
     const g = groups();
     const w = web();
@@ -1055,6 +1081,37 @@ export function documents(target: Target): Uint8Array[] {
                 [1, 5, 0, 7, 2, 1, 0, 2, 9, 0],
                 [0, 0, 0, 0],
             ].map((data) => new Uint8Array(data));
+        case 'stored_v4': {
+            const record = (size: number[], thumbnail: number[], hash: number, chunk: number[]) => [
+                0,
+                ...Array<number>(32).fill(1),
+                ...size,
+                ...thumbnail,
+                ...Array<number>(32).fill(hash),
+                ...chunk,
+            ];
+            const mebibytes = [0, 128, 0, 0];
+            const small = [0, 0, 0, 0, 0, 0, 1, 0];
+            return [
+                // Records: one with a thumbnail, one without, a hash without one, another chunk size, a size past any.
+                record(small, [0, 0, 1, 0], 3, mebibytes),
+                record(small, [0, 0, 0, 0], 0, mebibytes),
+                record(small, [0, 0, 0, 0], 3, mebibytes),
+                record(small, [0, 0, 1, 0], 3, [1, 0, 0, 0]),
+                record([1, 0, 0, 0, 0, 0, 0, 0], [0, 0, 1, 0], 3, mebibytes),
+                // Files: whole, changed in the chunk, in the thumbnail alone, cut, longer, empty.
+                [1, 0, 1, 17, 9],
+                [1, 0, 1, 17, 0, 0, 0, 0],
+                [1, 0, 1, 1, 9, 0, 34, 1],
+                [1, 0, 16, 100, 9, 1, 255, 15],
+                [1, 5, 0, 7, 9, 2, 1, 0],
+                [1, 0, 0, 0, 0],
+            ].map((data) => new Uint8Array(data));
+        }
+        case 'stored_pieces':
+            return storedPiecesCases().map(({ asks, ...k }: Json) =>
+                json({ ...k, asks: (asks ?? []).map((ask: Json) => ({ ...ask, is: undefined })) }),
+            );
         case 'add_links_document':
             return addLinksCases().map(({ text }: Json) => new TextEncoder().encode(text));
         case 'drop_details':

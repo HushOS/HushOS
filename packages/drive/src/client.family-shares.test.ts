@@ -1,7 +1,9 @@
 import {
     OLDER_LIST,
     UNLINKED_LIST,
+    endsFamilyEntry,
     shareRecordStatement,
+    type FamilyEnd,
     type FamilySharesMark,
 } from '@hushos/crypto/family-shares';
 import { describe, expect, test } from 'vitest';
@@ -11,7 +13,6 @@ import {
     FAMILY_SHARES_DOCUMENT,
     RotationWaitsError,
     createDriveClient,
-    mergeFamilyEntries,
     type FamilyLive,
     type FamilyKeyChange,
     type FamilySharing,
@@ -22,9 +23,9 @@ import {
  * A family folder's list of shares as the client keeps it
  * (docs/family-sharing-design.md 3, 4): a manager ending a share from the
  * managers' list ends it on the server first, then takes its record's digest
- * off the folder's list, signed and sealed again, merged three ways when
- * another member wrote the list meanwhile, never dropping their entry.
- * The worker here keeps the list as plain digests: the crypto is the worker's
+ * off the folder's list, signed and sealed again, and made again over theirs
+ * when another member wrote the list meanwhile, never dropping their entry.
+ * The worker here keeps the list as plain entries: the crypto is the worker's
  * own tests'.
  */
 
@@ -58,7 +59,7 @@ async function recordOf(grantee: string) {
         entry: { digest, nodeId: N1, grantee },
     };
 }
-type Entry = { digest: string; nodeId: string; grantee: string };
+type Entry = { digest: string; nodeId: string; grantee: string; addedAt?: number };
 const SHARE = await recordOf(GRANTEE);
 const LINK = await recordOf(`link:${L1}`);
 const MINE = SHARE.entry;
@@ -76,6 +77,10 @@ function harness(
         linkEnded?: boolean;
         /* The list is one written out of turn until a repair is stored: then what the repair kept. */
         repairs?: { live: FamilyLive[]; kept: string[] };
+        /* What this device still owes the list. */
+        owes?: FamilyEnd[];
+        /* What comes to be owed while a repair is signed. */
+        owesMeanwhile?: FamilyEnd;
         /* The answer for the list's document, in place of the one stored. */
         answer?: unknown;
         /* What else the server answers, and a list the check refuses. */
@@ -84,7 +89,10 @@ function harness(
     } = {},
 ) {
     // The server's document: version and the entries sealed in it (the "envelope" is the list).
-    let stored = { version: 1, entries: [options.mine ?? MINE, OTHER] };
+    let stored: { version: number; entries: Entry[] } = {
+        version: 1,
+        entries: [options.mine ?? MINE, OTHER].map((at) => ({ ...at, addedAt: 1 })),
+    };
     let conflict = options.conflictOnce ?? false;
     // A key change this device has not taken yet: the server refuses the list until it syncs.
     let keyVersion = options.keyChangedOnce ? 2 : 1;
@@ -96,6 +104,7 @@ function harness(
     const seen: unknown[] = [];
     let toRepair = options.repairs !== undefined;
     const ending: unknown[] = [];
+    let owed = options.owes ?? [];
     // The marks each signing was handed, and how many it signed.
     const signedOver: unknown[] = [];
     let signings = 0;
@@ -118,6 +127,7 @@ function harness(
             case 'driveVerify':
                 return { nodes: [] };
             case 'familySharesRepair':
+                if (options.owesMeanwhile) owed = [...owed, options.owesMeanwhile];
                 return {
                     document: {
                         entries: stored.entries.filter((at) =>
@@ -125,6 +135,11 @@ function harness(
                         ),
                     },
                     kept: options.repairs!.kept,
+                    ended: stored.entries
+                        .filter((at) =>
+                            (input.ended as FamilyEnd[]).some((end) => endsFamilyEntry(end, at)),
+                        )
+                        .map((at) => at.digest),
                     mark: { seen: [[1, 1, 'repaired', []]] },
                 };
             case 'familySharesCheck': {
@@ -142,7 +157,12 @@ function harness(
                 signedOver.push(input.mark);
                 signings++;
                 return {
-                    document: { entries: input.entries },
+                    document: {
+                        entries: (input.entries as Entry[]).map((at) => ({
+                            ...at,
+                            addedAt: at.addedAt || (input.documentVersion as number) + 1,
+                        })),
+                    },
                     mark: { seen: [[1, 1 + signings, `signed-${signings}`, []]] },
                 };
             case 'driveSealDocument':
@@ -224,6 +244,9 @@ function harness(
             refreshed++;
         },
         ...(options.repairs ? { live: async () => options.repairs!.live } : {}),
+        ...(options.owes
+            ? { readPending: () => owed, writePending: (_ws, ends) => void (owed = ends) }
+            : {}),
         onRepaired: (_ws, pairs) => void ending.push(pairs),
     };
     const client = createDriveClient(rpc, api, {
@@ -233,6 +256,7 @@ function harness(
     return {
         client,
         ending,
+        owed: () => owed,
         calls,
         stored: () => ({ version: stored.version, digests: digests(stored.entries) }),
         marks,
@@ -356,6 +380,36 @@ describe('a list write that meets a key change', () => {
     });
 });
 
+describe('a share a repair leaves off', () => {
+    test('is told to end, unless it is what this device ended itself', async () => {
+        const pair = { nodeId: N1, grantee: GRANTEE };
+        const live = [{ ...pair, statement: SHARE.record.statement }];
+        const ending = async (owed: FamilyEnd) => {
+            const h = harness({ repairs: { live, kept: [] }, owes: [owed] });
+            await h.client.retryFamilyRemovals(WS);
+            return h.ending;
+        };
+        expect(await ending({ ...pair, addedAt: 1 })).toEqual([]);
+        // Owed for the same item and person, but for some other record: this one is news.
+        expect(await ending({ ...pair, addedAt: 1, digest: 'other' })).toEqual([[pair]]);
+        expect(await ending({ ...pair, addedAt: 1, except: MINE.digest })).toEqual([[pair]]);
+    });
+});
+
+test('a repair settles what it took off, and nothing that came to be owed meanwhile', async () => {
+    const pair = { nodeId: N1, grantee: GRANTEE };
+    const later = { ...pair, addedAt: 9 };
+    const h = harness({
+        repairs: { live: [], kept: [OTHER.digest] },
+        owes: [{ ...pair, digest: MINE.digest }],
+        owesMeanwhile: later,
+    });
+    // Not an edit: only the list read again before a key change.
+    await h.client.settleFamilyList(WS);
+    expect(h.stored().digests).toEqual([OTHER.digest]);
+    expect(h.owed()).toEqual([later]);
+});
+
 describe('ending a family share from the managers’ list', () => {
     test('ends it on the server first, then takes its digest off the folder’s list', async () => {
         const h = harness();
@@ -366,7 +420,12 @@ describe('ending a family share from the managers’ list', () => {
             granteeUserId: GRANTEE,
             record: SHARE.record,
         });
-        expect(h.calls[0]).toBe('revokeShare');
+        // The list is only looked at before.
+        expect(h.calls.slice(0, 3)).toEqual([
+            'driveOpenDocument',
+            'familySharesCheck',
+            'revokeShare',
+        ]);
         expect(h.stored().digests).toEqual([OTHER.digest]);
         // Then the item's own key change, as Stop sharing does in My files.
         expect(h.calls.at(-1)).toBe(`startRotation:${N1}`);
@@ -377,9 +436,13 @@ describe('ending a family share from the managers’ list', () => {
         expect(h.signedOver).toEqual([{ seen: [[1, 1, 'x']] }]);
         // Once stored, the version this device signed is its mark: the list before the edit,
         // replayed to the next key change, is then refused as older.
-        expect(h.marks).toEqual([{ seen: [[1, 1, 'x']] }, { seen: [[1, 2, 'signed-1', []]] }]);
+        expect(h.marks).toEqual([
+            { seen: [[1, 1, 'x']] },
+            { seen: [[1, 1, 'x']] },
+            { seen: [[1, 2, 'signed-1', []]] },
+        ]);
         // An edit may read a list someone who left still writes to: it never counts as seen.
-        expect(h.seen).toEqual([undefined, undefined]);
+        expect(h.seen).toEqual([undefined, undefined, undefined]);
     });
 
     test('keeps another member’s entry when they wrote the list meanwhile', async () => {
@@ -390,7 +453,7 @@ describe('ending a family share from the managers’ list', () => {
             nodeId: N1,
             record: LINK.record,
         });
-        expect(h.calls[0]).toBe('revokeLink');
+        expect(h.calls.indexOf('revokeLink')).toBeLessThan(h.calls.indexOf('familySharesSign'));
         expect(h.stored().digests).toEqual(digests([OTHER, THEIRS]));
         // The refused write's version was never stored, so its mark is never kept; the one stored is.
         expect(h.marks).not.toContainEqual({ seen: [[1, 2, 'signed-1', []]] });
@@ -408,6 +471,25 @@ describe('ending a family share from the managers’ list', () => {
         expect(h.calls).not.toContain('putDocument');
         expect(h.calls).toContain(`startRotation:${N1}`);
         expect(h.stored().version).toBe(1);
+    });
+
+    test('is refused by a client that keeps no list, before anything is sent', async () => {
+        const sent: string[] = [];
+        const api = new Proxy({} as DriveApi, {
+            get: (_, name) => async () => void sent.push(String(name)),
+        });
+        const client = createDriveClient((async () => ({})) as unknown as Rpc, api, {});
+        for (const kind of ['share', 'link'] as const)
+            await expect(
+                client.endFamilyGrant(WS, {
+                    kind,
+                    id: L1,
+                    nodeId: N1,
+                    granteeUserId: GRANTEE,
+                    record: null,
+                }),
+            ).rejects.toThrow('isn’t open here');
+        expect(sent).toEqual([]);
     });
 
     test('a server that serves the row without its record cannot keep its entry listed', async () => {
@@ -469,16 +551,6 @@ describe('an answer for the list with nothing in it', () => {
                 })
             ).listed,
         ).toBe(true);
-    });
-});
-
-describe('the three-way merge', () => {
-    test('keeps both sides’ additions and either side’s removals', () => {
-        const at = (digest: string) => ({ digest, nodeId: N1, grantee: GRANTEE });
-        const merged = (base: string[], mine: string[], theirs: string[]) =>
-            mergeFamilyEntries(base.map(at), mine.map(at), theirs.map(at)).map((e) => e.digest);
-        expect(merged(['a', 'b'], ['a', 'b', 'c'], ['b', 'd'])).toEqual(['b', 'c', 'd']);
-        expect(merged(['a', 'b'], ['a'], ['a', 'b', 'd'])).toEqual(['a', 'd']);
     });
 });
 

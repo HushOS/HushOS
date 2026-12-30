@@ -94,6 +94,9 @@ export const addLinksCases = () =>
 /* crates/hushos-core/fixtures/add-files-cases.json: what a sender's device may say of a file. */
 export const dropDetailsCases = () =>
     read('crates/hushos-core/fixtures/add-files-cases.json').details as Json[];
+/* crates/hushos-core/fixtures/stored-pieces-cases.json: how a server may say it cut a file, and what is where. */
+export const storedPiecesCases = () =>
+    read('crates/hushos-core/fixtures/stored-pieces-cases.json').cases as Json[];
 /* crates/hushos-core/fixtures/kept-cases.json: what a device makes of kept keys and names. */
 export const keptCases = () => read('crates/hushos-core/fixtures/kept-cases.json').cases;
 /* crates/hushos-core/fixtures/look-cases.json: what a key change does with what doesn't open. */

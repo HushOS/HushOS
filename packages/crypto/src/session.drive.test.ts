@@ -2458,6 +2458,17 @@ describe('writer signatures', () => {
             const [found] = await verify(rows, signers as never, INTRUDER);
             expect(found!.versions[0]).toMatchObject({ listed: said });
         }
+        // The server names the suite. One nobody knows yet can't be told, and the next version is read as ever.
+        const beside = { ...theirs, id: B, contentSuite: 9, pastKey: byThem };
+        const [page] = await verify(
+            [{ ...file, keyEpoch: 2, versions: [beside, { ...theirs, pastKey: byThem }] }],
+            { [INTRUDER]: { current, retired: [] } },
+            INTRUDER,
+        );
+        expect(page!.versions).toMatchObject([
+            { id: B, integrity: 'unchecked', listed: 'unchecked' },
+            { id: theirs.id, integrity: 'verified', listed: 'listed' },
+        ]);
         // Under a first-seen pin's key (docs/optional-verification.md 2.6): the signature holds,
         // and the record reads as seen, never as verified; under a verified pin's, verified;
         // under neither, as above, unknown-signer.

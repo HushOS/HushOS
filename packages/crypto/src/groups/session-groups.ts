@@ -39,7 +39,7 @@ import {
     type NodeMetadata,
 } from '../drive/drive';
 import { ADD_LINKS_DOCUMENT, emptyAddLinks } from '../drive/add-links-document';
-import { underPastKey, type Listed } from '../drive/past-versions';
+import { pastUntold, underPastKey, type Listed } from '../drive/past-versions';
 import { namesSide } from '../account/consent-due';
 import { CryptoError } from '../primitives/errors';
 import {
@@ -4792,7 +4792,7 @@ export function createGroupSession(host: GroupHost) {
                           key,
                           { ...version, pastKey: version.pastKey },
                           verdict.listSigner,
-                      )
+                      ).catch(pastUntold)
                     : null;
                 const under = past ? { listed: past.listed } : {};
                 if (version.rekey) {

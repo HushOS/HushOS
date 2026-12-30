@@ -680,7 +680,12 @@ pub fn rekeyed_cases(m: &CaseMaterial) -> Rekeyed {
         version_ctx(vs),
         1,
         m.node_key.clone(),
-        ContentKey { key: version_origin_key.clone().into(), plaintext_size: 0, thumbnail_bytes: 0 },
+        ContentKey {
+            key: version_origin_key.clone().into(),
+            plaintext_size: 0,
+            thumbnail_bytes: 0,
+            thumbnail_hash: None,
+        },
     )
     .unwrap();
     personal(
@@ -794,6 +799,11 @@ pub fn rekeyed_cases(m: &CaseMaterial) -> Rekeyed {
         verdict("verified", "verified", t),
         k(),
     );
+    // Said to be in suite 4: version 1 signatures don't cover such a file, the re-keyer's no more than the writer's.
+    let mut in_suite_4 = version.statement.clone();
+    in_suite_4["contentSuite"] = json!(4);
+    let signed_file = Built { statement: in_suite_4, ..version.clone() };
+    personal("version in suite 4", &signed_file, both.clone(), verdict("unchecked", "unchecked", None), k());
 
     let mut family = |name: &str, b: &Built, group: Value, expected: Value, key: Value| {
         let carried = carried_of(&key, &group, &expected);
@@ -928,6 +938,13 @@ pub fn rekeyed_cases(m: &CaseMaterial) -> Rekeyed {
         &metadata,
         conflict,
         reads(side("key-conflict", None), side("verified", g), t),
+        k(),
+    );
+    family(
+        "family version in suite 4",
+        &signed_file,
+        both_roster.clone(),
+        reads(side("unchecked", None), side("unchecked", None), None),
         k(),
     );
     // Gone, and nothing is kept of them: no writer is accused, and whoever changed the keys keeps the mark.

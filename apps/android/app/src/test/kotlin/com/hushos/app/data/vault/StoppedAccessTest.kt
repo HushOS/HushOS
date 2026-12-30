@@ -269,6 +269,9 @@ class StoppedAccessTest {
         assertEquals(listOf(0, 10, 40, 160, 760, 1360, 1960), triesWithin(2000, 500))
         vault = vault()
         assertEquals(listOf(0, 600), triesWithin(2000, 400))
+        // An answer the app itself can make nothing of is no last word either.
+        vault = vault()
+        assertEquals(listOf(0, 10, 40, 160, 760, 1360, 1960), triesWithin(2000, 200))
         // Another person stopped since: theirs waits for none of that.
         val item = vault.also { it.listChildren(server.root) }.item(file)!!
         vault.revokeShare(vault.share(item, vault.contacts().single(), "viewer").share, item)
@@ -279,14 +282,22 @@ class StoppedAccessTest {
         assertEquals(emptyList<Pair<String, String>>(), owed())
     }
 
-    /* The seconds at which a sync every ten seconds had the file's key change asked for, each answered with `status`. */
+    /* The seconds at which a sync every ten seconds had the file's key change asked for, each answered with `status`: with 200, its work is another drive's. */
     private fun triesWithin(seconds: Int, status: Int): List<Int> {
         if (owed().isEmpty()) PendingRotations.of(app).add(server.workspace, file)
         var now = 0
         val tries = ArrayList<Int>()
         vault.owedClock = { now * 1000L }
         server.extraRoutes = { method, segments, _, _ ->
-            if (method == "POST" && segments == listOf("drive", "nodes", file, "rotation")) { tries.add(now); status to JSONObject().put("message", "No").apply { if (status == 400) put("code", "invalid") } } else null
+            val rotation = listOf("drive", "nodes", file, "rotation")
+            when {
+                method == "POST" && segments == rotation -> { tries.add(now); if (status == 200) null else status to JSONObject().put("message", "No").apply { if (status == 400) put("code", "invalid") } }
+                method == "GET" && segments == rotation + "work" -> 200 to JSONObject().put("rotation", JSONObject().put("targetEpoch", server.node(file).keyEpoch + 1))
+                    .put("nodes", org.json.JSONArray().put(server.node(file).json().put("workspaceId", java.util.UUID.randomUUID().toString())
+                        .put("versions", org.json.JSONArray()).put("shares", org.json.JSONArray()).put("links", org.json.JSONArray())))
+                    .put("nextCursor", JSONObject.NULL).put("done", false)
+                else -> null
+            }
         }
         try {
             while (now < seconds) {

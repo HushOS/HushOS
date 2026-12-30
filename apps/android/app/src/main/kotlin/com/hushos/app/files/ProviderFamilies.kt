@@ -6,7 +6,6 @@ import android.webkit.MimeTypeMap
 import com.hushos.app.data.families.AreaWrite
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.DriveRefused
-import com.hushos.app.data.drive.kept
 import com.hushos.app.data.drive.copyKept
 import com.hushos.app.data.drive.inPlace
 import com.hushos.app.data.drive.KeptFile
@@ -19,7 +18,9 @@ import com.hushos.app.data.families.FamilyView
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.drive.FilesRoots
 import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.NobodyAnswered
 import com.hushos.app.data.drive.NotFound
+import com.hushos.app.data.drive.Silence
 import com.hushos.app.data.drive.keepKey
 import com.hushos.app.data.drive.keptCopy
 import com.hushos.app.data.drive.Offline
@@ -115,7 +116,8 @@ class ProviderFamilies internal constructor(
 ) {
     constructor(vault: Vault) : this(vault, FamilySync(vault, sweeps = false, tellsFiles = false), { android.os.SystemClock.elapsedRealtime() })
 
-    private class Snapshot(val roots: List<FamilyRoot>, val at: Long, val signal: Long, val failed: Boolean)
+    /* `unheard`: the families the server said nothing of at that load, in lowercase; null: of none, not even which there are. */
+    private class Snapshot(val roots: List<FamilyRoot>, val at: Long, val signal: Long, val failed: Boolean, val unheard: Set<String>? = emptySet())
 
     @Volatile private var snapshot: Snapshot? = null
     private val loadLock = Any()
@@ -142,9 +144,14 @@ class ProviderFamilies internal constructor(
 
     /* A load now, whether or not the roots are due: Files asked to refresh a family's own listing (its folders). */
     fun reload(): List<FamilyRoot> = synchronized(loadLock) {
-        snapshot?.let { snapshot = Snapshot(it.roots, Long.MIN_VALUE / 4, it.signal, it.failed) }
+        old()
         loadHeld()
     }
+
+    private fun old() { snapshot?.let { snapshot = Snapshot(it.roots, Long.MIN_VALUE / 4, it.signal, it.failed, it.unheard) } }
+
+    /* Whether the last load got no answer about the family: nothing is said of it then, neither that it is there nor that it isn't. */
+    private fun unheard(groupId: String): Boolean = snapshot?.let { it.unheard == null || groupId.lowercase() in it.unheard } == true
 
     private fun loadHeld(): List<FamilyRoot> {
         snapshot?.let { if (!due()) return it.roots }
@@ -160,12 +167,14 @@ class ProviderFamilies internal constructor(
         } catch (error: Exception) {
             // No answer: the roots it had stay, read only until a sync accepts them again, and never a folder revoked since
             // it was accepted. Refused, none is shown until a list comes again, as after a family's own check.
-            val kept = if (FamilySync.transient(error)) before.orEmpty().mapNotNull { unrevoked(it)?.readOnly() } else emptyList()
-            snapshot = Snapshot(kept, clock(), signal, failed = true)
+            val silent = FamilySync.transient(error)
+            val kept = if (silent) before.orEmpty().mapNotNull { unrevoked(it)?.readOnly() } else emptyList()
+            snapshot = Snapshot(kept, clock(), signal, failed = true, unheard = if (silent) null else emptySet())
             tell(before, kept)
             return kept
         }
         var failed = false
+        val unheard = HashSet<String>()
         val wiped = HashSet<String>()
         val next = listed.filter { it.state == "active" }.mapNotNull { summary ->
             // Each folder's revocation count before the sync accepts it: a revocation landing after this read makes the root
@@ -177,7 +186,7 @@ class ProviderFamilies internal constructor(
                 // until a sync accepts the family again.
                 is FamilyState.Failed -> {
                     if (state.removal) wiped.add(summary.id.lowercase())
-                    if (state.transient) { failed = true; kept[summary.id.lowercase()]?.let(::unrevoked)?.readOnly() } else null
+                    if (state.transient) { failed = true; unheard.add(summary.id.lowercase()); kept[summary.id.lowercase()]?.let(::unrevoked)?.readOnly() } else null
                 }
                 FamilyState.Wiped -> { wiped.add(summary.id.lowercase()); null }
                 else -> null
@@ -194,7 +203,7 @@ class ProviderFamilies internal constructor(
         val pending = before.orEmpty().filter { it.groupId.lowercase() !in shown && it.groupId.lowercase() !in removed }.mapNotNull { unrevoked(it)?.readOnly() }
         if (pending.isNotEmpty()) failed = true
         val roots = next + pending
-        snapshot = Snapshot(roots, clock(), signal, failed)
+        snapshot = Snapshot(roots, clock(), signal, failed, unheard)
         tell(before, roots)
         return roots
     }
@@ -229,12 +238,17 @@ class ProviderFamilies internal constructor(
      * The family's root, checked again first whenever the roots are due (a family appeared or went elsewhere since the
      * last load, or the last load is old): never answered from a family this phone let go of, and a root kept read only
      * after no answer turns writable again once a load accepts it, even when Files reopens a document it remembered
-     * without asking for roots or a listing. Refused once the session ended.
+     * without asking for roots or a listing. Refused once the session ended. One the last load heard nothing of is asked about
+     * again now, unless the server has only just said nothing: a file kept on this phone may open on no answer alone.
      */
     fun require(groupId: String): FamilyRoot {
         if (vault.closed) throw SessionEnded()
+        fun root() = roots.firstOrNull { it.groupId.equals(groupId, ignoreCase = true) }
         if (due()) load()
-        return roots.firstOrNull { it.groupId.equals(groupId, ignoreCase = true) } ?: throw FileNotFoundException(FamilyWords.NOT_IN_FAMILY)
+        else if (root() == null && unheard(groupId) && !Silence.stands(vault.context)) snapshot.let { seen ->
+            synchronized(loadLock) { if (snapshot === seen) { old(); loadHeld() } }
+        }
+        return root() ?: throw if (unheard(groupId)) NobodyAnswered() else FileNotFoundException(FamilyWords.NOT_IN_FAMILY)
     }
 
     private fun folderOf(doc: FamilyDoc.Node): Pair<FamilyRoot, FamilyRoot.Folder> {
@@ -484,65 +498,66 @@ class ProviderFamilies internal constructor(
     }
 
     /*
-     * A file another app reads (`r`), kept on this phone as the family's, while the family's folder can't be opened here now
-     * (no network since the process started, a check that was refused): its kept copy, by its record, as On this phone opens
-     * it. Null when nothing is kept, and whenever this phone knows of anything newer, which an app would write over: a save of
-     * it pending, one that landed, or a version seen since (the row held, or the record's own `behind`).
+     * A file as the server gives it to this account now, for an app that reads it or an edit that starts from it: its row, and the
+     * copy of its current version here, if there is one. `epoch`: the folder's invalidation count from before anything was checked.
      */
-    fun keptRead(doc: FamilyDoc.Node): File? {
-        if (vault.closed || WriteBacks.pendingMeta(vault.context, slotOf(doc)) != null) return null
-        val entry = Offline.entry(vault.context, Offline.Key(doc.nodeId, doc.workspaceId, doc.groupId)) ?: return null
-        val landing = WriteBacks.landing(vault.context, slotOf(doc))
-        if (entry.behind || (landing != null && landing.version != entry.versionId)) return null
-        vault.item(doc.workspaceId, doc.nodeId)?.node?.currentVersion?.let { if (it.id != entry.versionId) return null }
-        val kept = Offline.kept(vault.context, entry) ?: return null
-        vault.inPlace(kept)?.let { return it }
-        val copy = File(FamilyCopies.folder(vault.context.cacheDir, doc.workspaceId) ?: return null, "files/${doc.nodeId.lowercase()}/${entry.versionId}")
-        // Made for this read alone, so two reads never write one file; the first to be whole stays.
-        return if (copy.isFile || copied(kept, copy, doc.workspaceId, vault.familyEpoch(doc.workspaceId))) copy else null
-    }
-
-    /* A kept file, readable at `file` for the app that asked, under the family folder's copies. */
-    private fun copied(kept: KeptFile?, file: File, workspaceId: String, epoch: Long): Boolean {
-        val incoming = File(file.parentFile, "incoming-${java.util.UUID.randomUUID()}")
-        try {
-            if (!vault.copyKept(kept, incoming, workspaceId, epoch)) return false
-            return synchronized(FamilyCopies.LOCK) { file.isFile || incoming.renameTo(file) }
-        } finally { incoming.delete() }
-    }
+    data class Allowed internal constructor(val item: Opened, val version: String, val epoch: Long, internal val kept: KeptFile?)
 
     /*
-     * The current version's plaintext: the copy kept on this phone when it is that version, else one under the family
-     * folder's copies (opened/family/<workspace>/files/<node>/<version>), downloaded under the folder's invalidation: a
-     * removal meanwhile writes nothing, and deletes what was there.
+     * The server is asked for all a download is asked for, whether or not a copy is here: the family, its folder's listing, and the
+     * address of that version. Any answer that isn't a yes is thrown, and no answer too, which alone lets what is here open without
+     * one (WithoutAnswer).
      */
-    fun readCopy(doc: FamilyDoc.Node, strict: Boolean = false): File {
+    fun asked(doc: FamilyDoc.Node, again: Boolean = true): Allowed {
         // The folder's invalidation count before its access is checked: the download keeps nothing once it moved.
         val epoch = vault.familyEpoch(doc.workspaceId)
-        val (_, folder) = folderOf(doc)
-        // A save of it landed from its job's own vault since: the row held here may be the version before, so the folder
-        // must answer (no fallback to that row: an app that reads then saves would write over the landed save).
+        folderOf(doc)
+        // A save of it landed from its job's own vault since: the listing below has it, and the landing is seen to.
         val landing = WriteBacks.landing(vault.context, slotOf(doc))
-        val item = current(doc, strict || landing != null)
+        val item = current(doc)
         // Known before the landing is forgotten: the copy kept on this phone is no longer what an app may build on.
         vault.keepKey(item).let { key -> Offline.entry(vault.context, key)?.takeIf { it.versionId != item.node.currentVersion?.id }?.let { Offline.markBehind(vault.context, key) } }
         landing?.let { WriteBacks.caughtUp(vault.context, slotOf(doc), it.id, vault.ledgerGeneration) }
         afterAccessChecked?.invoke()
         val version = item.node.currentVersion?.id ?: throw FileNotFoundException("This file has no content yet.")
         val kept = vault.keptCopy(item)
+        // A copy here saves the download alone. Another file by now than the one just listed: once more from the listing, then no further.
+        if ((kept != null || copyAt(item.node.workspaceId, item.id, version).isFile) && vault.asServed(item) == null)
+            return if (again) asked(doc, again = false) else throw com.hushos.app.data.drive.ReplacedSince()
+        return Allowed(item, version, epoch, kept)
+    }
+
+    private fun copyAt(workspaceId: String, id: String, version: String): File =
+        WithoutAnswer.place(vault.context, workspaceId, id, "", version) ?: throw FileNotFoundException(FamilyWords.COULDNT_CHECK_KEYS)
+
+    /* One that changed before its download began is looked at anew, once. */
+    fun readCopy(doc: FamilyDoc.Node): File = try { readable(asked(doc)) } catch (_: com.hushos.app.data.drive.ReplacedSince) { readable(asked(doc, again = false)) }
+
+    /*
+     * The version's plaintext: the copy kept on this phone, else one under the family folder's copies
+     * (opened/family/<workspace>/files/<node>/<version>), downloaded under the folder's invalidation: a removal meanwhile writes
+     * nothing, and deletes what was there.
+     */
+    fun readable(allowed: Allowed): File = copyOf(allowed).also {
+        // Let go of meanwhile: a copy that was here isn't handed over either.
+        vault.familyWordsSince(allowed.item.node.workspaceId, allowed.epoch)?.let { throw FileNotFoundException(it) }
+    }
+
+    private fun copyOf(allowed: Allowed): File {
+        val (item, version, epoch, kept) = allowed
+        val workspaceId = item.node.workspaceId
         vault.inPlace(kept)?.let { return it }
-        val copies = FamilyCopies.folder(vault.context.cacheDir, folder.workspaceId) ?: throw FileNotFoundException(FamilyWords.COULDNT_CHECK_KEYS)
-        val file = File(copies, "files/${item.id.lowercase()}/$version")
+        val file = copyAt(workspaceId, item.id, version)
         if (file.isFile) return file
         // Its own download (two opens of an uncached version never share one), into the folder's copies (a forget of the
         // folder deletes it too), kept as the version's copy only under the copies lock, while the folder stands and the
         // account it opens for is still here; one kept meanwhile by another open stays, and this one goes.
-        val incoming = File(copies, "incoming/${java.util.UUID.randomUUID()}")
+        val incoming = File(FamilyCopies.folder(vault.context.cacheDir, workspaceId), "incoming/${java.util.UUID.randomUUID()}")
         try {
-            if (!vault.copyKept(kept, incoming, folder.workspaceId, epoch)) vault.download(item.id, incoming, expectedVersionId = version, workspaceId = folder.workspaceId, familyEpochAt = epoch)
+            if (!vault.copyKept(kept, incoming, workspaceId, epoch)) vault.download(item.id, incoming, expectedVersionId = version, workspaceId = workspaceId, familyEpochAt = epoch, forApp = item)
             synchronized(FamilyCopies.LOCK) {
                 if (vault.closed) throw SessionEnded()
-                vault.familyWordsSince(folder.workspaceId, epoch)?.let { throw FileNotFoundException(it) }
+                vault.familyWordsSince(workspaceId, epoch)?.let { throw FileNotFoundException(it) }
                 com.hushos.app.data.transfers.Reservations.whileAccount(vault.ledgerGeneration) {
                     if (!file.isFile) {
                         file.parentFile?.mkdirs()
@@ -560,19 +575,13 @@ class ProviderFamilies internal constructor(
     /*
      * A file as its folder holds it now: the folder listed again through the ledger, so a version that landed since (another
      * member's, or a write-back the queue sent from another vault) is the one read and built on, never the row this vault
-     * opened before. Without an answer, the row held, unless `strict` (an edit that keeps the contents: built on a version
-     * that can't be checked, it could replace a newer one).
+     * opened before.
      */
-    private fun current(doc: FamilyDoc.Node, strict: Boolean): Opened {
+    private fun current(doc: FamilyDoc.Node): Opened {
         val held = node(doc)
         val parent = held.node.parentId ?: return held
-        try {
-            // Its folder gone or in the trash: the file was moved out first, so it is looked for where the feed puts it.
-            if (!relistUnlessGone(doc.workspaceId, parent)) vault.forget(doc.workspaceId, doc.nodeId)
-        } catch (error: Exception) {
-            if (strict || error is NotAuthenticated) throw error
-            return held
-        }
+        // Its folder gone or in the trash: the file was moved out first, so it is looked for where the feed puts it.
+        if (!relistUnlessGone(doc.workspaceId, parent)) vault.forget(doc.workspaceId, doc.nodeId)
         // Moved by another device since: found where the change feed puts it now before it is called missing.
         return vault.item(doc.workspaceId, doc.nodeId) ?: held(doc.workspaceId, doc.nodeId) ?: throw FileNotFoundException("This item no longer exists.")
     }
@@ -599,7 +608,7 @@ class ProviderFamilies internal constructor(
         // The file's pending save, when it has one (what another app last wrote, not landed yet, whatever its job's state):
         // the server's version is older than it, and an edit built on that would drop the save.
         editCopy(doc, folder, item, epoch) { WriteBacks.copyNewestTo(vault.context, slotOf(doc), it) }?.let { return it }
-        val source = readCopy(doc, strict = true)
+        val source = readCopy(doc)
         return editCopy(doc, folder, item, epoch) { source.copyTo(it, overwrite = true); true }!!
     }
 

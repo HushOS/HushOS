@@ -197,6 +197,8 @@ fn open_version(node: &Value, version: &Value) {
         nonce: b(version, "contentNonce"),
         plaintext_size: opened.plaintext_size,
         thumbnail_bytes: opened.thumbnail_bytes,
+        thumbnail_hash: None,
+        hashes: None,
     };
     let chunk = &version["chunk"];
     let layout = content_layout(suite, content.plaintext_size, content.thumbnail_bytes).unwrap();
