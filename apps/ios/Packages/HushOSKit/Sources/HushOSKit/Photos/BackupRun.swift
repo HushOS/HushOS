@@ -423,12 +423,7 @@ public actor BackupRun {
     /* The system goes on by itself; this run doesn't wait for a Wi-Fi that isn't there. */
     private func look() async throws {
         try held()
-        turn.rests(true)
-        defer { turn.rests(false) }
-        try await rest()
-        try await turn.goesOn()
-        // Hours may lie between: iOS stopped the app here, and woke it with its lock's time over.
-        try turn.mayWork()
+        try await turn.rest(rest)
     }
 
     private func turn(_ some: [PickedPhoto], _ compareAll: Bool, _ newer: @Sendable () -> Bool) async throws {

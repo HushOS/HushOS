@@ -2991,6 +2991,19 @@ extension OnFakeDrive {
         #expect(there.count == 121 && (there.firstIndex(of: "new") ?? 121) < 100)
     }
 
+    /* iOS sends what it has while a run waits for it, and wakes the app. Fails if the run sleeps on until its own next look: the time iOS gives may be over by then. */
+    @Test func whatWakesTheAppEndsTheRunsOwnWait() async throws {
+        let here = try await Here(), turn = BackupTurn(), start = ContinuousClock.now
+        defer { here.done() }
+        for day in 1 ... 3 { here.gallery.take("\(day)", "photo \(day)", day) }
+        let ran = try await here.made(rest: {
+            try await here.system.goesOn()
+            _ = turn.wakes()
+            try await Task.sleep(for: .seconds(60))
+        }).run({ here.gallery.listed() }, turn: turn)
+        #expect(ran?.standing(.inHushOS).count == 3 && ContinuousClock.now - start < .seconds(40))
+    }
+
     /*
      * iOS stopped the app as a run waited, and wakes it once its lock's time is over; or it is locked, or not served any more, as
      * photos are read. Fails if anything more is read, sealed or made a file, or if what iOS has is taken from it.
