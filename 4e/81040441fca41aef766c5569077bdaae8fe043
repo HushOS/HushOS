@@ -1,0 +1,49 @@
+apps/ios/App/Account/AppLockScreens.swift
+  s_4677cab5ae2f49::t_b044d006a9ae2c 118-120
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_0dc90466a4abfd 154,348,350-351,508,565
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_8576c3624376b8 89,387-401,874-875
+apps/ios/App/Families/HereNow.swift
+  s_4677cab5ae2f49::t_fdcbf73e38032c 1-14
+apps/ios/App/PhonePush.swift
+  s_4677cab5ae2f49::t_0f3b00fe0e36ab 229
+apps/ios/App/QuickActions.swift
+  s_4677cab5ae2f49::t_12900f635c7866 43,47,51
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_81d6f550ae3716 424-428,447,513,526,720-721
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI+Manage.swift
+  s_4677cab5ae2f49::t_bdac5a2cf337dd 85,87,227-232
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI.swift
+  s_4677cab5ae2f49::t_e609742c5b1836 82-87,98-99,154,221-225,233,260
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/Here.swift
+  s_4677cab5ae2f49::t_88c0caebf17920 1-155
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/NewestList.swift
+  s_4677cab5ae2f49::t_c3fc9532a1cddd 1-81
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageTests.swift
+  s_4677cab5ae2f49::t_ac5c7c8e80bacd 163
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/HereTests.swift
+  s_4677cab5ae2f49::t_7cdce56348e936 1-151
+apps/macos/App/HereOnMac.swift
+  s_4677cab5ae2f49::t_87af84d909de62 1-61
+apps/macos/App/HushOSApp.swift
+  s_4677cab5ae2f49::t_1f823332306eb1 97
+apps/macos/App/MacModel.swift
+  s_4677cab5ae2f49::t_58980a4ed6be57 40-42,138,159,169,178,314-318,333-338,466
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4e81040441fca41aef766c5569077bdaae8fe043",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
