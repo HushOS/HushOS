@@ -1,0 +1,89 @@
+apps/web/src/components/account/account-dialogs.tsx
+  s_4677cab5ae2f49::t_b16af5b6727fcd 470,511
+apps/web/src/components/drive/command-palette.tsx
+  s_4677cab5ae2f49::t_958d90d61a9bdb 209,211-214,221
+apps/web/src/components/drive/dialogs/storage-full-dialog.tsx
+  s_4677cab5ae2f49::t_61ecb74339f15e 136,140-143,154
+apps/web/src/components/drive/frozen-line.test.tsx
+  s_4677cab5ae2f49::t_d3270229f58056 50
+apps/web/src/components/drive/frozen-line.tsx
+  s_4677cab5ae2f49::t_ac2491cf1530e7 127
+apps/web/src/components/drive/trash-view.test.tsx
+  s_4677cab5ae2f49::t_285417d64a65a6 9,31-35,41-44,142,160,363-410
+apps/web/src/components/drive/trash-view.tsx
+  s_4677cab5ae2f49::t_d8bc07f8f85a1a 417,421,446-451,456-459,462,467,522,534
+apps/web/src/components/drive/waiting-loss.tsx
+  s_4677cab5ae2f49::t_92070ed0007f78 7-8,10,23-24,29,37-39
+apps/web/src/components/families/delete-folder-dialog.tsx
+  s_4677cab5ae2f49::t_7980ba86e145f1 59
+apps/web/src/components/families/leave-dialog.test.tsx
+  s_4677cab5ae2f49::t_7b6418c68fadfe 1-95
+apps/web/src/components/families/leave-dialog.tsx
+  s_4677cab5ae2f49::t_852cbaefee94c2 1,84,140-150,175
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_eef23ce50f52d3 290,292-294,296
+apps/web/src/lib/drive/waiting-loss.test.tsx
+  s_4677cab5ae2f49::t_3641629efdeace 2-3,26,82-84,88,122-150
+apps/web/src/lib/drive/waiting-loss.ts
+  s_4677cab5ae2f49::t_f670fe2aa25db7 28-29,78,80,83-90,96-97,103,107,126,140,150,154-155
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_5b6632abfaeb6c 2342-2343
+packages/billing/src/groups.ts
+  s_4677cab5ae2f49::t_7215fa13efdf0e 1928-1929,1932-1933,1937,1968,1971,1974,1985,1993,1996
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_542332dcfe1b6a 7382-7404
+packages/db/src/add-links.ts
+  s_01f69efdba56ca::t_23081664e46da0 37-41,174-189
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_e0a6d138ca219d 29,6369-6371,6379-6383,6387-6401
+packages/db/src/waiting.test.ts
+  s_4677cab5ae2f49::t_36c63c0e598aa1 3,5,9,15,361-401,422-457
+packages/db/src/waiting.ts
+  s_4677cab5ae2f49::t_62ef3996401941 110-111
+packages/drive/src/add-links.ts
+  s_4677cab5ae2f49::t_a8c7b5e161cc0d 54,74-76,163-168
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_efefeb9e4da503 1369
+packages/drive/src/client.open.test.ts
+  s_4677cab5ae2f49::t_e57483d1cd2297 966-973
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_817041848e3cdc 1325
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_8545585138dd1c 163-165
+packages/groups/src/server.billing.test.ts
+  s_3f800b8b7b6f80::t_a0947cb49dc673 251,261-263,337-352,808-839
+packages/groups/src/server.ts
+  s_4677cab5ae2f49::t_eebb63ec63cfb2 53,2752,2812-2815,2818-2825
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "17bd54cb6946ad4e9ff05ebfd947c8716b771724",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_3f800b8b7b6f80": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c89b-ee8c-7713-8060-e7e11e7ac625",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
