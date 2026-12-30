@@ -79,6 +79,7 @@ function placeView(place: Read): AffiliatePlace {
         })),
         people: place.people.map((person): AffiliatePerson => {
             const canChange = state === 'working' && person.parentId === place.id && !person.ended;
+            const { right, pause } = person.operatorsChoice;
             return {
                 id: person.id,
                 parentId: person.parentId!,
@@ -91,7 +92,11 @@ function placeView(place: Read): AffiliatePlace {
                 mayBringIn: person.mayBringIn,
                 state: stateOf(person),
                 canChange,
-                canLetAdd: canChange && person.level < 3 && (place.mayBringIn || person.mayBringIn),
+                canPause: canChange && (person.active || !pause),
+                canLetAdd:
+                    canChange &&
+                    person.level < 3 &&
+                    (person.mayBringIn || (place.mayBringIn && !right)),
                 figures: person.figures,
             };
         }),

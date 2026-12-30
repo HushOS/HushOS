@@ -6,11 +6,13 @@ import { AffiliateCode } from '@/components/affiliates/affiliate-code';
 import { EarningsStrip, ResultsTable } from '@/components/affiliates/affiliate-figures';
 import { AffiliatePeople } from '@/components/affiliates/affiliate-people';
 import { OwnAffiliatePage, pageBody } from '@/components/affiliates/own-page';
+import { PersonQuestions, usePersonActions } from '@/components/affiliates/person-actions';
 import { CopyRowButton } from '@/components/shared/copy-button';
 import { LinkText } from '@/components/shared/link-text';
 import { PageHeader } from '@/components/shared/page-header';
 import { Badge } from '@/components/ui/badge';
-import { describeCommission, describeDiscount } from '@/lib/billing/growth';
+import { describeDiscount } from '@/lib/billing/growth';
+import { describeCommission } from '@/lib/billing/percent';
 import { linesOf } from '@/lib/billing/affiliate-people';
 
 /*
@@ -37,6 +39,7 @@ function Affiliate({ places, stale }: { places: AffiliatePage['places']; stale: 
         places.find(({ state }) => state === 'working') ??
         places[0]!;
     const { state } = place;
+    const actions = usePersonActions(place);
     return (
         <SettingsPage className="flex-1 pb-10">
             <PageHeader
@@ -70,10 +73,12 @@ function Affiliate({ places, stale }: { places: AffiliatePage['places']; stale: 
                         people={linesOf(place)}
                         root={place.id}
                         total={place.total}
+                        actions={actions}
                     />
                 )}
                 <YourLink place={place} />
             </div>
+            <PersonQuestions actions={actions} />
         </SettingsPage>
     );
 }

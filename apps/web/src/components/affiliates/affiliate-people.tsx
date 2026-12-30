@@ -3,6 +3,7 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { useState } from 'react';
 import { Segmented, SettingsGroup } from '@/components/account/settings';
+import { type PersonActions, PersonMenu } from '@/components/affiliates/person-actions';
 import { AffiliateCode } from '@/components/affiliates/affiliate-code';
 import {
     besideMarks,
@@ -19,7 +20,7 @@ import { OperatorTable, th } from '@/components/app/operator';
 import { useOpenBranches } from '@/lib/billing/affiliate-open';
 import { type TreeRow, treeRows } from '@/lib/billing/affiliate-tree';
 import { NOTHING } from '@/lib/billing/earnings';
-import { describeCommission } from '@/lib/billing/growth';
+import { describeCommission } from '@/lib/billing/percent';
 import { earnedLines, type Line, type Period, PERIODS } from '@/lib/billing/affiliate-people';
 
 /*
@@ -31,18 +32,22 @@ export function AffiliatePeople({
     people,
     root,
     total,
+    actions,
 }: {
     title: string;
     people: Line[];
     /* Whoever is on top: their branch starts open however many there are. */
     root: string;
     total?: AffiliatePeriods;
+    /* For whoever may be changed from their row, where the screen is wide enough for a menu in it. */
+    actions?: PersonActions;
 }) {
     const [period, setPeriod] = useState<Period>('all');
     const isOpen = useOpenBranches(people.length, root);
     const rows = treeRows(people, undefined, isOpen);
     const places = placesIn(rows);
     const sum = total?.[period];
+    const menu = people.some(({ person }) => person?.canChange) && actions;
     return (
         <SettingsGroup
             title={title}
@@ -79,6 +84,11 @@ export function AffiliatePeople({
                         <th scope="col" className={cn(th, 'text-right')}>
                             You earned
                         </th>
+                        {menu && (
+                            <th scope="col" className={cn(th, 'w-14')}>
+                                <span className="sr-only">More</span>
+                            </th>
+                        )}
                     </tr>
                 </thead>
                 <tbody className="max-xl:block">
@@ -89,6 +99,7 @@ export function AffiliatePeople({
                             ends={!rows[index + 1]?.depth}
                             above={people.find(({ id }) => id === row.affiliate.parentId)}
                             period={period}
+                            menu={menu}
                             className={places}
                         />
                     ))}
@@ -129,12 +140,14 @@ function Row({
     ends,
     above,
     period,
+    menu,
     className,
 }: {
     row: TreeRow<Line>;
     ends: boolean;
     above: Line | undefined;
     period: Period;
+    menu: PersonActions | false | undefined;
     className: string;
 }) {
     const navigate = useNavigate();
@@ -202,6 +215,11 @@ function Row({
                 )}
             </td>
             <Figures figures={line.figures[period]} />
+            {menu && (
+                <td className={cn(cell, wide, 'ps-2 text-right')}>
+                    {line.person && depth > 0 && <PersonMenu person={line.person} actions={menu} />}
+                </td>
+            )}
         </tr>
     );
 }

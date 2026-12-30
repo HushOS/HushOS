@@ -1,4 +1,9 @@
-/* A commission as somebody types it. Shown in words it is describeCommission's (growth.ts). */
+/* A commission in words, and as somebody types it. */
+
+/* In words, from basis points. */
+export function describeCommission(bps: number) {
+    return `${(bps / 100).toLocaleString('en-GB', { maximumFractionDigits: 2 })}%`;
+}
 
 /* Basis points as a percentage in a field: 2000 is "20", 1250 is "12.5". */
 export function percentText(bps: number) {

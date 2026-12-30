@@ -259,22 +259,6 @@ const affiliate = t.Object({
     stats: affiliateStats,
 });
 
-/* OwnAffiliateView: what the creator's own page shows. */
-const ownAffiliate = t.Object({
-    id: t.String(),
-    name: t.String(),
-    code: t.String(),
-    url: t.String(),
-    percentOff: t.Integer(),
-    duration,
-    durationMonths: t.Nullable(t.Integer()),
-    commissionBps: t.Integer(),
-    live: t.Boolean(),
-    ended: t.Boolean(),
-    hasDiscount: t.Boolean(),
-    stats: affiliateStats,
-});
-
 const rewards = t.Object({
     count: t.Integer(),
     bytes: t.String(),
@@ -282,14 +266,14 @@ const rewards = t.Object({
     capBytes: t.String(),
 });
 
-/* GET /billing/referrals (ReferralSummary): the person's invite, and every creator they run. */
+/* GET /billing/referrals (ReferralSummary): the person's invite. */
 export const referralsResponse = t.Object({
     code: t.String(),
     url: t.String(),
     joined: t.Integer(),
     signup: rewards,
     paid: rewards,
-    affiliates: t.Array(ownAffiliate),
+    affiliates: t.Array(t.Never()),
 });
 
 /* AffiliatePeriods: what came through somebody, and what the reader earned by it, by currency. */
@@ -345,6 +329,7 @@ export const myAffiliateResponse = t.Object({
                     state: affiliateState,
                     canChange: t.Boolean(),
                     canLetAdd: t.Boolean(),
+                    canPause: t.Boolean(),
                     figures: periods,
                 }),
             ),

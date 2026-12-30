@@ -1,7 +1,7 @@
 import type { AffiliateView } from '@hushos/billing/api';
 import { allBelow, chainAbove, type TreeRow, treeRows } from '@/lib/billing/affiliate-tree';
 import { isSettled } from '@/lib/billing/earnings';
-import { describeCommission } from '@/lib/billing/growth';
+import { describeCommission } from '@/lib/billing/percent';
 
 /*
  * The operators' affiliates as the tree they are, and what a change in it would mean, in words. The

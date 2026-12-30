@@ -32,7 +32,7 @@ import {
 } from '@/lib/admin/affiliate-tree';
 import { useOpenBranches } from '@/lib/billing/affiliate-open';
 import { chainAbove, treeRows } from '@/lib/billing/affiliate-tree';
-import { describeCommission } from '@/lib/billing/growth';
+import { describeCommission } from '@/lib/billing/percent';
 import {
     amountsOf,
     COMES_OFF,

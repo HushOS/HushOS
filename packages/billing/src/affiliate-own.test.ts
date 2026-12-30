@@ -147,6 +147,7 @@ test('the page says of those below only what their one above may know', async ()
                     state: 'working',
                     canChange: true,
                     canLetAdd: true,
+                    canPause: true,
                     figures: every(none),
                 },
                 {
@@ -162,6 +163,7 @@ test('the page says of those below only what their one above may know', async ()
                     state: 'working',
                     canChange: false,
                     canLetAdd: false,
+                    canPause: false,
                     figures: one,
                 },
             ],
@@ -192,6 +194,25 @@ test('the right to add people is offered where it can be given or taken', async 
     expect(await offered(ada)).toEqual([true, false]);
     await changePerson(ada.userId, ben.id, { mayBringIn: false });
     expect(await offered(ada)).toEqual([false, false]);
+});
+
+test('what an operator turned off is not offered to be turned on', async () => {
+    const { ada, ben } = await three();
+    const offered = async () => {
+        const [person] = (await ownAffiliate(ada.userId)).places[0]!.people;
+        return [person!.canPause, person!.canLetAdd];
+    };
+    const off = { active: false, mayBringIn: false };
+    await changePerson(ada.userId, ben.id, off);
+    expect(await offered()).toEqual([true, true]);
+    await changePerson(ada.userId, ben.id, { active: true, mayBringIn: true });
+    await growth.updateAffiliate(ben.id, off, { role: 'operator', userId: null });
+    expect(await offered()).toEqual([false, false]);
+    for (const patch of [{ active: true }, { mayBringIn: true }])
+        expect(await refusal(changePerson(ada.userId, ben.id, patch))).toEqual([
+            409,
+            'HushOS turned this off. Write to us.',
+        ]);
 });
 
 test('a change takes only what the one above decides, and leaves the rest as it was', async () => {

@@ -1,6 +1,15 @@
 import type { AffiliatePerson, AffiliatePlace } from '@hushos/billing/api';
 import { expect, test } from 'vitest';
-import { earnedLines, findPerson, linesOf } from './affiliate-people';
+import {
+    codeWords,
+    commissionWords,
+    earnedLines,
+    findPerson,
+    linesOf,
+    pausedWords,
+    removalWords,
+    unsure,
+} from './affiliate-people';
 import { treeRows } from './affiliate-tree';
 
 /* The people on an affiliate's own page as they are drawn: in what order, below whom, and what is said of each. */
@@ -24,6 +33,7 @@ const person = (
     state,
     canChange: true,
     canLetAdd: true,
+    canPause: true,
     figures: none,
 });
 const place = (people: AffiliatePerson[], more: Partial<AffiliatePlace> = {}): AffiliatePlace => ({
@@ -112,4 +122,52 @@ test('somebody is found in the place they are below, and one who isn’t is nowh
 test('currencies keep one order whichever was earned first, and nothing earned is a dash', () => {
     expect(earnedLines({ usd: 100, eur: 250 })).toEqual(['€2.50', '$1']);
     expect(earnedLines({ usd: 0 })).toEqual(['–']);
+});
+
+test('a new commission says what is kept and who goes down with it, and what can’t be is said first', () => {
+    const at = (id: string, parentId: string, commissionBps: number, state?: 'removed') => ({
+        ...person(id, parentId, state),
+        commissionBps,
+    });
+    const ben = at('ben', 'me', 2000);
+    const says = (typed: string, below: AffiliatePerson[] = []) => {
+        const { bps, same, does, problem } = commissionWords(typed, ben, place([ben, ...below]));
+        return problem ?? [bps, same, does];
+    };
+    expect(says('12,5')).toEqual([1250, false, 'You keep 17.5%.']);
+    expect(says('20')).toEqual([2000, true, 'You keep 10%.']);
+    const cleo = at('cleo', 'ben', 1500);
+    const below = [cleo, at('dana', 'cleo', 800), at('finn', 'ben', 1500, 'removed')];
+    expect(says('10', below)).toEqual([1000, false, 'You keep 20%. cleo goes down to 10% too.']);
+    expect(says('5', below)).toEqual([500, false, 'You keep 25%. 2 below them go down to 5% too.']);
+    expect(says('30.01')).toBe('You get 30%, so they can’t get more.');
+    expect(says('0.99')).toBe('They get at least 1%.');
+    expect(says('')).toBe('Enter a percentage, with up to two decimals.');
+});
+
+test('a new code says that the old one stops', () => {
+    const ben = person('BEN', 'me');
+    expect(codeWords(' ben30 ', ben)).toEqual({ does: 'BEN stops working. Their link stays.' });
+    expect(codeWords('ben', ben)).toEqual({ same: true });
+    expect(codeWords('be', ben)).toEqual({ problem: 'A code is 3 to 32 letters and digits.' });
+});
+
+test('a pause and a removal say what becomes of those below', () => {
+    const ben = person('ben', 'me');
+    const people = [ben, person('cleo', 'ben'), person('dana', 'cleo'), person('elif', 'me')];
+    expect(pausedWords(ben, people)).toBe('ben paused, with 2 below');
+    expect(pausedWords(people[3]!, people)).toBe('elif paused');
+    const stops = 'Their code stops for good. They keep earning from people they brought.';
+    // Dana stays below Cleo.
+    expect(removalWords(ben, people)).toBe(`${stops} cleo moves up to you.`);
+    expect(removalWords(ben, [...people, person('finn', 'ben')])).toBe(
+        `${stops} 2 people move up to you.`,
+    );
+    expect(removalWords(people[3]!, people)).toBe(stops);
+});
+
+test('a change without an answer isn’t said to have failed', () => {
+    const no = Object.assign(new Error('That code is taken.'), { answered: true });
+    expect(unsure(no)).toBe('That code is taken.');
+    expect(unsure(new Error('Failed to fetch'))).toMatch(/^No answer came back/);
 });

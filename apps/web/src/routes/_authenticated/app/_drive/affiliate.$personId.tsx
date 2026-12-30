@@ -2,19 +2,25 @@ import type { AffiliatePerson, AffiliatePlace } from '@hushos/billing/api';
 import { createFileRoute, Link, Navigate } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { ArrowLeftIcon } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
 import { Setting, SettingsGroup, SettingsPage } from '@/components/account/settings';
 import { AffiliateCode } from '@/components/affiliates/affiliate-code';
 import { ResultsTable } from '@/components/affiliates/affiliate-figures';
 import { AffiliatePeople } from '@/components/affiliates/affiliate-people';
 import { OwnAffiliatePage, pageBody } from '@/components/affiliates/own-page';
+import {
+    PersonMenu,
+    PersonQuestions,
+    usePersonActions,
+} from '@/components/affiliates/person-actions';
 import { CopyRowButton } from '@/components/shared/copy-button';
 import { LinkText } from '@/components/shared/link-text';
 import { PageHeader } from '@/components/shared/page-header';
 import { Badge } from '@/components/ui/badge';
-import { buttonVariants } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
 import { allBelow } from '@/lib/billing/affiliate-tree';
-import { describeCommission } from '@/lib/billing/growth';
+import { describeCommission } from '@/lib/billing/percent';
 import { findPerson, linesOf, personName, personState } from '@/lib/billing/affiliate-people';
 
 /* Somebody below an affiliate: their terms, and what they bring whoever is looking. */
@@ -49,6 +55,10 @@ function Person({
     const name = personName(person);
     const state = personState(person, place);
     const works = person.state === 'working';
+    const actions = usePersonActions(place);
+    const { canChange } = person;
+    // The switch goes at once, and back if it is refused.
+    const [adds, setAdds] = useState<boolean | null>(null);
     const theirs = [person, ...allBelow(person, place.people)].map(({ id }) => id);
     return (
         <SettingsPage className="flex-1 pb-10">
@@ -68,16 +78,46 @@ function Person({
                     </Link>
                 }
                 titleAction={state && <Badge variant="secondary">{state}</Badge>}
-            />
+            >
+                <PersonMenu person={person} actions={actions} short />
+            </PageHeader>
             <div className={pageBody}>
                 {stale}
                 <SettingsGroup outlined>
-                    <Setting label="Commission">
+                    <Setting
+                        label="Commission"
+                        action={
+                            canChange && (
+                                <Button
+                                    variant="outline"
+                                    className="min-w-20"
+                                    aria-label="Change commission"
+                                    onClick={() => actions.ask('commission', person)}
+                                >
+                                    Change
+                                </Button>
+                            )
+                        }
+                    >
                         {describeCommission(person.commissionBps)}, you keep{' '}
                         {describeCommission(person.keepBps)}
                     </Setting>
                     {person.code && person.url && (
-                        <Setting label="Code">
+                        <Setting
+                            label="Code"
+                            action={
+                                canChange && (
+                                    <Button
+                                        variant="outline"
+                                        className="min-w-20"
+                                        aria-label="Change code"
+                                        onClick={() => actions.ask('code', person)}
+                                    >
+                                        Change
+                                    </Button>
+                                )
+                            }
+                        >
                             <span className="text-sm">
                                 <AffiliateCode
                                     affiliate={{
@@ -102,7 +142,23 @@ function Person({
                             <LinkText>{person.url}</LinkText>
                         </Setting>
                     )}
-                    {person.state !== 'removed' && (
+                    {person.canLetAdd && (
+                        <Setting
+                            label={<label htmlFor="can-add">Can add people</label>}
+                            action={
+                                <Switch
+                                    id="can-add"
+                                    checked={adds ?? person.mayBringIn}
+                                    disabled={actions.busy === person.id}
+                                    onCheckedChange={(on) => {
+                                        setAdds(on);
+                                        void actions.letAdd(person, on).then(() => setAdds(null));
+                                    }}
+                                />
+                            }
+                        />
+                    )}
+                    {!person.canLetAdd && person.state !== 'removed' && (
                         <Setting label="Can add people">{person.mayBringIn ? 'Yes' : 'No'}</Setting>
                     )}
                 </SettingsGroup>
@@ -121,6 +177,7 @@ function Person({
                     />
                 )}
             </div>
+            <PersonQuestions actions={actions} />
         </SettingsPage>
     );
 }

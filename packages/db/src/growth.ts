@@ -19,6 +19,7 @@ import {
     sql,
 } from 'drizzle-orm';
 import { unionAll } from 'drizzle-orm/pg-core';
+import { broughtIn } from './affiliate-brought';
 import {
     disputed,
     due,
@@ -622,29 +623,39 @@ async function allowed(
     const { commissionBps: bps } = patch;
     if (bps !== undefined && bps !== row.commissionBps && bps < LOWEST_COMMISSION_BPS)
         throw new AffiliateRuleError('lowest-rate');
-    if (patch.mayBringIn && !row.mayBringIn) {
-        if (!above.mayBringIn) throw new AffiliateRuleError('no-right');
-        if ((await lastBy(tx, row.id, 'may-bring-in')) === 'operator')
-            throw new AffiliateRuleError('operators-choice');
-    }
-    // A pause from before changes were written down was an operator's.
-    if (
-        patch.active &&
-        !row.active &&
-        ((await lastBy(tx, row.id, 'active')) ?? 'operator') === 'operator'
-    )
+    const gives = patch.mayBringIn && !row.mayBringIn;
+    if (gives && !above.mayBringIn) throw new AffiliateRuleError('no-right');
+    const resumes = patch.active && !row.active;
+    if (!gives && !resumes) return;
+    const chose = (await operatorsChoices([row.id], tx))(row.id);
+    if ((gives && chose.right) || (resumes && chose.pause))
         throw new AffiliateRuleError('operators-choice');
 }
 
-/* Who made the last change of this kind; null where there was none. */
-async function lastBy(executor: Executor, id: string, what: AffiliateChangeKind) {
-    const [last] = await executor
-        .select({ role: affiliateChanges.actorRole })
+/*
+ * Whether an operator was the last to decide on somebody's right to add people, and on their pause:
+ * that isn't undone by whoever is above. A pause from before changes were written down was an operator's.
+ */
+export async function operatorsChoices(ids: string[], executor: Executor = db) {
+    const rows = await executor
+        .selectDistinctOn([affiliateChanges.affiliateId, affiliateChanges.what], {
+            id: affiliateChanges.affiliateId,
+            what: affiliateChanges.what,
+            role: affiliateChanges.actorRole,
+        })
         .from(affiliateChanges)
-        .where(and(eq(affiliateChanges.affiliateId, id), eq(affiliateChanges.what, what)))
-        .orderBy(desc(affiliateChanges.id))
-        .limit(1);
-    return last?.role ?? null;
+        .where(
+            and(
+                inArray(affiliateChanges.affiliateId, ids),
+                inArray(affiliateChanges.what, ['may-bring-in', 'active']),
+            ),
+        )
+        .orderBy(affiliateChanges.affiliateId, affiliateChanges.what, desc(affiliateChanges.id));
+    const last = new Map(rows.map(({ id, what, role }) => [`${what} ${id}`, role]));
+    return (id: string) => ({
+        right: last.get(`may-bring-in ${id}`) === 'operator',
+        pause: (last.get(`active ${id}`) ?? 'operator') === 'operator',
+    });
 }
 
 /*
@@ -1464,16 +1475,6 @@ export async function linkAllPendingAffiliates() {
     return rows.length;
 }
 
-/* Every creator an account runs, as its own page lists them: the oldest first. */
-export async function listAffiliatesForUser(userId: string) {
-    const rows = await db
-        .select({ row: affiliates, live: sql<boolean>`${live}` })
-        .from(affiliates)
-        .where(eq(affiliates.userId, userId))
-        .orderBy(affiliates.createdAt, affiliates.id);
-    return rows.map(({ row, live }) => ({ ...row, live }));
-}
-
 /* Whose discount it is, or was before they got another; whether their place still stands or not. */
 export async function findAffiliateByDiscount(providerDiscountId: string) {
     const [row] = await db
@@ -1593,6 +1594,7 @@ export type EarningTotals = Record<
     string,
     { waiting: number; nextReadyAt: Date | null; ready: number; paid: number }
 >;
+/* `signups`: people who came through them, by signing up or by using their code. */
 export type AffiliateStats = { signups: number; orders: number; earnings: EarningTotals };
 
 /* The counts and sums of these affiliates, or of every one, as of one moment. */
@@ -1606,12 +1608,7 @@ export async function affiliatesStats(
         if (!stats.has(id)) stats.set(id, { signups: 0, orders: 0, earnings: {} });
         return stats.get(id)!;
     };
-    const signups = await executor
-        .select({ id: referrals.affiliateId, value: count() })
-        .from(referrals)
-        .where(ids ? inArray(referrals.affiliateId, ids) : isNotNull(referrals.affiliateId))
-        .groupBy(referrals.affiliateId);
-    for (const row of signups) of(row.id!).signups = row.value;
+    for (const [id, { all }] of await broughtIn(ids, asOf, executor)) of(id).signups = all;
     const { depth, orderPaidAt } = affiliateEarnings;
     const now = countsBy(asOf);
     const rows = await executor

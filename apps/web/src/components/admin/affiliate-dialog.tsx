@@ -50,9 +50,8 @@ import {
 } from '@/lib/admin/affiliate-form';
 import { rateWords } from '@/lib/admin/affiliate-tree';
 import { allBelow, chainAbove } from '@/lib/billing/affiliate-tree';
-import { describeCommission } from '@/lib/billing/growth';
 import { growthApi } from '@/lib/billing/growth-api';
-import { basisPoints } from '@/lib/billing/percent';
+import { describeCommission, basisPoints } from '@/lib/billing/percent';
 import { noAnswer } from '@/lib/platform/no-answer';
 import { useDebouncedValue } from '@/lib/platform/use-debounced-value';
 

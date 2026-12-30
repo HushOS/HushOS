@@ -15,7 +15,8 @@ import { OperatorHeader, OperatorTable, td, th } from '@/components/app/operator
 import { CopyValue } from '@/components/shared/copy-value';
 import { inSight, keeps, stateWords } from '@/lib/admin/affiliate-tree';
 import { allBelow, chainAbove } from '@/lib/billing/affiliate-tree';
-import { describeCommission, describeDiscount } from '@/lib/billing/growth';
+import { describeDiscount } from '@/lib/billing/growth';
+import { describeCommission } from '@/lib/billing/percent';
 import { COMES_OFF, NOTHING } from '@/lib/billing/earnings';
 import { formatDay } from '@/lib/drive/drive';
 import { formatMoney } from '@/lib/platform/format';
@@ -178,7 +179,7 @@ function Facts({ affiliate, all }: { affiliate: AffiliateView; all: AffiliateVie
                       ? `Waiting for ${affiliate.pendingEmail} to sign up`
                       : 'None')),
         ],
-        ['Sign-ups', affiliate.stats.signups],
+        ['People brought in', affiliate.stats.signups],
         ['Paid orders', affiliate.stats.orders],
         ['Added', formatDay(affiliate.createdAt)],
         ...(affiliate.endedAt

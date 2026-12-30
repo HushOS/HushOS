@@ -6,14 +6,18 @@ import { earnedLines, PERIODS } from '@/lib/billing/affiliate-people';
 /* What an affiliate is owed and was paid: one box in three, or a row each on a phone. */
 export function EarningsStrip({ earnings }: { earnings: EarningTotals }) {
     const off = comesOff(earnings);
+    const ready = amountsOf(earnings, 'ready').filter(({ totals }) => totals.ready > 0);
+    // Said once, however many currencies there are.
+    const byUs = 'paid out by HushOS';
     const boxes = [
         { label: 'Waiting', amounts: waitingAmounts(earnings) },
         {
             label: 'Ready',
-            amounts: amountsOf(earnings, 'ready')
-                .filter(({ totals }) => totals.ready > 0)
-                .map((one) => ({ ...one, from: 'paid out by HushOS' })),
-            note: off !== NOTHING && `${off} for refunded orders comes off the next payout`,
+            amounts: ready.map((one) => ({ ...one, from: ready.length === 1 ? byUs : '' })),
+            notes: [
+                ready.length > 1 && byUs,
+                off !== NOTHING && `${off} for refunded orders comes off the next payout`,
+            ],
         },
         {
             label: 'Paid out',
@@ -22,17 +26,17 @@ export function EarningsStrip({ earnings }: { earnings: EarningTotals }) {
     ];
     return (
         <dl className="grid divide-y divide-rule rounded-xl border border-rule sm:grid-cols-3 sm:divide-x sm:divide-y-0">
-            {boxes.map(({ label, amounts, note }) => (
+            {boxes.map(({ label, amounts, notes = [] }) => (
                 <div
                     key={label}
                     data-earnings={label}
                     className="flex min-h-15 items-center justify-between gap-4 px-4 py-2.5 sm:flex-col sm:items-start sm:justify-start sm:gap-1 sm:py-4"
                 >
                     <dt className="text-sm font-semibold">{label}</dt>
-                    {amounts.length === 0 && !note && (
+                    {amounts.length === 0 && !notes.some(Boolean) && (
                         <dd className="text-xl font-bold">{NOTHING}</dd>
                     )}
-                    {(amounts.length > 0 || note) && (
+                    {(amounts.length > 0 || notes.some(Boolean)) && (
                         <dd className="flex flex-col gap-1 max-sm:text-right">
                             {amounts.map(({ currency, amount, from }) => (
                                 <span
@@ -47,7 +51,11 @@ export function EarningsStrip({ earnings }: { earnings: EarningTotals }) {
                                     )}
                                 </span>
                             ))}
-                            {note && <span className="text-sm text-muted-foreground">{note}</span>}
+                            {notes.filter(Boolean).map((note) => (
+                                <span key={String(note)} className="text-sm text-muted-foreground">
+                                    {note}
+                                </span>
+                            ))}
                         </dd>
                     )}
                 </div>

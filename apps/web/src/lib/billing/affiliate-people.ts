@@ -1,6 +1,7 @@
 import type { AffiliatePeriods, AffiliatePerson, AffiliatePlace } from '@hushos/billing/api';
-import { chainAbove, type InTree } from '@/lib/billing/affiliate-tree';
+import { allBelow, chainAbove, type InTree } from '@/lib/billing/affiliate-tree';
 import { NOTHING } from '@/lib/billing/earnings';
+import { describeCommission, basisPoints } from '@/lib/billing/percent';
 import { formatMoney } from '@/lib/platform/format';
 
 /* The people on an affiliate's own page as the lines of a tree with the reader on top, and what is said of each. */
@@ -99,3 +100,65 @@ export function findPerson(places: AffiliatePlace[], id: string) {
     }
     return null;
 }
+
+/* Who works below somebody, at any depth. */
+const stillBelow = (person: AffiliatePerson, people: AffiliatePerson[]) =>
+    allBelow(person, people).filter(({ state }) => state !== 'removed');
+
+/* A commission as it is typed: what it comes to, what the reader keeps and who goes down with it, or what is wrong. */
+export function commissionWords(typed: string, person: AffiliatePerson, place: AffiliatePlace) {
+    const bps = basisPoints(typed);
+    if (bps === null) return { problem: 'Enter a percentage, with up to two decimals.' };
+    if (bps > place.commissionBps)
+        return {
+            problem: `You get ${describeCommission(place.commissionBps)}, so they can’t get more.`,
+        };
+    if (bps < LOWEST_BPS)
+        return { problem: `They get at least ${describeCommission(LOWEST_BPS)}.` };
+    const along = stillBelow(person, place.people).filter((one) => one.commissionBps > bps);
+    const down = `to ${describeCommission(bps)} too.`;
+    return {
+        bps,
+        same: bps === person.commissionBps,
+        does: [
+            `You keep ${describeCommission(place.commissionBps - bps)}.`,
+            along.length === 1 && `${personName(along[0]!)} goes down ${down}`,
+            along.length > 1 && `${along.length} below them go down ${down}`,
+        ]
+            .filter(Boolean)
+            .join(' '),
+    };
+}
+/* As packages/db has it (LOWEST_COMMISSION_BPS); the server decides. */
+const LOWEST_BPS = 100;
+
+/* A code as it is typed: what giving it does, or what is wrong. */
+export function codeWords(typed: string, person: AffiliatePerson) {
+    const code = typed.trim().toUpperCase();
+    if (!/^[A-Z0-9]{3,32}$/.test(code)) return { problem: 'A code is 3 to 32 letters and digits.' };
+    if (code === person.code) return { same: true };
+    return { does: `${person.code} stops working. Their link stays.` };
+}
+
+/* Those below stop with them, and are named as many as they are. */
+export function pausedWords(person: AffiliatePerson, people: AffiliatePerson[]) {
+    const stopped = allBelow(person, people).filter(({ state }) => state === 'working').length;
+    return `${personName(person)} paused${stopped ? `, with ${stopped} below` : ''}`;
+}
+
+export function removalWords(person: AffiliatePerson, people: AffiliatePerson[]) {
+    const up = people.filter((one) => one.parentId === person.id && one.state !== 'removed');
+    return [
+        'Their code stops for good. They keep earning from people they brought.',
+        up.length === 1 && `${personName(up[0]!)} moves up to you.`,
+        up.length > 1 && `${up.length} people move up to you.`,
+    ]
+        .filter(Boolean)
+        .join(' ');
+}
+
+/* What to say when a change came back with an error: HushOS's own words, or that nobody knows whether it was made. */
+export const unsure = (error: unknown) =>
+    (error as { answered?: unknown } | null)?.answered === true && error instanceof Error
+        ? error.message
+        : 'No answer came back. Look here again before you try once more.';
