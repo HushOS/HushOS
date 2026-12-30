@@ -108,12 +108,15 @@ extension OnFakeDrive {
         }
         #endif
 
-        /* A train in a tunnel takes nobody's folders away. */
+        /* A train in a tunnel takes nobody's folders away, nor does an app too old for the server. */
         @Test func noAnswerTakesNothingOutOfFinder() async throws {
             let mac = try await Self.mac()
             defer { mac.phone.done() }
             _ = try await mac.said()
             mac.server.rostersFail = true
+            #expect(try await mac.said() == [.unanswered])
+            // A server this version is too old for says no more of the family than none does.
+            (mac.server.rostersFail, mac.server.rostersAnswer) = (false, OnFakeDrive.FamilySyncTests.outdated)
             #expect(try await mac.said() == [.unanswered])
             mac.server.groupsFail = true
             await #expect(throws: GroupsAPIError.self) { _ = try await mac.said() }

@@ -53,7 +53,12 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
     - `FamilyWords` says that as "Open the family again, then try again."
 - Not-member, fork, a refusal, unchecked and waiting forget what was opened (`forgetWorkspaces`: keys, rows, ids in `files-parents.json`).
 - `DriveStore.clearFamily` drops lists, names, thumbnails, marks and `tmp/opened/<id>`.
-- No answer at all (`FamilySync.unanswered`, `AuthError.unreachable` included) leaves things as they were.
+- No answer (`FamilySync.transient`, [the shared list](../../../docs/families-clients.md#answers-from-the-server)) leaves things as they were.
+    - `FamilyState.failed` carries its cause (`FamilySync.FailureCause`, set by `FamilySync.cause(of:)` where the error arose). `FamilyState.unanswered` and `FamilyReleases.letsGo` read it. Nothing compares the words.
+    - A state that let go stays through a later look without an answer (`FamilyReleases.staysClosed`).
+    - The account's settings, identity and links are read by `Auth.onTheWay`, which keeps a busy server's status.
+- A family folder whose own listing HushOS refuses loses its rows, and says so in their place; nothing else of the family goes with it. It stays so through no answer, until a listing comes (`RefusedFolders`). A file or an editor open from it stays, as over any folder that isn't listed: only its family's end, or a listing without it, closes it. The listing is asked `worded` (`DriveAPI.children`): any 4xx with a code and words is HushOS's. `certain` knows fewer codes, for what a kept copy goes by. Test: `aFoldersListingWithoutAnAnswerIsNoRefusal`.
+- A families' list that didn't come is judged by `FamilyListFailure` (`Account/SessionGate.swift`), and `DriveStore.listFailed` closes what it says. `FamilyListStanding` keeps that the list was refused: `refreshFamily` then asks for the list instead, and `show` drops what a check that was out found. Test: `aRefusedListClosesWhatIsShownAndAGoodOneOpensIt`.
 - A family folder row the server serves differently from what this process opened is opened through the ledger again (`Vault.open`), so a walk's re-key reaches the ledger's lineage.
 - New family folder ([the rules](../../../docs/families-clients.md#new-family-folder)): `FamilySync.createFolder` in `Families/FamilyFolders.swift`. A manager's button in the bar, at Folders, opens `NewFamilyFolderSheet`, laid out as Drive's New folder prompt (title in the bar, Cancel and Create beside it) but kept open, Create a spinner, while the call is signed and sent. The name is trimmed in the app and checked by the core (`checkName`) before anything is read. Once staged, a failure is `.pending`; a kept one another manager's change overtakes is `FamilyRecords.UnsaidEnd` kind `areas` (`ManageWords.folderNotMade`).
 - Delete family folder is `FamilySync.deleteFolder`, and Replace keys `FamilySync.replaceKeys`. Remove from family is [below](#remove-from-family), and so is marking someone who left: [What someone's leaving leaves due](#what-someones-leaving-leaves-due).
@@ -412,7 +417,7 @@ Files: `FamilyFiles.swift`, `Files/FamilyFileProvider.swift`. The PR (#282) list
 ### Let-gos
 
 - A definite let-go is posted by any process (`FamilyReleases(lettingGo:)`, `Revised.letsFilesGo`): a not-member wipe, a fork, a definite refusal, waiting or unchecked. It may be found by the app, the background pass or the extension's own sync.
-- Never a let-go: a sync that failed for no answer, a timeout, a 408, 429 or 5xx, or a lost session. These are told apart by `Revised.cause` from `FamilySync.revisedRun`.
+- Never a let-go: a sync that failed for no answer (a busy server's included), a lost session, or an app the server no longer serves (`.outdated`). These are told apart by `Revised.cause`.
 - The same classification (`FamilySync.transient` for "no verdict") decides whether a sync or a join cleans up its ledger and copies. So a busy server never uncommits what the location still serves.
 - A let-go, in one locked write, moves the family's generation and deletes the record. It then deletes that process's copies of the record's folders.
 - It then removes the domain with `.removeAll`, whether or not the write went, unless by then:
@@ -475,7 +480,7 @@ Files: `FamilyFiles.swift`, `Files/FamilyFileProvider.swift`. The PR (#282) list
     - Its body awaits what it needs. Then, with nothing awaited after, it asks again: the record, a pending let-go, the session (this process's and the shared keychain's), and a copy's gate.
     - A session another process changed ends the session here and deletes its copies.
     - A refusal deletes the copy (and every copy of a family let go of).
-- Only no answer (offline, a timeout, a 5xx), on route 2 or in the sync, keeps a view held from before.
+- Only no answer (`.noAnswer`), on route 2 or in the sync, keeps a view held from before.
 - A 401 there asks for the sign-in sheet (`FamilyFilesError.signedOut`).
 - The sign-in sheet is asked for per location, once until someone signs in (`SignInAsks`). So a family location that loses its session gets the sheet too.
 - A location recorded for another account than the one signed in is refused alone (`FilesGate`'s `refusedForeign`).

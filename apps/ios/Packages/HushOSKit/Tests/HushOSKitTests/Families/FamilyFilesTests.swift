@@ -285,18 +285,19 @@ final class TestFamilyDomains: FamilyDomainManaging, @unchecked Sendable {
      * location (and with it what Files holds), or a definite one keeps it.
      */
     @Test func onlyADefiniteLetGoTakesTheLocation() {
-        func revised(_ state: FamilyState, _ cause: FamilySync.FailureCause? = nil) -> FamilySync.Revised { .init(state: state, revision: 1, cause: cause) }
-        #expect(!revised(.failed("HushOS is temporarily unavailable."), .noAnswer).letsFilesGo)
-        #expect(!revised(.failed("You were signed out. Sign in again, then retry."), .session).letsFilesGo)
-        #expect(!revised(.failed(FamilyWords.noAnswer)).letsFilesGo)
-        #expect(revised(.failed("This member list doesn’t check."), .refusal).letsFilesGo)
-        #expect(revised(.failed("A wipe that couldn’t finish.")).letsFilesGo)
+        func revised(_ state: FamilyState) -> FamilySync.Revised { .init(state: state, revision: 1) }
+        #expect(!revised(.failed("HushOS is temporarily unavailable.", .noAnswer)).letsFilesGo)
+        #expect(!revised(.failed("You were signed out. Sign in again, then retry.", .session)).letsFilesGo)
+        #expect(!revised(.failed(AppUpdate.words, .outdated)).letsFilesGo, "an app too old for the server takes the family out of Files")
+        #expect(revised(.failed("This member list doesn’t check.", .refusal)).letsFilesGo)
+        #expect(revised(.failed("A wipe that couldn’t finish.", .removal)).letsFilesGo)
         #expect(revised(.wiped).letsFilesGo)
         #expect(revised(.waiting).letsFilesGo)
         #expect(revised(.unchecked).letsFilesGo)
         #expect(FamilySync.cause(of: GroupsAPIError(status: 503, code: nil, message: "Busy.")) == .noAnswer)
         #expect(FamilySync.cause(of: DriveAPIError.transport("offline")) == .noAnswer)
-        #expect(FamilySync.cause(of: DriveAPIError.server(426, AppUpdate.words)) == .noAnswer, "an app too old for the server takes the family out of Files")
+        #expect(FamilySync.cause(of: DriveAPIError.server(426, AppUpdate.words)) == .outdated)
+        #expect(FamilySync.cause(of: GroupsAPIError(status: 501, code: "unsupported", message: "Not here.")) == .refusal)
         #expect(FamilySync.cause(of: GroupsAPIError(status: 401, code: nil, message: "Sign in.")) == .session)
         #expect(FamilySync.cause(of: FamilyFailure(message: "The chain didn’t check.")) == .refusal)
     }

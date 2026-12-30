@@ -606,6 +606,27 @@ class FamilyUploadsTest {
         assertTrue(aborted().contains("POST /api/drive/uploads/$held/abort"))
     }
 
+    /*
+     * An upload waiting for its family, whose check or whose list gets no answer, waits for one as for a connection; refused, it
+     * stops in the family's words, and a version no longer served waits for the update. Fails if a busy server ends an upload, or
+     * if a refusal is taken for the network and asked again for good.
+     */
+    @Test
+    fun anUploadWaitsForAnAnswerAndStopsAtARefusal() {
+        val vault = job()
+        fun ended(route: String, status: Int): Throwable? {
+            server.falseReply = { _, path -> if (if (route == "groups") path == route else path.endsWith(route)) status to org.json.JSONObject().put("code", "unsupported").put("message", "Not now.") else null }
+            return runCatching { FamilyUploads.open(vault, family.groupId, family.workspaceId, null) }.exceptionOrNull().also { server.falseReply = null }
+        }
+        for (route in listOf("groups", "/rosters")) {
+            for (status in listOf(408, 429, 503)) assertTrue("$route $status", ended(route, status) is Unreachable)
+            val refused = ended(route, 501)
+            assertTrue("$route: $refused", refused != null && !Resumable.retryable(refused) && !FamilyUploads.removed(refused))
+            assertTrue(route, com.hushos.app.data.platform.Problems.refusedAsOld(ended(route, 426)))
+        }
+        FamilyUploads.open(vault, family.groupId, family.workspaceId, null)
+    }
+
     /* A family upload's `waitingOutKeyChanges` as the job runs it, on a clock that only the pauses move. */
     private fun <T> waitingOut(pauses: MutableList<Long>, attempt: () -> T): T {
         var since: Long? = null

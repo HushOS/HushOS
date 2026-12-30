@@ -58,6 +58,7 @@ jobs:
             browser: ${{ steps.paths.outputs.browser }}
             rust: ${{ steps.paths.outputs.rust }}
             relay: ${{ steps.paths.outputs.relay }}
+            zip: ${{ steps.paths.outputs.zip }}
             android: ${{ steps.paths.outputs.android }}
             # On a push to main: the suites a pull request run passed on this tree, which this run skips.
             reused_app: ${{ steps.reuse.outputs.app }}
@@ -120,6 +121,10 @@ jobs:
                       if ! git merge-base --is-ancestor "${base:-none}" HEAD 2> /dev/null; then
                           base=''
                       fi
+                  fi
+                  # The web's zip code: its tests then read the 5 GiB archive whole, as they do every night.
+                  if [ -n "$base" ] && [ -n "$(git diff --name-only "$base" HEAD -- apps/web/src/lib/archives e2e/fixtures/archives)" ]; then
+                      echo "zip=true" >> "$GITHUB_OUTPUT"
                   fi
                   # The app's Gradle file at a commit, with a valid version's number masked.
                   gradle_unversioned() {
@@ -414,6 +419,8 @@ jobs:
             - name: Test
               env:
                   FILTER: ${{ matrix.filter }}
+                  # The other long tests are the night's (long-tests.yml).
+                  LONG_TESTS: ${{ matrix.name == 'web' && needs.changes.outputs.zip == 'true' && '1' || '' }}
               # Word splitting is wanted: FILTER holds turbo's --filter arguments, and after `--`
               # Vitest's. A package whose tests aren't found passes by itself (`passWithNoTests`), and so
               # does one that has none, so a job that ran no test is failed here.

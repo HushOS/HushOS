@@ -711,7 +711,8 @@ extension FamilySync {
         case .fork: return turn.unsure(RemovalWords.looksDifferent(summary.name))
         case .failed:
             if let ended = endedBy, endsSession(ended) { throw ended }
-            return revised.cause == .noAnswer ? .pending(RemovalWords.keptForLater(summary.name)) : turn.unsure(ManageWords.couldntCheck(summary.name))
+            // Kept too while the app is too old for the server: it goes on once updated.
+            return revised.cause == .noAnswer || revised.cause == .outdated ? .pending(RemovalWords.keptForLater(summary.name)) : turn.unsure(ManageWords.couldntCheck(summary.name))
         default: return turn.unsure(ManageWords.couldntCheck(summary.name))
         }
     }

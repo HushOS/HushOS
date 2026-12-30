@@ -355,7 +355,7 @@ extension OnFakeDrive {
             let row = try #require(try await b.vault.trashList(inFamily: b.family.workspaceId).rows.first)
             let (group, place, own) = (b.family.groupId, TrashPlace.family(b.family.groupId), b.family.personal)
             let accepted = await b.phone.sync.sync(b.family.summary)
-            let silent = FamilyState.failed(FamilyWords.noAnswer)
+            let silent = FamilyState.failed(FamilyWords.noAnswer, .noAnswer)
             #expect(FamilyListings().admits(FamilyListings().mark(group), state: silent), "its rows stay on screen")
             #expect(TrashGate.mayWrite(row.item, in: place, group: group, own: own, state: accepted))
             #expect(!TrashGate.mayWrite(row.item, in: place, group: group, own: own, state: silent))
