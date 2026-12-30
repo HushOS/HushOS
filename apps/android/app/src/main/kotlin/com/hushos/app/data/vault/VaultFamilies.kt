@@ -469,13 +469,8 @@ fun Vault.familyOf(workspaceId: String): String? = familyAreas[workspaceId.lower
 internal fun Vault.openListed(node: NodeView): Opened = synchronized(this) {
     // Through the ledger only: a node of any workspace not named a family folder is refused before any cache is touched.
     if (!isFamilyWorkspace(node.workspaceId)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
-    // A newer row of it already held stays: an older listing never replaces it (open keeps the newer one too).
-    val held = nodes.row(node.workspaceId, node.id)
-    if (held == null || !node.olderThan(held.node)) {
-        nodes.forget(node.workspaceId, node.id)
-        nodes.dropKey(node.workspaceId, node.id)
-    }
-    val item = open(node)
+    // A newer row of it already held stays: an older listing never replaces it.
+    val item = open(node, afresh = true)
     node.parentId?.let { rememberParent(node.id, it) }
     item
 }

@@ -93,6 +93,7 @@ import {
 } from './api';
 import { MAX_FOLDER_BATCH, MAX_KEPT_CONFIRM, ROOT_NAME } from './protocol';
 import { createKeptPass } from './kept';
+import { namedInNodes, namedInReplaced, type NamedRecord } from './named-records';
 import { createReplacedPass, passesByItself } from './replaced';
 import { rotationParts } from './rotation-parts';
 import { checkedAsShown, fromRowNow } from './row-now';
@@ -115,6 +116,8 @@ import {
     GranteeRefusedError,
     PENDING,
     RECORD_UNSURE,
+    formToSignAgain,
+    nameRow,
     signatureFormFor,
     type NodeIntegrity,
     type Pending,
@@ -623,9 +626,9 @@ export type DriveClientOptions = {
      * folder without it. It must throw rather than answer with less.
      * `judging`: for a copy, and for what a member's batch replaced, whose records are judged by the
      * members' keys, so it throws without those too. A key change by itself keeps every record as
-     * its writer signed it and judges none.
+     * its writer signed it and judges none. `records`: those that are judged, for whose writers' keys to ask.
      */
-    rotationTrust?: (judging?: boolean) => Promise<GroupRotationTrust>;
+    rotationTrust?: (judging?: boolean, records?: NamedRecord[]) => Promise<GroupRotationTrust>;
     /* The most a rotation request's body weighs (`rotationParts`); tests lower it to send each node alone. */
     rotationPartBytes?: number;
     /*
@@ -4235,7 +4238,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             keyEpoch: node.keyEpoch,
             metadataVersion: node.metadataVersion + 1,
             metadata,
-            signAs: signatureFormFor(checked?.metadata),
+            signAs: formToSignAgain(checked?.metadata, nameRow(node)),
             row,
         });
         return {
@@ -4440,7 +4443,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         async rename(node, was, metadata) {
             const ws = node.workspaceId;
             await admitQueued(ws);
-            // Signed as any rename is: by what the record it comes from verifies as.
+            // Signed by what the record it comes from verifies as. Not refused as a person's rename is: nobody asked
+            // for it, and the item has no name that opens until then.
             const checked = await checkToSign({ ...node, ...was, currentVersion: null });
             const { metadataEnvelope, metadataSignature } = await rpc('driveSealMetadata', {
                 workspaceId: ws,
@@ -4466,9 +4470,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * What a member's batch of a key change replaced in this family folder (replaced.ts), one bounded
      * pass: what is the same confirmed, and the rest put back in a key change. For a manager.
      */
-    const replacedTrust = (judging = false) => {
+    const replacedTrust = (judging = false, records?: NamedRecord[]) => {
         if (!options.rotationTrust) throw new Error('Only a family folder has any of this.');
-        return options.rotationTrust(judging);
+        return options.rotationTrust(judging, records);
     };
     const judgeReplaced = async (workspaceId: string, page: ReplacedPage, changing = false) =>
         rpc('driveJudgeReplaced', {
@@ -4476,7 +4480,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             page: replacedInput(page),
             grants: page.grants,
             // What goes back, and how it is signed, is judged by who wrote it.
-            group: await replacedTrust(true),
+            group: await replacedTrust(true, namedInReplaced(page)),
             changing,
         });
     /* What this device can open there (ReplacedPass `reach`). */
@@ -4630,7 +4634,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         throw trashed ? new DriveApiError('It’s in the Trash.', 'stale', 409) : changed();
     }
-    /* How a kept name that goes back is signed: by what it verifies as, as the rename that puts one back is. */
+    /*
+     * How a kept name that goes back is signed: by what it verifies as, as the rename that puts one back is. Never
+     * refused as a person's own rename is (formToSignAgain): this is within a key change, which no record may hold up.
+     */
     async function putBackForm(item: LookPage['items'][number], version: number) {
         const name = item.names.find((each) => each.metadataVersion === version)!;
         const checked = await checkToSign({
@@ -4811,7 +4818,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const { id: versionId, seed: versionIdSeed } = await newId('version', ws);
         // A failure to load them is said here, before anything waits; who they are is asked again below.
         await trustedSigners();
-        const group = options.rotationTrust ? await options.rotationTrust(true) : null;
+        const source = signedNodeOf(node, node.currentVersion ? [node.currentVersion] : []);
+        const group = options.rotationTrust
+            ? await options.rotationTrust(true, namedInNodes([source]))
+            : null;
         // Never under a key a walk's batch holds pending in `destination` (walk-holds.ts).
         // Confirmed before the hold is taken: nothing waits on the server holding a walk up.
         await ready(ws);
@@ -4900,7 +4910,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // (and stays saved only when it verified as saved from a link), checked now: never the
         // verdict its row was listed with.
         const signAs = (folder: DriveNode) => async () =>
-            signatureFormFor((await checkToSign(folder))?.metadata);
+            formToSignAgain((await checkToSign(folder))?.metadata, nameRow(folder));
         // An album's cover names a photo of this one: its copy's is chosen once that is there.
         const copyFolder = async (source: DriveNode, into: DriveNode, called: string) => {
             const [target] = await createFolderPath(into, [called], {
@@ -5060,7 +5070,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             row: alone ? undefined : keyOfRow(now),
             version: versionEnvelopeOf(from),
             versionId: made.id,
-            signAs: signatureFormFor(from.integrity),
+            // One that isn't on the list its key was closed with is known not to be: that is no check that failed.
+            signAs:
+                from.listed === 'unlisted'
+                    ? signatureFormFor(from.integrity)
+                    : formToSignAgain(from.integrity, from),
         });
         const file = {
             nodeId: now.id,

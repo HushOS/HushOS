@@ -21,6 +21,7 @@ import {
     formerWritersRepository,
     keptRepository,
     restoreRepository,
+    versionTimeRepository,
 } from '@hushos/db';
 import { log, sanitizeFailure } from '@hushos/logging';
 import {
@@ -46,6 +47,7 @@ import type {
     ShareRecordView,
     SignatureHalves,
     UploadRefusedView,
+    VersionTimeView,
 } from './api';
 import { objectKey, primaryStore } from './storage';
 import { groupsEnv } from '@hushos/env/groups';
@@ -103,6 +105,7 @@ import {
     FORMER_WRITERS_PER_MINUTE,
     type Capabilities,
     type DriveErrorCode,
+    type VersionTime,
 } from './protocol';
 
 /*
@@ -114,9 +117,9 @@ import {
 
 export class DriveError extends Error {
     constructor(
-        readonly code: DriveErrorCode,
+        readonly code: DriveErrorCode | 'unavailable',
         message: string,
-        readonly status: 400 | 402 | 403 | 404 | 409 | 410 | 413 | 423 | 426 | 429 = 400,
+        readonly status: 400 | 402 | 403 | 404 | 409 | 410 | 413 | 423 | 426 | 429 | 503 = 400,
         readonly data?: unknown,
     ) {
         super(message);
@@ -144,6 +147,7 @@ export function capabilities(): Capabilities {
         ...(storageEnv.DRIVE_ADD_LINKS_ENABLED ? { addLinks: true as const } : {}),
         ...(storageEnv.DRIVE_EDIT_LINKS_ENABLED ? { editLinks: true as const } : {}),
         ...(storageEnv.PHOTOS_ENABLED ? { photos: true as const } : {}),
+        ...(versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED ? { keepVersions: true as const } : {}),
     };
 }
 
@@ -1327,12 +1331,23 @@ export async function purgeNode(userId: string, workspaceId: string, nodeId: str
  * there is no room, so a refusal does not tell them how full the owner's
  * drive is.
  */
-async function overQuota(userId: string, workspaceId: string, free: bigint, message: string) {
+async function overQuota(userId: string, workspaceId: string, free: bigint) {
     const data = (await driveRepository.isMember(userId, workspaceId))
         ? { freeBytes: free.toString() }
         : undefined;
-    return new DriveError('over-quota', message, 402, data);
+    return new DriveError('over-quota', NOT_ENOUGH, 402, data);
 }
+// Clients read "Not enough storage" in this sentence (Android): keep it.
+const NOT_ENOUGH = 'Not enough storage. Free some up or upgrade your plan.';
+
+/*
+ * The drive holds twice its space for now, most of it earlier versions, and the worker is clearing them. Every app
+ * asks again by itself after a 503, and after as long as it is told to wait.
+ */
+const makingRoom = () =>
+    new DriveError('unavailable', 'Making room. Try again in a few minutes.', 503, {
+        retryInSeconds: 60,
+    });
 
 export const unavailable = () =>
     new DriveError('conflict', 'This file’s data couldn’t be found on the server.', 409);
@@ -1405,13 +1420,9 @@ export async function copyNode(
         case 'invalid':
             throw new DriveError('invalid', 'The envelope does not match how this file is stored.');
         case 'over-quota':
-            throw await overQuota(
-                userId,
-                workspaceId,
-                result.free,
-                // Clients read "Not enough storage" in this sentence (Android): keep it.
-                'Not enough storage. Free some up or upgrade your plan.',
-            );
+            throw await overQuota(userId, workspaceId, result.free);
+        case 'making-room':
+            throw makingRoom();
         case 'not-found':
             throw notFound();
         case 'trashed':
@@ -1520,6 +1531,7 @@ const restoreVersionRefusals = {
         new DriveError('invalid', 'The envelope does not match how this file is stored.'),
     'bad-signature': () => badSignature(),
     conflict: () => new DriveError('conflict', 'This version already exists.', 409),
+    'over-quota': () => new DriveError('over-quota', NOT_ENOUGH, 402),
 };
 type Restored = Awaited<ReturnType<typeof restoreRepository.restoreAsNew>>;
 /*
@@ -1615,6 +1627,8 @@ export async function restoreVersion(userId: string, workspaceId: string, versio
             throw trashed();
         case 'not-superseded':
             throw new DriveError('conflict', 'This is already the current version.', 409);
+        case 'over-quota':
+            throw new DriveError('over-quota', NOT_ENOUGH, 402);
         case 'outdated':
             throw new DriveError('unsupported', 'Update HushOS to restore this version.', 426);
         case 'unavailable':
@@ -2022,7 +2036,41 @@ export async function storageBreakdown(userId: string, workspaceId: string) {
         supersededBytes: breakdown.supersededBytes.toString(),
         supersededVersions: breakdown.supersededVersions,
         removableBytes: breakdown.removableBytes.toString(),
+        removableUpTo: breakdown.removableUpTo,
     };
+}
+
+/* How long a drive keeps its earlier versions (docs/version-history-design.md 1), for its members to see. */
+export async function versionTime(userId: string, workspaceId: string): Promise<VersionTimeView> {
+    await requireMember(userId, workspaceId);
+    const time = await versionTimeRepository.readVersionTime(workspaceId, userId);
+    if (!time) throw noWorkspace();
+    const date = (at: number | null) => (at === null ? null : new Date(at).toISOString());
+    return { ...time, changesAt: date(time.changesAt), goesAt: date(time.goesAt) };
+}
+
+const notYoursToChoose = () =>
+    forbidden('Only a family manager can choose how long versions are kept.');
+export async function chooseVersionTime(userId: string, workspaceId: string, keep: VersionTime) {
+    await requireHolder(userId, workspaceId, notYoursToChoose);
+    switch (await versionTimeRepository.chooseVersionTime(workspaceId, userId, keep)) {
+        case 'forbidden':
+            throw notYoursToChoose();
+        case 'no-plan':
+            throw new DriveError(
+                'conflict',
+                'You need a paid plan to choose how long versions are kept.',
+                409,
+            );
+        case 'unknown':
+            throw new DriveError(
+                'unavailable',
+                'The plan couldn’t be checked. Try again later.',
+                503,
+            );
+        case 'ok':
+            return versionTime(userId, workspaceId);
+    }
 }
 
 /*
@@ -2110,25 +2158,35 @@ export function documentRefused(
     );
 }
 
+/* Whether it is a moment as getStorageBreakdown writes one, and one there is: no 30 February. */
+const isMoment = (text: string) => {
+    const [, second] = /^(2\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d)\.\d{6}Z$/.exec(text) ?? [];
+    const at = new Date(`${second}Z`);
+    return !Number.isNaN(at.getTime()) && at.toISOString() === `${second}.000Z`;
+};
+
 /*
  * Removes every file's earlier version now, a batch at a time; current versions are never touched.
  * Refused part of the way too, once the person no longer manages the family: the rest stay.
- * What `remaining` and `removable` count: DriveApi.
+ * What `remaining` and `removable` count: DriveApi. With `upTo`, the `removableUpTo` of the storage somebody was shown,
+ * both the removal and what it says is left are about those alone.
  */
 export async function discardSupersededVersions(
     userId: string,
     workspaceId: string,
-    batch?: number,
+    { batch, upTo }: { batch?: number; upTo?: string } = {},
 ) {
+    if (upTo !== undefined && !isMoment(upTo))
+        throw new DriveError('invalid', 'That is not a time.', 400);
     await requireHolder(userId, workspaceId, notEveryVersion);
     const { status, purged } = await driveRepository.discardSupersededVersions(
         workspaceId,
         userId,
-        batch,
+        { limit: batch, upTo },
     );
     if (status === 'forbidden') throw notEveryVersion();
-    const left = await driveRepository.getStorageBreakdown(workspaceId);
-    return { purged, remaining: left.supersededVersions, removable: left.removableVersions };
+    const left = await driveRepository.countSupersededVersions(workspaceId, upTo);
+    return { purged, remaining: left.superseded, removable: left.removable };
 }
 
 /*
@@ -2438,13 +2496,9 @@ async function reserveUpload(input: driveRepository.UploadBegin) {
     if (result.status !== 'ok') {
         switch (result.status) {
             case 'over-quota':
-                throw await overQuota(
-                    userId,
-                    workspaceId,
-                    result.free,
-                    // Clients read "Not enough storage" in this sentence (Android): keep it.
-                    'Not enough storage. Free some up or upgrade your plan.',
-                );
+                throw await overQuota(userId, workspaceId, result.free);
+            case 'making-room':
+                throw makingRoom();
             case 'not-found':
                 throw notFound();
             case 'forbidden':

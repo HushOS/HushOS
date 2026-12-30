@@ -146,13 +146,14 @@ What the worker needs:
 - **Optional:** the `STORAGE_REPLICA_*` and `STORAGE_EVIDENCE_*` settings.
 - **With billing enabled:** `APP_ORIGIN`, `BILLING_PROVIDER`, `POLAR_ACCESS_TOKEN`, `POLAR_ENVIRONMENT` and `BILLING_GRACE_DAYS`. Never the webhook secret.
 - **With families on:** `GROUPS_ENABLED`, which the worker reads as the web service does. Give both the same value.
-- **For the HushOS folder on a Mac:** `NOTIFICATIONS_ENABLED` and `PUSH_RELAY_URL`, the same as the web service's when you set them there.
+- **For the HushOS folder on a Mac, and with families on:** `NOTIFICATIONS_ENABLED` and `PUSH_RELAY_URL`, the same as the web service's when you set them there.
 - **For two-step sign-in:** the same `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` (or their `_FILE` forms) as the web service, and `OPAQUE_SERVER_SETUP` when you keep the setup in the environment. The worker re-seals authenticator secrets after a key rotation. See [Two-step sign-in](#two-step-sign-in).
-- **With families on, for email:** `APP_ORIGIN` and the same `EMAIL_*` settings as the web service, plus the `SMTP_*`, `RESEND_API_KEY` or `AWS_*` ones its adapter uses.
+- **With families on, for email and for pushes to browsers:** `APP_ORIGIN` and the same `EMAIL_*` settings as the web service, plus the `SMTP_*`, `RESEND_API_KEY` or `AWS_*` ones its adapter uses.
 
 What the worker emails, with families on:
 
 - a dissolved family's last member, and whoever was still joining it;
+- whoever manages a family whose stand-in is taking it over, and the stand-in;
 - with billing on too, the family's payer when it sets their plan to end;
 - with billing on too, the payer of a family plan who is no longer in the family, when it sets that plan to end.
 
@@ -161,6 +162,7 @@ Without the email settings:
 - The plan is still set to end.
 - The worker logs `Plan ending email not sent` or `Family dissolved emails not sent` each time it tries.
 - The dissolved family emails wait a week for settings that work, then are left unsent.
+- No stand-in can take a family over: the people who manage it have to be told by email first. The same holds while your email provider takes no email at all. One address that refuses email doesn't matter. Once a day the worker logs `Mails about a family’s take-over are not going out`, with how many families wait. The same line comes when the settings are there and an email hasn't got through for a day.
 
 `compose.yaml` passes them to both services.
 
@@ -1596,6 +1598,8 @@ What each Polar status means for a personal plan:
 #### The grace days
 
 - They stretch a period that ran out (a renewal that is late while Polar retries), not a payment that has lapsed.
+- Once they are over too, the plan gives nothing, whatever Polar calls it. With no other live plan it stays the current one, with Polar's status, so choosing a plan switches it and never sells a second beside it. It gives its storage again from the reconcile that sees a new period.
+- Polar's Failed payments page says a renewal starts the next period before it charges (read 30 December 2026). So a `past_due` plan has its storage for the whole new period while Polar retries, and the grace days matter only where Polar renews late. Neither has been seen in the sandbox.
 - That matches the terms ("If payment still fails, the plan ends and your allowance returns to the free tier").
 - From the person's side, an `unpaid` plan has ended, though Polar may still take the payment.
 
@@ -1629,7 +1633,7 @@ When the revoke doesn't go through:
 
 An unpaid or incomplete plan whose current period already has a paid order not refunded whole is never revoked. That is a payment Polar hasn't applied to its status yet.
 
-- This assumes Polar starts a new period when a renewal fails. That is not yet confirmed in the sandbox.
+- This assumes Polar starts a new period when a renewal fails. Polar's Failed payments page says so (the grace days, above); it is not yet confirmed in the sandbox.
 - The checkout says "A payment for your Pro plan is still going through, so it can’t be ended yet. Try again later, or contact support."
 
 Nothing paid for is still in force:
@@ -1812,12 +1816,15 @@ When someone loses access to a folder, the folder and all in it get new keys. As
 
 A file has one earlier version, for 30 days. With `DRIVE_KEEP_VERSIONS_ENABLED=true` it keeps every version of the last 30 days, and then the last one of each month for a year.
 
-**Leave it off for now.** No screen shows more than one earlier version yet, and all of them count towards the space a person has: files that change often can fill a drive, and uploads are refused then.
+**Leave it off for now.** No screen shows more than one earlier version yet, and joining a family or changing to a smaller plan still counts all of them.
 
 **Once you have turned it on, go forward, not back:** leave it on, and don't go back to a release that doesn't have it.
 
 - **It needs `DRIVE_PAST_KEYS_ENABLED=true`.** The server doesn't start with this one alone. Read [Earlier versions in a key change](#earlier-versions-in-a-key-change) first.
-- **Only the web container is told.** The worker goes by what each file says of itself.
+- **Only the web container is told.** The worker goes by what each file says of itself, and by what the web container wrote down.
+- **They use only space that nothing else needs.** An upload is checked against the files alone, and the worker then deletes the versions replaced longest ago until the drive is back within its space. What is protected stays, so a drive can hold up to twice its space for a while. Plan your disks for that. At twice its space an upload waits (503, "Making room. Try again in a few minutes.") and protected versions go as well. So the worker has to run: the job is `drive.make-room`, every minute.
+- **How long the monthly ones stay** is chosen for each drive: 30 days, a year or ten. In a family any manager chooses for all of its folders. No screen offers it yet.
+- **`A drive’s storage was counted wrongly and is set right.`** in a log is an error in HushOS, not in your setup. No version was deleted by the wrong number. Please report it.
 - **What there is at most:** 1,000 earlier versions of a file. On a server with billing, 30 days is all without a plan, and with one a file's earlier versions take a tenth of the drive's space or 50 GB, whichever is less. A server without billing goes by the rules of a plan: a year, a tenth and 50 GB. The newest earlier version always stays, and so do those that are protected, such as one that somebody else saved over, for 30 days.
 - **An app that doesn't say which key a new version is under** is refused (426, "Update HushOS to save this."). Every app from 2.0.0 on says so.
 - **If it is turned off again,** files that kept more versions go on doing so. Every other file has one earlier version again.
@@ -2721,6 +2728,13 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### Who is told when a family's stand-in takes over (`20261229201652_takeover_notices`)
+
+- Adds the table `group_takeover_notices`, the column `group_takeovers.reminded`, and eight kinds to the check on `notification_events.kind`. No row changes. Nobody can name a stand-in yet, so nothing is sent.
+- `notification_events` and `group_takeovers` are locked, reads included, and writes of `users` and `groups` wait, until the migration commits: milliseconds, in which it reads the notifications once (30 days of them at most). An autovacuum of one of them is ended for it. It takes the locks together or not at all and tries again for 30 seconds. Not had in time, the migration fails with nothing applied. Run it again.
+- The worker has a new job, `groups.takeover-notices`, once a minute while `GROUPS_ENABLED=true`. It sends pushes too: give it `APP_ORIGIN`, `NOTIFICATIONS_ENABLED` and `PUSH_RELAY_URL` as the web service has them. `compose.yaml` does. Without them it starts and runs all the same.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+
 #### A family's links for adding files go on without their maker (`20261229102310_add_links_family`)
 
 - With `DRIVE_ADD_LINKS_ENABLED=true`, such a link can't be made in a family's folder for now: the server asks for something no app sends yet, and says "Update HushOS to make this link." In My files nothing changes. The setting stays off unless you turn it on; leave it unset.
@@ -2734,6 +2748,20 @@ To roll back to the previous release:
 
 - Adds nine columns and five indexes to `file_versions`, a trigger that refuses to have a kept version deleted without a reason, and the table `drive_version_settings`. Nothing uses them until you turn on [`DRIVE_KEEP_VERSIONS_ENABLED`](#keeping-more-earlier-versions), which is off.
 - No row is rewritten. `file_versions` is locked, reads included, and writes of `workspaces` and `groups` wait, until the migration commits: under a second with 1.3 million versions. It takes the three locks together or not at all and tries again for 30 seconds. Not had in time, the migration fails with nothing applied. Run it again.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+
+#### Earlier versions make room (`20261229120624_versions_space`)
+
+- Adds the table `drive_room`, four columns to `workspace_storage`, one to `drive_object_deletions`, and a trigger on `drive_nodes` that counts what a drive's files take without their earlier versions. Two more reasons are added to the trigger on `file_versions`.
+- Only the `workspace_storage` rows of people who left a family are rewritten. `workspace_storage` and `drive_object_deletions` are locked, reads included, and writes of `workspaces` and `drive_nodes` wait, until the migration commits. An autovacuum of one of them is ended for it. It takes the locks together or not at all and tries again for 30 seconds. Not had in time, the migration fails with nothing applied. Run it again.
+- The worker then counts each drive once, in the background. Until you turn on [`DRIVE_KEEP_VERSIONS_ENABLED`](#keeping-more-earlier-versions) nothing goes by it.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+
+#### Choosing how long versions are kept (`20261229183316_versions_setting`)
+
+- Adds the table `drive_rounds`, where the worker notes which drive a clean-up got to, and drops the foreign key from `drive_version_settings` to `groups`. The worker deletes a family's row there when it deletes the family for good.
+- Rewrites the `workspace_storage` rows of people who left a family through a container of the previous release while [the last migration](#earlier-versions-make-room-20261229120624_versions_space) was rolled out, if there are any.
+- `groups` and `drive_version_settings` are locked, reads included, and writes of `workspace_storage` wait, until the migration commits: milliseconds. It takes the three locks together or not at all and tries again for 30 seconds. Where something still reads or writes `groups`, requests that need that table wait behind each try, up to five seconds. Not had in time, the migration fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 
 #### Links for adding files end once (`20261229040710_add_links_pin`)

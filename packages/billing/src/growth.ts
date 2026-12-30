@@ -4,6 +4,7 @@ import type {
     AffiliateInput,
     AffiliateView,
     OfferLanding,
+    OwnAffiliateView,
     ReferralLanding,
     ReferralSummary,
     SignupInviteAnswer,
@@ -94,6 +95,25 @@ async function view(row: Awaited<ReturnType<typeof growthRepository.getAffiliate
     } satisfies AffiliateView;
 }
 
+/* What a creator's own page shows, field by field: nothing the operator keeps for themselves. */
+async function ownView(
+    row: Awaited<ReturnType<typeof growthRepository.listAffiliatesForUser>>[number],
+) {
+    return {
+        id: row.id,
+        name: row.name,
+        code: row.code,
+        url: affiliateUrl(row.slug),
+        percentOff: row.percentOff,
+        duration: row.duration,
+        durationMonths: row.durationMonths,
+        commissionBps: row.commissionBps,
+        active: row.active,
+        hasDiscount: row.providerDiscountId !== null,
+        stats: await growthRepository.affiliateStats(row.id),
+    } satisfies OwnAffiliateView;
+}
+
 export async function getReferralSummary(userId: string): Promise<ReferralSummary> {
     const settings = referralSettings();
     const summary = await growthRepository.getReferralSummary(userId);
@@ -116,7 +136,7 @@ export async function getReferralSummary(userId: string): Promise<ReferralSummar
             bonusBytes: settings.paidBonusBytes.toString(),
             capBytes: settings.paidCapBytes.toString(),
         },
-        affiliates: await Promise.all(affiliates.map(view)),
+        affiliates: await Promise.all(affiliates.map(ownView)),
     };
 }
 

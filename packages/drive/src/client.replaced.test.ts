@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
     afterAll,
     afterEach,
@@ -11,6 +11,7 @@ import {
 } from 'vitest';
 import { GUARD_LATE, GUARD_NOT_KEPT } from '@hushos/crypto/protocol';
 import { generateKey } from '../../crypto/src/drive/drive';
+import { packRecordSignature } from '../../crypto/src/drive/record-signature';
 import { closeDatabase, resetDatabase, setTestMember } from '../../db/test/helpers';
 import {
     dropReplacedKeysOf,
@@ -674,6 +675,54 @@ describe('a manager’s device that walks the change itself', () => {
         await passOf(browser);
         expect(await f.reads(plans, deep, file)).toEqual(['Plans', 'Deep', 'Will']);
         expect(await opensFile(file)).toBe(true);
+    });
+
+    test('ends though who wrote one name can’t be told, and has new keys on the rest', async () => {
+        const [untold, ...others] = [
+            await f.file(plans, 'Untold'),
+            await f.file(plans, 'Will'),
+            await f.file(plans, 'Deeds'),
+        ];
+        await start(plans);
+        const [key, under] = [generateKey(), await topKey()];
+        const had = new Map<string, Uint8Array>();
+        for (const { id } of [untold, ...others]) had.set(id, await f.keyOf(id));
+        await f.theirs.rotates(plans.id, { key, under, name: 'Plans' });
+        // One has another name now, which opens; nothing opens the others.
+        await f.theirs.rotates(untold.id, {
+            key: generateKey(),
+            under: key,
+            had: had.get(untold.id),
+        });
+        for (const { id } of others) await f.theirs.rotates(id);
+        // The name it had, in version 2, by keys nothing here says are its writer's.
+        const signature = packRecordSignature({
+            form: 'written',
+            writer: 'account',
+            version: 1,
+            linkId: null,
+            originVersion: null,
+            held: false,
+            signature: randomBytes(64),
+        });
+        await putPart(untold.id, 'name', { signature: Buffer.from(signature) as never });
+
+        const { targetEpoch } = (await f.running())!;
+        const browser = await f.browser(await f.device());
+        await browser.client.walkRotation((await f.running())!);
+        expect(await f.running()).toBeNull();
+        expect(asked(browser, 'freeze')).toEqual([]);
+        for (const { id } of [plans, untold, ...others])
+            expect((await rowOf(id)).keyEpoch).toBeGreaterThanOrEqual(targetEpoch);
+        const pass = await passOf(browser);
+        expect(await f.reads(plans, untold, ...others)).toEqual(['Plans', 'Hers', 'Will', 'Deeds']);
+        // Neither name is chosen. The other is kept, and asked again at the next look, which nothing hurries.
+        expect((await partsOf(untold.id)).map(({ kind }) => kind)).toContain('name');
+        expect(pass).toMatchObject({ left: 1, retry: false });
+        expect(pass.leftAt.size).toBe(0);
+        const looks = asked(browser, 'replaced').length;
+        await passOf(browser, { known: { items: pass.leftAt, reach: pass.reach } });
+        expect(asked(browser, 'replaced').length).toBeGreaterThan(looks);
     });
 
     test('puts it back once two batches in a row have replaced it', async () => {

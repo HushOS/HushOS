@@ -13,8 +13,12 @@ import type { Writer } from '../primitives/signature-batch';
 import type { RekeyedRecord } from '../primitives/signatures';
 import { isClaimed, pairsIn, versionOnePair } from '../trust/writer-keys';
 import {
+    asRekeyer,
     groupVerdictOf,
+    isInconclusive,
+    orUntold,
     type GroupRekeyedVerdict,
+    type GroupVerdictWithVia,
     type GroupWriterTrust,
     type Vouched,
 } from './group-trust';
@@ -41,18 +45,32 @@ export async function groupKeptIntegrity(
     named: { rekeyer: NamedPerson; origin: NamedPerson },
     proofOf: ProofOf,
 ): Promise<GroupRekeyedVerdict> {
-    const [record, key, whose] = structuredClone([given, nodeKey, named] as const);
+    const [record, key, { origin: writer, rekeyer: by }] = structuredClone([
+        given,
+        nodeKey,
+        named,
+    ] as const);
+    const whose = { origin: writer, rekeyer: { ...by, trust: asRekeyer(by.trust) } };
     const known = { rekeyer: keysHeld(whose.rekeyer), origin: keysHeld(whose.origin) };
     const { origin, rekeyer, bound } = await joined(record, key, rekeyerId, known, proofOf)
         .catch((): OriginVerdicts => nothing('unchecked'))
         .finally(() => key?.fill(0));
-    const said = (side: 'rekeyer' | 'origin', verdict: OriginVerdicts['origin'], signed = true) =>
-        verdict === 'newer-app' || verdict === 'by-link'
-            ? { integrity: verdict === 'by-link' ? ('unchecked' as const) : verdict, via: null }
-            : groupVerdictOf(whose[side].trust, signed, async () =>
-                  // Somebody the reader has keys for is no stranger: the pair the row names isn't here.
-                  verdict === 'unknown-signer' && known[side] ? 'unchecked' : verdict,
-              );
+    const said = async (
+        side: 'rekeyer' | 'origin',
+        verdict: OriginVerdicts['origin'],
+        signed = true,
+    ): Promise<GroupVerdictWithVia> => {
+        if (verdict === 'by-link') return { integrity: 'unchecked', via: null };
+        if (verdict === 'newer-app') return { integrity: verdict, via: null };
+        const { trust } = whose[side];
+        if (trust.trust === 'untold') return { integrity: 'untold', via: null };
+        // Somebody the reader has keys for is no stranger: the pair the row names isn't here.
+        const missing =
+            (verdict === 'unknown-signer' && known[side]) ||
+            (verdict === 'bad-signature' && isInconclusive(trust));
+        const by = async () => (missing ? 'unchecked' : verdict);
+        return orUntold(trust, await groupVerdictOf(trust, signed, by));
+    };
     return {
         // What isn't bound to the present record says nothing of its writer, whoever they are.
         origin:
@@ -64,6 +82,15 @@ export async function groupKeptIntegrity(
     };
 }
 
+/* What nobody's keys are asked about: a change of keys is no record a writer made, whoever signed it. */
+function isKeyChange(signature: Uint8Array) {
+    try {
+        const by = readRecordSignature(signature);
+        return by.is === 'v2' && by.form === 'rekeyed';
+    } catch {
+        return false;
+    }
+}
 const nothing = (verdict: 'newer-app' | 'unchecked'): OriginVerdicts => ({
     origin: verdict,
     rekeyer: verdict,
@@ -120,7 +147,7 @@ async function joined(
             nodeKey,
             { rekeyer: known.rekeyer?.signer ?? null, origin: pairsOf(signerId, known.origin) },
         );
-        return held(verdicts, namedVersion(signature), null);
+        return held(verdicts, isKeyChange(signature) ? null : namedVersion(signature), null);
     }
     let by, own;
     try {

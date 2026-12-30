@@ -127,7 +127,10 @@ export async function listUnendedSubscriptionIds(userId: string) {
     return rows.map((row) => row.id);
 }
 
-/* The personal plans that give storage now: not ended, and `active`, `trialing` or `past_due`. */
+/*
+ * The personal plans Polar calls live: not ended, and `active`, `trialing` or `past_due`. Each gives
+ * storage until its period and grace days are over.
+ */
 export async function listLivePlanIds(userId: string) {
     const rows = await db
         .select({ id: billingSubscriptions.id })
@@ -180,13 +183,13 @@ export async function listCustomerIds(provider: string) {
 /*
  * Replaces what is known about a user's subscriptions with the provider's current
  * answer, in one transaction. Only a live plan (`active`, `trialing`, `past_due`, no
- * `ended_at`) holds an entitlement; every other plan's is revoked at once, so the
- * allowance never outlives the plan. A plan in the snapshot that Polar hasn't ended
- * (no `ended_at`, not `canceled` or `incomplete_expired`) is kept unended with Polar's
- * status, `unpaid`, `incomplete` and `paused` included, and read again by the next
- * reconcile: a payment or a resume can still bring it back. One absent from the
- * snapshot (Polar answered 404), or that Polar answers as ended without saying when,
- * is recorded as ended now.
+ * `ended_at`) whose period and grace days aren't over holds an entitlement; every
+ * other plan's is revoked at once, so the allowance never outlives the plan. A plan in
+ * the snapshot that Polar hasn't ended (no `ended_at`, not `canceled` or
+ * `incomplete_expired`) is kept unended with Polar's status, `unpaid`, `incomplete` and
+ * `paused` included, and read again by the next reconcile: a payment or a resume can
+ * still bring it back. One absent from the snapshot (Polar answered 404), or that Polar
+ * answers as ended without saying when, is recorded as ended now.
  *
  * `readingFrom` is when the reconcile began reading Polar (readingStamp). One that began before
  * the newest reconcile written writes nothing (`stale`): two can overlap (a burst of webhooks,
@@ -235,8 +238,16 @@ export async function applyCustomerState(input: {
                 .update(billingCustomers)
                 .set({ reconciledFrom, updatedAt: now })
                 .where(eq(billingCustomers.userId, input.userId));
-        const live = input.subscriptions.filter(
-            (subscription) => !subscription.endedAt && LIVE_STATUSES.has(subscription.status),
+        const expiryOf = (subscription: SubscriptionSnapshot) =>
+            new Date(subscription.currentPeriodEnd.getTime() + input.graceMs);
+        // Polar can still call a plan live whose period and grace days are over (a renewal not
+        // paid, or not yet made). An entitlement can't be written for it, as it would end before
+        // it starts, and that would undo the whole state: it gives nothing until Polar shows a new period.
+        const giving = input.subscriptions.filter(
+            (subscription) =>
+                !subscription.endedAt &&
+                LIVE_STATUSES.has(subscription.status) &&
+                expiryOf(subscription) > now,
         );
         const ended = new Set<string>(ENDED_SUBSCRIPTION_STATUSES);
         const kept = input.subscriptions.filter(
@@ -278,8 +289,8 @@ export async function applyCustomerState(input: {
                     },
                 });
         }
-        for (const subscription of live) {
-            const expiresAt = new Date(subscription.currentPeriodEnd.getTime() + input.graceMs);
+        for (const subscription of giving) {
+            const expiresAt = expiryOf(subscription);
             await tx
                 .insert(storageEntitlements)
                 .values({
@@ -287,6 +298,9 @@ export async function applyCustomerState(input: {
                     source: input.provider,
                     sourceReference: subscription.id,
                     quotaBytes: subscription.quotaBytes,
+                    // By the clock `giving` went by where the database's is ahead of it, or a
+                    // plan about to run out would still end before it starts.
+                    startsAt: sql`least(now(), ${now.toISOString()}::timestamptz)`,
                     expiresAt,
                 })
                 .onConflictDoUpdate({
@@ -313,19 +327,19 @@ export async function applyCustomerState(input: {
                     keptIds.length ? notInArray(billingSubscriptions.id, keptIds) : undefined,
                 ),
             );
-        // Everything that isn't live gives nothing, kept or ended: mid-period too, since the
-        // grace days stretch a period that ran out, not a payment that lapsed.
-        const liveIds = live.map((subscription) => subscription.id);
-        const endedIds = await tx
+        // Every other plan gives nothing, kept or ended: mid-period too, since the grace days
+        // stretch a period that ran out, not a payment that lapsed.
+        const givingIds = giving.map((subscription) => subscription.id);
+        const otherIds = await tx
             .select({ id: billingSubscriptions.id })
             .from(billingSubscriptions)
             .where(
                 and(
                     ofUser,
-                    liveIds.length ? notInArray(billingSubscriptions.id, liveIds) : undefined,
+                    givingIds.length ? notInArray(billingSubscriptions.id, givingIds) : undefined,
                 ),
             );
-        if (endedIds.length)
+        if (otherIds.length)
             await tx
                 .update(storageEntitlements)
                 .set({ revokedAt: now })
@@ -335,7 +349,7 @@ export async function applyCustomerState(input: {
                         eq(storageEntitlements.source, input.provider),
                         inArray(
                             storageEntitlements.sourceReference,
-                            endedIds.map((row) => row.id),
+                            otherIds.map((row) => row.id),
                         ),
                         isNull(storageEntitlements.revokedAt),
                     ),
@@ -345,9 +359,11 @@ export async function applyCustomerState(input: {
 }
 
 /*
- * The current subscription: the live one; failing that, one Polar still holds that
- * gives nothing (unpaid, incomplete, paused), so the page can say why; failing that,
- * the most recently updated.
+ * The current subscription: the live one, and of several one that gives storage now over one
+ * whose period and grace days are over, which is current only where nothing else is live, so
+ * that a checkout switches it and never sells a second plan beside it; failing that, one Polar
+ * still holds that gives nothing (unpaid, incomplete, paused), so the page can say why; failing
+ * that, the most recently updated.
  */
 export async function getBillingSummary(userId: string) {
     const [customer] = await db
@@ -361,6 +377,7 @@ export async function getBillingSummary(userId: string) {
         .orderBy(
             sql`${billingSubscriptions.endedAt} is not null`,
             notInArray(billingSubscriptions.status, [...LIVE_STATUSES]),
+            sql`not exists (select 1 from ${storageEntitlements} where ${storageEntitlements.sourceReference} = ${billingSubscriptions.id} and ${storageEntitlements.revokedAt} is null and ${storageEntitlements.expiresAt} > ${new Date().toISOString()}::timestamptz)`,
             sql`${billingSubscriptions.updatedAt} desc`,
         )
         .limit(1);

@@ -56,6 +56,16 @@ export const NOTIFICATION_KINDS = {
     'link-quarter': 'other',
     'link-half': 'other',
     'link-full': 'other',
+    // A family's stand-in (docs/groups-design.md 3.7, "Who is told"). What can't be turned off for the
+    // managers and the stand-in is a kind of its own for everybody else (`-family`), who can.
+    'stand-in-named': 'other',
+    'takeover-asked': 'security',
+    'takeover-asked-family': 'other',
+    'takeover-soon': 'security',
+    'takeover-stopped': 'other',
+    'takeover-ready': 'other',
+    'takeover-done': 'security',
+    'takeover-done-family': 'other',
 } as const;
 export type NotificationKind = keyof typeof NOTIFICATION_KINDS;
 export type NotificationClass = (typeof NOTIFICATION_KINDS)[NotificationKind];
@@ -65,6 +75,8 @@ export type NotificationClass = (typeof NOTIFICATION_KINDS)[NotificationKind];
 export type LinkNotice = Extract<NotificationKind, `link-${string}`>;
 /* The link, and the folder it is on, for the device to name from what it can open. */
 export type LinkNoticeData = { workspaceId: string; nodeId: string; linkId: string };
+/* A family's stand-in who takes over, and from when they can. */
+export type TakeoverNoticeData = { groupId: string; standInUserId: string; readyAt: string };
 export type NotificationData = {
     'new-device': Record<string, never>;
     'device-removed': Record<string, never>;
@@ -101,6 +113,16 @@ export type NotificationData = {
     'link-half': LinkNoticeData;
     /* A file was refused for want of room. */
     'link-full': LinkNoticeData;
+    /* To the stand-in themself. */
+    'stand-in-named': { groupId: string };
+    'takeover-asked': TakeoverNoticeData;
+    'takeover-asked-family': TakeoverNoticeData;
+    'takeover-soon': TakeoverNoticeData;
+    /* Never by whom, or when: it can be a manager opening HushOS. */
+    'takeover-stopped': { groupId: string; standInUserId: string };
+    'takeover-ready': { groupId: string };
+    'takeover-done': { groupId: string; standInUserId: string };
+    'takeover-done-family': { groupId: string; standInUserId: string };
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -108,7 +130,13 @@ const isUuid = (value: unknown) => typeof value === 'string' && UUID.test(value)
 const isCount = (value: unknown, least: number, most: number) =>
     typeof value === 'number' && Number.isInteger(value) && value >= least && value <= most;
 
+const isInstant = (value: unknown) =>
+    typeof value === 'string' &&
+    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) &&
+    !Number.isNaN(Date.parse(value));
+
 const linkNotice = { workspaceId: isUuid, nodeId: isUuid, linkId: isUuid };
+const takeover = { groupId: isUuid, standInUserId: isUuid };
 
 /* What each kind's data must be, field by field. A kind with no entry records nothing. */
 const DATA_FIELDS: Partial<Record<NotificationKind, Record<string, (value: unknown) => boolean>>> =
@@ -127,6 +155,14 @@ const DATA_FIELDS: Partial<Record<NotificationKind, Record<string, (value: unkno
         'link-quarter': linkNotice,
         'link-half': linkNotice,
         'link-full': linkNotice,
+        'stand-in-named': { groupId: isUuid },
+        'takeover-asked': { ...takeover, readyAt: isInstant },
+        'takeover-asked-family': { ...takeover, readyAt: isInstant },
+        'takeover-soon': { ...takeover, readyAt: isInstant },
+        'takeover-stopped': takeover,
+        'takeover-ready': { groupId: isUuid },
+        'takeover-done': takeover,
+        'takeover-done-family': takeover,
     };
 
 /*

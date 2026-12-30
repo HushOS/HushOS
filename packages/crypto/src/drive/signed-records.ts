@@ -70,6 +70,16 @@ export type SignedRecord =
           bytes: StoredBytes;
       };
 
+/* A row's record as version 2 signs it. What a file's bytes are no row brings yet, and nothing here says it. */
+export const recordOfRow = (
+    record: SignedRecord['record'],
+    statement: MetadataStatement | VersionStatement,
+    envelope: Uint8Array,
+): SignedRecord =>
+    record === 'metadata'
+        ? { record, statement: statement as MetadataStatement, envelope }
+        : { record, statement: statement as VersionStatement, envelope, bytes: 'unread' };
+
 /* The writer's record a key change kept, as the device that made the change names it. */
 export type KeptOrigin = {
     writer: Writer;

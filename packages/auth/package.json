@@ -15,7 +15,8 @@
         "./api": "./src/api.ts",
         "./http": "./src/http.ts",
         "./two-step-keys": "./src/two-step-keys.ts",
-        "./folder-pings": "./src/folder-pings.ts"
+        "./folder-pings": "./src/folder-pings.ts",
+        "./push": "./src/push.ts"
     },
     "scripts": {
         "typecheck": "tsc --noEmit",

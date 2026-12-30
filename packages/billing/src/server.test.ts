@@ -1507,6 +1507,72 @@ describe('reconcileCustomer', () => {
         );
     });
 
+    test('a past-due plan whose period and grace days are over: its delivery is taken, and its payment’s gives the space back', async () => {
+        const { userId } = await createTestAccount();
+        const sub = subscribe(userId, { id: 'sub_late' });
+        await billing.reconcileCustomer(userId);
+        const deliver = async () =>
+            billing.handleWebhook(
+                await signedWebhook({
+                    type: 'subscription.updated',
+                    data: { id: sub.id, customer: { external_id: userId } },
+                }),
+            );
+        sub.status = 'past_due';
+        sub.current_period_end = new Date(Date.now() - 4 * DAY).toISOString();
+        expect((await deliver()).status).toBe(200);
+        expect((await authRepository.getStorageAllowance(userId))?.quotaBytes).toBe(GIB.toString());
+        // Still the current plan, with the payment overdue.
+        expect((await billingRepository.getBillingSummary(userId)).subscription).toMatchObject({
+            id: sub.id,
+            status: 'past_due',
+            endedAt: null,
+        });
+        sub.status = 'active';
+        sub.current_period_end = new Date(Date.now() + 26 * DAY).toISOString();
+        expect((await deliver()).status).toBe(200);
+        expect((await authRepository.getStorageAllowance(userId))?.quotaBytes).toBe(
+            (501n * GIB).toString(),
+        );
+    });
+
+    test.each([
+        ['made first', ['sub_over', 'sub_paid']],
+        ['made last', ['sub_paid', 'sub_over']],
+    ])(
+        'a cancel ends the plan that gives storage, not one beside it whose period and grace days are over (%s)',
+        async (_, ids) => {
+            const { userId } = await createTestAccount();
+            for (const id of ids)
+                subscribe(userId, {
+                    id,
+                    ...(id === 'sub_over' && {
+                        current_period_end: new Date(Date.now() - 4 * DAY).toISOString(),
+                    }),
+                });
+            await billing.reconcileCustomer(userId);
+            await billing.cancelAtPeriodEnd(
+                { id: userId, name: 'Test', email: 'x@hushos.test' },
+                {},
+            );
+            expect(polar.subscriptions.get('sub_paid')?.cancel_at_period_end).toBe(true);
+            expect(polar.subscriptions.get('sub_over')?.cancel_at_period_end).toBe(false);
+        },
+    );
+
+    test('a plan whose period and grace days are over is switched by a checkout, never joined by a second', async () => {
+        const { userId } = await createTestAccount();
+        const sub = subscribe(userId, {
+            id: 'sub_over',
+            current_period_end: new Date(Date.now() - 4 * DAY).toISOString(),
+        });
+        await billing.reconcileCustomer(userId);
+        const checkouts = polar.checkouts.length;
+        await billing.startCheckout({ id: userId, name: 'Test', email: 'x@hushos.test' }, MAX);
+        expect(sub.product_id).toBe(MAX);
+        expect(polar.checkouts).toHaveLength(checkouts);
+    });
+
     test('revokes the allowance when the subscription has ended', async () => {
         const { userId } = await createTestAccount();
         const sub = subscribe(userId, { id: 'sub_c' });
@@ -2678,6 +2744,29 @@ describe('affiliates', () => {
         });
     });
 
+    test('a creator’s own page is sent what it shows, and nothing the operator keeps', async () => {
+        const affiliate = await creator();
+        const { userId } = await createTestAccount();
+        await growthRepository.updateAffiliate(affiliate.id, { userId, notes: 'Met in Oslo' });
+        expect((await growth.getReferralSummary(userId)).affiliates).toStrictEqual([
+            {
+                id: affiliate.id,
+                name: 'Creator',
+                code: 'CREATOR25',
+                url: 'http://localhost:5173/go/creator',
+                percentOff: 25,
+                duration: 'forever',
+                durationMonths: null,
+                commissionBps: 2000,
+                active: true,
+                hasDiscount: true,
+                stats: { signups: 0, orders: 0, earnings: {} },
+            },
+        ]);
+        // The operator's list still has them.
+        expect((await growth.listAffiliates())[0]).toMatchObject({ notes: 'Met in Oslo', userId });
+    });
+
     test('pausing a creator takes down their page under both the slug and the code', async () => {
         const affiliate = await creator();
         await growth.updateAffiliate(affiliate.id, { active: false });
@@ -2966,9 +3055,11 @@ describe('affiliates', () => {
         });
         // The second is still pending: reading the page links it, into the same list.
         const read = await growth.getReferralSummary(fan.userId);
-        expect(read.affiliates.map((a) => [a.id, a.userId, a.pendingEmail])).toEqual([
-            [first.id, fan.userId, null],
-            [second.id, fan.userId, null],
+        expect(read.affiliates.map((a) => a.id)).toEqual([first.id, second.id]);
+        const linked = await growth.listAffiliates();
+        expect(linked.map((a) => [a.userId, a.pendingEmail])).toEqual([
+            [fan.userId, null],
+            [fan.userId, null],
         ]);
         // The operator edits the older one, so its row is now the newest in the table.
         await growth.updateAffiliate(first.id, { notes: 'Paid monthly' });

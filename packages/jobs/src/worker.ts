@@ -12,6 +12,7 @@ import { groupsEnv } from '@hushos/env/groups';
 import { evidenceConfigured, replicaConfigured } from '@hushos/env/storage';
 import { cleanupExpired } from './jobs/cleanup-expired';
 import { groupsDissolveNotices, groupsPurgeDissolved } from './jobs/groups';
+import { groupsTakeoverNotices } from './jobs/takeover-notices';
 import { twoStepReseal } from './jobs/two-step';
 import { folderPingsOn, pingChangedFolders } from '@hushos/auth/folder-pings';
 import { currentRelease, startReleaseTasks } from './jobs/release';
@@ -23,6 +24,7 @@ import {
     driveDeleteObjects,
     driveExpireUploads,
     driveOrphanSweep,
+    driveMakeRoom,
     drivePurge,
     driveReplicate,
     driveReplicateLarge,
@@ -149,7 +151,20 @@ if (groupsEnv.GROUPS_ENABLED) {
             if (job) await groupsDissolveNotices(job);
         },
     );
-} else await boss.unschedule(queues.groupsDissolveNotices);
+    // Every minute too: who is told of a family's stand-in, and the reminders before one can take over.
+    await boss.schedule(queues.groupsTakeoverNotices, '* * * * *', {}, { tz: 'UTC' });
+    await boss.send(queues.groupsTakeoverNotices, {});
+    await boss.work<JobPayloads[typeof queues.groupsTakeoverNotices]>(
+        queues.groupsTakeoverNotices,
+        { batchSize: 1, pollingIntervalSeconds: 10 },
+        async ([job]) => {
+            if (job) await groupsTakeoverNotices(job);
+        },
+    );
+} else {
+    await boss.unschedule(queues.groupsDissolveNotices);
+    await boss.unschedule(queues.groupsTakeoverNotices);
+}
 
 // Once a day, and once now: a delivery missed during downtime is caught before its grace ends.
 if (billingEnabled()) {
@@ -208,7 +223,8 @@ if (billingEnabled()) {
 
 /*
  * Drive: uploads past their expiry hourly, the deletion outbox and replication
- * every five minutes (large objects beside the small, every minute), the purge sweep every fifteen, the accounting and object
+ * every five minutes (large objects beside the small, every minute), room for
+ * uploads every minute, the purge sweep every fifteen, the accounting and object
  * audits and tiering nightly, the replica audit weekly, and the orphan sweep a
  * bounded page of the bucket every night. Each also runs once at start so a
  * backlog after downtime clears.
@@ -226,6 +242,8 @@ const driveJobs: [string, string, (job: Job<unknown>, stop: AbortSignal) => Prom
     [queues.driveExpireUploads, '7 * * * *', driveExpireUploads],
     [queues.driveDeleteObjects, '*/5 * * * *', driveDeleteObjects],
     [queues.drivePurge, '*/15 * * * *', drivePurge],
+    // An upload may be waiting for it.
+    [queues.driveMakeRoom, '* * * * *', driveMakeRoom],
     [queues.driveAuditUsage, '45 3 * * *', driveAuditUsage],
     [queues.driveAuditObjects, '20 4 * * *', driveAuditObjects],
     [queues.driveTier, '10 5 * * *', driveTier],

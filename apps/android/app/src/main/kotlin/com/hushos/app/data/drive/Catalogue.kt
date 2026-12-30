@@ -522,8 +522,7 @@ private fun Vault.buildInTurn(atHead: Boolean): Boolean {
                                     nodes.row(workspaceId, id)?.node.let { held -> held?.sealed != row.sealed && (held == null || !row.olderThan(held)) } -> {
                                         val now = row.wholeOrNull()
                                         if (now == null) missed(row) else {
-                                            forget(workspaceId, id)
-                                            runCatching { open(now, replace = true) }.onFailure { nodes.putUnread(row) }
+                                            runCatching { open(now, afresh = true) }.onFailure { nodes.putUnread(row) }
                                         }
                                     }
                                 }

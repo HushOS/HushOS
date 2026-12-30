@@ -207,7 +207,14 @@ export const groupPlanResponse = t.Object({
 
 const duration = t.Union([t.Literal('once'), t.Literal('forever'), t.Literal('repeating')]);
 
-/* AffiliateView: commission earned per currency, minor units, paid out or still owed. */
+/* Commission earned per currency, minor units, paid out or still owed. */
+const affiliateStats = t.Object({
+    signups: t.Integer(),
+    orders: t.Integer(),
+    earnings: t.Record(t.String(), t.Object({ unpaid: t.Integer(), paid: t.Integer() })),
+});
+
+/* AffiliateView: the operator's. */
 const affiliate = t.Object({
     id: t.String(),
     name: t.String(),
@@ -224,11 +231,22 @@ const affiliate = t.Object({
     notes: t.Nullable(t.String()),
     providerDiscountId: t.Nullable(t.String()),
     createdAt: t.String(),
-    stats: t.Object({
-        signups: t.Integer(),
-        orders: t.Integer(),
-        earnings: t.Record(t.String(), t.Object({ unpaid: t.Integer(), paid: t.Integer() })),
-    }),
+    stats: affiliateStats,
+});
+
+/* OwnAffiliateView: what the creator's own page shows. */
+const ownAffiliate = t.Object({
+    id: t.String(),
+    name: t.String(),
+    code: t.String(),
+    url: t.String(),
+    percentOff: t.Integer(),
+    duration,
+    durationMonths: t.Nullable(t.Integer()),
+    commissionBps: t.Integer(),
+    active: t.Boolean(),
+    hasDiscount: t.Boolean(),
+    stats: affiliateStats,
 });
 
 const rewards = t.Object({
@@ -245,7 +263,7 @@ export const referralsResponse = t.Object({
     joined: t.Integer(),
     signup: rewards,
     paid: rewards,
-    affiliates: t.Array(affiliate),
+    affiliates: t.Array(ownAffiliate),
 });
 
 /* GET /billing/affiliates: newest first. */

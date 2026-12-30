@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 import { behindRow, closeDatabase, createTestAccount, resetDatabase } from '../test/helpers';
 import { getStorageAllowance } from './auth';
@@ -544,6 +544,135 @@ describe('signup intents', () => {
     });
 });
 
+describe('a personal plan Polar calls live whose period and grace days are over', () => {
+    const over = (overrides: Partial<billing.SubscriptionSnapshot> = {}) =>
+        subscription({
+            status: 'past_due',
+            currentPeriodEnd: new Date(Date.now() - GRACE - 60_000),
+            ...overrides,
+        });
+    const quota = async (userId: string) =>
+        BigInt((await getStorageAllowance(userId))!.quotaBytes) / GIB;
+
+    test.each(['active', 'trialing', 'past_due'])(
+        'the whole state is stored with it (%s): it gives nothing, a paid plan beside it all of its space, and an ended one is ended',
+        async (status) => {
+            const { userId, workspaceId } = await createTestAccount();
+            await apply(userId, [subscription({ id: 'sub_gone', quotaBytes: 100n * GIB })]);
+            const paid = subscription({ id: 'sub_paid', quotaBytes: 200n * GIB });
+            // First in the answer, so what comes after it is seen to be written too.
+            expect(await apply(userId, [over({ status }), paid])).toBe('applied');
+            expect(await standing(userId)).toMatchObject({
+                unended: expect.toSatisfy((ids: string[]) => ids.length === 2),
+                lapsed: [],
+            });
+            const [stored] = await db
+                .select()
+                .from(billingSubscriptions)
+                .where(eq(billingSubscriptions.id, 'sub_1'));
+            expect(stored).toMatchObject({ status, endedAt: null });
+            const rows = await entitlements(workspaceId);
+            expect(rows.map((row) => row.sourceReference).sort()).toEqual(['sub_gone', 'sub_paid']);
+            expect(rows.find((row) => row.sourceReference === 'sub_paid')).toMatchObject({
+                revokedAt: null,
+                expiresAt: new Date(paid.currentPeriodEnd.getTime() + GRACE),
+            });
+            expect(await quota(userId)).toBe(201n);
+        },
+    );
+
+    test.each([
+        [
+            'first',
+            (gone: billing.SubscriptionSnapshot, paid: billing.SubscriptionSnapshot) => [
+                gone,
+                paid,
+            ],
+        ],
+        [
+            'last',
+            (gone: billing.SubscriptionSnapshot, paid: billing.SubscriptionSnapshot) => [
+                paid,
+                gone,
+            ],
+        ],
+    ])(
+        'the plan that gives storage is the current one beside it (%s in the answer), and it is once nothing else is live',
+        async (_, answer) => {
+            const { userId } = await createTestAccount();
+            const paid = subscription({ id: 'sub_paid' });
+            const current = async () => (await billing.getBillingSummary(userId)).subscription?.id;
+            await apply(userId, answer(over(), paid));
+            expect(await current()).toBe('sub_paid');
+            // Still live at Polar, so a checkout must see it, over one that lapsed.
+            await apply(userId, answer(over(), { ...paid, status: 'unpaid' }));
+            expect(await current()).toBe('sub_1');
+        },
+    );
+
+    test('space it gave ends with the state that says so, and paying brings it back at once', async () => {
+        const { userId, workspaceId } = await createTestAccount();
+        await apply(userId, [subscription()]);
+        expect(await quota(userId)).toBe(501n);
+        await apply(userId, [over()]);
+        expect(await quota(userId)).toBe(1n);
+        const renewed = subscription();
+        await apply(userId, [renewed]);
+        expect(await quota(userId)).toBe(501n);
+        const rows = await entitlements(workspaceId);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+            revokedAt: null,
+            expiresAt: new Date(renewed.currentPeriodEnd.getTime() + GRACE),
+        });
+    });
+
+    test('one first seen like this gets its space with its first payment', async () => {
+        const { userId } = await createTestAccount();
+        await apply(userId, [over()]);
+        await apply(userId, [subscription()]);
+        expect(await quota(userId)).toBe(501n);
+    });
+
+    test('the grace days still count to their end, and not a moment longer', async () => {
+        const { userId } = await createTestAccount();
+        const ending = over({ currentPeriodEnd: new Date(Date.now() - GRACE + 60_000) });
+        await apply(userId, [ending]);
+        expect(await quota(userId)).toBe(501n);
+        vi.useFakeTimers({ toFake: ['Date'], now: ending.currentPeriodEnd.getTime() + GRACE });
+        try {
+            expect(await quota(userId)).toBe(1n);
+            expect(await apply(userId, [ending])).toBe('applied');
+            expect(await quota(userId)).toBe(1n);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    test('the same state again changes nothing about the space', async () => {
+        const { userId, workspaceId } = await createTestAccount();
+        await apply(userId, [subscription()]);
+        await apply(userId, [over()]);
+        const before = await entitlements(workspaceId);
+        await apply(userId, [over()]);
+        expect(await entitlements(workspaceId)).toEqual(before);
+    });
+
+    test('it is stored where the database’s clock is ahead of the app’s', async () => {
+        const { userId } = await createTestAccount();
+        const now = Date.now() - 3_600_000;
+        vi.useFakeTimers({ toFake: ['Date'], now });
+        try {
+            // Over by the database's clock, and with a minute left by the app's.
+            const ending = over({ currentPeriodEnd: new Date(now - GRACE + 60_000) });
+            expect(await apply(userId, [ending])).toBe('applied');
+            expect(await quota(userId)).toBe(501n);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});
+
 describe('readings of a person’s plans that overlap', () => {
     const reconcile = (
         userId: string,
@@ -567,6 +696,29 @@ describe('readings of a person’s plans that overlap', () => {
         expect(await reconcile(userId, [sub], await billing.readingStamp())).toBe('applied');
         expect(await reconcile(userId, [], older)).toBe('stale');
         expect(await billing.listLivePlanIds(userId)).toEqual([sub.id]);
+    });
+
+    test('a renewal not paid and its payment, read in one order and written in the other', async () => {
+        const { userId, workspaceId } = await createTestAccount();
+        const over = subscription({
+            status: 'past_due',
+            currentPeriodEnd: new Date(Date.now() - GRACE - 60_000),
+        });
+        const paid = subscription();
+        const [first, second, third] = [
+            await billing.readingStamp(),
+            await billing.readingStamp(),
+            await billing.readingStamp(),
+        ];
+        // Paid since: what was read before the payment takes nothing away.
+        expect(await reconcile(userId, [paid], second)).toBe('applied');
+        expect(await reconcile(userId, [over], first)).toBe('stale');
+        expect((await entitlements(workspaceId))[0]?.revokedAt).toBeNull();
+        // Over since: what was read while it ran gives nothing back.
+        const older = third;
+        expect(await reconcile(userId, [over], await billing.readingStamp())).toBe('applied');
+        expect(await reconcile(userId, [paid], older)).toBe('stale');
+        expect((await getStorageAllowance(userId))?.quotaBytes).toBe(GIB.toString());
     });
 
     test('a reconcile that found no customer at Polar still holds its reading on the row HushOS has', async () => {

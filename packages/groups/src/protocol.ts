@@ -53,6 +53,10 @@ export type GroupErrorCode =
     | 'exists'
     | 'already-member'
     | 'gone'
+    /* The family's stand-in asked less than 30 days ago. */
+    | 'takeover-wait'
+    /* Taking over: the 30 days aren't over, or nothing runs. */
+    | 'takeover-not-due'
     | 'too-large'
     | 'rate-limited'
     | 'unavailable';
@@ -200,3 +204,9 @@ export const GROUP_WRITE_PROTOCOL = 4;
 export const GROUP_WRITE_INVITED_ROLES = 3;
 /* From here on a client reads a take-over: a web tab below it isn't served a list that holds one. */
 export const GROUP_WRITE_TAKEOVER = 4;
+/*
+ * From here on a client says "I'm here" while a stand-in takes over (docs/groups-design.md 3.7). A web tab
+ * below it can't, so its requests count as that by themselves (tooOldToSayHere). It is one more
+ * than any tab sends today: GROUP_WRITE_PROTOCOL goes to 5 together with that call.
+ */
+export const GROUP_WRITE_HERE = 5;

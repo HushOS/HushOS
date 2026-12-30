@@ -11,9 +11,11 @@ import {
     pastSize,
     timeOf,
     waits,
+    type DrivePlan,
     type VersionTime,
 } from './earlier-versions';
 import { uuids } from './kept';
+import { goRound } from './rounds';
 import { driveNodes, fileVersions } from './schema';
 
 /*
@@ -188,15 +190,15 @@ async function judgeAging(run: Run) {
 
 /*
  * The monthly ones, by drive: only those of drives whose oldest is past what they are kept there. A drive's plan
- * that is gone, or back, is written down on the way, as its time runs from there.
+ * that is gone, or back, is written down on the way, as its time runs from there. A run goes on where the last one
+ * stopped, or drives with a high id would never be looked at once there are more than a run gets through.
  */
 async function judgeMonthly(run: Run) {
-    let last = '00000000-0000-0000-0000-000000000000';
-    while (!run.over()) {
+    await goRound('monthly versions', run.over, async (from, upTo) => {
         const { rows } = await db.execute<{ workspace_id: string }>(sql`
             with recursive drives as (
                 (select workspace_id, 1 as n from file_versions
-                 where month_kept and purged_at is null and workspace_id > ${last}::uuid
+                 where month_kept and purged_at is null and workspace_id > ${from}::uuid
                  order by workspace_id limit 1)
                 union all
                 select next.workspace_id, drives.n + 1 from drives, lateral (
@@ -205,33 +207,35 @@ async function judgeMonthly(run: Run) {
                     order by v.workspace_id limit 1) next
                 where drives.n < ${PAGE}
             )
-            select workspace_id from drives order by workspace_id`);
-        if (!rows.length) return;
-        last = rows.at(-1)!.workspace_id;
+            select workspace_id from drives where workspace_id <= ${upTo}::uuid order by workspace_id`);
         const plans = await drivePlans(
             db,
             rows.map((row) => row.workspace_id),
         );
-        for (const [workspaceId, plan] of plans) {
-            if (run.over()) return;
-            const { keep, goneAt } = timeOf(plan);
-            if (goneAt !== plan.goneAt)
-                await db.transaction(async (tx) => {
-                    await lockWorkspace(tx, workspaceId);
-                    await driveTime(tx, workspaceId);
-                });
-            if (keep === null) continue;
-            await judgeAll(
-                run,
-                (from) => sql`
-                    select ${agedColumns} from file_versions v
-                    where v.month_kept and v.purged_at is null and v.workspace_id = ${workspaceId}
-                      and v.superseded_at < now() - ${keep}::interval ${after(from)}
-                      and not ${waits(sql`v`)}
-                    order by v.superseded_at, v.id
-                    limit ${PAGE}`,
-            );
-        }
+        return rows.map(({ workspace_id: workspaceId }) => ({
+            id: workspaceId,
+            turn: () => judgeDrive(workspaceId, plans.get(workspaceId)),
+        }));
+    });
+    async function judgeDrive(workspaceId: string, plan: DrivePlan | undefined) {
+        if (!plan) return;
+        const { keep, goneAt } = timeOf(plan);
+        if (goneAt !== plan.goneAt)
+            await db.transaction(async (tx) => {
+                await lockWorkspace(tx, workspaceId);
+                await driveTime(tx, workspaceId);
+            });
+        if (keep === null) return;
+        await judgeAll(
+            run,
+            (from) => sql`
+                select ${agedColumns} from file_versions v
+                where v.month_kept and v.purged_at is null and v.workspace_id = ${workspaceId}
+                  and v.superseded_at < now() - ${keep}::interval ${after(from)}
+                  and not ${waits(sql`v`)}
+                order by v.superseded_at, v.id
+                limit ${PAGE}`,
+        );
     }
 }
 
