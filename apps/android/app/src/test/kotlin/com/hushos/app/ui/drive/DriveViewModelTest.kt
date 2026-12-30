@@ -646,7 +646,7 @@ class DriveViewModelTest {
         val page = Page(activity)
         val every = "Everything in the Trash is deleted for good. This can’t be undone."
         val both = "All 2 items are deleted for good. This can’t be undone."
-        fun left(count: Int) = com.hushos.app.data.drive.AddLinkWords.lost(count, "their links")!!
+        fun left(count: Int, through: String = "their links") = com.hushos.app.data.drive.AddLinkWords.lost(count, through)!!
         eventually("the page is up") { page.named("Empty trash") != null }
         settle()
         // On another device, while the page is up.
@@ -665,7 +665,7 @@ class DriveViewModelTest {
         page.press("Cancel")
         feed.set(false)
         page.press("Empty trash")
-        eventually("no number without a list of now") { page.named(left(2)) != null && page.named(every) != null }
+        eventually("no number without a list of now") { page.named(left(2, "links to what’s in the Trash")) != null && page.named(every) != null }
         assertEquals("nothing went yet", 0, emptied.get())
         assertEquals("nothing went yet", emptyList<String>(), server.requests.filter { it.startsWith("DELETE") })
         page.press("Empty Trash")

@@ -418,7 +418,7 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
 internal fun EmptyTrashQuestion(plan: EmptyTrashPlan, place: TrashPlace, inFamily: Boolean, loss: com.hushos.app.ui.sharing.AskedLoss, cancel: () -> Unit, empty: () -> Unit) = AlertDialog(
     onDismissRequest = cancel,
     title = { Text(TrashWords.emptyTitle(place, inFamily)) },
-    text = { TrashQuestion(TrashWords.emptying(plan, place, inFamily), loss, if (plan.going.size == 1) "its link" else "their links") },
+    text = { TrashQuestion(TrashWords.emptying(plan, place, inFamily), loss, when (plan.going.size) { 0 -> "links to what’s in the Trash"; 1 -> "its link"; else -> "their links" }) },
     confirmButton = { TextButton(enabled = loss.known, onClick = empty) { Text("Empty Trash", color = if (loss.known) Alpine.colors.danger else Alpine.colors.inkMuted) } },
     dismissButton = { TextButton(onClick = cancel) { Text("Cancel") } },
 )
