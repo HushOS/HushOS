@@ -491,7 +491,7 @@ extension ImageSaveState {
         decisions.state = ImageSaveState(apart: source.savedApart, width: source.width, height: source.height,
                                          hasLocation: source.hasLocation, versionId: file.node.currentVersion?.id)
         func step(over id: String) async -> ImageDecisions.Step {
-            let versions = await bench.listing(id).map(\.id)
+            let versions = (await bench.versions[id] ?? []).reversed().map { $0.id }
             return await withCheckedContinuation { next in
                 decisions.save(over: versions.first, ask: { _ in .init(audience: .init(shared: true, who: "Sam"), versions: versions, mayReplace: true) },
                                go: { next.resume(returning: $0) })
