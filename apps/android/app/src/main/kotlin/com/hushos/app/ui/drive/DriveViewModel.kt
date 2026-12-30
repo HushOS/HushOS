@@ -3786,6 +3786,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         families.refreshOwnTrash(session) { if (it is DriveRefused) unloaded(session.owner) else requestFailed(it, failed) }
     }
 
+    /*
+     * What emptying My files' Trash takes, for a question asked where the Trash isn't on screen: what changed on the server first,
+     * as a pull does, since the list may be made from this phone's catalogue. Null where either went unanswered: an earlier list counts nothing.
+     */
+    suspend fun trashToEmpty(): EmptyTrashPlan? {
+        val session = families.begin() ?: return null
+        if (!sync(quiet = true) || !families.refreshOwnTrash(session) { if (it is DriveRefused) unloaded(session.owner) }) return null
+        val now = state.value
+        return now.trashes[TrashPlace.Mine]?.takeIf { it.loaded }?.let { trash -> EmptyTrashPlan.of(trash.list) { trashRefused(now, it) } }
+    }
+
     /* This account's tags, then each family folder's that this phone can open (`familyTagPlaces`). */
     fun refreshTags() = viewModelScope.launch {
         val from = vault

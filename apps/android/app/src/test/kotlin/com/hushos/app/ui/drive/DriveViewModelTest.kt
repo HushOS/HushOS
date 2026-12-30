@@ -532,6 +532,28 @@ class DriveViewModelTest {
         override fun getResources(): android.content.res.Resources = none
     }
 
+    /* What a page of `activity` and its questions show, each in a window of its own. */
+    private inner class Page(private val activity: ComponentActivity) {
+        fun named(text: String): androidx.compose.ui.semantics.SemanticsNode? {
+            val roots = ArrayList<androidx.compose.ui.node.RootForTest>()
+            fun look(view: android.view.View) {
+                if (view is androidx.compose.ui.node.RootForTest) roots += view
+                if (view is android.view.ViewGroup) repeat(view.childCount) { look(view.getChildAt(it)) }
+            }
+            look(activity.window.decorView)
+            org.robolectric.shadows.ShadowDialog.getShownDialogs().filter { it.isShowing }.forEach { look(it.window!!.decorView) }
+            fun all(node: androidx.compose.ui.semantics.SemanticsNode): List<androidx.compose.ui.semantics.SemanticsNode> = listOf(node) + node.children.flatMap(::all)
+            return roots.flatMap { all(it.semanticsOwner.rootSemanticsNode) }
+                .firstOrNull { node -> node.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }?.any { it.text == text } == true }
+        }
+
+        fun press(text: String) {
+            eventually(text) { named(text)?.config?.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled) == false }
+            named(text)!!.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!.invoke()
+            settle()
+        }
+    }
+
     /*
      * Not enough room. Each way asks before it deletes, and Remove takes what its question showed though the figures moved on while
      * it was open. Fails if a tap on either deletes at once, if what was replaced since goes with the rest, or if removing is offered
@@ -559,44 +581,95 @@ class DriveViewModelTest {
             val state by model.state.collectAsState()
             com.hushos.app.ui.HushOSTheme { com.hushos.app.ui.StorageFull(model, state, listOf(waiting)) {} }
         }
-        // The page's and its question's, each in a window of its own.
-        fun named(text: String): androidx.compose.ui.semantics.SemanticsNode? {
-            val roots = ArrayList<androidx.compose.ui.node.RootForTest>()
-            fun look(view: android.view.View) {
-                if (view is androidx.compose.ui.node.RootForTest) roots += view
-                if (view is android.view.ViewGroup) repeat(view.childCount) { look(view.getChildAt(it)) }
-            }
-            look(activity.window.decorView)
-            org.robolectric.shadows.ShadowDialog.getShownDialogs().filter { it.isShowing }.forEach { look(it.window!!.decorView) }
-            fun all(node: androidx.compose.ui.semantics.SemanticsNode): List<androidx.compose.ui.semantics.SemanticsNode> = listOf(node) + node.children.flatMap(::all)
-            return roots.flatMap { all(it.semanticsOwner.rootSemanticsNode) }
-                .firstOrNull { node -> node.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }?.any { it.text == text } == true }
-        }
-        fun press(text: String) {
-            eventually(text) { named(text)?.config?.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled) == false }
-            named(text)!!.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!.invoke()
-            settle()
-        }
-        press("Empty trash")
-        assertTrue("asked", named("Empty the Trash?") != null)
-        press("Cancel")
+        val page = Page(activity)
+        page.press("Empty trash")
+        assertTrue("asked", page.named("Empty the Trash?") != null)
+        page.press("Cancel")
         eventually("the plan is read") { model.state.value.allowance != null }
         settle()
-        assertEquals("it frees nothing", null, named("Remove earlier versions"))
+        assertEquals("it frees nothing", null, page.named("Remove earlier versions"))
         frees.set("2048")
         model.refreshStorage()
-        press("Remove earlier versions")
-        assertTrue("asked", named("Remove earlier versions?") != null)
+        page.press("Remove earlier versions")
+        assertTrue("asked", page.named("Remove earlier versions?") != null)
         assertEquals("deleted before the answer", emptyList<String>(), sent.toList())
         upTo.set("2026-12-09T00:00:00Z")
         model.refreshStorage()
         eventually("the figures moved on") { (model.state.value.storage?.removableUpTo as? com.hushos.app.data.drive.StorageBreakdown.UpTo.Time)?.at == upTo.get() }
-        press("Remove")
+        page.press("Remove")
         eventually("it went") { sent.isNotEmpty() && !model.state.value.removingVersions }
         assertEquals(listOf(shown), sent.toList())
-        press("Empty trash")
-        press("Empty Trash")
+        page.press("Empty trash")
+        page.press("Empty Trash")
         eventually("emptied") { "trash" in sent }
+    }
+
+    /*
+     * Not enough room, "Empty trash": the question says what the Trash holds and what waits there from links as it opens, not as the
+     * page did. Fails if something trashed on another device since isn't counted, if a list from before is counted once the
+     * server doesn't answer, if a number of waiting files from before is, or if it can be answered without one.
+     */
+    @Test
+    fun emptyingAsksAboutTheTrashAsItIsThen() {
+        val (link, folder) = List(2) { java.util.UUID.randomUUID().toString() }
+        // How many wait from the link to a trashed folder; none: no answer.
+        val waits = java.util.concurrent.atomic.AtomicReference<Int?>(1)
+        val feed = java.util.concurrent.atomic.AtomicBoolean(true)
+        val emptied = java.util.concurrent.atomic.AtomicInteger()
+        server.trash(photo)
+        model.refreshTrash(pulled = true)
+        eventually("in the Trash") { model.state.value.trashes[TrashPlace.Mine]?.let { it.loaded && it.list.rows.size == 1 } == true }
+        server.extraRoutes = { _, parts, _, _ ->
+            when {
+                parts == listOf("drive", "capabilities") -> 200 to org.json.JSONObject().put("addLinks", true)
+                parts.takeLast(2) == listOf("add-links", "waiting") -> waits.get()?.let { count ->
+                    200 to org.json.JSONObject().put("links", org.json.JSONArray().put(org.json.JSONObject().put("id", link).put("workspaceId", server.workspace).put("nodeId", folder)
+                        .put("generation", 1).put("record", "").put("path", org.json.JSONArray().put(folder)).put("trashed", org.json.JSONArray().put(folder))))
+                        .put("files", org.json.JSONArray(List(count) {
+                            org.json.JSONObject().put("id", java.util.UUID.randomUUID().toString()).put("linkId", link).put("objectId", java.util.UUID.randomUUID().toString()).put("keyEnvelope", "").put("body", "")
+                                .put("contentSuite", 2).put("chunkCount", 1).put("contentNonce", "").put("ciphertextSize", "1").put("url", "")
+                        })).put("after", org.json.JSONObject.NULL)
+                } ?: (500 to org.json.JSONObject().put("message", "No."))
+                parts.last() == "changes" && !feed.get() -> 500 to org.json.JSONObject().put("message", "No.")
+                parts.first() == "drive" && parts.last() == "storage" -> 200 to org.json.JSONObject().put("trashBytes", "4096").put("trashItems", 1)
+                    .put("supersededBytes", "0").put("supersededVersions", 0).put("removableBytes", "0").put("removableUpTo", org.json.JSONObject.NULL)
+                parts.takeLast(2) == listOf("trash", "empty") -> { emptied.incrementAndGet(); 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0) }
+                else -> null
+            }
+        }
+        val waiting = TransferItem("waiting", "upload", "film.mov", 0f, failed = true, message = com.hushos.app.data.TransferQueue.NO_ROOM)
+        val activity = Robolectric.buildActivity(Wordless::class.java).setup().get()
+        activity.setContent {
+            val state by model.state.collectAsState()
+            com.hushos.app.ui.HushOSTheme { com.hushos.app.ui.StorageFull(model, state, listOf(waiting)) {} }
+        }
+        val page = Page(activity)
+        val every = "Everything in the Trash is deleted for good. This can’t be undone."
+        val both = "All 2 items are deleted for good. This can’t be undone."
+        fun left(count: Int) = com.hushos.app.data.drive.AddLinkWords.lost(count, "their links")!!
+        eventually("the page is up") { page.named("Empty trash") != null }
+        settle()
+        // On another device, while the page is up.
+        server.trash(server.file(server.root, "Notes.txt", "notes".toByteArray()))
+        waits.set(3)
+        page.press("Empty trash")
+        eventually("as the Trash is now") { page.named(both) != null && page.named(left(3)) != null }
+        page.press("Cancel")
+        waits.set(null)
+        page.press("Empty trash")
+        eventually("what waits isn't known") { page.named("Couldn’t check for files sent through their links.") != null }
+        assertEquals("it can't be answered", true, page.named("Empty Trash")?.config?.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled))
+        waits.set(2)
+        page.press("Try again")
+        eventually("asked anew") { page.named(left(2)) != null && page.named(both) != null }
+        page.press("Cancel")
+        feed.set(false)
+        page.press("Empty trash")
+        eventually("no number without a list of now") { page.named(left(2)) != null && page.named(every) != null }
+        assertEquals("nothing went yet", 0, emptied.get())
+        assertEquals("nothing went yet", emptyList<String>(), server.requests.filter { it.startsWith("DELETE") })
+        page.press("Empty Trash")
+        eventually("emptied") { emptied.get() > 0 }
     }
 
     /*

@@ -965,11 +965,9 @@ internal fun StorageFull(model: DriveViewModel, state: DriveState, waiting: List
     // As it was shown when it was tapped: the question's words, and what goes.
     var removing by androidx.compose.runtime.retain.retain { mutableStateOf<RemovalShown?>(null) }
     var emptying by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(Unit) { model.refreshStorage(); model.refreshAccount(); model.refreshTrash() }
+    LaunchedEffect(Unit) { model.refreshStorage(); model.refreshAccount() }
     // Space freed: what didn't fit goes again, and nothing waits here any more.
     LaunchedEffect(waiting.isEmpty()) { if (waiting.isEmpty()) dismiss() }
-    // What emptying the Trash would take of what came through links to it.
-    val loss = com.hushos.app.ui.sharing.rememberLoss(Unit) { model.addLinks.lossOfTrash(null) }
     // Then they made room already: only the Trash is left to empty, and gives back what it takes without its own.
     val makeRoom = state.allowance?.versionsMakeRoom == true
     val trash = state.storage?.let { it.parts(0L, makeRoom).trash } ?: 0L
@@ -990,8 +988,7 @@ internal fun StorageFull(model: DriveViewModel, state: DriveState, waiting: List
         }
         Text(lapsed + (if (makeRoom) "$needs, and ${formatSpace(state.allowance!!.free)} is free. Trash counts too." else "$what, and $free is free. Trash and earlier versions count too."), style = MaterialTheme.typography.bodyMedium,
             color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = AlpineSpace.S3))
-        if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null && loss.known) { emptying = true }
-        if (trash > 0) com.hushos.app.ui.sharing.LossLine(loss, "links to what’s in the Trash", Modifier.padding(horizontal = 24.dp))
+        if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null) { emptying = true }
         if (removal != null) RoomOption(Icons.Outlined.History, "Remove earlier versions",
             if (busy == "versions") "Removing…" else if (removal.removable.bytes > 0) "Frees ${if (removal.removable.all) "" else "at least "}${formatSpace(removal.removable.bytes)}" else null, enabled = busy == null) {
             removing = removal
@@ -1003,8 +1000,11 @@ internal fun StorageFull(model: DriveViewModel, state: DriveState, waiting: List
     // Some left: the sheet stays, with what is said of it.
     removing?.let { shown -> com.hushos.app.ui.account.RemoveVersionsQuestion(shown, cancel = { removing = null }) { removing = null; model.removeEarlierVersions(shown, forRoom = true) } }
     if (emptying) {
-        val plan = com.hushos.app.ui.drive.EmptyTrashPlan.of(state.trashes[com.hushos.app.ui.drive.TrashPlace.Mine]?.list ?: com.hushos.app.data.vault.TrashList()) { model.trashRefused(state, it) }
-        EmptyTrashQuestion(plan, com.hushos.app.ui.drive.TrashPlace.Mine, inFamily = model.families.trashFamily != null, loss, cancel = { emptying = false }) { emptying = false; model.makeRoom() }
+        // Both read for this question, each time it opens. What waits from links after the list, so that a folder trashed meanwhile counts too.
+        var counted by remember { mutableStateOf<com.hushos.app.ui.drive.EmptyTrashPlan?>(null) }
+        val loss = com.hushos.app.ui.sharing.rememberLoss(Unit) { counted = model.trashToEmpty(); model.addLinks.lossOfTrash(null) }
+        // Not counted, it says that everything goes, which is so.
+        EmptyTrashQuestion(counted ?: com.hushos.app.ui.drive.EmptyTrashPlan.of(com.hushos.app.data.vault.TrashList()) { null }, com.hushos.app.ui.drive.TrashPlace.Mine, inFamily = model.families.trashFamily != null, loss, cancel = { emptying = false }) { emptying = false; model.makeRoom() }
     }
 }
 

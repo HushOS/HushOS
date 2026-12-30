@@ -1757,19 +1757,20 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         model.updateState { st -> st.copy(trashes = st.trashes + (place to (st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()).read(com.hushos.app.data.vault.TrashList()))) }
     }
 
-    /* My files' Trash read again, for the session it was asked in, never over a later read. */
-    suspend fun refreshOwnTrash(session: FamilySession, failed: (Throwable) -> Unit) {
+    /* My files' Trash read again, for the session it was asked in, never over a later read. Whether what is shown is from this read or a later one. */
+    suspend fun refreshOwnTrash(session: FamilySession, failed: (Throwable) -> Unit): Boolean {
         val read = ++ownTrashReads
-        val listed = own(session, { if (read > ownTrashShown || it is com.hushos.app.data.drive.DriveRefused) failed(it) }) { it.ownTrash() } ?: return
-        if (read <= ownTrashShown) return
+        val listed = own(session, { if (read > ownTrashShown || it is com.hushos.app.data.drive.DriveRefused) failed(it) }) { it.ownTrash() } ?: return false
+        if (read <= ownTrashShown) return true
         ownTrashShown = read
         // The drive was refused while its Trash was read (Vault.dropDrive): nothing of it is drawn after that.
-        if (session.owner.ownWorkspaceId == null) return
+        if (session.owner.ownWorkspaceId == null) return false
         val place = com.hushos.app.ui.drive.TrashPlace.Mine
         model.updateState { st ->
             val now = st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()
             st.copy(trashes = st.trashes + (place to now.read(listed)))
         }
+        return true
     }
 
     /*
