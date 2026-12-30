@@ -347,6 +347,14 @@ afterEvaluate {
     }
     unit.configure {
         foreign.forEach(filter::excludeTestsMatching)
-        if (!some) finalizedBy(foreignTraits)
+        // CI's machines share the suite (`android` in ci.yml): `families` runs the packages named here and `others` all
+        // the rest, so a new test is always in one of them. The foreign traits are a third machine's.
+        val families = listOf("com.hushos.app.data.families.*", "com.hushos.app.ui.families.*")
+        when (val part = project.findProperty("testPart") as String?) {
+            null -> if (!some) finalizedBy(foreignTraits)
+            "families" -> families.forEach(filter::includeTestsMatching)
+            "others" -> families.forEach(filter::excludeTestsMatching)
+            else -> throw GradleException("-PtestPart is families or others, not $part")
+        }
     }
 }
