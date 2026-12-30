@@ -923,6 +923,8 @@ export type UploadView = {
     chunkCount: number;
     ciphertextSize: string;
     expiresAt: string;
+    /* Each part needs its MD5 beside its hash (HashedPart): as this upload was begun, whatever Capabilities says since. */
+    partMd5?: true;
 };
 
 export type VersionListView = VersionView & {
@@ -1624,8 +1626,11 @@ export type PartHeader = {
     name: 'x-amz-checksum-sha256' | 'x-amz-content-sha256' | 'content-md5';
     value: string;
 };
-/* A part in suite 4 as its address is asked for: the SHA-256 of its bytes as they will be sent, Base64url. */
-export type HashedPart = { partNumber: number; sha256: string };
+/*
+ * A part in suite 4 as its address is asked for: the SHA-256 of its bytes as they will be sent, Base64url. Their MD5
+ * too where the upload asks for it (`partMd5` in UploadView, and in Capabilities before there is one).
+ */
+export type HashedPart = { partNumber: number; sha256: string; md5?: string };
 /* `uploadExpiresAt`: when the upload itself ends, with more of them only; a server from before it says nothing. */
 export type PartUrls = { parts: PartUrl[]; urlExpiresAt: string; uploadExpiresAt?: string };
 /* A file begun through a link that lets people add files. */

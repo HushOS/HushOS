@@ -1,3 +1,4 @@
+import { S3ServiceException } from '@aws-sdk/client-s3';
 import { partLength } from '@hushos/crypto/drive';
 
 /*
@@ -15,3 +16,7 @@ export function missingParts(
         (part) => sizes.get(part) !== partLength(Number(ciphertextSize), chunkCount, part),
     );
 }
+
+/* Whether this is the store's word that it doesn't have a part of an upload it was told to finish, as it was listed. */
+export const lacksPart = (error: unknown) =>
+    error instanceof S3ServiceException && error.name === 'InvalidPart';

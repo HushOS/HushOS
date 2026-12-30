@@ -24,6 +24,7 @@ import {
     restoreRepository,
     versionTimeRepository,
 } from '@hushos/db';
+import type { PartCheck } from '@hushos/db/schema';
 import { log, sanitizeFailure } from '@hushos/logging';
 import {
     documentPadStep,
@@ -38,7 +39,6 @@ import type {
     RecordWriters,
     HashedPart,
     HistoryPage,
-    PartHeader,
     ResealedLink,
     KeptConfirmation,
     KeptPage,
@@ -56,7 +56,9 @@ import type {
 } from './api';
 import { addressesOf } from './addresses';
 import { objectKey, primaryStore } from './storage';
-import { missingParts } from './stored-parts';
+import { lacksPart, missingParts } from './stored-parts';
+import { openedFor, partHeaders } from './part-check';
+import { partCheck } from './part-check-watch';
 import { groupsEnv } from '@hushos/env/groups';
 import { identityV3 } from '@hushos/env/identity-v3';
 import { storageEnv } from '@hushos/env/storage';
@@ -155,6 +157,7 @@ export function capabilities(): Capabilities {
         ...(storageEnv.DRIVE_EDIT_LINKS_ENABLED ? { editLinks: true as const } : {}),
         ...(storageEnv.PHOTOS_ENABLED ? { photos: true as const } : {}),
         ...(versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED ? { keepVersions: true as const } : {}),
+        ...(identityV3.files && partCheck().known() === 'md5' ? { partMd5: true as const } : {}),
     };
 }
 
@@ -2354,6 +2357,7 @@ function uploadView(row: UploadRow): UploadView {
         chunkCount: row.chunkCount ?? 0,
         ciphertextSize: row.ciphertextSize?.toString() ?? '0',
         expiresAt: row.expiresAt.toISOString(),
+        ...(row.partCheck === 'md5' && { partMd5: true as const }),
     };
 }
 
@@ -2426,10 +2430,25 @@ export async function partUrls(
     };
 }
 
+/* Whether this begins an upload whose stored bytes are signed: while the switch is on. */
+const startsSigned = ({ contentSuite }: { contentSuite: number }) =>
+    identityV3.files && contentSuite === SIGNED_CONTENT_SUITE;
+/*
+ * How the store checks the parts of the upload that `versionId` begins: as it was opened, where this is a begin sent
+ * again, and else as was found to work. Before the store has answered that once, nothing begins.
+ */
+async function checkFor(userId: string, workspaceId: string, versionId: string) {
+    const [before] = await driveRepository.uploadsOfVersions(workspaceId, userId, [versionId]);
+    const check = before?.partCheck ?? (await partCheck().now());
+    if (check) return check;
+    throw new DriveError('unavailable', 'This didn’t go through. Try again in a moment.', 503, {
+        retryInSeconds: 60,
+    });
+}
 const updateToUpload = () => new DriveError('unsupported', 'Update HushOS to upload.', 409);
 
 /* What one begin asks of the repository, once everything that needs no database has been checked. */
-function uploadToBegin(workspaceId: string, input: UploadBeginInput) {
+function uploadToBegin(workspaceId: string, input: UploadBeginInput, check?: PartCheck) {
     requireMadeFor(workspaceId, [
         ...(input.node.existing
             ? []
@@ -2440,7 +2459,7 @@ function uploadToBegin(workspaceId: string, input: UploadBeginInput) {
     if (input.node.existing && input.node.amends && !input.node.editSessionId)
         throw new DriveError('invalid', 'Only a save in an editing session amends a version.');
     // An older suite than 3 would hand the server the file's exact size.
-    const signed = identityV3.files && input.contentSuite === SIGNED_CONTENT_SUITE;
+    const signed = startsSigned(input);
     if (input.contentSuite !== CONTENT_SUITE && !signed) throw updateToUpload();
     if (!signed && input.versionSignature === undefined)
         throw new DriveError('invalid', 'Invalid envelope.');
@@ -2475,7 +2494,7 @@ function uploadToBegin(workspaceId: string, input: UploadBeginInput) {
                 input.versionSignature === undefined ? null : signature(input.versionSignature),
             keyId: namedKey(input),
         },
-        ...(signed && { bytes: { parts: hashedParts(input.parts ?? []), check: PART_CHECK } }),
+        ...(signed && check && { bytes: { parts: hashedParts(input.parts ?? [], check), check } }),
         object: {
             id: input.objectId,
             objectKey: objectKey(workspaceId, input.objectId),
@@ -2494,7 +2513,10 @@ function uploadToBegin(workspaceId: string, input: UploadBeginInput) {
  * are written in one transaction; where nothing came of that, the multipart upload is let go of again.
  */
 export async function beginUpload(userId: string, workspaceId: string, input: UploadBeginInput) {
-    const asked = uploadToBegin(workspaceId, input);
+    const check = startsSigned(input)
+        ? await checkFor(userId, workspaceId, input.versionId)
+        : undefined;
+    const asked = uploadToBegin(workspaceId, input, check);
     if (input.node.existing) await requireAccess(userId, workspaceId, input.node.id, 'editor');
     else await requireAccess(userId, workspaceId, input.node.parentId, 'editor');
     // A move is between the mover's own workspaces (their files, their family's folders), never
@@ -2509,33 +2531,45 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
         ...asked,
         userId,
         halves: requestHalves(input.halves),
-        multipartId: await primaryStore().createMultipart(asked.object.objectKey),
+        multipartId: await primaryStore().createMultipart(
+            asked.object.objectKey,
+            undefined,
+            check && openedFor(check),
+        ),
         expiresAt: new Date(Date.now() + UPLOAD_TTL_HOURS * 3600 * 1000),
         ...(input.moveOf && { moveOf: input.moveOf }),
     });
     const parts = asked.bytes
-        ? await partAddresses(row, asked.bytes.parts)
+        ? // As the upload was opened, which the same begin may have done just before this one.
+          await partAddresses(row, hashedParts(input.parts ?? [], row.partCheck ?? 'off'))
         : await presignParts(row, 1, MAX_PART_URLS_PER_REQUEST);
     return { upload: uploadView(row), ...parts };
 }
 
-/* How the store is made to check each part of an upload that begins now. */
-const PART_CHECK = 'off' as const;
-/* Parts in suite 4 as a request has them, read once. */
-const hashedParts = (parts: readonly HashedPart[]) =>
-    parts.map(({ partNumber, sha256 }) => ({ partNumber, hash: decodeEnvelope(sha256, 32) }));
-/* Where these parts go, and what each PUT has to say: only for hashes that were written down (takeParts). */
-async function partAddresses(upload: UploadRow, parts: readonly { partNumber: number }[]) {
-    const row = live(upload);
-    const ttl = row.audience ? QUEUED_PART_URL_TTL_SECONDS : PART_URL_TTL_SECONDS;
+/* Parts in suite 4 as a request has them, read once, with what the PUT of each has to say. */
+const hashedParts = (parts: readonly HashedPart[], check: PartCheck) =>
+    parts.map(({ partNumber, sha256, md5 }) => {
+        const hash = decodeEnvelope(sha256, 32);
+        const headers = partHeaders(check, {
+            hash,
+            md5: md5 === undefined ? undefined : decodeEnvelope(md5, 16),
+        });
+        // Before anything of the request is taken.
+        if (!headers) throw new DriveError('needs-md5', 'This didn’t go through. Try again.', 409);
+        return { partNumber, hash, headers };
+    });
+/* Where these parts go: only for hashes that were written down (takeParts), and good for no other bytes. */
+async function partAddresses(upload: UploadRow, parts: ReturnType<typeof hashedParts>) {
+    const { objectKey: key, multipartId, chunkCount, ciphertextSize, audience } = live(upload);
+    const ttl = audience ? QUEUED_PART_URL_TTL_SECONDS : PART_URL_TTL_SECONDS;
+    const store = primaryStore();
     const urlExpiresAt = new Date(Date.now() + ttl * 1000).toISOString();
-    const each = parts.map(({ partNumber }) => partUrls(row, partNumber, 1, ttl));
-    return {
-        parts: (await Promise.all(each)).flatMap((one) =>
-            one.parts.map((part) => ({ ...part, headers: [] as PartHeader[] })),
-        ),
-        urlExpiresAt,
-    };
+    const each = parts.map(async ({ partNumber, headers }) => {
+        const length = partLength(Number(ciphertextSize), chunkCount, partNumber);
+        const url = await store.presignPart(key, multipartId, partNumber, length, ttl, { headers });
+        return { partNumber, length, url, headers };
+    });
+    return { parts: await Promise.all(each), urlExpiresAt };
 }
 /* What came of an upload's hashes and signature, where they weren't taken. */
 type PartsRefused = Exclude<uploadPartsRepository.TakenParts, { status: 'ok' }>;
@@ -2726,7 +2760,7 @@ export async function uploadParts(
     input: { parts: HashedPart[]; versionSignature?: string } & WithHalves,
 ) {
     const row = await openUpload(userId, workspaceId, uploadId);
-    const parts = hashedParts(input.parts);
+    const parts = hashedParts(input.parts, row.partCheck ?? 'off');
     const taken = await uploadPartsRepository.addParts(
         { workspaceId, id: uploadId },
         userId,
@@ -2815,7 +2849,7 @@ const keeping = (error: DriveError, { keptUntil }: { keptUntil?: Date }) =>
           })
         : error;
 
-type Part = { partNumber: number; etag: string };
+type Part = { partNumber: number; etag: string; checksum?: string };
 type Completion = {
     userId: string;
     workspaceId: string;
@@ -2942,15 +2976,36 @@ async function startCompletion({
     return { row, parts: stored };
 }
 
-/* Step two, at the store: the object whole, also when an earlier request made it so. */
-const storeUpload = ({ row, parts }: { row: LiveUploadRow; parts: Part[] | null }) =>
-    parts
-        ? primaryStore().completeMultipart(
-              row.objectKey,
-              row.multipartId,
-              [...parts].sort((a, b) => a.partNumber - b.partNumber),
-          )
-        : primaryStore().head(row.objectKey);
+/*
+ * Step two, at the store: the object whole, also when an earlier request made it so. Null where there is none.
+ *
+ * In suite 4 also where the store lists parts that it then says it doesn't have, asked twice: Garage goes on listing a
+ * part once a repeat of it broke off, and finishes no upload with it. The app, which goes by the same list, would never
+ * send that part again.
+ */
+async function storeUpload({ row, parts }: { row: LiveUploadRow; parts: Part[] | null }) {
+    const store = primaryStore();
+    const { objectKey, multipartId } = row;
+    if (!parts) return store.head(objectKey);
+    const finish = (those: Part[]) =>
+        store.completeMultipart(
+            objectKey,
+            multipartId,
+            [...those].sort((a, b) => a.partNumber - b.partNumber),
+        );
+    if (row.contentSuite !== SIGNED_CONTENT_SUITE) return finish(parts);
+    try {
+        return await finish(parts);
+    } catch (error) {
+        if (!lacksPart(error)) throw error;
+    }
+    const again = await store.listParts(objectKey, multipartId);
+    if (!again) return store.head(objectKey);
+    return finish(again).catch((error: unknown) => {
+        if (lacksPart(error)) return null;
+        throw error;
+    });
+}
 
 /* Step three: published, or why not. */
 async function settleUpload(

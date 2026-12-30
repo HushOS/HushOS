@@ -838,6 +838,7 @@ export const capabilitiesResponse = t.Object({
     editLinks: t.Optional(t.Literal(true)),
     photos: t.Optional(t.Literal(true)),
     keepVersions: t.Optional(t.Literal(true)),
+    partMd5: t.Optional(t.Literal(true)),
 });
 
 /* POST /drive/workspaces/:id/epochs: the epochs reserved, both ends included. */
@@ -999,6 +1000,8 @@ const upload = t.Object({
     chunkCount: t.Integer(),
     ciphertextSize: t.String(),
     expiresAt: t.String(),
+    // In suite 4 alone, and only where its store checks parts that way.
+    partMd5: t.Optional(t.Literal(true)),
 });
 /* Presigned part URLs, each with the exact length its part must have. */
 const partUrl = { partNumber: t.Integer(), length: t.Integer(), url: t.String() };

@@ -655,6 +655,7 @@ export const uploadFieldsSchema = {
 export const hashedPartSchema = t.Object({
     partNumber: t.Integer({ minimum: 1, maximum: 10_000 }),
     sha256: bytesSchema(32),
+    md5: t.Optional(bytesSchema(16)),
 });
 /* A begin in any suite that is taken: the domain holds it to its own. */
 export const beginFieldsSchema = {

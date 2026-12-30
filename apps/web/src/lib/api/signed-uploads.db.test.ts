@@ -22,6 +22,11 @@ const store = vi.hoisted(() => ({
     /* What happens once the store has said what it lists. */
     listed: null as (() => Promise<unknown>) | null,
 }));
+/* How the store was found to check parts; null: it hasn't answered yet. */
+const check = vi.hoisted(() => ({ form: 'off' as string | null }));
+vi.mock('../../../../../packages/drive/src/part-check-watch', () => ({
+    partCheck: () => ({ now: async () => check.form, known: () => check.form }),
+}));
 vi.mock('../../../../../packages/drive/src/storage', async (original) => ({
     ...(await original<object>()),
     primaryStore: () => ({
@@ -68,6 +73,7 @@ let owner: Who;
 let top: { id: string; keyEpoch: number };
 beforeEach(async () => {
     open.files = true;
+    check.form = 'off';
     store.parts = new Map();
     store.object = store.fails = store.listed = null;
     await edge.resetDatabase();
@@ -303,6 +309,82 @@ test('in suite 3 nothing of it is taken: no begin without a signature, no hashes
         [`${at}/complete`, {}],
     ] as const)
         expect(await ask(path, body)).toMatchObject({ status: 400, body: { code: 'invalid' } });
+});
+
+describe('as the store checks the parts', () => {
+    const uploadsBegun = () => edge.db.$count(edge.schema.driveUploads);
+    const refusal = (reply: { status: number; body: object }) => [reply.status, reply.body];
+    const known = async () =>
+        (await edge.call('GET', '/capabilities', undefined, { api: '/api/drive' })).body;
+
+    test.each([
+        ['sha256-checksum', 'x-amz-checksum-sha256', 'base64'],
+        ['sha256-payload', 'x-amz-content-sha256', 'hex'],
+    ] as const)('by %s: the header to send is in the answer', async (form, name, encoding) => {
+        check.form = form;
+        const file = await send(2);
+        const { body } = await post('/uploads', await file.body([1]));
+        const value = (part: number) => [
+            { name, value: file.hashes[part - 1]!.toString(encoding) },
+        ];
+        expect(body.parts).toMatchObject([{ headers: value(1) }]);
+        const more = uploads.asBody(await file.signed([2]));
+        expect((await post(`/uploads/${body.upload.id}/parts`, more)).body.parts).toMatchObject([
+            { headers: value(2) },
+        ]);
+    });
+
+    test('by MD5: a part without it is asked for again before anything is taken, and later for this upload alone', async () => {
+        check.form = 'md5';
+        expect(await known()).toMatchObject({ partMd5: true });
+        const file = await send(2);
+        const bare = await file.body([1]);
+        const refused = [409, { code: 'needs-md5', message: expect.any(String) }];
+        expect(refusal(await post('/uploads', bare))).toMatchObject(refused);
+        expect(await uploadsBegun()).toBe(0);
+        const md5 = randomBytes(16);
+        const parts = [{ ...bare.parts![0]!, md5: md5.toString('base64url') }];
+        const begun = await post('/uploads', { ...bare, parts });
+        expect(begun.body).toMatchObject({
+            upload: { partMd5: true },
+            parts: [{ headers: [{ name: 'content-md5', value: md5.toString('base64') }] }],
+        });
+
+        // The store has been found to do better since. This upload was opened with MD5.
+        check.form = 'sha256-checksum';
+        expect(await known()).not.toHaveProperty('partMd5');
+        const at = `/uploads/${begun.body.upload.id}/parts`;
+        const last = uploads.asBody(await file.signed([2]));
+        expect(refusal(await post(at, last))).toMatchObject(refused);
+        expect(refusal(await post('/uploads', bare))).toMatchObject(refused);
+        expect((await post('/uploads', { ...bare, parts })).body.parts).toEqual(begun.body.parts);
+        const whole = { ...last, parts: [{ ...last.parts[0]!, md5: parts[0]!.md5 }] };
+        expect((await post(at, whole)).body).toMatchObject({ signed: true });
+    });
+
+    test('found to be by MD5 since: one that was opened without goes on without', async () => {
+        const file = await send(2);
+        const { body } = await post('/uploads', await file.body([1]));
+        check.form = 'md5';
+        const again = await post('/uploads', await file.body([1]));
+        expect(again.body.upload).toEqual(body.upload);
+        const last = uploads.asBody(await file.signed([2]));
+        expect((await post(`/uploads/${body.upload.id}/parts`, last)).body.signed).toBe(true);
+    });
+
+    test('not known yet: nothing begins, and it is said when to ask again; what has begun goes on', async () => {
+        const file = await send(2);
+        const { body } = await post('/uploads', await file.body([1]));
+        check.form = null;
+        expect(await post('/uploads', await (await send(1)).body([1]))).toMatchObject({
+            status: 503,
+            body: { code: 'unavailable', data: { retryInSeconds: 60 } },
+        });
+        expect(await uploadsBegun()).toBe(1);
+        expect((await post('/uploads', await file.body([1]))).body.upload.id).toBe(body.upload.id);
+        const last = uploads.asBody(await file.signed([2]));
+        expect((await post(`/uploads/${body.upload.id}/parts`, last)).status).toBe(200);
+    });
 });
 
 describe('suite 3', () => {
