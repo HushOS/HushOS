@@ -1,0 +1,73 @@
+crates/hushos-core/src/drive/backup_photo.rs
+  s_4677cab5ae2f49::t_b52c2c11ca5871 51-53,224-225,227-228,403-405,429-430,436,441,446-448
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/BackupRun.swift
+  s_4677cab5ae2f49::t_3f65b58d3e58d6 261,1096
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_5d3ccb2d475ba8 439
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoBackupTest.kt
+  s_4677cab5ae2f49::t_3c9040a35add1e 64-68,127-128,253-254,271-278,281-285,336-418
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoBackup.kt
+  s_4677cab5ae2f49::t_17449e2a7cb4c0 36-37,62-63,65-72,75,78-79,84-87,133,181-188,242-243,268,311,322,331,351-355,359-364,432-442
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/BackupNotices.kt
+  s_4677cab5ae2f49::t_e7ef820973b958 1-44
+apps/ios/App/Transfers/TransferNotices.swift
+  s_4677cab5ae2f49::t_1241e0da9e42d1 28-29,109,148,153,160
+apps/android/app/src/main/kotlin/com/hushos/app/ui/photos/BackupPages.kt
+  s_4677cab5ae2f49::t_0b06ae21e6cd05 186-187,199-200,212
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/BackupSeen.swift
+  s_4677cab5ae2f49::t_2e4169c6c5cd98 80-82,129,177-178,194,223-224,252,255-257,290,302,306-308,314
+apps/ios/App/Photos/BackupPages.swift
+  s_4677cab5ae2f49::t_77fe088039857e 22,361,406
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/BackupSeen.kt
+  s_4677cab5ae2f49::t_ee3304bb9929ab 32,72-74,164,166-167,190,210-213,216
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoList.kt
+  s_4677cab5ae2f49::t_0d5f72c73dd5dd 17,129-132,136-137,400-414,498-499
+crates/hushos-core/tests/backup_photo.rs
+  s_4677cab5ae2f49::t_308ea4a7d67f79 548-570
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/AccountStore.kt
+  s_4677cab5ae2f49::t_9c51d4f4b727c4 199
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/BackupRunTests.swift
+  s_4677cab5ae2f49::t_4e0aa3e076a612 260-271,279,1372-1461,2148,2162
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Mirror.swift
+  s_4677cab5ae2f49::t_ade8d9fed5ed10 141,210,212-216,222,224,294-300,302-304,381-382,386,481-482,484-501
+docs/photos-design.md
+  s_4677cab5ae2f49::t_92173de0d059d4 60,174,227,264,275,283,357
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_6a5e940ea8a0c3 81,83,117-123
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/BackupDeskTest.kt
+  s_4677cab5ae2f49::t_f1186ff2aac3c7 118,128,186-209,246,316,363,426-429,432-433,442-453,463,494-495
+apps/ios/App/MainView.swift
+  s_4677cab5ae2f49::t_0c62090a88373f 203-210
+apps/ios/App/Photos/BackupNotice.swift
+  s_4677cab5ae2f49::t_0bdc0c3ddc6b0c 1-37
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_503bc6f682539d 196-197
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoList.swift
+  s_4677cab5ae2f49::t_16c7a7b9c29422 167-170,225-228,273-274,276-278
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/BackupDesk.kt
+  s_4677cab5ae2f49::t_ea801ecb45bda1 81,91,96,132,137,202,220,231-233,240-245,282,284
+apps/android/app/src/main/kotlin/com/hushos/app/MainActivity.kt
+  s_4677cab5ae2f49::t_738a5426767596 95
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/BackupDesk.swift
+  s_4677cab5ae2f49::t_44d45c6e8eff14 69-77,92,99,101,103,105,269-272,286,297-298,300,319,361,365-377
+apps/android/app/src/main/kotlin/com/hushos/app/ui/photos/BackupState.kt
+  s_4677cab5ae2f49::t_20b2e72acc88d1 23-24,30,63,70-71,88,229-234,238-240,250
+apps/ios/App/Photos/BackupState.swift
+  s_4677cab5ae2f49::t_6a4295ea836889 11-16,22,61,63,68,70,318,320,322-326,330-335,342-343
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "89524165a5b0eff0390c1e34f84d2fcc60df1c2e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
