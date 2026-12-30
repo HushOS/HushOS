@@ -6,6 +6,10 @@ const api = () => apiClient().billing;
 export const growthApi: GrowthApi = {
     referrals: () => unwrap(api().referrals.get()),
     rememberCoupon: (code) => unwrap(api().coupon.post({ code })),
+    ownAffiliate: () => unwrap(api()['my-affiliate'].get()),
+    isAffiliate: () => unwrap(api()['my-affiliate'].here.get()),
+    changePerson: (id, patch) => unwrap(api()['my-affiliate'].people({ id }).patch(patch)),
+    removePerson: (id) => unwrap(api()['my-affiliate'].people({ id }).delete({})),
     listAffiliates: () => unwrap(api().affiliates.get()),
     createAffiliate: (input) => unwrap(api().affiliates.post(input)),
     updateAffiliate: (id, patch) => unwrap(api().affiliates({ id }).patch(patch)),

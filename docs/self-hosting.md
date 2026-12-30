@@ -761,12 +761,13 @@ Optionally, the worker also copies every reported object to a separate evidence 
 
 - within five minutes of the report;
 - under `reports/<reportId>/<objectId>`;
-- and deletes the copies of every released report, however it closed.
+- and deletes the copies of every released report, however it closed, unfinished ones too.
 
 A report released before the worker reached it is never copied.
 
 - Give that bucket its own credentials and set them on the worker only, so a compromised web container cannot reach it.
 - Turn on object lock or a retention rule there where the provider offers one.
+- If its credentials may not list unfinished uploads, add a rule to the bucket that ends them after a day: a worker that is stopped in the middle of a copy leaves its parts.
 - Without these settings, every report shows "no evidence store configured" and the hold is the only preservation.
 
 The operator reads the evidence copy from the report page ("Fetch from the evidence store"):
@@ -844,7 +845,7 @@ Commissions:
 
 An affiliate can be placed below another one, three levels deep. An order then pays everyone from the seller up out of the top one's commission, never more than that. The menu of each affiliate at `/app/admin/affiliates` has **Add below** and **Move**, and their page shows their orders and every change made to them. The discount of somebody added below is that of the one at the top unless another is given.
 
-A creator whose HushOS account is linked sees their code and earnings on their own Invite friends page.
+An affiliate whose HushOS account is linked has a page of their own, **Affiliate** in the sidebar, with their link, their earnings and whoever is below them. There they change the commission and code of those directly below, pause and remove them, and say who may add people. What an operator turned off, only an operator turns on again.
 
 - The operator links the account by email.
 - An email with no account yet is kept, and linked once an account signs up with it.

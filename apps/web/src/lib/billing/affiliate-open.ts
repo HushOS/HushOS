@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from 'react';
 
 /*
- * Whose branch an operator opened or closed, for as long as the page isn't loaded again: it stays
- * while they go to a person and come back. A short tree starts open, a long one with its top only.
+ * Whose branch somebody opened or closed, for as long as the page isn't loaded again: it stays while
+ * they go to a person and come back. A short tree starts open, a long one with its top only: with
+ * `root` at the top, that is whoever is directly below it.
  */
 const SHORT = 20;
 
@@ -18,11 +19,11 @@ export function setBranchOpen(id: string, open: boolean) {
     for (const reader of readers) reader();
 }
 
-export function useOpenBranches(people: number) {
+export function useOpenBranches(people: number, root?: string) {
     const now = useSyncExternalStore(
         subscribe,
         () => chosen,
         () => chosen,
     );
-    return (id: string) => now[id] ?? people <= SHORT;
+    return (id: string) => now[id] ?? (id === root || people <= SHORT);
 }
