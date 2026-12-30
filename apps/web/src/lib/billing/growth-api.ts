@@ -9,8 +9,21 @@ export const growthApi: GrowthApi = {
     listAffiliates: () => unwrap(api().affiliates.get()),
     createAffiliate: (input) => unwrap(api().affiliates.post(input)),
     updateAffiliate: (id, patch) => unwrap(api().affiliates({ id }).patch(patch)),
-    deleteAffiliate: (id) => unwrap(api().affiliates({ id }).delete({})),
-    markAffiliatePaid: (id) => unwrap(api().affiliates({ id }).paid.post({})),
+    moveAffiliate: (id, parentId) => unwrap(api().affiliates({ id }).move.post({ parentId })),
+    removeAffiliate: (id, options = {}) => unwrap(api().affiliates({ id }).delete(options)),
+    markAffiliatePaid: (id, shown) => unwrap(api().affiliates({ id }).paid.post(shown)),
+    affiliateOrders: (id, offset) =>
+        unwrap(
+            api()
+                .affiliates({ id })
+                .orders.get({ query: offset ? { offset } : {} }),
+        ),
+    affiliateChanges: ({ affiliate, offset } = {}) =>
+        unwrap(
+            api().affiliates.changes.get({
+                query: { ...(affiliate ? { affiliate } : {}), ...(offset ? { offset } : {}) },
+            }),
+        ),
     affiliateHandle: (value, except, signal) =>
         unwrap(
             api().affiliates.handle.get({

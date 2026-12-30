@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
     and,
     asc,
@@ -7,17 +8,19 @@ import {
     eq,
     gt,
     inArray,
+    isNotNull,
     isNull,
     ne,
     notLike,
     or,
     type SQL,
+    type SQLWrapper,
     sql,
-    sum,
 } from 'drizzle-orm';
 import { unionAll } from 'drizzle-orm/pg-core';
 import { db } from './client';
 import {
+    accountEnrollments,
     accountIntents,
     type AffiliateChangeKind,
     type AffiliateChangeValue,
@@ -26,6 +29,7 @@ import {
     affiliatePastDiscounts,
     affiliateWithdrawnOrders,
     affiliates,
+    type DiscountRefusal,
     personalWorkspaces,
     referralCodes,
     referralRewards,
@@ -481,6 +485,7 @@ export class AffiliateRuleError extends Error {
             | 'own-branch'
             | 'already-in-tree'
             | 'gone'
+            | 'ended'
             | 'last-level',
         /* Of `above-rate`: whose rate is the limit. */
         readonly above?: { name: string; commissionBps: number },
@@ -516,16 +521,20 @@ async function record(
     before: AffiliateChangeValue | null,
     after: AffiliateChangeValue | null,
 ) {
-    await tx.insert(affiliateChanges).values({
-        affiliateId: id,
-        affiliateName: name,
-        what,
-        before,
-        after,
-        actorRole: by.role,
-        actorUserId: by.userId,
-        at,
-    });
+    const [row] = await tx
+        .insert(affiliateChanges)
+        .values({
+            affiliateId: id,
+            affiliateName: name,
+            what,
+            before,
+            after,
+            actorRole: by.role,
+            actorUserId: by.userId,
+            at,
+        })
+        .returning({ id: affiliateChanges.id });
+    return row!.id;
 }
 
 /*
@@ -652,7 +661,9 @@ async function handUp(tx: Tx, row: Affiliate, change: Change) {
 
 /*
  * An affiliate an operator enrols, or one who said yes to somebody above them (`parentId`): one
- * level below that one, in the same tree, at no more than their rate.
+ * level below that one, in the same tree, at no more than their rate. `agreed` makes the discount
+ * at the provider, once the rules here have let them through, and answers its id; it throws to
+ * undo it. Orders of the tree go on meanwhile: no row is held that they wait for.
  */
 export async function createAffiliate(
     input: AffiliateInput & {
@@ -663,15 +674,18 @@ export async function createAffiliate(
     },
     by: ChangedBy = SYSTEM,
     executor: Executor = db,
+    agreed?: () => Promise<string | null>,
 ) {
     const { parentId, ...values } = input;
     return executor.transaction(async (tx) => {
         const parent = parentId ? await lockTree(tx, parentId) : null;
         if (parentId && (!parent || parent.endedAt)) throw new AffiliateRuleError('gone');
         if (parent && parent.level === 3) throw new AffiliateRuleError('too-deep');
+        if (parent && parent.level === 2 && input.mayBringIn)
+            throw new AffiliateRuleError('last-level');
         if (parent && input.commissionBps > parent.commissionBps)
             throw new AffiliateRuleError('above-rate', parent);
-        const [row] = await tx
+        const [placed] = await tx
             .insert(affiliates)
             .values({
                 ...values,
@@ -683,12 +697,20 @@ export async function createAffiliate(
             })
             .returning()
             .catch(placeRefused);
-        await record(tx, row!, await changeNow(tx, by), 'added', null, {
-            bps: row!.commissionBps,
-            code: row!.code,
-            parentId: row!.parentId,
+        let row = placed!;
+        const providerDiscountId = await agreed?.();
+        if (providerDiscountId)
+            [row] = (await tx
+                .update(affiliates)
+                .set({ providerDiscountId })
+                .where(eq(affiliates.id, row.id))
+                .returning()) as [Affiliate];
+        await record(tx, row, await changeNow(tx, by), 'added', null, {
+            bps: row.commissionBps,
+            code: row.code,
+            parentId: row.parentId,
         });
-        return row!;
+        return row;
     });
 }
 
@@ -716,6 +738,17 @@ export async function updateAffiliate(
         const { code, slug, ...rest } = patch;
         const { commissionBps: bps } = patch;
         const lowered: Affiliate[] = [];
+        // Whoever was removed keeps a rate, for the customers they brought, and nothing that works:
+        // what the provider has of them is only ever ended.
+        const kept = ['name', 'percentOff', 'duration', 'durationMonths', 'active'] as const;
+        if (
+            was.endedAt &&
+            (patch.mayBringIn ||
+                kept.some((key) => patch[key] !== undefined && patch[key] !== was[key]) ||
+                (code !== undefined && normalizeAffiliateCode(code) !== was.code) ||
+                (slug !== undefined && normalizeSlug(slug) !== was.slug))
+        )
+            throw new AffiliateRuleError('ended');
         if (bps !== undefined && bps > was.commissionBps && was.parentId) {
             const [above] = await tx
                 .select()
@@ -822,6 +855,7 @@ export async function moveAffiliate(id: string, parentId: string | null, by: Cha
             .for('update');
         const [row] = await tx.select().from(affiliates).where(eq(affiliates.id, id));
         if (!row) return null;
+        if (row.endedAt) throw new AffiliateRuleError('ended');
         const [parent] = parentId
             ? await tx.select().from(affiliates).where(eq(affiliates.id, parentId))
             : [];
@@ -880,9 +914,10 @@ export const GONE_AFFILIATE = 'Deleted affiliate';
 
 /*
  * An account that said yes to somebody above is being deleted (deleteAccount, in its transaction):
- * its place ends, wherever it is by now, with nobody left to pay for later orders, and its name
- * goes. What earlier orders earned stays in the books with no name. One an operator enrolled
- * stays, wherever it was moved, as an agreement is behind it.
+ * its place ends, wherever it is by now, with nobody left to pay for later orders. Its page and
+ * code often hold a name: both become neutral here at once, and at the provider by settleDiscount.
+ * Its own name stays only while something is owed, or nobody would know whom to pay. One an
+ * operator enrolled stays, wherever it was moved, as an agreement is behind it.
  */
 export async function endAffiliatesOf(tx: Tx, userId: string) {
     const places = await tx
@@ -896,16 +931,216 @@ export async function endAffiliatesOf(tx: Tx, userId: string) {
     const change = await changeNow(tx, SYSTEM);
     for (const { id } of places) {
         const [row] = await tx.select().from(affiliates).where(eq(affiliates.id, id));
-        if (row) await endPlace(tx, row, change, true);
+        if (!row) continue;
+        await endPlace(tx, row, change, true);
+        const gone = `gone-${randomCode()}`;
+        const code = normalizeAffiliateCode(gone.replace('-', ''));
         await tx
             .update(affiliates)
-            .set({ name: GONE_AFFILIATE, notes: null, pendingEmail: null, updatedAt: new Date() })
+            .set({
+                slug: gone,
+                code,
+                pendingEmail: null,
+                accountDeletedAt: change.at,
+                // Whatever the provider said before, it has the old name and code: asked anew.
+                providerDiscountWorks: null,
+                providerDiscountRefused: null,
+                updatedAt: new Date(),
+            })
             .where(eq(affiliates.id, id));
+        await tx.update(referrals).set({ code }).where(eq(referrals.affiliateId, id));
+        for (const side of ['before', 'after'] as const)
+            await tx
+                .update(affiliateChanges)
+                .set({
+                    [side]: sql`jsonb_set(${affiliateChanges[side]}, '{code}', to_jsonb(${code}::text))`,
+                })
+                .where(
+                    and(
+                        eq(affiliateChanges.affiliateId, id),
+                        sql`${affiliateChanges[side]} ? 'code'`,
+                    ),
+                );
+        // Kept for a sign-up or a checkout still to come, as forgetInviter has it, enrollments first.
+        const typed = [row.code, row.slug.toUpperCase()];
         await tx
-            .update(affiliateChanges)
-            .set({ affiliateName: GONE_AFFILIATE })
-            .where(eq(affiliateChanges.affiliateId, id));
+            .update(accountEnrollments)
+            .set({ intent: sql`${accountEnrollments.intent} - 'referral'` })
+            .where(inArray(sql`upper(${accountEnrollments.intent}->>'referral')`, typed));
+        await tx
+            .update(accountIntents)
+            .set({ referralCode: null })
+            .where(inArray(sql`upper(${accountIntents.referralCode})`, typed));
     }
+    await forgetPaidNames(
+        tx,
+        places.map(({ id }) => id),
+    );
+}
+
+/*
+ * Affiliates whose account was deleted and who are owed nothing any more: their name and the notes
+ * on them go, here and from the record of changes.
+ */
+export async function forgetPaidNames(executor: Executor = db, ids?: string[]) {
+    return executor.transaction(async (tx) => {
+        const gone = await tx
+            .update(affiliates)
+            .set({ name: GONE_AFFILIATE, notes: null, updatedAt: new Date() })
+            .where(
+                and(
+                    ids ? inArray(affiliates.id, ids) : undefined,
+                    isNotNull(affiliates.accountDeletedAt),
+                    or(ne(affiliates.name, GONE_AFFILIATE), isNotNull(affiliates.notes)),
+                    sql`not exists (
+                        select 1 from ${affiliateEarnings} e
+                        where e.affiliate_id = ${affiliates.id} and e.paid_at is null and e.commission_amount > 0
+                    )`,
+                ),
+            )
+            .returning({ id: affiliates.id });
+        if (gone.length)
+            await tx
+                .update(affiliateChanges)
+                .set({ affiliateName: GONE_AFFILIATE })
+                .where(
+                    inArray(
+                        affiliateChanges.affiliateId,
+                        gone.map(({ id }) => id),
+                    ),
+                );
+        return gone.length;
+    });
+}
+
+/*
+ * Whether anything hangs on an affiliate: they earned, also from an order refunded since, somebody
+ * signed up through them, or somebody was below them once. Such a place is ended and stays; only one
+ * that never came to anything goes. An order that earned nothing (a whole month off) is known to the
+ * provider alone, which counts who used the discount; of an earlier discount nobody can ask it any
+ * more, so having had one is enough.
+ */
+export async function hasBooks(id: string, executor: Executor = db) {
+    const { rows } = await executor.execute<{ has: boolean }>(sql`
+        select exists (select 1 from ${affiliateEarnings} where affiliate_id = ${id})
+            or exists (select 1 from ${referrals} where affiliate_id = ${id})
+            or exists (select 1 from ${affiliateWithdrawnOrders} where ${id} = any(affiliate_ids))
+            or exists (select 1 from ${affiliatePastDiscounts} where affiliate_id = ${id})
+            or exists (
+                select 1 from ${affiliateChanges}
+                where before ->> 'parentId' = ${id} or after ->> 'parentId' = ${id}
+            ) as has`);
+    return rows[0]!.has;
+}
+
+/* An affiliate's discount: what the provider should say of it, and what it last did. */
+export type DiscountState = {
+    id: string;
+    discountId: string;
+    name: string;
+    code: string;
+    /* Whether the code should be redeemable, which is whether the place works. */
+    wanted: boolean;
+    works: boolean | null;
+    refused: DiscountRefusal | null;
+    accountDeleted: boolean;
+};
+const unsettled = and(
+    isNotNull(affiliates.providerDiscountId),
+    sql`${affiliates.providerDiscountWorks} is distinct from (${live})`,
+);
+
+/* Affiliates whose code works here and not at the provider, or the other way round. `due`: only those it is time to ask for. */
+export async function unsettledDiscounts({ ids, due }: { ids?: string[]; due?: boolean } = {}) {
+    if (ids && !ids.length) return [];
+    const rows = await db
+        .select({ id: affiliates.id })
+        .from(affiliates)
+        .where(
+            and(
+                unsettled,
+                ids ? inArray(affiliates.id, ids) : undefined,
+                due
+                    ? sql`coalesce((${affiliates.providerDiscountRefused} ->> 'nextAt')::timestamptz <= clock_timestamp(), true)`
+                    : undefined,
+            ),
+        )
+        .orderBy(asc(affiliates.level), asc(affiliates.id));
+    return rows.map(({ id }) => id);
+}
+
+/*
+ * Before the provider is asked: from here until its answer is written, nobody knows what it holds,
+ * also if this process ends in between. False where it already says what it should.
+ */
+export async function askForDiscount(id: string) {
+    const rows = await db
+        .update(affiliates)
+        .set({ providerDiscountWorks: null })
+        .where(and(eq(affiliates.id, id), unsettled))
+        .returning({ id: affiliates.id });
+    return rows.length > 0;
+}
+
+export async function discountState(id: string, executor: Executor): Promise<DiscountState | null> {
+    const [row] = await executor
+        .select({
+            id: affiliates.id,
+            discountId: affiliates.providerDiscountId,
+            name: affiliates.name,
+            code: affiliates.code,
+            wanted: sql<boolean>`${live}`,
+            works: affiliates.providerDiscountWorks,
+            refused: affiliates.providerDiscountRefused,
+            accountDeleted: sql<boolean>`${affiliates.accountDeletedAt} is not null`,
+        })
+        .from(affiliates)
+        .where(eq(affiliates.id, id));
+    return row?.discountId ? { ...row, discountId: row.discountId } : null;
+}
+
+/*
+ * What the provider answered, written whatever anybody wants by now: whoever wants something else
+ * is found again by it. Not where the code became another one meanwhile (a deleted account's): the
+ * provider was asked with the old one, and has to be asked again.
+ */
+export async function discountSaid(state: DiscountState, works: boolean, executor: Executor) {
+    await executor
+        .update(affiliates)
+        .set({ providerDiscountWorks: works, providerDiscountRefused: null })
+        .where(and(eq(affiliates.id, state.id), eq(affiliates.code, state.code)));
+}
+
+const FIRST_PAUSE_MS = 5 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
+/*
+ * The provider wouldn't: asked again after a pause that doubles each time, up to a day. Answers
+ * whether to say so in the log, which is once a day.
+ */
+export async function discountRefused(state: DiscountState, executor: Executor, now = Date.now()) {
+    const tries = (state.refused?.tries ?? 0) + 1;
+    const pause = Math.min(DAY_MS, FIRST_PAUSE_MS * 2 ** Math.min(tries - 1, 10));
+    const tell = !state.refused || now - Date.parse(state.refused.toldAt) >= DAY_MS;
+    await executor
+        .update(affiliates)
+        .set({
+            providerDiscountRefused: {
+                tries,
+                nextAt: new Date(now + pause).toISOString(),
+                toldAt: tell ? new Date(now).toISOString() : state.refused!.toldAt,
+            },
+        })
+        .where(eq(affiliates.id, state.id));
+    return tell;
+}
+
+/* An affiliate and everybody below them, as they are now. */
+export async function branchIds(id: string) {
+    const rows = await db
+        .select({ id: affiliates.id })
+        .from(affiliates)
+        .where(sql`${affiliates.id} in ${branchOf(id)}`);
+    return rows.map((row) => row.id);
 }
 
 /*
@@ -1039,11 +1274,12 @@ export async function linkAllPendingAffiliates() {
 
 /* Every creator an account runs, as its own page lists them: the oldest first. */
 export async function listAffiliatesForUser(userId: string) {
-    return db
-        .select()
+    const rows = await db
+        .select({ row: affiliates, live: sql<boolean>`${live}` })
         .from(affiliates)
         .where(eq(affiliates.userId, userId))
         .orderBy(affiliates.createdAt, affiliates.id);
+    return rows.map(({ row, live }) => ({ ...row, live }));
 }
 
 /* Whose discount it is, or was before they got another; whether their place still stands or not. */
@@ -1076,46 +1312,255 @@ export async function findAffiliateForCustomer(userId: string) {
     return row ? { ...row.affiliate, live: row.live } : null;
 }
 
-export type EarningTotals = Record<string, { unpaid: number; paid: number }>;
+/*
+ * A commission is paid out only once its order can't be refunded any more: this long after the
+ * customer paid it (`order_paid_at`; for one from before that was kept, when it was recorded). Hours,
+ * so that no time zone's change of clocks makes a day of it longer.
+ */
+export const COMMISSION_HOLD_DAYS = 30;
+const hold = sql.raw(`interval '${COMMISSION_HOLD_DAYS * 24} hours'`);
+const readyBy = (at: Date) =>
+    sql`${affiliateEarnings.orderPaidAt} <= ${at.toISOString()}::timestamptz - ${hold}`;
 
-async function earningTotals(affiliateId: string, executor: Executor = db): Promise<EarningTotals> {
-    const rows = await executor
-        .select({
-            currency: affiliateEarnings.currency,
-            paid: sql<boolean>`${affiliateEarnings.paidAt} is not null`,
-            total: sum(affiliateEarnings.commissionAmount),
-        })
-        .from(affiliateEarnings)
-        .where(eq(affiliateEarnings.affiliateId, affiliateId))
-        .groupBy(affiliateEarnings.currency, sql`${affiliateEarnings.paidAt} is not null`);
-    const totals: EarningTotals = {};
-    for (const row of rows) {
-        totals[row.currency] ??= { unpaid: 0, paid: 0 };
-        totals[row.currency]![row.paid ? 'paid' : 'unpaid'] += Number(row.total ?? 0);
-    }
-    return totals;
+/* Now by the database's clock, in whole milliseconds, so that it comes back from a page as it left. */
+export async function earningsAsOf(executor: Executor = db) {
+    const { rows } = await executor.execute<{ at: string }>(
+        sql`select to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at`,
+    );
+    return new Date(rows[0]!.at);
 }
 
-export async function affiliateStats(affiliateId: string, executor: Executor = db) {
-    const [signups] = await executor
-        .select({ value: count() })
+/* By currency, in its smallest unit. `nextReadyAt`: when the first of what waits is ready. */
+export type EarningTotals = Record<
+    string,
+    { waiting: number; nextReadyAt: Date | null; ready: number; paid: number }
+>;
+export type AffiliateStats = { signups: number; orders: number; earnings: EarningTotals };
+
+/* The counts and sums of these affiliates, or of every one, as of one moment. */
+export async function affiliatesStats(
+    ids: string[] | null,
+    asOf: Date,
+    executor: Executor = db,
+): Promise<(id: string) => AffiliateStats> {
+    const stats = new Map<string, AffiliateStats>();
+    const of = (id: string) => {
+        if (!stats.has(id)) stats.set(id, { signups: 0, orders: 0, earnings: {} });
+        return stats.get(id)!;
+    };
+    const signups = await executor
+        .select({ id: referrals.affiliateId, value: count() })
         .from(referrals)
-        .where(eq(referrals.affiliateId, affiliateId));
-    const [orders] = await executor
-        .select({ value: count() })
+        .where(ids ? inArray(referrals.affiliateId, ids) : isNotNull(referrals.affiliateId))
+        .groupBy(referrals.affiliateId);
+    for (const row of signups) of(row.id!).signups = row.value;
+    const { paidAt, commissionAmount, depth, orderPaidAt } = affiliateEarnings;
+    const waits = sql`${paidAt} is null and not (${readyBy(asOf)})`;
+    const rows = await executor
+        .select({
+            id: affiliateEarnings.affiliateId,
+            currency: affiliateEarnings.currency,
+            // Their own sales: what they earn from a sale further down counts as that one's order.
+            orders: sql<number>`(count(*) filter (where ${depth} = 0))::int`,
+            waiting: sql<string>`coalesce(sum(${commissionAmount}) filter (where ${waits}), 0)`,
+            ready: sql<string>`coalesce(sum(${commissionAmount}) filter (where ${paidAt} is null and ${readyBy(asOf)}), 0)`,
+            paid: sql<string>`coalesce(sum(${commissionAmount}) filter (where ${paidAt} is not null), 0)`,
+            next: sql<
+                string | null
+            >`extract(epoch from min(${orderPaidAt}) filter (where ${waits} and ${commissionAmount} > 0) + ${hold}) * 1000`,
+        })
         .from(affiliateEarnings)
-        // Their own sales: what they earn from a sale further down counts as that one's order.
-        .where(and(eq(affiliateEarnings.affiliateId, affiliateId), eq(affiliateEarnings.depth, 0)));
+        .where(ids ? inArray(affiliateEarnings.affiliateId, ids) : undefined)
+        .groupBy(affiliateEarnings.affiliateId, affiliateEarnings.currency)
+        // The same order each time, wherever they are listed.
+        .orderBy(asc(affiliateEarnings.currency));
+    for (const row of rows) {
+        const one = of(row.id);
+        one.orders += row.orders;
+        one.earnings[row.currency] = {
+            waiting: Number(row.waiting),
+            nextReadyAt: row.next === null ? null : new Date(Math.ceil(Number(row.next))),
+            ready: Number(row.ready),
+            paid: Number(row.paid),
+        };
+    }
+    return of;
+}
+
+/* These earnings and no others: their ids, in order, as one short text. */
+const digestOf = (ids: string[]) => createHash('sha256').update(ids.join(',')).digest('hex');
+/*
+ * Which earnings are ready as of `asOf`, by affiliate, as "Mark as paid" sends them back: two sets of
+ * the same sum are not the same earnings.
+ */
+export async function readyDigests(
+    ids: string[] | null,
+    asOf: Date,
+    executor: Executor = db,
+): Promise<(id: string) => string | null> {
+    const rows = await executor
+        .select({
+            affiliateId: affiliateEarnings.affiliateId,
+            ids: sql<
+                string[]
+            >`array_agg(${affiliateEarnings.id}::text order by ${affiliateEarnings.id})`,
+        })
+        .from(affiliateEarnings)
+        .where(
+            and(
+                ids ? inArray(affiliateEarnings.affiliateId, ids) : undefined,
+                isNull(affiliateEarnings.paidAt),
+                readyBy(asOf),
+            ),
+        )
+        .groupBy(affiliateEarnings.affiliateId);
+    const digests = new Map(rows.map((row) => [row.affiliateId, digestOf(row.ids)]));
+    return (id) => digests.get(id) ?? null;
+}
+
+export async function affiliateStats(id: string, executor: Executor = db, asOf?: Date) {
+    return (await affiliatesStats([id], asOf ?? (await earningsAsOf(executor)), executor))(id);
+}
+
+/*
+ * Affiliates, removed ones too, the newest first, with what each has as of one moment: read from one
+ * view of the tables, so the amounts are those of the earnings the digest names.
+ */
+async function affiliatesAsOf(id?: string) {
+    return db.transaction(
+        async (tx) => {
+            const asOf = await earningsAsOf(tx);
+            const rows = await tx
+                .select({ row: affiliates, live: sql<boolean>`${live}`, accountEmail: users.email })
+                .from(affiliates)
+                .leftJoin(users, eq(users.id, affiliates.userId))
+                .where(id ? eq(affiliates.id, id) : undefined)
+                .orderBy(desc(affiliates.createdAt), asc(affiliates.id));
+            const ids = id ? [id] : null;
+            const statsOf = await affiliatesStats(ids, asOf, tx);
+            const digestOf = await readyDigests(ids, asOf, tx);
+            return {
+                asOf,
+                affiliates: rows.map(({ row, ...more }) => ({
+                    ...row,
+                    ...more,
+                    stats: statsOf(row.id),
+                    readyDigest: digestOf(row.id),
+                })),
+            };
+        },
+        { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
+}
+export const listAffiliates = () => affiliatesAsOf();
+export const getAffiliateWithStats = async (id: string) =>
+    (await affiliatesAsOf(id)).affiliates[0] ?? null;
+
+/*
+ * The orders an affiliate earned from, their own sales and those of whoever is below, the last paid
+ * first: what each one in the chain got of it, and where this one's part stands. No customer.
+ */
+export async function listAffiliateOrders(
+    affiliateId: string,
+    { offset, limit }: { offset: number; limit: number },
+) {
+    const asOf = await earningsAsOf();
+    const mine = eq(affiliateEarnings.affiliateId, affiliateId);
+    const [total] = await db.select({ value: count() }).from(affiliateEarnings).where(mine);
+    const rows = await db
+        .select({
+            earning: affiliateEarnings,
+            state: sql<
+                'waiting' | 'ready' | 'paid'
+            >`case when ${affiliateEarnings.paidAt} is not null then 'paid' when ${readyBy(asOf)} then 'ready' else 'waiting' end`,
+        })
+        .from(affiliateEarnings)
+        .where(mine)
+        .orderBy(desc(affiliateEarnings.orderPaidAt), asc(affiliateEarnings.id))
+        .limit(limit)
+        .offset(offset);
+    const parts = rows.length
+        ? await db
+              .select({
+                  orderId: affiliateEarnings.orderId,
+                  affiliateId: affiliateEarnings.affiliateId,
+                  name: affiliates.name,
+                  rateBps: affiliateEarnings.rateBps,
+                  amount: affiliateEarnings.commissionAmount,
+              })
+              .from(affiliateEarnings)
+              .innerJoin(affiliates, eq(affiliates.id, affiliateEarnings.affiliateId))
+              .where(
+                  inArray(
+                      affiliateEarnings.orderId,
+                      rows.map(({ earning }) => earning.orderId),
+                  ),
+              )
+              .orderBy(asc(affiliateEarnings.depth))
+        : [];
     return {
-        signups: signups?.value ?? 0,
-        orders: orders?.value ?? 0,
-        earnings: await earningTotals(affiliateId, executor),
+        total: total!.value,
+        orders: rows.map(({ earning, state }) => ({
+            orderId: earning.orderId,
+            currency: earning.currency,
+            netAmount: earning.netAmount,
+            amount: earning.commissionAmount,
+            state,
+            orderPaidAt: earning.orderPaidAt,
+            readyAt: new Date(earning.orderPaidAt.getTime() + COMMISSION_HOLD_DAYS * DAY_MS),
+            paidAt: earning.paidAt,
+            orderRefundedAt: earning.orderRefundedAt,
+            parts: parts
+                .filter((part) => part.orderId === earning.orderId)
+                .map(({ affiliateId, name, rateBps, amount }) => ({
+                    affiliateId,
+                    name,
+                    rateBps,
+                    amount,
+                })),
+        })),
     };
 }
 
-export async function listAffiliates() {
-    const rows = await db.select().from(affiliates).orderBy(desc(affiliates.createdAt));
-    return Promise.all(rows.map(async (row) => ({ ...row, stats: await affiliateStats(row.id) })));
+/* The record of changes, the last first: of everybody, or of one affiliate. */
+export async function listAffiliateChanges({
+    affiliateId,
+    offset,
+    limit,
+}: {
+    affiliateId?: string;
+    offset: number;
+    limit: number;
+}) {
+    const where = affiliateId ? eq(affiliateChanges.affiliateId, affiliateId) : undefined;
+    const [total] = await db.select({ value: count() }).from(affiliateChanges).where(where);
+    // By the name they have now; a removed one's is the last the record has.
+    const nameOf = (id: SQL) => sql<string | null>`coalesce(
+        (select a.name from ${affiliates} a where a.id = ${id}),
+        (select c.affiliate_name from ${affiliateChanges} c where c.affiliate_id = ${id} order by c.at desc, c.id desc limit 1)
+    )`;
+    const parentOf = (side: SQLWrapper) => nameOf(sql`(${side} ->> 'parentId')::uuid`);
+    const changes = await db
+        .select({
+            id: affiliateChanges.id,
+            affiliateId: affiliateChanges.affiliateId,
+            affiliateName: sql<string>`${nameOf(sql`${affiliateChanges.affiliateId}`)}`,
+            what: affiliateChanges.what,
+            before: affiliateChanges.before,
+            after: affiliateChanges.after,
+            beforeParentName: parentOf(affiliateChanges.before),
+            afterParentName: parentOf(affiliateChanges.after),
+            actorRole: affiliateChanges.actorRole,
+            actorName: users.name,
+            at: affiliateChanges.at,
+        })
+        .from(affiliateChanges)
+        .leftJoin(users, eq(users.id, affiliateChanges.actorUserId))
+        .where(where)
+        .orderBy(desc(affiliateChanges.at), desc(affiliateChanges.id))
+        .limit(limit)
+        .offset(offset);
+    return { total: total!.value, changes };
 }
 
 /* The commission on an order's net amount, in its smallest unit: rounded down. */
@@ -1278,12 +1723,22 @@ export async function recordEarning(
 ): Promise<(typeof affiliateEarnings.$inferSelect)[]> {
     if (input.netAmount <= 0) return [];
     return db.transaction(async (order) => {
+        // One moment for every try, and from before any wait, or a removal this waited for would
+        // seem to have come first.
+        const at = input.paidAt
+            ? sql`${input.paidAt.toISOString()}::timestamptz`
+            : await clockNow(order);
         // Held over every try below, so no other delivery comes in between two of them.
         await lockOrder(order, input.orderId);
+        // Refunded before it was delivered, the order says only now whose it was (`hasBooks`).
+        const seller = sql`${input.affiliateId}::uuid`;
         const [withdrawn] = await order
-            .select({ orderId: affiliateWithdrawnOrders.orderId })
-            .from(affiliateWithdrawnOrders)
-            .where(eq(affiliateWithdrawnOrders.orderId, input.orderId));
+            .update(affiliateWithdrawnOrders)
+            .set({
+                affiliateIds: sql`array_append(array_remove(affiliate_ids, ${seller}), ${seller})`,
+            })
+            .where(eq(affiliateWithdrawnOrders.orderId, input.orderId))
+            .returning({ orderId: affiliateWithdrawnOrders.orderId });
         if (withdrawn) return [];
         const [already] = await order
             .select({ id: affiliateEarnings.id })
@@ -1291,17 +1746,15 @@ export async function recordEarning(
             .where(eq(affiliateEarnings.orderId, input.orderId))
             .limit(1);
         if (already) return [];
-        // One moment for every try, or a removal the first one waited for would seem earlier.
-        const at = input.paidAt
-            ? sql`${input.paidAt.toISOString()}::timestamptz`
-            : await clockNow(order);
         const write = (userId: string | null) =>
             order.transaction(async (tx) => {
                 const chain = await chainOf(tx, input.affiliateId, at);
                 if (chain.length > 1 && userId && chain.some((link) => link.userId === userId)) {
-                    await tx
-                        .insert(affiliateWithdrawnOrders)
-                        .values({ orderId: input.orderId, reason: 'own' });
+                    await tx.insert(affiliateWithdrawnOrders).values({
+                        orderId: input.orderId,
+                        reason: 'own',
+                        affiliateIds: chain.map(({ id }) => id),
+                    });
                     return [];
                 }
                 const earned = splitCommission(input.netAmount, chain).filter((part) => part.earns);
@@ -1310,9 +1763,11 @@ export async function recordEarning(
                     const owed = earned.map(({ id, amount }) => ({ affiliate: id, amount }));
                     if (!byHand) throw new AffiliateGoneError(owed);
                     byHand(owed);
-                    await tx
-                        .insert(affiliateWithdrawnOrders)
-                        .values({ orderId: input.orderId, reason: 'by-hand' });
+                    await tx.insert(affiliateWithdrawnOrders).values({
+                        orderId: input.orderId,
+                        reason: 'by-hand',
+                        affiliateIds: chain.map(({ id }) => id),
+                    });
                     return [];
                 }
                 const parts = earned.filter((part) => !part.removed);
@@ -1368,7 +1823,12 @@ export async function withdrawEarning(orderId: string) {
         const removed = await tx
             .delete(affiliateEarnings)
             .where(and(eq(affiliateEarnings.orderId, orderId), isNull(affiliateEarnings.paidAt)))
-            .returning({ id: affiliateEarnings.id });
+            .returning({ affiliateId: affiliateEarnings.affiliateId });
+        if (removed.length)
+            await tx
+                .update(affiliateWithdrawnOrders)
+                .set({ affiliateIds: removed.map(({ affiliateId }) => affiliateId) })
+                .where(eq(affiliateWithdrawnOrders.orderId, orderId));
         const marked = await tx
             .update(affiliateEarnings)
             .set({ orderRefundedAt: new Date() })
@@ -1393,16 +1853,73 @@ export async function listEarnings(affiliateId: string, limit = 100) {
         .limit(limit);
 }
 
-/* An operator has paid the affiliate everything owed so far. */
-export async function markEarningsPaid(affiliateId: string) {
-    const rows = await db
-        .update(affiliateEarnings)
-        .set({ paidAt: new Date() })
-        .where(
-            and(eq(affiliateEarnings.affiliateId, affiliateId), isNull(affiliateEarnings.paidAt)),
+/* What was ready isn't what the operator was shown: another payout, a refund, or a later order. */
+export class PayoutChangedError extends Error {
+    constructor() {
+        super('What is ready to be paid out has changed.');
+        this.name = 'PayoutChangedError';
+    }
+}
+
+/*
+ * An operator has paid the affiliate what they were shown as ready: `ready` by currency, as of
+ * `asOf`, of the earnings `digest` names. Exactly those are marked, or nothing: the rows are held
+ * first, so of two operators at once, or one pressing twice, the second finds them paid and is told,
+ * also where an order of the same amount came in late. The record of changes keeps the sum and who
+ * it was, and each earning the payout it was part of.
+ */
+export async function markEarningsPaid(
+    affiliateId: string,
+    shown: { asOf: Date; ready: Record<string, number>; digest: string },
+    by: ChangedBy,
+) {
+    return db.transaction(async (tx) => {
+        const [affiliate] = await tx
+            .select({ id: affiliates.id, name: affiliates.name })
+            .from(affiliates)
+            .where(eq(affiliates.id, affiliateId));
+        if (!affiliate) return null;
+        const rows = await tx
+            .select({
+                id: affiliateEarnings.id,
+                currency: affiliateEarnings.currency,
+                amount: affiliateEarnings.commissionAmount,
+            })
+            .from(affiliateEarnings)
+            .where(
+                and(
+                    eq(affiliateEarnings.affiliateId, affiliateId),
+                    isNull(affiliateEarnings.paidAt),
+                    readyBy(shown.asOf),
+                    // A page can't be ahead of the clock.
+                    sql`${affiliateEarnings.orderPaidAt} <= clock_timestamp() - ${hold}`,
+                ),
+            )
+            .orderBy(asc(affiliateEarnings.id))
+            .for('update');
+        const paid: Record<string, number> = {};
+        for (const { currency, amount } of rows)
+            if (amount) paid[currency] = (paid[currency] ?? 0) + amount;
+        const asked = Object.entries(shown.ready).filter(([, amount]) => amount !== 0);
+        if (
+            !asked.length ||
+            digestOf(rows.map(({ id }) => id)) !== shown.digest ||
+            asked.length !== Object.keys(paid).length ||
+            asked.some(([currency, amount]) => paid[currency] !== amount)
         )
-        .returning({ id: affiliateEarnings.id });
-    return rows.length;
+            throw new PayoutChangedError();
+        const change = await changeNow(tx, by);
+        const payoutId = await record(tx, affiliate, change, 'paid', null, { paid });
+        await tx
+            .update(affiliateEarnings)
+            .set({ paidAt: change.at, payoutId })
+            // As one parameter: a payout can take in more rows than a statement takes parameters.
+            .where(
+                sql`${affiliateEarnings.id} = any(${sql.param(rows.map(({ id }) => id))}::uuid[])`,
+            );
+        await forgetPaidNames(tx, [affiliateId]);
+        return { payoutId, paid };
+    });
 }
 
 /* The account behind an email, for linking a creator to their affiliate record. */
