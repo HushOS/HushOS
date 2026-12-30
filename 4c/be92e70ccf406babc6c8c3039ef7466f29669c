@@ -1,0 +1,31 @@
+apps/web/src/lib/drive/move-across.ts
+  s_01f69efdba56ca::t_97e5b9f81754f8 113-116
+packages/crypto/src/groups/replaced-session.test.ts
+  s_01f69efdba56ca::t_2d6c1fda863861 69-70,72-75
+packages/crypto/src/groups/replaced-session.ts
+  s_01f69efdba56ca::t_a710751bf7b950 378-380
+packages/drive/src/client.halves.test.ts
+  s_01f69efdba56ca::t_1fa273c82906a4 615-629
+packages/drive/src/client.ts
+  s_01f69efdba56ca::t_7a7024066c7177 1722-1724,1735-1743,1746-1750,1752-1760,4619,4624-4634,4986-4994,6547-6550,6561-6562,6576-6580,6907-6908
+packages/drive/src/evidence.ts
+  s_01f69efdba56ca::t_58bba895615790 121,123,125-126
+packages/drive/test/version-two.ts
+  s_01f69efdba56ca::t_9e3d05da725a2a 269-270,393
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4cbe92e70ccf406babc6c8c3039ef7466f29669c",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
