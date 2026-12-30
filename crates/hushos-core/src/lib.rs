@@ -285,6 +285,21 @@ pub mod fuzzing {
         crate::primitives::signatures::version_statement_as(form, statement, envelope)
     }
 
+    /// A version record of content suite 4 that holds these bytes, whatever they say, as a reader opens it, or none
+    /// (content_v4.rs).
+    pub fn version_record_v4(body: &[u8]) -> Option<crate::ContentKey> {
+        let id = |at: u8| format!("{at}{at}111111-1111-4111-8111-111111111111");
+        let ctx = crate::VersionContext {
+            workspace_id: id(1),
+            node_id: id(2),
+            version_id: id(3),
+            object_id: id(4),
+        };
+        let aad = crate::drive::drive::version_context(&ctx, 4).ok()?;
+        let envelope = crate::primitives::envelope::seal(&[7; 32], body, &aad).ok()?;
+        crate::version_open(ctx, 4, vec![7; 32], envelope, None).ok()
+    }
+
     /// What a photo index's bytes say, or none for one that is thrown away (photo_index.rs).
     pub fn photo_index(body: &[u8]) -> Option<Value> {
         crate::drive::photo_index::read_for_fuzzing(body)

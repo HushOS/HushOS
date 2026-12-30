@@ -448,6 +448,7 @@ export function inputs(target: Target): fc.Arbitrary<{ target: Target; data: Uin
         case 'photo':
         case 'photo_index':
         case 'chunk':
+        case 'stored_v4':
             return flipped(target, seeds);
         case 'accept':
             // Histories only as the entry point builds them, or known ones in another order: an edit

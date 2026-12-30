@@ -190,6 +190,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "stored_v4"
+path = "fuzz_targets/stored_v4.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stored_pieces"
+path = "fuzz_targets/stored_pieces.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "photo_index"
 path = "fuzz_targets/photo_index.rs"
 test = false
