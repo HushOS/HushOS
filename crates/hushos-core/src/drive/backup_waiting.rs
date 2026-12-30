@@ -18,7 +18,7 @@ use crate::primitives::envelope::{open, seal};
 use crate::primitives::error::{input, CoreError, CoreResult};
 use crate::trust::contacts::hkdf;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 const VERSION: u8 = 1;
@@ -66,15 +66,15 @@ pub(crate) struct WaitingKey {
 
 impl WaitingKey {
     fn photo(account_key: &[u8], at: &WaitingPlace) -> CoreResult<Self> {
-        Self::of("hushos/waiting-photo", account_key, at)
+        Self::of("hushos/waiting-photo", account_key, at, &[])
     }
     /* Of a large one's parts (`LargeBackup`). */
     pub(crate) fn parts(account_key: &[u8], at: &WaitingPlace) -> CoreResult<Self> {
-        Self::of("hushos/waiting-parts", account_key, at)
+        Self::of("hushos/waiting-parts", account_key, at, &[])
     }
     /* Of an upload in content suite 4 (`UploadSealer::keep`). */
     pub(crate) fn upload(account_key: &[u8], at: &WaitingPlace) -> CoreResult<Self> {
-        Self::of("hushos/waiting-upload", account_key, at)
+        Self::of("hushos/waiting-upload", account_key, at, &[])
     }
     /* Of the hashes of its parts, `number`th of all their pieces, for the upload with this nonce alone. */
     pub(crate) fn upload_hashes(
@@ -83,12 +83,11 @@ impl WaitingKey {
         nonce: &[u8],
         number: u32,
     ) -> CoreResult<Self> {
-        let mut key = Self::of("hushos/waiting-hashes", account_key, at)?;
-        key.context.extend(encode_statement(&[json!(encode(nonce)), json!(number)])?);
-        Ok(key)
+        Self::of("hushos/waiting-hashes", account_key, at, &[json!(encode(nonce)), json!(number)])
     }
 
-    fn of(kind: &str, account_key: &[u8], at: &WaitingPlace) -> CoreResult<Self> {
+    /* `more`: what a record of this kind is bound to beside its place, at the end of the one context. */
+    fn of(kind: &str, account_key: &[u8], at: &WaitingPlace, more: &[Value]) -> CoreResult<Self> {
         expect_len("accountKey", account_key, KEY_BYTES)?;
         let lower = |id: &str, what: &str| {
             let id = id.to_lowercase();
@@ -99,8 +98,8 @@ impl WaitingKey {
         let workspace = lower(&at.workspace_id, "workspace id")?;
         let version = lower(&at.version_id, "version id")?;
         let info = encode_statement(&[json!(format!("{kind}/v1")), json!(user)])?;
-        let context =
-            encode_statement(&[json!(kind), json!(VERSION), json!(user), json!(workspace), json!(version)])?;
+        let place = [json!(kind), json!(VERSION), json!(user), json!(workspace), json!(version)];
+        let context = encode_statement(&[&place, more].concat())?;
         Ok(Self { key: hkdf(account_key, &info)?, context, workspace })
     }
 
@@ -224,4 +223,29 @@ fn check(content: &Content) -> CoreResult<()> {
     expect_len("nonce", &content.nonce, CONTENT_NONCE_BYTES)?;
     sealing_layout(content)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /* What is on a device is bound to these very bytes: another spelling, and it doesn't open after an update. */
+    #[test]
+    fn what_an_upload_keeps_is_bound_to_these_contexts() {
+        let at = WaitingPlace {
+            user_id: "00000001-ABCD-4abc-8abc-abcdefabcdef".into(),
+            workspace_id: "11111111-1111-4111-8111-111111111111".into(),
+            version_id: "33333333-3333-4333-8333-333333333333".into(),
+        };
+        let place = concat!(
+            r#","00000001-abcd-4abc-8abc-abcdefabcdef","11111111-1111-4111-8111-111111111111","#,
+            r#""33333333-3333-4333-8333-333333333333""#
+        );
+        let context = |key: WaitingKey| String::from_utf8(key.context).unwrap();
+        let account_key = [9; 32];
+        let upload = context(WaitingKey::upload(&account_key, &at).unwrap());
+        assert_eq!(upload, format!(r#"["hushos/waiting-upload",1{place}]"#));
+        let hashes = context(WaitingKey::upload_hashes(&account_key, &at, &[255; 16], 12).unwrap());
+        assert_eq!(hashes, format!(r#"["hushos/waiting-hashes",1{place},"_____________________w",12]"#));
+    }
 }
