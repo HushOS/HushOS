@@ -135,6 +135,22 @@
             "op": "create",
             "row": {
                 "schema": "public",
+                "table": "drive_upload_hashes",
+                "name": "md5",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
                 "table": "drive_uploads",
                 "name": "part_check",
                 "type": "text",
@@ -196,7 +212,7 @@
                 "schema": "public",
                 "table": "drive_upload_hashes",
                 "name": "drive_upload_hashes_valid",
-                "value": "\"part\" >= 1 and octet_length(\"hash\") = 32",
+                "value": "\"part\" >= 1 and octet_length(\"hash\") = 32 and (\"md5\" is null or octet_length(\"md5\") = 16)",
                 "entityType": "checks"
             }
         },

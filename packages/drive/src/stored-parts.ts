@@ -8,7 +8,8 @@ import { partLength } from '@hushos/crypto/drive';
  */
 export function missingParts(
     { chunkCount, ciphertextSize }: { chunkCount: number; ciphertextSize: bigint },
-    stored: readonly { partNumber: number; size: number }[],
+    /* Without a size: as one that isn't there. */
+    stored: readonly { partNumber: number; size?: number }[],
 ) {
     const sizes = new Map(stored.map(({ partNumber, size }) => [partNumber, size]));
     const all = Array.from({ length: chunkCount }, (_, at) => at + 1);

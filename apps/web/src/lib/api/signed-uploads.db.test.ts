@@ -358,6 +358,11 @@ describe('as the store checks the parts', () => {
         expect(refusal(await post(at, last))).toMatchObject(refused);
         expect(refusal(await post('/uploads', bare))).toMatchObject(refused);
         expect((await post('/uploads', { ...bare, parts })).body.parts).toEqual(begun.body.parts);
+        const other = [{ ...parts[0]!, md5: randomBytes(16).toString('base64url') }];
+        expect(refusal(await post('/uploads', { ...bare, parts: other }))).toMatchObject([
+            409,
+            { code: 'hash-changed', data: { parts: [1] } },
+        ]);
         const whole = { ...last, parts: [{ ...last.parts[0]!, md5: parts[0]!.md5 }] };
         expect((await post(at, whole)).body).toMatchObject({ signed: true });
     });

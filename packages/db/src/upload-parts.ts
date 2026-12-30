@@ -23,6 +23,7 @@ import {
     driveUploads,
     fileVersions,
 } from './schema';
+import type { PartCheck } from './schema/drive';
 
 /*
  * An upload in content suite 4 (docs/identity-v3-design.md 5), whose writer signs a root over the hash of every part.
@@ -32,7 +33,7 @@ import {
 
 /* The hashes a request brings, and its writer's signature once these are the last. */
 export type SentParts = {
-    parts: readonly { partNumber: number; hash: Buffer }[];
+    parts: readonly { partNumber: number; hash: Buffer; md5?: Buffer }[];
     signature: Buffer | null;
     halves?: RequestHalves;
 };
@@ -45,6 +46,8 @@ export type SignedUpload = Pick<
     chunkCount: number;
     ciphertextSize: bigint;
     contentNonce: Buffer;
+    /* How its store checks the parts. */
+    partCheck: PartCheck | null;
     /* The file a move takes its bytes from. */
     from: { nodeId: string; versionId: string } | null;
 };
@@ -53,6 +56,8 @@ export type TakenParts =
     | { status: 'ok'; signed: boolean }
     /* Written down with another hash: the upload has to begin anew, with a new key and nonce. */
     | { status: 'hash-changed'; parts: number[] }
+    /* The store checks this upload's parts by their MD5, and one came without. */
+    | { status: 'needs-md5' }
     /* The last hash is here, and nothing that signs the root. */
     | { status: 'signature-due' }
     /* Signed before every hash was: the first of those that aren't there, and how many. */
@@ -77,15 +82,19 @@ export async function takeParts(
 ): Promise<TakenParts> {
     if (parts.some(({ partNumber }) => partNumber < 1 || partNumber > upload.chunkCount))
         return { status: 'no-such-part' };
+    // Written down as the hash is: else the store would take other bytes for a part whose hash has been given.
+    const byMd5 = upload.partCheck === 'md5';
+    if (byMd5 && parts.some(({ md5 }) => !md5)) return { status: 'needs-md5' };
     const its = eq(driveUploadHashes.uploadId, upload.id);
     if (parts.length) {
         const added = await tx
             .insert(driveUploadHashes)
             .values(
-                parts.map(({ partNumber, hash }) => ({
+                parts.map(({ partNumber, hash, md5 }) => ({
                     uploadId: upload.id,
                     part: partNumber,
                     hash,
+                    md5: byMd5 ? md5 : null,
                 })),
             )
             .onConflictDoNothing()
@@ -96,7 +105,11 @@ export async function takeParts(
                 .set({ hashedParts: sql`${driveUploads.hashedParts} + ${added.length}` })
                 .where(eq(driveUploads.id, upload.id));
         const kept = await tx
-            .select({ part: driveUploadHashes.part, hash: driveUploadHashes.hash })
+            .select({
+                part: driveUploadHashes.part,
+                hash: driveUploadHashes.hash,
+                md5: driveUploadHashes.md5,
+            })
             .from(driveUploadHashes)
             .where(
                 and(
@@ -107,10 +120,11 @@ export async function takeParts(
                     ),
                 ),
             );
-        const known = new Map(kept.map(({ part, hash }) => [part, hash]));
-        const changed = parts.filter(
-            ({ partNumber, hash }) => !known.get(partNumber)?.equals(hash),
-        );
+        const known = new Map(kept.map((row) => [row.part, row]));
+        const changed = parts.filter(({ partNumber, hash, md5 }) => {
+            const first = known.get(partNumber);
+            return !first?.hash.equals(hash) || (byMd5 && !first.md5?.equals(md5!));
+        });
         if (changed.length)
             return { status: 'hash-changed', parts: changed.map(({ partNumber }) => partNumber) };
     }

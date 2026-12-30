@@ -2550,13 +2550,11 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
 const hashedParts = (parts: readonly HashedPart[], check: PartCheck) =>
     parts.map(({ partNumber, sha256, md5 }) => {
         const hash = decodeEnvelope(sha256, 32);
-        const headers = partHeaders(check, {
-            hash,
-            md5: md5 === undefined ? undefined : decodeEnvelope(md5, 16),
-        });
+        const its = { hash, md5: md5 === undefined ? undefined : decodeEnvelope(md5, 16) };
+        const headers = partHeaders(check, its);
         // Before anything of the request is taken.
-        if (!headers) throw new DriveError('needs-md5', 'This didn’t go through. Try again.', 409);
-        return { partNumber, hash, headers };
+        if (!headers) throw needsMd5();
+        return { partNumber, ...its, headers };
     });
 /* Where these parts go: only for hashes that were written down (takeParts), and good for no other bytes. */
 async function partAddresses(upload: UploadRow, parts: ReturnType<typeof hashedParts>) {
@@ -2582,6 +2580,8 @@ function partsRefused(refused: PartsRefused): DriveError {
                 409,
                 { parts: refused.parts },
             );
+        case 'needs-md5':
+            return needsMd5();
         case 'signature-due':
             return signatureDue();
         case 'parts-due':
@@ -2593,6 +2593,7 @@ function partsRefused(refused: PartsRefused): DriveError {
     }
 }
 const NOT_WHOLE = 'This didn’t upload whole. Upload it again.';
+const needsMd5 = () => new DriveError('needs-md5', 'This didn’t go through. Try again.', 409);
 /* What was sent of an upload in suite 4 is lost, and the upload let go of. */
 const startOver = () => new DriveError('start-over', NOT_WHOLE, 409);
 const signatureDue = () =>
@@ -2849,7 +2850,8 @@ const keeping = (error: DriveError, { keptUntil }: { keptUntil?: Date }) =>
           })
         : error;
 
-type Part = { partNumber: number; etag: string; checksum?: string };
+/* `size`, `checksum`: where the store listed it. */
+type Part = { partNumber: number; etag: string; size?: number; checksum?: string };
 type Completion = {
     userId: string;
     workspaceId: string;
@@ -2907,13 +2909,15 @@ async function listedParts(userId: string, { workspaceId, id, objectKey, multipa
 
 /*
  * The parts of an upload in suite 4 to finish it with; null once the store has made them one object. Asked before
- * anything is changed: one that isn't all there stays open, and its app sends what is missing.
+ * anything is changed: one that isn't all there stays open, and its app sends what is missing. To one that is finishing
+ * nothing more can be sent: what becomes of it is storeUpload's.
  */
 async function partsAtStore(userId: string, row: LiveUploadRow): Promise<Part[] | null> {
     const stored = await listedParts(userId, row);
     if (!stored) return null;
     const due = missingParts(row, stored);
-    if (due.length) throw partsDue(due.slice(0, MAX_PART_URLS_PER_REQUEST), due.length);
+    if (due.length && row.status === 'open')
+        throw partsDue(due.slice(0, MAX_PART_URLS_PER_REQUEST), due.length);
     return stored;
 }
 
@@ -2927,10 +2931,11 @@ async function startCompletion({
     audience,
     halves,
 }: Completion) {
-    const before = await driveRepository.getUpload(workspaceId, uploadId);
+    // Whether a list of parts fits the upload is asked as it is read below.
+    const before = parts ? null : await driveRepository.getUpload(workspaceId, uploadId);
     const signed = before?.contentSuite === SIGNED_CONTENT_SUITE;
     // The suite of one that ended may be gone with its object: it is told what it came to, below.
-    if (before?.contentSuite && signed !== (parts === undefined))
+    if (before?.contentSuite && !signed)
         throw new DriveError('invalid', 'Every part must be listed exactly once.');
     const waits = before && signed && ['open', 'completing'].includes(before.status);
     const stored = waits ? await partsAtStore(userId, live(before)) : (parts ?? null);
@@ -2976,13 +2981,7 @@ async function startCompletion({
     return { row: live(started.upload), parts: stored };
 }
 
-/*
- * Step two, at the store: the object whole, also when an earlier request made it so. Null where there is none.
- *
- * In suite 4 also where the store lists parts that it then says it doesn't have, asked twice: Garage goes on listing a
- * part once a repeat of it broke off, and finishes no upload with it. The app, which goes by the same list, would never
- * send that part again.
- */
+/* Step two, at the store: the object whole, also when an earlier request made it so. Null where there is none. */
 async function storeUpload({ row, parts }: { row: LiveUploadRow; parts: Part[] | null }) {
     const store = primaryStore();
     const { objectKey, multipartId } = row;
@@ -2994,17 +2993,22 @@ async function storeUpload({ row, parts }: { row: LiveUploadRow; parts: Part[] |
             [...those].sort((a, b) => a.partNumber - b.partNumber),
         );
     if (row.contentSuite !== SIGNED_CONTENT_SUITE) return finish(parts);
-    try {
-        return await finish(parts);
-    } catch (error) {
-        if (!lacksPart(error)) throw error;
+    // In suite 4 with what the store lists, and twice, since a part may have come after the first list.
+    for (const list of [async () => parts, () => store.listParts(objectKey, multipartId)]) {
+        const those = await list();
+        if (!those) return store.head(objectKey);
+        if (missingParts(row, those).length) continue;
+        try {
+            return await finish(those);
+        } catch (error) {
+            // Garage goes on listing a part once a repeat of it broke off, and finishes no upload with it. Its app,
+            // which goes by the same list, would never send that part again.
+            if (!lacksPart(error)) throw error;
+        }
     }
-    const again = await store.listParts(objectKey, multipartId);
-    if (!again) return store.head(objectKey);
-    return finish(again).catch((error: unknown) => {
-        if (lacksPart(error)) return null;
-        throw error;
-    });
+    // It isn't whole, by the store's own word, and nothing more can be sent to it: it is let go of (settleUpload), unless
+    // another request has made the object since, or has begun to finish it since and may have a newer list.
+    return store.head(objectKey);
 }
 
 /* Step three: published, or why not. */
@@ -3018,6 +3022,7 @@ async function settleUpload(
         uploadId,
         stored ? BigInt(stored.size) : null,
         userId,
+        stored || row.contentSuite !== SIGNED_CONTENT_SUITE ? undefined : row.completingAt,
     );
     const kept = 'keptUntil' in finished ? { keptUntil: finished.keptUntil } : {};
     switch (finished.status) {

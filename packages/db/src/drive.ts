@@ -2951,7 +2951,9 @@ async function begunAlready(tx: Tx, input: UploadBegin) {
         ],
         moveChangeSeq: row.upload.moveChangeSeq,
     };
-    return isDeepStrictEqual(asked, made) ? { id: row.id, over: row.over } : null;
+    return isDeepStrictEqual(asked, made)
+        ? { id: row.id, over: row.over, partCheck: row.upload.partCheck }
+        : null;
 }
 
 export async function beginUpload(input: UploadBegin) {
@@ -2964,7 +2966,7 @@ async function beginUploadOnce(input: UploadBegin) {
         throw new Error('Only an upload in suite 4 has its hashes sent.');
     return transactionKeeping(['ok'], async (tx) => {
         /* What comes with a begin in suite 4 beside the file itself: all of it is taken, or nothing is begun. */
-        const taking = async (id: string) => {
+        const taking = async (id: string, partCheck: PartCheck | null) => {
             if (!input.bytes) return null;
             const { workspaceId, node, version, object, halves, moveOf } = input;
             const upload = {
@@ -2977,17 +2979,36 @@ async function beginUploadOnce(input: UploadBegin) {
             const { chunkCount, ciphertextSize, contentNonce } = object;
             const taken = await takeParts(
                 tx,
-                { ...upload, chunkCount, ciphertextSize, contentNonce, from: moveOf ?? null },
+                {
+                    ...upload,
+                    chunkCount,
+                    ciphertextSize,
+                    contentNonce,
+                    partCheck,
+                    from: moveOf ?? null,
+                },
                 input.userId,
                 { parts: input.bytes.parts, signature: version.signature, halves },
             );
             return taken.status === 'ok' ? null : taken;
         };
         /* The one that was begun by this very request before (begunAlready). */
-        const goingOn = async ({ id, over }: { id: string; over: boolean }) => {
+        const goingOn = async ({
+            id,
+            over,
+            partCheck,
+        }: {
+            id: string;
+            over: boolean;
+            partCheck: PartCheck | null;
+        }) => {
             if (over) return { status: 'expired' as const };
             return (
-                (await taking(id)) ?? { status: 'ok' as const, uploadId: id, again: true as const }
+                (await taking(id, partCheck)) ?? {
+                    status: 'ok' as const,
+                    uploadId: id,
+                    again: true as const,
+                }
             );
         };
         // Whether they may write there is asked below, of the very folder or file (`standing`), and
@@ -3253,7 +3274,7 @@ async function beginUploadOnce(input: UploadBegin) {
             .returning({ id: driveUploads.id });
         if (!upload) return { status: 'moving' as const };
         return (
-            (await taking(upload.id)) ?? {
+            (await taking(upload.id, input.bytes?.check ?? null)) ?? {
                 status: 'ok' as const,
                 uploadId: upload.id,
                 again: false,
@@ -3501,15 +3522,18 @@ export async function startCompleting(
             return { status: 'conflicted' as const, upload };
         // In suite 4 the signature is the last thing to come, and nothing finishes without it. With it, the time
         // running out ends nothing by itself: only that somebody lets go of it does.
-        const signed = await isSigned(tx, upload.versionId);
+        const inFour = upload.contentSuite === SIGNED_CONTENT_SUITE;
+        const signed = !inFour || (await isSigned(tx, upload.versionId));
         const goesOn =
-            upload.status === 'completing' ||
-            (upload.status === 'open' && signed && upload.contentSuite === SIGNED_CONTENT_SUITE);
+            upload.status === 'completing' || (upload.status === 'open' && inFour && signed);
         if (!goesOn && upload.expiresAt.getTime() <= Date.now())
             return { status: 'expired' as const };
-        if (!signed) return { status: 'signature-due' as const };
-        if (partCount !== undefined && partCount !== upload.chunkCount)
+        // In suite 4 the store is asked for the parts, and no list of them is taken.
+        if (partCount !== undefined && (inFour || partCount !== upload.chunkCount))
             return { status: 'parts-missing' as const };
+        if (!signed) return { status: 'signature-due' as const };
+        /* This attempt: asked again it is one of its own, which the expiry job leaves alone for its hour. */
+        const completingAt = new Date();
         if (upload.status === 'open') {
             let checked: CheckedRecord | undefined;
             if (name) {
@@ -3534,7 +3558,7 @@ export async function startCompleting(
                 .update(driveUploads)
                 .set({
                     status: 'completing',
-                    completingAt: new Date(),
+                    completingAt,
                     ...(name &&
                         nameSignature && {
                             nameVersion: name.metadataVersion,
@@ -3546,17 +3570,16 @@ export async function startCompleting(
                 })
                 .where(eq(driveUploads.id, uploadId));
         }
-        // Asked again: an attempt of its own, which the expiry job leaves alone for its hour.
         if (upload.status === 'completing')
             await tx
                 .update(driveUploads)
-                .set({ completingAt: new Date() })
+                .set({ completingAt })
                 .where(eq(driveUploads.id, uploadId));
         // Only once nothing above refused the request: a yes that came with a bad record is none.
         if (audience)
             await tx
                 .update(driveUploads)
-                .set({ audience, ...(again && { status: 'completing', completingAt: new Date() }) })
+                .set({ audience, ...(again && { status: 'completing', completingAt }) })
                 .where(eq(driveUploads.id, uploadId));
         // Fail early on a version race; the authoritative check runs again under the lock.
         const [node] = await tx
@@ -3572,7 +3595,11 @@ export async function startCompleting(
             node.keyEpoch !== upload.keyEpoch ||
             (!upload.newNode && node.currentVersionId !== upload.expectedVersionId) ||
             (upload.expectedParentId !== null && node.parentId !== upload.expectedParentId);
-        return { status: 'ok' as const, upload: upload as UploadRow, stale };
+        return {
+            status: 'ok' as const,
+            upload: { ...(upload as UploadRow), completingAt },
+            stale,
+        };
     });
 }
 
@@ -3877,8 +3904,9 @@ async function settleMove(tx: Tx, { id: uploadId, versionId }: UploadRow, move: 
  * the folder while the store worked learns nothing of what became of it. `released`
  * says the upload was let go of here, its object queued for deletion.
  *
- * `attempt`, from the expiry job: when the upload began completing, as it was listed. What the store
- * answered since counts for that attempt alone, so in any other state nothing is done.
+ * `attempt`: when the upload began completing, as the expiry job listed it, or as the route's own request set it where
+ * the store has nothing whole. What the store answered since counts for that attempt alone, so in any other state
+ * nothing is done; only, whoever asks is told of the file that another request has made of it.
  */
 export async function finishCompleting(
     workspaceId: string,
@@ -3922,6 +3950,7 @@ async function finishCompletingOnce(
         const row = upload as UploadRow;
         if (
             attempt &&
+            !(asker && row.status === 'completed') &&
             (row.status !== 'completing' || row.completingAt?.getTime() !== attempt.getTime())
         )
             return {
@@ -3993,7 +4022,8 @@ async function settleCompletion(
     if (storedSize === null || row.ciphertextSize === null || storedSize !== row.ciphertextSize)
         return released({ status: 'size-mismatch' as const, storedSize });
     // Completing asks it first (startCompleting). Here for whatever else may finish one: unsigned, it is no file.
-    if (!(await isSigned(tx, row.versionId))) return released({ status: 'signature-due' as const });
+    if (row.contentSuite === SIGNED_CONTENT_SUITE && !(await isSigned(tx, row.versionId)))
+        return released({ status: 'signature-due' as const });
     if (!chain || chain.purged) return released({ status: 'purged' as const });
     // Begin asked whether the uploader may write here; the object store was waited for since.
     const { refused } = await standing(tx, await uploaderOf(tx, row.versionId), chain);

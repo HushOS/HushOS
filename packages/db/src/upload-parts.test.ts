@@ -182,6 +182,28 @@ describe('a hash once written down', () => {
         expect(await published(file)).toEqual(whole(file));
     });
 
+    test('nor is its MD5, where that is all the store checks a part by', async () => {
+        const file = await send(3);
+        const id = await begun(file);
+        await db.update(driveUploads).set({ partCheck: 'md5' }).where(eq(driveUploads.id, id));
+        const [first, second] = [randomBytes(16), randomBytes(16)];
+        const of = (partNumber: number, md5?: Buffer) => ({
+            ...file.parts([partNumber])[0]!,
+            md5,
+        });
+        expect(await add(id, only([of(1, first)]))).toMatchObject({ status: 'ok' });
+        expect(await add(id, only([of(1, first)]))).toMatchObject({ status: 'ok' });
+        // The same hash, and other bytes to send for it: also twice in one request.
+        const changed = { status: 'hash-changed', parts: [1] };
+        expect(await add(id, only([of(2, first), of(1, second)]))).toEqual(changed);
+        expect(await add(id, only([of(2, first), of(2, second)]))).toEqual({
+            ...changed,
+            parts: [2],
+        });
+        expect(await add(id, only([of(2)]))).toEqual({ status: 'needs-md5' });
+        expect(await written(id)).toEqual([1]);
+    });
+
     test('of two at the same moment one stands, and the other is told', async () => {
         const file = await send(2);
         const id = await begun(file);

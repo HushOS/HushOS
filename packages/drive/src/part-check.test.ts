@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
     digests,
     fakeStore,
@@ -6,7 +6,8 @@ import {
     type Refusal,
     type SentPart,
 } from '../test/fake-store';
-import { TRIAL_PREFIX, tryForms, Unanswered, type StoreForm } from './part-check';
+import { browsersMaySend, TRIAL_PREFIX, tryForms, Unanswered, type StoreForm } from './part-check';
+import type { ObjectStore } from './storage';
 
 /*
  * What is made of a store's answers, by one that gives each of them on demand. What Garage does is asked of it in
@@ -142,6 +143,31 @@ describe('the form that is taken', () => {
         await fake!.close();
         expect(await asked(md5, 'sha256-payload')).toBe('none');
     });
+});
+
+test.each([
+    [
+        'all of it',
+        { origin: 'https://drive.test', methods: 'GET, PUT', headers: 'content-md5' },
+        true,
+    ],
+    ['everything', { origin: '*', methods: '*', headers: '*' }, true],
+    ['another origin', { origin: 'https://other.test', methods: 'PUT', headers: '*' }, false],
+    ['no origin', { methods: 'PUT', headers: '*' }, false],
+    ['reading only', { origin: '*', methods: 'GET, HEAD', headers: '*' }, false],
+    ['another header', { origin: '*', methods: 'PUT', headers: 'range' }, false],
+])('a store that allows browsers %s', async (_what, allows: Record<string, string>, may) => {
+    vi.stubGlobal('fetch', async () => {
+        const headers = Object.entries(allows).map(([what, value]): [string, string] => [
+            `access-control-allow-${what}`,
+            value,
+        ]);
+        return new Response(null, { headers });
+    });
+    const store = { presignPart: async () => 'https://store.test' } as unknown as ObjectStore;
+    const { signal } = new AbortController();
+    expect(await browsersMaySend(store, 'md5', 'https://drive.test', signal)).toBe(may);
+    vi.unstubAllGlobals();
 });
 
 describe('no answer is never taken for one, nor for a weaker form', () => {

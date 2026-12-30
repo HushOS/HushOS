@@ -741,12 +741,14 @@ export const driveUploadHashes = pgTable(
             .references(() => driveUploads.id, { onDelete: 'cascade' }),
         part: integer().notNull(), // from 1, as the store numbers them
         hash: bytea().notNull(),
+        /* Of the same bytes, where that is what the store checks the part by. */
+        md5: bytea(),
     },
     (table) => [
         primaryKey({ columns: [table.uploadId, table.part] }),
         check(
             'drive_upload_hashes_valid',
-            sql`${table.part} >= 1 and octet_length(${table.hash}) = 32`,
+            sql`${table.part} >= 1 and octet_length(${table.hash}) = 32 and (${table.md5} is null or octet_length(${table.md5}) = 16)`,
         ),
     ],
 );

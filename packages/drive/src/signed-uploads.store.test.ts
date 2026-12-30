@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { CHUNK_SIZE, CHUNK_TAG_BYTES } from '@hushos/crypto/drive';
-import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { db } from '../../db/src/client';
 import { driveUploads } from '../../db/src/schema';
 import { closeDatabase, resetDatabase } from '../../db/test/helpers';
@@ -239,6 +239,93 @@ describe('an upload whose parts are asked for', () => {
         expect(said).toMatchObject({ code: 'start-over', status: 409 });
         expect(await db.$count(driveUploads)).toBe(0);
         expect((await store.listUploads('ws/')).uploads).toEqual([]);
+    });
+
+    describe('being finished already', () => {
+        afterEach(() => {
+            at.store = store;
+        });
+        /* One whose finishing the store never heard of. */
+        async function finishing() {
+            const file = await begun();
+            at.store = {
+                ...store,
+                completeMultipart: async () => {
+                    throw new Error('no answer');
+                },
+            };
+            await expect(file.complete()).rejects.toThrow('no answer');
+            return file;
+        }
+        const status = async () => (await db.select().from(driveUploads))[0]?.status;
+
+        test('and a part isn’t there: it starts over, but not where the store didn’t say so', async () => {
+            const { complete } = await finishing();
+            const lists = (listParts: ObjectStore['listParts']) => {
+                at.store = { ...store, listParts };
+            };
+            let asked = 0;
+            lists(async () => {
+                if (asked++) throw new Error('no answer');
+                return [];
+            });
+            await expect(complete()).rejects.toThrow('no answer');
+            expect(await status()).toBe('completing');
+            lists(async (...its) =>
+                (await store.listParts(...its))!.map((part) => ({ ...part, size: 4095 })),
+            );
+            await expect(complete()).rejects.toMatchObject({ code: 'start-over', status: 409 });
+            expect(await status()).toBeUndefined();
+            expect((await store.listUploads('ws/')).uploads).toEqual([]);
+        });
+
+        test('a request that saw a part missing doesn’t take the file from one that finishes it', async () => {
+            /* The store lists nothing twice, and `then` happens just after the second time. */
+            const seesNothing = (then: (...its: [string, string]) => Promise<unknown>) => {
+                let asked = 0;
+                at.store = {
+                    ...store,
+                    listParts: async (key: string, id: string) => {
+                        if (asked++) {
+                            at.store = store;
+                            await then(key, id);
+                        }
+                        return [];
+                    },
+                };
+            };
+            // One from before has finished it at the store.
+            const first = await finishing();
+            seesNothing(async (key, id) =>
+                store.completeMultipart(key, id, (await store.listParts(key, id))!),
+            );
+            expect(await first.complete()).toMatchObject({ status: 'completed', published: true });
+
+            // One that came since is about to.
+            const second = await finishing();
+            let goOn = () => {};
+            const held = new Promise<void>((done) => (goOn = done));
+            let later: ReturnType<typeof second.complete>;
+            seesNothing(
+                () =>
+                    new Promise<void>((there) => {
+                        at.store = {
+                            ...store,
+                            completeMultipart: async (
+                                ...its: Parameters<ObjectStore['completeMultipart']>
+                            ) => {
+                                there();
+                                await held;
+                                return store.completeMultipart(...its);
+                            },
+                        };
+                        later = second.complete();
+                    }),
+            );
+            await expect(second.complete()).rejects.toMatchObject({ code: 'conflict' });
+            goOn();
+            expect(await later!).toMatchObject({ status: 'completed', published: true });
+        });
     });
 
     test.each([

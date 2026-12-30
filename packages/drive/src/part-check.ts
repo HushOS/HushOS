@@ -164,8 +164,8 @@ export async function tryForms(
 }
 
 /*
- * Whether browsers may send this form's header to the store, as it answers one that asks first (CORS), at the address
- * that browsers use. Null where that wasn't reached from here, which needn't mean anything.
+ * Whether browsers may send a part with this form's header to the store, as it answers one that asks first (CORS), at
+ * the address that browsers use. Null where that wasn't reached from here, which needn't mean anything.
  */
 export async function browsersMaySend(
     store: ObjectStore,
@@ -190,10 +190,18 @@ export async function browsersMaySend(
             }),
         );
         if (reply.status >= 500) return null;
-        const allowed = (reply.headers.get('access-control-allow-headers') ?? '')
-            .split(',')
-            .map((header) => header.trim().toLowerCase());
-        return reply.ok && (allowed.includes(name) || allowed.includes('*'));
+        // A star is good for all: no cookie goes with a part.
+        const allows = (what: 'origin' | 'methods' | 'headers', wanted: string) =>
+            (reply.headers.get(`access-control-allow-${what}`) ?? '')
+                .split(',')
+                .map((one) => one.trim().toLowerCase())
+                .some((one) => one === '*' || one === wanted.toLowerCase());
+        return (
+            reply.ok &&
+            allows('origin', origin) &&
+            allows('methods', 'PUT') &&
+            allows('headers', name)
+        );
     } catch {
         return null;
     }
