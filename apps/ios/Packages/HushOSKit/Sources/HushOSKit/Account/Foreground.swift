@@ -25,7 +25,13 @@ public final class Foreground {
 
     public func stands(_ stay: Stay) -> Bool { inFront && stay.number == number }
 
-    public func entered() { inFront = true }
+    public func entered() {
+        inFront = true
+        since = .now
+    }
+
+    /* When it last came on screen. */
+    public private(set) var since = ContinuousClock.now
 
     /* The app went to the background: the stay is over before anything that was under way hears of it. */
     public func left() {
