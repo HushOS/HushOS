@@ -1,3 +1,4 @@
+import type * as HashWasm from 'hash-wasm';
 import { vi } from 'vitest';
 import { KEY_STRETCHING } from '../src/protocol';
 
@@ -10,11 +11,11 @@ import { KEY_STRETCHING } from '../src/protocol';
  */
 Object.assign(KEY_STRETCHING['argon2id-custom'], { memory: 8, iterations: 1, parallelism: 1 });
 vi.mock('hash-wasm', async (importOriginal) => {
-    const real = await importOriginal<typeof import('hash-wasm')>();
+    const real = await importOriginal<typeof HashWasm>();
     const cheap = { memorySize: 8, iterations: 1, parallelism: 1 };
     return {
         ...real,
-        argon2id: (options: Parameters<typeof real.argon2id>[0]) =>
+        argon2id: (options: Parameters<typeof HashWasm.argon2id>[0]) =>
             real.argon2id({ ...options, ...cheap }),
     };
 });

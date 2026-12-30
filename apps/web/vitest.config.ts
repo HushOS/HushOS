@@ -37,7 +37,7 @@ export default defineConfig({
                     globalSetup: ['./src/test/db-setup.ts'],
                     setupFiles: [
                         '../../packages/db/test/setup.ts',
-                        '../../packages/crypto/test/cheap-stretching.ts',
+                        '../../packages/crypto/test/cheap-setup.ts',
                     ],
                     restoreMocks: true,
                 },
