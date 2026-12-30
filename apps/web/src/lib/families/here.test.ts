@@ -573,6 +573,56 @@ test('back in the tab while the app already reads the list after such news: no s
     expect(server.stops).toEqual(['ended']);
 });
 
+test('a list still asked for by the account before keeps this one from nothing', async () => {
+    await narrow();
+    await passes();
+    await checked();
+    asks();
+    server.listFails = true;
+    news();
+    await pass(10_000);
+    // Work begun for the account before (families.ts syncFamilies), which gets no answer for a while.
+    const theirs = Promise.withResolvers<void>();
+    Object.assign(server, { listFails: false, slow: theirs.promise });
+    const old = listFamilies({ userId: SAM, api: groupsApi } as never);
+    server.slow = null;
+    await show(false);
+    await show(true);
+    expect(server.stops).toEqual(['ended']);
+    theirs.resolve();
+    await old;
+});
+
+test('leaving the app and coming back is no new five minutes; the next session has its own', async () => {
+    const leave = watchHere(client, ME);
+    const unanswered = async () => {
+        server.listFails = true;
+        news();
+        await pass(10_000);
+        server.lists = 0;
+    };
+    await passes();
+    await checked();
+    await unanswered();
+    await click();
+    await pass(10_000);
+    // The one ask, with the one retry any list gets.
+    expect(server.lists).toBe(2);
+    leave();
+    await narrow();
+    await pass(10_000);
+    expect(server.lists).toBe(2);
+
+    await lock();
+    server.listFails = false;
+    await unlock('saved');
+    await passes();
+    await unanswered();
+    await click();
+    await pass(10_000);
+    expect(server.lists).toBe(2);
+});
+
 test('one that was stopped gets no second stop from the list before it', async () => {
     asks();
     await open();
