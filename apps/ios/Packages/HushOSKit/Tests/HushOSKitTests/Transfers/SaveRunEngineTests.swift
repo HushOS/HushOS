@@ -122,6 +122,7 @@ extension OnFakeDrive {
                               key: server.workspaceKey)
             await vault.adopt(identity: server.identity)
             await vault.adopt(signers: try server.ownerTrusts())
+            await vault.withoutPauses()
             let into = try await vault.children(of: server.root).first { $0.id == server.b }!
             let doc = try await vault.children(of: server.b).first { $0.id == server.g }!
             let world = EngineWorld(plan: plan)
