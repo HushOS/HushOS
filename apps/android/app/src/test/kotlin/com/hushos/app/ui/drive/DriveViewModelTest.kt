@@ -534,17 +534,20 @@ class DriveViewModelTest {
 
     /*
      * Not enough room. Each way asks before it deletes, and Remove takes what its question showed though the figures moved on while
-     * it was open. Fails if a tap on either deletes at once, or if what was replaced since goes with the rest.
+     * it was open. Fails if a tap on either deletes at once, if what was replaced since goes with the rest, or if removing is offered
+     * where it is known to free nothing.
      */
     @Test
     fun makingRoomAsksBeforeItDeletes() {
         val shown = "2026-12-01T00:00:00Z"
         val upTo = java.util.concurrent.atomic.AtomicReference(shown)
+        val frees = java.util.concurrent.atomic.AtomicReference("0")
         val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
         server.extraRoutes = { _, parts, _, body ->
             when {
                 parts.first() == "drive" && parts.last() == "storage" -> 200 to org.json.JSONObject().put("trashBytes", "4096").put("trashItems", 1)
-                    .put("supersededBytes", "0").put("supersededVersions", 0).put("removableBytes", "2048").put("removableUpTo", upTo.get())
+                    .put("supersededBytes", "0").put("supersededVersions", 0).put("removableBytes", frees.get()).put("removableUpTo", upTo.get())
+                parts == listOf("auth", "storage") -> 200 to org.json.JSONObject().put("storage", org.json.JSONObject().put("quotaBytes", "8192").put("usedBytes", "8192").put("availableBytes", "0"))
                 parts.last() == "discard-superseded" -> { sent += body.getString("upTo"); 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0).put("removable", 0) }
                 parts.takeLast(2) == listOf("trash", "empty") -> { sent += "trash"; 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0) }
                 else -> null
@@ -577,6 +580,11 @@ class DriveViewModelTest {
         press("Empty trash")
         assertTrue("asked", named("Empty the Trash?") != null)
         press("Cancel")
+        eventually("the plan is read") { model.state.value.allowance != null }
+        settle()
+        assertEquals("it frees nothing", null, named("Remove earlier versions"))
+        frees.set("2048")
+        model.refreshStorage()
         press("Remove earlier versions")
         assertTrue("asked", named("Remove earlier versions?") != null)
         assertEquals("deleted before the answer", emptyList<String>(), sent.toList())
