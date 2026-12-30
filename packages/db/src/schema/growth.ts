@@ -312,26 +312,30 @@ export const affiliateEarnings = pgTable(
 );
 
 /*
- * Whose code a customer used last: one row an account, from the newest order that carried an
- * affiliate's discount, one of nothing to pay too, which records no earning. The provider takes a
- * discount that has run out off the subscription, and the renewals after that say nothing of it.
- * Read only where neither the order's discount nor a sign-up names an affiliate. No attribution of
- * a sign-up (`referrals`): it offers no discount at a later checkout. It goes with the account.
+ * Whose code a customer used, and when: a row for each order that carried an affiliate's discount,
+ * one of nothing to pay too, which records no earning. The provider takes a discount that has run
+ * out off the subscription, and the renewals after that say nothing of it: they are of whoever's
+ * code the customer used last before. Read only where neither the order's discount nor a sign-up
+ * names an affiliate. No attribution of a sign-up (`referrals`): it offers no discount at a later
+ * checkout. Written once and never changed; it goes with the account.
  */
 export const affiliateCustomers = pgTable(
     'affiliate_customers',
     {
+        orderId: text('order_id').primaryKey(),
         userId: uuid('user_id')
-            .primaryKey()
+            .notNull()
             .references(() => users.id, { onDelete: 'cascade' }),
         affiliateId: uuid('affiliate_id')
             .notNull()
             .references(() => affiliates.id, { onDelete: 'cascade' }),
-        // The order that says so, and when it was paid: the newest payment counts, not the last delivery.
-        orderId: text('order_id').notNull(),
+        // When the customer paid it, as the provider says; else when it was first delivered.
         orderPaidAt: timestamp('order_paid_at', { withTimezone: true }).notNull(),
     },
-    (table) => [index('affiliate_customers_affiliate_idx').on(table.affiliateId)],
+    (table) => [
+        index('affiliate_customers_user_idx').on(table.userId, table.orderPaidAt),
+        index('affiliate_customers_affiliate_idx').on(table.affiliateId),
+    ],
 );
 
 /*

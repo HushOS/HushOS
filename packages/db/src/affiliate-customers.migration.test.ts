@@ -59,7 +59,7 @@ async function account(name: string) {
     return id;
 }
 
-test('each customer of before is of whoever sold them their newest order, but for one they signed up through', async () => {
+test('each order of before is kept for whoever sold it, but for one they signed up through', async () => {
     const all = readMigrationFiles({ migrationsFolder });
     const own = all.find((migration) => migration.name?.endsWith('affiliate_customers'))!.name!;
     await migrate(
@@ -83,7 +83,7 @@ test('each customer of before is of whoever sold them their newest order, but fo
              values ($1, $2, $3, $4, 'usd', 100, 25, $5)`,
             [by, orderId, depth, to, new Date(Date.UTC(2026, 11, on))],
         );
-    // Recorded in another order than paid; what those above earned isn't who sold it.
+    // What those above earned isn't who sold it.
     await sold('o2', top, moved, 2, 1);
     await sold('o2', ben, moved, 2);
     await sold('o1', ada, moved, 1);
@@ -102,6 +102,12 @@ test('each customer of before is of whoever sold them their newest order, but fo
         'select user_id, affiliate_id, order_id, order_paid_at from affiliate_customers order by order_id',
     );
     expect(rows).toEqual([
+        {
+            user_id: moved,
+            affiliate_id: ada,
+            order_id: 'o1',
+            order_paid_at: new Date(Date.UTC(2026, 11, 1)),
+        },
         {
             user_id: moved,
             affiliate_id: ben,

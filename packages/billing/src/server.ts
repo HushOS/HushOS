@@ -728,8 +728,8 @@ export async function grantFamilyOrderRewards(
     await recordAffiliateEarning(
         { ...order, customer: payer ? { external_id: payer } : null },
         paidAt,
-        // Only somebody known to have been at that checkout is remembered as the code's customer.
-        { remember: recorded !== null },
+        // Whose code somebody used counts only for one known to have been at that checkout.
+        { codes: recorded !== null },
     );
     if (payer) await rewardPaidReferral(payer);
 }
@@ -751,7 +751,8 @@ async function rewardPaidReferral(userId: string) {
  * used last before it, since a discount that has run out is on no later order;
  * and to whoever is above them. Recorded once per order, as it stood at
  * `paidAt`: when Polar says it was paid. An order with an affiliate's discount
- * makes the customer theirs (`remember`), also where there was nothing to pay.
+ * is kept as a use of their code, also where there was nothing to pay. Without
+ * `codes` the uses are neither read nor kept.
  */
 async function recordAffiliateEarning(
     order: {
@@ -762,7 +763,7 @@ async function recordAffiliateEarning(
         customer?: { external_id?: string | null } | null;
     },
     paidAt: Date | null = null,
-    { remember = true }: { remember?: boolean } = {},
+    { codes = true }: { codes?: boolean } = {},
 ) {
     const externalId = order.customer?.external_id ?? null;
     const userId = externalId && USER_ID_PATTERN.test(externalId) ? externalId : null;
@@ -773,7 +774,7 @@ async function recordAffiliateEarning(
         byDiscount ??
         (userId
             ? ((await growthRepository.findAffiliateForCustomer(userId)) ??
-              (await growthRepository.findAffiliateByLastCode(userId, paidAt)))
+              (codes ? await growthRepository.findAffiliateByLastCode(userId, paidAt) : null))
             : null);
     if (!affiliate || typeof order.net_amount !== 'number' || !order.currency) return;
     await growthRepository.recordEarning(
@@ -802,7 +803,7 @@ async function recordAffiliateEarning(
                 },
             }),
     );
-    if (remember && byDiscount && userId)
+    if (codes && byDiscount && userId)
         await growthRepository.rememberCustomer({
             affiliateId: byDiscount.id,
             userId,

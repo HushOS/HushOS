@@ -1017,11 +1017,10 @@ export async function forgetPaidNames(executor: Executor = db, ids?: string[]) {
 
 /*
  * Whether anything hangs on an affiliate: they earned, also from an order refunded since, somebody
- * signed up through them or used their code last, or somebody was below them once. Such a place is
- * ended and stays; only one that never came to anything goes. An order that earned nothing (a whole
- * month off) and whose customer used another code since is known to the provider alone, which counts
- * who used the discount; of an earlier discount nobody can ask it any more, so having had one is
- * enough.
+ * signed up through them or paid an order with their code, or somebody was below them once. Such a
+ * place is ended and stays; only one that never came to anything goes. An order that earned nothing
+ * (a whole month off) from before those were kept is known to the provider alone, which counts who
+ * used the discount; of an earlier discount nobody can ask it any more, so having had one is enough.
  */
 // A change without a place above is an unknown among them: no is then unknown too, and means no.
 const inBooks = (id: SQL) => sql<boolean>`coalesce(${id} in (
@@ -1320,11 +1319,15 @@ export async function findAffiliateForCustomer(userId: string) {
 }
 
 /*
- * Keeps whose code a customer used last (`affiliate_customers`), by when the orders were paid
- * (`paidAt`; without it, now): one delivered late, or again, puts nothing back. Whatever the order
- * pays, and whoever paid it: somebody in the affiliate's own chain earns nobody anything on a later
- * order either. The affiliate's row is held before the customer's, as a removal takes them. An
- * affiliate or an account gone by now leaves nothing to keep.
+ * Keeps that a customer used an affiliate's code for this order (`affiliate_customers`), whatever it
+ * pays and whoever paid it: somebody in the affiliate's own chain earns nobody anything on a later
+ * order either. Once: an order delivered again keeps the time it had. An account or an affiliate
+ * gone by now leaves nothing to keep.
+ *
+ * Locks: the account before the affiliate, as an account's deletion takes them (lockForDeletion, then
+ * endAffiliatesOf); a removal takes only the affiliate's tree. recordEarning, in a transaction of its
+ * own, takes the affiliates from the top down and then the account, by its foreign keys: where that
+ * meets the deletion of an account in the same tree, one of the two is ended and made again.
  */
 export async function rememberCustomer({
     affiliateId,
@@ -1338,10 +1341,9 @@ export async function rememberCustomer({
     paidAt?: Date | null;
 }) {
     await db.transaction(async (tx) => {
-        const at = paidAt ? sql`${paidAt.toISOString()}::timestamptz` : await clockNow(tx);
         for (const [table, id] of [
-            [affiliates, affiliateId],
             [users, userId],
+            [affiliates, affiliateId],
         ] as const) {
             const there = await tx
                 .select({ id: table.id })
@@ -1350,19 +1352,11 @@ export async function rememberCustomer({
                 .for('key share');
             if (!there.length) return;
         }
+        const orderPaidAt = paidAt ? sql`${paidAt.toISOString()}::timestamptz` : await clockNow(tx);
         await tx
             .insert(affiliateCustomers)
-            .values({ userId, affiliateId, orderId, orderPaidAt: at })
-            .onConflictDoUpdate({
-                target: affiliateCustomers.userId,
-                set: {
-                    affiliateId: sql`excluded.affiliate_id`,
-                    orderId: sql`excluded.order_id`,
-                    orderPaidAt: sql`excluded.order_paid_at`,
-                },
-                // Of two paid in one moment always the same one, whichever comes first.
-                setWhere: sql`(excluded.order_paid_at, excluded.order_id) > (${affiliateCustomers.orderPaidAt}, ${affiliateCustomers.orderId})`,
-            });
+            .values({ orderId, userId, affiliateId, orderPaidAt })
+            .onConflictDoNothing();
     });
 }
 
@@ -1380,7 +1374,10 @@ export async function findAffiliateByLastCode(userId: string, paidAt: Date | nul
                 eq(affiliateCustomers.userId, userId),
                 paidAt ? lte(affiliateCustomers.orderPaidAt, paidAt) : undefined,
             ),
-        );
+        )
+        // Of two paid in one moment always the same one.
+        .orderBy(desc(affiliateCustomers.orderPaidAt), desc(affiliateCustomers.orderId))
+        .limit(1);
     return row?.affiliate ?? null;
 }
 

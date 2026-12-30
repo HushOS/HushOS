@@ -3521,7 +3521,8 @@ describe('affiliates', () => {
             expect(await paid(userId, 'disc_creator25', { at: daysAgo(5) })).toEqual([
                 [top.id, 200],
             ]);
-            expect(await paid(userId, null, { at: daysAgo(3) })).toEqual([]);
+            expect(await paid(userId, null, { at: daysAgo(6) })).toEqual([]);
+            expect(await paid(userId, null, { at: daysAgo(3) })).toEqual([[top.id, 200]]);
             expect(await paid(userId, null, { at: daysAgo(1) })).toEqual(sellers);
         });
 
@@ -3547,13 +3548,16 @@ describe('affiliates', () => {
             const family = `group:${groupId}`;
             const customers = async () =>
                 (await rawSql('select user_id from affiliate_customers')).rows;
-            // Whoever pays the family now may not be who used the code: nobody is remembered for it.
+            // Whoever pays the family now may not be who used the code: it is kept for nobody.
             expect(await paid(family, 'disc_creator25')).toEqual([[affiliate.id, 200]]);
             expect(await customers()).toEqual([]);
             const by = { payer: heir.userId };
             expect(await paid(family, 'disc_creator25', by)).toEqual([[affiliate.id, 200]]);
             expect(await customers()).toEqual([{ user_id: heir.userId }]);
             expect(await paid(family, null, by)).toEqual([[affiliate.id, 200]]);
+            // Nor does what the present payer bought for themselves say whose the family's order is.
+            expect(await paid(payer.userId, 'disc_creator25')).toEqual([[affiliate.id, 200]]);
+            expect(await paid(payer.userId, null)).toEqual([[affiliate.id, 200]]);
             expect(await paid(family, null)).toEqual([]);
         });
 

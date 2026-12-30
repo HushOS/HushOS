@@ -6,8 +6,8 @@ import * as growth from './growth';
 import { affiliateCustomers, affiliateEarnings, users } from './schema';
 
 /*
- * Whose code a customer used last, which later orders go by once the discount has run out, and who
- * sold an order.
+ * Whose code a customer used, which later orders go by once the discount has run out, and who sold
+ * an order.
  */
 
 beforeEach(resetDatabase);
@@ -37,26 +37,29 @@ const used = (affiliateId: string, userId: string, orderId: string, paidAt?: Dat
 const customerOf = async (userId: string, paidAt?: Date) =>
     (await growth.findAffiliateByLastCode(userId, paidAt))?.id ?? null;
 
-test('the newest payment says whose customer somebody is, in whatever order they are delivered', async () => {
+test('of the codes used before an order was paid the newest counts, in whatever order they are delivered', async () => {
     const [ada, ben] = [await affiliate('ada'), await affiliate('ben')];
     const { userId } = await createTestAccount();
     await used(ben.id, userId, 'o3', day(3));
-    await used(ada.id, userId, 'o2', day(2));
     await used(ada.id, userId, 'o1', day(1));
     expect(await customerOf(userId)).toBe(ben.id);
-    // An order paid before Ben's code was used isn't Ben's; one paid with it, or after, is.
-    expect(await customerOf(userId, new Date(day(3).getTime() - 1))).toBeNull();
+    expect(await customerOf(userId, day(2))).toBe(ada.id);
+    expect(await customerOf(userId, new Date(day(1).getTime() - 1))).toBeNull();
     expect(await customerOf(userId, day(3))).toBe(ben.id);
-    await used(ada.id, userId, 'o4', day(4));
-    expect(await customerOf(userId)).toBe(ada.id);
     // Two of one moment: the same one, either way round.
-    await used(ben.id, userId, 'o5', day(4));
-    await used(ada.id, userId, 'o4', day(4));
-    expect(await customerOf(userId)).toBe(ben.id);
-    // Without a time of its own it counts as paid now.
-    await used(ada.id, userId, 'o6');
+    await used(ada.id, userId, 'o5', day(4));
+    await used(ben.id, userId, 'o4', day(4));
     expect(await customerOf(userId)).toBe(ada.id);
-    expect(await db.$count(affiliateCustomers)).toBe(1);
+});
+
+test('an order delivered again, without a time of its own, leaves a later code in place', async () => {
+    const [ada, ben] = [await affiliate('ada'), await affiliate('ben')];
+    const { userId } = await createTestAccount();
+    await used(ada.id, userId, 'o1');
+    await used(ben.id, userId, 'o2');
+    await used(ada.id, userId, 'o1');
+    expect(await customerOf(userId)).toBe(ben.id);
+    expect(await db.$count(affiliateCustomers)).toBe(2);
 });
 
 test('an affiliate with a customer has been used, for as long as that customer’s account is there', async () => {
@@ -89,19 +92,20 @@ test('an order delivered while its affiliate or its customer goes leaves nothing
     expect(await db.$count(affiliateCustomers)).toBe(0);
 });
 
-test('a customer goes to somebody whose tree is being changed, and to nobody’s deadlock', async () => {
+test('an account in the same tree deleted while its order is delivered takes nobody into a deadlock', async () => {
     const top = await affiliate('top', 3000);
-    const [ada, ben] = [await affiliate('ada', 1000, top.id), await affiliate('ben', 1000, top.id)];
     const { userId } = await createTestAccount();
-    await used(ada.id, userId, 'o1', day(1));
     await behindRow(
-        { text: 'select 1 from affiliates where id = $1 for update', values: [ben.id] },
-        () => used(ben.id, userId, 'o2', day(2)),
-        // Takes the customer's row with it, which the order therefore can't have yet.
-        (removal) => removal.query('delete from affiliates where id = $1', [ada.id]),
+        { text: 'select 1 from users where id = $1 for update', values: [userId] },
+        () => used(top.id, userId, 'o1'),
+        // As endAffiliatesOf takes the tree, once the account is held.
+        async (deletion) => {
+            await deletion.query('select 1 from affiliates where id = $1 for update', [top.id]);
+            await deletion.query('delete from users where id = $1', [userId]);
+        },
     );
-    expect(await customerOf(userId)).toBe(ben.id);
-}, 30_000);
+    expect(await db.$count(affiliateCustomers)).toBe(0);
+});
 
 test('every part of an order says who sold it, also where the seller earns nothing any more', async () => {
     const top = await affiliate('top', 3000);

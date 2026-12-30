@@ -1,8 +1,8 @@
--- Whose code a customer used last, and who sold an order. A discount that has run out is on no later order, so the
--- customer is kept: one row an account. An order's parts name its seller from now on; one from before has none, and is
--- of whoever has its part of depth 0.
--- Hand-edited: this header, the locks, and the customers of before at the end: from the earnings there are, each one's
--- newest. Not where it is of the affiliate they signed up through: that comes before a code, and may be all it was.
+-- Which orders used whose code, and who sold an order. A discount that has run out is on no later order, so every order
+-- that had one is kept. An order's parts name its seller from now on; one from before has none, and is of whoever has
+-- its part of depth 0.
+-- Hand-edited: this header, the locks, and the orders of before at the end, from the earnings there are. Not one of the
+-- affiliate the customer signed up through: that comes before a code, and may be all it was.
 -- Locks: "users" against writes (a foreign key to it), "affiliates" and "affiliate_earnings" whole, together or not at
 -- all, as in affiliate_tree, since an order's earning holds one of them and asks for another. Nothing is rewritten; all
 -- small but users, which is not read.
@@ -29,21 +29,21 @@ BEGIN
     END LOOP;
 END $$;--> statement-breakpoint
 CREATE TABLE "affiliate_customers" (
-	"user_id" uuid PRIMARY KEY,
+	"order_id" text PRIMARY KEY,
+	"user_id" uuid NOT NULL,
 	"affiliate_id" uuid NOT NULL,
-	"order_id" text NOT NULL,
 	"order_paid_at" timestamp with time zone NOT NULL
 );
 --> statement-breakpoint
 ALTER TABLE "affiliate_earnings" ADD COLUMN "seller_id" uuid;--> statement-breakpoint
+CREATE INDEX "affiliate_customers_user_idx" ON "affiliate_customers" ("user_id","order_paid_at");--> statement-breakpoint
 CREATE INDEX "affiliate_customers_affiliate_idx" ON "affiliate_customers" ("affiliate_id");--> statement-breakpoint
 ALTER TABLE "affiliate_customers" ADD CONSTRAINT "affiliate_customers_user_id_users_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "affiliate_customers" ADD CONSTRAINT "affiliate_customers_affiliate_id_affiliates_id_fkey" FOREIGN KEY ("affiliate_id") REFERENCES "affiliates"("id") ON DELETE CASCADE;--> statement-breakpoint
-INSERT INTO "affiliate_customers" ("user_id", "affiliate_id", "order_id", "order_paid_at")
-SELECT DISTINCT ON (e."user_id") e."user_id", e."affiliate_id", e."order_id", e."order_paid_at"
+INSERT INTO "affiliate_customers" ("order_id", "user_id", "affiliate_id", "order_paid_at")
+SELECT e."order_id", e."user_id", e."affiliate_id", e."order_paid_at"
 FROM "affiliate_earnings" e
 WHERE e."user_id" IS NOT NULL AND e."depth" = 0
   AND NOT EXISTS (
     SELECT 1 FROM "referrals" r WHERE r."referred_user_id" = e."user_id" AND r."affiliate_id" = e."affiliate_id"
-  )
-ORDER BY e."user_id", e."order_paid_at" DESC, e."order_id" DESC;
+  );
