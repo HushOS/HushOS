@@ -52,10 +52,15 @@ export type StorageAllowance = {
     quotaBytes: string;
     usedBytes: string;
     /*
-     * `usedBytes` without earlier versions of files, which make room for others by themselves.
+     * `usedBytes` without earlier versions of files, which make room for others by themselves where `versionsMakeRoom`.
      * Left out, here and in `own`, by a server that doesn't keep them.
      */
     filesBytes?: string;
+    /*
+     * Whether they do here: then `availableBytes` is without them, and what is used is `filesBytes`. Not in a drive
+     * whose plan or family gave a space that isn't known, where all that is stored counts. Left out with `filesBytes`.
+     */
+    versionsMakeRoom?: boolean;
     reservedBytes: string;
     availableBytes: string;
     /*

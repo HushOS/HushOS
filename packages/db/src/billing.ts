@@ -2253,9 +2253,12 @@ export async function getPooledFamily(userId: string) {
     return pooledFamilyOf(db, userId);
 }
 
-/* Each active member's own stored bytes and the family folders' total, exact (pool.ts memberUsage). */
+/*
+ * Each active member's own stored bytes and the family folders' total, exact (pool.ts memberUsage). Without earlier
+ * versions where they are kept, so that these and what is free add up.
+ */
 export async function getMemberUsage(groupId: string) {
-    return memberUsage(db, groupId);
+    return memberUsage(db, groupId, { live: versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED });
 }
 
 /*

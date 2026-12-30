@@ -291,6 +291,33 @@ extension DriveStore {
         }
     }
 
+    /* Whether the menu offers it, for the take-over the page shows: the same answer as the app's own stop goes by (Here). */
+    func noteStopKeys(_ groupId: String, session: Session? = nil) async {
+        guard let session = session ?? beginSession() else { return }
+        let shownAs = familyGenerations.current(groupId)
+        let keys = familyDetails[groupId]?.takeover == nil ? nil : try? await inFamily(session, { await $0.ownKeys(groupId) })
+        // A later check of the family says it for itself.
+        if current(session), familyGenerations.current(groupId) == shownAs { familyStopKeys[groupId] = keys }
+    }
+
+    /* A stand-in's takeover ended by hand, in one tap: it takes nothing from anybody. The family is read again whatever came of it. */
+    func stopTakeover(_ groupId: String, member: FamilyMemberRef) {
+        guard let session = beginSession(), let token = roleChanges.begin(member.userId) else { return }
+        Task {
+            defer { roleChanges.end(token) }
+            do {
+                let stopped = try await inFamily(session, { try await $0.stopTakeover(groupId) })
+                guard current(session) else { return }
+                if stopped == true { notify("\(HushOS.firstName(member.name))’s takeover was stopped") }
+            } catch {
+                guard current(session) else { return }
+                if endsSession(error) { return report(error) }
+                notify("Couldn’t stop that. \(FamilyWords.error(error))")
+            }
+            await readTakeoverAgain(groupId)
+        }
+    }
+
     // MARK: Remove from family
 
     func askRemove(_ sheet: RemovalSheet) {
@@ -770,6 +797,17 @@ extension DriveStore {
                 familyToOpen = .people(id)
             case .account:
                 break
+            }
+        }
+    }
+
+    /* A tapped notice about a family's stand-in: its page, or, no longer in that family, the account's own (as openLetIn). */
+    func openFamilyPage(_ groupId: String) {
+        Task {
+            if familyList == nil { await refreshFamilies() }
+            switch FamilySync.waitingLanding(groupId, families: familyList ?? []) {
+            case .letIn(let id), .family(let id): familyToOpen = .people(id)
+            case .account: break
             }
         }
     }

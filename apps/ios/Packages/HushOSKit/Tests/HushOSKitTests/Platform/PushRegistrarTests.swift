@@ -99,6 +99,17 @@ final class PushMemory: @unchecked Sendable {
                          handle: oldHandle, deleteSecret: oldSecret)
     }
 
+    /* Words read for one account, shown only while it is signed in here with notifications on, and App lock as it was. */
+    @Test func aNoticesNamesGoWithTheAccountTheyWereReadFor() {
+        let shown = PushNotifications.Shown(pushNoticeFallback(), event: nil, over: .init(session: maya, locked: false))
+        let memory = PushMemory(session: maya, registration: previous())
+        #expect(shown.now(memory.keep, locked: false) != nil)
+        memory.set { $0.session = other }
+        #expect(shown.now(memory.keep, locked: false) == nil)
+        memory.set { ($0.session, $0.registration) = (maya, nil) }
+        #expect(shown.now(memory.keep, locked: false) == nil)
+    }
+
     func registrar(_ memory: PushMemory, platform: String = "apns-sandbox", route: PushRoute = .notices) -> PushRegistrar {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [PushStubProtocol.self]
