@@ -363,19 +363,23 @@ describe('rates', () => {
     });
 });
 
-test('a new rate is of the moment Polar had it, however long saving the code waits after that', async () => {
+test('an order paid while a new code waits to be saved is split the same, delivered then or after', async () => {
     const nia = await affiliate('nia', 3000);
     let paidAt = new Date();
-    // An order being recorded for them holds the row as this does.
+    // Another order being recorded for them holds the row as this does.
     await behindRow(
         { text: 'select 1 from affiliates where id = $1 for key share', values: [nia.id] },
         () => growth.updateAffiliate(nia.id, { commissionBps: 1000, code: 'nia10' }, db, operator),
         async () => {
             paidAt = await between();
+            await order(nia.id, 'during', { paidAt });
         },
     );
-    await order(nia.id, 'o1', { paidAt });
-    expect(await shares('o1')).toEqual({ [nia.id]: 1000 });
+    await order(nia.id, 'told later', { paidAt });
+    await order(nia.id, 'after');
+    expect(await shares('during')).toEqual({ [nia.id]: 3000 });
+    expect(await shares('told later')).toEqual({ [nia.id]: 3000 });
+    expect(await shares('after')).toEqual({ [nia.id]: 1000 });
 }, 30_000);
 
 test('what follows the wait for a slug or code waits as long as it has to, as before it', async () => {
@@ -425,6 +429,38 @@ describe('an order whose seller was removed', () => {
                 .from(affiliateWithdrawnOrders),
         ).toEqual([{ reason: 'by-hand' }, { reason: 'by-hand' }, { reason: 'by-hand' }]);
     });
+
+    test('is held until it is settled: a delivery that would pay somebody else waits, and pays nobody', async () => {
+        const { ben, cleo } = await three();
+        const other = await affiliate('other', 1000);
+        const paidAt = await between();
+        const said: growth.OwedByHand[] = [];
+        let second: ReturnType<typeof order> = Promise.resolve([]);
+        // The first waits for the removal, finds the affiliate gone and tries again.
+        const first = await behindRow(
+            { text: 'select 1 from affiliates where id = $1 for update', values: [cleo.id] },
+            () => order(cleo.id, 'o1', { paidAt }, (owed) => said.push(owed)),
+            async (removal) => {
+                second = order(other.id, 'o1', { paidAt }, (owed) => said.push(owed));
+                const until = Date.now() + 10_000;
+                while (!(await removal.waitingOn('pg_advisory_xact_lock'))) {
+                    if (Date.now() > until) throw new Error('The second delivery never waited.');
+                    await new Promise((resolve) => setTimeout(resolve, 20));
+                }
+                // What deleteAffiliate does with the row it holds, in this session.
+                await removal.query('delete from affiliates where id = $1', [cleo.id]);
+                await removal.query(
+                    `insert into affiliate_changes (affiliate_id, affiliate_name, what, before, actor_role)
+                     values ($1, 'cleo', 'removed', $2, 'operator')`,
+                    [cleo.id, JSON.stringify({ bps: 1200, code: cleo.code, parentId: ben.id })],
+                );
+            },
+        );
+        expect([first, await second]).toEqual([[], []]);
+        expect(said).toHaveLength(1);
+        expect(said[0]![0]).toEqual({ affiliate: cleo.id, amount: 1200 });
+        expect(await shares('o1')).toEqual({});
+    }, 30_000);
 
     test('isn’t settled until it could be said', async () => {
         const { cleo } = await three();

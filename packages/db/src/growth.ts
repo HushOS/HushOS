@@ -755,14 +755,16 @@ export async function updateAffiliate(
         };
         let now = await save(rest);
         await agreed?.();
-        // The moment the terms are Polar's too, however long the next write waits.
-        const change = await changeNow(tx, by);
         // Only now: a row whose unique columns change holds back every order recorded for it.
         if (code !== undefined || slug !== undefined)
             now = await save({
                 ...(slug !== undefined ? { slug: normalizeSlug(slug) } : {}),
                 ...(code !== undefined ? { code: normalizeAffiliateCode(code) } : {}),
             });
+        // Once nothing is left to wait for, not when Polar said yes: until the commit an order is
+        // split by the old rates, so one paid before this moment always is, whenever it is
+        // delivered. That each order has one split counts for more than the seconds in between.
+        const change = await changeNow(tx, by);
         for (const one of lowered)
             await record(tx, one, change, 'rate', { bps: one.commissionBps }, { bps });
         if (was.providerDiscountId && now.providerDiscountId !== was.providerDiscountId)
@@ -1275,75 +1277,80 @@ export async function recordEarning(
     byHand?: (owed: OwedByHand) => void,
 ): Promise<(typeof affiliateEarnings.$inferSelect)[]> {
     if (input.netAmount <= 0) return [];
-    // One moment for every try below, or a removal the first one waited for would seem to be earlier.
-    const at = input.paidAt ? sql`${input.paidAt.toISOString()}::timestamptz` : await clockNow(db);
-    const write = (userId: string | null) =>
-        db.transaction(async (tx) => {
-            await lockOrder(tx, input.orderId);
-            const [withdrawn] = await tx
-                .select({ orderId: affiliateWithdrawnOrders.orderId })
-                .from(affiliateWithdrawnOrders)
-                .where(eq(affiliateWithdrawnOrders.orderId, input.orderId));
-            if (withdrawn) return [];
-            const [already] = await tx
-                .select({ id: affiliateEarnings.id })
-                .from(affiliateEarnings)
-                .where(eq(affiliateEarnings.orderId, input.orderId))
-                .limit(1);
-            if (already) return [];
-            const chain = await chainOf(tx, input.affiliateId, at);
-            if (chain.length > 1 && userId && chain.some((link) => link.userId === userId)) {
-                await tx
-                    .insert(affiliateWithdrawnOrders)
-                    .values({ orderId: input.orderId, reason: 'own' });
-                return [];
+    return db.transaction(async (order) => {
+        // Held over every try below, so no other delivery comes in between two of them.
+        await lockOrder(order, input.orderId);
+        const [withdrawn] = await order
+            .select({ orderId: affiliateWithdrawnOrders.orderId })
+            .from(affiliateWithdrawnOrders)
+            .where(eq(affiliateWithdrawnOrders.orderId, input.orderId));
+        if (withdrawn) return [];
+        const [already] = await order
+            .select({ id: affiliateEarnings.id })
+            .from(affiliateEarnings)
+            .where(eq(affiliateEarnings.orderId, input.orderId))
+            .limit(1);
+        if (already) return [];
+        // One moment for every try, or a removal the first one waited for would seem earlier.
+        const at = input.paidAt
+            ? sql`${input.paidAt.toISOString()}::timestamptz`
+            : await clockNow(order);
+        const write = (userId: string | null) =>
+            order.transaction(async (tx) => {
+                const chain = await chainOf(tx, input.affiliateId, at);
+                if (chain.length > 1 && userId && chain.some((link) => link.userId === userId)) {
+                    await tx
+                        .insert(affiliateWithdrawnOrders)
+                        .values({ orderId: input.orderId, reason: 'own' });
+                    return [];
+                }
+                const earned = splitCommission(input.netAmount, chain).filter((part) => part.earns);
+                // The seller, unlike somebody above them, has to be there.
+                if (!chain.length || chain[0]!.removed) {
+                    const owed = earned.map(({ id, amount }) => ({ affiliate: id, amount }));
+                    if (!byHand) throw new AffiliateGoneError(owed);
+                    byHand(owed);
+                    await tx
+                        .insert(affiliateWithdrawnOrders)
+                        .values({ orderId: input.orderId, reason: 'by-hand' });
+                    return [];
+                }
+                const parts = earned.filter((part) => !part.removed);
+                if (!parts.length) return [];
+                const rows = await tx
+                    .insert(affiliateEarnings)
+                    .values(
+                        // The top one first: the order in which a change to the tree takes its rows.
+                        [...parts].reverse().map((part) => ({
+                            affiliateId: part.id,
+                            orderId: input.orderId,
+                            depth: part.depth,
+                            userId,
+                            currency: input.currency,
+                            netAmount: input.netAmount,
+                            commissionAmount: part.amount,
+                            rateBps: part.rateBps,
+                            orderPaidAt: at,
+                        })),
+                    )
+                    .returning();
+                return rows.sort((a, b) => a.depth - b.depth);
+            });
+        let userId = input.userId;
+        for (;;) {
+            try {
+                return await write(userId);
+            } catch (error) {
+                // Told apart by the constraint's name. The customer deleted their account since paying (a
+                // late delivery): the commission is still the affiliate's, recorded with nobody named, as a
+                // deletion leaves an earning already recorded. An affiliate removed meanwhile: the chain is
+                // read again, as their removal left it, and it ends there if they were the seller.
+                const key = violatedForeignKey(error);
+                if (key === EARNING_ACCOUNT_KEY && userId) userId = null;
+                else if (key !== EARNING_AFFILIATE_KEY) throw error;
             }
-            const earned = splitCommission(input.netAmount, chain).filter((part) => part.earns);
-            // The seller, unlike somebody above them, has to be there.
-            if (!chain.length || chain[0]!.removed) {
-                const owed = earned.map(({ id, amount }) => ({ affiliate: id, amount }));
-                if (!byHand) throw new AffiliateGoneError(owed);
-                byHand(owed);
-                await tx
-                    .insert(affiliateWithdrawnOrders)
-                    .values({ orderId: input.orderId, reason: 'by-hand' });
-                return [];
-            }
-            const parts = earned.filter((part) => !part.removed);
-            if (!parts.length) return [];
-            const rows = await tx
-                .insert(affiliateEarnings)
-                .values(
-                    // The top one first: the order in which a change to the tree takes its rows.
-                    [...parts].reverse().map((part) => ({
-                        affiliateId: part.id,
-                        orderId: input.orderId,
-                        depth: part.depth,
-                        userId,
-                        currency: input.currency,
-                        netAmount: input.netAmount,
-                        commissionAmount: part.amount,
-                        rateBps: part.rateBps,
-                        orderPaidAt: at,
-                    })),
-                )
-                .returning();
-            return rows.sort((a, b) => a.depth - b.depth);
-        });
-    let userId = input.userId;
-    for (;;) {
-        try {
-            return await write(userId);
-        } catch (error) {
-            // Told apart by the constraint's name. The customer deleted their account since paying (a
-            // late delivery): the commission is still the affiliate's, recorded with nobody named, as a
-            // deletion leaves an earning already recorded. An affiliate removed meanwhile: the chain is
-            // read again, as their removal left it, and it ends there if they were the seller.
-            const key = violatedForeignKey(error);
-            if (key === EARNING_ACCOUNT_KEY && userId) userId = null;
-            else if (key !== EARNING_AFFILIATE_KEY) throw error;
         }
-    }
+    });
 }
 
 /*
