@@ -1456,7 +1456,6 @@ version = "0.1.0"
 dependencies = [
  "hushos-client",
  "hushos-core",
- "uniffi_core",
 ]
 
 [[package]]

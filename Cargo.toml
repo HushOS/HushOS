@@ -5,7 +5,7 @@ members = ["crates/*"]
 exclude = ["crates/uniffi-core-patched"]
 
 # The bytes of a file cross between the apps and the core in one copy, not one by one: PATCH.md in that folder says
-# what is changed, how to check it and when it goes. crates/hushos-native doesn't compile without it.
+# what is changed, how to check it and when it goes. hushos-core and hushos-client don't compile without it.
 [patch.crates-io]
 uniffi_core = { path = "crates/uniffi-core-patched" }
 

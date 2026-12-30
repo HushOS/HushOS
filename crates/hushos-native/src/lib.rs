@@ -13,9 +13,5 @@ compile_error!(
      replaces that: add --cfg chacha20_force_neon to yours."
 );
 
-/* Only crates/uniffi-core-patched has `write_vec`: without it the apps' file bytes would cross one by one, and cargo
-only warns when a patch isn't used. A UniFFI upgrade stops here; PATCH.md in that folder says what to do. */
-const _: fn(Vec<u8>, &mut Vec<u8>) = <u8 as uniffi_core::Lower<()>>::write_vec;
-
 hushos_core::uniffi_reexport_scaffolding!();
 hushos_client::uniffi_reexport_scaffolding!();

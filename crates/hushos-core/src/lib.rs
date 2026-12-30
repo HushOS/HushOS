@@ -362,3 +362,8 @@ pub mod fuzzing {
 
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
+
+/* Only crates/uniffi-core-patched has `write_vec`: without it a file's bytes would cross to the apps one by one, and
+cargo only warns when a patch isn't used. A UniFFI upgrade stops here; PATCH.md in that folder says what to do. */
+#[cfg(feature = "uniffi")]
+const _: fn(Vec<u8>, &mut Vec<u8>) = <u8 as uniffi::Lower<()>>::write_vec;

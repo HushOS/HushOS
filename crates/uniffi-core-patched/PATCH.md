@@ -24,7 +24,7 @@ diff -ru .scratch/uniffi/uniffi_core-0.33.0 crates/uniffi-core-patched
 
 ## A UniFFI upgrade
 
-Every `uniffi` in the workspace is pinned to `=0.33.0`. With another release cargo would leave this folder out and only warn, so `crates/hushos-native`, the library both apps load, doesn't compile without the change.
+Every `uniffi` in the workspace is pinned to `=0.33.0`. With another release cargo would leave this folder out and only warn, so `crates/hushos-core` and `crates/hushos-client`, each for the UniFFI it is built with, don't compile without the change.
 
-- If the new release copies a `Vec<u8>` in one piece itself: delete this folder, its two entries in the root `Cargo.toml`, the check in `crates/hushos-native/src/lib.rs` with its dependency, and the line in the formatter's settings (`packages/config`). Keep the test.
+- If the new release copies a `Vec<u8>` in one piece itself: delete this folder, its two entries in the root `Cargo.toml`, the check in `lib.rs` of `crates/hushos-core` and of `crates/hushos-client`, and the line in the formatter's settings (`packages/config`). Keep the test.
 - If not: put the new release's files here, make the same change, and correct the version in this file and in every pin.
