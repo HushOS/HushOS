@@ -29,6 +29,11 @@ const GRANTEE = '33333333-3333-4333-8333-333333333333';
 const N1 = '44444444-4444-4444-8444-444444444444';
 const node = { id: N1, workspaceId: WS, keyEpoch: 5, kind: 'file', parentId: null } as DriveNode;
 
+/* Every record made here, by its digest: what the server serves of a share another device listed. */
+const records = new Map<
+    string,
+    { statement: string; signature: string; granterMlDsaPublicKey: string }
+>();
 /* The record the worker signs for a share of N1 (or of `nodeId`), as the server serves it, and its list digest. */
 async function recordOf(
     role: 'viewer' | 'editor',
@@ -50,12 +55,14 @@ async function recordOf(
     const digest = Buffer.from(await crypto.subtle.digest('SHA-256', statement)).toString(
         'base64url',
     );
+    const record = {
+        statement: Buffer.from(statement).toString('base64url'),
+        signature: 's',
+        granterMlDsaPublicKey: 'k',
+    };
+    records.set(digest, record);
     return {
-        record: {
-            statement: Buffer.from(statement).toString('base64url'),
-            signature: 's',
-            granterMlDsaPublicKey: 'k',
-        },
+        record,
         digest,
         /* Its entry on the list: the digest, and the item and recipient it names. */
         entry: { digest, nodeId, grantee },
@@ -82,6 +89,14 @@ function harness(start: Entry[]) {
     let loseWrite = false;
     let beaten: (() => void) | null = null;
     let reading: (() => void) | null = null;
+    // What happens elsewhere as this device asks for the member lists, the live shares or an end.
+    const during: { rosters?: () => void; live?: () => void; end?: () => void } = {};
+    const meanwhile = (when: keyof typeof during) => {
+        const what = during[when];
+        delete during[when];
+        what?.();
+    };
+    let checks = true;
     // Each write the server refuses as if the network dropped it, while above zero.
     let failWrites = 0;
     const pending = new Map<string, FamilyEnd[]>();
@@ -93,6 +108,8 @@ function harness(start: Entry[]) {
     let next: Rec | null = null;
     let row: { id: string; record: Rec['record'] } | null = null;
     let serve: Rec['record'] | null = null;
+    // The live shares other devices listed, whoever made them; `gone` ends one.
+    const others = new Map(start.map((at) => [at.digest, at]));
     // The next End lands, but its answer never comes; or the server refuses it.
     let loseAnswer = false;
     let refuse: DriveApiError | null = null;
@@ -227,17 +244,31 @@ function harness(start: Entry[]) {
             row = { id: 's1', record: body.record! };
             return { share: { id: 's1' } };
         },
-        nodeShares: async () => ({
-            shares: row
-                ? [{ id: row.id, grantee: { id: GRANTEE }, record: serve ?? row.record }]
-                : [],
-        }),
+        nodeShares: async (_ws: string, nodeId: string) => {
+            seen.push('live');
+            if (!checks) throw new TypeError('Failed to fetch');
+            return {
+                shares: [
+                    ...(row
+                        ? [{ id: row.id, grantee: { id: GRANTEE }, record: serve ?? row.record }]
+                        : []),
+                    ...[...others.values()]
+                        .filter((at) => at.nodeId === nodeId)
+                        .map((at) => ({
+                            id: at.digest,
+                            grantee: { id: at.grantee },
+                            record: records.get(at.digest),
+                        })),
+                ],
+            };
+        },
         revokeShare: async () => {
             seen.push('end');
             if (refuse) throw refuse;
             // Ended before: the server says so, as it does to whoever may end it.
             if (!row) throw new DriveApiError('This share no longer exists.', 'ended', 404);
             row = null;
+            meanwhile('end');
             if (loseAnswer) {
                 loseAnswer = false;
                 throw new TypeError('Failed to fetch');
@@ -246,8 +277,14 @@ function harness(start: Entry[]) {
         },
     } as unknown as DriveApi;
     const familyShares: FamilySharing = {
-        rosters: async () => [],
-        live: async () => [],
+        rosters: async () => {
+            meanwhile('rosters');
+            return [];
+        },
+        live: async () => {
+            meanwhile('live');
+            return [];
+        },
         readMark: () => mark,
         writeMark: (_ws, next) => void (mark = next),
         readPending: (ws) => pending.get(ws) ?? [],
@@ -270,11 +307,17 @@ function harness(start: Entry[]) {
         version: () => stored.version,
         /* Another device's next version of the list: what it kept as it was, what it listed now. */
         replaceList: (entries: Entry[], listVersion = stored.listVersion + 1) => {
+            for (const at of entries) others.set(at.digest, at);
             stored = {
                 version: stored.version + 1,
                 listVersion,
                 entries: entries.map((at) => ({ addedAt: listVersion, ...at })),
             };
+        },
+        /* Somebody ended it on the server. */
+        gone: (rec: Rec) => {
+            others.delete(rec.digest);
+            if (row?.record.statement === rec.record.statement) row = null;
         },
         /* And the one it stored was written out of turn: only a repair of it is taken. */
         outOfTurn: () => void (outOfTurn = stored.version),
@@ -288,6 +331,10 @@ function harness(start: Entry[]) {
         beatNextWrite: (write: () => void) => void (beaten = write),
         /* Something else happens on this device while its next read is on its way. */
         duringNextRead: (what: () => void) => void (reading = what),
+        /* Something happens elsewhere while the next one of those is on its way. */
+        during: (when: keyof typeof during, what: () => void) => void (during[when] = what),
+        /* Whether the server answers which shares of an item are live. */
+        checksAnswer: (how: boolean) => void (checks = how),
         owes: (ends: FamilyEnd[]) => void pending.set(WS, ends),
         pending: () => pending.get(WS) ?? [],
         fillStorage: () => void (full = true),
@@ -567,16 +614,6 @@ describe('a share listed after the end it follows', () => {
         expect(h.stored()).toEqual([a.digest]);
     });
 
-    test('a share made again here is not put back once another device took it off meanwhile', async () => {
-        const a = await recordOf('viewer');
-        const h = harness([]);
-        await h.client.open(USER);
-        await h.share(a);
-        h.beatNextWrite(() => h.replaceList([]));
-        expect(await h.share(a)).toMatchObject({ listed: false });
-        expect(h.stored()).toEqual([]);
-    });
-
     test('two devices that list the same record at once leave one entry for it', async () => {
         const a = await recordOf('viewer');
         const h = harness([a.entry]);
@@ -618,20 +655,28 @@ describe('what an end takes off the list', () => {
 
     test('is the role a new one replaced, also when the list could not be read then', async () => {
         const [viewer, editor] = [await recordOf('viewer'), await recordOf('editor')];
-        // With this device's mark to go by, and with none.
-        for (const seen of [markAt(2, [editor.digest]), null]) {
-            const h = harness([]);
-            await h.client.open(USER);
-            await h.share(editor);
-            h.mark(seen);
-            h.listAnswers('fails');
-            expect(await h.share(viewer)).toMatchObject({ listed: false });
-            h.listAnswers('served');
-            // Never the record it put in its place, however that came on the list.
-            h.replaceList([...h.entries(), viewer.entry]);
-            expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
-            expect(h.stored()).toEqual([viewer.digest]);
-        }
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(editor);
+        h.mark(markAt(2, [editor.digest]));
+        h.listAnswers('fails');
+        expect(await h.share(viewer)).toMatchObject({ listed: false });
+        h.listAnswers('served');
+        // Never the record it put in its place, however that came on the list.
+        h.replaceList([...h.entries(), viewer.entry]);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([viewer.digest]);
+    });
+
+    test('is the role a new one replaced where this device never saw the list: once the new one is listed', async () => {
+        const [viewer, editor] = [await recordOf('viewer'), await recordOf('editor')];
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(editor);
+        h.mark(null);
+        expect(await h.share(viewer)).toMatchObject({ listed: true });
+        expect(h.stored()).toEqual([viewer.digest]);
+        expect(h.pending()).toEqual([]);
     });
 
     test('stays owed when it came to be owed after the list was asked for', async () => {
@@ -825,6 +870,21 @@ describe('what is owed a list this device repairs first', () => {
         expect(h.pending()).toEqual([{ ...pair, except: since.digest, digest: a.digest }, other]);
     });
 
+    test('an end that came after the list to repair was read goes by the next one', async () => {
+        const other = { nodeId: '99999999-9999-4999-8999-999999999993', grantee: GRANTEE };
+        const [a, b] = [await recordOf('viewer'), await recordOf('editor')];
+        const h = await toRepair([a.entry], [other]);
+        // Another manager put `b` in its place, and another tab ends that one.
+        h.during('live', () => {
+            h.replaceList([b.entry]);
+            h.owes([...h.pending(), pair]);
+        });
+        await h.client.settleFamilyList(WS);
+        expect(h.pending()).toEqual([other, pair]);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
+    });
+
     test('another tab’s end that comes while the repair is on its way is neither settled by it nor lost', async () => {
         const other = '99999999-9999-4999-8999-999999999993';
         const [a, b] = [await recordOf('viewer'), await recordOf('viewer', 2, other)];
@@ -837,6 +897,72 @@ describe('what is owed a list this device repairs first', () => {
         expect(h.pending()).toEqual(meanwhile);
         expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
         expect(h.stored()).toEqual([]);
+    });
+});
+
+/*
+ * A share is listed after the server made it, and off the list after the server ended it, so the
+ * two can cross. Whichever comes last finds the entry the server has no share for.
+ */
+describe('a share and an end that cross', () => {
+    const pair = { nodeId: N1, grantee: GRANTEE };
+
+    test.each([
+        ['another tab’s, which still owes it', 'owes'],
+        ['somebody else’s, who found nothing to take off', 'elsewhere'],
+        ['somebody else’s, and no answer to the list write came', 'unanswered'],
+    ])(
+        'an end of a share still on its way to the list takes it off again: %s',
+        async (_, whose) => {
+            const [a, old] = [await recordOf('viewer'), await recordOf('editor')];
+            const h = harness([old.entry]);
+            await h.client.open(USER);
+            h.during('rosters', () => {
+                h.gone(a);
+                if (whose === 'owes') h.owes([...h.pending(), { ...pair, digest: a.digest }]);
+            });
+            if (whose === 'unanswered') h.loseNextWriteAnswer();
+            await h.share(a);
+            expect(h.stored()).not.toContain(a.digest);
+            expect(h.pending()).toEqual([]);
+        },
+    );
+
+    test('an end whose share is listed anew before it lands takes that off too', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.during('end', () => {
+            h.replaceList([a.entry]);
+            h.gone(a);
+        });
+        expect(await h.end()).toEqual({ listed: true });
+        expect(h.stored()).toEqual([]);
+    });
+
+    test('a newer share for the same item and person stays, and the one it replaced goes', async () => {
+        const [a, theirs] = [await recordOf('viewer'), await recordOf('editor')];
+        const h = harness([]);
+        await h.client.open(USER);
+        h.mark({ seen: [[1, 1, 'x', []]] });
+        // Made and listed after this one, and before this device reads the list for it.
+        h.during('rosters', () => {
+            h.gone(a);
+            h.replaceList([theirs.entry]);
+        });
+        await h.share(a);
+        expect(h.stored()).toEqual([theirs.digest]);
+        expect(h.pending()).toEqual([]);
+    });
+
+    test('a live share stays listed where the server doesn’t say which ones are', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        h.checksAnswer(false);
+        expect(await h.share(a)).toMatchObject({ listed: true });
+        expect(h.stored()).toEqual([a.digest]);
     });
 });
 

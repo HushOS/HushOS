@@ -1014,8 +1014,8 @@ function freshness(
  *   saw one has nothing to hold it to, and takes the served list's, as it always did);
  * - the family's live shares and links do (`live`, their records' digests): a share the server has
  *   ended is left out, though the mark may be older than its end and someone listed it again.
- * Less what this device ended and still owes the list (`ended`, by endsFamilyEntry). So it carries nothing that serving
- * this device the list it last saw would not.
+ * Less what this device ended and still owes the list (`ended`, by endsFamilyEntry). So it carries
+ * nothing that serving this device the list it last saw would not.
  *
  * Its version is one past the largest of the document's number, the newest version seen and the
  * served list's, the last two only where in reach of that number: so it is in reach of its own. It
@@ -1059,7 +1059,8 @@ export async function repairFamilyShares(input: {
     const records = seen && recordsOf(mark, seen);
     if (seen && !records) return null;
     const held = records && new Set(records);
-    const ended = endedEntries(input.ended ?? [], served.list.entries);
+    // Copied before anything is awaited: what the caller does with its list meanwhile changes neither.
+    const ended = endedEntries(input.ended ?? [], served.list.entries).map((at) => ({ ...at }));
     const off = new Set(ended.map((at) => at.digest));
     const entries = served.list.entries.filter(
         (at) => (!held || held.has(at.digest)) && input.live.has(at.digest) && !off.has(at.digest),
