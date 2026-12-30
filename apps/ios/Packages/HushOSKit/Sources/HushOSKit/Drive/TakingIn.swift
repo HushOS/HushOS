@@ -20,6 +20,8 @@ public struct AsideFile: Identifiable, Sendable {
     public enum Why: Equatable, Sendable {
         /* The link's keys don't open on this phone, which says nothing of the file. */
         case unopened
+        /* Only a later HushOS can open it, which says nothing of the file either. */
+        case later
         case damaged
         /* The file is fine, and the folder can't take it. */
         case folder
@@ -48,7 +50,7 @@ public struct AsideFile: Identifiable, Sendable {
         var order: [String] = []
         var groups: [String: [AsideFile]] = [:]
         for one in aside {
-            let why = switch one.why { case .unopened: "unopened"; case .damaged: "damaged"; case .folder: "folder"; case .seen: "seen" }
+            let why = switch one.why { case .unopened: "unopened"; case .later: "later"; case .damaged: "damaged"; case .folder: "folder"; case .seen: "seen" }
             let key = ([why, one.at.folderId] + one.by.map(\.who).sorted()).joined(separator: " ")
             if groups[key] == nil { order.append(key) }
             groups[key, default: []].append(one)
@@ -204,6 +206,7 @@ public final class TakingIn {
             switch one.file.opened {
             case .said: nil
             case .link: one.aside(.unopened)
+            case .later: one.aside(.later)
             case .damaged: one.aside(.damaged)
             }
         })

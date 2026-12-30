@@ -91,9 +91,13 @@ async function begun(on: Link, over?: Over) {
     expect(await sent.beginSentFile(input)).toEqual({ status: 'ok' });
     return input;
 }
+const starting =
+    ({ object, box }: ReturnType<typeof sentFileInput>) =>
+    (visit: sent.Visit, id: string) =>
+        sent.startReceiving(visit, id, object.id, box);
 async function completing(on: Link, over?: Over) {
     const input = await begun(on, over);
-    const started = await sent.startReceiving(input.visit, input.id);
+    const started = await sent.startReceiving(input.visit, input.id, input.object.id, input.box);
     if (started.status !== 'ok') throw new Error(started.status);
     return { input, row: started.row };
 }
@@ -135,23 +139,69 @@ describe('a file sent', () => {
         expect(file).toMatchObject({
             id: input.id,
             status: 'waiting',
-            keyEnvelope: input.keyEnvelope,
-            body: input.body,
+            ...input.box,
             expiresAt: null,
         });
     });
 
     test('is received once, however often its end is asked for', async () => {
         const { input, row } = await completing(await link());
-        expect(await sent.startReceiving(input.visit, input.id)).toMatchObject({ status: 'ok' });
+        expect(
+            await sent.startReceiving(input.visit, input.id, input.object.id, input.box),
+        ).toMatchObject({
+            status: 'ok',
+        });
         for (let i = 0; i < 2; i++)
             expect(await sent.finishReceiving(row, MB)).toEqual({ status: 'received' });
         // The page didn't hear the answer, and asks from the start.
-        expect(await sent.startReceiving(input.visit, input.id)).toMatchObject({
+        expect(
+            await sent.startReceiving(input.visit, input.id, input.object.id, input.box),
+        ).toMatchObject({
             status: 'ok',
             row: { status: 'waiting' },
         });
         expect(await storage()).toEqual({ used: MB, reserved: 0n });
+    });
+
+    test('has its box from the end of its upload on, and never another', async () => {
+        const on = await link();
+        const input = await begun(on);
+        const box = async () => {
+            const [{ keyEnvelope, body, status }] = (await db.select().from(driveSentFiles)) as [
+                typeof driveSentFiles.$inferSelect,
+            ];
+            return { keyEnvelope, body, status };
+        };
+        const end = (over: object = {}, visit = input.visit, objectId = input.object.id) =>
+            sent.startReceiving(visit, input.id, objectId, { ...input.box, ...over });
+        const none = { keyEnvelope: null, body: null, status: 'open' };
+        expect(await box()).toEqual(none);
+        // Refused, nothing of it is kept: under a password changed since, or for another visit.
+        const before = { ...input.visit, generation: 2 };
+        expect(await end({}, before)).toEqual({ status: 'changed' });
+        expect(await end({}, { ...input.visit, visitId: randomUUID() })).toEqual({
+            status: 'not-found',
+        });
+        // Or for another object, under which it would never open: the right one still gets in after it.
+        expect(await end({}, input.visit, randomUUID())).toEqual({ status: 'another' });
+        expect(await box()).toEqual(none);
+        // The upload isn't over without one, whatever writes it.
+        await expect(
+            db.update(driveSentFiles).set({ status: 'completing', completingAt: new Date() }),
+        ).rejects.toMatchObject({ cause: { constraint: 'drive_sent_files_sealed' } });
+        const started = await end();
+        if (started.status !== 'ok') throw new Error(started.status);
+        const other = sentFileInput(on).box;
+        const refused = async () => {
+            for (const part of ['keyEnvelope', 'body'] as const)
+                expect(await end({ [part]: other[part] })).toEqual({ status: 'another' });
+            expect(await end()).toMatchObject({ status: 'ok' });
+        };
+        await refused();
+        expect(await box()).toEqual({ ...input.box, status: 'completing' });
+        await sent.finishReceiving(started.row, MB);
+        await refused();
+        expect(await box()).toEqual({ ...input.box, status: 'waiting' });
     });
 
     test('that isn’t whole at the store is let go, and its space with it', async () => {
@@ -201,7 +251,7 @@ describe('who may go on with an upload', () => {
             { ...input.visit, tokenHash: other.tokenHash },
             { ...input.visit, linkId: other.id },
         ];
-        for (const act of [sent.getSentFile, sent.startReceiving, sent.cancelSentFile]) {
+        for (const act of [sent.getSentFile, starting(input), sent.cancelSentFile]) {
             expect(await act(stranger, input.id)).toEqual({ status: 'not-found' });
             for (const visit of crossed)
                 expect(await act(visit, input.id)).toEqual({ status: 'gone' });
@@ -249,7 +299,11 @@ describe('who may go on with an upload', () => {
 
     test('an upload past its time can’t be ended', async () => {
         const input = await begun(await link(), { expiresAt: new Date(Date.now() - 1000) });
-        expect(await sent.startReceiving(input.visit, input.id)).toEqual({ status: 'expired' });
+        expect(
+            await sent.startReceiving(input.visit, input.id, input.object.id, input.box),
+        ).toEqual({
+            status: 'expired',
+        });
     });
 });
 
@@ -287,7 +341,7 @@ describe.each(stops)('a link %s', (_how, change, status) => {
         const input = await begun(on);
         await change(on);
         expect(await tries(on)).toBe(status);
-        for (const act of [sent.getSentFile, sent.startReceiving, sent.cancelSentFile])
+        for (const act of [sent.getSentFile, starting(input), sent.cancelSentFile])
             expect(await act(input.visit, input.id)).toEqual({ status });
     });
 

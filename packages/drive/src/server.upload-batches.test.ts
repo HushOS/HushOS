@@ -26,7 +26,7 @@ import {
     type Account,
 } from '../test/fixtures';
 import type { UploadBegunView, UploadLandedView, UploadRefusedView } from './api';
-import { expireUploads } from './jobs';
+import { deleteObjects, expireUploads } from './jobs';
 import * as server from './server';
 import type { ObjectStore } from './storage';
 
@@ -925,6 +925,74 @@ describe('a refused upload', () => {
         expect(await complete(id, yes(samToo()))).toMatchObject({ status: 'completed' });
     });
 
+    describe('its end asked for, and never put together at the store', () => {
+        const cutOff = async (id: string) => {
+            store.broken.add(store.opened.at(-1)!);
+            await complete(id);
+            store.broken.clear();
+            await db.$client.query(
+                `update drive_uploads set completing_at = now() - interval '2 hours' where id = $1`,
+                [id],
+            );
+        };
+
+        test('its phone can end it for as long as it has time, and then it goes', async () => {
+            const id = await sent();
+            await cutOff(id);
+            expect(await run(null)).toMatchObject({ examined: 1, aborted: 0, finalised: 0 });
+            expect(await storage()).toEqual(RESERVED);
+            expect(await complete(id)).toMatchObject({ status: 'completed', published: true });
+            // Put together after the job had asked: the next run finds it.
+            const late = await sent();
+            await cutOff(late);
+            await run(null);
+            expect(await run()).toMatchObject({ finalised: 1 });
+
+            const over = await sent();
+            const key = store.opened.at(-1);
+            await cutOff(over);
+            await db.$client.query(`update drive_uploads set expires_at = now() where id = $1`, [
+                over,
+            ]);
+            expect(await run(null)).toMatchObject({ examined: 1, aborted: 1 });
+            expect(await storage()).toEqual({ used: 2n * MiB, reserved: 0n });
+            // The store may put it together after all: whatever is under its key goes as well.
+            const deleted: string[] = [];
+            const primary = { delete: async (one: string) => void deleted.push(one) };
+            await deleteObjects({ primary: primary as unknown as ObjectStore, replica: null });
+            expect(deleted).toEqual([key]);
+        });
+
+        test('any other goes, as its app can only start over then; and however many wait, they take no turn of its', async () => {
+            for (let count = 0; count < 3; count++) await sent();
+            const { upload } = await server.beginUpload(
+                owner.userId,
+                owner.workspaceId,
+                await uploadInput(owner, owner, year),
+            );
+            await db.$client.query(
+                `update drive_uploads set status = 'completing', completing_at = now() - interval '2 hours'`,
+            );
+            const listed = (await driveRepository.listExpiredUploads(1)).map(({ id }) => id);
+            expect(listed).toHaveLength(2);
+            expect(listed[0]).toBe(upload.id);
+            expect(await run(null)).toMatchObject({ examined: 4, aborted: 1 });
+            expect(await driveRepository.getUpload(owner.workspaceId, upload.id)).toBeNull();
+        });
+    });
+
+    test('its object gone from the store since: the job lets go of it, as it has no parts to go on with', async () => {
+        const id = await sent();
+        await share(owner, year, sam, 'viewer');
+        await complete(id);
+        await db.$client.query(
+            `update drive_uploads set status = 'completing', completing_at = now() - interval '2 hours' where id = $1`,
+            [id],
+        );
+        expect(await run(null)).toMatchObject({ examined: 1, aborted: 1 });
+        expect(await storage()).toEqual(NOTHING);
+    });
+
     test('past 10 GiB the oldest go, over every drive; the newest stays, however large', async () => {
         const { areaIds, groupId } = await createTestFamily({ organizerId: owner.userId });
         const area = { ...owner, workspaceId: areaIds[0]! };
@@ -1008,10 +1076,10 @@ describe('a refused upload', () => {
     });
 });
 
-const run = () =>
+const run = (stored: { size: number } | null = { size: Number(MiB) }) =>
     expireUploads({
         primary: {
-            head: async () => ({ size: Number(MiB) }),
+            head: async () => stored,
             abortMultipart: async () => {},
         } as unknown as ObjectStore,
         replica: null,
@@ -1199,6 +1267,20 @@ describe('someone who left the family and only has a share of the folder now', (
         expect(
             await driveRepository.attachUpload(area.workspaceId, id, { ...keys, audience: digest }),
         ).toEqual({ status: 'not-found' });
+    });
+
+    test('its end never reached the store: it goes at once, though the folder was shared with them since', async () => {
+        const { area, audience, begin: beginTheirs, leaves } = await leaving();
+        const { id } = begun(await beginTheirs());
+        store.broken.add(store.opened.at(-1)!);
+        await complete(id, audience, area, sam);
+        await db.$client.query(
+            `update drive_uploads set completing_at = now() - interval '2 hours' where id = $1`,
+            [id],
+        );
+        await leaves();
+        expect(await run(null)).toMatchObject({ examined: 1, aborted: 1 });
+        expect(await storage(area)).toEqual(NOTHING);
     });
 
     test('what is kept for them still counts toward their limit, though they aren’t told', async () => {

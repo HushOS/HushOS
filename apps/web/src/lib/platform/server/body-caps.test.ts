@@ -129,7 +129,14 @@ describe('every other write', () => {
             partNumber,
             etag: `"${'e'.repeat(254)}"`,
         }));
-        const sent = JSON.stringify({ ticket: 'A'.repeat(96), parts: longest });
+        const sent = JSON.stringify({
+            ticket: 'A'.repeat(96),
+            objectId: ID,
+            // The longest box (add-links.server.ts).
+            keyEnvelope: 'A'.repeat(2272),
+            body: 'A'.repeat(5856),
+            parts: longest,
+        });
         const through = await boundBody(send('POST', path, sent), signedOut);
         expect(through).toBeInstanceOf(Request);
         expect(await (through as Request).text()).toBe(sent);
