@@ -1,0 +1,154 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "f4f95173-97b9-4fff-b021-a2593a1915ab",
+    "prevIds": ["c9b57005-e487-445b-8789-0ee2965a12de"],
+    "footprints": [
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "affiliate_former_handles"],
+            "writes": [
+                "s|tbl|public.affiliate_former_handles",
+                "n|tbl|public.affiliate_former_handles",
+                "e|tbl|public.affiliate_former_handles",
+                "n|rel|public.affiliate_former_handles",
+                "n|type|public.affiliate_former_handles",
+                "n|rel|public.affiliate_former_handles_pkey"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "affiliate_former_handles",
+                "affiliate_former_handles_affiliate_idx"
+            ],
+            "writes": [
+                "s|idx|public.affiliate_former_handles_affiliate_idx",
+                "n|idx|public.affiliate_former_handles_affiliate_idx",
+                "e|idx|public.affiliate_former_handles_affiliate_idx",
+                "n|rel|public.affiliate_former_handles_affiliate_idx"
+            ],
+            "reads": [
+                "n|tbl|public.affiliate_former_handles",
+                "n|sch|public",
+                "n|col|public.affiliate_former_handles.affiliate_id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "affiliate_former_handles"],
+            "writes": [
+                "s|fk|public.affiliate_former_handles.affiliate_former_handles_affiliate_id_affiliates_id_fkey",
+                "n|fk|public.affiliate_former_handles.affiliate_former_handles_affiliate_id_affiliates_id_fkey",
+                "e|fk|public.affiliate_former_handles.affiliate_former_handles_affiliate_id_affiliates_id_fkey",
+                "n|con|public.affiliate_former_handles.affiliate_former_handles_affiliate_id_affiliates_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.affiliate_former_handles",
+                "n|sch|public",
+                "n|tbl|public.affiliates",
+                "n|sch|public",
+                "n|col|public.affiliate_former_handles.affiliate_id",
+                "n|col|public.affiliates.id",
+                "e|uniqueness|public.affiliates.id"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "affiliate_former_handles",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_former_handles",
+                "name": "handle_hash",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_former_handles",
+                "name": "affiliate_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_former_handles",
+                "name": "affiliate_former_handles_affiliate_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "affiliate_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_former_handles",
+                "name": "affiliate_former_handles_affiliate_id_affiliates_id_fkey",
+                "nameExplicit": false,
+                "columns": ["affiliate_id"],
+                "schemaTo": "public",
+                "tableTo": "affiliates",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "SET NULL",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_former_handles",
+                "name": "affiliate_former_handles_pkey",
+                "columns": ["handle_hash"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        }
+    ]
+}

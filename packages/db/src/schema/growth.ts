@@ -14,7 +14,7 @@ import {
     uniqueIndex,
     uuid,
 } from 'drizzle-orm/pg-core';
-import { users } from './auth';
+import { bytea, users } from './auth';
 import { storageEntitlements } from './storage';
 
 /*
@@ -144,6 +144,20 @@ export const affiliatePastDiscounts = pgTable(
         replacedAt: timestamp('replaced_at', { withTimezone: true }).defaultNow().notNull(),
     },
     (table) => [index('affiliate_past_discounts_affiliate_idx').on(table.affiliateId)],
+);
+
+/*
+ * A slug or code somebody has given up, as a keyed hash: links with it are still out there. Whoever
+ * had it may take it back and an operator may give it to anybody; an affiliate can't give it to
+ * somebody else. Kept for good. Null: its account was deleted, or an affiliate nothing ever came of.
+ */
+export const affiliateFormerHandles = pgTable(
+    'affiliate_former_handles',
+    {
+        handleHash: bytea('handle_hash').primaryKey(),
+        affiliateId: uuid('affiliate_id').references(() => affiliates.id, { onDelete: 'set null' }),
+    },
+    (table) => [index('affiliate_former_handles_affiliate_idx').on(table.affiliateId)],
 );
 
 export const AFFILIATE_CHANGES = [

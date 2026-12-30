@@ -80,13 +80,13 @@ export async function rewardPaidReferral(userId: string) {
     });
 }
 
-function affiliateUrl(slug: string) {
+export function affiliateUrl(slug: string) {
     return `${appEnv.APP_ORIGIN}/go/${slug}`;
 }
 
 type WithStats = NonNullable<Awaited<ReturnType<typeof growthRepository.getAffiliateWithStats>>>;
 
-function earningsView(earnings: growthRepository.EarningTotals): EarningTotals {
+export function earningsView(earnings: growthRepository.EarningTotals): EarningTotals {
     return Object.fromEntries(
         Object.entries(earnings).map(([currency, totals]) => [
             currency,
@@ -566,7 +566,9 @@ async function assertHandleFree(
     executor?: growthRepository.Executor,
 ) {
     if (!(await handleFree(handle, except, executor)))
-        throw new BillingError(`That ${what} belongs to another affiliate.`);
+        throw new BillingError(`That ${what} belongs to another affiliate.`, 400, {
+            cause: new growthRepository.AffiliateRuleError('taken'),
+        });
 }
 
 /* What the enrolment form sets about the offer; a patch naming none of them leaves them alone. */
@@ -595,7 +597,11 @@ export async function updateAffiliate(
     return view(id);
 }
 
-async function changeAffiliate(id: string, patch: AffiliatePatch, by?: growthRepository.ChangedBy) {
+export async function changeAffiliate(
+    id: string,
+    patch: AffiliatePatch,
+    by?: growthRepository.ChangedBy,
+) {
     // Pause, unlink and notes name no term: they write their own columns only, outside
     // the lock, and cannot put back terms a save changed while they ran.
     if (!TERMS.some((key) => patch[key] !== undefined)) {
@@ -627,6 +633,13 @@ async function changeAffiliate(id: string, patch: AffiliatePatch, by?: growthRep
         if (slug !== row.slug || code !== row.code) await growthRepository.holdHandles(tx);
         if (slug !== row.slug) await assertHandleFree(slug, id, 'slug', tx);
         if (code !== row.code) await assertHandleFree(code, id, 'code', tx);
+        // An operator may give a code to somebody new; whoever is above them only one nobody had.
+        if (
+            code !== row.code &&
+            by?.role === 'above' &&
+            (await growthRepository.wasSomebodyElses(code, id, tx))
+        )
+            throw new growthRepository.AffiliateRuleError('taken');
         const termsChanged =
             name !== row.name ||
             code !== row.code ||
@@ -693,6 +706,13 @@ function ruleWords({ rule, above }: growthRepository.AffiliateRuleError) {
             return 'The affiliate above is no longer there.';
         case 'ended':
             return 'They were removed. Add them again to give them a new code.';
+        // Said in their own words to whoever is above (affiliate-own.ts); an operator is refused none.
+        case 'not-below':
+        case 'lowest-rate':
+        case 'no-right':
+        case 'operators-choice':
+        case 'taken':
+            return 'That can’t be changed from here.';
     }
 }
 
@@ -899,7 +919,7 @@ async function settleNow(ids: string[]) {
         });
     }
 }
-const settleBranch = async (id: string) => settleNow(await growthRepository.branchIds(id));
+export const settleBranch = async (id: string) => settleNow(await growthRepository.branchIds(id));
 
 /* After this many in a row Polar is away, or refuses everything: the next run goes on. */
 const REFUSED_IN_A_ROW = 5;

@@ -3166,3 +3166,10 @@ SQL
 - From then on, an order without a discount earns for the affiliate whose code its customer used last, if they signed up through nobody. Orders recorded before stay as they are.
 - With a split-role setup, the default privileges cover the new table.
 - Containers of the previous release beside the new ones go on recording orders, but don't keep whose code was used. An order with nothing to pay that one of them handles leaves nothing to go by later, so replace them soon after the migration.
+
+#### Affiliates' own page release (`20261230084546_affiliate_own_page`)
+
+- Creates `affiliate_former_handles`: the slugs and codes affiliates have given up, as keyed hashes. It starts empty, and nothing is rewritten.
+- It holds `affiliates` against writes, trying for up to 5 seconds, until drizzle's transaction commits: milliseconds.
+- With a split-role setup, the default privileges cover the new table.
+- A code changed through a container of the previous release isn't kept there, but it is in the record of changes, which is asked too.

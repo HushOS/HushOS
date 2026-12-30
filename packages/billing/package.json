@@ -8,7 +8,8 @@
         "./server": "./src/server.ts",
         "./protocol": "./src/protocol.ts",
         "./api": "./src/api.ts",
-        "./growth": "./src/growth.ts"
+        "./growth": "./src/growth.ts",
+        "./affiliate-own": "./src/affiliate-own.ts"
     },
     "scripts": {
         "typecheck": "tsc --noEmit",

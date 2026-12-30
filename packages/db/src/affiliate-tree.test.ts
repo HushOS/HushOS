@@ -638,7 +638,7 @@ describe('places', () => {
 test('who changed what is written down as it was and as it became, and a save that changes nothing is not', async () => {
     const { userId } = await createTestAccount();
     const above: growth.ChangedBy = { role: 'above', userId };
-    const nia = await affiliate('nia', 3000);
+    const nia = await affiliate('nia', 3000, null, { userId, mayBringIn: true });
     const ben = await affiliate('ben', 2000, nia.id);
     const change = (patch: Parameters<typeof growth.updateAffiliate>[1]) =>
         growth.updateAffiliate(ben.id, patch, undefined, above);
@@ -696,7 +696,7 @@ describe('one who goes', () => {
     test('earns on for customers already brought; those below come under the one above', async () => {
         const { nia, ben, cleo } = await three();
         await order(ben.id, 'owed');
-        await growth.endAffiliate(ben.id, { role: 'above', userId: null });
+        await growth.endAffiliate(ben.id, operator);
         expect(await placeOf(cleo.id)).toEqual({ level: 2, parentId: nia.id, treeId: nia.id });
         await order(ben.id, 'later');
         expect(await shares('later')).toEqual({ [ben.id]: 2000, [nia.id]: 1000 });
@@ -718,7 +718,7 @@ describe('one who goes', () => {
             .orderBy(asc(affiliateChanges.id));
         expect(changes).toEqual([
             { what: 'added', role: 'operator' },
-            { what: 'ended', role: 'above' },
+            { what: 'ended', role: 'operator' },
             { what: 'earning-ended', role: 'operator' },
         ]);
     });

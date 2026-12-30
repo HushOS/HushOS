@@ -313,6 +313,71 @@ export type OwnAffiliateView = Pick<
     hasDiscount: boolean;
 };
 
+/*
+ * What an affiliate sees on their own page. Whoever is below them, and further down, with name,
+ * code, commission and what they brought the READER: never what anybody else is paid or owed, an
+ * email, or anything of a customer.
+ */
+export type AffiliateFigures = {
+    /* People who came through them. */
+    brought: number;
+    orders: number;
+    /* What the reader earned by them, by currency, in its smallest unit. */
+    earned: Record<string, number>;
+};
+/* The last 7 days, the last 30, and all there is. */
+export type AffiliatePeriods = Record<'week' | 'month' | 'all', AffiliateFigures>;
+/* `held`: their own code works, and somebody above is paused. */
+export type AffiliateState = 'working' | 'paused' | 'held' | 'removed';
+export type AffiliatePerson = {
+    id: string;
+    parentId: string;
+    /* These three are null once their account was deleted. */
+    name: string | null;
+    code: string | null;
+    url: string | null;
+    commissionBps: number;
+    /* What the reader keeps of an order this person sells. */
+    keepBps: number;
+    mayBringIn: boolean;
+    state: AffiliateState;
+    /* Directly below the reader, who may change them now. */
+    canChange: boolean;
+    figures: AffiliatePeriods;
+};
+export type AffiliatePlace = {
+    id: string;
+    name: string;
+    code: string;
+    url: string;
+    percentOff: number;
+    duration: 'once' | 'forever' | 'repeating';
+    durationMonths: number | null;
+    /* Whether a checkout takes anything off with this code. */
+    hasDiscount: boolean;
+    commissionBps: number;
+    state: AffiliateState;
+    mayBringIn: boolean;
+    /* Whether they may add somebody now. */
+    canAdd: boolean;
+    addedBy: string | null;
+    earnings: EarningTotals;
+    /* By their own code, by people no longer below them, and by everybody together. */
+    own: AffiliatePeriods;
+    elsewhere: AffiliatePeriods | null;
+    total: AffiliatePeriods;
+    /* From the top down. */
+    people: AffiliatePerson[];
+};
+export type AffiliatePage = { asOf: string; places: AffiliatePlace[] };
+/* What the one above may change of somebody directly below them. */
+export type AffiliatePersonPatch = {
+    commissionBps?: number;
+    code?: string;
+    mayBringIn?: boolean;
+    active?: boolean;
+};
+
 export type AffiliateInput = {
     name: string;
     slug: string;

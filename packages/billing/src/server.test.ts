@@ -2880,6 +2880,46 @@ describe('affiliates', () => {
         expect(rows).toEqual([{ affiliate_id: affiliate.id }]);
     });
 
+    test('whoever is above changes a code at Polar and here together, and is told nothing of a refusal but that it was none of theirs', async () => {
+        const { changePerson, ownAffiliate } = await import('./affiliate-own');
+        const { userId, email } = await createTestAccount();
+        const ada = await creator();
+        await growth.updateAffiliate(ada.id, { userEmail: email });
+        const seller = await growth.createAffiliate({
+            name: 'Seller',
+            slug: 'seller',
+            code: 'seller',
+            percentOff: 25,
+            duration: 'forever',
+            commissionBps: 1500,
+            parentId: ada.id,
+        });
+        const atPolar = () => polar.discounts.find(({ id }) => id === 'disc_seller')!;
+        const theirs = async () => (await growthRepository.getAffiliate(seller.id))!;
+        await changePerson(userId, seller.id, { code: 'seller2' });
+        expect([atPolar().code, (await theirs()).code]).toEqual(['SELLER2', 'SELLER2']);
+
+        // A discount of the operator's own that no affiliate has.
+        polar.discounts.push({ code: 'SPRING', duration: 'forever', basis_points: 1000 });
+        const refused = await changePerson(userId, seller.id, {
+            code: 'spring',
+            commissionBps: 1000,
+        }).catch((error: unknown) => error);
+        expect(refused).toMatchObject({
+            status: 503,
+            message: 'That couldn’t be changed. Try again later.',
+        });
+        expect(atPolar().code).toBe('SELLER2');
+        expect(await theirs()).toMatchObject({ code: 'SELLER2', commissionBps: 1500 });
+
+        // A pause ends the code at Polar, and theirs to undo brings it back.
+        await changePerson(userId, seller.id, { active: false });
+        expect(atPolar().ends_at).toEqual(expect.any(String));
+        expect((await ownAffiliate(userId)).places[0]!.people[0]!.state).toBe('paused');
+        await changePerson(userId, seller.id, { active: true });
+        expect(atPolar().ends_at).toBeNull();
+    });
+
     test('a creator without a discount at Polar has a page and credits, and no discount is promised', async () => {
         const nia = await growthRepository.createAffiliate({
             name: 'Nia',
@@ -3436,11 +3476,10 @@ describe('affiliates', () => {
         const every = ['disc_seller', 'disc_second', 'disc_third'];
         for (const discount of every) expect(await renewal(discount)).toEqual(both);
 
-        const above = { role: 'above', userId: null } as const;
-        await growthRepository.endAffiliate(seller.id, above);
+        await growthRepository.endAffiliate(seller.id, operator);
         for (const discount of every) expect(await renewal(discount)).toEqual(both);
         // Where an operator ended their earning too, whoever is above still has their own part.
-        await growthRepository.endAffiliate(seller.id, above, { stopEarning: true });
+        await growthRepository.endAffiliate(seller.id, operator, { stopEarning: true });
         for (const discount of every) expect(await renewal(discount)).toEqual([[top.id, 50]]);
         // One of nobody's says nothing: they are still the customer of whose code they used last.
         expect(await renewal('disc_nobody')).toEqual([[top.id, 50]]);
@@ -3631,7 +3670,7 @@ describe('affiliates', () => {
         await growth.updateAffiliate(top.id, { active: true });
         expect(await billing.discountFor(fan.userId)).toBe('disc_seller');
         // At once, whether Polar has heard of it or not.
-        await growthRepository.endAffiliate(seller.id, { role: 'above', userId: null });
+        await growthRepository.endAffiliate(seller.id, operator);
         expect(await billing.discountFor(fan.userId)).toBeNull();
         expect(await growth.getOfferLanding('seller', '192.0.2.1')).toBeNull();
     });
