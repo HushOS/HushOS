@@ -4,6 +4,7 @@
 
 use crate::drive::record_signature::{record_signature_read, ServedSignature};
 use crate::groups::group_verdicts::ServedRecord;
+use crate::groups::rotation_records::ServedRekey;
 use crate::primitives::bytes::decode;
 use crate::primitives::error::{input, CoreResult};
 use crate::primitives::signature_batch::{BatchPlace, BatchProof};
@@ -30,6 +31,34 @@ fn signatures_of(record: &ServedRecord) -> [Option<&[u8]>; 3] {
         rekey.map(|rekey| rekey.signature.as_slice()),
         rekey.and_then(|rekey| rekey.origin.signature.as_deref()),
     ]
+}
+
+/* What says who wrote a record, and so what its verdict needs the halves of. */
+pub(crate) enum RecordWord<'a> {
+    /* Its own signature. */
+    Own(Option<&'a [u8]>),
+    /* A key change's, over the record its writer signed. */
+    Rekeyed(&'a ServedRekey),
+}
+
+/*
+ * `is_family`: the record is in a family folder. A key change there keeps its writer's word, and the record's own
+ * signature is then for older apps. In any other drive it signs each record again, and `rekey` says nothing.
+ */
+pub(crate) fn word_on(record: &ServedRecord, is_family: bool) -> RecordWord<'_> {
+    match &record.rekey {
+        Some(rekey) if is_family => RecordWord::Rekeyed(rekey),
+        _ => RecordWord::Own(record.signature.as_deref()),
+    }
+}
+
+impl<'a> RecordWord<'a> {
+    pub(crate) fn signatures(self) -> [Option<&'a [u8]>; 2] {
+        match self {
+            RecordWord::Own(signature) => [signature, None],
+            RecordWord::Rekeyed(rekey) => [Some(&rekey.signature), rekey.origin.signature.as_deref()],
+        }
+    }
 }
 
 /* Whether it is a signature of version 2, by its form: of nothing else is a half kept. */
@@ -180,14 +209,14 @@ impl SignatureHalves {
         ids.iter().map(state).collect()
     }
 
-    /// The halves a check of these records needs and doesn't have. While there
-    /// are any, whatever a person does with several of them ends before a
-    /// verdict says anything, whoever wrote them. Beside a key change's word a
-    /// record's own signature is for older apps, and isn't needed.
-    pub fn missing(&self, records: Vec<ServedRecord>) -> Vec<String> {
+    /// The halves the verdicts on these records need and don't have. While
+    /// there are any, whatever a person does with several of them ends before a
+    /// verdict says anything, whoever wrote them. `is_family`: they are in a
+    /// family folder, where a key change keeps the word of a record's writer
+    /// and its own signature is for older apps.
+    pub fn missing(&self, records: Vec<ServedRecord>, is_family: bool) -> Vec<String> {
         let needed = records.iter().flat_map(|record| {
-            let own = if record.rekey.is_some() { 1 } else { 0 };
-            signatures_of(record).into_iter().skip(own).flatten().filter(|one| has_half(one))
+            word_on(record, is_family).signatures().into_iter().flatten().filter(|one| has_half(one))
         });
         let ids = once(needed.filter_map(half_id));
         let states = self.states(ids.clone());

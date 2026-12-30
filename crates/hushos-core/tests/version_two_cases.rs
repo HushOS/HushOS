@@ -198,16 +198,10 @@ fn one_answer_is_told_from_none_and_a_half_serves_no_other_record() {
     // An answer nobody can read is none.
     assert!(halves.add(ids.clone(), "{}".into()).is_err());
     assert_eq!(halves.states(ids.clone()), [HalfState::NotAsked, HalfState::NotAsked]);
-    // One garbled on its way, here with a path its place doesn't have, is as one left out: nobody is to blame for it.
-    let mut garbled = one.clone();
-    garbled["half"]["path"] = json!(base64url_encode(vec![1; 32]));
-    let without = SignatureHalves::new();
-    without.add(ids.clone(), answer_of(&cases, &garbled)).unwrap();
-    assert_eq!(without.states(ids.clone()), [HalfState::LeftOut, HalfState::LeftOut]);
     // It brings the first alone, though both were asked for.
     halves.add(ids.clone(), answer_of(&cases, one)).unwrap();
     assert_eq!(halves.states(ids.clone()), [HalfState::Here, HalfState::LeftOut]);
-    assert_eq!(halves.missing(records.clone()), ids[1..]);
+    assert_eq!(halves.missing(records.clone(), false), ids[1..]);
     // Nor does what came change what is asked for next, whoever the records name.
     let strangers = records.iter().map(|record| ServedRecord { signer: None, ..record.clone() }).collect();
     assert_eq!(signature_half_ids(strangers), ids);
@@ -215,12 +209,12 @@ fn one_answer_is_told_from_none_and_a_half_serves_no_other_record() {
     halves.add(vec![ids[0].clone()], answer_of(&cases, other)).unwrap();
     assert_eq!(halves.states(ids.clone()), [HalfState::Here, HalfState::LeftOut]);
     halves.add(vec![ids[1].clone()], answer_of(&cases, other)).unwrap();
-    assert!(halves.missing(records).is_empty());
+    assert!(halves.missing(records, false).is_empty());
 }
 
-/* A record locked again has up to three signatures, and is checked without the one it has for older apps. */
+/* A record locked again has up to three signatures. In a family folder the one of its own is for older apps. */
 #[test]
-fn a_record_locked_again_needs_its_key_changes_half_and_its_writers() {
+fn what_is_missing_is_what_the_verdict_goes_by() {
     let cases = cases();
     let rows = cases["rows"].as_array().unwrap();
     let [own, change, written] = [0, 1, 3].map(|at| bytes(&rows[at]["signature"]));
@@ -237,5 +231,13 @@ fn a_record_locked_again_needs_its_key_changes_half_and_its_writers() {
     };
     let ids: Vec<_> = [0, 1, 3].iter().map(|at| text(&rows[*at]["id"])).collect();
     assert_eq!(signature_half_ids(vec![record.clone()]), ids);
-    assert_eq!(SignatureHalves::new().missing(vec![record]), ids[1..]);
+    let none = SignatureHalves::new();
+    assert_eq!(none.missing(vec![record.clone()], true), ids[1..]);
+    assert_eq!(none.missing(vec![record.clone()], false), ids[..1]);
+    // Outside one its own half alone tells who wrote it.
+    let own = SignatureHalves::new();
+    own.add(ids, answer_of(&cases, &rows[0])).unwrap();
+    assert!(own.missing(vec![record.clone()], false).is_empty());
+    let maya = person_of(&cases, &cases["people"]["maya"]);
+    assert_eq!(word(&drive_record_verdicts(reader(), vec![maya], vec![record], Some(own))[0]), "verified");
 }

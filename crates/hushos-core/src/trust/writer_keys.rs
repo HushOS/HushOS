@@ -14,7 +14,7 @@ use crate::primitives::signatures::digest;
 use crate::primitives::sizes::ML_DSA_87;
 use crate::trust::contact_follow::{contact_keys_at, ReplacedKeys};
 use crate::trust::contacts::{key_digest, PinKeys};
-use crate::trust::only_version2::{only_version2_keys, only_version2_noted, SigningIdentity};
+use crate::trust::only_version2::{only_version2_keys, SigningIdentity};
 use std::collections::HashMap;
 
 /// A contact's pin as what they signed is checked with it: its keys, and the
@@ -80,7 +80,7 @@ pub fn signer_pairs(
     pairs_of(&user_id, &pin, ml_dsa_public_key.as_deref(), &links)
 }
 
-fn pairs_of(
+pub(crate) fn pairs_of(
     user_id: &str,
     pin: &SignerPin,
     ml_dsa_public_key: Option<&str>,
@@ -152,6 +152,14 @@ fn upgrade_of(user_id: &str, pin: &PinKeys, links: &[IdentityLink]) -> Option<Si
     found
 }
 
+impl SignerPairs {
+    /* The Ed25519 keys among them that never signed version 1. */
+    pub(crate) fn only_version2(&self) -> Vec<String> {
+        let all: Vec<_> = self.retired.iter().chain(&self.current).cloned().collect();
+        only_version2_keys(&all)
+    }
+}
+
 impl PersonKeys {
     /* This account's own, the present one first, as its opened identities prove them. */
     pub(crate) fn own(identities: &[SigningIdentity]) -> Option<PersonKeys> {
@@ -159,14 +167,9 @@ impl PersonKeys {
         Some(PersonKeys { current: all.next()?, retired: all.collect() })
     }
 
-    /* Those a pin knows, with the pairs `pairs_of` can tell. None for a pin without a key version. */
-    pub(crate) fn of_pin(
-        user_id: &str,
-        pin: &SignerPin,
-        ml_dsa_public_key: Option<&str>,
-        links: &[IdentityLink],
-    ) -> Option<PersonKeys> {
-        let SignerPairs { current, retired } = pairs_of(user_id, pin, ml_dsa_public_key, links);
+    /* Those a pin knows, with its `pairs_of`. None where it can't say which identity is the present one. */
+    pub(crate) fn of_pin(pin: &SignerPin, pairs: SignerPairs) -> Option<PersonKeys> {
+        let SignerPairs { current, retired } = pairs;
         let told = |version: u64| current.iter().chain(&retired).any(|pair| pair.key_version == version);
         let mut others: Vec<SigningIdentity> = Vec::new();
         let replaced = pin.replaced_keys.iter().map(|one| one.key_version);
@@ -194,16 +197,6 @@ impl PersonKeys {
             current: known(present),
             retired: retired.into_iter().chain(others).map(known).collect(),
         })
-    }
-
-    pub(crate) fn all(&self) -> impl Iterator<Item = &KnownIdentity> {
-        std::iter::once(&self.current).chain(&self.retired)
-    }
-
-    /* The Ed25519 keys among them that never signed version 1. Not for a claimed one: a list's word shows nothing. */
-    pub(crate) fn only_version2(&self) -> Vec<Vec<u8>> {
-        let all: Vec<_> = self.all().filter(|one| !one.claimed).map(|one| one.keys.clone()).collect();
-        only_version2_noted(vec![only_version2_keys(&all)])
     }
 
     /*

@@ -120,6 +120,7 @@ async function pinOf(keys: Name, ...earlier: Name[]) {
 const misnoted = await pinOf('third', 'second');
 misnoted.replacedKeys[0]!.signingPublicKey = identities.oskar.signingPublicKey;
 const { keyVersion: _version, ...unversioned } = await pinOf('second');
+const { keyVersion: _his, ...hisUnversioned } = await pinOf('oskarNow', 'oskar');
 
 /*
  * `pairs`: the present pair and the replaced ones, each as whose Ed25519 key, whose ML-DSA key, and under which version;
@@ -294,6 +295,15 @@ const people = {
         links: [],
         pairs: { current: null, retired: [] },
     },
+    oskarUnversioned: {
+        name: 'the replaced ones of a pin that can’t say which its present ones are',
+        userId: OSKAR,
+        pin: hisUnversioned,
+        served: 'oskarNow',
+        links: ['oskars'],
+        pairs: { current: null, retired: [own('oskar')] },
+        never: ['oskar'],
+    },
     oskar: {
         name: 'of somebody who began on version 3',
         userId: OSKAR,
@@ -315,6 +325,7 @@ const secrets = {
     second: await keysOf(MAYA, maya.identity),
     third: await keysOf(MAYA, mayaNext.identity),
     fourth: await keysOf(MAYA, mayaLast.identity),
+    oskar: await keysOf(OSKAR, his),
 };
 const account = (keyVersion: number): Writer => ({ kind: 'account', userId: MAYA, keyVersion });
 const name = (fill: number): SignedRecord => ({
@@ -469,6 +480,20 @@ const rows: RowCase[] = [
         expected: 'unchecked',
     },
     {
+        name: 'with a path of another length than its place has',
+        ...one,
+        half: { ...one.half, path: encode(new Uint8Array(32).fill(1)) },
+        ...known,
+        expected: 'unchecked',
+    },
+    {
+        name: 'with a place its batch doesn’t have',
+        ...one,
+        half: { ...one.half, index: 1 },
+        ...known,
+        expected: 'unchecked',
+    },
+    {
         name: 'with another’s signature',
         ...one,
         signature: another.signature,
@@ -566,6 +591,14 @@ const rows: RowCase[] = [
         signer: MAYA,
         signature: await inVersionOne('third'),
         ...known,
+        expected: 'bad-signature',
+    },
+    {
+        name: 'in version 1 by a replaced key that never signed it, with a pin that can’t say which are present',
+        signed: name(1),
+        signer: OSKAR,
+        signature: await inVersionOne('oskar'),
+        by: 'oskarUnversioned',
         expected: 'bad-signature',
     },
 ];

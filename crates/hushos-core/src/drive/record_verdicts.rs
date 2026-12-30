@@ -3,12 +3,12 @@
 
 use crate::account::identity_v3::IdentityLink;
 use crate::drive::row_verdict::{version_two_integrity, RowVerdict};
-use crate::drive::signature_halves::{is_longer, SignatureHalves};
+use crate::drive::signature_halves::{is_longer, word_on, SignatureHalves};
 use crate::groups::group_trust::GroupIntegrity;
 use crate::groups::group_verdicts::{RecordReader, RecordStatement, RecordVerdict, ServedRecord};
 use crate::primitives::signatures::{metadata_integrity, version_integrity, TrustedKeys};
-use crate::trust::only_version2::only_version2_noted;
-use crate::trust::writer_keys::{PersonKeys, SignerPin};
+use crate::trust::only_version2::{only_version2_keys, only_version2_noted};
+use crate::trust::writer_keys::{pairs_of, PersonKeys, SignerPin};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -41,23 +41,25 @@ impl Known {
         people: Vec<DrivePerson>,
         halves: Option<Arc<SignatureHalves>>,
     ) -> Known {
-        let noted = |mut trusted: TrustedKeys, keys: Option<PersonKeys>, pin: Vec<String>| {
-            trusted.only_version2.extend(only_version2_noted(vec![pin]));
-            trusted.only_version2.extend(keys.iter().flat_map(PersonKeys::only_version2));
-            (trusted, keys)
+        let noted = |mut trusted: TrustedKeys, never: Vec<Vec<String>>| {
+            trusted.only_version2.extend(only_version2_noted(never));
+            trusted
         };
         let mut known: HashMap<_, _> = people
             .into_iter()
             .map(|person| {
                 let id = person.user_id.to_lowercase();
                 let served = person.ml_dsa_public_key.as_deref();
-                let keys = PersonKeys::of_pin(&id, &person.pin, served, &person.links);
-                (id, noted(person.keys, keys, person.pin.keys.only_version2))
+                let pairs = pairs_of(&id, &person.pin, served, &person.links);
+                // Of every pair that is told, whether or not the present one is.
+                let never = vec![pairs.only_version2(), person.pin.keys.only_version2.clone()];
+                (id, (noted(person.keys, never), PersonKeys::of_pin(&person.pin, pairs)))
             })
             .collect();
         // Over whatever is said of this account.
         let own = PersonKeys::own(&reader.identities);
-        known.insert(reader.user_id.to_lowercase(), noted(reader.keys, own, vec![]));
+        let never = only_version2_keys(&reader.identities);
+        known.insert(reader.user_id.to_lowercase(), (noted(reader.keys, vec![never]), own));
         Known { people: known, halves }
     }
 
@@ -125,8 +127,8 @@ pub fn drive_record_verdicts(
 ) -> Vec<RecordVerdict> {
     let known = Known::new(reader, people, halves);
     let verdict = |record: &ServedRecord| {
-        let (signer, signature) = (record.signer.as_deref(), record.signature.as_deref());
-        let found = known.verdict(&record.statement, &record.envelope, signer, signature);
+        let [signature, _] = word_on(record, false).signatures();
+        let found = known.verdict(&record.statement, &record.envelope, record.signer.as_deref(), signature);
         RecordVerdict::Signed { verdict: GroupIntegrity { verdict: found.into(), via: None } }
     };
     records.iter().map(verdict).collect()

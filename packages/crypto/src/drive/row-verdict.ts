@@ -4,7 +4,7 @@ import { proofCopy, sameWriter, type BatchProof } from '../primitives/signature-
 import type { Integrity } from '../primitives/signatures';
 import { SIZES } from '../primitives/sizes';
 import { SIGNED_CONTENT_SUITE } from './content-v4';
-import { halfIdOf } from './half-id';
+import { halfIdOf, isHalfOver, isPlace } from './half-id';
 import type { HeldHalves } from './held-halves';
 import { readRecordSignature, rowWriter } from './record-signature';
 import {
@@ -46,17 +46,18 @@ export type ServedHalves = {
 };
 /*
  * Those halves by the signature each goes with: the one place where what is served becomes a proof. One that can't be
- * read is as one that isn't here, for the server garbled it and not the writer.
+ * one by its form is as one that isn't here, for it was garbled on its way and says nothing of the writer.
  */
 export function proofsIn(halves: ServedHalves | null | undefined): ProofOf {
     const proofs = new Map<string, BatchProof>();
-    const signatures = (halves?.batches ?? []).map(({ signature }) => bytesOf(signature));
+    const batches = (halves?.batches ?? []).map((batch) =>
+        isHalfOver(batch) ? { count: batch.count, signature: decode(batch.signature) } : null,
+    );
     for (const { id, batch, index, path } of halves?.records ?? []) {
-        const signature = signatures[batch];
-        // A batch of one record has no path.
-        const steps = path === '' ? new Uint8Array() : bytesOf(path);
-        if (signature && steps)
-            proofs.set(id, { count: halves!.batches[batch]!.count, index, path: steps, signature });
+        const over = batches[batch];
+        if (over && isPlace(over.count, index, path))
+            // A batch of one record has no path.
+            proofs.set(id, { ...over, index, path: path ? decode(path) : new Uint8Array() });
     }
     return (signature) => proofs.get(halfIdOf(signature)) ?? null;
 }
