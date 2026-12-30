@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import Synchronization
 import Testing
 @testable import HushOSKit
 
@@ -101,6 +102,18 @@ import Testing
         try await aMoment()
         #expect(phone.ran.count == 2 && phone.most == 1)
         #expect(phone.slept.isEmpty, "it doesn't wait for its turn")
+    }
+
+    /* The same, and the pass that follows fails. Fails if that one change makes for a third at once: it is to wait as after any other. */
+    @Test func oneChangeIsOnePass() async throws {
+        let phone = Phone(), passes = phone.passes()
+        phone.held = true
+        passes.use(Drive())
+        try await until("a pass") { phone.ran.count == 1 }
+        passes.changed()
+        (phone.held, phone.says) = (false, { throw URLError(.notConnectedToInternet) })
+        try await until("the wait") { !phone.slept.isEmpty }
+        #expect(phone.ran.count == 2 && phone.slept == [.seconds(5)])
     }
 
     /*
@@ -294,23 +307,39 @@ import Testing
         try await until("a fifth") { phone.ran.count == 5 }
     }
 
-    /*
-     * iOS sent what it had, and woke the app. Fails if it is told that the app is through before the next photos are with it: also
-     * where a pass is in the middle of its work, which may have looked before that; or if it waits for a pass that is over.
-     */
-    @Test func iOSWaitsForTheNextWave() async throws {
-        let phone = Phone(), passes = phone.passes(), drive = Drive()
-        phone.away = true
-        nonisolated(unsafe) var steps = 0
-        // Seals, and waits for iOS, one step after the other.
-        phone.during = { turn in
-            var at = 0
+    /* A pass that looks, as often as `may` lets it, and rests after each look until something wakes it. */
+    private final class Looks: Sendable {
+        private let now = Mutex((may: 0, begun: 0, unheld: 0, asleep: false))
+        var may: Int { get { now.withLock { $0.may } } set { now.withLock { $0.may = newValue } } }
+        /* Looks begun, and how many of them ended with nobody holding iOS off. */
+        var begun: Int { now.withLock { $0.begun } }
+        var unheld: Int { now.withLock { $0.unheld } }
+        /* Nothing that wakes it is heard until this is over. */
+        var asleep: Bool { get { now.withLock { $0.asleep } } set { now.withLock { $0.asleep = newValue } } }
+        @MainActor func go(_ phone: Phone, _ turn: BackupTurn) async throws {
             while true {
-                while steps <= at { try await Task.sleep(for: .milliseconds(5)) }
-                at += 1
-                turn.rests(at % 2 == 1)
+                let at = now.withLock { $0.begun += 1; return $0.begun }
+                while may < at { try await Task.sleep(for: .milliseconds(5)) }
+                if phone.away, phone.holding == 0 { now.withLock { $0.unheld += 1 } }
+                try await turn.rest { [self] in
+                    do { try await Task.sleep(for: .seconds(60)) } catch {
+                        while asleep { await Task.detached { try? await Task.sleep(for: .milliseconds(5)) }.value }
+                        throw error
+                    }
+                }
             }
         }
+    }
+
+    /*
+     * iOS sent what it had, and woke the app. Fails if it is told that the app is through before the next photos are with it: also
+     * where a pass is in the middle of its work, which may have looked before that; or if it waits for a pass that is over. And if
+     * what came during that work makes for more than one more look, or costs the pass the time it has: it would never rest.
+     */
+    @Test func iOSWaitsForTheNextWave() async throws {
+        let phone = Phone(), passes = phone.passes(), drive = Drive(), looks = Looks()
+        phone.away = true
+        phone.during = { try await looks.go(phone, $0) }
         var through = 0
         func sent() { Task { await passes.sent({ drive }, within: .seconds(20)); through += 1 } }
         // Started for this alone: the drive is opened, and the pass is new.
@@ -319,28 +348,74 @@ import Testing
         #expect(phone.ran[0].drive === drive)
         try await aMoment()
         #expect(through == 0)
-        steps = 1
+        looks.may = 1
         try await until("sealed") { through == 1 }
         // It waited for iOS: its next look sees all of it.
         sent()
+        try await until("the next look") { looks.begun == 2 }
         try await aMoment()
         #expect(through == 1)
-        steps = 3
-        try await until("the next wave") { through == 2 }
-        steps = 4
-        try await aMoment()
+        // Twice more, in the middle of that look.
+        sent()
         sent()
         try await aMoment()
-        steps = 5
+        let held = phone.holds
+        looks.may = 2
+        try await until("the look after") { looks.begun == 3 }
         try await aMoment()
-        #expect(through == 2, "it may have looked before")
-        steps = 7
-        try await until("the look after") { through == 3 }
-        #expect(phone.ran.count == 1)
+        #expect(through == 1, "it may have looked before")
+        #expect(phone.holds == held)
+        looks.may = 10
+        try await until("the next wave") { through == 4 }
+        try await aMoment()
+        #expect(looks.begun == 3 && looks.unheld == 0 && phone.holding == 0 && phone.ran.count == 1)
         passes.stop()
         phone.during = { _ in }
         sent()
-        try await until("over") { through == 4 }
+        try await until("over") { through == 5 }
+    }
+
+    /*
+     * iOS sent the last it had with nine seconds to go, just as the run lay down until its next look. Fails if it sleeps on: hardly
+     * any time is left by then, nothing is with iOS that would wake the app again, and the next photos wait until it is opened.
+     */
+    @Test func aWakeEndsTheWaitItself() async throws {
+        let phone = Phone(), passes = phone.passes(), looks = Looks()
+        (phone.away, looks.may) = (true, 10)
+        phone.during = { try await looks.go(phone, $0) }
+        passes.use(Drive())
+        try await until("at rest") { !passes.busy && looks.begun == 1 && phone.holding == 0 }
+        phone.left = .seconds(9)
+        let start = ContinuousClock.now
+        await passes.sent({ nil }, within: .seconds(9))
+        #expect(ContinuousClock.now - start < .seconds(5))
+        #expect(looks.begun == 2 && looks.unheld == 0)
+        try await until("given back") { phone.holding == 0 }
+        passes.stop()
+    }
+
+    /*
+     * The app is locked while a run waits: by itself, or in the very moment that something wakes it. Fails if it looks once more, if
+     * iOS goes on being held off for it, or if whoever waits for it to rest is left waiting.
+     */
+    @Test(arguments: [false, true]) func aStopEndsTheWaitForGood(_ woken: Bool) async throws {
+        let phone = Phone(), passes = phone.passes(), looks = Looks()
+        (phone.away, looks.may) = (true, 10)
+        phone.during = { try await looks.go(phone, $0) }
+        passes.use(Drive())
+        try await until("at rest") { !passes.busy && looks.begun == 1 && phone.now == 1 }
+        var through = !woken
+        if woken {
+            looks.asleep = true
+            Task { await passes.sent({ nil }, within: .seconds(60)); through = true }
+            // It took the time, and the run isn't awake yet.
+            try await until("its time") { phone.holds == 2 }
+        }
+        passes.stop()
+        looks.asleep = false
+        try await until("over") { phone.now == 0 && phone.holding == 0 && through }
+        try await aMoment()
+        #expect(looks.begun == 1 && phone.ran.count == 1)
     }
 
     /*
@@ -357,10 +432,7 @@ import Testing
                 worked += 1
                 try await Task.sleep(for: .milliseconds(20))
                 if await phone.away, await phone.holding == 0 { unheld += 1 }
-                turn.rests(true)
-                defer { turn.rests(false) }
-                try await Task.sleep(for: .milliseconds(60))
-                try await turn.goesOn()
+                try await turn.rest { try await Task.sleep(for: .milliseconds(60)) }
             }
         }
         passes.use(Drive())

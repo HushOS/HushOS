@@ -3445,7 +3445,7 @@ describe('the write version (F9)', () => {
             rosters: [],
             mark: null,
         });
-        expect(checked.list?.entries).toEqual([entry]);
+        expect(checked.list?.entries).toEqual([{ ...entry, addedAt: 1 }]);
         expect(checked.mark.seen).toEqual([[3, 1, checked.list!.digest, [digest]]]);
         // Bob's own signing hands back the mark of what he wrote, as Alice's check reads it.
         expect(bobsMark).toEqual(checked.mark);

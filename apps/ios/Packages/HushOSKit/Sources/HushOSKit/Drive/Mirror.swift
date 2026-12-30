@@ -187,6 +187,12 @@ final class Mirror: AccountDatabase {
         }
     }
 
+    /* Every photo of these copies is due for the month's question from now on, whatever was said of it before. */
+    func photosDue(_ copies: Set<PhotoCopy>, gate: FamilyCopyGate) throws {
+        if copies.isEmpty { return }
+        try keepingPhotos(gate) { copies.allSatisfy { run("UPDATE photos_sent SET asked_at = 0 WHERE node_id = ? AND version_id = ?", bind: [$0.id, $0.versionId]) } }
+    }
+
     /* Asked about, and not decided: it stays due, and the others go first. */
     func photoUndecided(_ photo: PhotoRef, at place: PhotoTarget, _ at: Date, gate: FamilyCopyGate) throws {
         try keepingPhotos(gate) { run("UPDATE photos_sent SET tried_at = ? WHERE \(Self.onePhoto)", bind: [Int(at.timeIntervalSince1970)] + Self.one(photo, place)) }

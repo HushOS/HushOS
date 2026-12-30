@@ -5853,6 +5853,7 @@ pub(crate) mod tests {
             digest: crate::primitives::bytes::encode(&[7u8; 32]),
             node_id: node(FILE),
             grantee: "c1c1c1c1-0000-4000-8000-000000000009".into(),
+            added_at: 0,
         };
         let me = f.people[0].keys.clone();
         let one = ledger
@@ -5907,6 +5908,7 @@ pub(crate) mod tests {
             digest: crate::primitives::bytes::encode(&[7u8; 32]),
             node_id: node(FILE),
             grantee: "c1c1c1c1-0000-4000-8000-000000000009".into(),
+            added_at: 0,
         };
         let one = ledger
             .family_shares_sign(AREA.into(), None, None, vec![], vec![entry.clone()], me.clone(), None)

@@ -2026,6 +2026,32 @@ extension OnFakeDrive {
         #expect(here.system.sent == 1)
     }
 
+    /*
+     * All of a photo is sent, and iOS closes the app before it becomes a file. Somebody is let into the folder while it is closed.
+     * Fails if the next start makes the file without asking: they would see a photo that the person never agreed to show them.
+     * And if the yes costs its bytes again.
+     */
+    @Test func aShareWhileTheAppIsClosedIsAskedAboutFirst() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "a photo", 1)
+        await #expect(throws: CancellationError.self) {
+            try await here.run(rest: {
+                try await here.system.goesOn()
+                throw CancellationError()
+            })
+        }
+        #expect(here.system.sent == 1 && here.routes.held.count == 1)
+        here.share()
+        try await here.launch()
+        guard case .asks(let question?) = try await here.run().ends else { Issue.record("nobody is asked"); return }
+        #expect(try await here.there().isEmpty)
+        #expect(try await here.vault.answerBackup(question) == .saved)
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        #expect(try await here.there() == ["1"])
+        #expect(here.system.sent == 1)
+    }
+
     /* iOS closes the app while it sends. Fails if the next run doesn't take what was sent meanwhile, or sends any of it twice. */
     @Test func whatIOSSendsWhileTheAppIsClosedIsFinishedByTheNextRun() async throws {
         let here = try await Here()
@@ -2991,6 +3017,19 @@ extension OnFakeDrive {
         #expect(there.count == 121 && (there.firstIndex(of: "new") ?? 121) < 100)
     }
 
+    /* iOS sends what it has while a run waits for it, and wakes the app. Fails if the run sleeps on until its own next look: the time iOS gives may be over by then. */
+    @Test func whatWakesTheAppEndsTheRunsOwnWait() async throws {
+        let here = try await Here(), turn = BackupTurn(), start = ContinuousClock.now
+        defer { here.done() }
+        for day in 1 ... 3 { here.gallery.take("\(day)", "photo \(day)", day) }
+        let ran = try await here.made(rest: {
+            try await here.system.goesOn()
+            _ = turn.wakes()
+            try await Task.sleep(for: .seconds(60))
+        }).run({ here.gallery.listed() }, turn: turn)
+        #expect(ran?.standing(.inHushOS).count == 3 && ContinuousClock.now - start < .seconds(40))
+    }
+
     /*
      * iOS stopped the app as a run waited, and wakes it once its lock's time is over; or it is locked, or not served any more, as
      * photos are read. Fails if anything more is read, sealed or made a file, or if what iOS has is taken from it.
@@ -3064,7 +3103,7 @@ extension OnFakeDrive {
 
     /*
      * It is locked, or stopped, just as it asks something, whatever that is, in one run after another. Fails if anything more is
-     * asked: of the server, the feed or the store, by the run or by whoever works for it. And if the next run leaves any of it.
+     * asked: of the server, the account, the feed or the store, by the run or by whoever works for it. And if the next run leaves any of it.
      */
     @Test(arguments: [true, false]) func nobodyIsAskedAnyMore(locked how: Bool) async throws {
         var kinds: Set<String> = [], at = 0, whole = false
@@ -3087,13 +3126,12 @@ extension OnFakeDrive {
             here.gallery.take("there", "photo there", 3)
             here.gallery.take("live", "a live photo", 4)
             here.gallery.videos["live"] = try Self.video("live")
-            PhotoFinderTests.Store.heard = { request in
-                let count = asked.withLock { asked in
-                    asked.append("\(request.httpMethod ?? "") \(request.url?.path ?? "")")
-                    return asked.count
-                }
+            @Sendable func hears(_ it: String) {
+                let count = asked.withLock { $0.append(it); return $0.count }
                 if count == end { if how { locked.withLock { $0 = true } } else { run.withLock { $0?.cancel() } } }
             }
+            PhotoFinderTests.Store.heard = { hears("\($0.httpMethod ?? "") \($0.url?.path ?? "")") }
+            here.account.contacts.meanwhile = { hears($0) }
             let turn = BackupTurn { if locked.withLock({ $0 }) { throw SessionOver(locked: true) } }
             run.withLock { $0 = Task { try await here.made().run({ here.gallery.listed() }, turn: turn) } }
             let ran = await run.withLock { $0 }!.result, all = asked.withLock { $0 }
@@ -3101,14 +3139,14 @@ extension OnFakeDrive {
             whole = all.count < at
             if whole { #expect(try ran.get()?.standing(.inHushOS).count == 2) }
             kinds.formUnion(all.compactMap { $0.split(separator: "/").last.map(String.init) })
-            PhotoFinderTests.Store.heard = { _ in }
+            (PhotoFinderTests.Store.heard, here.account.contacts.meanwhile) = ({ _ in }, nil)
             locked.withLock { $0 = false }
             #expect(try await here.run().standing(.inHushOS).count == 2, "\(at)")
             #expect(try here.rows().isEmpty)
             // Only an upload whose answer was cut off is held where nobody knows of it.
             if how { #expect(here.routes.held.isEmpty, "\(at)") }
         }
-        #expect(whole && kinds.isSuperset(of: ["abort", "backup", "begin-batch", "complete-batch", "check", "url"]), "\(kinds)")
+        #expect(whole && kinds.isSuperset(of: ["abort", "settings", "backup", "begin-batch", "complete-batch", "check", "url"]), "\(kinds)")
     }
 
     /* Each video of two Live Photos is refused as they are begun, and the app is stopped as the first picture is let go of. Fails if the other holds room that nobody knows of. */
@@ -3285,6 +3323,22 @@ extension OnFakeDrive {
     }
 
     // MARK: Large videos, a wave of parts at a time, straight from the phone's library
+
+    /* The app is locked as the first part of a wave is sealed. Fails if the next is read all the same: behind the lock nothing of a photo comes into memory. */
+    @Test func noPartIsReadBehindTheLock() async throws {
+        let gallery = Gallery(), locked = Mutex(false), given = Mutex<[Int]>([])
+        gallery.take("1", Self.film(3), 1)
+        let turn = BackupTurn { if locked.withLock({ $0 }) { throw SessionOver(locked: true) } }
+        await #expect(throws: SessionOver.self) {
+            try await BackupTurn.$current.withValue(turn) {
+                try await PhotoParts.read(PhotoRef(id: "1"), of: gallery, 0 ..< 3, size: UInt64((65 << 20) + 5)) { part, _ in
+                    given.withLock { $0.append(part) }
+                    locked.withLock { $0 = true }
+                }
+            }
+        }
+        #expect(given.withLock { $0 } == [0])
+    }
 
     /* 65 MB and a little, no two parts alike. */
     private static func film(_ seed: UInt8) -> Data {
