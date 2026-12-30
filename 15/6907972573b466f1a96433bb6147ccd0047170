@@ -1,0 +1,21 @@
+crates/hushos-core/Cargo.toml
+  s_4677cab5ae2f49::t_f6ae1392700f96 30-31
+crates/hushos-core/src/drive/backup_large.rs
+  s_4677cab5ae2f49::t_e250169c6cdfda 17,189
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "156907972573b466f1a96433bb6147ccd0047170",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
