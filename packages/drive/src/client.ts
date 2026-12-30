@@ -107,6 +107,7 @@ import {
 import { createReplacedPass, passesByItself } from './replaced';
 import { rotationParts } from './rotation-parts';
 import { checkedAsShown, fromRowNow } from './row-now';
+import { notCancelled, onceRoom, type RoomWait } from './making-room';
 import { holdFolder, takeFolders } from './walk-holds';
 import { createWalkPages, updateFinishes, type UnopenedItem } from './walk-pages';
 import {
@@ -1305,6 +1306,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     let session = 0;
     /* The same for what a person began with several clients (act-wait.ts). */
     let sitting = {};
+    /* Aborted as it closes: what a copy waits by (making-room.ts). */
+    let closed = new AbortController();
     /* Throws once the client was closed since: nothing more is sent for whoever asked then. */
     const whileOpen = () => {
         const startedIn = session;
@@ -4969,6 +4972,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         destination: DriveNode,
         name: string,
         wait: ActWait = newWait(),
+        /* Whoever waits where the drive has no room yet (making-room.ts); without, that is an error like others. */
+        room?: RoomWait,
     ) {
         const startedIn = session;
         const ws = destination.workspaceId;
@@ -5041,7 +5046,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 return holdFolder(worker, ws, destination, () => sealFrom(row, checked));
             },
         );
-        const result = await api.copy(ws, node.id, {
+        if (session !== startedIn) throw new Error('Unlock your account first.');
+        const { signal } = closed;
+        const copy: DriveApi['copy'] = (...it) => onceRoom(room, signal, () => api.copy(...it));
+        const result = await copy(ws, node.id, {
             sourceVersionId: version.id,
             node: {
                 id,
@@ -5143,12 +5151,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         onProgress?: (done: number) => void,
         /* Checked with others of the same act. */
         checked?: CheckedAhead,
+        room?: RoomWait,
     ) {
         let done = 0;
         const tick = () => onProgress?.(++done);
         const ahead = checked ?? (await checkAhead([node]));
         if (node.kind === 'file') {
-            await copyFile(node, destination, name, ahead.wait);
+            await copyFile(node, destination, name, ahead.wait, room);
             tick();
             return done;
         }
@@ -5175,10 +5184,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         while (stack.length) {
             const { source, target } = stack.pop()!;
             for (const child of await ahead.children(source)) {
+                notCancelled(room);
                 if (child.kind === 'folder')
                     stack.push(await copyFolder(child, target, child.name));
                 else if (child.currentVersion) {
-                    const copy = await copyFile(child, target, child.name, ahead.wait);
+                    const copy = await copyFile(child, target, child.name, ahead.wait, room);
                     // The album is whole without it: the newest is on its front.
                     if (child.id === chosenCover(source))
                         await chooseCover(target, copy.id, { unlessChosen: true }).catch(
@@ -8550,6 +8560,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         session++;
         sitting = {};
         gathered.clear();
+        closed.abort();
+        closed = new AbortController();
         rekeyedHere.clear();
         openedNodes.clear();
         newestEpoch.clear();
