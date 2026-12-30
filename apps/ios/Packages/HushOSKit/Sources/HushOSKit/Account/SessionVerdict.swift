@@ -32,6 +32,9 @@ public enum SessionVerdicts {
         ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasPrefix(session.tag + ".") }.map { String($0.dropFirst(session.tag.count + 1)) }
     }
 
+    /* There, and not to be read: whether a session is out can't be told. Without the folder nothing was heard. */
+    static var isUnreadable: Bool { FileManager.default.fileExists(atPath: folder.path) && (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == nil }
+
     /* The session route's answer. */
     public static func record(_ verdict: SessionVerdict, _ session: SharedKeychain.Session) { note(verdict.rawValue, session) }
 

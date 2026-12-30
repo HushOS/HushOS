@@ -105,8 +105,8 @@ final class StandingNoes: @unchecked Sendable {
 }
 
 extension DriveAPI {
-    /* What HushOS last refused for all files of `whose`, where that still stands, a session that is over or suspended included. */
+    /* What HushOS last refused for all files of `whose`, where that still stands, a session that is over or suspended, or may be, included. */
     func standingNo(for whose: Set<StandingNoes.Whose>) -> DriveAPIError? {
-        SessionVerdicts.isOut(session) ? .notAuthenticated(session: session.tag) : standing.no(for: whose)
+        SessionVerdicts.isOut(session) || SessionVerdicts.isUnreadable ? .notAuthenticated(session: session.tag) : standing.no(for: whose)
     }
 }

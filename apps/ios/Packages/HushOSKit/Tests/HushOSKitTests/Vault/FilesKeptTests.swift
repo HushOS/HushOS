@@ -876,6 +876,27 @@ extension OnFakeDrive {
     }
 
     /*
+     * What was heard of sessions is on the disk and can't be read, and there is no network. Fails if the copy opens, for a 401 may be
+     * among it, or if it stays shut once it can be read, or where nothing was heard yet.
+     */
+    @Test(arguments: Drive.allCases) func verdictsThatCannotBeReadKeepTheCopyShut(drive: Drive) async throws {
+        try await on(drive) { world in
+            let sessions = world.base.appendingPathComponent("sessions")
+            try await SessionVerdicts.$home.withValue(sessions) {
+                world.offline()
+                #expect(try await world.opens())
+                func may(_ permissions: Int) throws { try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: sessions.path) }
+                try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+                try may(0o300)
+                defer { try? may(0o700) }
+                await #expect { try await world.open() } throws: { if case DriveAPIError.notAuthenticated = $0 { true } else { false } }
+                try may(0o700)
+                #expect(try await world.opens())
+            }
+        }
+    }
+
+    /*
      * Another device replaces the file, moves it or trashes it after Files found it and before its address is asked for. The server gives
      * the address all the same, with the file as it is by then. Fails if the version found is opened as the file, there or from the copy.
      */
