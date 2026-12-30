@@ -207,6 +207,17 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 - In My files, ending is `endMine`; a share made again since is `SharedAgain`.
 - Tests: `FamilySharingTest` (setting, managers' list and End, record and list, re-keys, the recipient's check), `FamilySharesListTest`.
 
+## The stand-in
+
+The rules are in `docs/families-clients.md`, "The stand-in".
+
+- `data/families/Here.kt` (`Here`, `HereFamilies`) holds one act at a time and says "I'm here". `data/families/NewestList.kt` holds the newest list, in the session's `FamilySessionState`, which all its vaults share: the app's, a transfer job's and the Files app's.
+- The acts all go through `DriveViewModel.personCame`: `MainActivity.onStart` when `Foreground.entered` says that the app was away (a rotation isn't), `unlock`, a sign-in by hand (`cameIn`), a tapped notice. The Files app's and the share sheet's unlocks don't come there.
+- Its clock is `elapsedRealtime`: `System.nanoTime` stands still while the phone sleeps, and an act would hold for longer than its ten minutes.
+- `FamiliesModel.readTakeoverAgain` reads the list and the family again after a stop or news. `stopKeys` is the menu's answer to who can stop one, asked only while the list names a take-over.
+- A notice about a stand-in is posted with a tag (`PushNotice.about`), so the next one about the family replaces it.
+- Known limit: on a phone without a screen lock, the screen coming on over HushOS counts as a person.
+
 ## Leaving a family
 
 [The rules](../../../docs/families-clients.md#leaving) are shared. Here:
