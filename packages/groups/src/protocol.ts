@@ -182,12 +182,17 @@ export function checkGroupName(name: string): string | null {
  * The family-write protocol (docs/optional-verification.md 7.3): the rules a
  * client follows when it changes a family, as a number it sends on every
  * request in GROUP_WRITE_HEADER. The routes that let people in, change roles
- * or seal family keys refuse a web client below the server's own number with
+ * or seal family keys refuse a web client below GROUP_WRITE_CHANGES with
  * 426, so a tab still running code from before a change to those rules (a
  * newcomer let in over words, no manager rule) can't change a family, however
  * the deploy was versioned; every other route serves it. A web client that
- * sends none is from before the number existed: 1. Bumped only when the rules
- * change, so open tabs are refused family changes only then.
+ * sends none is from before the number existed: 1.
+ *
+ * Two numbers, which move apart. GROUP_WRITE_PROTOCOL is what a client sends: it
+ * goes up with everything the server must know a tab can do. GROUP_WRITE_CHANGES
+ * is the lowest that may change a family: it goes up only when an older tab would
+ * change one wrongly, since every tab open at the deploy is then refused until it
+ * is reloaded. Raising the first is no reason to raise the second.
  *
  * 2: newcomers let in over a first-seen pin, the manager rule, Continue.
  * 3: admissions apply the roles of the inviter's signed invitation statement
@@ -197,16 +202,21 @@ export function checkGroupName(name: string): string | null {
  * 4: member lists may name a stand-in, and a take-over is read
  *    (docs/groups-design.md 3.7). A tab from before would leave the name in
  *    when it removes that person, and can't read the list a take-over made.
+ * 5: says "I'm here" while a stand-in takes over (GROUP_WRITE_HERE). It changes
+ *    a family as 4 does, so 4 stays the lowest that may.
  */
 export const GROUP_WRITE_HEADER = 'HushOS-Group-Write';
-export const GROUP_WRITE_PROTOCOL = 4;
+/* What the web app of this version sends: what it can do, so never a number without what that names. */
+export const GROUP_WRITE_PROTOCOL = 5;
+/* The lowest number a web tab may change a family with. */
+export const GROUP_WRITE_CHANGES = 4;
 /* From here on a client applies the roles of a signed invitation: `admit` asks it of phones too. */
 export const GROUP_WRITE_INVITED_ROLES = 3;
 /* From here on a client reads a take-over: a web tab below it isn't served a list that holds one. */
 export const GROUP_WRITE_TAKEOVER = 4;
 /*
  * From here on a client says "I'm here" while a stand-in takes over (docs/groups-design.md 3.7). A web tab
- * below it can't, so its requests count as that by themselves (tooOldToSayHere). It is one more
- * than any tab sends today: GROUP_WRITE_PROTOCOL goes to 5 together with that call.
+ * below it can't, so its requests count as that by themselves (tooOldToSayHere). Judged by the number the
+ * tab sent, never by what this server's own version sends or asks for.
  */
 export const GROUP_WRITE_HERE = 5;

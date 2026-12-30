@@ -10,7 +10,7 @@
     "scripts": {
         "typecheck": "tsc --noEmit",
         "test": "vitest run",
-        "dev": "bun --watch src/worker.ts",
+        "dev": "NODE_ENV=development bun --watch src/worker.ts",
         "start": "bun src/worker.ts",
         "build": "NODE_ENV=production bun build src/worker.ts --target=bun --outdir dist --sourcemap=none"
     },

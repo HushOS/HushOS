@@ -148,7 +148,8 @@ export const KEPT = {
     // deleted once by the sign-in page that follows. It holds only that it happened.
     // TanStack Router's scroll positions for this tab (`tsr-scroll-restoration-v1_3`): element
     // selectors and offsets under random keys, nothing of the account.
-    session: ['hushos-device-removed', 'tsr-scroll-restoration-v1_3'],
+    // That the page is about to reload itself (own-reload.ts): the next load takes it away.
+    session: ['hushos-device-removed', 'tsr-scroll-restoration-v1_3', 'hushos.own-reload'],
 } as const;
 
 /*
@@ -183,6 +184,7 @@ export const STORAGE_OWNERS: Record<
     'apps/web/src/lib/platform/theme.ts': {
         cookies: ['hushos-theme', 'hushos-contrast', 'sidebar_state'],
     },
+    'apps/web/src/lib/platform/own-reload.ts': { session: ['hushos.own-reload'] },
     'apps/web/src/lib/platform/sounds.ts': { local: ['hushos-sounds'] },
     'apps/web/src/lib/auth/return-to.ts': { local: ['hushos.return'] },
     'apps/web/src/lib/drive/add-page/sender-name.ts': { local: ['hushos.sender-name'] },

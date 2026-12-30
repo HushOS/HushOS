@@ -17,7 +17,12 @@ import {
     toldSoFar,
     useWord,
 } from '@/lib/families/families-keys';
-import { canManage, familiesQueryOptions, familyKeys } from '@/lib/families/families-shell';
+import {
+    canManage,
+    familiesQueryOptions,
+    familyKeys,
+    firstName,
+} from '@/lib/families/families-shell';
 import { groupsApi, type GroupDetail, type GroupSummary } from '@/lib/groups/api';
 import { groupContext } from '@/lib/groups/client';
 import type { GroupContext, GroupNotice } from '@/lib/groups/context';
@@ -60,6 +65,7 @@ export {
     familiesQueryOptions,
     familyKeys,
     familyQueryOptions,
+    firstName,
     pendingQueryOptions,
     rolesLine,
     useGroupsEnabled,
@@ -104,8 +110,6 @@ export type FamilyDetail = GroupDetail;
 export type FamilyMember = GroupDetail['members'][number];
 export type PendingPerson = Awaited<ReturnType<typeof groupsApi.pending>>['pending'][number];
 export type Invitation = Awaited<ReturnType<typeof groupsApi.invitations>>['invitations'][number];
-
-export const firstName = (name: string) => name.trim().split(/\s+/)[0] || name;
 
 export function useUnlocked(userId: string) {
     return useAuthView((state) => state.unlockedUserId === userId);

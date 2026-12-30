@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, isNotNull, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import { db } from './client';
+import { LIVE_STATUSES } from './plan-status';
 import { memberUsage, poolUsage, pooledFamilyOf, takePoolLock } from './pool';
 
 export { wholeGibUp } from './pool';
@@ -21,8 +22,6 @@ import {
     storageEntitlements,
 } from './schema';
 
-// past_due keeps its allowance through the retry window; the entitlement's own expiry bounds it.
-const LIVE_STATUSES = new Set(['active', 'trialing', 'past_due']);
 /*
  * Polar still holds the plan, but it gives nothing: its retries ran out, its first payment
  * never went through, or it is paused. Named, so a status Polar adds later is never revoked.
@@ -1855,12 +1854,21 @@ export async function applyGroupState(input: {
         // Under the pool lock, as every upload's check takes it, even for a group whose first
         // plan this is (no row to lock yet).
         await takePoolLock(tx, input.groupId);
+        // Until when it gave something: now, or as its time ran out if that was before. Not `served_until`,
+        // which is about refunds: a plan that is `past_due` gives storage and never moves that. One
+        // whose time was over as it was written here gave nothing.
+        const was = groupStorage.expiresAt;
         await tx
             .insert(groupStorage)
             .values({ groupId: input.groupId, ...pool })
             .onConflictDoUpdate({
                 target: groupStorage.groupId,
-                set: { ...pool, updatedAt: now },
+                set: {
+                    ...pool,
+                    gaveUntil: sql`case when ${was} is null or ${was} <= ${groupStorage.updatedAt} then ${groupStorage.gaveUntil}
+                        else greatest(${groupStorage.gaveUntil}, least(${was}, clock_timestamp())) end`,
+                    updatedAt: now,
+                },
             });
         return { outcome: 'applied', ...cured };
     });
@@ -2457,6 +2465,10 @@ export async function listKeptPayments(userId: string) {
         .select({
             orderId: personalPlanRefunds.orderId,
             subscriptionId: personalPlanRefunds.subscriptionId,
+            // When it was paid; where no delivery said, when it was heard of.
+            paidAt: sql`coalesce(${personalPlanRefunds.orderPaidAt}, ${personalPlanRefunds.createdAt})`.mapWith(
+                personalPlanRefunds.createdAt,
+            ),
         })
         .from(personalPlanRefunds)
         .innerJoin(
@@ -2561,6 +2573,7 @@ export async function notePaidOnLapsed(
         subscriptionId: string;
         refundKey: string;
         currency: string;
+        orderPaidAt?: Date | null;
     },
     options: { unwanted?: boolean } = {},
 ): Promise<'noted' | 'worked' | 'paid-before' | 'none'> {
@@ -2569,7 +2582,7 @@ export async function notePaidOnLapsed(
 
 async function notePaidOnLapsedIn(
     tx: Tx,
-    input: { orderId: string; subscriptionId: string; refundKey: string; currency: string },
+    input: Parameters<typeof notePaidOnLapsed>[0],
     options: { unwanted?: boolean } = {},
 ): Promise<'noted' | 'worked' | 'paid-before' | 'none'> {
     const [ending] = await tx
@@ -2582,6 +2595,12 @@ async function notePaidOnLapsedIn(
         .select()
         .from(personalPlanRefunds)
         .where(eq(personalPlanRefunds.orderId, input.orderId));
+    // A delivery made again may say when it was paid where the first one didn't.
+    if (row && !row.orderPaidAt && input.orderPaidAt)
+        await tx
+            .update(personalPlanRefunds)
+            .set({ orderPaidAt: input.orderPaidAt })
+            .where(eq(personalPlanRefunds.orderId, input.orderId));
     const reclaim =
         options.unwanted &&
         row?.status === 'none' &&

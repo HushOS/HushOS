@@ -21,6 +21,7 @@ export const queues = {
     driveReplicateLarge: 'drive.replicate-large',
     drivePurge: 'drive.purge',
     driveMakeRoom: 'drive.make-room',
+    driveVersionNotices: 'drive.version-notices',
     driveAuditUsage: 'drive.audit-usage',
     driveAuditObjects: 'drive.audit-objects',
     driveAuditReplica: 'drive.audit-replica',
@@ -59,6 +60,7 @@ export type JobPayloads = {
     [queues.driveReplicateLarge]: Record<string, never>;
     [queues.drivePurge]: Record<string, never>;
     [queues.driveMakeRoom]: Record<string, never>;
+    [queues.driveVersionNotices]: Record<string, never>;
     [queues.driveAuditUsage]: Record<string, never>;
     [queues.driveAuditObjects]: Record<string, never>;
     [queues.driveAuditReplica]: Record<string, never>;
@@ -238,6 +240,7 @@ export async function ensureQueues(boss: PgBoss) {
         queues.driveDeleteObjects,
         queues.drivePurge,
         queues.driveMakeRoom,
+        queues.driveVersionNotices,
         queues.driveAuditUsage,
         queues.driveAuditObjects,
         queues.driveAuditReplica,

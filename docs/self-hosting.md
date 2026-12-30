@@ -116,6 +116,7 @@ The worker runs background jobs with [pg-boss](https://pgboss.io). pg-boss keeps
 | Deletion outbox        | Every five minutes                             | Drains the object deletion outbox                                                                                                                                                                                                                            |
 | Replication            | Every five minutes; large objects every minute | Copies every completed object to the replica bucket, when one is configured. See the notes below                                                                                                                                                             |
 | Purge                  | Every fifteen minutes                          | Purges trash and superseded versions past 30 days, and deletes tombstones past 90 days. See the notes below                                                                                                                                                  |
+| Older versions mail    | Every fifteen minutes                          | Emails whoever has older versions that go because their plan ended, 30 days before. Only with billing on. See [Keeping more earlier versions](#keeping-more-earlier-versions)                                                                                |
 | Dissolved families     | Hourly                                         | Deletes the records of a family dissolved more than 30 days ago, once Purge has deleted its folders. See the notes below                                                                                                                                     |
 | Dissolved family mail  | Every minute                                   | Emails a dissolved family's last member, and whoever was still joining it, each once. Only with families on. See [Dissolved families](#dissolved-families)                                                                                                   |
 | Accounting audit       | Nightly                                        | Logs any drift between `used_bytes` and the objects                                                                                                                                                                                                          |
@@ -150,6 +151,10 @@ What the worker needs:
 - **For two-step sign-in:** the same `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` (or their `_FILE` forms) as the web service, and `OPAQUE_SERVER_SETUP` when you keep the setup in the environment. The worker re-seals authenticator secrets after a key rotation. See [Two-step sign-in](#two-step-sign-in).
 - **With families on, for email and for pushes to browsers:** `APP_ORIGIN` and the same `EMAIL_*` settings as the web service, plus the `SMTP_*`, `RESEND_API_KEY` or `AWS_*` ones its adapter uses.
 
+- **With billing on, for email:** `APP_ORIGIN` and the same `EMAIL_*` settings, as for families.
+
+What the worker emails with billing on: whoever has older versions of files that go because their plan ended. In a family, every manager.
+
 What the worker emails, with families on:
 
 - a dissolved family's last member, and whoever was still joining it;
@@ -162,7 +167,9 @@ Without the email settings:
 - The plan is still set to end.
 - The worker logs `Plan ending email not sent` or `Family dissolved emails not sent` each time it tries.
 - The dissolved family emails wait a week for settings that work, then are left unsent.
+- No older version is deleted because a plan ended, however long that takes. The worker logs `Emails about older versions not sent` once a day while somebody is to be told.
 - No stand-in can take a family over: the people who manage it have to be told by email first. The same holds while your email provider takes no email at all. One address that refuses email doesn't matter. Once a day the worker logs `Mails about a family’s take-over are not going out`, with how many families wait. The same line comes when the settings are there and an email hasn't got through for a day.
+- With `EMAIL_ADAPTER=log` the last two are the same: a log tells nobody. See [the `log` adapter](#the-log-adapter).
 
 `compose.yaml` passes them to both services.
 
@@ -518,7 +525,8 @@ Unset, `OPAQUE_SERVER_SETUP` is made on first start and kept in the database (`s
 
 - `EMAIL_ADAPTER=log` writes each message to the web service's log instead of sending it.
 - It is the template's default, for a first run. Never use it for an instance other people use.
-- The code and the link of a sign-up are both in it. Anyone who can read that log can finish another person's sign-up, so a production instance using it warns at start.
+- The code and the link of a sign-up are both in it. Anyone who can read that log can finish another person's sign-up, so an instance using it warns at start.
+- The worker doesn't take what it logs for sent where somebody has to be told first: older versions stay after a plan ended, and no stand-in takes a family over. Only with `NODE_ENV` set to `development` or `test` does it. `bun run dev` sets that; the images set `production`, and `bun run worker` nothing.
 
 ### Mail in development and production
 
@@ -833,13 +841,15 @@ A creator whose HushOS account is linked sees their code and earnings on their o
 
 - The operator links the account by email.
 - An email with no account yet is kept, and linked once an account signs up with it.
+- An order whose customer signed up through nobody is matched by its discount. HushOS keeps the id of every discount an affiliate has had (`affiliate_past_discounts` holds the earlier ones), so renewals go on earning after they get another.
 - Without billing, affiliates can still be enrolled and attributed, but no discount exists to apply.
 
 If an affiliate is removed while one of their orders is being paid, that order's commission can't be recorded:
 
 - The web server logs an error, `Commission not recorded: its affiliate was removed while the order was paid`.
-- The log names the order, discount, affiliate, code, amount and currency, under `billing` in its console output (JSON in production).
-- Pay that commission by hand.
+- The log names the order, discount, affiliate, code and currency, under `billing` in its console output (JSON in production).
+- `owed` lists each affiliate the order owes something, with the amount: the removed one, and any above them, by their commission when it was paid. It is empty if the order was paid after the removal.
+- Pay those by hand. HushOS keeps the order as settled this way and records no commission for it later.
 
 ### Codes made at Polar
 
@@ -1826,6 +1836,8 @@ A file has one earlier version, for 30 days. With `DRIVE_KEEP_VERSIONS_ENABLED=t
 - **How long the monthly ones stay** is chosen for each drive: 30 days, a year or ten. In a family any manager chooses for all of its folders. No screen offers it yet.
 - **`A drive’s storage was counted wrongly and is set right.`** in a log is an error in HushOS, not in your setup. No version was deleted by the wrong number. Please report it.
 - **What there is at most:** 1,000 earlier versions of a file. On a server with billing, 30 days is all without a plan, and with one a file's earlier versions take a tenth of the drive's space or 50 GB, whichever is less. A server without billing goes by the rules of a plan: a year, a tenth and 50 GB. The newest earlier version always stays, and so do those that are protected, such as one that somebody else saved over, for 30 days.
+- **When a plan ends** (servers with billing), nothing is deleted for it until the worker has emailed the person, or every manager of the family, and 30 days have gone by. So the worker needs [its email settings](#settings). The job is `drive.version-notices`, every fifteen minutes. An address that takes no mail counts as told after a week, but only if others got theirs between its failures. Where few of these are sent that can take very long, and nothing is deleted until then.
+- **A failed card** is waited for: nobody is told and nothing is deleted while Polar has the subscription as `past_due`. Once it is `unpaid`, or while it is `paused`, it gives nothing, so it counts as ended.
 - **An app that doesn't say which key a new version is under** is refused (426, "Update HushOS to save this."). Every app from 2.0.0 on says so.
 - **If it is turned off again,** files that kept more versions go on doing so. Every other file has one earlier version again.
 - **If you go back to an earlier release anyway,** the database doesn't let it delete the versions such a file has kept. Until you go forward again nobody can save over the file or delete it for good there, and that release's clean-up of old versions and of the Trash fails (500, and errors in the worker's log). Nothing is lost.
@@ -1999,7 +2011,7 @@ A deployment that turns it off keeps existing family data, but does not stop ser
 Servers that run families refuse family changes from web tabs that follow older family-write rules. They answer 426 and "Update HushOS to do this. Reload the page to get the latest version."
 
 - A tab opened before an upgrade that changed those rules keeps opening files and sharing until it reloads. It can't let anyone in or change roles (docs/optional-verification.md 7.3).
-- The web sends the rules it follows as a number in the `HushOS-Group-Write` header. It is bumped only when they change (`GROUP_WRITE_PROTOCOL` in `packages/groups/src/protocol.ts`).
+- The web sends the rules it follows as a number in the `HushOS-Group-Write` header. The lowest one served goes up only when an older tab would change a family wrongly (`GROUP_WRITE_CHANGES` in `packages/groups/src/protocol.ts`).
 - So an upgrade that leaves them alone refuses no open tab, whatever the release version says.
 - A tab that sends no number counts as old. Phones aren't asked for it.
 - Once a stand-in has taken over a family, a tab from before 2.0.0 isn't sent its member lists either, since it can't read them. It gets the same answer. Phones that old are held back by `DRIVE_CLIENT_MINIMUMS`.
@@ -2262,6 +2274,14 @@ From a deployment that still runs a separate API service:
 - `--remove-orphans` removes the old service container while preserving database volumes.
 - Remove unused `WEB_ORIGIN`, `VITE_API_URL`, and `API_INTERNAL_URL` settings.
 - Deploy matching versions of the web, worker, and migration images.
+
+### Commissions while upgrading
+
+From a version older than 2.0.0, with billing on and affiliates enrolled:
+
+- Between the database migration and the start of the new web container, the old one can't record a commission. It answers Polar's `order.paid` webhook with an error.
+- Polar delivers that webhook again, and the new container records it. Start the new web container soon after the migration.
+- Going back to an older version afterwards leaves commissions unrecorded until you upgrade again.
 
 ### Families on by default
 
@@ -2763,6 +2783,12 @@ To roll back to the previous release:
 - Rewrites the `workspace_storage` rows of people who left a family through a container of the previous release while [the last migration](#earlier-versions-make-room-20261229120624_versions_space) was rolled out, if there are any.
 - `groups` and `drive_version_settings` are locked, reads included, and writes of `workspace_storage` wait, until the migration commits: milliseconds. It takes the three locks together or not at all and tries again for 30 seconds. Where something still reads or writes `groups`, requests that need that table wait behind each try, up to five seconds. Not had in time, the migration fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+
+#### The email before older versions go (`20261230005249_versions_notices`)
+
+- Adds the table `drive_version_notices`, who is owed an email about a plan that ended, the column `told_at` to `drive_version_settings`, and `gave_until` to `group_storage`: until when a family's plan is known to have given storage. It is empty until billing writes the family's storage next. No row is rewritten.
+- Both are locked together, reads included, for milliseconds. The migration tries for that for 30 seconds, and requests that need `group_storage` wait behind each try, up to five seconds. Not had by then, it fails with nothing applied. Run it again.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema. That release knows of no email, so with `DRIVE_KEEP_VERSIONS_ENABLED` on it deletes older versions 30 days after a plan ended, told or not.
 
 #### Links for adding files end once (`20261229040710_add_links_pin`)
 
