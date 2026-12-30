@@ -56,12 +56,13 @@ import { formatWhen } from '@/lib/drive/drive';
 import { affiliatesQueryOptions, describeCommission, describeDiscount } from '@/lib/billing/growth';
 import { growthApi } from '@/lib/billing/growth-api';
 import { useDebouncedValue } from '@/lib/platform/use-debounced-value';
-import { money } from '@/routes/_authenticated/app/_drive/referrals';
+import { money, NOTHING, readyAmounts, waitingAmounts } from '@/lib/billing/earnings';
 
 /*
  * The operator's affiliates: creators with a code, a page, a discount and a
  * commission. Enrolling one registers the discount with the payment provider;
- * earnings accrue per paid order and are marked paid here once settled.
+ * earnings accrue per paid order, are ready 30 days after it was paid, and are marked paid here
+ * once settled.
  */
 export const Route = createFileRoute('/_authenticated/app/_drive/admin/affiliates')({
     beforeLoad: ({ context }) => {
@@ -92,11 +93,12 @@ function Affiliates() {
         setBusy(id);
         try {
             await run();
-            await queryClient.invalidateQueries({ queryKey: affiliatesQueryOptions.queryKey });
             toast.add({ type: 'success', title: done });
         } catch (error) {
             toast.add({ type: 'error', title: 'That didn’t work', description: message(error) });
         } finally {
+            // Also when it was refused: what the page shows may be why.
+            await queryClient.invalidateQueries({ queryKey: affiliatesQueryOptions.queryKey });
             setBusy(null);
         }
     }
@@ -104,7 +106,7 @@ function Affiliates() {
         <div className="flex flex-1 flex-col pb-10">
             <OperatorHeader
                 title="Affiliates"
-                description="Creators who bring people in for a discount and a commission. Enrolling one registers the discount with the payment provider; their commission accrues on each paid order, and you mark it paid once you have sent it. A discount made at Polar directly has a page too, at /go/<code>."
+                description="Creators who bring people in for a commission. It is ready 30 days after each payment; send it, then mark it as paid. A discount made at Polar has a page too, at /go/<code>."
             >
                 <Button size="sm" onClick={() => setAdding(true)}>
                     <PlusIcon />
@@ -130,7 +132,7 @@ function Affiliates() {
                     >
                         {message(list.error)}
                     </p>
-                ) : list.data.length === 0 ? (
+                ) : list.data.affiliates.length === 0 ? (
                     <p className="py-12 text-center text-sm text-muted-foreground">
                         No affiliates yet.
                     </p>
@@ -143,7 +145,8 @@ function Affiliates() {
                                 <th className={th}>Status</th>
                                 <th className={cn(th, 'text-right')}>Sign-ups</th>
                                 <th className={cn(th, 'text-right')}>Paid orders</th>
-                                <th className={cn(th, 'text-right')}>Owed</th>
+                                <th className={cn(th, 'text-right')}>Waiting</th>
+                                <th className={cn(th, 'text-right')}>Ready</th>
                                 <th className={cn(th, 'text-right')}>Paid out</th>
                                 <th className={th}>
                                     <span className="sr-only">Actions</span>
@@ -151,11 +154,14 @@ function Affiliates() {
                             </tr>
                         </thead>
                         <tbody>
-                            {list.data.map((affiliate) => (
+                            {list.data.affiliates.map((affiliate) => (
                                 <AffiliateRow
                                     key={affiliate.id}
                                     affiliate={affiliate}
                                     busy={busy === affiliate.id}
+                                    hasBelow={list.data.affiliates.some(
+                                        (one) => one.parentId === affiliate.id && !one.endedAt,
+                                    )}
                                     onToggle={() =>
                                         void act(
                                             affiliate.id,
@@ -168,17 +174,21 @@ function Affiliates() {
                                                 : `${affiliate.name} resumed`,
                                         )
                                     }
-                                    onPaid={(owed) =>
+                                    onPaid={(ready) =>
                                         void act(
                                             affiliate.id,
-                                            () => growthApi.markAffiliatePaid(affiliate.id),
-                                            `${owed} marked paid to ${affiliate.name}`,
+                                            () =>
+                                                growthApi.markAffiliatePaid(affiliate.id, {
+                                                    asOf: list.data.asOf,
+                                                    ready: readyAmounts(affiliate.stats.earnings),
+                                                }),
+                                            `${ready} marked as paid to ${affiliate.name}`,
                                         )
                                     }
                                     onDelete={() =>
                                         void act(
                                             affiliate.id,
-                                            () => growthApi.deleteAffiliate(affiliate.id),
+                                            () => growthApi.removeAffiliate(affiliate.id),
                                             `${affiliate.name} removed`,
                                         )
                                     }
@@ -201,6 +211,7 @@ function Affiliates() {
 function AffiliateRow({
     affiliate,
     busy,
+    hasBelow,
     onToggle,
     onPaid,
     onDelete,
@@ -208,13 +219,16 @@ function AffiliateRow({
 }: {
     affiliate: AffiliateView;
     busy: boolean;
+    hasBelow: boolean;
     onToggle: () => void;
-    onPaid: (owed: string) => void;
+    onPaid: (ready: string) => void;
     onDelete: () => void;
     onSaved: () => Promise<unknown>;
 }) {
-    const owed = money(affiliate.stats.earnings, 'unpaid');
+    const ready = money(affiliate.stats.earnings, 'ready');
+    const waits = waitingAmounts(affiliate.stats.earnings);
     const [editing, setEditing] = useState(false);
+    const [paying, setPaying] = useState(false);
     const [deleting, setDeleting] = useState(false);
     return (
         <>
@@ -230,17 +244,28 @@ function AffiliateRow({
                     <CopyValue value={affiliate.code} label="Code" />
                 </td>
                 <td className={cn(td, 'whitespace-nowrap')}>
-                    {!affiliate.providerDiscountId ? (
+                    {affiliate.endedAt ? (
+                        <span className="text-muted-foreground">Removed</span>
+                    ) : !affiliate.providerDiscountId ? (
                         <span
                             className="font-semibold text-destructive"
                             title="No discount is registered with the payment provider, so the code can’t be applied at checkout."
                         >
                             No discount
                         </span>
-                    ) : affiliate.active ? (
+                    ) : affiliate.live ? (
                         'Active'
                     ) : (
-                        <span className="text-muted-foreground">Paused</span>
+                        <span className="text-muted-foreground">
+                            {affiliate.active ? 'Paused above' : 'Paused'}
+                        </span>
+                    )}
+                    {!affiliate.codeSettled && (
+                        <span className="block pb-1 text-xs text-destructive">
+                            {affiliate.live
+                                ? 'Code not back at Polar yet'
+                                : 'Code still works at Polar'}
+                        </span>
                     )}
                 </td>
                 <td className={cn(td, 'text-right font-mono tabular-nums')}>
@@ -249,83 +274,121 @@ function AffiliateRow({
                 <td className={cn(td, 'text-right font-mono tabular-nums')}>
                     {affiliate.stats.orders}
                 </td>
+                <td className={cn(td, 'text-right font-mono whitespace-nowrap tabular-nums')}>
+                    {waits.length === 0 && NOTHING}
+                    {waits.map(({ currency, amount, from }) => (
+                        <span key={currency} className="block py-1">
+                            {amount}
+                            <span className="block font-sans text-xs text-muted-foreground">
+                                {from}
+                            </span>
+                        </span>
+                    ))}
+                </td>
                 <td
                     className={cn(
                         td,
                         'text-right font-mono tabular-nums',
-                        owed !== '–' && 'font-semibold',
+                        ready !== NOTHING && 'font-semibold',
                     )}
                 >
-                    {owed}
+                    {ready}
                 </td>
                 <td className={cn(td, 'text-right font-mono tabular-nums')}>
                     {money(affiliate.stats.earnings, 'paid')}
                 </td>
                 <td className={cn(td, 'text-right whitespace-nowrap')}>
                     <span className="inline-flex gap-1">
-                        <Button
-                            variant="ghost"
-                            size="xs"
-                            aria-label={`Edit ${affiliate.name}`}
-                            disabled={busy}
-                            onClick={() => setEditing(true)}
-                        >
-                            Edit
-                        </Button>
-                        <Button
-                            variant="ghost"
-                            size="xs"
-                            aria-label={`${affiliate.active ? 'Pause' : 'Resume'} ${affiliate.name}`}
-                            disabled={busy}
-                            onClick={onToggle}
-                        >
-                            {affiliate.active ? 'Pause' : 'Resume'}
-                        </Button>
-                        {owed !== '–' && (
+                        {!affiliate.endedAt && (
+                            <>
+                                <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    aria-label={`Edit ${affiliate.name}`}
+                                    disabled={busy}
+                                    onClick={() => setEditing(true)}
+                                >
+                                    Edit
+                                </Button>
+                                <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    aria-label={`${affiliate.active ? 'Pause' : 'Resume'} ${affiliate.name}`}
+                                    disabled={busy}
+                                    onClick={onToggle}
+                                >
+                                    {affiliate.active ? 'Pause' : 'Resume'}
+                                </Button>
+                            </>
+                        )}
+                        {ready !== NOTHING && (
                             <Button
                                 variant="ghost"
                                 size="xs"
-                                aria-label={`Mark ${owed} paid to ${affiliate.name}`}
+                                aria-label={`Mark ${ready} as paid to ${affiliate.name}`}
                                 disabled={busy}
-                                onClick={() => onPaid(owed)}
+                                onClick={() => setPaying(true)}
                             >
-                                Mark paid
+                                Mark as paid
                             </Button>
                         )}
-                        <Button
-                            variant="ghost"
-                            size="xs"
-                            aria-label={`Remove ${affiliate.name}`}
-                            className="text-destructive hover:bg-destructive-soft hover:text-destructive"
-                            disabled={busy}
-                            onClick={() => setDeleting(true)}
-                        >
-                            Remove
-                        </Button>
+                        {!affiliate.endedAt && (
+                            <Button
+                                variant="ghost"
+                                size="xs"
+                                aria-label={`Remove ${affiliate.name}`}
+                                className="text-destructive hover:bg-destructive-soft hover:text-destructive"
+                                disabled={busy}
+                                onClick={() => setDeleting(true)}
+                            >
+                                Remove
+                            </Button>
+                        )}
                     </span>
                     <AlertDialog open={deleting} onOpenChange={setDeleting}>
                         <AlertDialogContent>
                             <AlertDialogHeader>
                                 <AlertDialogTitle>Remove {affiliate.name}?</AlertDialogTitle>
                                 <AlertDialogDescription>
-                                    {owed === '–'
-                                        ? 'Their page and code stop working, the discount is removed at the payment provider, and the record of what they were paid goes with them. People who signed up through them keep their accounts.'
-                                        : `They are still owed ${owed}. Mark it paid first, or pause them instead.`}
+                                    Their page and code stop for good. They still earn on customers
+                                    they already brought.
+                                    {hasBelow && ' Those below them move up.'}
                                 </AlertDialogDescription>
                             </AlertDialogHeader>
                             <AlertDialogFooter>
                                 <AlertDialogCancel>Keep them</AlertDialogCancel>
-                                {owed === '–' && (
-                                    <AlertDialogAction
-                                        variant="destructive"
-                                        onClick={() => {
-                                            setDeleting(false);
-                                            onDelete();
-                                        }}
-                                    >
-                                        Remove
-                                    </AlertDialogAction>
-                                )}
+                                <AlertDialogAction
+                                    variant="destructive"
+                                    onClick={() => {
+                                        setDeleting(false);
+                                        onDelete();
+                                    }}
+                                >
+                                    Remove
+                                </AlertDialogAction>
+                            </AlertDialogFooter>
+                        </AlertDialogContent>
+                    </AlertDialog>
+                    <AlertDialog open={paying} onOpenChange={setPaying}>
+                        <AlertDialogContent>
+                            <AlertDialogHeader>
+                                <AlertDialogTitle>
+                                    Mark {ready} as paid to {affiliate.name}?
+                                </AlertDialogTitle>
+                                <AlertDialogDescription>
+                                    Send the money first. This can’t be undone.
+                                </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <AlertDialogFooter>
+                                <AlertDialogCancel>Not yet</AlertDialogCancel>
+                                <AlertDialogAction
+                                    onClick={() => {
+                                        setPaying(false);
+                                        onPaid(ready);
+                                    }}
+                                >
+                                    Mark as paid
+                                </AlertDialogAction>
                             </AlertDialogFooter>
                         </AlertDialogContent>
                     </AlertDialog>

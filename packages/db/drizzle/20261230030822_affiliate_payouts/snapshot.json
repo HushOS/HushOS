@@ -1,0 +1,214 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "d00c0a44-590d-45d8-9ae7-af6f157d9db6",
+    "prevIds": ["a07f8ae2-01bd-4fe2-8fc8-265e457943b1"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "affiliate_earnings", "payout_id"],
+            "writes": [
+                "s|col|public.affiliate_earnings.payout_id",
+                "n|col|public.affiliate_earnings.payout_id",
+                "e|col|public.affiliate_earnings.payout_id"
+            ],
+            "reads": ["n|tbl|public.affiliate_earnings", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "affiliates", "provider_discount_works"],
+            "writes": [
+                "s|col|public.affiliates.provider_discount_works",
+                "n|col|public.affiliates.provider_discount_works",
+                "e|col|public.affiliates.provider_discount_works"
+            ],
+            "reads": ["n|tbl|public.affiliates", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "affiliates", "provider_discount_refused"],
+            "writes": [
+                "s|col|public.affiliates.provider_discount_refused",
+                "n|col|public.affiliates.provider_discount_refused",
+                "e|col|public.affiliates.provider_discount_refused"
+            ],
+            "reads": ["n|tbl|public.affiliates", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "affiliates", "account_deleted_at"],
+            "writes": [
+                "s|col|public.affiliates.account_deleted_at",
+                "n|col|public.affiliates.account_deleted_at",
+                "e|col|public.affiliates.account_deleted_at"
+            ],
+            "reads": ["n|tbl|public.affiliates", "n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "affiliate_earnings",
+                "affiliate_earnings_payout_idx"
+            ],
+            "writes": [
+                "s|idx|public.affiliate_earnings_payout_idx",
+                "n|idx|public.affiliate_earnings_payout_idx",
+                "e|idx|public.affiliate_earnings_payout_idx",
+                "n|rel|public.affiliate_earnings_payout_idx"
+            ],
+            "reads": [
+                "n|tbl|public.affiliate_earnings",
+                "n|sch|public",
+                "n|col|public.affiliate_earnings.payout_id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "affiliate_earnings"],
+            "writes": [
+                "s|fk|public.affiliate_earnings.affiliate_earnings_payout_id_affiliate_changes_id_fkey",
+                "n|fk|public.affiliate_earnings.affiliate_earnings_payout_id_affiliate_changes_id_fkey",
+                "e|fk|public.affiliate_earnings.affiliate_earnings_payout_id_affiliate_changes_id_fkey",
+                "n|con|public.affiliate_earnings.affiliate_earnings_payout_id_affiliate_changes_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.affiliate_earnings",
+                "n|sch|public",
+                "n|tbl|public.affiliate_changes",
+                "n|sch|public",
+                "n|col|public.affiliate_earnings.payout_id",
+                "n|col|public.affiliate_changes.id",
+                "e|uniqueness|public.affiliate_changes.id"
+            ]
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "affiliate_changes"],
+            "writes": ["s|ck|public.affiliate_changes.affiliate_changes_valid"],
+            "reads": [
+                "n|tbl|public.affiliate_changes",
+                "n|sch|public",
+                "n|col|public.affiliate_changes.what",
+                "n|col|public.affiliate_changes.actor_role",
+                "e|col|public.affiliate_changes.what",
+                "e|col|public.affiliate_changes.actor_role"
+            ],
+            "sqlHash": "ebf30ca4ff3e893f"
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_earnings",
+                "name": "payout_id",
+                "type": "bigint",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliates",
+                "name": "provider_discount_works",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": "true",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliates",
+                "name": "provider_discount_refused",
+                "type": "jsonb",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliates",
+                "name": "account_deleted_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_earnings",
+                "name": "affiliate_earnings_payout_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "payout_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_earnings",
+                "name": "affiliate_earnings_payout_id_affiliate_changes_id_fkey",
+                "nameExplicit": false,
+                "columns": ["payout_id"],
+                "schemaTo": "public",
+                "tableTo": "affiliate_changes",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "NO ACTION",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"affiliate_changes\",\"affiliate_changes_valid\"]",
+            "set": {
+                "value": "\"what\" in ('added', 'rate', 'code', 'place', 'may-bring-in', 'active', 'ended', 'earning-ended', 'removed', 'paid') and \"actor_role\" in ('operator', 'above', 'self', 'system')"
+            }
+        }
+    ]
+}

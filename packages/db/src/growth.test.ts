@@ -472,16 +472,24 @@ describe('affiliates and earnings', () => {
         });
         let stats = await growth.affiliateStats(created.id);
         expect(stats).toMatchObject({ signups: 1, orders: 2 });
+        const waits = { nextReadyAt: expect.any(Date), ready: 0, paid: 0 };
         expect(stats.earnings).toEqual({
-            usd: { unpaid: 199, paid: 0 },
-            inr: { unpaid: 19975, paid: 0 },
+            usd: { waiting: 199, ...waits },
+            inr: { waiting: 19975, ...waits },
         });
-        expect(await growth.markEarningsPaid(created.id)).toBe(2);
-        expect(await growth.markEarningsPaid(created.id)).toBe(0);
+        await db
+            .update(affiliateEarnings)
+            .set({ orderPaidAt: sql`${affiliateEarnings.orderPaidAt} - interval '31 days'` });
+        await growth.markEarningsPaid(
+            created.id,
+            { asOf: new Date(), ready: { usd: 199, inr: 19975 } },
+            { role: 'operator', userId: null },
+        );
         stats = await growth.affiliateStats(created.id);
+        const paid = { waiting: 0, nextReadyAt: null, ready: 0 };
         expect(stats.earnings).toEqual({
-            usd: { unpaid: 0, paid: 199 },
-            inr: { unpaid: 0, paid: 19975 },
+            usd: { ...paid, paid: 199 },
+            inr: { ...paid, paid: 19975 },
         });
         expect(await db.select().from(affiliateEarnings)).toHaveLength(2);
     });

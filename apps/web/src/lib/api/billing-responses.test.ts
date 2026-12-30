@@ -4,8 +4,10 @@ import { describe, expect, test } from 'vitest';
 import type * as growth from '@hushos/billing/growth';
 import type * as billing from '@hushos/billing/server';
 import {
-    affiliateDeletedResponse,
+    affiliateChangesResponse,
+    affiliateOrdersResponse,
     affiliatePaidResponse,
+    affiliateRemovedResponse,
     affiliateResponse,
     affiliatesResponse,
     catalogueResponse,
@@ -255,7 +257,7 @@ const groupSamples = {
 /* ------------------------------------------------------------------------- */
 /* Referrals and affiliates */
 
-type Affiliate = Reply<typeof growth.listAffiliates>[number];
+type Affiliate = Reply<typeof growth.listAffiliates>['affiliates'][number];
 const creator: Affiliate = {
     id: affiliateId,
     name: 'Ada Reviews',
@@ -266,7 +268,15 @@ const creator: Affiliate = {
     duration: 'repeating',
     durationMonths: 3,
     commissionBps: 2500,
+    live: true,
     active: true,
+    parentId: null,
+    level: 1,
+    mayBringIn: true,
+    endedAt: null,
+    earningEndedAt: null,
+    accountDeleted: false,
+    codeSettled: true,
     userId,
     pendingEmail: null,
     notes: 'Video in December.',
@@ -275,7 +285,10 @@ const creator: Affiliate = {
     stats: {
         signups: 12,
         orders: 3,
-        earnings: { usd: { unpaid: 374, paid: 1248 }, eur: { unpaid: 0, paid: 114 } },
+        earnings: {
+            usd: { waiting: 374, nextReadyAt: '2026-11-04T09:00:00.000Z', ready: 500, paid: 1248 },
+            eur: { waiting: 0, nextReadyAt: null, ready: 0, paid: 114 },
+        },
     },
 };
 const pending: Affiliate = {
@@ -286,7 +299,12 @@ const pending: Affiliate = {
     url: 'http://localhost:5173/go/grace',
     duration: 'once',
     durationMonths: null,
+    live: false,
     active: false,
+    parentId: affiliateId,
+    level: 2,
+    endedAt: '2026-11-01T12:00:00.000Z',
+    earningEndedAt: '2026-11-02T12:00:00.000Z',
     userId: null,
     pendingEmail: 'grace@example.com',
     notes: null,
@@ -304,7 +322,8 @@ const own: Reply<typeof growth.getReferralSummary>['affiliates'][number] = {
     duration: 'repeating',
     durationMonths: 3,
     commissionBps: 2500,
-    active: true,
+    live: true,
+    ended: false,
     hasDiscount: true,
     stats: creator.stats,
 };
@@ -507,14 +526,109 @@ const cases: Record<string, Case> = {
     'GET /billing/affiliates': {
         schema: affiliatesResponse,
         samples: {
-            two: [creator, pending] satisfies Reply<typeof growth.listAffiliates>,
-            none: [] satisfies Reply<typeof growth.listAffiliates>,
+            two: {
+                asOf: '2026-11-01T12:00:00.123Z',
+                affiliates: [creator, pending],
+            } satisfies Reply<typeof growth.listAffiliates>,
+            none: {
+                asOf: '2026-11-01T12:00:00.123Z',
+                affiliates: [],
+            } satisfies Reply<typeof growth.listAffiliates>,
         },
-        top: (v) => v[0] ?? {},
-        stray: (v) => v[1].stats,
+        stray: (v) => v.affiliates[1].stats,
         // The empty list has nothing to plant a field in.
         strayIn: ['two'],
-        required: ['two', (v) => delete v[1].pendingEmail],
+        required: ['two', (v) => delete v.affiliates[1].pendingEmail],
+    },
+    'GET /billing/affiliates/:id/orders': {
+        schema: affiliateOrdersResponse,
+        samples: {
+            two: {
+                total: 2,
+                pageSize: 50,
+                orders: [
+                    {
+                        orderId: 'order_2',
+                        currency: 'usd',
+                        netAmount: 1000,
+                        amount: 200,
+                        state: 'waiting',
+                        orderPaidAt: '2026-10-05T09:00:00.000Z',
+                        readyAt: '2026-11-04T09:00:00.000Z',
+                        paidAt: null,
+                        orderRefundedAt: null,
+                        parts: [
+                            { affiliateId: otherId, name: 'Grace', rateBps: 500, amount: 50 },
+                            { affiliateId, name: 'Ada Reviews', rateBps: 2500, amount: 200 },
+                        ],
+                    },
+                    {
+                        orderId: 'order_1',
+                        currency: 'usd',
+                        netAmount: 1000,
+                        amount: 250,
+                        state: 'paid',
+                        orderPaidAt: '2026-09-01T09:00:00.000Z',
+                        readyAt: '2026-10-01T09:00:00.000Z',
+                        paidAt: '2026-10-02T09:00:00.000Z',
+                        orderRefundedAt: '2026-10-03T09:00:00.000Z',
+                        // From before a rate was kept with it.
+                        parts: [{ affiliateId, name: 'Ada Reviews', rateBps: null, amount: 250 }],
+                    },
+                ],
+            } satisfies Reply<typeof growth.listAffiliateOrders>,
+        },
+        stray: (v) => v.orders[0].parts[0],
+        required: ['two', (v) => delete v.orders[1].orderRefundedAt],
+    },
+    'GET /billing/affiliates/changes': {
+        schema: affiliateChangesResponse,
+        samples: {
+            'one of each value': {
+                total: 5,
+                pageSize: 50,
+                changes: [
+                    {
+                        what: 'paid' as const,
+                        before: null,
+                        after: { paid: { usd: 1248, eur: 114 } },
+                        by: { role: 'operator' as const, name: 'Nia Berg' },
+                    },
+                    {
+                        what: 'place' as const,
+                        before: { parent: null },
+                        after: { parent: { id: otherId, name: null } },
+                        by: { role: 'above' as const, name: null },
+                    },
+                    {
+                        what: 'rate' as const,
+                        before: { bps: 2000 },
+                        after: { bps: 2500 },
+                        by: { role: 'system' as const, name: null },
+                    },
+                    {
+                        what: 'active' as const,
+                        before: { on: true },
+                        after: { on: false },
+                        by: { role: 'operator' as const, name: 'Nia Berg' },
+                    },
+                    {
+                        what: 'removed' as const,
+                        before: { code: 'ADA20' },
+                        after: null,
+                        by: { role: 'self' as const, name: null },
+                    },
+                ].map((change, index) => ({
+                    ...change,
+                    id: 5 - index,
+                    affiliateId,
+                    affiliateName: 'Ada Reviews',
+                    at: '2026-11-01T12:00:00.000Z',
+                })),
+            } satisfies Reply<typeof growth.listAffiliateChanges>,
+        },
+        stray: (v) => v.changes[1].after.parent,
+        required: ['one of each value', (v) => delete v.changes[0].by],
     },
     'POST /billing/affiliates and PATCH /billing/affiliates/:id': {
         schema: affiliateResponse,
@@ -532,16 +646,18 @@ const cases: Record<string, Case> = {
         required: ['taken', (v) => delete v.free],
     },
     'DELETE /billing/affiliates/:id': {
-        schema: affiliateDeletedResponse,
-        samples: { deleted: { deleted: true } satisfies Reply<typeof growth.deleteAffiliate> },
+        schema: affiliateRemovedResponse,
+        samples: {
+            deleted: { removed: 'deleted' } satisfies Reply<typeof growth.removeAffiliate>,
+            ended: { removed: 'ended' } satisfies Reply<typeof growth.removeAffiliate>,
+        },
         stray: (v) => v,
-        required: ['deleted', (v) => delete v.deleted],
+        required: ['ended', (v) => delete v.removed],
     },
     'POST /billing/affiliates/:id/paid': {
         schema: affiliatePaidResponse,
         samples: {
-            paid: { paid: 3 } satisfies Reply<typeof growth.markAffiliatePaid>,
-            'nothing owed': { paid: 0 } satisfies Reply<typeof growth.markAffiliatePaid>,
+            paid: { paid: { usd: 500, eur: 114 } } satisfies Reply<typeof growth.markAffiliatePaid>,
         },
         stray: (v) => v,
         required: ['paid', (v) => delete v.paid],
@@ -641,7 +757,7 @@ test('refuses an amount that is not whole minor units', async () => {
     place.nextPlace.amount = 172.8;
     expect((await serve(groupBillingResponse, place)).status).toBe(500);
     const earnings = clone(creator) as any;
-    earnings.stats.earnings.usd.unpaid = '374';
+    earnings.stats.earnings.usd.ready = '374';
     expect((await serve(affiliateResponse, earnings)).status).toBe(500);
 });
 
@@ -701,8 +817,11 @@ const expectedSchemas: Record<string, AnySchema> = {
     'GET /api/billing/affiliates/handle': handleResponse,
     'POST /api/billing/affiliates': affiliateResponse,
     'PATCH /api/billing/affiliates/:id': affiliateResponse,
-    'DELETE /api/billing/affiliates/:id': affiliateDeletedResponse,
+    'POST /api/billing/affiliates/:id/move': affiliateResponse,
+    'DELETE /api/billing/affiliates/:id': affiliateRemovedResponse,
     'POST /api/billing/affiliates/:id/paid': affiliatePaidResponse,
+    'GET /api/billing/affiliates/:id/orders': affiliateOrdersResponse,
+    'GET /api/billing/affiliates/changes': affiliateChangesResponse,
 };
 
 test('each billing route carries its reply schema', async () => {

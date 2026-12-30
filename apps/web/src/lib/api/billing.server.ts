@@ -12,8 +12,10 @@ import {
     uuidSchema,
 } from '@/lib/api/shared.server';
 import {
-    affiliateDeletedResponse,
+    affiliateChangesResponse,
+    affiliateOrdersResponse,
     affiliatePaidResponse,
+    affiliateRemovedResponse,
     affiliateResponse,
     affiliatesResponse,
     catalogueResponse,
@@ -237,18 +239,23 @@ export const billingApi = new Elysia()
                         name: t.String({ minLength: 1, maxLength: 100 }),
                         slug: t.String({ minLength: 1, maxLength: 40 }),
                         code: t.String({ minLength: 3, maxLength: 32 }),
-                        percentOff: t.Integer({ minimum: 1, maximum: 100 }),
-                        duration: t.Union([
-                            t.Literal('once'),
-                            t.Literal('forever'),
-                            t.Literal('repeating'),
-                        ]),
+                        // Left out below somebody: as the one at the top there has it.
+                        percentOff: t.Optional(t.Integer({ minimum: 1, maximum: 100 })),
+                        duration: t.Optional(
+                            t.Union([
+                                t.Literal('once'),
+                                t.Literal('forever'),
+                                t.Literal('repeating'),
+                            ]),
+                        ),
                         durationMonths: t.Optional(
                             t.Nullable(t.Integer({ minimum: 1, maximum: 36 })),
                         ),
                         commissionBps: t.Integer({ minimum: 0, maximum: 10000 }),
                         userEmail: t.Optional(t.Nullable(t.String({ maxLength: 254 }))),
                         notes: t.Optional(t.Nullable(t.String({ maxLength: 2000 }))),
+                        parentId: t.Optional(t.Nullable(uuidSchema)),
+                        mayBringIn: t.Optional(t.Boolean()),
                     }),
                     response: { 200: affiliateResponse },
                 },
@@ -282,6 +289,7 @@ export const billingApi = new Elysia()
                         notes: t.Optional(t.Nullable(t.String({ maxLength: 2000 }))),
                         userEmail: t.Optional(t.Nullable(t.String({ maxLength: 254 }))),
                         active: t.Optional(t.Boolean()),
+                        mayBringIn: t.Optional(t.Boolean()),
                     }),
                     response: { 200: affiliateResponse },
                 },
@@ -298,29 +306,83 @@ export const billingApi = new Elysia()
                     );
                 },
             )
+            .post(
+                '/billing/affiliates/:id/move',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    // Null: to the top, directly under HushOS.
+                    body: t.Object({ parentId: t.Nullable(uuidSchema) }),
+                    response: { 200: affiliateResponse },
+                },
+                async ({ params, body, operator }) => {
+                    return growth.moveAffiliate(params.id, body.parentId, {
+                        role: 'operator',
+                        userId: operator.id,
+                    });
+                },
+            )
             .delete(
                 '/billing/affiliates/:id',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    body: t.Object({}),
-                    response: { 200: affiliateDeletedResponse },
+                    body: t.Object({ stopEarning: t.Optional(t.Boolean()) }),
+                    response: { 200: affiliateRemovedResponse },
                 },
-                async ({ params, operator }) => {
-                    return growth.deleteAffiliate(params.id, {
-                        role: 'operator',
-                        userId: operator.id,
-                    });
+                async ({ params, body, operator }) => {
+                    return growth.removeAffiliate(
+                        params.id,
+                        { role: 'operator', userId: operator.id },
+                        body,
+                    );
                 },
             )
             .post(
                 '/billing/affiliates/:id/paid',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    body: t.Object({}),
+                    // What the operator was shown as ready, and when: that is marked, or nothing.
+                    body: t.Object({
+                        asOf: t.String({ format: 'date-time' }),
+                        ready: t.Record(
+                            t.String({ minLength: 1, maxLength: 10 }),
+                            t.Integer({ minimum: 0 }),
+                        ),
+                    }),
                     response: { 200: affiliatePaidResponse },
                 },
-                async ({ params }) => {
-                    return growth.markAffiliatePaid(params.id);
+                async ({ params, body, operator }) => {
+                    return growth.markAffiliatePaid(params.id, body, {
+                        role: 'operator',
+                        userId: operator.id,
+                    });
+                },
+            )
+            .get(
+                '/billing/affiliates/:id/orders',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    query: t.Object({
+                        offset: t.Optional(t.Numeric({ minimum: 0, maximum: 1_000_000 })),
+                    }),
+                    response: { 200: affiliateOrdersResponse },
+                },
+                async ({ params, query, set }) => {
+                    set.headers['Cache-Control'] = 'no-store';
+                    return growth.listAffiliateOrders(params.id, query.offset);
+                },
+            )
+            .get(
+                '/billing/affiliates/changes',
+                {
+                    query: t.Object({
+                        affiliate: t.Optional(uuidSchema),
+                        offset: t.Optional(t.Numeric({ minimum: 0, maximum: 1_000_000 })),
+                    }),
+                    response: { 200: affiliateChangesResponse },
+                },
+                async ({ query, set }) => {
+                    set.headers['Cache-Control'] = 'no-store';
+                    return growth.listAffiliateChanges(query.affiliate, query.offset);
                 },
             ),
     );

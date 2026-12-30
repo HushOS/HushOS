@@ -1,12 +1,20 @@
 import { growthRepository } from '@hushos/db';
 import { appEnv } from '@hushos/env/app';
+import { log, sanitizeFailure } from '@hushos/logging';
 import type {
+    AffiliateChanges,
     AffiliateInput,
+    AffiliateList,
+    AffiliateOrders,
+    AffiliatePatch,
     AffiliateView,
+    EarningTotals,
+    NewAffiliate,
     OfferLanding,
     OwnAffiliateView,
     ReferralLanding,
     ReferralSummary,
+    ShownReady,
     SignupInviteAnswer,
 } from './api';
 import {
@@ -18,8 +26,11 @@ import {
     coversProduct,
     findProviderDiscount,
     listCatalogue,
+    offeredDiscount,
+    setProviderDiscountWorks,
     updateProviderDiscount,
 } from './server';
+import { statusOf } from './provider';
 
 /*
  * Referrals and affiliates, above the repository: what a new account triggers,
@@ -72,9 +83,18 @@ function affiliateUrl(slug: string) {
     return `${appEnv.APP_ORIGIN}/go/${slug}`;
 }
 
-async function view(row: Awaited<ReturnType<typeof growthRepository.getAffiliate>>) {
-    if (!row) throw new BillingError('That affiliate does not exist.', 404);
-    const stats = await growthRepository.affiliateStats(row.id);
+type WithStats = NonNullable<Awaited<ReturnType<typeof growthRepository.getAffiliateWithStats>>>;
+
+function earningsView(earnings: growthRepository.EarningTotals): EarningTotals {
+    return Object.fromEntries(
+        Object.entries(earnings).map(([currency, totals]) => [
+            currency,
+            { ...totals, nextReadyAt: totals.nextReadyAt?.toISOString() ?? null },
+        ]),
+    );
+}
+
+function viewOf(row: WithStats) {
     return {
         id: row.id,
         name: row.name,
@@ -85,20 +105,38 @@ async function view(row: Awaited<ReturnType<typeof growthRepository.getAffiliate
         duration: row.duration,
         durationMonths: row.durationMonths,
         commissionBps: row.commissionBps,
+        live: row.live,
         active: row.active,
+        parentId: row.parentId,
+        level: row.level,
+        mayBringIn: row.mayBringIn,
+        endedAt: row.endedAt?.toISOString() ?? null,
+        earningEndedAt: row.earningEndedAt?.toISOString() ?? null,
+        accountDeleted: row.accountDeletedAt !== null,
+        codeSettled:
+            !billingEnabled() || !row.providerDiscountId || row.providerDiscountWorks === row.live,
         userId: row.userId,
         pendingEmail: row.pendingEmail,
         notes: row.notes,
         providerDiscountId: row.providerDiscountId,
         createdAt: row.createdAt.toISOString(),
-        stats,
+        stats: { ...row.stats, earnings: earningsView(row.stats.earnings) },
     } satisfies AffiliateView;
+}
+
+const missing = () => new BillingError('That affiliate does not exist.', 404);
+
+async function view(id: string) {
+    const row = await growthRepository.getAffiliateWithStats(id);
+    if (!row) throw missing();
+    return viewOf(row);
 }
 
 /* What a creator's own page shows, field by field: nothing the operator keeps for themselves. */
 async function ownView(
     row: Awaited<ReturnType<typeof growthRepository.listAffiliatesForUser>>[number],
 ) {
+    const stats = await growthRepository.affiliateStats(row.id);
     return {
         id: row.id,
         name: row.name,
@@ -108,9 +146,10 @@ async function ownView(
         duration: row.duration,
         durationMonths: row.durationMonths,
         commissionBps: row.commissionBps,
-        active: row.active,
+        live: row.live,
+        ended: row.endedAt !== null,
         hasDiscount: row.providerDiscountId !== null,
-        stats: await growthRepository.affiliateStats(row.id),
+        stats: { ...stats, earnings: earningsView(stats.earnings) },
     } satisfies OwnAffiliateView;
 }
 
@@ -176,14 +215,18 @@ export async function getAffiliateOffer(
     return { name: affiliate.name, code: affiliate.code, terms: affiliateTerms(affiliate) };
 }
 
-/* None for a creator enrolled without billing: with no discount at Polar, checkout has nothing to apply. */
+/*
+ * None for a creator enrolled without billing: with no discount at Polar, checkout has nothing to
+ * apply. Nor until Polar has said that one resumed works again.
+ */
 function affiliateTerms(affiliate: {
     providerDiscountId: string | null;
+    providerDiscountWorks: boolean | null;
     percentOff: number;
     duration: 'once' | 'forever' | 'repeating';
     durationMonths: number | null;
 }): OfferLanding['terms'] {
-    if (!affiliate.providerDiscountId) return null;
+    if (!offeredDiscount(affiliate)) return null;
     return {
         type: 'percentage',
         percentOff: affiliate.percentOff,
@@ -291,28 +334,64 @@ export async function rememberCoupon(userId: string, code: string) {
     return { code: discount.code };
 }
 
-export async function listAffiliates() {
+export async function listAffiliates(): Promise<AffiliateList> {
     // Pending emails whose accounts now exist are linked before the operator sees them.
     await growthRepository.linkAllPendingAffiliates();
-    const rows = await growthRepository.listAffiliates();
-    return rows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        slug: row.slug,
-        code: row.code,
-        url: affiliateUrl(row.slug),
-        percentOff: row.percentOff,
-        duration: row.duration,
-        durationMonths: row.durationMonths,
-        commissionBps: row.commissionBps,
-        active: row.active,
-        userId: row.userId,
-        pendingEmail: row.pendingEmail,
-        notes: row.notes,
-        providerDiscountId: row.providerDiscountId,
-        createdAt: row.createdAt.toISOString(),
-        stats: row.stats,
-    })) satisfies AffiliateView[];
+    const { asOf, affiliates } = await growthRepository.listAffiliates();
+    return { asOf: asOf.toISOString(), affiliates: affiliates.map(viewOf) };
+}
+
+const PAGE_SIZE = 50;
+
+export async function listAffiliateOrders(id: string, offset = 0): Promise<AffiliateOrders> {
+    if (!(await growthRepository.getAffiliate(id))) throw missing();
+    const { total, orders } = await growthRepository.listAffiliateOrders(id, {
+        offset,
+        limit: PAGE_SIZE,
+    });
+    return {
+        total,
+        pageSize: PAGE_SIZE,
+        orders: orders.map((order) => ({
+            ...order,
+            orderPaidAt: order.orderPaidAt.toISOString(),
+            readyAt: order.readyAt.toISOString(),
+            paidAt: order.paidAt?.toISOString() ?? null,
+            orderRefundedAt: order.orderRefundedAt?.toISOString() ?? null,
+        })),
+    };
+}
+
+/* Who changed what, the last first: of everybody, or of one, who may be gone by now. */
+export async function listAffiliateChanges(
+    affiliateId?: string,
+    offset = 0,
+): Promise<AffiliateChanges> {
+    const { total, changes } = await growthRepository.listAffiliateChanges({
+        affiliateId,
+        offset,
+        limit: PAGE_SIZE,
+    });
+    const value = (from: (typeof changes)[number]['before'], parentName: string | null) => {
+        if (!from) return null;
+        const { parentId, ...rest } = from;
+        if (parentId === undefined) return rest;
+        return { ...rest, parent: parentId ? { id: parentId, name: parentName } : null };
+    };
+    return {
+        total,
+        pageSize: PAGE_SIZE,
+        changes: changes.map((change) => ({
+            id: change.id,
+            affiliateId: change.affiliateId,
+            affiliateName: change.affiliateName,
+            what: change.what,
+            before: value(change.before, change.beforeParentName),
+            after: value(change.after, change.afterParentName),
+            by: { role: change.actorRole, name: change.actorName },
+            at: change.at.toISOString(),
+        })),
+    };
 }
 
 /*
@@ -359,42 +438,92 @@ function validate(input: AffiliateInput) {
 }
 
 /*
- * An operator enrols a creator. The discount is created at the provider first,
- * so a code that the provider refuses (already taken there) never becomes an
- * affiliate that cannot be applied at checkout.
+ * An operator enrols a creator, or adds somebody below one, with the discount of whoever is at the
+ * top there unless another is named. The rules here speak first, so that nobody they refuse leaves a
+ * discount behind at Polar; then Polar, so that a code it refuses never becomes an affiliate who
+ * can't be applied at checkout. Its answer is logged before it is saved: if this process ended in
+ * between, that line is all that is left to find the discount by.
  */
-export async function createAffiliate(input: AffiliateInput, by?: growthRepository.ChangedBy) {
-    const { name, slug, code, durationMonths } = validate(input);
+export async function createAffiliate(input: NewAffiliate, by?: growthRepository.ChangedBy) {
+    let made: string | null = null;
     const adding = growthRepository.withHandlesHeld(async (tx) => {
+        const { percentOff, duration, durationMonths, ...rest } = input;
+        const offer =
+            percentOff !== undefined && duration !== undefined
+                ? { percentOff, duration, durationMonths }
+                : await offerAtTop(input.parentId, tx);
+        const { name, slug, code, durationMonths: months } = validate({ ...rest, ...offer });
         // Before the provider: a refused handle must not leave a discount behind at Polar.
         await assertHandleFree(slug, undefined, 'slug', tx);
         await assertHandleFree(code, undefined, 'code', tx);
         const account = await accountForEmail(input.userEmail, tx);
-        const providerDiscountId = await createProviderDiscount({
-            name: `${name} (${code})`,
-            code,
-            percentOff: input.percentOff,
-            duration: input.duration,
-            durationMonths,
-        });
+        const terms = {
+            percentOff: offer.percentOff,
+            duration: offer.duration,
+            durationMonths: months,
+        };
         return growthRepository.createAffiliate(
             {
                 name,
                 slug,
                 code,
-                percentOff: input.percentOff,
-                duration: input.duration,
-                durationMonths,
+                ...terms,
                 commissionBps: input.commissionBps,
                 ...account,
                 notes: input.notes?.trim() || null,
-                providerDiscountId,
+                providerDiscountId: null,
+                parentId: input.parentId ?? null,
+                mayBringIn: input.mayBringIn ?? false,
             },
             by,
             tx,
+            async () => {
+                made = await createProviderDiscount({ name: `${name} (${code})`, code, ...terms });
+                if (made)
+                    log.info({
+                        message: 'Discount made at Polar for a new affiliate',
+                        billing: { discount: made },
+                    });
+                return made;
+            },
         );
     });
-    return view(await explained(adding));
+    const row = await explained(adding).catch(async (error: unknown) => {
+        if (made) await dropDiscountOf(made);
+        throw error;
+    });
+    return view(row.id);
+}
+
+/* The discount of whoever is at the top of the tree somebody is added to. */
+async function offerAtTop(parentId: string | null | undefined, tx: growthRepository.Executor) {
+    if (!parentId) throw new BillingError('Say what the code takes off, and for how long.');
+    const parent = await growthRepository.getAffiliate(parentId, tx);
+    const top = parent && (await growthRepository.getAffiliate(parent.treeId!, tx));
+    if (!top) throw new growthRepository.AffiliateRuleError('gone');
+    return {
+        percentOff: top.percentOff,
+        duration: top.duration,
+        durationMonths: top.durationMonths,
+    };
+}
+
+/*
+ * A discount made for an affiliate who couldn't be saved after all. Not where they are there: the
+ * save went through and only its answer was lost.
+ */
+async function dropDiscountOf(discount: string) {
+    try {
+        if (await growthRepository.findAffiliateByDiscount(discount)) return;
+        await deleteProviderDiscount(discount);
+    } catch (error) {
+        log.error({
+            message:
+                'A discount made at Polar for an affiliate who wasn’t saved is still there. Delete it at Polar',
+            billing: { discount },
+            failure: sanitizeFailure(error),
+        });
+    }
 }
 
 /*
@@ -444,22 +573,28 @@ const TERMS = [
  */
 export async function updateAffiliate(
     id: string,
-    patch: Partial<AffiliateInput> & { active?: boolean },
+    patch: AffiliatePatch,
     by?: growthRepository.ChangedBy,
 ) {
+    await changeAffiliate(id, patch, by);
+    if (patch.active !== undefined) await settleBranch(id);
+    return view(id);
+}
+
+async function changeAffiliate(id: string, patch: AffiliatePatch, by?: growthRepository.ChangedBy) {
     // Pause, unlink and notes name no term: they write their own columns only, outside
     // the lock, and cannot put back terms a save changed while they ran.
     if (!TERMS.some((key) => patch[key] !== undefined)) {
-        if (!(await growthRepository.getAffiliate(id)))
-            throw new BillingError('That affiliate does not exist.', 404);
+        if (!(await growthRepository.getAffiliate(id))) throw missing();
         const changes = await otherChanges(patch);
-        return view(await explained(growthRepository.updateAffiliate(id, changes, undefined, by)));
+        await explained(growthRepository.updateAffiliate(id, changes, undefined, by));
+        return;
     }
     // A change of terms holds the affiliate's lock from its read to its write, so the
     // provider and the row end on the same terms whichever of two saves came first.
-    const row = await underAffiliateLock(id, async (tx) => {
+    await underAffiliateLock(id, async (tx) => {
         const row = await growthRepository.getAffiliate(id, tx);
-        if (!row) throw new BillingError('That affiliate does not exist.', 404);
+        if (!row) throw missing();
         const merged: AffiliateInput = {
             name: patch.name ?? row.name,
             slug: patch.slug ?? row.slug,
@@ -512,7 +647,6 @@ export async function updateAffiliate(
             },
         );
     });
-    return view(row);
 }
 
 /*
@@ -543,6 +677,8 @@ function ruleWords({ rule, above }: growthRepository.AffiliateRuleError) {
             return 'An affiliate can’t be placed below themselves.';
         case 'gone':
             return 'The affiliate above is no longer there.';
+        case 'ended':
+            return 'They were removed. Add them again to give them a new code.';
     }
 }
 
@@ -561,52 +697,215 @@ async function explained<T>(change: Promise<T>) {
             );
         if (error instanceof growthRepository.AffiliateRuleError)
             throw new BillingError(ruleWords(error), 409, { cause: error });
+        if (error instanceof growthRepository.PayoutChangedError)
+            throw new BillingError(
+                'What they are owed has changed, so nothing was marked. Check it again.',
+                409,
+                { cause: error },
+            );
         throw error;
     }
 }
 
-/* The columns a patch sets besides the terms: notes, the account, and whether it is live. */
-async function otherChanges(
-    patch: Partial<AffiliateInput> & { active?: boolean },
-    executor?: growthRepository.Executor,
-) {
+/* The columns a patch sets besides the terms: notes, the account, a pause, the right to bring in others. */
+async function otherChanges(patch: AffiliatePatch, executor?: growthRepository.Executor) {
     const changes: Parameters<typeof growthRepository.updateAffiliate>[1] = {};
     if (patch.notes !== undefined) changes.notes = patch.notes?.trim() || null;
     if (patch.userEmail !== undefined)
         Object.assign(changes, await accountForEmail(patch.userEmail, executor));
     if (patch.active !== undefined) changes.active = patch.active;
+    if (patch.mayBringIn !== undefined) changes.mayBringIn = patch.mayBringIn;
     return changes;
 }
 
-/*
- * Removes an affiliate: the discount at the provider first, so the code stops
- * applying at checkout even if the row outlives it, then the row, with the
- * attributions and the ledger of what was paid. Commission still owed blocks it.
- */
-export async function deleteAffiliate(id: string, by?: growthRepository.ChangedBy) {
-    // Under the affiliate's lock: a removal never interleaves with a change of terms.
-    return underAffiliateLock(id, async (tx) => {
-        // Locked before anything owed is counted: an earning recorded while Polar deletes the
-        // discount waits for this removal, then fails where the webhook sees it, rather than
-        // being deleted with the affiliate after the count found nothing owed.
-        const row = await growthRepository.getAffiliate(id, tx, { forUpdate: true });
-        if (!row) throw new BillingError('That affiliate does not exist.', 404);
-        const stats = await growthRepository.affiliateStats(id, tx);
-        if (Object.values(stats.earnings).some((total) => total.unpaid > 0))
-            throw new BillingError(
-                'This affiliate is still owed commission. Mark it paid first, or pause them instead.',
-                409,
-            );
-        if (row.providerDiscountId) await deleteProviderDiscount(row.providerDiscountId);
-        await growthRepository.deleteAffiliate(id, tx, by);
-        return { deleted: true as const };
-    });
+/* Below another one, or to the top, with everybody below them; each of them may work again, or not. */
+export async function moveAffiliate(
+    id: string,
+    parentId: string | null,
+    by: growthRepository.ChangedBy,
+) {
+    if (!(await explained(growthRepository.moveAffiliate(id, parentId, by)))) throw missing();
+    await settleBranch(id);
+    return view(id);
 }
 
-export async function markAffiliatePaid(id: string) {
-    if (!(await growthRepository.getAffiliate(id)))
-        throw new BillingError('That affiliate does not exist.', 404);
-    return { paid: await growthRepository.markEarningsPaid(id) };
+/*
+ * Removes an affiliate. Their place ends first, whatever Polar says: their page and code stop here,
+ * and those below come under the one above. Only somebody nothing ever came of is then deleted, with
+ * their discount, so the code is free again; anybody else stays in the books, with what they are
+ * owed, and goes on earning on customers they brought unless `stopEarning`.
+ */
+export async function removeAffiliate(
+    id: string,
+    by: growthRepository.ChangedBy,
+    { stopEarning = false }: { stopEarning?: boolean } = {},
+): Promise<{ removed: 'deleted' | 'ended' }> {
+    // Whoever was below somebody paused may work again under the one above.
+    const branch = await growthRepository.branchIds(id);
+    const ended = await underAffiliateLock(id, (tx) =>
+        growthRepository.endAffiliate(id, by, { stopEarning }, tx),
+    );
+    if (!ended) throw missing();
+    const deleted = await deleteUnused(id, by);
+    await settleNow(branch);
+    return { removed: deleted ? 'deleted' : 'ended' };
+}
+
+/*
+ * No row is held while Polar deletes the discount, so an order paid meanwhile is recorded as any
+ * other: they are looked at again after, and stay. A Polar that wouldn't leaves them removed.
+ */
+async function deleteUnused(id: string, by: growthRepository.ChangedBy) {
+    try {
+        return await growthRepository.withAffiliateLock(id, async (tx) => {
+            const row = await growthRepository.getAffiliate(id, tx);
+            if (!row || (await growthRepository.hasBooks(id, tx))) return false;
+            if (row.providerDiscountId) await deleteProviderDiscount(row.providerDiscountId);
+            await growthRepository.getAffiliate(id, tx, { forUpdate: true });
+            if (await growthRepository.hasBooks(id, tx)) return false;
+            return growthRepository.deleteAffiliate(id, tx, by);
+        });
+    } catch (error) {
+        if (error instanceof BillingError || error instanceof growthRepository.AffiliateBusyError)
+            return false;
+        throw error;
+    }
+}
+
+/* An operator has paid what they were shown as ready: that is marked, or nothing. */
+export async function markAffiliatePaid(
+    id: string,
+    shown: ShownReady,
+    by: growthRepository.ChangedBy,
+) {
+    const marked = await explained(
+        growthRepository.markEarningsPaid(
+            id,
+            { asOf: new Date(shown.asOf), ready: shown.ready },
+            by,
+        ),
+    );
+    if (!marked) throw missing();
+    return { paid: marked.paid };
+}
+
+type Settled = 'ended' | 'resumed' | 'none' | 'busy' | 'refused';
+
+/*
+ * Brings an affiliate's discount at Polar in line with their place: its code can be redeemed while
+ * the place works, and not while it, or one above, is paused, or once it ended. Whoever changes a
+ * place saves that first and then calls this; the worker does for what is left. What Polar is asked
+ * is read under the affiliate's lock right before, one at a time over every server, and its answer
+ * is written whatever has changed since: the loop then finds the difference and asks again.
+ */
+export async function settleDiscount(id: string): Promise<Settled> {
+    let did: Settled = 'none';
+    try {
+        // More than once only where somebody changes it meanwhile.
+        for (let turn = 0; turn < 5; turn++) {
+            if (!(await growthRepository.askForDiscount(id))) return did;
+            did = await growthRepository.withAffiliateLock(id, async (tx) => {
+                const state = await growthRepository.discountState(id, tx);
+                // Whoever had the lock before has the answer already.
+                if (!state || state.works !== null) return did;
+                return askPolar(state, tx);
+            });
+            if (did === 'refused') return did;
+        }
+        return 'busy';
+    } catch (error) {
+        if (error instanceof growthRepository.AffiliateBusyError) return 'busy';
+        throw error;
+    }
+}
+
+async function askPolar(
+    state: growthRepository.DiscountState,
+    tx: growthRepository.Executor,
+): Promise<Settled> {
+    const { discountId, wanted } = state;
+    const billing = { affiliate: state.id, discount: discountId };
+    let works: boolean | 'gone';
+    try {
+        works = await setProviderDiscountWorks(
+            discountId,
+            wanted,
+            // A deleted account's: its old name and code are to be read nowhere.
+            state.accountDeleted
+                ? { name: growthRepository.GONE_AFFILIATE, code: state.code }
+                : undefined,
+        );
+        if (works !== 'gone' && works !== wanted)
+            throw new Error('Polar answered with another end date than it was asked for.');
+    } catch (error) {
+        if (await growthRepository.discountRefused(state, tx))
+            log.error({
+                message: `${wanted ? 'The code of an affiliate who works again can’t be used at Polar’s checkout yet' : 'The code of an affiliate who was paused or removed can still be typed at Polar’s checkout'}: Polar didn’t change its end date. ${
+                    statusOf(error) === 403
+                        ? 'The access token needs the discounts:write scope'
+                        : 'HushOS asks again; until then, change it at Polar'
+                }`,
+                billing,
+                failure: sanitizeFailure(error),
+            });
+        return 'refused';
+    }
+    if (works === 'gone') {
+        log.warn({
+            message: 'Polar no longer has the discount of an affiliate',
+            billing: { ...billing, wanted },
+        });
+        // Nothing can be redeemed. For one who works again, that is no discount: said on the page,
+        // promised nowhere, and renewals still find them by the id they had.
+        if (wanted)
+            await growthRepository.updateAffiliate(state.id, { providerDiscountId: null }, tx);
+        else await growthRepository.discountSaid(state, false, tx);
+        return 'none';
+    }
+    await growthRepository.discountSaid(state, works, tx);
+    return works ? 'resumed' : 'ended';
+}
+
+/* How long whoever made a change waits for Polar; the worker does the rest. */
+const SETTLE_MS = 8_000;
+
+async function settleNow(ids: string[]) {
+    if (!billingEnabled()) return;
+    const until = Date.now() + SETTLE_MS;
+    try {
+        for (const id of await growthRepository.unsettledDiscounts({ ids })) {
+            if (Date.now() > until || (await settleDiscount(id)) === 'refused') return;
+        }
+    } catch (error) {
+        // The change itself is saved.
+        log.warn({
+            message: 'The codes of affiliates couldn’t be settled at Polar at once',
+            failure: sanitizeFailure(error),
+        });
+    }
+}
+const settleBranch = async (id: string) => settleNow(await growthRepository.branchIds(id));
+
+/* After this many in a row Polar is away, or refuses everything: the next run goes on. */
+const REFUSED_IN_A_ROW = 5;
+
+/*
+ * The worker's run: every discount that differs from its affiliate's place and is due, and the names
+ * of deleted accounts who are owed nothing any more. Counts only.
+ */
+export async function settleAffiliates(signal?: AbortSignal) {
+    const counts = { ended: 0, resumed: 0, none: 0, busy: 0, refused: 0 };
+    const namesForgotten = await growthRepository.forgetPaidNames();
+    let inARow = 0;
+    if (billingEnabled())
+        for (const id of await growthRepository.unsettledDiscounts({ due: true })) {
+            if (signal?.aborted || inARow >= REFUSED_IN_A_ROW) break;
+            const went = await settleDiscount(id);
+            counts[went] += 1;
+            inARow = went === 'refused' ? inARow + 1 : 0;
+        }
+    const { none: _, ...said } = counts;
+    return { ...said, namesForgotten };
 }
 
 export { billingEnabled };
