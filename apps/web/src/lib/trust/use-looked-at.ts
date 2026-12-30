@@ -1,11 +1,12 @@
 import type { DriveNode } from '@hushos/drive/client';
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { lookedAt } from '@/lib/drive/drive';
 import {
     isLookedAt,
+    shownAs,
     versionChecks,
     waitsStill,
-    withLook,
+    type Look,
     type LookedAt,
     type VersionRow,
 } from '@/lib/trust/looked-at';
@@ -29,29 +30,37 @@ export function useLookAt<T extends DriveNode | null>(
     const look = useLook(asks ? node : null, version);
     // Once for what is signed, whatever else of the row a listing brings anew.
     const of = asks ? lookedAt.keyOf(node, version) : null;
+    // What this began to look at. Before that it waits, for no longer than until it is drawn.
+    const [begun, setBegun] = useState<string | null>(null);
     const latest = useRef({ node, version });
-    useEffect(() => {
+    useLayoutEffect(() => {
         latest.current = { node, version };
     });
-    useEffect(() => {
+    useLayoutEffect(() => {
         const { node: item, version: row } = latest.current;
         if (of === null || !item) return;
         let done = () => {};
-        const begin = () => (done = lookedAt.show(item, row));
-        const timer = rest ? window.setTimeout(begin, rest) : begin();
+        const begin = () => {
+            done = lookedAt.show(item, row);
+            setBegun(of);
+        };
+        const timer = rest ? window.setTimeout(begin, rest) : undefined;
+        if (!rest) begin();
         return () => {
-            if (typeof timer === 'number') window.clearTimeout(timer);
+            window.clearTimeout(timer);
             done();
         };
     }, [of, rest]);
-    const judged = useMemo(() => {
-        if (!node || version) return node;
-        const integrity = withLook(node.integrity, look);
-        return integrity === node.integrity ? node : { ...node, integrity };
-    }, [node, version, look]);
-    const open = waitsStill(version ? versionChecks(version) : (node?.integrity ?? null));
-    return {
-        judged,
-        waiting: asks && open && (look?.waiting ?? true),
-    };
+    return useMemo(() => {
+        const { checks, own, waiting } = nowOf(node, version, look);
+        return {
+            judged: !node || version || checks === own ? node : { ...node, integrity: checks },
+            waiting: asks && (begun === of ? waiting : waitsStill(own)),
+        };
+    }, [node, version, look, asks, begun, of]);
+}
+function nowOf(node: DriveNode | null, version?: VersionRow, look?: Look) {
+    const own = version ? versionChecks(version) : (node?.integrity ?? null);
+    const row = { integrity: own, currentVersion: version ?? node?.currentVersion };
+    return { own, ...shownAs(row, look, Date.now()) };
 }

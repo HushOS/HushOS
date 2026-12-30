@@ -50,8 +50,8 @@ describe('the marks while editing', () => {
             ...row('v2', 'verified'),
             integrity: { metadata: 'unchecked', version: 'unchecked', waits },
         } as DriveNode;
-        const look: Look = { waiting: false, verdict: good };
-        const judged = (one: DriveNode) => ({ ...one, integrity: withLook(one.integrity, look) });
+        const look: Look = { asked: null, answer: { checks: good, whole: true } };
+        const judged = (one: DriveNode) => withLook(one, look);
         const editing = (contentUnknown: boolean) => ({
             target: read,
             read: nextRead({ row: read, versionId: 'v2' }, 'v2', undefined, contentUnknown),

@@ -308,12 +308,7 @@ export function Preview({
     const { waiting } = useLookAt(looked, { version: version?.row });
     // Said by what a look found of it, in the row as here; a draft of another text by nothing that is found.
     const look = useLook(slid ? null : held);
-    const marked = slid
-        ? null
-        : headerRow(shown, current, editing, (row) => ({
-              ...row,
-              integrity: withLook(row.integrity, look),
-          }));
+    const marked = slid ? null : headerRow(shown, current, editing, (row) => withLook(row, look));
     /*
      * A file signed in version 2 is checked before it is shown, for ten seconds at most, while it loads all the same.
      * One that is on screen stays there, whatever is asked about it later.

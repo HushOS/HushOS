@@ -386,6 +386,56 @@ describe('one item somebody looks at', () => {
         expect(unanswered!.whole()).toBe(false);
     });
 
+    test('is checked with the halves that are here while the keys of who wrote it are still on their way', async () => {
+        const drive = await driveInVersionTwo();
+        const { client, put, top, owner } = drive;
+        const row = await drive.listed((await put('file', 'a.txt', top, owner, 2)).id);
+        const theirs = await drive.listed((await put('file', 'b.txt', top, drive.friend, 2)).id);
+        // Whoever changed its keys is somebody the server says nothing about yet.
+        const about = {
+            ...row,
+            metadataRekey: {
+                signature: row.metadataSignature!,
+                origin: {
+                    envelope: theirs.metadataEnvelope,
+                    keyEnvelope: theirs.keyEnvelope,
+                    signature: theirs.metadataSignature,
+                    signer: theirs.metadataSigner,
+                },
+            },
+        } as unknown as DriveNode;
+        let answer = () => {};
+        drive.server.writers = () => new Promise<void>((resolve) => (answer = resolve));
+        const item = client.lookAt(about);
+        const asking = item.ask(new AbortController().signal);
+        await vi.waitFor(() => expect(askedFor(drive)).toEqual({ halves: 1, writers: 1 }));
+        await vi.waitFor(async () =>
+            expect(await item.judge()).toMatchObject({ version: 'verified' }),
+        );
+        expect(item.whole()).toBe(false);
+        answer();
+        await asking;
+    });
+
+    test('and any row says at which trust its check began, whoever is trusted by the time it is over', async () => {
+        let now = 1;
+        const drive = await driveInVersionTwo(() => ({ trustAt: () => now }));
+        const { client, put, top, owner, server } = drive;
+        const { id } = await put('file', 'a.txt', top, owner, 2);
+        server.worker.driveVerify = async (input: CryptoRequests['driveVerify']) => {
+            now++;
+            return drive.call('driveVerify', input);
+        };
+        const row = await drive.listed(id);
+        expect(row.integrity).toMatchObject({ trust: now - 1 });
+        expect(await client.lookAt(row).judge()).toMatchObject({ trust: now - 1 });
+        const [checked] = [
+            ...(await client.checkVersions(await client.versionsPage(row))).values(),
+        ];
+        expect(checked).toMatchObject({ trust: now - 1 });
+        expect((await client.versions(row))[0]).toMatchObject({ trust: now - 1 });
+    });
+
     test('that nobody looks at any more is no longer asked about', async () => {
         const drive = await driveInVersionTwo();
         const { put, top, friend } = drive;
@@ -829,9 +879,10 @@ test('names that go back are signed by what their halves say, and a pass that pu
     const { client, put, top, friend, owner } = drive;
     let judged = () => {};
     /* A pass over `names`: each doesn't open any more, and is put back from the row as it is. */
-    const pass = async (names: string[], back = names.length) => {
+    const pass = async (names: string[], back = names.length, more = (_row: NodeView) => {}) => {
         const rows: NodeView[] = [];
         for (const name of names) rows.push(await put('file', name, top, friend, 2));
+        rows.forEach(more);
         // The verdicts are the test's own, so the worker seals under the keys a listing opened, not one it kept.
         await client.listFolder(top.id);
         drive.server.worker.driveSealMetadata = (input: CryptoRequests['driveSealMetadata']) =>
@@ -885,6 +936,28 @@ test('names that go back are signed by what their halves say, and a pass that pu
     await pass(['locked.txt'], 0);
     expect(drive.asked('rename')).toHaveLength(2);
     judged = () => {};
+    // The writer's half is here and good, but not the one of who changed its keys since.
+    const change = (await put('file', 'other.txt', top, owner, 2)).metadataSignature!;
+    drive.leaveOut(change);
+    drive.server.worker.driveVerify = async (input: CryptoRequests['driveVerify']) => {
+        const bare = input.nodes.map((node) => ({ ...node, metadataRekey: null }));
+        return drive.call('driveVerify', { ...input, nodes: bare });
+    };
+    const rekeyed = (row: NodeView) =>
+        void drive.rows.set(row.id, {
+            ...row,
+            metadataRekey: {
+                signature: change,
+                origin: {
+                    envelope: row.metadataEnvelope,
+                    keyEnvelope: row.keyEnvelope,
+                    signature: row.metadataSignature!,
+                    signer: row.metadataSigner ?? null,
+                },
+            },
+        });
+    expect(await pass(['rekeyed.txt'], 1, rekeyed)).toEqual(['resealed']);
+    delete drive.server.worker.driveVerify;
     onTheClock();
     drive.server.halves = () => new Promise(() => {});
     const never = await byTheClock(pass(['c.txt', 'd.txt', 'e.txt']));

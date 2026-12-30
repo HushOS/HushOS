@@ -11,6 +11,7 @@ import {
     type IntegrityIssue,
     type NodeIntegrity,
     type Pending,
+    type RekeyNote,
 } from '@hushos/drive/trust';
 
 /*
@@ -18,8 +19,9 @@ import {
  * the item Info shows (DriveClient's `lookAt`). A list never asks, and says by this what is known: rows, viewer and
  * Info say the same of an item, and a late answer reaches them all.
  *
- * Kept is what came for an item, never what was made of it: a verdict is always the whole check by what came and by
- * whom this person trusts now, in the place of the one before. So with others trusted than before, or a family that
+ * Kept is what came for an item, the worker's last whole check by it and since when it is asked about. What is said of
+ * it, and whether whoever opens it waits, `shownAs` works out of those each time and nobody keeps. A check is always the
+ * whole one by whom this person trusts then, in the place of the one before: with others trusted, or a family that
  * changed, everything is judged again and the server hears nothing. It is asked as somebody opens an item of which
  * something is missing, or presses Try again, and by nothing a check says: that would tell it whom this person trusts.
  *
@@ -28,15 +30,21 @@ import {
  */
 export type VersionRow = Awaited<ReturnType<DriveClient['versions']>>[number];
 export type LookedAt = SignedRow & Pick<DriveNode, 'workspaceId' | 'currentVersion' | 'integrity'>;
-/* `waiting`: whoever opens it waits to show it. `verdict`: said while it is asked about again, too. */
-export type Look = { waiting: boolean; verdict: NodeIntegrity | null };
+/*
+ * `asked`: since when whoever shows it waits for an answer, null once that is over. `answer`: the last check of it, and
+ * whether nothing was missing for it.
+ */
+export type Look = {
+    asked: number | null;
+    answer: { checks: NodeIntegrity; whole: boolean } | null;
+};
 type Entry = {
     look: Look;
     node: DriveNode;
     evidence: ReturnType<DriveClient['lookAt']>;
     shownBy: number;
     asking: AbortController | null;
-    /* Ends the wait of whoever shows it. */
+    /* Ends the wait of whoever shows it. Runs for as long as `asked` says there is one. */
     timer: ReturnType<typeof setTimeout> | undefined;
     /* The last time it was judged: what an earlier one says after it is of others trusted, or of less that came. */
     turn: number;
@@ -69,25 +77,59 @@ export const waitsStill = (checks: LookedAt['integrity']) =>
     ].some(Boolean);
 
 /*
- * What an item checks as: by itself where its own check lacks nothing, or by the last verdict of a look. Where the wait
- * is over and there is none, because it couldn't be judged either, nobody checked it.
+ * What an item says now, and whether whoever opens it still waits to show it: from its row as listed, what a look at it
+ * has, and the time. Kept by nobody.
+ *
+ * - The check of the row and that of the look are of the same signed records. Of two that lack nothing the one made at
+ *   the later trust counts, for the better or the worse; at the same, the row's.
+ * - A check that lacks something never takes the place of one that doesn't. Where the row's lacks something, the look's
+ *   counts whatever it found.
+ * - Waiting is only what was asked about, less than ten seconds ago, and isn't whole.
+ * - Nobody waits any more and there is no check: it is unchecked for want of an answer.
  */
-export function withLook<T extends LookedAt['integrity']>(
-    checks: T,
+export function shownAs<T extends LookedAt['integrity']>(
+    { integrity: own, currentVersion }: { integrity: T; currentVersion: unknown },
     look: Look | undefined,
-): T | NodeIntegrity {
-    if (!look || !waitsStill(checks)) return checks;
-    if (look.verdict || look.waiting) return look.verdict ?? checks;
-    const { waits, ...rest } = checks as Exclude<T, Pending | null>;
-    return waits
-        ? {
-              ...rest,
-              waits: {
-                  metadata: waits.metadata && 'unanswered',
-                  version: waits.version && 'unanswered',
-              },
-          }
-        : checks;
+    now: number,
+): { checks: T | NodeIntegrity; waiting: boolean } {
+    if (!look || own === null) return { checks: own, waiting: false };
+    const { asked, answer } = look;
+    if (!waitsStill(own)) {
+        const later = answer?.whole && trustOf(answer.checks) > trustOf(own as NodeIntegrity);
+        return { checks: later ? answer.checks : own, waiting: false };
+    }
+    const waiting = asked !== null && now - asked < SHOWN_AFTER_MS && !answer?.whole;
+    if (answer) return { checks: answer.checks, waiting };
+    return {
+        checks: waiting ? own : unanswered(own as NodeIntegrity | Pending, !!currentVersion),
+        waiting,
+    };
+}
+const trustOf = (checks: NodeIntegrity) => checks.trust ?? 0;
+/* The item with what is said of it now. */
+export const withLook = <T extends LookedAt>(node: T, look: Look | undefined): T => ({
+    ...node,
+    integrity: shownAs(node, look, Date.now()).checks,
+});
+/* The same check, with no answer to what it still waits for. */
+function unanswered(own: NodeIntegrity | Pending, hasVersion: boolean): NodeIntegrity {
+    const none = (waits: unknown) => (waits ? 'unanswered' : null);
+    if (own === PENDING)
+        return {
+            metadata: 'unchecked',
+            version: hasVersion ? 'unchecked' : null,
+            waits: { metadata: 'unanswered', version: none(hasVersion) },
+        };
+    const { waits, rekeyed } = own;
+    const note = (of: RekeyNote | null) =>
+        of && (of.waits ? { ...of, waits: 'unanswered' as const } : of);
+    return {
+        ...own,
+        ...(waits && { waits: { metadata: none(waits.metadata), version: none(waits.version) } }),
+        ...(rekeyed && {
+            rekeyed: { metadata: note(rekeyed.metadata), version: note(rekeyed.version) },
+        }),
+    };
 }
 /* One version's own check, as `versions` lists it, in the form of an item's: the file's name is said beside the file. */
 export const versionChecks = (version: VersionRow): NodeIntegrity | null =>
@@ -96,15 +138,17 @@ export const versionChecks = (version: VersionRow): NodeIntegrity | null =>
         version: version.integrity,
         ...(version.rekeyed ? { rekeyed: { metadata: null, version: version.rekeyed } } : {}),
         ...(version.waits ? { waits: { metadata: null, version: 'unasked' } } : {}),
+        ...(version.trust === undefined ? {} : { trust: version.trust }),
     };
 /* Who a check of one version names, with what a look at that one found. */
 export function versionVerdict(version: VersionRow, look?: Look) {
-    const now = withLook(versionChecks(version), look);
+    const own = { integrity: versionChecks(version), currentVersion: version };
+    const { checks } = shownAs(own, look, Date.now());
     return {
-        integrity: now?.version ?? null,
+        integrity: checks?.version ?? null,
         // A re-keyed version names its writer, or for a re-key of its own the re-keyer.
-        rekeyed: now?.rekeyed?.version ?? null,
-        waits: now?.waits?.version ?? null,
+        rekeyed: checks?.rekeyed?.version ?? null,
+        waits: checks?.waits?.version ?? null,
     };
 }
 /* What there is to say of one version of a file: never what was found of the file's name with it. */
@@ -119,6 +163,8 @@ export function versionIssues(version: VersionRow, look?: Look): IntegrityIssue[
 export function createLookedAt(lookAt: DriveClient['lookAt']) {
     const entries = new Map<string, Entry>();
     const listeners = new Set<() => void>();
+    /* How often whom this person trusts has changed: every check says at which it began (DriveClientOptions.trustAt). */
+    let trust = 0;
     function become(entry: Entry, look: Look) {
         entry.look = look;
         for (const listener of listeners) listener();
@@ -126,13 +172,15 @@ export function createLookedAt(lookAt: DriveClient['lookAt']) {
 
     function judge(entry: Entry) {
         const turn = ++entry.turn;
+        // As it is now: what comes while it is judged may not be in that check.
+        const whole = entry.evidence.whole();
         entry.evidence.judge().then(
-            (verdict) => {
+            (checks) => {
                 if (turn !== entry.turn) return;
                 // Nothing more comes for it: whoever shows it waits no longer.
                 if (!entry.asking) clearTimeout(entry.timer);
-                const waiting = entry.look.waiting && !(entry.shownBy && !entry.asking);
-                become(entry, { waiting, verdict });
+                const asked = entry.asking ? entry.look.asked : null;
+                become(entry, { asked, answer: { checks, whole } });
             },
             () => {},
         );
@@ -142,10 +190,10 @@ export function createLookedAt(lookAt: DriveClient['lookAt']) {
         const asking = new AbortController();
         entry.asking = asking;
         entry.timer = setTimeout(() => {
-            become(entry, { ...entry.look, waiting: false });
+            become(entry, { ...entry.look, asked: null });
             judge(entry);
         }, SHOWN_AFTER_MS);
-        become(entry, { ...entry.look, waiting: true });
+        become(entry, { ...entry.look, asked: Date.now() });
         void entry.evidence.ask(asking.signal).then(() => {
             if (entry.asking !== asking) return;
             entry.asking = null;
@@ -161,7 +209,7 @@ export function createLookedAt(lookAt: DriveClient['lookAt']) {
         stop(entry);
         entry.turn++;
         entries.delete(key);
-        become(entry, { waiting: true, verdict: null });
+        become(entry, { asked: null, answer: null });
     }
     /* It is shown from here on, until what this returns is called. */
     function hold(key: string, entry: Entry) {
@@ -173,13 +221,14 @@ export function createLookedAt(lookAt: DriveClient['lookAt']) {
             shown = false;
             if (--entry.shownBy || entries.get(key) !== entry) return;
             // Nothing of a quick look stays. What had no answer is asked about again the next time.
-            if (!entry.look.verdict) return letGo(key, entry);
+            if (!entry.look.answer) return letGo(key, entry);
             stop(entry);
-            become(entry, { ...entry.look, waiting: !entry.evidence.whole() });
+            become(entry, { ...entry.look, asked: null });
         };
     }
 
     return {
+        trustAt: () => trust,
         subscribe: (listener: () => void) => {
             listeners.add(listener);
             return () => void listeners.delete(listener);
@@ -191,7 +240,7 @@ export function createLookedAt(lookAt: DriveClient['lookAt']) {
         show(node: DriveNode, version?: VersionRow): () => void {
             const key = keyOf(node, version);
             const entry = entries.get(key) ?? {
-                look: { waiting: true, verdict: null },
+                look: { asked: null, answer: null },
                 node,
                 evidence: lookAt(node, version),
                 shownBy: 0,
@@ -200,18 +249,21 @@ export function createLookedAt(lookAt: DriveClient['lookAt']) {
                 turn: 0,
             };
             const done = hold(key, entry);
-            if (entry.shownBy === 1 && !entry.evidence.whole()) ask(entry);
+            if (entry.shownBy > 1) return done;
+            if (!entry.evidence.whole()) ask(entry);
+            // The last of it came as it was closed, after the last check began.
+            else if (!entry.look.answer?.whole) judge(entry);
             return done;
         },
         /* Try again was pressed on what a look found, also on a row: once more, for as long as the viewer would wait. */
         again(node: LookedAt, version?: VersionRow) {
             const key = keyOf(node, version);
             const entry = entries.get(key);
-            if (!entry || (entry.asking && entry.look.waiting)) return;
+            if (!entry || (entry.asking && entry.look.asked !== null)) return;
             const done = hold(key, entry);
             ask(entry);
             const over = () => {
-                if (entry.look.waiting && entries.get(key) === entry) return;
+                if (entry.look.asked !== null && entries.get(key) === entry) return;
                 listeners.delete(over);
                 done();
             };
@@ -222,6 +274,7 @@ export function createLookedAt(lookAt: DriveClient['lookAt']) {
          * asked about for the first time is judged as it comes.
          */
         judgeAgain(workspaceId?: string) {
+            trust++;
             for (const entry of entries.values())
                 if (entry.turn && [undefined, entry.node.workspaceId].includes(workspaceId))
                     judge(entry);

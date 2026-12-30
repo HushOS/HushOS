@@ -294,7 +294,7 @@ test('what somebody looked at is judged by the family as each accepted check lea
         metadataSignature: 'A'.repeat(102),
         integrity: PENDING,
     } as DriveNode;
-    const verdict = () => shownIntegrity(lookedAt.look(plans)?.verdict ?? null)?.metadata;
+    const verdict = () => shownIntegrity(lookedAt.look(plans)?.answer?.checks ?? null)?.metadata;
     const close = lookedAt.show(plans);
     await vi.waitFor(() => expect(verdict()).toBe('verified'));
     // Whoever wrote it has left since.

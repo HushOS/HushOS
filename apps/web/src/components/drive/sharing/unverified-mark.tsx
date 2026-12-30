@@ -214,9 +214,7 @@ type MarkProps = {
     className?: string;
 };
 const issuesOf = ({ node, version }: MarkProps, look?: Look) =>
-    version
-        ? versionIssues(version, look)
-        : integrityIssues({ ...node, integrity: withLook(node.integrity, look) });
+    version ? versionIssues(version, look) : integrityIssues(withLook(node, look));
 export function UnverifiedMark(props: MarkProps) {
     const { node, version } = props;
     if (isLookedAt(node, version)) return <LookedAtMark {...props} />;

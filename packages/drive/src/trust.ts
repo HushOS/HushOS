@@ -541,6 +541,8 @@ export type Waits = 'unasked' | 'unanswered';
  * family"), null for one this person's own words check vouched for.
  * `rekeyed`, per record a rotation re-keyed: who wrote it and who locked it
  * again (RekeyNote); absent or null for a record no rotation kept.
+ * `trust`: how often whom this person trusts had changed as the check began
+ * (DriveClientOptions.trustAt), so that of two the later is known.
  */
 export type NodeIntegrity = {
     metadata: RecordIntegrity;
@@ -549,6 +551,7 @@ export type NodeIntegrity = {
     /* Whatever goes by the verdict itself takes one that waits as `unchecked`. */
     waits?: { metadata: Waits | null; version: Waits | null };
     rekeyed?: { metadata: RekeyNote | null; version: RekeyNote | null };
+    trust?: number;
 };
 
 /*

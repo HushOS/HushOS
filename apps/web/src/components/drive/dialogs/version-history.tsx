@@ -108,6 +108,8 @@ function asOf(node: DriveNode, version: Version, check: ReturnType<Checks['get']
     const { integrity } = node;
     return {
         ...node,
+        // The one that opened it, which a key change since the row was listed left behind.
+        keyEpoch: version.keyEpoch,
         currentVersion: version,
         content: version.content,
         integrity: !integrity
@@ -125,6 +127,7 @@ function asOf(node: DriveNode, version: Version, check: ReturnType<Checks['get']
                         metadata: integrity.waits?.metadata ?? null,
                         version: check.waits ? 'unasked' : null,
                     },
+                    trust: Math.min(integrity.trust ?? 0, check.trust ?? 0),
                 },
     };
 }

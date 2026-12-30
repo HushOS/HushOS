@@ -169,7 +169,12 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
                         await new Promise((done) => setTimeout(done, ONCE_MORE_AFTER_MS));
                         return over || failed || session !== startedIn ? null : ask();
                     });
-                    if (halves && !over) for (const [id, half] of halves) came.set(id, half);
+                    if (halves && !over && session === startedIn)
+                        for (const [id, half] of halves) {
+                            came.set(id, half);
+                            // Whoever shows it goes by what is here, whatever else is still asked for.
+                            wait.look?.halves.set(id, half);
+                        }
                 } catch {
                     // Not one a lock called off: the act may be about other drives too, which that says nothing of.
                     if (session === startedIn) failed = true;
@@ -227,7 +232,6 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
         wait.left = Math.min(wait.left, forHalves.left, forPeople.left);
         if (session !== startedIn) throw new Error('Your account was locked.');
         // Of an item somebody looks at, what came before stays until another comes.
-        for (const [id, half] of came) wait.look?.halves.set(id, half);
         const halves = wait.look?.halves ?? came;
         const short =
             needed(nodes).some((id) => !halves.has(id)) ||
