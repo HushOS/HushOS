@@ -35,7 +35,10 @@ export default defineConfig({
                     environment: 'node',
                     include: ['src/**/*.db.test.ts'],
                     globalSetup: ['./src/test/db-setup.ts'],
-                    setupFiles: ['../../packages/db/test/setup.ts'],
+                    setupFiles: [
+                        '../../packages/db/test/setup.ts',
+                        '../../packages/crypto/test/cheap-setup.ts',
+                    ],
                     restoreMocks: true,
                 },
             },
