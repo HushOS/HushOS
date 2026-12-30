@@ -368,35 +368,26 @@ private struct Decoded {
 // MARK: How an edit saves
 
 extension TextBench {
-    /* The file's versions as the server lists them, current last here and flagged. */
-    func listing(_ id: String) -> [VersionListView] {
-        let list = versions[id] ?? []
-        return list.enumerated().map { index, version in
-            VersionListView(id: version.id, objectId: "o", contentKeyEnvelope: "", status: "ready", contentSuite: 3, contentNonce: "",
-                            plaintextSize: nil, ciphertextSize: nil, current: index == list.count - 1, supersededAt: nil, createdAt: "")
-        }
+    func top(_ id: String) -> HistoryTop {
+        HistoryTop(currentVersionId: versions[id]!.last!.id, versionChanges: changes, alone: versions[id]!.count == 1, earlier: versions[id]!.count - 1)
     }
 
-    /*
-     * DELETE /drive/versions/:id as the server takes it: an earlier version only, and with `whileCurrent` only while
-     * that version is the current one (409 `stale` in the same step otherwise). Each one asked for is recorded.
-     */
-    func discard(_ versionId: String, of id: String, whileCurrent: String? = nil) throws {
-        discards.append((versionId, whileCurrent))
-        guard let list = versions[id], let at = list.firstIndex(where: { $0.id == versionId }), at != list.count - 1 else {
-            throw DriveAPIError.server(409, "The current version cannot be discarded.")
-        }
-        if let whileCurrent, list.last?.id != whileCurrent { throw DriveAPIError.stale("This item changed since you last saw it.") }
-        versions[id]!.remove(at: at)
+    /* DELETE /drive/nodes/:id/history/beneath/:currentId as the server takes it: all of them, only while the file is as it was read. */
+    func discardHistory(of id: String, beneath current: String, changes read: Int) throws {
+        discards.append(current)
+        guard versions[id]!.last!.id == current, changes == read else { throw DriveAPIError.stale("This item changed since you last saw it.") }
+        versions[id] = [versions[id]!.last!]
     }
 
-    /* The file's history as Replace and delete reaches it here. */
-    nonisolated func history(_ id: String) -> ImageSave.History {
-        ImageSave.History(versions: { await self.listing(id) }, discard: { version, current in try await self.discard(version.id, of: id, whileCurrent: current) })
+    /* The file's history as Replace and delete reaches it here: `allowed` asked as the vault's last check does. */
+    nonisolated func history(_ id: String) -> FileHistory {
+        FileHistory(now: { await self.top(id) }, discard: { current, changes, _, allowed in
+            guard await allowed() else { throw FamilyWriteError.notOpen }
+            try await self.discardHistory(of: id, beneath: current, changes: changes)
+        })
     }
 
     func allNames() -> [String] { Array(names.values).sorted() }
-    func discarded() -> [(id: String, whileCurrent: String?)] { discards }
 }
 
 /* The motion photos a person could have: Google's and the older MicroVideo, Samsung's trailer, and a HEIF with its video in an mpvd box. */
@@ -592,7 +583,8 @@ extension ImageSaveState {
         let (saved, purge) = try await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: file, in: opened("f"), startedFrom: file.node.currentVersion?.id,
                                                          start: start(bench), confirm: { true }, history: bench.history(file.id))
         guard case .saved(_, let versionId) = saved else { Issue.record("not saved"); return }
-        #expect(purge == .notAll)
+        #expect(purge == .changed)
+        #expect(await bench.discards.isEmpty)
         let left = await bench.versions[file.id] ?? []
         #expect(left.count == 2)
         #expect(left.first?.id == versionId)
@@ -606,9 +598,9 @@ extension ImageSaveState {
         let edited = try ImageEditing.edit(try Self.photo(), operations: [.redact(left: 0, top: 0, width: 16, height: 16, colour: 0x000000)])
         let (_, purge) = try await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: file, in: opened("f"), startedFrom: file.node.currentVersion?.id,
                                                      start: start(bench), confirm: { true },
-                                                     history: ImageSave.History(versions: { await bench.listing(file.id) },
-                                                                                discard: { _, _ in throw DriveAPIError.transport("offline") }))
-        #expect(purge == .notAll)
+                                                     history: FileHistory(now: { await bench.top(file.id) },
+                                                                          discard: { _, _, _, _ in throw DriveAPIError.transport("offline") }))
+        #expect(purge == .left)
         #expect(await bench.versions[file.id]?.count == 2)
     }
 
@@ -658,8 +650,8 @@ extension ImageSaveState {
         #expect(await bench.versions[file.id]?.count == 1)
     }
 
-    /* As a text's save: a version, a new file, and Replace and delete, whose deletions stop too (the last ask is the first deletion's). */
-    @Test(arguments: 0 ... 5) func anImageSaveWhoseAccessGoesOnTheWayMakesAndDeletesNothing(_ yes: Int) async throws {
+    /* As a text's save: a version, a new file, and Replace and delete, whose delete stops too (the last two asks: before it looks, and as it goes). */
+    @Test(arguments: 0 ... 6) func anImageSaveWhoseAccessGoesOnTheWayMakesAndDeletesNothing(_ yes: Int) async throws {
         let edited = try ImageEditing.edit(try Self.photo(), operations: [.rotate(turns: 1)])
         for how in 0 ... 2 {
             let bench = TextBench()
@@ -671,11 +663,11 @@ extension ImageSaveState {
             default:
                 let done = try? await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: file, in: opened("f"),
                                                         startedFrom: from, start: start(bench), confirm: { true }, history: bench.history(file.id), stillOn: { await asks.next() })
-                #expect(done?.purge == (yes == 5 ? .notAll : nil))
+                #expect(done?.purge == (yes >= 5 ? .left : nil))
             }
             #expect(await bench.signed.count == (yes < 3 ? 0 : 1), "begun")
-            #expect(await bench.versions[file.id]?.count == (yes == 5 && how != 1 ? 2 : 1))
-            #expect(await bench.names.count == (yes == 5 && how == 1 ? 2 : 1))
+            #expect(await bench.versions[file.id]?.count == (yes >= 5 && how != 1 ? 2 : 1))
+            #expect(await bench.names.count == (yes >= 5 && how == 1 ? 2 : 1))
             #expect(await bench.discards.isEmpty)
         }
     }
@@ -796,7 +788,7 @@ extension ImageSaveState {
                 asked = asked || plan(over: current) != .version
                 if asked, step == .cancel { return (nil, false) }
             }
-            let how: ImageSaveState.Landed = !asked ? .version : step == .newFile ? .newFile : .replaced(step == .replace ? .deleted : .notAll)
+            let how: ImageSaveState.Landed = !asked ? .version : step == .newFile ? .newFile : .replaced(step == .replace ? .deleted : .left)
             if how == .newFile || (asked && step == .replace) {
                 history = []
             } else if !asked {
@@ -875,7 +867,7 @@ extension ImageSaveState {
         }
         // A purge that left a version leaves the question too.
         var partly = ImageSaveState.on()
-        partly.landed(edit, as: "mine", .replaced(.notAll))
+        partly.landed(edit, as: "mine", .replaced(.left))
         #expect(partly.plan(edit, shared: true, over: ["mine", "opened"]) == .ask(.redaction))
         // The server is asked only where the edit takes something away.
         let state = ImageSaveState.on(hasLocation: false)
@@ -989,42 +981,6 @@ extension ImageSaveState {
 
 // MARK: Review round 1
 
-/* DELETE /drive/versions/:id as sent: the body recorded, the answer the test says. */
-final class VersionDeleteProtocol: URLProtocol {
-    nonisolated(unsafe) static var bodies: [[String: String]] = []
-    nonisolated(unsafe) static var status = 200
-    nonisolated(unsafe) static var reply = "{\"discarded\":true}"
-    static let lock = NSLock()
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        var data = request.httpBody ?? Data()
-        if data.isEmpty, let stream = request.httpBodyStream {
-            stream.open()
-            var buffer = [UInt8](repeating: 0, count: 4096)
-            while stream.hasBytesAvailable {
-                let count = stream.read(&buffer, maxLength: buffer.count)
-                if count <= 0 { break }
-                data.append(buffer, count: count)
-            }
-            stream.close()
-        }
-        let body = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
-        let (status, reply) = Self.lock.withLock {
-            Self.bodies.append(body.merging(["method": request.httpMethod ?? "", "path": request.url?.path ?? ""]) { a, _ in a })
-            return (Self.status, Self.reply)
-        }
-        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(reply.utf8))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
-}
-
 @Suite(.serialized) struct ImageReviewTests {
     private func start(_ bench: TextBench) -> TextSave.Start {
         let rows = journal()
@@ -1057,62 +1013,6 @@ final class VersionDeleteProtocol: URLProtocol {
         // Possibly shared asks the location question at the first save.
         let unknown = ImageEditing.Audience.unknown
         #expect(ImageSaveState.on().plan(ImageEdit(removeDetails: true), shared: unknown.shared) == .ask(.location))
-    }
-
-    /*
-     * Replace and delete's purge: every deletion carries the version the save made as `whileCurrent`, and once the
-     * server answers `stale` (someone else's version became current between the listing and a deletion) nothing more
-     * is deleted. Fails if the purge sends no precondition, or goes on deleting after a stale answer.
-     */
-    @Test func aPurgeHoldsTheSavedVersionCurrentAndStopsAtStale() async throws {
-        let bench = TextBench()
-        let file = await bench.add("photo.jpg", "first")
-        _ = await bench.theirs(file.id, "second")
-        let mine = await bench.theirs(file.id, "mine")
-        #expect(await ImageSave.purge(keeping: mine, history: bench.history(file.id)) == .deleted)
-        #expect(await bench.discarded().map(\.whileCurrent) == [mine])
-        #expect(await bench.versions[file.id]?.map(\.id) == [mine])
-
-        // Three earlier versions listed; someone else's version lands before the first deletion.
-        let asked = SentIds()
-        let history = ImageSave.History(versions: {
-            [Self.listed("mine", current: true), Self.listed("e1", current: false), Self.listed("e2", current: false), Self.listed("e3", current: false)]
-        }, discard: { version, current in
-            asked.add(["\(version.id) while \(current)"])
-            throw DriveAPIError.stale("This item changed since you last saw it.")
-        })
-        #expect(await ImageSave.purge(keeping: "mine", history: history) == .notAll)
-        #expect(asked.ids == ["e1 while mine"])
-    }
-
-    /* The request itself: `whileCurrent` in the DELETE's body only when given, and the server's 409 `stale` read as stale. */
-    @Test func theDeleteSendsWhileCurrentAndReadsStale() async throws {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [VersionDeleteProtocol.self]
-        let api = DriveAPI(session: SharedKeychain.Session(origin: "https://drive.test", token: UUID().uuidString, userId: "u"), configuration: configuration)
-        VersionDeleteProtocol.lock.withLock {
-            VersionDeleteProtocol.bodies = []
-            VersionDeleteProtocol.status = 200
-            VersionDeleteProtocol.reply = "{\"discarded\":true}"
-        }
-        try await api.discardVersion("v-old", workspaceId: "ws", whileCurrent: "v-new")
-        try await api.discardVersion("v-old", workspaceId: "ws")
-        let sent = VersionDeleteProtocol.lock.withLock { VersionDeleteProtocol.bodies }
-        // Held to the version on its own route (a server from before has none, and deletes nothing); the plain one for
-        // the Versions screen.
-        #expect(sent.map { $0["path"].map { ($0 as NSString).lastPathComponent } } == ["v-new", "v-old"])
-        #expect(sent.map { $0["path"]?.hasSuffix("/versions/v-old/beneath/v-new") } == [true, false])
-        #expect(sent.allSatisfy { $0["method"] == "DELETE" && $0["whileCurrent"] == nil && $0["workspaceId"] == "ws" })
-        VersionDeleteProtocol.lock.withLock {
-            VersionDeleteProtocol.status = 409
-            VersionDeleteProtocol.reply = "{\"code\":\"stale\",\"message\":\"This version is no longer current.\",\"data\":{\"currentVersionId\":\"v-theirs\"}}"
-        }
-        await #expect {
-            try await api.discardVersion("v-old", workspaceId: "ws", whileCurrent: "v-new")
-        } throws: { error in
-            if case DriveAPIError.stale = error { return true }
-            return false
-        }
     }
 
     /*
@@ -1373,8 +1273,8 @@ final class VersionDeleteProtocol: URLProtocol {
                                                          in: opened("f"), startedFrom: current.node.currentVersion?.id,
                                                          start: { try await SaveRun.start(writer: bench, targets: $0, results: $1, journal: rows) },
                                                          confirm: { true },
-                                                         history: ImageSave.History(versions: { await bench.listing(file.id) },
-                                                                                    discard: { _, _ in throw DriveAPIError.transport("offline") }))
+                                                         history: FileHistory(now: { await bench.top(file.id) },
+                                                                              discard: { _, _, _, _ in throw DriveAPIError.transport("offline") }))
         guard case .saved = saved else { Issue.record("not saved"); return }
         var state = ImageSaveState.on()
         let saving = ImageEdit(operations)

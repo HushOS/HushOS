@@ -1,0 +1,88 @@
+import Foundation
+import Testing
+@testable import HushOSKit
+
+/* Remove earlier versions: which go, held to the figures the question was asked with, and what is said of what stays. */
+@MainActor @Suite struct EarlierVersionsTests {
+    struct Lost: Error {}
+
+    nonisolated static func figures(_ more: String = "") throws -> StorageBreakdown {
+        try JSONDecoder().decode(StorageBreakdown.self, from: Data(#"{"trashBytes":"9","trashItems":1,"supersededBytes":"5","supersededVersions":1\#(more)}"#.utf8))
+    }
+
+    /* A drive's earlier versions by when each was replaced, taken two at a time. */
+    final class Shelf {
+        var replaced: [Int]
+        var asked: [String?] = []
+        var signedIn = true
+        /* What happens as a batch has gone, by its number. */
+        var after: (Shelf, Int) throws -> Void = { _, _ in }
+        init(_ replaced: [Int]) { self.replaced = replaced }
+
+        func batch(_ upTo: String?) throws -> EmptyTrashResult? {
+            asked.append(upTo)
+            let may = replaced.filter { $0 <= upTo.flatMap(Int.init) ?? .max }
+            let going = may.prefix(2)
+            replaced.removeAll { going.contains($0) }
+            try after(self, asked.count)
+            return EmptyTrashResult(purged: going.count, remaining: 0, removable: may.count - going.count)
+        }
+        func now() throws -> StorageBreakdown {
+            try EarlierVersionsTests.figures(#","removableBytes":"\#(replaced.count * 1000)","removableUpTo":\#(replaced.max().map { "\"\($0)\"" } ?? "null")"#)
+        }
+        func remove(_ shown: StorageBreakdown? = nil) async throws -> EarlierVersions.Removed {
+            await EarlierVersions.remove(try shown ?? now(), stands: { signedIn }, batch: batch, figures: now)
+        }
+    }
+
+    /* Another device saves over a file while the batches go. Fails if a batch goes without the time the question was asked with, or with a later one. */
+    @Test func whatIsReplacedAfterTheQuestionStays() async throws {
+        let shelf = Shelf([1, 2, 3, 4, 5])
+        shelf.after = { shelf, _ in shelf.replaced.append(9) }
+        guard case .all = try await shelf.remove() else { Issue.record("not all"); return }
+        #expect(shelf.asked == ["5", "5", "5"])
+        #expect(shelf.replaced == [9, 9, 9])
+    }
+
+    /* Signed out after the first batch. Fails if another is sent, or anything is said. */
+    @Test func aSignOutPartWaySendsNoOther() async throws {
+        let shelf = Shelf([1, 2, 3, 4, 5])
+        shelf.after = { shelf, _ in shelf.signedIn = false }
+        guard case .over = try await shelf.remove() else { Issue.record("not over"); return }
+        #expect(shelf.asked.count == 1 && shelf.replaced == [3, 4, 5])
+    }
+
+    /* The second batch lands and its answer is lost: what is there says how it went. Fails if it is sent again, or said to have failed with none left. */
+    @Test(arguments: [[1, 2, 3], [1, 2, 3, 4, 5]]) func aLostAnswerIsReadNotSentAgain(_ there: [Int]) async throws {
+        let shelf = Shelf(there)
+        shelf.after = { _, batch in if batch == 2 { throw Lost() } }
+        let removed = try await shelf.remove()
+        #expect(shelf.asked.count == 2)
+        switch removed {
+        case .all: #expect(there.count == 3)
+        case .left(let bytes, let why): #expect(there.count == 5 && bytes == 1000 && why is Lost)
+        case .over: Issue.record("over")
+        }
+    }
+
+    /* The server took none though it has some. Fails if they are said to be removed. */
+    @Test func noneTakenIsNotAllRemoved() async throws {
+        let shelf = Shelf([1])
+        let shown = try shelf.now()
+        let removed = await EarlierVersions.remove(shown, stands: { true }, batch: { _ in EmptyTrashResult(purged: 0, remaining: 1) }, figures: shelf.now)
+        guard case .left(nil, nil) = removed else { Issue.record("\(removed)"); return }
+    }
+
+    /*
+     * A server from before it said how much may go counts in the old fields, so at 0 there may still be some, and has no time to be held
+     * to. Fails if its silence is read as "none", which a newer server says with null.
+     */
+    @Test func anOlderServersFiguresAreReadAsWhatTheyAre() throws {
+        #expect(try Self.figures().removable == .init(bytes: 5, all: false, any: true))
+        #expect(try Self.figures().removableUpTo == .unsaid)
+        #expect(try Self.figures(#","removableBytes":"0""#).removable == .init(bytes: 0, all: true, any: false))
+        #expect(try Self.figures(#","removableBytes":"0","removableUpTo":null"#).removable == .init(bytes: 0, all: true, any: false))
+        // One restored has the bytes of the file itself: no bytes come back, and it is there all the same.
+        #expect(try Self.figures(#","removableBytes":"0","removableUpTo":"2026-12-30T20:00:00.000Z""#).removable == .init(bytes: 0, all: true, any: true))
+    }
+}

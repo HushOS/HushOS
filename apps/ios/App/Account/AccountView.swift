@@ -421,11 +421,12 @@ struct PlansView: View {
     }
 
     private func removeVersions() {
+        guard let shown = store.accountBreakdown else { return }
         working = true
         let freed = versions
-        let count = store.accountBreakdown?.supersededVersions ?? 0
+        let count = shown.supersededVersions
         Task {
-            if await store.discardEarlierVersions() {
+            if await store.discardEarlierVersions(shown) {
                 store.notify("Removed \(count == 1 ? "1 earlier version" : "\(count) earlier versions") · \(formatSpace(freed)) freed")
             }
             await store.loadAccount()
@@ -522,9 +523,12 @@ struct StorageFullSheet: View {
         busy = what
         Task {
             // Not all of it went: that was said, and the sheet stays to try again.
-            let ok = what == "trash" ? await store.emptyTrash() : await store.discardEarlierVersions()
+            let ok = if what == "trash" { await store.emptyTrash() } else if let breakdown { await store.discardEarlierVersions(breakdown) } else { false }
             busy = nil
-            guard ok else { return }
+            guard ok else {
+                breakdown = (try? await store.vault.storageBreakdown()) ?? breakdown
+                return
+            }
             for row in waiting {
                 if let id = row.queuedId { BackgroundTransfers.shared.retry(id) } else if let id = row.foregroundId { store.retry(id) }
             }

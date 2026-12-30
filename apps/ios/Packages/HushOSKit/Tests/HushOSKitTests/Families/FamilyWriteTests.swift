@@ -1409,7 +1409,7 @@ extension OnFakeDrive {
             // An earlier version restored or deleted is a change too.
             let version = try #require(photo.node.currentVersion.map { FamilyWriteTests.listed($0) })
             await #expect(throws: (any Error).self) { _ = try await vault.restoreVersion(version, of: family.photo.id) }
-            await #expect(throws: (any Error).self) { try await vault.discardVersion(version, of: photo) }
+            await #expect(throws: (any Error).self) { try await vault.discardVersion(version, of: photo, allowed: { true }) }
             #expect(server.writes.isEmpty)
         }
 
@@ -1450,16 +1450,16 @@ extension OnFakeDrive {
             #expect(after.map(\.id) == [older.id, current.id] && after.map(\.current) == [true, false])
 
             let displaced = try #require(after.first { !$0.current })
-            try await vault.discardVersion(displaced, of: restored)
+            try await vault.discardVersion(displaced, of: restored, allowed: { true })
             #expect(try await vault.versions(of: family.photo.ref).map(\.id) == [older.id])
             #expect(server.sent("/api/drive/versions/\(current.id)", method: "DELETE").first?["workspaceId"] as? String == family.workspaceId)
         }
 
         /*
          * The image editor's Replace and delete purges a family folder's history through the vault, as the Versions
-         * screen does: in a writable family folder each deletion carries the version the save made as `whileCurrent`;
-         * in one this phone may no longer write (a top folder under a key the member list never committed), nothing
-         * is sent. Fails if the purge reaches the API around the family guard, or without the precondition.
+         * screen does: in a writable family folder one request, held to the version the save made; in one this phone may no
+         * longer write (a top folder under a key the member list never committed), nothing is sent. Fails if the purge
+         * reaches the API around the family guard, or deletes by one request a version.
          */
         @Test func replaceAndDeletePurgesThroughTheFamilyGuard() async throws {
             let family = try FamilyFixture()
@@ -1472,19 +1472,19 @@ extension OnFakeDrive {
                                      contentSuite: current.contentSuite, chunkCount: current.chunkCount, contentNonce: current.contentNonce,
                                      plaintextSize: nil, ciphertextSize: current.ciphertextSize, readyAt: "2026-10-16T10:00:00.000Z")
             server.put(family.docs, family.photo)
-            server.earlier[family.photo.id] = [older]
+            server.earlier[family.photo.id] = [older, oldest]
+            server.keepsHistory = true
             let phone = try await family.phone(server)
             defer { phone.done() }
             guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
             let vault = phone.vault
             _ = try await vault.children(of: family.rootId)
             let photo = try #require(await vault.item(family.photo.id))
-            #expect(await ImageSave.purge(keeping: current.id, history: .vault(vault, file: photo)) == .deleted)
+            let history = FileHistory.vault(vault, file: photo)
+            #expect(await history.purge(keeping: current.id, allowed: { true }) == .deleted)
             #expect(try await vault.versions(of: family.photo.ref).map(\.id) == [current.id])
-            // Held to the current version on its own route, never the plain one.
-            let sent = server.sent("/api/drive/versions/\(older.id)/beneath/\(current.id)", method: "DELETE")
-            #expect(sent.count == 1 && sent.first?["workspaceId"] as? String == family.workspaceId)
-            #expect(server.sent("/api/drive/versions/\(older.id)", method: "DELETE").isEmpty)
+            let sent = server.sent("/api/drive/nodes/\(photo.id)/history/beneath/\(current.id)", method: "DELETE")
+            #expect(server.writes.count == 1 && sent.first?["workspaceId"] as? String == family.workspaceId && (sent.first?["versionChanges"] as? NSNumber)?.intValue == 2)
 
             // The folder becomes read only here: the purge sends nothing.
             server.earlier[family.photo.id] = [oldest]
@@ -1494,7 +1494,7 @@ extension OnFakeDrive {
             guard case .accepted(let view) = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
             #expect(view.areas.first?.write == .readOnly)
             server.clearRequests()
-            #expect(await ImageSave.purge(keeping: current.id, history: .vault(vault, file: photo)) == .notAll)
+            #expect(await history.purge(keeping: current.id, allowed: { true }) == .left)
             #expect(server.writes.isEmpty)
             #expect(server.earlier[family.photo.id]?.map(\.id) == [oldest.id])
         }

@@ -3391,8 +3391,10 @@ final class DriveStore {
     func deleteForever(_ item: UnreadableItem, in folder: String) async {
         guard trashingIds.insert(item.id.nodeId).inserted else { return }
         defer { trashingIds.remove(item.id.nodeId) }
+        guard let run = beginDelete(in: item.id.workspaceId) else { return }
         do {
-            let outcome = try await vault.deleteForever(item)
+            let outcome = try await vault.deleteForever(item, allowed: { [weak self] in await self?.mayDelete(run) ?? false })
+            guard stands(run) else { return }
             if outcome != .opens { unreadable[folder]?.removeAll { $0.id == item.id } }
             switch outcome {
             case .gone: notify("Deleted forever")
@@ -3400,6 +3402,7 @@ final class DriveStore {
             case .inTrash: notify("It opens again. It’s in the Trash.")
             }
         } catch {
+            guard stands(run) else { return }
             if let why = ErrorWords.say(error, otherwise: "Try again.") { notify("Couldn’t delete it. " + why) }
         }
         await settle([folder])
@@ -3637,7 +3640,31 @@ final class DriveStore {
 
     /* Deletes an earlier version now; the current one is never touched. */
     func discardVersion(_ version: VersionListView, of item: Opened) async -> Bool {
-        await perform(in: nil) { try await vault.discardVersion(version, of: item) }
+        guard let run = beginDelete(in: item.node.workspaceId) else { return false }
+        let allowed: @Sendable () async -> Bool = { [weak self] in await self.map { $0.mayDelete(run) && $0.mayEdit(item) } ?? false }
+        return await perform(in: nil) {
+            do { try await vault.discardVersion(version, of: item, allowed: allowed) } catch where !stands(run) { throw CancellationError() }
+        }
+    }
+
+    /* What a delete for good began in: its session, and the family of its folder as it stood. */
+    private struct DeleteRun {
+        let workspaceId: String
+        let group: String?
+        let session: Session
+        let mark: FamilyListings.Mark
+    }
+
+    private func beginDelete(in workspaceId: String) -> DeleteRun? {
+        let group = familyAreaGroups[workspaceId.lowercased()]
+        return beginSession().map { DeleteRun(workspaceId: workspaceId, group: group, session: $0, mark: familyListings.mark(group)) }
+    }
+
+    private func stands(_ run: DeleteRun) -> Bool { current(run.session) && familyListings.admits(run.mark, states: familyStates) }
+
+    /* Asked again as the request goes: never through a family check that got no answer, nor into a folder that is somebody else's by now. */
+    private func mayDelete(_ run: DeleteRun) -> Bool {
+        stands(run) && familyAreaGroups[run.workspaceId.lowercased()] == run.group && (run.group == nil || familyWritable(workspace: run.workspaceId))
     }
 
     func trash(_ item: Opened) async { await trash([item]) }
@@ -3825,14 +3852,24 @@ final class DriveStore {
         return !left
     }
 
-    /* Every earlier version in this drive, in batches until none are left. Files keep their current version. */
+    /* Every earlier version in this drive as `shown` counted them (`EarlierVersions.remove`). Whether none is left; what is, and why, is said. */
     @discardableResult
-    func discardEarlierVersions() async -> Bool {
-        while true {
-            var step: EmptyTrashResult?
-            guard await perform(in: nil, { step = try await vault.discardEarlierVersions() }), let step else { return false }
-            if step.remaining == 0 || step.purged == 0 { return true }
+    func discardEarlierVersions(_ shown: StorageBreakdown) async -> Bool {
+        guard let session = beginSession() else { return false }
+        busy = true
+        defer { busy = false }
+        let allowed: @Sendable () async -> Bool = { [weak self] in await self?.current(session) ?? false }
+        let removed = await EarlierVersions.remove(shown, stands: { current(session) }, batch: { upTo in
+            try await inSession(session) { try await $0.discardEarlierVersions(upTo: upTo, allowed: allowed) }
+        }, figures: { try await inSession(session) { try await $0.storageBreakdown() } })
+        switch removed {
+        case .all: return true
+        case .over: return false
+        case .left(let bytes?, _): notify("Couldn’t remove the earlier versions. \(formatSpace(bytes)) left. Try again.")
+        case .left(nil, let why?): report(why)
+        case .left(nil, nil): notify("Couldn’t remove the earlier versions. Try again.")
         }
+        return false
     }
 
     /* The file as the restore left it (the server's own answer), or nil when it wasn't restored (said). */

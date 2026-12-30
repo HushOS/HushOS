@@ -2273,8 +2273,7 @@ extension Vault: SaveRunWriter {
     /* As trash: a write in its own scope, through the family's gate. */
     public func purge(_ ids: [String], as made: [String: MadeAndTrashed]?, in workspaceId: String,
                       while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] {
-        try await writing {
-            _ = try await familyTarget(workspaceId)
+        try await deletingForGood(in: workspaceId, { stillOn() }) {
             guard let made else { return try await purgeNow(ids, in: workspaceId, stillOn) }
             return try await purgeMade(ids, as: made, in: workspaceId, stillOn)
         }

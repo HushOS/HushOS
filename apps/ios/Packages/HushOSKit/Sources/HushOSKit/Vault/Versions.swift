@@ -153,6 +153,15 @@ struct HistoryPage: Decodable, Sendable {
     var pastKeys: [PastKeyView]
     let nextCursor: String?
     let whole: Bool
+    /* The file's changes to what its versions are, which a delete of them all is held to; nil for who may only read. */
+    var versionChanges: Int? = nil
+    /* What is beneath the current version, whichever page this is; nil from a server that keeps none longer. */
+    var earlier: Earlier? = nil
+
+    struct Earlier: Decodable, Sendable {
+        let versions: Int
+        let currentVersionId: String
+    }
 
     /* Each version with the past key it is under. */
     var listed: [VersionListView] {

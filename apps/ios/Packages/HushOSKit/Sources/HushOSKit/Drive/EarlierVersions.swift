@@ -1,0 +1,64 @@
+import Foundation
+
+/*
+ * What Remove earlier versions deletes, by the storage page's figures (`removableVersions`, the web's lib/billing/storage.ts). A server
+ * from before `removableBytes` deletes those of files in the Trash too and has no size of them: `bytes` is then the least it is
+ * (`all` false), and at 0 there may still be some. So there may where one has the same bytes as the file itself, which `upTo` tells of.
+ */
+extension StorageBreakdown {
+    public struct Removable: Sendable, Equatable {
+        public let bytes: Int64
+        public let all: Bool
+        public let any: Bool
+    }
+
+    public var removable: Removable {
+        let all = removableBytes != nil
+        let bytes = Int64(removableBytes ?? supersededBytes) ?? 0
+        let any = switch removableUpTo {
+        case .unsaid: bytes > 0 || !all
+        case .nothing: false
+        case .time: true
+        }
+        return Removable(bytes: bytes, all: all, any: any)
+    }
+}
+
+public enum EarlierVersions {
+    public enum Removed: Sendable {
+        case all
+        /* Some are still there. `bytes`: how much, once part of it went; nil where that isn't known. `why`: nil where the server just took no more. */
+        case left(bytes: Int64?, why: (any Error)?)
+        /* The session it began in is over: nothing more was sent, and nobody is told. */
+        case over
+    }
+
+    /*
+     * Every earlier version there was as `shown` was read, a batch at a time until none is left or none moves. Each batch goes only up
+     * to then, so what somebody saves over after the question stays. `batch` is nil once the session ended. After a failure the
+     * figures say what is left: the last batch may have landed and lost its answer. It isn't sent again.
+     */
+    @MainActor public static func remove(_ shown: StorageBreakdown, stands: () -> Bool, batch: (_ upTo: String?) async throws -> EmptyTrashResult?,
+                                         figures: () async throws -> StorageBreakdown?) async -> Removed {
+        guard shown.removable.any else { return .all }
+        var upTo: String?
+        if case .time(let time) = shown.removableUpTo { upTo = time }
+        var gone = 0
+        var why: (any Error)?
+        do {
+            while true {
+                guard stands(), let step = try await batch(upTo) else { return .over }
+                gone += step.purged
+                if step.left == 0 { return stands() ? .all : .over }
+                if step.purged == 0 { break }
+            }
+        } catch {
+            why = error
+        }
+        guard stands() else { return .over }
+        let left = (try? await figures())?.removable
+        guard stands() else { return .over }
+        if left?.any == false { return .all }
+        return .left(bytes: gone > 0 ? left.flatMap { $0.bytes > 0 ? $0.bytes : nil } : nil, why: why)
+    }
+}

@@ -278,13 +278,15 @@ actor TextBench: SaveRunWriter {
                         onCompleting: @escaping @Sendable (String) async throws -> Void) async throws -> Opened {
         throw DriveAPIError.transport("Not streamed here.")
     }
-    var versions: [String: [(id: String, bytes: Data)]] = [:]
+    var versions: [String: [(id: String, bytes: Data)]] = [:] { didSet { changes += 1 } }
+    /* As the server counts a file's changes, for a delete of its history. */
+    var changes = 0
     /* The editing session each version was saved in, by version id: an amend replaces only its own session's version. */
     var sessionOf: [String: String] = [:]
     var names: [String: String] = [:]
     var signed: [(metadata: Signing, version: Signing)] = []
-    /* Versions asked to be deleted (ImageEditingTests' Replace and delete), with the version each was to keep current. */
-    var discards: [(id: String, whileCurrent: String?)] = []
+    /* The deletes of a file's history that reached the server (ImageEditingTests' Replace and delete), each by the version it was to keep. */
+    var discards: [String] = []
     /* Someone else saves right after this one lands, before its reply is read (the reply row shows theirs). */
     var theirsAfterLanding: String?
     func set(theirsAfterLanding: String?) { self.theirsAfterLanding = theirsAfterLanding }
