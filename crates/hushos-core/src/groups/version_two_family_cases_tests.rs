@@ -11,7 +11,7 @@ use super::groups::tests::{reader, GROUP};
 use super::groups::{GroupPublicKey, GroupSignature, SignedGroupStatement};
 use super::rotation_records::ServedRekey;
 use crate::account::identity::ServedKeys;
-use crate::drive::record_verdicts::family_copy_prior;
+use crate::drive::record_verdicts::{family_copy_prior, key_change_prior};
 use crate::drive::signature_halves::{signature_half_ids, SignatureHalves};
 use crate::primitives::bytes::decode;
 use crate::primitives::signatures::{
@@ -222,23 +222,31 @@ fn word(verdict: GroupVerdict) -> &'static str {
     }
 }
 
-fn check_copy(
+fn form_of(prior: Integrity) -> &'static str {
+    match prior {
+        Integrity::Verified | Integrity::Seen => "ordinary",
+        Integrity::SavedFromLink => "saved",
+        _ => "resealed",
+    }
+}
+
+fn check_signing(
     case: &Value,
     judge: Judge,
     halves: &SignatureHalves,
     record: ServedRecord,
     node_key: Option<Zeroizing<Vec<u8>>>,
 ) {
-    let Some(copy) = case.get("copy") else { return };
     let verdict = judge.signing().record(&record, node_key);
+    if let Some(put_back) = case["putBack"].as_str() {
+        let prior = key_change_prior(&record, &verdict, Some(halves));
+        assert_eq!(form_of(prior), put_back, "put back in a key change: {}", case["name"]);
+    }
+    let Some(copy) = case.get("copy") else { return };
     if let Some(to_sign) = case["toSign"].as_str() {
         assert_eq!(word(verdict.writer()), to_sign, "what is signed by {}", case["name"]);
     }
-    let form = family_copy_prior(&record, &verdict, Some(halves)).ok().map(|prior| match prior {
-        Integrity::Verified | Integrity::Seen => "ordinary",
-        Integrity::SavedFromLink => "saved",
-        _ => "resealed",
-    });
+    let form = family_copy_prior(&record, &verdict, Some(halves)).ok().map(form_of);
     assert_eq!(json!(form), *copy, "a copy of {}", case["name"]);
 }
 
@@ -258,7 +266,7 @@ fn a_record_is_judged_and_copied_as_the_shared_answer() {
             judge.signed(&record.statement, &record.envelope, record.signer.as_deref(), Some(&signature));
         let expected = (case["expected"].as_str().unwrap(), case["byFamily"] == json!(true));
         assert_eq!((word(found.verdict), found.via.is_some()), expected, "{}", case["name"]);
-        check_copy(case, judge, &halves, record, None);
+        check_signing(case, judge, &halves, record, None);
     }
 }
 
@@ -297,6 +305,6 @@ fn a_record_locked_again_is_judged_and_copied_as_the_shared_answer() {
         );
         let said = json!([word(found.origin.verdict), word(found.rekeyer.verdict), found.bound]);
         assert_eq!(said, case["expected"], "{}", case["name"]);
-        check_copy(case, judge, &halves, record, Some(Zeroizing::new(node_key.clone())));
+        check_signing(case, judge, &halves, record, Some(Zeroizing::new(node_key.clone())));
     }
 }

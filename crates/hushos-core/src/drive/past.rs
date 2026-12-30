@@ -14,6 +14,7 @@ use crate::drive::drive::{version_envelope_len, version_open, version_reseal, Co
 use crate::drive::history::{
     key_id_of, list_by, HistoryEntry, ListHeld, ListSigner, KEY_ID_BYTES, LISTED_BYTES,
 };
+use crate::drive::record_signature::record_signature_read;
 use crate::drive::replaced::{By, ReplacedWait};
 use crate::drive::ring::{
     digest_of, line_of, list_of, own_list_signer, ById, FileAt, HeldKey, NamedKey, PastRepair, Secret, MOST,
@@ -689,7 +690,8 @@ pub struct DriveOwner {
 /// `node_key`, the file's present key (or the past one that key opens), and
 /// checked. `signer` is what this account trusts of whoever signed the record.
 /// One signed in version 2 is unchecked here, and `restore_as` none, unless it
-/// isn't on its key's list: [`crate::drive_record_verdicts`] says who wrote it.
+/// isn't on its key's list or the signature is damaged:
+/// [`crate::drive_record_verdicts`] says who wrote it.
 /// In a family folder, [`crate::AreaLedger::version_read`].
 ///
 /// ```
@@ -762,7 +764,9 @@ pub fn version_read(
         let known = signer.map(|_| None);
         let found =
             version_two_integrity(&statement, &of.envelope, of.signer.as_deref(), signature, None, known);
-        return version.read(Some(&node_key), &signer_of, |_, _| signed(found.into()), |_| None);
+        // One that is damaged has no other half to wait for: nothing changes that it is nobody's.
+        let prior = record_signature_read(signature.to_vec()).is_err().then_some(Integrity::Resealed);
+        return version.read(Some(&node_key), &signer_of, |_, _| signed(found.into()), |_| prior);
     }
     // By its legacy signature, as a personal drive's records are read everywhere.
     let integrity = version_integrity(signer, version.statement(), of.envelope.clone(), of.signature.clone());

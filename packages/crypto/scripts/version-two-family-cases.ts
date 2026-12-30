@@ -655,6 +655,8 @@ type KeptCase = {
     /* Of its writer, of whoever changed its keys, and whether what it holds is what was written. */
     expected: [string, string, boolean | null];
     copy?: Copy;
+    /* What a name of it that goes back in a key change is signed as, which nothing refuses. */
+    putBack?: Exclude<Copy, null>;
 };
 const keptCases: KeptCase[] = [];
 function again(
@@ -663,7 +665,9 @@ function again(
     chain: string,
     kimHere: Writer,
     expected: KeptCase['expected'],
-    over: Partial<Pick<KeptCase, 'rekeyer' | 'without' | 'copy'>> & { others?: Writer[] } = {},
+    over: Partial<Pick<KeptCase, 'rekeyer' | 'without' | 'copy' | 'putBack'>> & {
+        others?: Writer[];
+    } = {},
 ) {
     const { others, ...rest } = over;
     const by = / by (\w+)/.exec(record)![1] as Name;
@@ -682,7 +686,10 @@ function again(
 }
 const [list3, left3] = ['kim3 by maya3', 'kim3 left by maya3'];
 const good: KeptCase['expected'] = ['verified', 'verified', true];
-again('its writer’s, whoever locked it', 'kim3 by maya3', list3, there, good, { copy: 'ordinary' });
+again('its writer’s, whoever locked it', 'kim3 by maya3', list3, there, good, {
+    copy: 'ordinary',
+    putBack: 'ordinary',
+});
 again(
     'of somebody who has left',
     'kim3 by maya3',
@@ -691,6 +698,7 @@ again(
     ['former-member', 'verified', true],
     {
         copy: 'resealed',
+        putBack: 'resealed',
     },
 );
 again('locked by somebody who has left', 'maya3 by kim3', left3, there, [
@@ -701,9 +709,11 @@ again('locked by somebody who has left', 'maya3 by kim3', left3, there, [
 again('without its writer’s half', 'kim3 by maya3', list3, there, ['unchecked', 'verified', true], {
     without: ['writer'],
     copy: null,
+    putBack: 'resealed',
 });
 again('without the change’s half', 'kim3 by maya3', list3, there, ['verified', 'unchecked', true], {
     without: ['change'],
+    putBack: 'resealed',
 });
 for (const [said, who] of [
     ['', there],
@@ -734,6 +744,16 @@ again(
     'kim by maya3',
     kimAs('kim3', { links: ['upgraded'] }),
     good,
+    { putBack: 'ordinary' },
+);
+/* Nothing is missing of what she signed herself, and all of it in what the change signed over that. */
+again(
+    'version 1 in version 2, without the change’s half',
+    'kim by maya3, 1 in 2',
+    'kim by maya3',
+    kimAs('kim3', { links: ['upgraded'] }),
+    ['verified', 'unchecked', true],
+    { without: ['change'], putBack: 'resealed' },
 );
 again('the same after she replaced that key', 'kim by maya3, 1 in 2', 'kim by maya3', moved, [
     'retired-key',

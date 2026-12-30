@@ -227,7 +227,8 @@ pub fn key_change_priors(
     halves: Option<Arc<SignatureHalves>>,
 ) -> Vec<Integrity> {
     let known = Known::new(reader, people, halves);
-    records.iter().map(|record| key_change_prior(&known.record(record))).collect()
+    let halves = known.halves.as_deref();
+    records.iter().map(|record| key_change_prior(record, &known.record(record), halves)).collect()
 }
 
 /*
@@ -255,11 +256,22 @@ pub(crate) fn asked_prior(
     if is_unsure || lacks_half(record, verdict, halves) {
         return Err(input(RECORD_UNSURE));
     }
-    Ok(key_change_prior(verdict))
+    Ok(key_change_prior(record, verdict, halves))
 }
 
-/* The same in a key change, which nothing holds up. */
-pub(crate) fn key_change_prior(verdict: &RecordVerdict) -> Integrity {
+/*
+ * The same in a key change, which nothing holds up. While a half is missing nobody is vouched for, also where the
+ * writer's own signature is good: the missing one is then that of whoever locked their record again, and could change
+ * what is said of it.
+ */
+pub(crate) fn key_change_prior(
+    record: &ServedRecord,
+    verdict: &RecordVerdict,
+    halves: Option<&SignatureHalves>,
+) -> Integrity {
+    if lacks_half(record, verdict, halves) {
+        return Integrity::Resealed;
+    }
     copy_prior(verdict.writer()).unwrap_or(Integrity::Resealed)
 }
 

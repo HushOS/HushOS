@@ -946,6 +946,28 @@ mod tests {
             assert_eq!(found.verdict, RecordVerdict::Signed { verdict: said });
             assert_eq!(found.restore_as, None);
         }
+        // A damaged one, cut short or too long, has no other half to wait for: it goes back as nobody's, whoever is named.
+        // A newer version's isn't damaged, and may still say who wrote it.
+        let two = later.version.signature.clone().unwrap();
+        let newer = [&[3, 1, 1][..], &two[3..]].concat();
+        for (signature, restore_as) in [
+            (two[..70].to_vec(), Some(Integrity::Resealed)),
+            ([&two[..], &[0]].concat(), Some(Integrity::Resealed)),
+            (newer, None),
+        ] {
+            let mut damaged = later.clone();
+            damaged.version.signature = Some(signature);
+            for signer in [Some(keys.clone()), None] {
+                let found = version_read(damaged.clone(), first.clone().into(), signer, drive.clone());
+                assert!(found.content.is_some());
+                assert_eq!(found.restore_as, restore_as);
+            }
+            // Where its key's list can't be told yet, that still decides first.
+            let owner = DriveOwner { user_id: ME.into(), keys: None, whole: false, identities: vec![] };
+            let past = VersionToRead { past_key: served.past_key.clone(), ..damaged };
+            let found = version_read(past, third.clone().into(), Some(keys.clone()), owner);
+            assert_eq!((found.listed, found.restore_as), (Some(Listed::Unchecked), None));
+        }
         // Off the list its key was closed with it goes back, as nobody's: its half couldn't change that.
         for signer in [Some(keys.clone()), None] {
             let off = VersionToRead { past_key: served.past_key.clone(), ..later.clone() };

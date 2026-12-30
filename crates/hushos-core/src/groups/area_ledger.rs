@@ -2478,7 +2478,8 @@ impl AreaLedger {
     /// The same of a name that goes back within a key change
     /// ([`crate::WalkLooks::checked`]) or after one. Only the folder and the
     /// reader are refused as there: one that can't be told, in either version,
-    /// is `Resealed`, as in [`crate::key_change_priors`]. Every other record a
+    /// or that a half is missing of, its writer's or that of whoever changed
+    /// its keys, is `Resealed`, as in [`crate::key_change_priors`]. Every other record a
     /// family's key change locks again keeps its writer's signature whoever
     /// they are, so nobody asks this of one ([`AreaLedger::rotate_node`]).
     pub fn key_change_prior(
@@ -2490,8 +2491,9 @@ impl AreaLedger {
         cache: Option<Arc<SuccessionCache>>,
         halves: Option<Arc<SignatureHalves>>,
     ) -> CoreResult<Integrity> {
+        let held = halves.clone();
         let verdict = self.verdict_to_sign(&group_id, reader, writers, &record, cache, halves)?;
-        Ok(key_change_prior(&verdict))
+        Ok(key_change_prior(&record, &verdict, held.as_deref()))
     }
 
     /// The server took the batch: each node's fresh key is its own, the key it replaced its previous one.
