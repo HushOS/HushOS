@@ -16,6 +16,7 @@ export const queues = {
     billingEndPersonalPlan: 'billing.end-personal-plan',
     billingCancelDissolved: 'billing.cancel-dissolved',
     billingSettleAffiliates: 'billing.settle-affiliates',
+    billingReadRefunds: 'billing.read-refunds',
     driveExpireUploads: 'drive.expire-uploads',
     driveDeleteObjects: 'drive.delete-objects',
     driveReplicate: 'drive.replicate',
@@ -56,6 +57,7 @@ export type JobPayloads = {
     };
     [queues.billingCancelDissolved]: { groupId: string };
     [queues.billingSettleAffiliates]: Record<string, never>;
+    [queues.billingReadRefunds]: Record<string, never>;
     [queues.driveExpireUploads]: Record<string, never>;
     [queues.driveDeleteObjects]: Record<string, never>;
     [queues.driveReplicate]: Record<string, never>;
@@ -244,6 +246,15 @@ export async function ensureQueues(boss: PgBoss) {
         policy: 'singleton',
         retryLimit: 0,
         expireInSeconds: 15 * 60,
+        retentionSeconds: 7 * 24 * 60 * 60,
+    });
+    // Reads two lists whole, each within ten minutes; a page Polar didn't answer begins it again.
+    await boss.createQueue(queues.billingReadRefunds, {
+        policy: 'singleton',
+        retryLimit: 3,
+        retryDelay: 10 * 60,
+        retryBackoff: true,
+        expireInSeconds: 30 * 60,
         retentionSeconds: 7 * 24 * 60 * 60,
     });
     // Drive's sweeps are idempotent and bounded; one of each at a time is enough.
