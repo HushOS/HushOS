@@ -1,10 +1,11 @@
-import type { AffiliatePerson, AffiliatePlace } from '@hushos/billing/api';
+import type { AffiliateOpenInvitation, AffiliatePerson, AffiliatePlace } from '@hushos/billing/api';
 import { expect, test } from 'vitest';
 import {
     codeWords,
     commissionWords,
     earnedLines,
     findPerson,
+    inviteWords,
     linesOf,
     pausedWords,
     removalWords,
@@ -188,4 +189,45 @@ test('a change without an answer isn’t said to have failed', () => {
     const no = Object.assign(new Error('That code is taken.'), { answered: true });
     expect(unsure(no)).toBe('That code is taken.');
     expect(unsure(new Error('Failed to fetch'))).toMatch(/^No answer came back/);
+});
+
+const maya: AffiliateOpenInvitation = {
+    id: 'maya-invite',
+    email: 'maya@hushos.test',
+    code: 'MAYA20',
+    commissionBps: 1200,
+    keepBps: 1800,
+    mayBringIn: false,
+    expiresAt: '2027-01-14T12:00:00.000Z',
+};
+test('whoever is invited comes right below the reader, with no link to pass on and nothing brought', () => {
+    const one = place([person('ben', 'me'), person('cleo', 'ben')], { invitations: [maya] });
+    expect(drawn(one)).toEqual(['You', '- maya@hushos.test (Invited)', '- ben', '- - cleo']);
+    expect(linesOf(one)[1]).toMatchObject({ works: false, url: null, figures: null, person: null });
+});
+
+test('an invitation is sent as it was typed, and not before every field can be', () => {
+    const typed = {
+        email: ' Maya@HushOS.test ',
+        code: ' maya20 ',
+        commission: '12.5',
+        mayBringIn: true,
+    };
+    const says = (more: Partial<typeof typed>, one = place([])) =>
+        inviteWords({ ...typed, ...more }, one);
+    expect(says({})).toMatchObject({
+        does: 'They earn 12.5%, you keep 17.5%.',
+        input: { email: 'Maya@HushOS.test', code: 'MAYA20', commissionBps: 1250, mayBringIn: true },
+    });
+    // From the last level but one nobody is let add people, whatever the form had.
+    expect(says({}, place([], { canLetAdd: false })).input).toMatchObject({ mayBringIn: false });
+    for (const [more, field, problem] of [
+        [{ email: 'maya' }, 'email', 'Enter an email address.'],
+        [{ code: 'MA' }, 'code', 'A code is 3 to 32 letters and digits.'],
+        [{ commission: '30.01' }, 'commission', 'You get 30%, so they can’t get more.'],
+        [{ commission: '0.5' }, 'commission', 'They get at least 1%.'],
+    ] as const) {
+        const { problems, input } = says(more);
+        expect([problems[field], input]).toEqual([problem, null]);
+    }
 });

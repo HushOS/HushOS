@@ -23,6 +23,15 @@ const isAffiliateQueryOptions = queryOptions({
 /* Whether the account has that page, also where no plans are sold: nobody else is offered it. */
 export const useIsAffiliate = () => useQuery(isAffiliateQueryOptions).data?.affiliate === true;
 
+/* An invitation said yes to: there is such a page from now on, and it is read anew. */
+export function nowAnAffiliate(client: QueryClient) {
+    client.setQueryData(isAffiliateQueryOptions.queryKey, { affiliate: true });
+    client.removeQueries({ queryKey: ownAffiliateQueryOptions.queryKey });
+}
+/* A yes that got no answer: whether it was made is asked again. */
+export const askIfAffiliate = (client: QueryClient) =>
+    client.invalidateQueries({ queryKey: isAffiliateQueryOptions.queryKey });
+
 /*
  * A lock takes what the affiliates' pages and Invite friends had read, whichever page is open: every
  * query under `growth`. Only whether there is such a page stays, for the sidebar.
