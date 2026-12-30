@@ -84,6 +84,13 @@ export type FamilyLapsedGlance = {
 );
 
 /*
+ * What the family stores against what its plan holds. `filesBytes` is that without earlier
+ * versions of files, which a plan needs no room for: what a smaller or a first one is held to.
+ * Left out by a server that doesn't keep them, where that is all it stores.
+ */
+export type FamilyPool = { usedBytes: string; filesBytes?: string; quotaBytes: string };
+
+/*
  * A member's view: the plan's name, the storage used and the pool's size,
  * and whether a plan is live at all, which is what keeps inviting, letting
  * people in and new family folders shut (the server refuses them anyway). No
@@ -96,7 +103,7 @@ export type FamilyPlanGlance = {
     planName: string | null;
     /* While no plan is live: one Polar still holds whose payment failed, or that is paused. */
     lapsedPlan?: FamilyLapsedGlance | null;
-    storage: { usedBytes: string; quotaBytes: string } | null;
+    storage: FamilyPool | null;
     /* Absent with billing off. */
     usage?: FamilyUsage;
 };
@@ -169,7 +176,7 @@ export type FamilyBillingDetail = {
      * with no pool, made before this server sold plans and never on one: its
      * folders keep their own allowance.
      */
-    storage: { usedBytes: string; quotaBytes: string } | null;
+    storage: FamilyPool | null;
     /* Absent with billing off. */
     usage?: FamilyUsage;
     seats: { used: number; limit: number };
@@ -238,7 +245,14 @@ export type ReferralSummary = {
     affiliates: OwnAffiliateView[];
 };
 
-export type EarningTotals = Record<string, { unpaid: number; paid: number }>;
+/*
+ * By currency, in its smallest unit. A commission waits until its order can't be refunded any more,
+ * is ready then, and paid once an operator marked it. `nextReadyAt`: when the first of what waits is ready.
+ */
+export type EarningTotals = Record<
+    string,
+    { waiting: number; nextReadyAt: string | null; ready: number; paid: number }
+>;
 
 export type AffiliateView = {
     id: string;
@@ -250,8 +264,26 @@ export type AffiliateView = {
     duration: 'once' | 'forever' | 'repeating';
     durationMonths: number | null;
     commissionBps: number;
+    /* Whether their page and code work: neither they nor anybody above is paused, and they are still there. */
+    live: boolean;
+    /* Their own pause; somebody above who is paused stops them too (`live`). */
     active: boolean;
+    /* Who they are below, and how deep: 1 is directly under HushOS, 3 the last. */
+    parentId: string | null;
+    level: number;
+    /* Whether they may bring in affiliates of their own. */
+    mayBringIn: boolean;
+    /* Removed: they go on earning on customers they brought, until `earningEndedAt` if that is set. */
+    endedAt: string | null;
+    earningEndedAt: string | null;
+    /* Their account is gone; the name stays only while they are owed something. */
+    accountDeleted: boolean;
+    /* Which earnings are ready, to send back with what was paid; none when nothing is. */
+    readyDigest: string | null;
+    /* Whether the provider's checkout takes the code, or refuses it, as `live` says; false while it is being told. */
+    codeSettled: boolean;
     userId: string | null;
+    accountEmail: string | null;
     /* An email given before its account existed; linked, and cleared, when that account signs up. */
     pendingEmail: string | null;
     notes: string | null;
@@ -271,9 +303,10 @@ export type OwnAffiliateView = Pick<
     | 'duration'
     | 'durationMonths'
     | 'commissionBps'
-    | 'active'
+    | 'live'
     | 'stats'
 > & {
+    ended: boolean;
     /* Whether a checkout takes anything off with this code. */
     hasDiscount: boolean;
 };
@@ -289,6 +322,73 @@ export type AffiliateInput = {
     userEmail?: string | null;
     notes?: string | null;
 };
+
+/*
+ * Somebody to add. Below another one (`parentId`), the percentage and the duration are each as the
+ * one at the top of that tree has them when left out; at the top, both have to be there. A duration
+ * of some months always comes with its own number of them.
+ */
+export type NewAffiliate = Omit<AffiliateInput, 'percentOff' | 'duration'> &
+    Partial<Pick<AffiliateInput, 'percentOff' | 'duration'>> & {
+        parentId?: string | null;
+        mayBringIn?: boolean;
+    };
+export type AffiliatePatch = Partial<AffiliateInput> & { active?: boolean; mayBringIn?: boolean };
+
+/* Every affiliate, removed ones too, the newest first, with what each is owed as of `asOf`. */
+export type AffiliateList = { asOf: string; affiliates: AffiliateView[] };
+
+/* What an operator was shown as ready, and paid: exactly that is marked, or nothing. */
+export type ShownReady = { asOf: string; ready: Record<string, number>; digest: string };
+
+export type AffiliateOrder = {
+    /* The provider's id, to look the order up there. */
+    orderId: string;
+    currency: string;
+    netAmount: number;
+    /* This affiliate's own part, and where it stands. */
+    amount: number;
+    state: 'waiting' | 'ready' | 'paid';
+    orderPaidAt: string;
+    readyAt: string;
+    paidAt: string | null;
+    /* Refunded whole after this part was paid out. */
+    orderRefundedAt: string | null;
+    /* Everybody the order earned something, the seller first. No rate on one from before it was kept. */
+    parts: { affiliateId: string; name: string; rateBps: number | null; amount: number }[];
+};
+export type AffiliateOrders = { total: number; pageSize: number; orders: AffiliateOrder[] };
+
+export type AffiliateChangeValue = {
+    bps?: number;
+    code?: string;
+    /* Null: at the top, directly under HushOS. */
+    parent?: { id: string; name: string | null } | null;
+    on?: boolean;
+    paid?: Record<string, number>;
+};
+export type AffiliateChange = {
+    id: number;
+    affiliateId: string;
+    affiliateName: string;
+    what:
+        | 'added'
+        | 'rate'
+        | 'code'
+        | 'place'
+        | 'may-bring-in'
+        | 'active'
+        | 'ended'
+        | 'earning-ended'
+        | 'removed'
+        | 'paid';
+    before: AffiliateChangeValue | null;
+    after: AffiliateChangeValue | null;
+    /* No name: their account is gone, or it was no person (`system`). */
+    by: { role: 'operator' | 'above' | 'self' | 'system'; name: string | null };
+    at: string;
+};
+export type AffiliateChanges = { total: number; pageSize: number; changes: AffiliateChange[] };
 
 /* What a landing page shows: the offer, and the plans with the discount applied. */
 /* What a discount does: a share of the price, or an amount in one currency, for how long. */
@@ -362,14 +462,23 @@ export interface GrowthApi {
     referrals(): Promise<ReferralSummary>;
     /* Keeps an offer's code for the signed-in person's next checkout. */
     rememberCoupon(code: string): Promise<{ code: string }>;
-    listAffiliates(): Promise<AffiliateView[]>;
-    createAffiliate(input: AffiliateInput): Promise<AffiliateView>;
-    updateAffiliate(
+    listAffiliates(): Promise<AffiliateList>;
+    createAffiliate(input: NewAffiliate): Promise<AffiliateView>;
+    updateAffiliate(id: string, patch: AffiliatePatch): Promise<AffiliateView>;
+    /* Below another one, or to the top (null), with everybody below them. */
+    moveAffiliate(id: string, parentId: string | null): Promise<AffiliateView>;
+    /*
+     * `deleted`: nothing ever came of them, and their code is free again. Else `ended`: their page
+     * and code stop for good, and they go on earning on customers they brought unless `stopEarning`.
+     */
+    removeAffiliate(
         id: string,
-        patch: Partial<AffiliateInput> & { active?: boolean },
-    ): Promise<AffiliateView>;
-    deleteAffiliate(id: string): Promise<{ deleted: true }>;
-    markAffiliatePaid(id: string): Promise<{ paid: number }>;
+        options?: { stopEarning?: boolean },
+    ): Promise<{ removed: 'deleted' | 'ended' }>;
+    /* Refused if what is ready isn't what was shown. */
+    markAffiliatePaid(id: string, shown: ShownReady): Promise<{ paid: Record<string, number> }>;
+    affiliateOrders(id: string, offset?: number): Promise<AffiliateOrders>;
+    affiliateChanges(options?: { affiliate?: string; offset?: number }): Promise<AffiliateChanges>;
     /* Whether a slug or code is free, `except` an affiliate's own; saving checks again. */
     affiliateHandle(
         value: string,

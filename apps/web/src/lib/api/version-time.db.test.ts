@@ -42,6 +42,7 @@ test('off, the routes answer as routes that are not there, and nothing is said o
     const path = `/workspaces/${workspaceId}/version-time`;
     expect(await ask('GET', path)).toEqual(none);
     expect(await ask('PUT', path, { keep: '10 years' })).toEqual(none);
+    expect(await ask('GET', `${path}/shorter?keep=30%20days`)).toEqual(none);
     expect((await ask('GET', '/capabilities')).said).not.toHaveProperty('keepVersions');
 });
 
@@ -61,6 +62,13 @@ test('on, somebody reads the time of their own drive and chooses another; of a d
     for (const keep of ['5 years', '', null, 30])
         expect((await ask('PUT', path, { keep })).status, String(keep)).toBe(400);
     expect(await ask('GET', path)).toEqual(longer);
+    const shorter = (keep: string) =>
+        ask('GET', `${path}/shorter?keep=${encodeURIComponent(keep)}`);
+    expect(await shorter('30 days')).toEqual({
+        status: 200,
+        said: { goes: { versions: 0, bytes: '0' } },
+    });
+    expect((await shorter('5 years')).status).toBe(400);
 
     const nowhere = `/workspaces/${randomUUID()}/version-time`;
     const other = await signedIn(edge);

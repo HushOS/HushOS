@@ -62,6 +62,7 @@ import {
     removeRange,
     renewalAmount,
     TAX_ON_CHARGES,
+    planMustHold,
     tierMoves,
     upgradeStanding,
     upgradeWaiting,
@@ -1856,7 +1857,7 @@ function ChangePlanDialog({
                 {chosen.over > 0n && summary.storage && (
                     <Alert variant="warning" data-tier-over>
                         <AlertDescription>
-                            Your family stores {spaceOf(BigInt(summary.storage.usedBytes))}. Free at
+                            Your family stores {spaceOf(planMustHold(summary.storage))}. Free at
                             least {spaceOf(chosen.over, 'up')} to change to {tierName(chosen.plan)}.
                         </AlertDescription>
                     </Alert>

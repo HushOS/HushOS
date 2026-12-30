@@ -46,6 +46,43 @@ export const toCompare = (version: SQL) => sql`exists (
 export const waits = (version: SQL) => sql`(${version}.key_id_waits or ${toCompare(version)})`;
 const guarded = (version: SQL) => sql`coalesce(${version}.guard_until > now(), false)`;
 
+export const isPresent = (version: SQL) => sql`exists (
+    select 1 from drive_nodes n where n.id = ${version}.node_id and n.current_version_id = ${version}.id)`;
+export const monthOf = (at: SQL) => sql`date_trunc('month', ${at} at time zone 'UTC')`;
+
+/*
+ * Those of `these` earlier versions that age can take, as it judges them at `at`: what is 30 days old by then and
+ * guarded no more. `last` counts from the last one of its month (UTC), each file on its own. One that waits for a
+ * manager's device neither goes nor makes another go. The worker goes by this now, and whoever says what a shorter
+ * time deletes by a day from now.
+ */
+export const oldBy = (these: SQL, at: SQL) => sql`(
+    select v.id, v.node_id, v.object_id, v.month_kept, v.retained, v.superseded_at,
+           row_number() over (
+               partition by v.node_id, v.retained, ${monthOf(sql`v.superseded_at`)}
+               order by v.superseded_at desc, v.id desc) as last
+    from file_versions v
+    where ${these} and ${isEarlier(sql`v`)}
+      and v.superseded_at < ${at} - make_interval(days => ${EVERY_VERSION_DAYS})
+      and coalesce(v.guard_until <= ${at}, true)
+      and not ${isPresent(sql`v`)} and not ${waits(sql`v`)})`;
+/* Which of them go, in a drive that keeps the monthly ones for `keep`: of a file from before, any. */
+export const goesBy = (keep: VersionTime, at: SQL) =>
+    sql`(not retained or last > 1 or ${isPast(sql`superseded_at`, keep, at)})`;
+/* Whether what was replaced at `replaced` has been kept for so long at `at`. */
+export const isPast = (replaced: SQL, keep: VersionTime, at: SQL) =>
+    sql`(${replaced} < ${at} - ${keep}::interval)`;
+/*
+ * The first moment at which that is so. A year before the 28th of February is the 28th, in a leap year too, so what
+ * was replaced on the 29th is past its year on the 1st of March: where the same day a year on isn't past it, the next
+ * one is.
+ */
+export const pastFrom = (replaced: SQL, keep: VersionTime) => {
+    const on = sql`(${replaced} + ${keep}::interval)`;
+    const right = isPast(replaced, keep, sql`(${on} + interval '1 microsecond')`);
+    return sql`(case when ${right} then ${on} else date_trunc('day', ${on}) + interval '1 day' end)`;
+};
+
 /* The database's clock, once the drive's lock is held: what is compared with its `now()` is written by it too. */
 export async function clock(tx: Tx) {
     const { rows } = await tx.execute<{ at: string }>(

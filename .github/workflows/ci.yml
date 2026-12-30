@@ -99,7 +99,9 @@ jobs:
               timeout-minutes: 3
               env:
                   GH_TOKEN: ${{ github.token }}
-              run: bun scripts/ci-runs.ts tested ci.yml 'Android (app)' 'Android (unit tests)'
+              run: >-
+                  bun scripts/ci-runs.ts tested ci.yml
+                  'Android (app)' 'Android (unit tests, families)' 'Android (unit tests, others)' 'Android (unit tests, foreign traits)'
             - name: Classify the changed files
               id: paths
               env:
@@ -342,9 +344,10 @@ jobs:
                     exit 1
                   fi
 
-    # The Vitest suites, in five jobs beside each other rather than one after the checks above: on
+    # The Vitest suites, in six jobs beside each other rather than one after the checks above: on
     # one runner they took nine and a half minutes, seven packages contending for four cores.
-    # Grouped by measured time. The web app's database project has a job of its own.
+    # Grouped by measured time. The web app's database project has a job of its own, and so have
+    # db and drive: four workers each on one machine, they took twice as long as apart.
     # `rest`, and the web job's `!db`, name what the others leave out, so a new package's or
     # project's tests run without being listed. Each job has its own Postgres, and each
     # test worker its own database within it.
@@ -363,8 +366,10 @@ jobs:
                       filter: --filter=@hushos/web -- --project=db
                     - name: crypto
                       filter: --filter=@hushos/crypto
-                    - name: db and drive
-                      filter: --filter=@hushos/db --filter=@hushos/drive
+                    - name: db
+                      filter: --filter=@hushos/db
+                    - name: drive
+                      filter: --filter=@hushos/drive
                     - name: rest
                       filter: --filter=!@hushos/web --filter=!@hushos/crypto --filter=!@hushos/db --filter=!@hushos/drive
         services:
@@ -398,7 +403,7 @@ jobs:
             # The copies to the replica are tested between two buckets of a real store
             # (packages/drive/src/replicate.store.test.ts).
             - name: Garage for the store's tests
-              if: matrix.name == 'db and drive'
+              if: matrix.name == 'drive'
               run: |
                   bun run setup
                   bun scripts/ci-images.ts garage garage-init
@@ -410,8 +415,16 @@ jobs:
               env:
                   FILTER: ${{ matrix.filter }}
               # Word splitting is wanted: FILTER holds turbo's --filter arguments, and after `--`
-              # Vitest's.
-              run: bun run test -- $FILTER
+              # Vitest's. A package whose tests aren't found passes by itself (`passWithNoTests`), and so
+              # does one that has none, so a job that ran no test is failed here.
+              run: |
+                  set -o pipefail
+                  bun run test -- $FILTER 2>&1 | tee "$RUNNER_TEMP/tests.log"
+                  if ! sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/tests.log" | grep -E '\bTests +([0-9]+ [a-z]+ \| )*[1-9][0-9]* passed' > "$RUNNER_TEMP/passed.log"; then
+                      echo "::error title=No test ran::$FILTER matched no test."
+                      exit 1
+                  fi
+                  cat "$RUNNER_TEMP/passed.log"
 
     # The production build every browser job tests, built once. Its own job rather than a step
     # of the one above, so the browser jobs wait for a minute of build, not four of unit tests.
@@ -450,12 +463,19 @@ jobs:
     # bindings, or the TypeScript twin its fixtures come from changed.
     # The core, and the push relay (crates/hushos-push; docs/push-relay.md), whose store is
     # tested against a Postgres of its own: the relay's database shares nothing with the app's.
+    # On two machines, as the core's unit tests take as long as all the rest: they are the one, and
+    # everything else is the other. Both start from one cache of the dependencies, saved by the one that
+    # builds them all.
     rust:
-        name: Rust core tests
+        name: Rust core tests (${{ matrix.part }})
         needs: changes
         if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.reused_rust != 'true'
         runs-on: ubuntu-latest
         timeout-minutes: 20
+        strategy:
+            fail-fast: false
+            matrix:
+                part: [unit tests, everything else]
         services:
             postgres:
                 image: postgres:18-alpine
@@ -483,22 +503,52 @@ jobs:
                   workspaces: |
                       . -> target
                       crates/hushos-core/fuzz -> target
-            - run: cargo test -p hushos-core --locked
-            - run: cargo fmt -p hushos-client --check
-            - run: cargo clippy -p hushos-client --all-targets --locked -- -D warnings
-            - run: cargo test -p hushos-client --locked
+                  save-if: ${{ matrix.part == 'everything else' }}
+            - name: The core's unit tests
+              if: matrix.part == 'unit tests'
+              run: |
+                  set -o pipefail
+                  cargo test -p hushos-core --locked --lib | tee "$RUNNER_TEMP/tests.log"
+            # What `cargo test` alone does beside the unit tests; it takes no doc examples together with others.
+            - name: The core's other tests and doc examples
+              if: matrix.part == 'everything else'
+              run: |
+                  set -o pipefail
+                  cargo build -p hushos-core --locked --examples
+                  cargo test -p hushos-core --locked --test '*' | tee "$RUNNER_TEMP/tests.log"
+                  cargo test -p hushos-core --locked --doc | tee -a "$RUNNER_TEMP/tests.log"
+            - name: How many of the core's tests ran
+              run: |
+                  awk '/^test result:/ { for (i = 2; i <= NF; i++) if ($i ~ /^passed/) n += $(i - 1) } END { printf "%d tests passed\n", n; exit n == 0 }' "$RUNNER_TEMP/tests.log" |
+                      tee -a "$GITHUB_STEP_SUMMARY"
+                  exit "${PIPESTATUS[0]}"
+            - if: matrix.part == 'everything else'
+              run: cargo fmt -p hushos-client --check
+            - if: matrix.part == 'everything else'
+              run: cargo clippy -p hushos-client --all-targets --locked -- -D warnings
+            - if: matrix.part == 'everything else'
+              run: cargo test -p hushos-client --locked
             # Its Swift and Kotlin side, and the library that joins it to the core for the native apps.
-            - run: cargo clippy -p hushos-client --features uniffi --all-targets --locked -- -D warnings
-            - run: cargo fmt -p hushos-native --check
-            - run: cargo clippy -p hushos-native --locked -- -D warnings
+            - if: matrix.part == 'everything else'
+              run: cargo clippy -p hushos-client --features uniffi --all-targets --locked -- -D warnings
+            - if: matrix.part == 'everything else'
+              run: cargo fmt -p hushos-native --check
+            - if: matrix.part == 'everything else'
+              run: cargo clippy -p hushos-native --locked -- -D warnings
             # Not used by the web. Compiled for a browser all the same, so it never comes to need a
             # library that can't be (docs/client-design.md, section 6).
-            - run: rustup target add wasm32-unknown-unknown
-            - run: cargo check -p hushos-client --target wasm32-unknown-unknown --locked
-            - run: cargo test --manifest-path crates/hushos-core/fuzz/Cargo.toml --lib --locked
-            - run: cargo test -p hushos-push --locked
-            - run: cargo fmt -p hushos-push --check
-            - run: cargo clippy -p hushos-push --all-targets --locked -- -D warnings
+            - if: matrix.part == 'everything else'
+              run: rustup target add wasm32-unknown-unknown
+            - if: matrix.part == 'everything else'
+              run: cargo check -p hushos-client --target wasm32-unknown-unknown --locked
+            - if: matrix.part == 'everything else'
+              run: cargo test --manifest-path crates/hushos-core/fuzz/Cargo.toml --lib --locked
+            - if: matrix.part == 'everything else'
+              run: cargo test -p hushos-push --locked
+            - if: matrix.part == 'everything else'
+              run: cargo fmt -p hushos-push --check
+            - if: matrix.part == 'everything else'
+              run: cargo clippy -p hushos-push --all-targets --locked -- -D warnings
 
     # The Android app: the debug build, and the unit tests, which load the Rust core built for this machine
     # (`hostCore` in apps/android/app/build.gradle.kts). No emulator, signing key or secret, so a fork's pull
@@ -506,7 +556,10 @@ jobs:
     # put together with one of the two ABIs the app ships, the phones' own.
     # A push to main runs it even when a pull request run passed the same tree: a cache a pull request saves is
     # read by that pull request alone, so main's run fills the ones they all start from. No deploy waits for it.
-    # In two parts side by side, since neither needs what the other builds. The unit tests' part saves the caches.
+    # In four parts side by side, since none needs what another builds: the app, and the unit tests on three
+    # machines, each compiling them for itself (handed on, they would wait as long as they save). `families` runs
+    # the packages app/build.gradle.kts lists for it and `others` all the rest, so a new test is always in one;
+    # the foreign traits have a Gradle task of their own. `others` saves the caches.
     android:
         name: Android (${{ matrix.part }})
         needs: changes
@@ -517,7 +570,11 @@ jobs:
             fail-fast: false
             matrix:
                 # "Changed paths" looks up what main has tested by these names.
-                part: [app, unit tests]
+                part:
+                    - app
+                    - unit tests, families
+                    - unit tests, others
+                    - unit tests, foreign traits
         env:
             # Without the shipped build's whole-program link, over a minute for the two libraries.
             CARGO_PROFILE_RELEASE_LTO: 'off'
@@ -544,7 +601,7 @@ jobs:
               if: steps.core.outputs.cache-hit != 'true'
               with:
                   key: android-${{ steps.with.outputs.tools }}
-                  save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'unit tests' }}
+                  save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'unit tests, others' }}
             - uses: ./.github/actions/android-toolchain
               with:
                   native: ${{ steps.core.outputs.cache-hit != 'true' }}
@@ -554,7 +611,7 @@ jobs:
                   apps/android/scripts/build-core.sh arm64-v8a
                   cargo build -p hushos-native --release --locked
             - name: Save the built core
-              if: steps.core.outputs.cache-hit != 'true' && matrix.part == 'unit tests'
+              if: steps.core.outputs.cache-hit != 'true' && matrix.part == 'unit tests, others'
               uses: actions/cache/save@v6
               with:
                   path: |
@@ -573,9 +630,9 @@ jobs:
                       ~/.gradle/wrapper
                       ~/.m2/repository/org/robolectric
                   key: android-gradle-${{ hashFiles('apps/android/gradle/**') }}
-            # The unit tests' part too when it is to save the downloads: the app's are among them.
+            # The part that saves the downloads too, when it is to: the app's are among them.
             - name: Build the debug app and compile the device tests
-              if: matrix.part == 'app' || (github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true')
+              if: matrix.part == 'app' || (github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true' && matrix.part == 'unit tests, others')
               working-directory: apps/android
               run: ./gradlew :app:assembleDebug :app:compileDebugAndroidTestKotlin -PcoreAbis=arm64-v8a
             # For a look at the pull request without building it again. Signed with a debug key this runner made
@@ -599,18 +656,23 @@ jobs:
             # step's log (testLogging in app/build.gradle.kts).
             - name: Unit tests
               id: tests
-              if: matrix.part == 'unit tests'
+              if: matrix.part != 'app'
               working-directory: apps/android
-              run: ./gradlew :app:testDebugUnitTest -x :app:hostCore -PtestForks=3 --continue
+              env:
+                  TESTS: >-
+                      ${{ matrix.part == 'unit tests, foreign traits' && ':app:testDebugForeignTraits' ||
+                      matrix.part == 'unit tests, families' && ':app:testDebugUnitTest -PtestPart=families' ||
+                      ':app:testDebugUnitTest -PtestPart=others' }}
+              run: ./gradlew $TESTS -x :app:hostCore -PtestForks=3 --continue
             - name: How many tests ran
-              if: ${{ !cancelled() && matrix.part == 'unit tests' && steps.tests.outcome != 'skipped' }}
+              if: ${{ !cancelled() && matrix.part != 'app' && steps.tests.outcome != 'skipped' }}
               run: |
                   set -o pipefail
                   grep -ho '<testsuite [^>]*' apps/android/app/build/test-results/*/*.xml | tr ' ' '\n' | tr -d '"' |
                       awk -F= '{ n[$1] += $2 } END { printf "%d tests: %d failed, %d skipped\n", n["tests"], n["failures"] + n["errors"], n["skipped"]; exit n["tests"] == 0 }' |
                       tee -a "$GITHUB_STEP_SUMMARY"
             - name: Save Gradle's downloads
-              if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true' && matrix.part == 'unit tests'
+              if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true' && matrix.part == 'unit tests, others'
               uses: actions/cache/save@v6
               with:
                   path: |

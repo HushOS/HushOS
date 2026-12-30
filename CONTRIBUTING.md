@@ -679,7 +679,7 @@ bun run e2e -- --project=webkit
 ### On every pull request and push to `main`
 
 - `bun run check` (lint, format and typecheck) and `bun run build`, each in its own job.
-- `bun run test` in five jobs side by side (web, the web app's database tests, crypto, db and drive, the rest), each with its own Postgres.
+- `bun run test` in six jobs side by side (web, the web app's database tests, crypto, db, drive, the rest), each with its own Postgres. A job that ran no test fails.
 - The Chromium suite (projects `chromium` and `mobile`), with families on, against that one production build (`bun run start`, web and jobs worker), and two small jobs: a server with families off, and one that sells plans, with a stand-in for Polar. A test skipped in every job fails `Every browser test ran`.
 - The Chromium suite is split into ten shards by measured time: `scripts/e2e-shard.ts` reads `e2e/durations.json` (see [e2e/README.md](e2e/README.md#shards)).
 - A pull request that touches only Markdown, `docs/`, the phone apps (`apps/ios/`, `apps/android/`) or the release workflows and scripts runs lint, format and typecheck, and for a change that reaches the Android app its own job (`Android`): no web unit tests, build or browser suites. Deleting or renaming a doc still runs the unit tests (the roadmap's links are checked). MDX pages and `DESIGN.md` render in the app, so they do not count. A push to `main` runs every suite except one a pull request run already passed on the same files and parent. `Android` runs again there whenever the change reaches the app, since its caches are saved from `main`.
@@ -812,9 +812,9 @@ A crash lands in `crates/hushos-core/fuzz/artifacts/<target>/` or `packages/cryp
 - At most eight targets run at a time.
 - An input either side of a web differential has not answered in 30 seconds is a finding: it is saved, the side is named, and the run fails (`apps/web/src/lib/archives/fuzz-deadline.ts`).
 - Crash and diverging inputs are uploaded as artifacts. A failing night, or one cut off by its time limit, opens a draft security advisory, "Nightly fuzzing failed on main", seen only by maintainers (or adds the night to the open draft). Triage it there; a public issue only once the cause is known not to be a vulnerability.
-- The `Rust core tests` job in `ci.yml` runs `cargo test -p hushos-core` when `crates/`, the Cargo files or `packages/crypto` change. It also lints and tests `hushos-client`, and checks that it compiles for a browser.
+- The `Rust core tests` job in `ci.yml` runs what `cargo test -p hushos-core` does when `crates/`, the Cargo files or `packages/crypto` change, on two machines: the core's unit tests, and everything else. The second also lints and tests `hushos-client`, and checks that it compiles for a browser.
 - The HushOSKit workflow tests the kit and compiles the Mac app on a Mac ([Suites that need a Mac](#suites-that-need-a-mac)). Nothing on GitHub runs the suite in an iPhone simulator, so run that by hand (`apps/ios/AGENTS.md`, Testing).
-- `Android` is two jobs side by side, one that builds the debug app and one that runs its unit tests, when `apps/android`, the crates, its tokens or the fixtures its tests read change. The build has one ABI, isn't shrunk, and no emulator runs, so the device tests are only compiled (`apps/android/AGENTS.md`, Testing).
+- `Android` is four jobs side by side, one that builds the debug app and three that share its unit tests (the families' packages, the foreign traits' task, and all others: `-PtestPart` in `app/build.gradle.kts`), when `apps/android`, the crates, its tokens or the fixtures its tests read change. The build has one ABI, isn't shrunk, and no emulator runs, so the device tests are only compiled (`apps/android/AGENTS.md`, Testing).
 
 ## Component playground
 

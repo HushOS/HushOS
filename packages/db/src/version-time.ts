@@ -11,6 +11,8 @@ import {
 } from './earlier-versions';
 import { isHolder } from './kept';
 
+export { goneByShorter } from './version-stays';
+
 /*
  * How long a drive keeps its earlier versions, as somebody reads or chooses it (docs/version-history-design.md 1): for
  * their own files, or for a family's folders, which any manager may do.
