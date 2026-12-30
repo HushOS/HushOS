@@ -12,7 +12,7 @@
 //! that photo is sent again. It waits three days at most, a large video a week, so few ever are.
 
 use crate::drive::drive::{sealing_layout, Content, NodeMetadata};
-use crate::primitives::bytes::{expect_len, KEY_BYTES, NONCE_BYTES, TAG_BYTES};
+use crate::primitives::bytes::{encode, expect_len, KEY_BYTES, NONCE_BYTES, TAG_BYTES};
 use crate::primitives::canonical::{encode_statement, uuid};
 use crate::primitives::envelope::{open, seal};
 use crate::primitives::error::{input, CoreError, CoreResult};
@@ -75,6 +75,17 @@ impl WaitingKey {
     /* Of an upload in content suite 4 (`UploadSealer::keep`). */
     pub(crate) fn upload(account_key: &[u8], at: &WaitingPlace) -> CoreResult<Self> {
         Self::of("hushos/waiting-upload", account_key, at)
+    }
+    /* Of the hashes of its parts, `number`th of all their pieces, for the upload with this nonce alone. */
+    pub(crate) fn upload_hashes(
+        account_key: &[u8],
+        at: &WaitingPlace,
+        nonce: &[u8],
+        number: u32,
+    ) -> CoreResult<Self> {
+        let mut key = Self::of("hushos/waiting-hashes", account_key, at)?;
+        key.context.extend(encode_statement(&[json!(encode(nonce)), json!(number)])?);
+        Ok(key)
     }
 
     fn of(kind: &str, account_key: &[u8], at: &WaitingPlace) -> CoreResult<Self> {
