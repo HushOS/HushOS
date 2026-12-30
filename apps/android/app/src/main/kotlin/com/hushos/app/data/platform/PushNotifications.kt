@@ -605,7 +605,7 @@ sealed interface PushOpening {
             PushOpen.SHARED -> Plain("shared:false")
             PushOpen.APP -> Plain("app")
             PushOpen.FOLDER -> event?.nodeId?.lowercase()?.takeIf(::isId)?.let(::Folder) ?: Plain("app")
-            PushOpen.FAMILIES -> event?.takeIf { it.kind == PushEventKind.FAMILY_WAITING }?.groupId?.lowercase()?.takeIf(::isId)
+            PushOpen.FAMILIES, PushOpen.FAMILY -> event?.takeIf { it.kind == PushEventKind.FAMILY_WAITING }?.groupId?.lowercase()?.takeIf(::isId)
                 ?.let { LetIn(it, event.waitingUserId?.lowercase()?.takeIf(::isId)) } ?: Plain("families")
         }
 

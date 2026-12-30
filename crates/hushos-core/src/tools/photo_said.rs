@@ -163,6 +163,14 @@ fn clock(text: &[u8]) -> Option<PhotoTaken> {
     })
 }
 
+/// "2026-11-30T16:20:05.000Z", as the server writes a time, in milliseconds since 1970.
+pub(crate) fn utc_moment(text: &str) -> Option<i64> {
+    match clock(text.as_bytes())? {
+        PhotoTaken::Utc { at } => Some(at),
+        _ => None,
+    }
+}
+
 /* "2026-11-30T16:20:05", a time there is (photo_info reads no other), as if it were UTC, in milliseconds. */
 fn millis(local: &str) -> Option<i64> {
     let numbers = local.split(['-', 'T', ':']).map(|part| part.parse().ok()).collect::<Option<Vec<i64>>>()?;

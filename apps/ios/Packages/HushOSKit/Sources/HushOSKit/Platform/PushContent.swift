@@ -29,7 +29,7 @@ public enum PushOpening: Sendable, Equatable {
         case .shared: self = .shared
         case .app: self = .app
         case .folder: self = (event?.nodeId?.lowercased().nilUnlessId).map { .folder(id: $0) } ?? .app
-        case .families:
+        case .families, .family:
             if let event, event.kind == .familyWaiting, let group = event.groupId?.lowercased(), FamilyRecords.valid(group) {
                 self = .letIn(groupId: group, waiting: event.waitingUserId?.lowercased().nilUnlessId)
             } else {

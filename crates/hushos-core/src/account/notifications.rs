@@ -11,7 +11,8 @@ use sha2::{Digest, Sha256};
 
 use crate::primitives::bytes::{decode, encode};
 use crate::primitives::canonical::uuid;
-use crate::primitives::error::{input, CoreResult};
+use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::tools::photo_said::utc_moment;
 
 /// What every push says until the phone has written something better, and what it falls back to
 /// on every failure: the relay's own text (crates/hushos-push), so a ping is always seen.
@@ -129,6 +130,16 @@ pub enum PushEventKind {
     LinkQuarter,
     LinkHalf,
     LinkFull,
+    /// A family's stand-in (docs/groups-design.md 3.7, "Who is told"): named, and what comes of
+    /// their taking the family over. Their words need the family too ([`push_takeover_notice`]).
+    StandInNamed,
+    TakeoverAsked,
+    TakeoverAskedFamily,
+    TakeoverSoon,
+    TakeoverStopped,
+    TakeoverReady,
+    TakeoverDone,
+    TakeoverDoneFamily,
     Other,
 }
 
@@ -143,7 +154,7 @@ pub struct PushEvent {
     pub count: u32,
     /// `shared`: whose share it is, to name them from this phone's own pins.
     pub granter_user_id: Option<String>,
-    /// `family-invitation` and `family-waiting`: the family.
+    /// `family-invitation`, `family-waiting` and the eight about a stand-in: the family.
     pub group_id: Option<String>,
     /// `family-waiting`: who waits, so a tap opens Let them in for them (absent on events from
     /// before it was recorded: the family page then opens the oldest waiting).
@@ -151,11 +162,26 @@ pub struct PushEvent {
     /// The four about a link: the folder it is on.
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub node_id: Option<String>,
+    /// The eight about a stand-in, but the two that go only to the stand-in: who it is.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub stand_in_user_id: Option<String>,
+    /// `takeover-asked`, `takeover-asked-family` and `takeover-soon`: from when they could take over as this
+    /// was recorded, in milliseconds since 1970. The family's own time is the one to show.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub ready_at: Option<i64>,
+    /// `takeover-ready`: when it was recorded, in milliseconds since 1970.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub created_at: Option<i64>,
 }
 
 fn field_uuid(data: &Value, key: &str, what: &str) -> CoreResult<String> {
     let value = data.get(key).and_then(Value::as_str).ok_or_else(|| input(format!("Invalid {what}.")))?;
     Ok(uuid(value, what)?.to_owned())
+}
+
+/* A time as the server writes one, "2027-01-27T14:05:00.000Z". */
+fn field_time(of: &Value, key: &str) -> CoreResult<i64> {
+    of.get(key).and_then(Value::as_str).and_then(utc_moment).ok_or_else(|| input("Invalid time."))
 }
 
 /// Reads `GET /api/notifications/:id`'s answer, `{ notification: { id, kind, createdAt, data } }`.
@@ -210,6 +236,9 @@ fn event_of(event: &Value) -> CoreResult<PushEvent> {
         group_id: None,
         waiting_user_id: None,
         node_id: None,
+        stand_in_user_id: None,
+        ready_at: None,
+        created_at: None,
     };
     match event.get("kind").and_then(Value::as_str) {
         Some("new-device") => read.kind = PushEventKind::NewDevice,
@@ -276,6 +305,33 @@ fn event_of(event: &Value) -> CoreResult<PushEvent> {
             };
             read.node_id = Some(field_uuid(data, "nodeId", "folder")?);
         }
+        Some(kind @ ("stand-in-named" | "takeover-ready")) => {
+            read.group_id = Some(field_uuid(data, "groupId", "family")?);
+            read.kind = PushEventKind::StandInNamed;
+            if kind == "takeover-ready" {
+                read.kind = PushEventKind::TakeoverReady;
+                read.created_at = Some(field_time(event, "createdAt")?);
+            }
+        }
+        Some(kind @ ("takeover-asked" | "takeover-asked-family" | "takeover-soon")) => {
+            read.kind = match kind {
+                "takeover-asked" => PushEventKind::TakeoverAsked,
+                "takeover-soon" => PushEventKind::TakeoverSoon,
+                _ => PushEventKind::TakeoverAskedFamily,
+            };
+            read.group_id = Some(field_uuid(data, "groupId", "family")?);
+            read.stand_in_user_id = Some(field_uuid(data, "standInUserId", "person")?);
+            read.ready_at = Some(field_time(data, "readyAt")?);
+        }
+        Some(kind @ ("takeover-stopped" | "takeover-done" | "takeover-done-family")) => {
+            read.kind = match kind {
+                "takeover-stopped" => PushEventKind::TakeoverStopped,
+                "takeover-done" => PushEventKind::TakeoverDone,
+                _ => PushEventKind::TakeoverDoneFamily,
+            };
+            read.group_id = Some(field_uuid(data, "groupId", "family")?);
+            read.stand_in_user_id = Some(field_uuid(data, "standInUserId", "person")?);
+        }
         Some(_) => {}
         None => return Err(input("The notification could not be read.")),
     }
@@ -305,6 +361,8 @@ pub enum PushOpen {
     Shared,
     /// Account, Families.
     Families,
+    /// The page of the family the event names.
+    Family,
     /// The folder the event names.
     Folder,
     /// The app as it was.
@@ -320,6 +378,9 @@ pub struct PushNotice {
     pub body: String,
     pub channel: PushChannel,
     pub open: PushOpen,
+    /// What it is about, where it takes the place of the notice before about the same thing. None stands alone.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub about: Option<String>,
 }
 
 /// The notice for a push the phone could not read: not its handle's, a fetch that failed, an
@@ -331,6 +392,7 @@ pub fn push_notice_fallback() -> PushNotice {
         body: PUSH_FALLBACK_TEXT.to_owned(),
         channel: PushChannel::Other,
         open: PushOpen::App,
+        about: None,
     }
 }
 
@@ -383,6 +445,7 @@ pub fn push_notice(event: PushEvent, checked_sender: Option<String>) -> PushNoti
         body,
         channel,
         open,
+        about: None,
     };
     let two_step =
         |title: &str, body: &str| notice(title, body.to_owned(), PushChannel::Security, PushOpen::Account);
@@ -504,7 +567,189 @@ pub fn push_notice(event: PushEvent, checked_sender: Option<String>) -> PushNoti
         PushEventKind::LinkQuarter => link_storage("A link has used a quarter of the storage."),
         PushEventKind::LinkHalf => link_storage("A link has used half of the storage."),
         PushEventKind::LinkFull => link_storage("A link had no room for a file."),
-        PushEventKind::Other => push_notice_fallback(),
+        // Without the family there is nothing true to say of these: push_takeover_notice.
+        PushEventKind::StandInNamed
+        | PushEventKind::TakeoverAsked
+        | PushEventKind::TakeoverAskedFamily
+        | PushEventKind::TakeoverSoon
+        | PushEventKind::TakeoverStopped
+        | PushEventKind::TakeoverReady
+        | PushEventKind::TakeoverDone
+        | PushEventKind::TakeoverDoneFamily
+        | PushEventKind::Other => push_notice_fallback(),
+    }
+}
+
+/// What the server says now of the family a notice about its stand-in names (route 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PushFamily {
+    pub id: String,
+    pub name: String,
+    pub members: Vec<PushFamilyMember>,
+    /// Who is taking it over, while somebody is.
+    pub takeover: Option<PushTakeover>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PushFamilyMember {
+    pub user_id: String,
+    pub name: String,
+    /// In the family now, and managing it.
+    pub manages: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PushTakeover {
+    pub user_id: String,
+    /// From when they can, in milliseconds since 1970.
+    pub ready_at: i64,
+}
+
+/// Whether an event's words need its family, read over the session the event was read over.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn push_needs_family(kind: PushEventKind) -> bool {
+    use PushEventKind::*;
+    matches!(
+        kind,
+        StandInNamed
+            | TakeoverAsked
+            | TakeoverAskedFamily
+            | TakeoverSoon
+            | TakeoverStopped
+            | TakeoverReady
+            | TakeoverDone
+            | TakeoverDoneFamily
+    )
+}
+
+/// Reads `GET /api/groups/:id`'s answer for such a notice. Refused unless it is the family `expected_id` names.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn push_family_read(json: String, expected_id: String) -> CoreResult<PushFamily> {
+    let unread = || input("The family could not be read.");
+    let body: Value = serde_json::from_str(&json).map_err(|_| unread())?;
+    let text = |of: &Value, key: &str| of.get(key).and_then(Value::as_str).map(str::to_owned);
+    let group = body.get("group").ok_or_else(unread)?;
+    let id = field_uuid(group, "id", "family")?;
+    if id != expected_id {
+        return Err(input("The server answered for another family."));
+    }
+    let members = body.get("members").and_then(Value::as_array).ok_or_else(unread)?;
+    let members = members.iter().map(|member| {
+        let roles = member.get("roles").and_then(Value::as_array).ok_or_else(unread)?;
+        Ok(PushFamilyMember {
+            user_id: field_uuid(member, "userId", "person")?,
+            name: text(member, "name").ok_or_else(unread)?,
+            manages: text(member, "state").as_deref() == Some("active")
+                && roles.iter().any(|role| role.as_str() == Some("members")),
+        })
+    });
+    let takeover = body.get("takeover").filter(|running| !running.is_null()).map(|running| {
+        Ok::<_, CoreError>(PushTakeover {
+            user_id: field_uuid(running, "userId", "person")?,
+            ready_at: field_time(running, "readyAt")?,
+        })
+    });
+    Ok(PushFamily {
+        id,
+        name: text(group, "name").ok_or_else(unread)?,
+        members: members.collect::<CoreResult<_>>()?,
+        takeover: takeover.transpose()?,
+    })
+}
+
+const DAY_MS: i64 = 24 * 3_600_000;
+
+/// The words for an event about a family's stand-in, the web's `takeoverNotice`: `family` is what the server says of
+/// it now, `me` this account, and `from` the family's `ready_at` as this phone writes a day and an hour in its own
+/// time zone. It goes by the event's kind, never by what this person is in the family by now.
+///
+/// A push can arrive a day late, so what it asks of somebody is said only while the family still has that take-over,
+/// and "now manages" only of somebody who does. Otherwise it is the fallback, as with no answer about the family.
+///
+/// With `named` false (App lock is on) no person and no family is named. Then only what somebody who manages the
+/// family has to act on is said at all.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn push_takeover_notice(
+    event: PushEvent,
+    me: String,
+    family: Option<PushFamily>,
+    from: Option<String>,
+    named: bool,
+) -> PushNotice {
+    takeover_words(&event, &me, family.as_ref(), from.as_deref(), named).unwrap_or_else(push_notice_fallback)
+}
+
+fn takeover_words(
+    event: &PushEvent,
+    me: &str,
+    family: Option<&PushFamily>,
+    from: Option<&str>,
+    named: bool,
+) -> Option<PushNotice> {
+    use PushEventKind::*;
+    let at = family?;
+    let group_id = event.group_id.as_deref().filter(|id| *id == at.id)?;
+    let says = |body: String| {
+        Some(PushNotice {
+            title: "Family".to_owned(),
+            body,
+            // The server's classes (packages/db/src/notifications.ts): these three can't be turned off.
+            channel: match event.kind {
+                TakeoverAsked | TakeoverSoon | TakeoverDone => PushChannel::Security,
+                _ => PushChannel::Families,
+            },
+            open: PushOpen::Family,
+            about: Some(format!("takeover:{group_id}")),
+        })
+    };
+    let own = event.stand_in_user_id.as_deref() == Some(me);
+    // The take-over the event tells of, if it still runs: its day can move on, and never comes sooner.
+    let runs = at.takeover.as_ref().is_some_and(|running| {
+        event.stand_in_user_id.as_ref() == Some(&running.user_id)
+            && event.ready_at.is_some_and(|told| running.ready_at >= told)
+    });
+    if !named {
+        let act = matches!(event.kind, TakeoverAsked | TakeoverSoon) && !own && runs;
+        return act
+            .then(|| says("Someone asked to take over your family. Open HushOS to stop this.".to_owned()))?;
+    }
+    let family = shown_name(&at.name)?;
+    match event.kind {
+        StandInNamed => return says(format!("You’re the stand-in for {family}.")),
+        TakeoverReady => {
+            // One asked for again since is due 30 days later. The two times come from two of the server's clocks,
+            // so a day either way says nothing.
+            let running = at.takeover.as_ref().filter(|running| running.user_id == me)?;
+            let due = running.ready_at.saturating_sub(event.created_at?) < DAY_MS;
+            return due.then(|| says(format!("You can take over {family} now.")))?;
+        }
+        _ => {}
+    }
+    let stand_in =
+        at.members.iter().find(|member| Some(&member.user_id) == event.stand_in_user_id.as_ref())?;
+    let sam = shown_name(shown_name(&stand_in.name)?.split(' ').next()?)?;
+    match event.kind {
+        TakeoverAsked | TakeoverSoon if runs => {
+            let from = from?;
+            says(if own {
+                format!("You asked to take over {family}. You can from {from}.")
+            } else {
+                format!(
+                    "{sam} asked to take over {family}. Open HushOS to stop this. Otherwise {sam} can from {from}."
+                )
+            })
+        }
+        TakeoverAskedFamily if runs => says(format!("{sam} asked to take over {family}.")),
+        TakeoverStopped => says(format!("{sam}’s takeover was stopped.")),
+        TakeoverDone | TakeoverDoneFamily if stand_in.manages => says(if own {
+            format!("You now manage {family}.")
+        } else {
+            format!("{sam} now manages {family}.")
+        }),
+        _ => None,
     }
 }
 
@@ -881,5 +1126,142 @@ mod tests {
             (waiting.title.as_str(), waiting.body.as_str()),
             ("Family", "Someone is waiting to join your family.")
         );
+    }
+
+    const FAMILY: &str = "7d2e1b4f-3c5e-4d6f-8071-8293a4b5c6d7";
+    const SAM: &str = "8e3f2c50-4d6f-4e70-9182-93a4b5c6d7e8";
+    const DUE: &str = "2027-01-27T14:05:00.000Z";
+
+    fn stand_in(kind: &str, data: &str) -> PushEvent {
+        push_event_read(event(kind, &data.replace('S', SAM).replace('F', FAMILY)), ID.into()).unwrap()
+    }
+
+    /* Maya manages the family and Sam doesn't; `takeover` is what runs. */
+    fn walkers(sams_roles: &str, takeover: &str) -> Option<PushFamily> {
+        let json = format!(
+            r#"{{"group":{{"id":"{FAMILY}","name":"Walker"}},"members":[
+                {{"userId":"{MAYA}","name":"Maya Walker","email":null,"state":"active","roles":["members","billing"]}},
+                {{"userId":"{SAM}","name":"Sam Lee","email":null,"state":"active","roles":[{sams_roles}]}}
+            ],"seats":{{"used":2,"limit":4}}{takeover}}}"#
+        );
+        Some(push_family_read(json, FAMILY.into()).unwrap())
+    }
+
+    fn running(user: &str, ready_at: &str) -> Option<PushFamily> {
+        walkers("", &format!(r#","takeover":{{"userId":"{user}","readyAt":"{ready_at}"}}"#))
+    }
+
+    const ASKED: &str = r#"{"groupId":"F","standInUserId":"S","readyAt":"2027-01-27T14:05:00.000Z"}"#;
+    const WHO: &str = r#"{"groupId":"F","standInUserId":"S"}"#;
+
+    // The words are the web's (takeoverNotice, web-push.ts): each to whoever gets it.
+    #[test]
+    fn a_stand_ins_notices_say_what_the_family_says_now() {
+        let runs = || running(SAM, DUE);
+        let done = || walkers(r#""members""#, "");
+        for (kind, data, me, family, body, channel) in [
+            ("stand-in-named", r#"{"groupId":"F"}"#, SAM, walkers("", ""), "You’re the stand-in for Walker.", PushChannel::Families),
+            ("takeover-asked", ASKED, MAYA, runs(), "Sam asked to take over Walker. Open HushOS to stop this. Otherwise Sam can from 27 January, 14:05.", PushChannel::Security),
+            ("takeover-soon", ASKED, MAYA, runs(), "Sam asked to take over Walker. Open HushOS to stop this. Otherwise Sam can from 27 January, 14:05.", PushChannel::Security),
+            ("takeover-asked", ASKED, SAM, runs(), "You asked to take over Walker. You can from 27 January, 14:05.", PushChannel::Security),
+            ("takeover-asked-family", ASKED, MAYA, runs(), "Sam asked to take over Walker.", PushChannel::Families),
+            ("takeover-stopped", WHO, MAYA, walkers("", ""), "Sam’s takeover was stopped.", PushChannel::Families),
+            ("takeover-done", WHO, MAYA, done(), "Sam now manages Walker.", PushChannel::Security),
+            ("takeover-done", WHO, SAM, done(), "You now manage Walker.", PushChannel::Security),
+            ("takeover-done-family", WHO, MAYA, done(), "Sam now manages Walker.", PushChannel::Families),
+        ] {
+            let read = stand_in(kind, data);
+            assert!(push_needs_family(read.kind), "{kind}");
+            // Without the family nothing is said of it.
+            assert_eq!(push_notice(read.clone(), Some("Maya".into())), push_notice_fallback(), "{kind}");
+            let from = Some("27 January, 14:05".to_owned());
+            let notice = push_takeover_notice(read, me.into(), family, from, true);
+            assert_eq!((notice.title.as_str(), notice.body.as_str()), ("Family", body), "{kind}");
+            assert_eq!((notice.channel, notice.open), (channel, PushOpen::Family), "{kind}");
+            assert_eq!(notice.about, Some(format!("takeover:{FAMILY}")), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_late_stand_in_notice_asks_nobody_for_what_is_over() {
+        let general = |read: PushEvent, me: &str, family| {
+            let kind = read.kind;
+            let said = push_takeover_notice(read, me.into(), family, Some("now".into()), true);
+            assert_eq!(said, push_notice_fallback(), "{kind:?}");
+        };
+        for kind in ["takeover-asked", "takeover-soon", "takeover-asked-family"] {
+            // It ended, somebody else's runs, an earlier one than this tells of, and no answer about the family.
+            general(stand_in(kind, ASKED), MAYA, walkers("", ""));
+            general(stand_in(kind, ASKED), MAYA, running(MAYA, DUE));
+            general(stand_in(kind, ASKED), MAYA, running(SAM, "2027-01-27T14:04:59.999Z"));
+            general(stand_in(kind, ASKED), MAYA, None);
+        }
+        // Its day moved on: the family's own time is the one said.
+        let moved = running(SAM, "2027-01-28T14:05:00.000Z");
+        let said = push_takeover_notice(
+            stand_in("takeover-soon", ASKED),
+            MAYA.into(),
+            moved,
+            Some("28 January, 14:05".into()),
+            true,
+        );
+        assert!(said.body.ends_with("Sam can from 28 January, 14:05."), "{}", said.body);
+        // Sam manages nothing (any more).
+        general(stand_in("takeover-done", WHO), MAYA, walkers("", ""));
+        general(stand_in("takeover-done-family", WHO), MAYA, walkers("", ""));
+        // The event is from 9 November 2026, 10:00: one due by then, not one asked for again since.
+        let ready = |at: &str, me: &str| {
+            push_takeover_notice(
+                stand_in("takeover-ready", r#"{"groupId":"F"}"#),
+                me.into(),
+                running(SAM, at),
+                None,
+                true,
+            )
+        };
+        assert_eq!(ready("2026-11-10T09:59:59.999Z", SAM).body, "You can take over Walker now.");
+        assert_eq!(ready("2026-11-10T10:00:00.000Z", SAM), push_notice_fallback());
+        assert_eq!(ready("2026-11-09T10:00:00.000Z", MAYA), push_notice_fallback());
+        // Another family's answer is nobody's news.
+        assert!(push_family_read(
+            r#"{"group":{"id":"F","name":"W"},"members":[]}"#.replace('F', MAYA),
+            FAMILY.into()
+        )
+        .is_err());
+    }
+
+    // Read over the lock screen with App lock on: no person, no family, and only what somebody has to act on.
+    #[test]
+    fn a_locked_phone_names_nobody_in_a_stand_ins_notice() {
+        let said = |kind: &str, data: &str, me: &str, family| {
+            push_takeover_notice(
+                stand_in(kind, data),
+                me.into(),
+                family,
+                Some("27 January, 14:05".into()),
+                false,
+            )
+        };
+        for kind in ["takeover-asked", "takeover-soon"] {
+            let notice = said(kind, ASKED, MAYA, running(SAM, DUE));
+            assert_eq!(
+                notice.body, "Someone asked to take over your family. Open HushOS to stop this.",
+                "{kind}"
+            );
+            // Whoever asked has nothing to stop, and what ended is over behind a lock too.
+            assert_eq!(said(kind, ASKED, SAM, running(SAM, DUE)), push_notice_fallback(), "{kind}");
+            assert_eq!(said(kind, ASKED, MAYA, walkers("", "")), push_notice_fallback(), "{kind}");
+        }
+        let managed = walkers(r#""members""#, "");
+        for (kind, data, me, family) in [
+            ("stand-in-named", r#"{"groupId":"F"}"#, SAM, walkers("", "")),
+            ("takeover-asked-family", ASKED, MAYA, running(SAM, DUE)),
+            ("takeover-stopped", WHO, MAYA, walkers("", "")),
+            ("takeover-ready", r#"{"groupId":"F"}"#, SAM, running(SAM, "2026-11-09T10:00:00.000Z")),
+            ("takeover-done", WHO, MAYA, managed.clone()),
+            ("takeover-done-family", WHO, MAYA, managed),
+        ] {
+            assert_eq!(said(kind, data, me, family), push_notice_fallback(), "{kind}");
+        }
     }
 }
