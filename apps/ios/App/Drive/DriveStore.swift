@@ -3865,9 +3865,9 @@ final class DriveStore {
         switch removed {
         case .all: return true
         case .over: return false
-        case .left(let bytes?, _): notify("Couldn’t remove the earlier versions. \(formatSpace(bytes)) left. Try again.")
+        case .left(let bytes?, _): notify("\(EarlierVersions.notRemoved) \(formatSpace(bytes)) left. Try again.")
         case .left(nil, let why?): report(why)
-        case .left(nil, nil): notify("Couldn’t remove the earlier versions. Try again.")
+        case .left(nil, nil): notify("\(EarlierVersions.notRemoved) Try again.")
         }
         return false
     }

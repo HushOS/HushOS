@@ -22,9 +22,39 @@ extension StorageBreakdown {
         }
         return Removable(bytes: bytes, all: all, any: any)
     }
+
+    /* What the storage page lists. `own`: what this account's files take, with their earlier versions unless those `makeRoom`. */
+    public func parts(of own: Int64, makeRoom: Bool) -> StorageParts {
+        let (versions, trash) = (Int64(supersededBytes) ?? 0, Int64(trashBytes) ?? 0)
+        guard makeRoom else { return StorageParts(files: max(0, own - trash - versions), versions: versions, trash: trash) }
+        // Those of files in the Trash are with the others then, so that files and the Trash are what is used.
+        let all = removable.bytes
+        let binned = max(0, trash - (all - versions))
+        return StorageParts(files: max(0, own - binned), versions: all, trash: binned)
+    }
+}
+
+public struct StorageParts: Sendable, Equatable {
+    public let files: Int64
+    public let versions: Int64
+    public let trash: Int64
 }
 
 public enum EarlierVersions {
+    public static let asks = "Remove earlier versions?"
+    public static let removed = "Earlier versions removed"
+    public static let notRemoved = "Couldn’t remove the earlier versions."
+
+    /*
+     * The question's words. A server that can't tell all of it has only the least it is. `shown` is the figure beside it, which leaves
+     * out those of files in the Trash where the server counts them with the Trash.
+     */
+    public static func asks(_ removable: StorageBreakdown.Removable, shown: Int64) -> String {
+        let what = removable.bytes == 0 ? "every earlier version" : "\(removable.all ? "" : "at least ")\(formatSpace(removable.bytes))"
+        let binned = !removable.all || removable.bytes > shown
+        return "This deletes \(what)\(binned ? ", including from files in the Trash," : "") and can’t be undone."
+    }
+
     public enum Removed: Sendable {
         case all
         /* Some are still there. `bytes`: how much, once part of it went; nil where that isn't known. `why`: nil where the server just took no more. */
