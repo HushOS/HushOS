@@ -540,6 +540,8 @@ final class DriveStore {
     @ObservationIgnored var familyListing: (asked: ContinuousClock.Instant, unsettled: Bool)?
     /* When the list being asked for now was, and who waits for its answer. */
     @ObservationIgnored var familyListAsked: ContinuousClock.Instant?
+    /* When route 2 was last asked for here, answered or not. */
+    @ObservationIgnored var familyListLastAsked: ContinuousClock.Instant?
     @ObservationIgnored let familyListTurn = Turn()
     /* When each family's last answered check began. */
     @ObservationIgnored var familyAsked: [String: ContinuousClock.Instant] = [:]
@@ -643,8 +645,11 @@ final class DriveStore {
     @ObservationIgnored var walkEnded: [String: (attempts: Int, until: Date)] = [:]
     /* Moved as every showing of a family's check finishes (its folders listed again), whatever it found: what a family page reads its labels again on. */
     var familyRefreshed: [String: Int] = [:]
+    /* While somebody takes a family over: whether this account can still sign there, as its last check found (OwnKeys). */
+    var familyStopKeys: [String: OwnKeys] = [:]
     /* Moved by every trust reload (refreshSigners): pins saved or changed on another device are read again on it. */
     var trustGeneration = 0
+    /* When the last pass over every family began checking them. A list read alone doesn't move it. */
     @ObservationIgnored var familiesSyncedAt: Date?
     var mounts: [ShareMount] = [] {
         didSet {
@@ -3507,7 +3512,7 @@ final class DriveStore {
             // that serves them: a removal on another device reaches an open app without a relaunch.
             // Retried while the list hasn't loaded (offline, a 5xx at launch); only a server that said it has no
             // families (404/501) is left alone, unless this session had one open: it opens again once it is listed.
-            if tick % 6 == 0, FamilyListFailure.asksAgain(served: familiesServed, states: familyStates) { await refreshFamilies() }
+            if tick % 6 == 0, FamilyListFailure.asksAgain(served: familiesServed, states: familyStates) { await refreshFamiliesOnScreen() }
             if tick % 6 == 0 { lookForArrivals() }
             // A link's place that couldn't be found for want of an answer is looked for again now there may be one.
             if !offline { looksAgain += 1 }

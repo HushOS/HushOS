@@ -134,12 +134,25 @@ data class Invitation(
     }
 }
 
+/* The family's stand-in taking it over (docs/groups-design.md 3.7): who, and from when they can, as the server has it now. */
+data class FamilyTakeover(val userId: String, val readyAt: String) {
+    /* In milliseconds since 1970; null when it doesn't read. */
+    val ready: Long? get() = runCatching { java.time.Instant.parse(readyAt).toEpochMilli() }.getOrNull()
+
+    companion object {
+        /* None from a server from before. */
+        fun from(json: JSONObject?): FamilyTakeover? = json?.let { FamilyTakeover(it.optString("userId"), it.optString("readyAt")) }?.takeIf { FamilyRecords.valid(it.userId.lowercase()) }
+    }
+}
+
 /* Route 2's row: one family this account accepted an invitation to (`accepted`, waiting to be let in) or is in (`active`). */
-data class GroupSummary(val id: String, val kind: String, val name: String, val roles: List<String>, val state: String, val rosterVersion: Long, val groupKeyVersion: Long) {
+data class GroupSummary(val id: String, val kind: String, val name: String, val roles: List<String>, val state: String, val rosterVersion: Long, val groupKeyVersion: Long,
+    /* While one runs. */
+    val takeover: FamilyTakeover? = null) {
     companion object {
         fun from(json: JSONObject) = GroupSummary(
             json.getString("id"), json.getString("kind"), json.getString("name"), json.optJSONArray("roles").strings(), json.getString("state"),
-            json.optLong("rosterVersion"), json.optLong("groupKeyVersion"),
+            json.optLong("rosterVersion"), json.optLong("groupKeyVersion"), FamilyTakeover.from(json.optJSONObject("takeover")),
         )
     }
 }
@@ -150,7 +163,7 @@ data class GroupSummary(val id: String, val kind: String, val name: String, val 
  */
 data class GroupDetail(val members: List<Member>, val revision: Long? = null, val headVersion: Long? = null, val due: Due? = null, val seats: Seats? = null,
     /* The family key's version: its own change moves this and the revision, and makes no list. */
-    val headKeyVersion: Long? = null) {
+    val headKeyVersion: Long? = null, val takeover: FamilyTakeover? = null) {
     data class Member(val userId: String, val name: String, val email: String?, val state: String, val roles: List<String>)
 
     /* The family's places: taken, and how many it has. */
@@ -200,7 +213,8 @@ data class GroupDetail(val members: List<Member>, val revision: Long? = null, va
                     due.optJSONArray("foldIn").strings().map { it.lowercase() }.filter(FamilyRecords::valid), whole = ids(due, "markLeft") && ids(due, "foldIn") && due.optJSONArray("grants")?.let { list ->
                         (0 until list.length()).all { list.optJSONObject(it)?.let { owed -> FamilyRecords.valid(owed.optString("workspaceId").lowercase()) && FamilyRecords.valid(owed.optString("userId").lowercase()) } == true }
                     } == true)
-            }, Seats.from(json.optJSONObject("seats")), json.optJSONObject("head")?.takeIf { it.has("groupKeyVersion") }?.getLong("groupKeyVersion"))
+            }, Seats.from(json.optJSONObject("seats")), json.optJSONObject("head")?.takeIf { it.has("groupKeyVersion") }?.getLong("groupKeyVersion"),
+            FamilyTakeover.from(json.optJSONObject("takeover")))
 
         private fun ids(due: JSONObject, key: String): Boolean =
             due.optJSONArray(key)?.let { list -> (0 until list.length()).all { (list.opt(it) as? String)?.lowercase()?.let(FamilyRecords::valid) == true } } == true
@@ -279,7 +293,12 @@ class RosterPage(val rosters: List<SignedGroupStatement>, val successions: List<
  */
 class MemberIdentity(val userId: String, val identity: ServedKeys?, val links: List<IdentityLink>, private val keysSignature: String? = null,
     /* What their own upgrade replaced and its link doesn’t name. */
-    val upgradedFrom: com.hushos.core.UpgradedFrom? = null) {
+    val upgradedFrom: com.hushos.core.UpgradedFrom? = null,
+    /*
+     * The ML-KEM key the member list still names, where it isn't `identity`'s: an earlier identity's. A take-over seals the
+     * family's new key to it; everything else goes on using `identity`'s.
+     */
+    val listedKemPublicKey: String? = null) {
     /* As the core takes them into the member list; null for an account that is gone, or keys served without their signature. */
     val memberKeys: com.hushos.core.MemberKeys? get() = identity?.let { keys ->
         keysSignature?.let { com.hushos.core.MemberKeys(userId.lowercase(), com.hushos.core.PublicIdentity(keys.keyVersion, keys.encryptionPublicKey, keys.signingPublicKey,
@@ -295,7 +314,7 @@ class MemberIdentity(val userId: String, val identity: ServedKeys?, val links: L
          * or of another type is no answer.
          */
         fun from(json: JSONObject): MemberIdentity? =
-            if (json.has("identity") && json.isNull("identity")) MemberIdentity(json.getString("userId"), null, emptyList())
+            if (json.has("identity") && json.isNull("identity")) MemberIdentity(json.getString("userId"), null, emptyList(), listedKemPublicKey = listed(json))
             else try { served(json) } catch (_: org.json.JSONException) { null } catch (_: com.hushos.core.CoreException) { null }
 
         private fun served(json: JSONObject) = MemberIdentity(
@@ -306,7 +325,10 @@ class MemberIdentity(val userId: String, val identity: ServedKeys?, val links: L
             identityLinksRead(json.getJSONArray("links").toString()),
             json.optJSONObject("identity")?.optString("keysSignature")?.ifEmpty { null },
             com.hushos.core.upgradedFromRead(json.getJSONArray("links").toString()),
+            listed(json),
         )
+
+        private fun listed(json: JSONObject): String? = if (json.isNull("listedKemPublicKey")) null else json.getString("listedKemPublicKey")
     }
 }
 
@@ -354,9 +376,10 @@ class SpaceArea(
  * The family-write number every group request carries (the web's `HushOS-Group-Write`): 3 says this app admits a newcomer
  * with the roles their signed invitation gives. The server refuses such an admission from an older one (426 `unsupported`,
  * said as "Update HushOS to do this."). 4 knows a stand-in and reads a take-over (docs/groups-design.md 3.7).
+ * 5 says that a manager is here (`stopTakeover`, Here.kt): the number and the call go together.
  */
 internal const val GROUP_WRITE_HEADER = "HushOS-Group-Write"
-internal const val GROUP_WRITE = "4"
+internal const val GROUP_WRITE = "5"
 
 class GroupsApi(private val session: Shared.Session, private val calls: com.hushos.app.data.drive.SessionCalls = com.hushos.app.data.drive.SessionCalls()) {
     private val cookie = (if (session.origin.startsWith("https:")) "__Host-hushos-session" else "hushos-session") + "=" + session.token
@@ -559,6 +582,9 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
         val root = call("/groups/${id(groupId)}/areas/${workspaceId.lowercase()}/root")
         return com.hushos.app.data.drive.reading { RotationWorkNode(NodeView.from(root), root.optJSONArray("versions").objects(), root.optJSONArray("shares").objects(), root.optJSONArray("links").objects()) }
     }
+
+    /* 32: ends a take-over of the family, whoever's it is; false when none runs. What an app sends to say "I'm here". */
+    fun stopTakeover(groupId: String): Boolean = call("/groups/${id(groupId)}/takeover/stop", "POST", JSONObject()).getBoolean("stopped")
 
     /* 26: Not now on someone waiting. */
     fun decline(groupId: String, userId: String) {
