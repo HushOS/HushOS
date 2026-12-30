@@ -32,6 +32,7 @@ import {
 import { guardTurn } from '@/lib/trust/guard-turn';
 import { markOfThisDevice } from '@/lib/platform/no-answer';
 import { sameSession, type GroupContext, type GroupNotice } from './context';
+import { listed } from './families-list';
 import { sayRemoved, type KeptRemoval } from './kept-removals';
 import { fillTheRest, flushOutbox } from './outbox';
 import { settlePin, type OpenedArea } from './pins';
@@ -1219,7 +1220,7 @@ export function checkDropped(ctx: GroupContext, groupId: string) {
 /* Route 2. Without an answer, an end found earlier is finished all the same (draftsBefore). */
 export async function listFamilies(ctx: GroupContext) {
     try {
-        return (await ctx.api.listGroups()).groups;
+        return await listed(ctx.userId, async () => (await ctx.api.listGroups()).groups);
     } catch (error) {
         for (const groupId of await ctx.store.groups(ctx.userId).catch(() => []))
             await ctx.lock(groupId, () => draftsBefore(ctx, groupId)).catch(() => {});

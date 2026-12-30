@@ -101,6 +101,17 @@ beforeEach(() => {
 });
 
 describe('clearing a removed browser', () => {
+    test('from the locked screen too, a list of families still on its way is not kept', async () => {
+        const { listed, newestList } = await import('@/lib/groups/families-list');
+        auth.store.setState({ unlockedUserId: null });
+        const slow = Promise.withResolvers<[]>();
+        const list = listed('maya', () => slow.promise);
+        await clearDevice();
+        slow.resolve([]);
+        await list;
+        expect(newestList('maya')).toBeNull();
+    });
+
     test('resolves only once every store cleared', async () => {
         await expect(clearDevice()).resolves.toBeUndefined();
         expect(stores.browser).toHaveBeenCalledOnce();

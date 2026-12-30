@@ -52,6 +52,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
+    familiesQueryOptions,
     canManage,
     familiesSyncQueryOptions,
     familyQueryOptions,
@@ -71,6 +72,7 @@ import {
     planTabShown,
 } from '@/lib/families/family-billing';
 import { leaveBlocker } from '@/lib/families/family-leave';
+import { useTakeoverTold } from '@/lib/families/takeover-told';
 import { useFamilyWork } from '@/lib/families/family-work';
 import type { GroupSummary } from '@/lib/groups/api';
 import type { GroupNotice } from '@/lib/groups/context';
@@ -163,6 +165,13 @@ export function FamilyPage({
     useEffect(() => {
         if (listed !== undefined && listed < newest) void askAgain();
     }, [listed, newest, askAgain]);
+    // And while the list of families tells otherwise of a stand-in's take-over than the answer held here.
+    const { dataUpdatedAt: listAt } = useQuery({ ...familiesQueryOptions(userId), enabled: false });
+    useTakeoverTold({
+        list: { at: listAt, readyAt: summary.takeover?.readyAt },
+        family: { at: detail.dataUpdatedAt, readyAt: detail.data?.takeover?.readyAt },
+        ask: askAgain,
+    });
     const work = useFamilyWork(groupId);
     const manager = canManage(summary.roles);
     const pending = useQuery({
@@ -633,6 +642,7 @@ export function FamilyPeople({ checkoutId }: { checkoutId?: string }) {
                     names={names}
                     needsCheck={needsCheck}
                     checking={sync.isPlaceholderData}
+                    takeover={detail.data.takeover}
                     footer={
                         <div className="flex flex-col gap-1 pt-3 empty:hidden">
                             {places && (
