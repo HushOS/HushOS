@@ -15,33 +15,34 @@
 //! - The pass is what a visitor shows the server: it follows from the link key,
 //!   so a wrong password gives another one.
 //! - A drop is one sent file: a key sealed to the link's public keys, and under
-//!   it the version record and what the sender's device says of the file.
+//!   it the box: which content suite the file is in, what that suite needs to
+//!   open it, and what the sender's device says of it.
 //!
 //! Every key is HKDF-SHA-256 with one salt and an info that names its use and
 //! the link. Every seal is a 24-byte nonce and XChaCha20-Poly1305 bound to what
 //! it belongs to. One version, one length, but for a maker's record from before
 //! there were pins ([`records_seed`]).
 
+use crate::drive::content_v4::{read_signed_record, signed_record_bytes, SIGNED_CONTENT_SUITE};
 use crate::drive::drive::{
-    ambiguous_json, check_name, read_version_record, version_record, ContentKey, METADATA_MAX_BYTES,
-    METADATA_PAD_STEP,
+    ambiguous_json, check_name, read_version_record, version_record, ContentKey, CONTENT_SUITE,
 };
 use crate::drive::short_text::{
     pack_short_text, showable_short_text, shows_something, tidy_short_text, unpack_short_text,
     ShortTextRefusal, LINK_TEXT_MAX_CHARACTERS, SENDER_NAME_MAX_CHARACTERS,
 };
 use crate::primitives::bytes::{
-    encode, random, same_bytes, Redacted, SecretBytes, KEY_BYTES, NONCE_BYTES, TAG_BYTES,
+    encode, expect_len, random, same_bytes, Redacted, SecretBytes, KEY_BYTES, NONCE_BYTES, TAG_BYTES,
 };
 use crate::primitives::canonical::{digest_of, encode_statement, integer, uuid};
 use crate::primitives::envelope::{open, seal};
-use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::primitives::error::{input, unknown_suite, CoreError, CoreResult};
 use crate::primitives::ids::{derive_id, IdKind, NewId, ID_SEED_BYTES};
 use crate::primitives::pq_v3::kem_1024_public_key;
 use crate::primitives::sealing_v3::{open_anonymous_v3, seal_anonymous_v3, AnonymousKind};
 use crate::primitives::sizes::{
     ADD_FILES_BOX, ADD_FILES_MAKER_RECORD, ADD_FILES_MAKER_RECORD_BEFORE, ADD_FILES_PUBLIC_KEYS,
-    ADD_FILES_TITLE, ML_KEM_1024, VERSION_RECORD,
+    ADD_FILES_TITLE, ML_KEM_1024, VERSION_RECORD, VERSION_RECORD_4,
 };
 use hkdf::Hkdf;
 use serde_json::{json, Value};
@@ -54,9 +55,15 @@ const SALT: &[u8] = b"hushos/drive/request/v1";
 const DOMAIN: &str = "hushos/drive/request";
 const DROP: &str = "hushos/drive/request-drop";
 const DROP_INFO: &[u8] = b"hushos/drive/request-drop/v1";
-/* What is sealed beside a drop's key: the version record, and the details at their shortest and longest. */
-const DROP_BODY_MIN: usize = NONCE_BYTES + VERSION_RECORD + METADATA_PAD_STEP + TAG_BYTES;
-const DROP_BODY_MAX: usize = NONCE_BYTES + VERSION_RECORD + METADATA_MAX_BYTES + TAG_BYTES;
+/*
+ * A drop's box, before it is sealed: its form, the content suite, what that suite needs, the details as
+ * JSON, and spaces up to a whole number of steps. The first two bytes stay where they are in every later form.
+ */
+const BOX_FORM: u8 = 2;
+const BOX_HEAD: usize = 2;
+const BOX_STEP: usize = 256;
+const BOX_STEPS_MAX: usize = 17;
+const ROOT_BYTES: usize = 32;
 
 const LINK_CHANGED: &str = "This link could not be opened. It may be incomplete or damaged.";
 const RECORD_UNREADABLE: &str = "This link’s keys could not be opened.";
@@ -478,14 +485,24 @@ impl fmt::Debug for DropDetails {
 pub struct SealedDrop {
     /// 1704 bytes.
     pub key_envelope: Vec<u8>,
-    /// 340 to 4180 bytes, in steps of 256.
+    /// 296 to 4392 bytes, in steps of 256.
     pub body_envelope: Vec<u8>,
+}
+
+/// What opens a sent file's object, by the content suite it is in.
+#[derive(Debug, Clone)]
+pub enum DropFile {
+    /// Suite 3.
+    Padded(ContentKey),
+    /// Suite 4: `root` is the 32 bytes over its sealed chunks (`content_root.rs`), as the sender's device made it.
+    /// Whoever takes the file in holds the stored object to it before signing.
+    Signed { content: ContentKey, root: Vec<u8> },
 }
 
 /// One sent file opened: what opens its object, and what was said of it.
 #[derive(Debug, Clone)]
 pub struct OpenedDrop {
-    pub content: ContentKey,
+    pub file: DropFile,
     pub details: DropDetails,
 }
 
@@ -522,7 +539,7 @@ fn drop_kind(ctx: &DropContext) -> CoreResult<AnonymousKind<'static>> {
 }
 
 fn body_statement(ctx: &DropContext) -> CoreResult<Vec<u8>> {
-    drop_statement(&[json!(format!("{DROP}/body")), json!(1)], ctx)
+    drop_statement(&[json!(format!("{DROP}/body")), json!(2)], ctx)
 }
 
 /* A type and its subtype as they are registered (RFC 6838), without parameters. */
@@ -573,20 +590,30 @@ fn is_time(text: &str) -> bool {
 /// let link = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string();
 /// let keys = add_files_keys(random_bytes(32)?, link.clone())?;
 /// let ctx = DropContext { workspace_id: "22222222-2222-4222-8222-222222222222".into(), link_id: link, drop_id: "44444444-4444-4444-8444-444444444444".into(), object_id: "66666666-6666-4666-8666-666666666666".into() };
-/// let content = ContentKey { key: random_bytes(32)?.into(), plaintext_size: 1000, thumbnail_bytes: 0, thumbnail_hash: None };
+/// let file = DropFile::Padded(ContentKey { key: random_bytes(32)?.into(), plaintext_size: 1000, thumbnail_bytes: 0, thumbnail_hash: None });
 /// let details = DropDetails { name: Some("tax.pdf".into()), mime: None, modified: None, from: Some("Erik".into()) };
-/// let sealed = drop_seal(ctx.clone(), keys.public_keys.clone(), content, details.clone())?;
-/// assert_eq!((sealed.key_envelope.len(), sealed.body_envelope.len()), (1704, 340));
-/// assert_eq!(drop_open(ctx, keys, sealed)?.details, details);
+/// let sealed = drop_seal(ctx.clone(), keys.public_keys.clone(), file, details.clone())?;
+/// assert_eq!((sealed.key_envelope.len(), sealed.body_envelope.len()), (1704, 296));
+/// assert_eq!(drop_open(ctx, keys, sealed, 3)?.details, details);
 /// # Ok::<(), hushos_core::CoreError>(())
 /// ```
 pub fn drop_seal(
     ctx: DropContext,
     public_keys: Vec<u8>,
-    content: ContentKey,
+    file: DropFile,
     details: DropDetails,
 ) -> CoreResult<SealedDrop> {
     exactly(&public_keys, ADD_FILES_PUBLIC_KEYS, "link keys")?;
+    let body = box_bytes(&file, details)?;
+    let key = Zeroizing::new(random(KEY_BYTES));
+    let (x25519, kem) = public_keys.split_at(KEY_BYTES);
+    Ok(SealedDrop {
+        key_envelope: seal_anonymous_v3(&key, x25519, kem, &drop_kind(&ctx)?)?,
+        body_envelope: seal(&key, &body, &body_statement(&ctx)?)?,
+    })
+}
+
+fn box_bytes(file: &DropFile, details: DropDetails) -> CoreResult<Zeroizing<Vec<u8>>> {
     let from = details.from.map(sender_name_clean).transpose()?.flatten();
     // In the order the web writes them.
     let mut said = Zeroizing::new(b"{\"name\":".to_vec());
@@ -601,31 +628,55 @@ pub fn drop_seal(
         said.extend_from_slice(json!(value).to_string().as_bytes());
     }
     said.push(b'}');
-    // Never past METADATA_MAX_BYTES: each part has its own limit, and all of them together are shorter.
-    let mut body = version_record(&content.key, content.plaintext_size, content.thumbnail_bytes);
+    let (suite, record, root) = match file {
+        DropFile::Padded(ContentKey { key, plaintext_size, thumbnail_bytes, .. }) => {
+            expect_len("contentKey", key, KEY_BYTES)?;
+            (CONTENT_SUITE, version_record(key, *plaintext_size, *thumbnail_bytes), &[] as &[u8])
+        }
+        DropFile::Signed { content, root } => {
+            exactly(root, ROOT_BYTES, "file root")?;
+            (SIGNED_CONTENT_SUITE, signed_record_bytes(&content.clone().into())?, &root[..])
+        }
+    };
+    // Never past BOX_STEPS_MAX: each part has its own limit, and all of them together are shorter.
+    let length = (BOX_HEAD + record.len() + root.len() + said.len()).next_multiple_of(BOX_STEP);
+    // Made at its full length, so that no key is left behind in memory by a move.
+    let mut body = Zeroizing::new(Vec::with_capacity(length));
+    body.extend_from_slice(&[BOX_FORM, suite as u8]);
+    for part in [&record[..], root, &said] {
+        body.extend_from_slice(part);
+    }
+    body.resize(length, b' ');
     // What the maker couldn't open is never sent.
-    read_version_record(&body).map_err(|_| input("Invalid file key or size."))?;
-    let padded = said.len().div_ceil(METADATA_PAD_STEP) * METADATA_PAD_STEP;
-    body.reserve_exact(padded);
-    body.extend_from_slice(&said);
-    body.resize(VERSION_RECORD + padded, b' ');
-    let key = Zeroizing::new(random(KEY_BYTES));
-    let (x25519, kem) = public_keys.split_at(KEY_BYTES);
-    Ok(SealedDrop {
-        key_envelope: seal_anonymous_v3(&key, x25519, kem, &drop_kind(&ctx)?)?,
-        body_envelope: seal(&key, &body, &body_statement(&ctx)?)?,
-    })
+    read_box(&body, suite).map_err(|_| input("Invalid file key or size."))?;
+    Ok(body)
+}
+
+/// Asked before anything of a sent file is decoded or its length looked at: a later suite's may be another.
+pub(crate) fn sent_suite_known(content_suite: u32) -> CoreResult<()> {
+    if content_suite > SIGNED_CONTENT_SUITE {
+        return Err(unknown_suite());
+    }
+    Ok(())
 }
 
 /// One sent file, or `Sealed`: anybody with the link can send bytes that are no
 /// drop. What a changed page wrote against the rules is left out and the file
 /// still opens.
-pub fn drop_open(ctx: DropContext, keys: AddFilesKeys, sealed: SealedDrop) -> CoreResult<OpenedDrop> {
+///
+/// `content_suite` is the one the server has on the stored object, and the box has to name the same.
+/// `UnknownSuite` where either names one that only a later version of the app knows: that says nothing
+/// of the file, which is left as it is.
+pub fn drop_open(
+    ctx: DropContext,
+    keys: AddFilesKeys,
+    sealed: SealedDrop,
+    content_suite: u32,
+) -> CoreResult<OpenedDrop> {
     let refused = || CoreError::Sealed(DROP_UNREADABLE.into());
-    let length = sealed.body_envelope.len();
-    if !(DROP_BODY_MIN..=DROP_BODY_MAX).contains(&length)
-        || !(length - DROP_BODY_MIN).is_multiple_of(METADATA_PAD_STEP)
-    {
+    sent_suite_known(content_suite)?;
+    let steps = sealed.body_envelope.len().checked_sub(NONCE_BYTES + TAG_BYTES).ok_or_else(refused)?;
+    if !steps.is_multiple_of(BOX_STEP) || !(1..=BOX_STEPS_MAX).contains(&(steps / BOX_STEP)) {
         return Err(refused());
     }
     // Told apart from a bad drop: the ids and keys are ours.
@@ -635,11 +686,60 @@ pub fn drop_open(ctx: DropContext, keys: AddFilesKeys, sealed: SealedDrop) -> Co
     let key = open_anonymous_v3(&sealed.key_envelope, &keys.private_key, &keys.kem_seed, &kind)
         .map_err(|_| refused())?;
     let body = unsealed(&key, &sealed.body_envelope, &statement, DROP_UNREADABLE)?;
-    let (record, said) = body.split_at(VERSION_RECORD);
-    Ok(OpenedDrop {
-        content: read_version_record(record).map_err(|_| refused())?,
-        details: read_details(said).ok_or_else(refused)?,
-    })
+    read_box(&body, content_suite)
+}
+
+/* `body` is at least a step long, which is more than any suite's part. */
+fn read_box(body: &[u8], content_suite: u32) -> CoreResult<OpenedDrop> {
+    let refused = || CoreError::Sealed(DROP_UNREADABLE.into());
+    let (form, suite) = (body[0], u32::from(body[1]));
+    if form > BOX_FORM || (form == BOX_FORM && suite > SIGNED_CONTENT_SUITE) {
+        return Err(unknown_suite());
+    }
+    if form != BOX_FORM || suite != content_suite {
+        return Err(refused());
+    }
+    let rest = &body[BOX_HEAD..];
+    let (file, said) = match suite {
+        CONTENT_SUITE => {
+            let (record, said) = rest.split_at(VERSION_RECORD);
+            (DropFile::Padded(read_version_record(record).map_err(|_| refused())?), said)
+        }
+        SIGNED_CONTENT_SUITE => {
+            let (record, rest) = rest.split_at(VERSION_RECORD_4);
+            let (root, said) = rest.split_at(ROOT_BYTES);
+            let record = read_signed_record(record).map_err(|error| match error {
+                CoreError::UnknownSuite(_) => error,
+                _ => refused(),
+            })?;
+            // A thumbnail's hash that says there is none.
+            if record.thumbnail_hash.as_ref().is_some_and(|hash| hash.iter().all(|byte| *byte == 0)) {
+                return Err(refused());
+            }
+            (DropFile::Signed { content: record.into(), root: root.to_vec() }, said)
+        }
+        _ => return Err(refused()),
+    };
+    Ok(OpenedDrop { file, details: read_details(said).ok_or_else(refused)? })
+}
+
+/// What [`drop_open`] makes of a box that holds these bytes, whatever they say, sealed to a link of ours as any
+/// page with its address can. One key for all of them: only what is inside is of interest.
+#[cfg(feature = "fuzzing")]
+pub(crate) fn open_for_fuzzing(plain: &[u8], content_suite: u32) -> CoreResult<OpenedDrop> {
+    static LINK: std::sync::OnceLock<(AddFilesKeys, Vec<u8>)> = std::sync::OnceLock::new();
+    let id = |at: u8| format!("{at}{at}111111-1111-4111-8111-111111111111");
+    let ctx = DropContext { workspace_id: id(1), link_id: id(2), drop_id: id(3), object_id: id(4) };
+    let (keys, key_envelope) = LINK.get_or_init(|| {
+        let keys = add_files_keys(vec![7; 32], ctx.link_id.clone()).expect("a seed");
+        let (public_key, kem) = keys.public_keys.split_at(KEY_BYTES);
+        let kind = drop_kind(&ctx).expect("ids");
+        let sealed = seal_anonymous_v3(&[7; 32], public_key, kem, &kind).expect("keys of ours");
+        (keys, sealed)
+    });
+    let body_envelope = seal(&[7; 32], plain, &body_statement(&ctx)?)?;
+    let sealed = SealedDrop { key_envelope: key_envelope.clone(), body_envelope };
+    drop_open(ctx, keys.clone(), sealed, content_suite)
 }
 
 pub(crate) fn read_details(bytes: &[u8]) -> Option<DropDetails> {
@@ -972,6 +1072,9 @@ mod tests {
             thumbnail_hash: None,
         }
     }
+    fn file() -> DropFile {
+        DropFile::Padded(content())
+    }
     fn details() -> DropDetails {
         DropDetails {
             name: Some("Steuer 2026 (final).pdf".into()),
@@ -985,10 +1088,12 @@ mod tests {
     fn a_sent_file_opens_for_the_link_s_maker_in_its_own_place_alone() {
         let keys = link().keys;
         let content = content();
-        let sealed = drop_seal(at(), keys.public_keys.clone(), content.clone(), details()).unwrap();
-        let opened = drop_open(at(), keys.clone(), sealed.clone()).unwrap();
-        assert_eq!(opened.content.key, content.key);
-        assert_eq!((opened.content.plaintext_size, opened.content.thumbnail_bytes), (5_000_000_000, 1234));
+        let file = DropFile::Padded(content.clone());
+        let sealed = drop_seal(at(), keys.public_keys.clone(), file, details()).unwrap();
+        let opened = drop_open(at(), keys.clone(), sealed.clone(), 3).unwrap();
+        let DropFile::Padded(same) = opened.file else { panic!("another suite") };
+        assert_eq!(same.key, content.key);
+        assert_eq!((same.plaintext_size, same.thumbnail_bytes), (5_000_000_000, 1234));
         assert!(opened.details == details());
         for (what, elsewhere) in [
             ("the link", DropContext { link_id: OTHER.into(), ..at() }),
@@ -996,15 +1101,15 @@ mod tests {
             ("the object", DropContext { object_id: OTHER.into(), ..at() }),
             ("the drop", DropContext { drop_id: OTHER.into(), ..at() }),
         ] {
-            assert!(kept_aside(drop_open(elsewhere, keys.clone(), sealed.clone())), "{what}");
+            assert!(kept_aside(drop_open(elsewhere, keys.clone(), sealed.clone(), 3)), "{what}");
         }
-        assert!(kept_aside(drop_open(at(), link().keys, sealed)), "another link's keys");
+        assert!(kept_aside(drop_open(at(), link().keys, sealed, 3)), "another link's keys");
     }
 
     #[test]
     fn a_sent_file_changed_cut_or_with_another_s_half_is_kept_aside() {
         let keys = link().keys;
-        let seal = || drop_seal(at(), keys.public_keys.clone(), content(), details()).unwrap();
+        let seal = || drop_seal(at(), keys.public_keys.clone(), file(), details()).unwrap();
         let (sealed, second) = (seal(), seal());
         let with_key = |key_envelope: Vec<u8>| SealedDrop { key_envelope, ..sealed.clone() };
         let with_body = |body_envelope: Vec<u8>| SealedDrop { body_envelope, ..sealed.clone() };
@@ -1023,7 +1128,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            assert!(kept_aside(drop_open(at(), keys.clone(), bad)), "case {at_case}");
+            assert!(kept_aside(drop_open(at(), keys.clone(), bad, 3)), "case {at_case}");
         }
     }
 
@@ -1037,17 +1142,17 @@ mod tests {
                 mime: Some(mime.into()),
                 modified: Some(modified.into()),
             };
-            drop_seal(at(), keys.public_keys.clone(), content(), details).unwrap().body_envelope.len()
+            drop_seal(at(), keys.public_keys.clone(), file(), details).unwrap().body_envelope.len()
         };
-        assert_eq!(length("a", None, "", ""), 340);
-        assert_eq!(length(&"a".repeat(60), Some("Erik"), "application/pdf", ""), 340);
-        assert_eq!(length(&"a".repeat(255), None, "", ""), 340 + 256);
+        assert_eq!(length("a", None, "", ""), 296);
+        assert_eq!(length(&"a".repeat(60), Some("Erik"), "application/pdf", ""), 296);
+        assert_eq!(length(&"a".repeat(255), None, "", ""), 296 + 256);
         // The longest there is: four bytes a character in the names, and the longest type and time.
         let (name, from) = ("📁".repeat(255), "📁".repeat(60));
         let mime = format!("{}/{}", "a".repeat(127), "b".repeat(127));
-        assert!(length(&name, Some(&from), &mime, "2026-12-01T09:00:00.123456789Z") <= 4180);
+        assert!(length(&name, Some(&from), &mime, "2026-12-01T09:00:00.123456789Z") <= 4392 - 68);
         // What isn't a type is left out before it is sealed, and takes no room.
-        assert_eq!(length(&"a".repeat(100), None, &"x".repeat(200), "yesterday"), 340);
+        assert_eq!(length(&"a".repeat(100), None, &"x".repeat(200), "yesterday"), 296);
     }
 
     /* A drop as a changed page seals it, past every check of ours: `body` is what stands under its key. */
@@ -1070,7 +1175,7 @@ mod tests {
         };
         let bound = statement(json!([
             "hushos/drive/request-drop/body",
-            1,
+            2,
             workspace_id,
             link_id,
             drop_id,
@@ -1083,8 +1188,9 @@ mod tests {
     }
     fn body_of(said: &str, size: u64, thumbnail: u32) -> Vec<u8> {
         let mut body =
-            [random(32).as_slice(), &size.to_be_bytes(), &thumbnail.to_be_bytes(), said.as_bytes()].concat();
-        body.resize(44 + said.len().div_ceil(256).max(1) * 256, b' ');
+            [&[2, 3], random(32).as_slice(), &size.to_be_bytes(), &thumbnail.to_be_bytes(), said.as_bytes()]
+                .concat();
+        body.resize(body.len().next_multiple_of(256), b' ');
         body
     }
 
@@ -1093,7 +1199,7 @@ mod tests {
         let keys = link().keys;
         for row in cases()["details"].as_array().unwrap() {
             let said = row["json"].as_str().unwrap();
-            let opened = drop_open(at(), keys.clone(), forged(&body_of(said, 5, 0), &keys.public_keys));
+            let opened = drop_open(at(), keys.clone(), forged(&body_of(said, 5, 0), &keys.public_keys), 3);
             if row["opened"].is_null() {
                 assert!(kept_aside(opened), "{said}");
                 continue;
@@ -1104,28 +1210,75 @@ mod tests {
         }
     }
 
+    /* What a box holds, byte by byte, and what each reader makes of one it can't use: told by neither language alone. */
     #[test]
-    fn a_size_no_file_has_and_details_of_another_length_are_kept_aside() {
-        let keys = link().keys;
-        let open = |body: &[u8]| drop_open(at(), keys.clone(), forged(body, &keys.public_keys));
-        let said = "{\"name\":\"tax.pdf\"}";
-        let right = body_of(said, 5, 0);
-        assert!(open(&right).is_ok());
-        for bad in [
-            body_of(said, 1 << 53, 0),
-            body_of(said, 5, 65_537),
-            right[..299].to_vec(),
-            right[..44].to_vec(),
-            body_of(&format!("{said}{}", " ".repeat(4096)), 5, 0),
-        ] {
-            assert!(kept_aside(open(&bad)), "{} bytes", bad.len());
+    fn a_box_says_its_suite_and_a_later_one_is_not_called_damaged() {
+        let cases: Value = serde_json::from_str(include_str!("../../fixtures/sent-box-cases.json")).unwrap();
+        let bytes = |value: &Value| crate::decode("case", value.as_str().unwrap(), None).unwrap();
+        let place = |which: &str| cases["place"][which].as_str().unwrap().to_string();
+        let at = DropContext {
+            workspace_id: place("workspaceId"),
+            link_id: place("linkId"),
+            drop_id: place("dropId"),
+            object_id: place("objectId"),
+        };
+        assert_eq!(body_statement(&at).unwrap(), cases["bound"].as_str().unwrap().as_bytes());
+
+        for case in cases["boxes"].as_array().unwrap() {
+            let (name, said) = (&case["name"], |key: &str| case["details"][key].as_str().map(str::to_string));
+            let details = DropDetails {
+                name: said("name"),
+                mime: said("mime"),
+                modified: said("modified"),
+                from: said("from"),
+            };
+            let key: SecretBytes = bytes(&case["contentKey"]).into();
+            let plaintext_size = case["plaintextSize"].as_u64().unwrap();
+            let thumbnail_bytes = case["thumbnailBytes"].as_u64().unwrap() as u32;
+            let suite = case["suite"].as_u64().unwrap() as u32;
+            let thumbnail_hash = case["thumbnailHash"].as_str().map(|_| bytes(&case["thumbnailHash"]));
+            let content = ContentKey { key, plaintext_size, thumbnail_bytes, thumbnail_hash };
+            let file = if suite == 4 {
+                DropFile::Signed { content, root: bytes(&case["root"]) }
+            } else {
+                DropFile::Padded(content)
+            };
+            let plain = box_bytes(&file, details.clone()).unwrap();
+            assert_eq!(*plain, bytes(&case["plain"]), "{name}");
+            let opened = read_box(&plain, suite).unwrap();
+            assert!(opened.details == details, "{name}");
+            let parts = |file: DropFile| {
+                let (content, root) = match file {
+                    DropFile::Padded(content) => (content, None),
+                    DropFile::Signed { content, root } => (content, Some(root)),
+                };
+                (content.key, content.plaintext_size, content.thumbnail_bytes, content.thumbnail_hash, root)
+            };
+            assert_eq!(parts(opened.file), parts(file), "{name}");
         }
+
+        let keys = link().keys;
+        for case in cases["read"].as_array().unwrap() {
+            let served = case["served"].as_u64().unwrap() as u32;
+            let sealed = forged(&bytes(&case["plain"]), &keys.public_keys);
+            let opened = drop_open(self::at(), keys.clone(), sealed, served);
+            let right = match case["outcome"].as_str().unwrap() {
+                "later" => matches!(opened, Err(CoreError::UnknownSuite(_))),
+                _ => kept_aside(opened),
+            };
+            assert!(right, "{}", case["name"]);
+        }
+        // Named by the server alone, a later suite needs nothing here to be of any form we know.
+        let strange = SealedDrop { key_envelope: vec![1; 9], body_envelope: vec![1; 9] };
+        assert!(matches!(drop_open(self::at(), keys, strange, 5), Err(CoreError::UnknownSuite(_))));
     }
 
     #[test]
     fn what_nobody_could_open_is_not_sealed() {
         let keys = link().keys.public_keys;
-        let seal = |keys: &[u8], content, details| drop_seal(at(), keys.to_vec(), content, details);
+        let seal = |keys: &[u8], content, details| {
+            drop_seal(at(), keys.to_vec(), DropFile::Padded(content), details)
+        };
         let bad_name = DropDetails { name: Some("../tax.pdf".into()), ..details() };
         assert!(seal(&keys, content(), bad_name).is_err());
         let bad_sender = DropDetails { from: Some("Erik\nJamie".into()), ..details() };
@@ -1135,5 +1288,16 @@ mod tests {
         assert!(seal(&keys[1..], content(), details()).is_err());
         assert!(seal(&keys, ContentKey { plaintext_size: 1 << 53, ..content() }, details()).is_err());
         assert!(seal(&keys, ContentKey { key: random(31).into(), ..content() }, details()).is_err());
+        // Nor in suite 4 a thumbnail nobody could check, or a file without its root.
+        let hashed = |hash: Option<Vec<u8>>| ContentKey { thumbnail_hash: hash, ..content() };
+        for (content, root, sealed) in [
+            (hashed(Some(vec![5; 32])), 32, true),
+            (hashed(Some(vec![5; 32])), 31, false),
+            (hashed(Some(vec![0; 32])), 32, false),
+            (hashed(None), 32, false),
+        ] {
+            let file = DropFile::Signed { content, root: vec![6; root] };
+            assert_eq!(drop_seal(at(), keys.clone(), file, details()).is_ok(), sealed);
+        }
     }
 }

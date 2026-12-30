@@ -392,7 +392,12 @@ test('what was sent through their links to My files goes with them, and to a fam
         const files = [sentFileInput(link), sentFileInput(link)];
         for (const file of files) expect(await beginSentFile(file)).toEqual({ status: 'ok' });
         // One is whole, the other still on its way.
-        const started = await startReceiving(files[0]!.visit, files[0]!.id);
+        const started = await startReceiving(
+            files[0]!.visit,
+            files[0]!.id,
+            files[0]!.object.id,
+            files[0]!.box,
+        );
         if (started.status !== 'ok') throw new Error(started.status);
         await finishReceiving(started.row, started.row.ciphertextSize);
         return files.map(({ object }) => object.id);

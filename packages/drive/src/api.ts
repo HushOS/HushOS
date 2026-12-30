@@ -1465,13 +1465,13 @@ export type SendFileInput = {
     id: string;
     objectId: string;
     objectIdSeed: string;
-    keyEnvelope: string;
-    body: string;
     contentSuite: number;
     chunkCount: number;
     contentNonce: string;
     ciphertextSize: string;
 };
+/* What its page sealed for whoever holds the drive: sent once all of its bytes were. */
+export type SentFileBox = { keyEnvelope: string; body: string };
 /*
  * What a visitor's page asks of a link that lets people add files. No session is sent but with a
  * report, which is somebody's where they are signed in; the token goes in a header, the ticket in the
@@ -1493,7 +1493,11 @@ export interface AddPageApi {
     complete(
         token: string,
         id: string,
-        input: { ticket: string; objectId: string; parts: { partNumber: number; etag: string }[] },
+        input: SentFileBox & {
+            ticket: string;
+            objectId: string;
+            parts: { partNumber: number; etag: string }[];
+        },
     ): Promise<{ received: boolean }>;
     cancel(token: string, id: string, input: { ticket: string }): Promise<{ cancelled: boolean }>;
     report(

@@ -3924,7 +3924,9 @@ async function settleMove(tx: Tx, { id: uploadId, versionId }: UploadRow, move: 
  *
  * `attempt`: when the upload began completing, as the expiry job listed it, or as the route's own request set it where
  * the store has nothing whole. What the store answered since counts for that attempt alone, so in any other state
- * nothing is done; only, whoever asks is told of the file that another request has made of it.
+ * nothing is done; only, whoever asks is told of the file that another request has made of it. Where the job finds
+ * nothing at the store, the attempt is over, not the upload: its parts are still there, and it has the rest of its time
+ * (settleCompletion).
  */
 export async function finishCompleting(
     workspaceId: string,
@@ -3977,7 +3979,9 @@ async function finishCompletingOnce(
             };
         const chain = await walk(tx, row.nodeId);
         const asks = asker ? await standing(tx, asker, chain) : null;
-        const settled = await settleCompletion(tx, row, chain, storedSize, move, sourceThere);
+        const settled = await settleCompletion(tx, row, chain, storedSize, move, sourceThere, {
+            fromJob: !!attempt && !asker,
+        });
         const answer = () => {
             if (asks?.refused)
                 return settled.status === 'held' && asks.refused === 'held'
@@ -4002,6 +4006,7 @@ async function settleCompletion(
     storedSize: bigint | null,
     move: MoveRecord | null,
     sourceThere: boolean,
+    { fromJob }: { fromJob: boolean },
 ) {
     const { workspaceId, id: uploadId } = row;
     const released = async <T extends { status: string }>(answer: T) => {
@@ -4037,6 +4042,22 @@ async function settleCompletion(
         .from(workspaces)
         .where(eq(workspaces.id, workspaceId));
     if (space?.deletedAt) return released({ status: 'purged' as const });
+    // The job found nothing at the store, for one of a phone's backup: whoever asked for its end was cut off, or the store
+    // was away. Its phone keeps what it sent and asks once more, which may be days later, so it stays as it is for the
+    // rest of its time. No other app does that: they start over. Not one that was kept: its object was there, and it has
+    // no parts to go on with. Nor one whose uploader is no member any more, and so can't end it (startCompleting), whatever
+    // was shared with them since: it would only hold the owner's space.
+    if (
+        fromJob &&
+        storedSize === null &&
+        row.audience &&
+        !row.refusedAt &&
+        row.expiresAt.getTime() > Date.now()
+    ) {
+        const by = await uploaderOf(tx, row.versionId);
+        if (by && chain && !chain.purged && (await holdsWorkspace(tx, by, workspaceId)))
+            return { status: 'not-completing' as const, uploadStatus: row.status };
+    }
     if (storedSize === null || row.ciphertextSize === null || storedSize !== row.ciphertextSize)
         return released({ status: 'size-mismatch' as const, storedSize });
     // Completing asks it first (startCompleting). Here for whatever else may finish one: unsigned, it is no file.
@@ -4749,6 +4770,7 @@ async function dropOldestKept(uploadId: string) {
  * For the worker's sweep: uploads past their expiry, and then those that have been completing for over
  * an hour, up to `limit` of each. The store is asked about the second kind, so they never take the room
  * of the first, and come in any order: a few it never answers about must not stand before the others.
+ * Nor may a phone's backup, which may wait there for days (settleCompletion): `limit` of those as well, and last.
  */
 export async function listExpiredUploads(limit = 100) {
     const page = (where: SQL, order: SQL) =>
@@ -4763,11 +4785,14 @@ export async function listExpiredUploads(limit = 100) {
         sql`${driveUploads.status} in ('open', 'conflicted') and ${driveUploads.expiresAt} <= now()`,
         asc(driveUploads.expiresAt),
     );
-    const stuck = await page(
-        sql`${driveUploads.status} = 'completing' and ${driveUploads.completingAt} <= now() - interval '1 hour'`,
-        sql`random()`,
-    );
-    return [...due, ...stuck] as UploadRow[];
+    const stuck = (whose: SQL) =>
+        page(
+            sql`${driveUploads.status} = 'completing' and ${driveUploads.completingAt} <= now() - interval '1 hour' and ${whose}`,
+            sql`random()`,
+        );
+    const others = await stuck(isNull(driveUploads.audience));
+    const backups = await stuck(isNotNull(driveUploads.audience));
+    return [...due, ...others, ...backups] as UploadRow[];
 }
 
 /*
