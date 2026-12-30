@@ -21,7 +21,7 @@ import Synchronization
  *
  * Who may work, and for how long, is asked in two words of the pass's `BackupTurn`:
  * - `mayWork`: it wasn't stopped, the app isn't locked, and the server still serves it. Asked before anything is read or sealed, and
- *   by `DriveAPI` before every request of a pass, whoever makes it.
+ *   by `DriveAPI` and `Auth.request` before every request of a pass, whoever makes it.
  * - `goesOn`, after every wait: the app is on the screen, or iOS gave this very turn the time (`gives`). Off the screen iOS stops the
  *   app wherever it is, and ends one that holds a file of the group's then. So a pass works there only from one rest to the next,
  *   in time of its own: `rests` ends it in the same step, and whatever goes on after that asks anew.
@@ -254,8 +254,8 @@ public final class BackupTurn: Sendable {
     }
 
     /*
-     * Whose work goes on here: `DriveAPI` asks it before each request, so none that backup makes needs to be thought of. A task that
-     * is begun here takes it along, and may outlive the pass: what others wait for too is begun `apart`.
+     * Whose work goes on here: `DriveAPI` and `Auth.request` ask it before each request, so none that backup makes needs to be thought
+     * of. A task that is begun here takes it along, and may outlive the pass: what others wait for too is begun `apart`.
      */
     @TaskLocal static var current: BackupTurn?
     /* For a task that is the whole app's, whoever comes to need it first: a pass that is stopped doesn't end it for the others. */

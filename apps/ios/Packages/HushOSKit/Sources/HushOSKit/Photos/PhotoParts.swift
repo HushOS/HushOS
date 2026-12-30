@@ -20,6 +20,8 @@ enum PhotoParts {
             try withExtendedLifetime(file) {
                 for part in parts {
                     try Task.checkCancellation()
+                    // Before it is read, not only before it is sealed: the one before may have taken a while.
+                    try BackupTurn.current?.mayWork()
                     // In its own pool: FileHandle hands back autoreleased data, which would pile up to the whole wave.
                     try autoreleasepool {
                         let from = UInt64(part) * bytes, count = min(bytes, size - from)
