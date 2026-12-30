@@ -294,11 +294,12 @@ export async function metadataStatements(
 }
 /*
  * A file in suite 4 is signed for its stored bytes, which no statement of version 1 names: a signature over one says
- * nothing of it, whoever's it is, and the record reads `unchecked`, as in the core.
+ * nothing of it, whoever's it is, and the record reads `unchecked`, as in the core. So does one in a later suite, which
+ * this app can't know.
  */
 class NotCovered extends CryptoError {}
 function covered(statement: VersionStatement) {
-    if (statement.contentSuite === SIGNED_CONTENT_SUITE)
+    if (statement.contentSuite >= SIGNED_CONTENT_SUITE)
         throw new NotCovered('This signature doesn’t cover the file.');
 }
 
@@ -644,7 +645,7 @@ export async function verifyStatement(
 /*
  * What a reader shows for one record (see Integrity):
  * - no signature is `unsigned`;
- * - one over a file in suite 4, which version 1 doesn't cover, is `unchecked`;
+ * - one over a file in suite 4 or later, which version 1 doesn't cover, is `unchecked`;
  * - a signature by someone the reader holds no trusted key for is `unknown-signer`;
  * - otherwise the ordinary statement, then the saved one, then the re-sealed
  *   one, under the signer's current key: `verified`, `saved-from-link`,

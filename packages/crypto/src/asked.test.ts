@@ -1053,7 +1053,7 @@ const OWED: Record<string, string> = {
     'drive/links':
         'linkKeyFrom openLinkKey openLinkSecret passwordKey sealLinkKey sealLinkKeyWith sealLinkSecret',
     'drive/look': 'judgeLook',
-    'drive/past-versions': 'openPastKey underPastKey',
+    'drive/past-versions': 'openPastKey pastUntold underPastKey',
     'drive/photo-index-seal': 'openPhotoIndex sealPhotoIndex',
     'drive/photo': 'openPhoto photoTagKey photoTaggedBefore refillPhoto sealPhoto',
     'drive/replaced-history': 'judgePast openPast',

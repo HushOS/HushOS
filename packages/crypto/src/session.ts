@@ -229,7 +229,7 @@ import {
 } from './drive/drive';
 import { historyKeyId, listSignerOf, type ListSigner } from './drive/history';
 import { createHeldHalves } from './drive/held-halves';
-import { underPastKey, type Listed, type PastKey } from './drive/past-versions';
+import { pastUntold, underPastKey, type Listed, type PastKey } from './drive/past-versions';
 import {
     edHalf,
     longerSignature,
@@ -4503,7 +4503,7 @@ export function createCryptoSession() {
                                   key,
                                   { ...version, pastKey: version.pastKey },
                                   closer,
-                              )
+                              ).catch(pastUntold)
                             : null;
                         const under = past ? { listed: past.listed } : {};
                         if (readsOrigins && version.rekey) {

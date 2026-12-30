@@ -1231,10 +1231,10 @@ impl Rekeyed {
         }
     }
 
-    /* None for a file in content suite 4, which a version 1 signature doesn't cover (see `version_integrity`). */
+    /* None for a file in content suite 4 or later, which a version 1 signature doesn't cover (see `version_integrity`). */
     pub(crate) fn of_version(node_key: &[u8], record: &RekeyedVersion) -> Option<Rekeyed> {
         let s = &record.statement;
-        if s.content_suite == SIGNED_CONTENT_SUITE {
+        if s.content_suite >= SIGNED_CONTENT_SUITE {
             return None;
         }
         Some(Rekeyed {
@@ -1495,7 +1495,7 @@ pub fn metadata_integrity(
 ///
 /// A version 1 signature doesn't cover a file in content suite 4: it can't name the stored bytes, which is what such a
 /// file is signed for. A signed record of one is `Unchecked` here, whoever signed it ([`crate::record_integrity`]
-/// judges those of version 2).
+/// judges those of version 2), and so is one in a later suite, which this app can't know.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn version_integrity(
     trusted: Option<TrustedKeys>,
@@ -1503,7 +1503,7 @@ pub fn version_integrity(
     content_key_envelope: Vec<u8>,
     signature: Option<Vec<u8>>,
 ) -> Integrity {
-    if statement.content_suite == SIGNED_CONTENT_SUITE && signature.is_some() {
+    if statement.content_suite >= SIGNED_CONTENT_SUITE && signature.is_some() {
         return Integrity::Unchecked;
     }
     integrity(trusted.as_ref(), version_messages(&statement, &content_key_envelope), signature)
@@ -2513,6 +2513,42 @@ mod tests {
             let verdict = version_rekeyed_integrity(Some(fresh.clone()), Some(trust), record);
             assert_eq!((verdict.origin, verdict.rekeyer), (whole, whole));
         }
+    }
+
+    /* The server names the suite. The signatures hold, and what such a file needs signed can't be known here. */
+    #[test]
+    fn a_version_1_signature_says_nothing_of_a_file_in_a_later_suite() {
+        let [seed, envelope, key_envelope] = [random(32), random(120), random(72)];
+        let me =
+            TrustedKeys { current: signing_public_key(seed.clone()).unwrap(), retired: vec![], seen: false };
+        let statement = VersionStatement { content_suite: 9, ..version() };
+        let signature = sign(&seed, &version_message(&statement, &envelope).unwrap()).unwrap();
+        let read =
+            version_integrity(Some(me.clone()), statement.clone(), envelope.clone(), Some(signature.clone()));
+        assert_eq!(read, Integrity::Unchecked);
+
+        let named = RecordOrigin {
+            envelope: envelope.clone(),
+            signer_id: "sam".into(),
+            signature: signature.clone(),
+            key_envelope: key_envelope.clone(),
+        };
+        let rekeyed = version_rekeyed_message(&statement, 2, &envelope, &named).unwrap();
+        let record = RekeyedVersion {
+            statement,
+            key_epoch: 2,
+            envelope: envelope.clone(),
+            origin: ServedOrigin {
+                envelope,
+                signer_id: Some("sam".into()),
+                signature: Some(signature),
+                key_envelope,
+            },
+            rekey_signature: Some(sign(&seed, &rekeyed).unwrap()),
+        };
+        let trust = RekeyedTrust { origin: Some(me.clone()), rekeyer: Some(me) };
+        let verdict = version_rekeyed_integrity(Some(random(32)), Some(trust), record);
+        assert_eq!((verdict.origin, verdict.rekeyer), (Integrity::Unchecked, Integrity::Unchecked));
     }
 
     /*
