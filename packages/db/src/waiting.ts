@@ -16,7 +16,7 @@ import { driveAddLinks, driveSentFiles } from './schema';
  * What somebody is told of one link: how many wait, and when the last of them came, the database's own text, to the
  * microsecond and in UTC, so two compare as text. By link, so that each is compared with itself. The
  * moment is the link's last use as that file came (sent-files.ts, finishReceiving), and the next one's is later,
- * whatever a clock says and whatever was taken in or deleted since. So no later moment means no other file.
+ * whatever a clock says and whatever was taken in or deleted since. A link that ended takes none again. So no later moment means no other file.
  */
 export type WaitingTold = { linkId: string; files: number; until: string };
 export type WaitingLink = WaitingTold & {

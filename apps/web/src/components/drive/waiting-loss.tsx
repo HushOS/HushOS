@@ -19,8 +19,8 @@ export function WaitingLossLine({ loss }: { loss: WaitingLoss }) {
     if (loss.state === 'many')
         return (
             <p role="alert" className="text-sm" data-waiting-loss="many">
-                Files sent through more than {MAX_WAITING_LINKS} links aren’t added yet. Delete some
-                of the folders first.
+                Files sent through more than {MAX_WAITING_LINKS} links aren’t added yet. Delete
+                folders one by one first.
             </p>
         );
     if (loss.state !== 'known' || !loss.files) return null;

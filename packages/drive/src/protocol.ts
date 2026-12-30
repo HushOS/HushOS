@@ -161,7 +161,7 @@ export const MAX_TOP_SHARES = 1000;
 export const MAX_TOP_LINKS = 1000;
 /*
  * The links one delete for good may name with files that wait (WaitingTold). With more than that in what is to be
- * deleted nothing goes, and the person is asked to delete some of the folders first. About 54 KB of JSON.
+ * deleted nothing goes, and the person is asked to delete folders one by one first. About 54 KB of JSON.
  */
 export const MAX_WAITING_LINKS = 500;
 export const RETIRED_SHARE_ENVELOPE_BYTES: readonly number[] = [

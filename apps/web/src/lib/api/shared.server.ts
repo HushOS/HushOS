@@ -290,7 +290,7 @@ function waitingWords({ told, planStopped, waiting }: waitingRepository.FilesWai
     if (planStopped)
         return 'Your plan was stopped, but your account wasn’t deleted: more files came in.';
     if (told && waiting.length > MAX_WAITING_LINKS)
-        return `Files sent through more than ${MAX_WAITING_LINKS} links are waiting here. Delete some of the folders first.`;
+        return `Files sent through more than ${MAX_WAITING_LINKS} links are waiting here. Delete folders one by one first.`;
     if (told) return 'More files came in.';
     const files = waiting.reduce((sum, one) => sum + one.files, 0);
     return files === 1
