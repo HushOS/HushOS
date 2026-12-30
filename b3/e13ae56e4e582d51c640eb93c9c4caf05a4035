@@ -1,0 +1,19 @@
+crates/hushos-core/src/groups/roster_calls/tests/larger_key.rs
+  s_01f69efdba56ca::t_ca8aa35512da69 129-130
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b3e13ae56e4e582d51c640eb93c9c4caf05a4035",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
