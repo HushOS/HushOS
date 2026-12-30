@@ -249,6 +249,11 @@ describe('backup codes', () => {
             outputType: 'binary',
         });
         expect(encode(unkeyed)).not.toBe(encode(stored));
+        // At the real cost: Argon2id's of the keyed code for 19 MiB, two passes and one lane, as Bun's
+        // own Argon2 has it. Less makes each guess cheaper; any other locks out the codes people kept.
+        expect(Buffer.from(stored).toString('hex')).toBe(
+            'ba67003231e48a94527c7bf19bddc8bf3b1d07f5a2b837d3a1ffb392e0b3ae45',
+        );
         // Only a whole, normalised code is hashed.
         await expect(
             hashBackupCode({ code: '7KQ2M-9XD4P', key: key(1), salt: salt(1) }),
