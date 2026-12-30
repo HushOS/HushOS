@@ -56,6 +56,10 @@ jobs:
                   bun-version: 1.4.5
             - run: bun scripts/ci-install.ts
               timeout-minutes: 5
+            # As in ci.yml: another test of the same file reads a zip bsdtar made.
+            - name: bsdtar for the archive fixtures
+              if: matrix.package == 'apps/web'
+              run: command -v bsdtar || (sudo apt-get update -qq && sudo apt-get install -y -qq libarchive-tools)
             - name: Test
               working-directory: ${{ matrix.package }}
               env:
