@@ -810,7 +810,8 @@ export async function tierObjects(
  * Copies what each new report names into the evidence store, by report, and
  * deletes the copies of released reports, however they closed; a released
  * report is never copied, and one released mid-copy is purged on the same or
- * the next run. Without an evidence store every new report is marked skipped
+ * the next run, with whatever a run that was cut off had copied and not
+ * written down. Without an evidence store every new report is marked skipped
  * and the hold on the primary bucket is the only preservation. A copy that
  * fails leaves the report failed for the operator to see, with the reason in
  * the run's log; the next run tries the remaining objects again. The copy is
@@ -861,13 +862,27 @@ export async function copyEvidence(
     }
     if (evidence)
         for (const report of await reportsRepository.listReportsForEvidencePurge(limit)) {
-            for (const object of await reportsRepository.listReportObjectsCopied(report.id))
-                await evidence.deleteLatest(evidenceKey(report.id, object.objectId!));
+            for (const objectId of await reportsRepository.listReportObjects(report.id))
+                await evidence.deleteLatest(evidenceKey(report.id, objectId));
+            await endEvidenceUploads(evidence, report.id);
             await reportsRepository.clearReportItemCopies(report.id);
             await reportsRepository.setEvidenceStatus(report.id, 'purged');
             counts.purged++;
         }
     return counts;
+}
+
+/*
+ * Copies of a report's objects that were begun and never finished: a worker that was stopped leaves its parts, which are
+ * the file's bytes as well. Where the store doesn't let these credentials list them, its own rule has to end them.
+ */
+async function endEvidenceUploads(evidence: ObjectStore, reportId: string) {
+    try {
+        const { uploads } = await evidence.listUploads(evidenceKey(reportId, ''));
+        for (const { key, uploadId } of uploads) await evidence.abortMultipart(key, uploadId);
+    } catch (error) {
+        if (!isNotAllowed(error)) throw error;
+    }
 }
 
 /*

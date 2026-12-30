@@ -761,12 +761,13 @@ Optionally, the worker also copies every reported object to a separate evidence 
 
 - within five minutes of the report;
 - under `reports/<reportId>/<objectId>`;
-- and deletes the copies of every released report, however it closed.
+- and deletes the copies of every released report, however it closed, unfinished ones too.
 
 A report released before the worker reached it is never copied.
 
 - Give that bucket its own credentials and set them on the worker only, so a compromised web container cannot reach it.
 - Turn on object lock or a retention rule there where the provider offers one.
+- If its credentials may not list unfinished uploads, add a rule to the bucket that ends them after a day: a worker that is stopped in the middle of a copy leaves its parts.
 - Without these settings, every report shows "no evidence store configured" and the hold is the only preservation.
 
 The operator reads the evidence copy from the report page ("Fetch from the evidence store"):

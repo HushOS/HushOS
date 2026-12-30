@@ -1000,6 +1000,18 @@ export async function listReportObjectsCopied(reportId: string) {
         );
 }
 
+/*
+ * Every object a report names, for the purge: whether it was copied or not. A worker that was stopped, or got no answer,
+ * may have made a copy and told nobody, and deleting what isn't there does no harm.
+ */
+export async function listReportObjects(reportId: string) {
+    const rows = await db
+        .selectDistinct({ objectId: driveReportItems.objectId })
+        .from(driveReportItems)
+        .where(and(eq(driveReportItems.reportId, reportId), isNotNull(driveReportItems.objectId)));
+    return rows.map(({ objectId }) => objectId!);
+}
+
 export async function clearReportItemCopies(reportId: string) {
     await db
         .update(driveReportItems)
