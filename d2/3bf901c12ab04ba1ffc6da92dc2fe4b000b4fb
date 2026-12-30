@@ -1,0 +1,51 @@
+apps/web/src/lib/api/signed-uploads.db.test.ts
+  s_4677cab5ae2f49::t_bfdb1aaa5b0135 361-365
+docs/drive-design.md
+  s_4677cab5ae2f49::t_fe5140a1fa68cc 1256,1258,1262
+packages/db/drizzle/20261230070608_upload_hashes/migration.sql
+  s_4677cab5ae2f49::t_b37bdc356e15d0 2-3,15,17
+packages/db/drizzle/20261230070608_upload_hashes/snapshot.json
+  s_4677cab5ae2f49::t_3230a5dca26f5f 134-149,215
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_d349c82ba9c2fa 92,2958-2960,2973,2986-2993,3000-3008,3011-3015,3281,3497-3498,3503-3505,3531-3532,3534,3537-3538,3540,3565,3580,3586,3602-3606,3912-3914,3958,4032-4033,4424-4426
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_9db37f750f1bfa 744-745,751
+packages/db/src/unfinished-uploads.ts
+  s_4677cab5ae2f49::t_9411fa56876ef2 25-31,71
+packages/db/src/upload-parts.test.ts
+  s_4677cab5ae2f49::t_5d0142eaa251f7 185-206
+packages/db/src/upload-parts.ts
+  s_4677cab5ae2f49::t_f8c2118f419ab3 26,36,49-50,59-60,85-87,93,97,108-112,123-127
+packages/drive/src/finish-uploads.store.test.ts
+  s_4677cab5ae2f49::t_8037b652aeec90 229-243,245,279-298
+packages/drive/src/finish-uploads.ts
+  s_4677cab5ae2f49::t_cb8fa4a7871708 1,41,60-62,65-68,73
+packages/drive/src/part-check.test.ts
+  s_4677cab5ae2f49::t_f612db5cb2fd74 1,9-10,148-172
+packages/drive/src/part-check.ts
+  s_4677cab5ae2f49::t_10c637c5b0af04 167-168,193-204
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_accc91e224d5be 2553-2554,2556-2557,2583-2584,2596,2853-2854,2912-2913,2919-2920,2934-2935,2938,2984,2996-3007,3009-3015,3029
+packages/drive/src/server.upload-access.test.ts
+  s_4677cab5ae2f49::t_e74901d472dfee 508-551
+packages/drive/src/signed-uploads.store.test.ts
+  s_4677cab5ae2f49::t_694eb51ba4471b 5,244-330
+packages/drive/src/stored-parts.ts
+  s_4677cab5ae2f49::t_5e4a1cb775fe72 11-12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d23bf901c12ab04ba1ffc6da92dc2fe4b000b4fb",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
