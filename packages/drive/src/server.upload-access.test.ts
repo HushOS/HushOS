@@ -328,11 +328,13 @@ describe('the expiry job', () => {
         return { uploadId, name };
     }
     const whole = async (): Promise<{ size: number } | null> => ({ size: Number(MiB) });
-    const run = (head: (key: string) => ReturnType<typeof whole> = whole) =>
+    const run = (head: (key: string) => ReturnType<typeof whole> = whole, dropped: string[] = []) =>
         expireUploads({
             primary: {
                 head,
-                abortMultipart: async () => {},
+                abortMultipart: async (key: string) => {
+                    dropped.push(key);
+                },
             } as unknown as ObjectStore,
             replica: null,
         });
@@ -372,6 +374,28 @@ describe('the expiry job', () => {
         expect(await storage()).toEqual({ used: MiB, reserved: MiB });
         expect(await run()).toMatchObject({ examined: 1, finalised: 1, failed: 0 });
         expect(await files()).toBe(2);
+    });
+
+    test('never put together at the store: its app can finish it for as long as it has time, and then it goes', async () => {
+        const [{ uploadId }, late] = [await stranded(), await stranded()];
+        const dropped: string[] = [];
+        const nothing = () => run(async () => null, dropped);
+        expect(await nothing()).toMatchObject({ examined: 2, aborted: 0, finalised: 0 });
+        expect(dropped).toEqual([]);
+        expect(await storage()).toEqual({ used: 0n, reserved: 2n * MiB });
+        store.meanwhile = async () => {};
+        expect(await complete(uploadId)).toMatchObject({ status: 'completed', published: true });
+
+        for (const status of ['completing', 'open']) {
+            const id = status === 'open' ? late.uploadId : (await stranded()).uploadId;
+            await db.$client.query(
+                `update drive_uploads set expires_at = now() - interval '1 minute' where id = $1`,
+                [id],
+            );
+            expect(await nothing()).toMatchObject({ examined: 1, aborted: 1 });
+        }
+        expect(dropped).toHaveLength(2);
+        expect(await storage()).toEqual({ used: MiB, reserved: 0n });
     });
 
     test('leaves alone an upload that is being finished again since the store was asked', async () => {

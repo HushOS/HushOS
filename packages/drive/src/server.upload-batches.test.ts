@@ -925,6 +925,18 @@ describe('a refused upload', () => {
         expect(await complete(id, yes(samToo()))).toMatchObject({ status: 'completed' });
     });
 
+    test('its object gone from the store since: the job lets go of it, as it has no parts to go on with', async () => {
+        const id = await sent();
+        await share(owner, year, sam, 'viewer');
+        await complete(id);
+        await db.$client.query(
+            `update drive_uploads set status = 'completing', completing_at = now() - interval '2 hours' where id = $1`,
+            [id],
+        );
+        expect(await run(null)).toMatchObject({ examined: 1, aborted: 1 });
+        expect(await storage()).toEqual(NOTHING);
+    });
+
     test('past 10 GiB the oldest go, over every drive; the newest stays, however large', async () => {
         const { areaIds, groupId } = await createTestFamily({ organizerId: owner.userId });
         const area = { ...owner, workspaceId: areaIds[0]! };
@@ -1008,10 +1020,10 @@ describe('a refused upload', () => {
     });
 });
 
-const run = () =>
+const run = (stored: { size: number } | null = { size: Number(MiB) }) =>
     expireUploads({
         primary: {
-            head: async () => ({ size: Number(MiB) }),
+            head: async () => stored,
             abortMultipart: async () => {},
         } as unknown as ObjectStore,
         replica: null,

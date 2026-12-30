@@ -3780,7 +3780,8 @@ async function settleMove(tx: Tx, { id: uploadId, versionId }: UploadRow, move: 
  * says the upload was let go of here, its object queued for deletion.
  *
  * `attempt`, from the expiry job: when the upload began completing, as it was listed. What the store
- * answered since counts for that attempt alone, so in any other state nothing is done.
+ * answered since counts for that attempt alone, so in any other state nothing is done. And where the store has nothing
+ * yet, the attempt is over, not the upload: its parts are still there, and it has the rest of its time (settleCompletion).
  */
 export async function finishCompleting(
     workspaceId: string,
@@ -3832,7 +3833,9 @@ async function finishCompletingOnce(
             };
         const chain = await walk(tx, row.nodeId);
         const asks = asker ? await standing(tx, asker, chain) : null;
-        const settled = await settleCompletion(tx, row, chain, storedSize, move, sourceThere);
+        const settled = await settleCompletion(tx, row, chain, storedSize, move, sourceThere, {
+            fromJob: !!attempt,
+        });
         const answer = () => {
             if (asks?.refused)
                 return settled.status === 'held' && asks.refused === 'held'
@@ -3857,6 +3860,7 @@ async function settleCompletion(
     storedSize: bigint | null,
     move: MoveRecord | null,
     sourceThere: boolean,
+    { fromJob }: { fromJob: boolean },
 ) {
     const { workspaceId, id: uploadId } = row;
     const released = async <T extends { status: string }>(answer: T) => {
@@ -3892,6 +3896,24 @@ async function settleCompletion(
         .from(workspaces)
         .where(eq(workspaces.id, workspaceId));
     if (space?.deletedAt) return released({ status: 'purged' as const });
+    // The job found nothing at the store: whoever asked for the end was cut off, or the store was away, before it put the
+    // parts together. It is open again for the rest of its time, for its app to ask once more. Not a move, whose file
+    // can't be moved again meanwhile, nor one that was kept: its object was there, and has no parts to go on with.
+    if (
+        fromJob &&
+        storedSize === null &&
+        !move &&
+        !row.refusedAt &&
+        row.expiresAt.getTime() > Date.now() &&
+        chain &&
+        !chain.purged
+    ) {
+        await tx
+            .update(driveUploads)
+            .set({ status: 'open', completingAt: null })
+            .where(eq(driveUploads.id, uploadId));
+        return { status: 'not-completing' as const, uploadStatus: 'open' as const };
+    }
     if (storedSize === null || row.ciphertextSize === null || storedSize !== row.ciphertextSize)
         return released({ status: 'size-mismatch' as const, storedSize });
     if (!chain || chain.purged) return released({ status: 'purged' as const });

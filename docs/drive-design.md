@@ -1253,6 +1253,7 @@ Then:
 - An aborted `conflicted` upload's object goes into the deletion outbox as never published, so it is deleted at once and waits for no replica.
 - The expiry job resolves a `completing` upload older than an hour by asking the store:
     - an object present at the recorded size is finalised as step three above;
+    - with no object there, it goes back to `open` and keeps its parts, as long as its own `expires_at` is ahead: the app may ask again. Not a move, nor one that was kept after a refusal;
     - anything else is aborted.
 
 ### Sizes and limits
