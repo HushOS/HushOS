@@ -36,8 +36,7 @@ public struct GroupsAPIError: Error, LocalizedError, Equatable, Sendable {
             guard let groupId = family["groupId"] as? String, let name = family["name"] as? String else { return nil }
             return Invitation.Family(groupId: groupId, name: name)
         }
-        // Each of the server's comes with a code and its words: one without both is from something in front of it (`transient`).
-        return GroupsAPIError(status: status, code: body?["message"] is String ? body?["code"] as? String : nil, message: body?["message"] as? String ?? "Please try again.",
+        return GroupsAPIError(status: status, code: DriveAPIError.ownCode(body), message: body?["message"] as? String ?? "Please try again.",
                               family: family, reason: detail?["reason"] as? String, invitee: detail?["invitee"] as? Bool == true,
                               plans: FamilyLapsedPlan.list(in: detail?["plans"]))
     }
@@ -428,7 +427,7 @@ public final class GroupsAPI: Sendable {
         return try await get("/groups", as: Reply.self).groups
     }
 
-    /* 3. An answer that doesn't read as one (a Wi-Fi sign-in page's) isn't the server's: none at all. */
+    /* 3. No check goes by it: whatever doesn't read as one is no answer, asked for again. */
     public func group(_ groupId: String) async throws -> GroupDetail {
         do {
             return try await get("/groups/\(try id(groupId))", as: GroupDetail.self)

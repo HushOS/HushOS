@@ -685,9 +685,9 @@ extension OnFakeDrive {
         }
 
         /*
-         * A family folder's own listing gets no answer, a busy server's or a page's: what its screen has stays (`transient`). A
-         * refusal of the folder in HushOS's words is one. Fails if a page, or a busy server, is taken for the folder's end, or the
-         * folder's end for the network.
+         * A family folder's own listing gets no answer, a busy server's or a page's: what its screen has stays. A refusal of the
+         * folder in HushOS's words closes it, and it alone, until a listing comes: no answer after it opens nothing. Fails if a
+         * page, or a busy server, is taken for the folder's end, if a 403 or 404 leaves it open, or if a no answer opens it again.
          */
         @Test func aFoldersListingWithoutAnAnswerIsNoRefusal() async throws {
             let family = try FamilyFixture()
@@ -698,12 +698,25 @@ extension OnFakeDrive {
             let page = Data("<html>Sign in to the Wi-Fi</html>".utf8)
             func coded(_ code: String) -> [String: Any] { ["code": code, "message": "Not now."] }
             for (answer, quiet) in [((429, coded("rate-limited")), true), ((503, coded("unavailable")), true), ((403, page), true), ((404, page), true),
-                                    ((403, coded("forbidden")), false), ((404, coded("not-found")), false), ((501, coded("unsupported")), false)] as [((Int, Any), Bool)] {
-                server.keptRoute = { _, rest, _, _ in rest.last == "children" ? answer : nil }
-                do {
-                    _ = try await phone.vault.children(of: family.rootId)
+                                    ((426, page), true), ((403, ["message": "Access denied"]), true), ((404, ["code": "blocked"]), true),
+                                    ((403, coded("forbidden")), false), ((404, coded("not-found")), false), ((403, coded("not-today")), false),
+                                    ((426, coded("unsupported")), false), ((501, coded("unsupported")), false)] as [((Int, Any), Bool)] {
+                var refused = RefusedFolders()
+                func listing(_ answer: (Int, Any)) async throws -> Error {
+                    server.keptRoute = { _, rest, _, _ in rest.last == "children" ? answer : nil }
+                    do { _ = try await phone.vault.children(of: family.rootId) } catch { return error }
                     Issue.record("\(answer) listed it")
-                } catch { #expect(FamilySync.transient(error) == quiet, "\(answer): \(error)") }
+                    throw CancellationError()
+                }
+                let error = try await listing(answer)
+                #expect(FamilySync.transient(error) == quiet, "\(answer): \(error)")
+                #expect(refused.closes(family.rootId, after: error) == !quiet, "\(answer)")
+                for silent in [(404, page), (503, coded("unavailable"))] as [(Int, Any)] {
+                    #expect(refused.closes(family.rootId.uppercased(), after: try await listing(silent)) == !quiet, "\(answer), then \(silent)")
+                    #expect(!refused.closes("another", after: try await listing(silent)), "\(answer), then \(silent)")
+                }
+                refused.listed(family.rootId)
+                #expect(!refused.closes(family.rootId, after: try await listing((503, coded("unavailable")))), "\(answer), then a listing")
             }
             server.keptRoute = nil
             #expect(try await phone.vault.children(of: family.rootId).map(\.name) == ["Recipes.txt"])

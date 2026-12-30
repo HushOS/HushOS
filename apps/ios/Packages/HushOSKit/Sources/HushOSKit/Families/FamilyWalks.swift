@@ -195,7 +195,7 @@ extension FamilySync {
     public static func transient(_ error: Error) -> Bool {
         if unanswered(error) { return true }
         if let error = error as? GroupsAPIError { return DriveAPIError.saysNothing(error.status, code: error.code) }
-        // Without its code this one counts as an answer: a drive route where a page in between must not is asked `certain`.
+        // Without its code this one counts as an answer: a drive route where a page in between must not is asked `certain` or `worded`.
         if case DriveAPIError.server(let status, _) = error { return DriveAPIError.saysNothing(status, code: "") }
         return false
     }

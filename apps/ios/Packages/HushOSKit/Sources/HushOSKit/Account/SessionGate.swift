@@ -290,6 +290,25 @@ public struct FamilyListings: Sendable {
 }
 
 /*
+ * The family folders whose own listing was answered with a no: HushOS's 403 or 404, or an answer this app can't place. Their
+ * rows go from the screen, theirs alone, until a listing comes. No answer leaves a folder as it is: open, or closed by the no
+ * before it, and then nothing this phone still holds of it is drawn there.
+ */
+public struct RefusedFolders: Sendable {
+    private var ids: Set<String> = []
+
+    public init() {}
+
+    /* Whether `folder` is closed, now that listing it failed with `error`. */
+    public mutating func closes(_ folder: String, after error: Error) -> Bool {
+        if !FamilySync.transient(error) { ids.insert(folder.lowercased()) }
+        return ids.contains(folder.lowercased())
+    }
+
+    public mutating func listed(_ folder: String) { ids.remove(folder.lowercased()) }
+}
+
+/*
  * What the screens make of a families' list that didn't come. Refused, by HushOS or with an answer this app can't place, it
  * closes every family open here, as its own check would, with why; nothing of a family goes from this phone for it, and none
  * is let go of. The next list that comes has each checked, which opens it again. No answer changes nothing.

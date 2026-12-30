@@ -61,6 +61,7 @@ final class DriveStore {
         reconcileIncoming(contents.items.map(\.id) + contents.unreadable.map(\.id.nodeId), in: id)
         // Listed: nothing of it is owed any more (`owedListings`).
         owedListings.listed(id)
+        refusedFolders.listed(id)
         unreadable[id] = contents.unreadable.isEmpty ? nil : contents.unreadable
     }
 
@@ -178,6 +179,8 @@ final class DriveStore {
     @ObservationIgnored private var owedListings = OwedListings()
     /* A key rotation in progress (after a link is turned off or someone is removed): listings wait for it. */
     private var rotation: Task<Void, Never>?
+    /* Family folders whose listing was refused: closed until one comes. */
+    @ObservationIgnored private var refusedFolders = RefusedFolders()
     /* Folders with nothing to show and a reason: the request failed, or the phone is offline and never listed them. */
     /* `family`: a family folder that can't be opened now (its family not accepted, or a refusal), in FamilyWords' words. */
     /* `removed`: a family folder of a family the server says this account is no longer in. */
@@ -496,7 +499,7 @@ final class DriveStore {
      * copied out for the queue (`queueSession`) go on.
      */
     func empty() {
-        (folders, unreadable, names, folderProblems) = ([:], [:], [:], [:])
+        (folders, unreadable, names, folderProblems, refusedFolders) = ([:], [:], [:], [:], RefusedFolders())
         (recents, latest, searchShown, deepSiblings) = ([], [], [], [])
         (catalogue, familyIndexed, thumbnails, opening) = ([:], [:], [:], [:])
         (trashes, tagLists, sharing, pins) = ([:], TagLists(), [:], [:])
@@ -2044,7 +2047,13 @@ final class DriveStore {
             if !current(session) || removed() || cleared() || !listingOrder.admits(ticket, of: id) { return }
             // A family folder's refusal is said in the families' words, never the generic failure.
             if isFamilyFolder(id) {
-                if FamilySync.transient(error) {
+                if isSessionEnd(error) {
+                    report(error)
+                } else if refusedFolders.closes(id, after: error) {
+                    // Its rows go, and nothing else of the family. A no answer after that leaves the words that are there.
+                    if !FamilySync.transient(error) || folderProblems[id] == nil { folderProblems[id] = .family(FamilyWords.error(error)) }
+                    folders[id] = nil
+                } else {
                     // No answer: the rows on screen stay. With none, as its feed last had it (a kept folder opens so), each file
                     // not on this phone dimmed.
                     let held = familyIndexed.values.filter { $0.node.parentId?.lowercased() == id.lowercased() }
@@ -2055,10 +2064,6 @@ final class DriveStore {
                         reconcileIncoming(held.map(\.id), in: id)
                     }
                     if folders[id] == nil { folderProblems[id] = FamilySync.unanswered(error) ? .notOnPhone : .family(FamilyWords.error(error)) }
-                } else if !isSessionEnd(error) {
-                    folderProblems[id] = .family(FamilyWords.error(error))
-                } else {
-                    report(error)
                 }
                 return
             }

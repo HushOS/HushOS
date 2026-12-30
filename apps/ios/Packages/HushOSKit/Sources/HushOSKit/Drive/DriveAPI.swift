@@ -111,6 +111,12 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
         return (400 ..< 500).contains(status) && status != 401 && code == nil
     }
 
+    /* The code of one of HushOS's drive or group routes' refusals, which comes with words. Either alone is somebody else's, and none. */
+    static func ownCode(_ body: [String: Any]?) -> String? {
+        guard body?["message"] is String, let code = body?["code"] as? String, !code.isEmpty else { return nil }
+        return code
+    }
+
     /* What `ask` asks of this account's drive itself: a not-found there is the drive's, never an item's. */
     static func ofDrive<T: Sendable>(_ ask: @Sendable () async throws -> T) async throws -> T {
         do { return try await ask() } catch DriveAPIError.notFound { throw DriveAPIError.notFound(unloaded) }
@@ -277,8 +283,8 @@ public final class DriveAPI: Sendable {
         }
     }
 
-    private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil, certain: Bool = false, sent: Dispatch? = nil) async throws -> T {
-        let data = try await performData(request, kept: kept, certain: certain, sent: sent)
+    private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil, certain: Bool = false, worded: Bool = false, sent: Dispatch? = nil) async throws -> T {
+        let data = try await performData(request, kept: kept, certain: certain, worded: worded, sent: sent)
         do {
             return try JSONDecoder().decode(type, from: data)
         } catch is DecodingError where (try? JSONSerialization.jsonObject(with: data)) == nil {
@@ -321,7 +327,7 @@ public final class DriveAPI: Sendable {
     }
 
     /* `perform` without the decoding: the body as it came, once the status said it is an answer. */
-    private func performData(_ request: URLRequest, kept: Dispatch? = nil, certain: Bool = false, sent: Dispatch? = nil) async throws -> Data {
+    private func performData(_ request: URLRequest, kept: Dispatch? = nil, certain: Bool = false, worded: Bool = false, sent: Dispatch? = nil) async throws -> Data {
         try await gate(request)
         sent?.go()
         let (data, response): (Data, URLResponse)
@@ -341,6 +347,10 @@ public final class DriveAPI: Sendable {
             if status == 404, request.httpMethod == "DELETE", body?["code"] as? String == "ended" { throw GrantEnded() }
             // `certain`: a no takes something away here (the drive's rows, a kept copy), so only the server's own is one.
             if certain, [403, 404, 410, 501].contains(status), !DriveAPI.isOwnRefusal(status, body) { throw DriveAPIError.transport(DriveAPIError.noReply) }
+            // `worded`: a no closes what is open here and takes nothing, so any of HushOS's is one, its code unknown here or not.
+            if worded, ![408, 429].contains(status), DriveAPIError.saysNothing(status, code: DriveAPIError.ownCode(body)) {
+                throw DriveAPIError.transport(DriveAPIError.noReply)
+            }
             // The same of an upload that is asked about: out of time, or finished or let go of. Any other 409 is about something else.
             if certain, status == 409, message != nil, request.url?.path.contains("/uploads/") == true, let code = body?["code"] as? String, code == "expired" || code == "conflict" { throw UploadOver() }
             // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported`
@@ -442,11 +452,14 @@ public final class DriveAPI: Sendable {
         return running
     }
 
-    /* `certain`: asked to know whether it is gone, so any 404 but the server's own is no answer (as `versions`). */
-    public func children(of nodeId: String, workspaceId: String, after: String?, certain: Bool = false) async throws -> Listing {
+    /*
+     * `certain`: asked to know whether it is gone, so any 404 but the server's own is no answer (as `versions`). `worded`: asked for
+     * a screen that a no closes, so any 4xx without a code and words is none.
+     */
+    public func children(of nodeId: String, workspaceId: String, after: String?, certain: Bool = false, worded: Bool = false) async throws -> Listing {
         var query = query(workspaceId)
         if let after { query.append(URLQueryItem(name: "after", value: after)) }
-        return try await perform(try request("/nodes/\(nodeId)/children", query: query), as: Listing.self, certain: certain)
+        return try await perform(try request("/nodes/\(nodeId)/children", query: query), as: Listing.self, certain: certain, worded: worded)
     }
 
     /* `certain`: asked to know whether it is gone, so any 404 but the server's own is no answer (as `versions`). */
