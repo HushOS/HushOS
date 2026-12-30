@@ -6,7 +6,7 @@ import { Mdx, mdxComponents } from '@/components/site/mdx';
 import type { MDXComponents } from 'mdx/types';
 import type { ComponentProps, ReactNode } from 'react';
 import { formatDate } from '@/lib/site/dates';
-import { MissingFile } from '@/lib/platform/release';
+import { MissingFile } from '@/lib/platform/load-again';
 import { loadedPost } from '@/lib/site/post-bodies';
 import { cardUrl, pageSocialMeta, publicOrigin } from '@/lib/site/social';
 import { breadcrumbs, day, jsonLd, organization } from '@/lib/site/structured-data';
