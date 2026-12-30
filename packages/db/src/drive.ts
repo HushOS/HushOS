@@ -4045,7 +4045,8 @@ async function settleCompletion(
     // The job found nothing at the store, for one of a phone's backup: whoever asked for its end was cut off, or the store
     // was away. Its phone keeps what it sent and asks once more, which may be days later, so it stays as it is for the
     // rest of its time. No other app does that: they start over. Not one that was kept: its object was there, and it has
-    // no parts to go on with. Nor one its uploader may no longer end, which would only hold the owner's space.
+    // no parts to go on with. Nor one whose uploader is no member any more, and so can't end it (startCompleting), whatever
+    // was shared with them since: it would only hold the owner's space.
     if (
         fromJob &&
         storedSize === null &&
@@ -4053,8 +4054,8 @@ async function settleCompletion(
         !row.refusedAt &&
         row.expiresAt.getTime() > Date.now()
     ) {
-        const { refused } = await standing(tx, await uploaderOf(tx, row.versionId), chain);
-        if (!refused || refused === 'held')
+        const by = await uploaderOf(tx, row.versionId);
+        if (by && chain && !chain.purged && (await holdsWorkspace(tx, by, workspaceId)))
             return { status: 'not-completing' as const, uploadStatus: row.status };
     }
     if (storedSize === null || row.ciphertextSize === null || storedSize !== row.ciphertextSize)
@@ -4769,6 +4770,7 @@ async function dropOldestKept(uploadId: string) {
  * For the worker's sweep: uploads past their expiry, and then those that have been completing for over
  * an hour, up to `limit` of each. The store is asked about the second kind, so they never take the room
  * of the first, and come in any order: a few it never answers about must not stand before the others.
+ * Nor may a phone's backup, which may wait there for days (settleCompletion): `limit` of those as well, and last.
  */
 export async function listExpiredUploads(limit = 100) {
     const page = (where: SQL, order: SQL) =>
@@ -4783,11 +4785,14 @@ export async function listExpiredUploads(limit = 100) {
         sql`${driveUploads.status} in ('open', 'conflicted') and ${driveUploads.expiresAt} <= now()`,
         asc(driveUploads.expiresAt),
     );
-    const stuck = await page(
-        sql`${driveUploads.status} = 'completing' and ${driveUploads.completingAt} <= now() - interval '1 hour'`,
-        sql`random()`,
-    );
-    return [...due, ...stuck] as UploadRow[];
+    const stuck = (whose: SQL) =>
+        page(
+            sql`${driveUploads.status} = 'completing' and ${driveUploads.completingAt} <= now() - interval '1 hour' and ${whose}`,
+            sql`random()`,
+        );
+    const others = await stuck(isNull(driveUploads.audience));
+    const backups = await stuck(isNotNull(driveUploads.audience));
+    return [...due, ...others, ...backups] as UploadRow[];
 }
 
 /*

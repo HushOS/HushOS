@@ -963,17 +963,19 @@ describe('a refused upload', () => {
             expect(deleted).toEqual([key]);
         });
 
-        test('its uploader has left the family since: it goes at once, and its space with it', async () => {
-            const { area, groupId, summer, family } = await summerFolder();
-            const id = await sent(yes(family), summer, area);
-            store.broken.add(store.opened.at(-1)!);
-            await complete(id, yes(family), area);
-            await db.$client.query(
-                `update drive_uploads set completing_at = now() - interval '2 hours' where id = $1`,
-                [id],
+        test('however many wait, they take no other upload’s turn', async () => {
+            for (let count = 0; count < 3; count++) await sent();
+            const { upload } = await server.beginUpload(
+                owner.userId,
+                owner.workspaceId,
+                await uploadInput(owner, owner, year),
             );
-            await setTestMember({ groupId, userId: owner.userId, state: 'left' });
-            expect(await run(null)).toMatchObject({ examined: 1, aborted: 1 });
+            await db.$client.query(
+                `update drive_uploads set status = 'completing', completing_at = now() - interval '2 hours'`,
+            );
+            const listed = (await driveRepository.listExpiredUploads(1)).map(({ id }) => id);
+            expect(listed).toHaveLength(2);
+            expect(listed[0]).toBe(upload.id);
         });
     });
 
@@ -1263,6 +1265,20 @@ describe('someone who left the family and only has a share of the folder now', (
         expect(
             await driveRepository.attachUpload(area.workspaceId, id, { ...keys, audience: digest }),
         ).toEqual({ status: 'not-found' });
+    });
+
+    test('its end never reached the store: it goes at once, though the folder was shared with them since', async () => {
+        const { area, audience, begin: beginTheirs, leaves } = await leaving();
+        const { id } = begun(await beginTheirs());
+        store.broken.add(store.opened.at(-1)!);
+        await complete(id, audience, area, sam);
+        await db.$client.query(
+            `update drive_uploads set completing_at = now() - interval '2 hours' where id = $1`,
+            [id],
+        );
+        await leaves();
+        expect(await run(null)).toMatchObject({ examined: 1, aborted: 1 });
+        expect(await storage(area)).toEqual(NOTHING);
     });
 
     test('what is kept for them still counts toward their limit, though they aren’t told', async () => {
