@@ -1,0 +1,21 @@
+crates/hushos-core/src/drive/content_reading.rs
+  s_01f69efdba56ca::t_799628b13355ff 214,216-236
+crates/hushos-core/src/drive/look.rs
+  s_01f69efdba56ca::t_477774e8d481ec 16-17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bb137678fa21bbedd314068ec9c190a64bde1732",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
