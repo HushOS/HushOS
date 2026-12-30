@@ -2727,6 +2727,8 @@ describe('signing up for a family tier, through to its checkout', () => {
 });
 
 const affiliatesNow = async () => (await growth.listAffiliates()).affiliates;
+const placesOf = async (userId: string) =>
+    (await (await import('./affiliate-own')).ownAffiliate(userId)).places;
 const operator = { role: 'operator' as const, userId: null };
 
 describe('affiliates', () => {
@@ -2815,22 +2817,11 @@ describe('affiliates', () => {
         const affiliate = await creator();
         const { userId } = await createTestAccount();
         await growthRepository.updateAffiliate(affiliate.id, { userId, notes: 'Met in Oslo' });
-        expect((await growth.getReferralSummary(userId)).affiliates).toStrictEqual([
-            {
-                id: affiliate.id,
-                name: 'Creator',
-                code: 'CREATOR25',
-                url: 'http://localhost:5173/go/creator',
-                percentOff: 25,
-                duration: 'forever',
-                durationMonths: null,
-                commissionBps: 2000,
-                live: true,
-                ended: false,
-                hasDiscount: true,
-                stats: { signups: 0, orders: 0, earnings: {} },
-            },
-        ]);
+        const places = await placesOf(userId);
+        expect(places).toMatchObject([{ id: affiliate.id, hasDiscount: true }]);
+        expect(JSON.stringify(places)).not.toMatch(/Oslo|disc_/);
+        // Invite friends has none of it, and still says so to a web app loaded before.
+        expect((await growth.getReferralSummary(userId)).affiliates).toEqual([]);
         // The operator's list still has them.
         expect((await affiliatesNow())[0]).toMatchObject({ notes: 'Met in Oslo', userId });
     });
@@ -3224,7 +3215,7 @@ describe('affiliates', () => {
         expect(affiliate).toMatchObject({ userId: null, pendingEmail: 'later@hushos.test' });
         // Someone else reading their own page, or the operator reading the list, links nothing.
         const stranger = await createTestAccount();
-        expect((await growth.getReferralSummary(stranger.userId)).affiliates).toEqual([]);
+        expect(await placesOf(stranger.userId)).toEqual([]);
         expect((await affiliatesNow())[0]).toMatchObject({
             userId: null,
             pendingEmail: 'later@hushos.test',
@@ -3246,18 +3237,14 @@ describe('affiliates', () => {
             userId: account.userId,
             pendingEmail: null,
         });
-        expect(
-            (await growth.getReferralSummary(account.userId)).affiliates.map((a) => a.id),
-        ).toEqual([affiliate.id]);
+        expect((await placesOf(account.userId)).map((a) => a.id)).toEqual([affiliate.id]);
     });
 
     test('a pending email is linked when its account reads its own page, with no step at sign-up', async () => {
         const affiliate = await later();
         // The account arrives with nothing run for it: a link at sign-up that failed, or never ran.
         const account = await createTestAccount({ email: 'later@hushos.test' });
-        expect(
-            (await growth.getReferralSummary(account.userId)).affiliates.map((a) => a.id),
-        ).toEqual([affiliate.id]);
+        expect((await placesOf(account.userId)).map((a) => a.id)).toEqual([affiliate.id]);
         expect((await affiliatesNow())[0]).toMatchObject({
             userId: account.userId,
             pendingEmail: null,
@@ -3294,8 +3281,8 @@ describe('affiliates', () => {
             netAmount: 500,
         });
         // The second is still pending: reading the page links it, into the same list.
-        const read = await growth.getReferralSummary(fan.userId);
-        expect(read.affiliates.map((a) => a.id)).toEqual([first.id, second.id]);
+        const read = await placesOf(fan.userId);
+        expect(read.map((a) => a.id)).toEqual([first.id, second.id]);
         const linked = await affiliatesNow();
         expect(linked.map((a) => [a.userId, a.pendingEmail])).toEqual([
             [fan.userId, null],
@@ -3303,14 +3290,14 @@ describe('affiliates', () => {
         ]);
         // The operator edits the older one, so its row is now the newest in the table.
         await growth.updateAffiliate(first.id, { notes: 'Paid monthly' });
-        const { affiliates } = await growth.getReferralSummary(fan.userId);
+        const affiliates = await placesOf(fan.userId);
         expect(affiliates.map((a) => a.id)).toEqual([first.id, second.id]);
-        expect(affiliates.map((a) => a.stats.earnings)).toMatchObject([
+        expect(affiliates.map((a) => a.earnings)).toMatchObject([
             { usd: { waiting: 200, paid: 0 } },
             { eur: { waiting: 50, paid: 0 } },
         ]);
         // Someone else's page lists neither.
-        expect((await growth.getReferralSummary(buyer.userId)).affiliates).toEqual([]);
+        expect(await placesOf(buyer.userId)).toEqual([]);
     });
 
     /* Runs `between` once, right after the next read of an affiliate: a save landing mid-way. */
@@ -3678,10 +3665,10 @@ describe('affiliates', () => {
                 [seller.id, 150],
                 [top.id, 50],
             ]);
-            // Their next checkout has no discount for it, and they aren't one more sign-up.
+            // Their next checkout has no discount for it, and the seller brought in one person.
             expect(await billing.discountFor(userId)).toBeNull();
             const shown = (await affiliatesNow()).find(({ id }) => id === seller.id)!;
-            expect(shown.stats).toMatchObject({ signups: 0, orders: 1 });
+            expect(shown.stats).toMatchObject({ signups: 1, orders: 1 });
         });
 
         test('goes by the sign-up first, and by an order’s own discount before that', async () => {
@@ -4047,7 +4034,7 @@ describe('affiliates', () => {
             userId: null,
             pendingEmail: null,
         });
-        expect((await growth.getReferralSummary(owner.userId)).affiliates).toEqual([]);
+        expect(await placesOf(owner.userId)).toEqual([]);
         await growth.updateAffiliate(affiliate.id, { userEmail: 'someone@hushos.test' });
         expect(await growth.updateAffiliate(affiliate.id, { userEmail: null })).toMatchObject({
             userId: null,
@@ -4055,7 +4042,7 @@ describe('affiliates', () => {
         });
         // A cancelled email is not linked later, when an account with it does sign up.
         const someone = await createTestAccount({ email: 'someone@hushos.test' });
-        expect((await growth.getReferralSummary(someone.userId)).affiliates).toEqual([]);
+        expect(await placesOf(someone.userId)).toEqual([]);
         expect((await affiliatesNow())[0]).toMatchObject({ userId: null });
     });
 
@@ -4072,7 +4059,7 @@ describe('affiliates', () => {
         const moved = await growth.updateAffiliate(affiliate.id, { userEmail: 'new@hushos.test' });
         expect(moved).toMatchObject({ userId: null, pendingEmail: 'new@hushos.test' });
         // The old account no longer sees the creator's earnings.
-        expect((await growth.getReferralSummary(owner.userId)).affiliates).toEqual([]);
+        expect(await placesOf(owner.userId)).toEqual([]);
     });
 
     test('removing somebody nothing came of deletes them and their discount, and frees the code', async () => {

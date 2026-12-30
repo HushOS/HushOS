@@ -21,9 +21,15 @@ import { closeDatabase, resetDatabase, setTestAdmin } from '../../db/test/helper
 import { file, member, root, type Account } from '../test/fixtures';
 import { makeBucket } from '../test/garage';
 import { versionedStore } from '../test/versioned-store';
-import { PARTS_AT_ONCE, PART_SIZE, nameOfParts, planParts, within } from './copy-object';
 import {
-    GIVE_UP_AFTER,
+    PARTS_AT_ONCE,
+    PART_SIZE,
+    endUploads,
+    nameOfParts,
+    planParts,
+    within,
+} from './copy-object';
+import {
     auditObjects,
     countLeftAtReplica,
     deleteObjects,
@@ -32,6 +38,7 @@ import {
     sweepHidden,
     sweepOrphans,
 } from './jobs';
+import { GIVE_UP_AFTER } from './failures';
 import type { ObjectStore } from './storage';
 
 /*
@@ -221,6 +228,35 @@ async function purge(object: Stored) {
     const at = { workspaceId: owner.workspaceId, nodeId: object.nodeId };
     await driveRepository.trashNode(at);
     await driveRepository.purgeNode(at);
+}
+/* Somebody reports it. Answers how the report lets go of it. */
+async function reported(object: Stored) {
+    const [node] = await rows<{ key_epoch: number }>(
+        'select key_epoch from drive_nodes where id = $1',
+        object.nodeId,
+    );
+    await setTestAdmin((await member()).userId);
+    const made = await reportsRepository.createReport({
+        id: randomUUID(),
+        workspaceId: owner.workspaceId,
+        nodeId: object.nodeId,
+        keyEpoch: node!.key_epoch,
+        linkId: null,
+        shareId: null,
+        category: 'other',
+        reason: 'Looks wrong.',
+        reporterUserId: null,
+        reporterEmail: null,
+        reporterAddressHash: null,
+        keys: (await reportsRepository.listOperators()).map((operator) => ({
+            operatorUserId: operator.userId,
+            keyEnvelope: randomBytes(1224),
+        })),
+    });
+    if (made.status !== 'ok') throw new Error(made.status);
+    const { id } = made.report;
+    return () =>
+        reportsRepository.resolveReport(id, owner.userId, { status: 'dismissed', hold: false });
 }
 /* As a worker of a version before `copy_begun`, or one without a replica, closed a row. */
 const CLOSE = `update drive_object_deletions
@@ -989,29 +1025,7 @@ describe('a file whose id was used before', () => {
     test('does not end the hold of a report on what had the id before', async () => {
         const object = await stored(1);
         await copy('small');
-        const [node] = await rows<{ key_epoch: number }>(
-            'select key_epoch from drive_nodes where id = $1',
-            object.nodeId,
-        );
-        await setTestAdmin((await member()).userId);
-        const made = await reportsRepository.createReport({
-            id: randomUUID(),
-            workspaceId: owner.workspaceId,
-            nodeId: object.nodeId,
-            keyEpoch: node!.key_epoch,
-            linkId: null,
-            shareId: null,
-            category: 'other',
-            reason: 'Looks wrong.',
-            reporterUserId: null,
-            reporterEmail: null,
-            reporterAddressHash: null,
-            keys: (await reportsRepository.listOperators()).map((operator) => ({
-                operatorUserId: operator.userId,
-                keyEnvelope: randomBytes(1224),
-            })),
-        });
-        if (made.status !== 'ok') throw new Error(made.status);
+        const release = await reported(object);
         await purge(object);
         await rows('update drive_object_deletions set object_id = gen_random_uuid()');
         expect(await deleteObjects(both())).toMatchObject({ primaries: 0, failed: 0 });
@@ -1020,10 +1034,7 @@ describe('a file whose id was used before', () => {
         expect(await deleteObjects(both())).toMatchObject({ primaries: 0, failed: 0 });
         expect((await bytesAt(primary.store, object.key)).equals(object.bytes)).toBe(true);
 
-        await reportsRepository.resolveReport(made.report.id, owner.userId, {
-            status: 'dismissed',
-            hold: false,
-        });
+        await release();
         expect(await deleteObjects(both())).toMatchObject({ primaries: 1, failed: 0 });
         expect(await primary.store.head(object.key)).toBeNull();
     });
@@ -1385,6 +1396,56 @@ describe('a lost primary copy', () => {
         expect((await bytesAt(primary.store, object.key)).equals(object.bytes)).toBe(true);
     });
 
+    test('one of the wrong size is replaced', async () => {
+        const object = await stored(1);
+        await copy('small');
+        await store(primary.store, object.key, object.bytes.subarray(1));
+        expect(await audit(primary.store)).toMatchObject({ recovered: 1, missing: 0 });
+        expect((await bytesAt(primary.store, object.key)).equals(object.bytes)).toBe(true);
+    });
+
+    test.each([
+        ['before', 1],
+        ['as it comes back', 1],
+        ['as it comes back', 8],
+    ])(
+        'one of the wrong size that is reported %s stays while the report holds it (%i parts)',
+        async (when, parts) => {
+            const object = await stored(parts);
+            await copy(parts > 1 ? 'large' : 'small');
+            const cut = object.bytes.subarray(1);
+            await store(primary.store, object.key, cut);
+            let report: ReturnType<typeof reported> | undefined;
+            if (when === 'before') await (report = reported(object));
+            const from = watched(replica.store, {
+                async after(command) {
+                    if (command instanceof GetObjectCommand) await (report ??= reported(object));
+                },
+            });
+            const stores = { primary: primary.store, replica: from };
+            const run = () => auditObjects(stores, 'primary', { partSize: PART });
+            expect(await run()).toMatchObject({ recovered: 0, failed: 0 });
+            expect((await bytesAt(primary.store, object.key)).equals(cut)).toBe(true);
+            const release = await report!;
+            await release();
+            expect(await run()).toMatchObject({ recovered: 1 });
+            expect((await bytesAt(primary.store, object.key)).equals(object.bytes)).toBe(true);
+        },
+    );
+
+    test('one reported just after it is back is there to stay', async () => {
+        const object = await stored(1);
+        await copy('small');
+        await store(primary.store, object.key, object.bytes.subarray(1));
+        const to = watched(primary.store, {
+            async after(command) {
+                if (command instanceof PutObjectCommand) await reported(object);
+            },
+        });
+        expect(await audit(to)).toMatchObject({ recovered: 1 });
+        expect((await bytesAt(primary.store, object.key)).equals(object.bytes)).toBe(true);
+    });
+
     test('does not come back once its file’s deletion was there', async () => {
         const object = await lost();
         const to = watched(primary.store, {
@@ -1496,12 +1557,12 @@ describe('an unfinished copy', () => {
         await rows(CLOSE, gone.objectId);
         // After a restore of the database, which may not know what these are of.
         expect(await sweep(8, at(9))).toEqual({ skipped: 'paused' });
-        expect(await sweep(0.9)).toEqual({ listed: 2, ended: 0 });
-        expect(await sweep(1.1)).toEqual({ listed: 2, ended: 1 });
+        expect(await sweep(0.9)).toMatchObject({ listed: 2, ended: 0 });
+        expect(await sweep(1.1)).toMatchObject({ listed: 2, ended: 1 });
         expect(await uploadsOpen(gone.key)).toEqual([]);
         expect(await uploadsOpen(owed.key)).toHaveLength(1);
-        expect(await sweep(6.9)).toEqual({ listed: 1, ended: 0 });
-        expect(await sweep(7.1)).toEqual({ listed: 1, ended: 1 });
+        expect(await sweep(6.9)).toMatchObject({ listed: 1, ended: 0 });
+        expect(await sweep(7.1)).toMatchObject({ listed: 1, ended: 1 });
     });
 
     test('has its week also where the deletion that waits for it goes by another id', async () => {
@@ -1509,9 +1570,39 @@ describe('an unfinished copy', () => {
         await purge(object);
         // As the migration copy_marks left a row whose id an object has again.
         await rows('update drive_object_deletions set object_id = gen_random_uuid()');
-        expect(await sweep(2)).toEqual({ listed: 1, ended: 0 });
+        expect(await sweep(2)).toMatchObject({ listed: 1, ended: 0 });
         expect(await uploadsOpen(object.key)).toHaveLength(1);
-        expect(await sweep(7.1)).toEqual({ listed: 1, ended: 1 });
+        expect(await sweep(7.1)).toMatchObject({ listed: 1, ended: 1 });
+    });
+
+    test('that can’t be ended is said, and keeps no other from it', async () => {
+        const [one, other] = [await unfinished(), await unfinished()];
+        const abortMultipart: ObjectStore['abortMultipart'] = async (key, ...rest) => {
+            if (key === one.key)
+                throw new S3ServiceException({
+                    name: 'AccessDenied',
+                    $fault: 'client',
+                    $metadata: { httpStatusCode: 403 },
+                });
+            await replica.store.abortMultipart(key, ...rest);
+        };
+        const stores = { replica: { ...replica.store, abortMultipart } };
+        expect(await sweepCopies(stores, { now: at(8) })).toMatchObject({ ended: 1, failed: 1 });
+        expect(await uploadsOpen(other.key)).toEqual([]);
+    });
+
+    test('is ended once the copy is there, on whatever page the store lists it', async () => {
+        const object = await unfinished();
+        for (const _ of [1, 2]) await replica.store.createMultipart(object.key);
+        const listUploads: ObjectStore['listUploads'] = async (prefix, marker) => {
+            const { uploads } = await replica.store.listUploads(prefix);
+            const [first, second] = uploads
+                .sort((a, b) => (a.uploadId < b.uploadId ? -1 : 1))
+                .filter(({ uploadId }) => !marker?.uploadId || uploadId > marker.uploadId);
+            return { uploads: first ? [first] : [], next: second && first };
+        };
+        await endUploads({ ...replica.store, listUploads }, object.key);
+        expect(await uploadsOpen(object.key)).toEqual([]);
     });
 });
 

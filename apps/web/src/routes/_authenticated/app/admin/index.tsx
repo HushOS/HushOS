@@ -135,6 +135,59 @@ const lapsedRefusals: Record<string, string> = {
         'Polar couldn’t be reached, or didn’t answer. The revoke may have landed: check it in Polar before doing anything.',
 };
 
+type StoredObject = {
+    objectId: string;
+    workspaceId: string;
+    ciphertextSize: string;
+    replicatedAt: string | null;
+    copyFits: boolean | null;
+    at: string | null;
+};
+/* Only a copy that was compared with what the writer signed is known to be good, or not to be. */
+function replicaOf({ replicatedAt, copyFits }: StoredObject) {
+    if (copyFits === false) return 'damaged';
+    if (!replicatedAt) return 'absent';
+    return copyFits ? 'good' : 'present';
+}
+function ObjectTable({ when, rows }: { when: string; rows: StoredObject[] }) {
+    return (
+        <OperatorTable>
+            <thead>
+                <tr>
+                    <th className={th}>Object</th>
+                    <th className={th}>Workspace</th>
+                    <th className={cn(th, 'text-right')}>Size</th>
+                    <th className={th}>Replica</th>
+                    <th className={th}>{when}</th>
+                </tr>
+            </thead>
+            <tbody className="font-mono">
+                {rows.map((row) => (
+                    <tr key={row.objectId} className="hover:bg-hover">
+                        <td className={td}>{row.objectId}</td>
+                        <td className={td}>{row.workspaceId}</td>
+                        <td className={cn(td, 'text-right tabular-nums')}>
+                            {formatBytes(row.ciphertextSize)}
+                        </td>
+                        <td
+                            className={cn(
+                                td,
+                                !row.replicatedAt && 'font-semibold text-destructive',
+                                'whitespace-nowrap',
+                            )}
+                        >
+                            {replicaOf(row)}
+                        </td>
+                        <td className={cn(td, 'tabular-nums')}>
+                            {row.at ? formatWhen(row.at) : '–'}
+                        </td>
+                    </tr>
+                ))}
+            </tbody>
+        </OperatorTable>
+    );
+}
+
 function AdminPage() {
     const overview = useQuery(adminOverviewQueryOptions);
     const billing = useBillingEnabled();
@@ -208,6 +261,12 @@ function AdminPage() {
                                 tone: data.objects.missing > 0 ? 'danger' : undefined,
                                 anchor: '#missing-objects',
                             },
+                            {
+                                label: 'Objects damaged',
+                                value: count(data.objects.damaged),
+                                tone: data.objects.damaged > 0 ? 'danger' : undefined,
+                                anchor: data.objects.damaged > 0 ? '#damaged-objects' : undefined,
+                            },
                             { label: 'Awaiting replica', value: count(data.objects.unreplicated) },
                             { label: 'Deletions queued', value: count(data.outbox.pending) },
                             ...(data.outbox.failed > 0
@@ -275,6 +334,8 @@ function AdminPage() {
                             : 'has not run yet'}
                         . {count(data.objects.cold)} objects in the cold class,{' '}
                         {count(data.objects.pending)} still uploading.
+                        {data.objects.listsLost > 0 &&
+                            ` ${count(data.objects.listsLost)} without their list of hashes.`}
                     </p>
                     <h2
                         id="missing-objects"
@@ -288,40 +349,13 @@ function AdminPage() {
                             size.
                         </p>
                     ) : (
-                        <OperatorTable>
-                            <thead>
-                                <tr>
-                                    <th className={th}>Object</th>
-                                    <th className={th}>Workspace</th>
-                                    <th className={cn(th, 'text-right')}>Size</th>
-                                    <th className={th}>Replica</th>
-                                    <th className={th}>Audited</th>
-                                </tr>
-                            </thead>
-                            <tbody className="font-mono">
-                                {data.missing.map((row) => (
-                                    <tr key={row.objectId} className="hover:bg-hover">
-                                        <td className={td}>{row.objectId}</td>
-                                        <td className={td}>{row.workspaceId}</td>
-                                        <td className={cn(td, 'text-right tabular-nums')}>
-                                            {formatBytes(row.ciphertextSize)}
-                                        </td>
-                                        <td
-                                            className={cn(
-                                                td,
-                                                !row.replicatedAt &&
-                                                    'font-semibold text-destructive',
-                                            )}
-                                        >
-                                            {row.replicatedAt ? 'present' : 'absent'}
-                                        </td>
-                                        <td className={cn(td, 'tabular-nums')}>
-                                            {row.auditedAt ? formatWhen(row.auditedAt) : '–'}
-                                        </td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </OperatorTable>
+                        <ObjectTable
+                            when="Audited"
+                            rows={data.missing.map(({ auditedAt, ...row }) => ({
+                                ...row,
+                                at: auditedAt,
+                            }))}
+                        />
                     )}
                     <p className="max-w-2xl pt-3 text-[13px] text-muted-foreground">
                         A missing object is one the audit couldn’t find at the primary store with
@@ -329,6 +363,28 @@ function AdminPage() {
                         back. Otherwise the file shows as unavailable to its owner until it is
                         recovered by hand.
                     </p>
+                    {data.damaged.length > 0 && (
+                        <>
+                            <h2
+                                id="damaged-objects"
+                                className="scroll-mt-20 pt-6 pb-2 text-[15px] font-bold"
+                            >
+                                Damaged objects
+                            </h2>
+                            <ObjectTable
+                                when="Found"
+                                rows={data.damaged.map(({ damagedAt, ...row }) => ({
+                                    ...row,
+                                    at: damagedAt,
+                                }))}
+                            />
+                            <p className="max-w-2xl pt-3 text-[13px] text-muted-foreground">
+                                The primary copy isn’t what its writer signed, so the file doesn’t
+                                open. HushOS leaves it as it is. Restore it by hand: see the
+                                self-hosting guide.
+                            </p>
+                        </>
+                    )}
                     {data.stuckPlanChanges.length > 0 && (
                         <>
                             <h2

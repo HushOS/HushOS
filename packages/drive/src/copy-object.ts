@@ -7,6 +7,7 @@ import {
     UploadPartCommand,
 } from '@aws-sdk/client-s3';
 import { createHash } from 'node:crypto';
+import { partLength } from '@hushos/crypto/drive';
 import { CHUNK_SIZE, CHUNK_TAG_BYTES } from './protocol';
 import type { ObjectStore } from './storage';
 
@@ -21,6 +22,8 @@ import type { ObjectStore } from './storage';
  * copy is put together, without reading anything again. Where the source's name can't be made from
  * the parts (it was written another way, or its store names objects otherwise), the source is read a
  * second time and compared part by part instead.
+ *
+ * An object whose parts' hashes its writer signed (`hashes`) is held to those instead, each part before it is sent.
  */
 
 /* How an object is uploaded, and so the size of every part but the last (partLength in packages/crypto). */
@@ -43,9 +46,10 @@ type Held = { md5: string; tag: string };
 export type CopyOutcome = {
     /*
      * `stopped`: the signal came first. What was sent stays there for the next run. `lost`: the source
-     * holds no such object. `wrong-size`: it holds one of another size than was asked for, `size`.
+     * holds no such object. `wrong-size`: it holds one of another size than was asked for, `size`. `unfit`: a part of it
+     * isn't as `hashes` says, also when read once more. Nothing of it is left at the target.
      */
-    status: 'copied' | 'stopped' | 'unwanted' | 'lost' | 'wrong-size';
+    status: 'copied' | 'stopped' | 'unwanted' | 'lost' | 'wrong-size' | 'unfit';
     size: number;
     /* How many parts it goes over in. In more than one, an upload may be left unfinished. */
     parts: number;
@@ -60,13 +64,24 @@ export type CopyOptions = {
     /* What the object's size must be, where it is known. */
     size?: bigint | null;
     signal?: AbortSignal;
-    /* False once the object was deleted: the copy ends, and its upload with it. */
+    /* False once the object was deleted, or nothing may be written there: the copy ends, and its upload with it. */
     wanted?: () => Promise<boolean>;
+    /*
+     * The SHA-256 of each part the object was uploaded in, one after the other, already held to its writer's signature
+     * (signedList). Each part is compared with it before it is sent, and nothing is read a second time to check it, but
+     * for one part of one object, once: it may have been damaged on its way here.
+     */
+    hashes?: Uint8Array | null;
     partSize?: number;
     askEveryMs?: number;
     answerWithinMs?: number;
 };
 
+export const HASH_BYTES = 32;
+export const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest();
+/* `hash` against the list's of this part, counted from 1. */
+export const isPart = (hashes: Uint8Array, part: number, hash: Uint8Array) =>
+    Buffer.from(hash).equals(hashes.subarray((part - 1) * HASH_BYTES, part * HASH_BYTES));
 const md5 = (bytes: Uint8Array | string) => createHash('md5').update(bytes);
 const bare = (tag: string | undefined) => (tag ?? '').replaceAll('"', '').toLowerCase();
 const isMd5 = (tag: string) => /^[0-9a-f]{32}$/.test(tag);
@@ -92,6 +107,37 @@ export function planParts(size: number, name: string, partSize = PART_SIZE): Par
         from: index * each,
         length: index === count - 1 ? size - index * each : each,
     }));
+}
+
+/* The parts of an object whose number is known, as each has a hash of its own. */
+const partsOf = (size: number, count: number): Part[] =>
+    Array.from({ length: count }, (_, index) => ({
+        partNumber: index + 1,
+        from: index * PART_SIZE,
+        length: partLength(size, count, index + 1),
+    }));
+
+/* These bytes of an object, and an error where the store gives any other number of them. */
+export async function readRange(
+    { client, bucket }: ObjectStore,
+    key: string,
+    { from, length, whole = false }: { from: number; length: number; whole?: boolean },
+    { signal, etag }: { signal: AbortSignal; etag?: string },
+) {
+    const { Body } = await client.send(
+        new GetObjectCommand({
+            Bucket: bucket,
+            Key: key,
+            IfMatch: etag,
+            ...(whole ? {} : { Range: `bytes=${from}-${from + length - 1}` }),
+        }),
+        { abortSignal: signal },
+    );
+    if (!Body) throw new Error('The source object has no body.');
+    const bytes = await Body.transformToByteArray();
+    if (bytes.byteLength !== length)
+        throw new Error(`The source gave ${bytes.byteLength} bytes of ${length}.`);
+    return bytes;
 }
 
 /*
@@ -138,6 +184,7 @@ export function isNotAllowed(error: unknown) {
 }
 
 class Unwanted extends Error {}
+class Unfit extends Error {}
 /* The upload can't be finished: it is ended, and the next run begins anew instead of failing the same way. */
 class Spoiled extends Error {
     constructor(what: string, cause: unknown) {
@@ -207,7 +254,13 @@ export async function copyObject(
     const { signal, wanted = async () => true, askEveryMs = ASK_EVERY_MS } = options;
     const ask = <T>(request: (signal: AbortSignal) => Promise<T>) =>
         within(options.answerWithinMs ?? ANSWER_WITHIN_MS, signal, request);
-    const outcome: Omit<CopyOutcome, 'status'> = { size: 0, parts: 0, sent: 0, takenOver: 0 };
+    const { hashes } = options;
+    const outcome: Omit<CopyOutcome, 'status'> = {
+        size: 0,
+        parts: 0,
+        sent: 0,
+        takenOver: 0,
+    };
     if (signal?.aborted) return { status: 'stopped', ...outcome };
     const from = await ask((abort) => source.head(key, abort));
     if (!from) {
@@ -222,29 +275,31 @@ export async function copyObject(
         return { status: 'wrong-size', ...outcome };
     }
     const name = bare(from.etag);
-    const plan = planParts(size, name, options.partSize);
+    const plan = hashes
+        ? partsOf(size, hashes.length / HASH_BYTES)
+        : planParts(size, name, options.partSize);
     outcome.parts = plan.length;
 
     /* An object doesn't change under its key; `IfMatch` makes the source hold to that for every part. */
+    const readOnce = (part: Part) =>
+        ask((abort) =>
+            readRange(
+                source,
+                key,
+                { ...part, whole: plan.length === 1 },
+                { signal: abort, etag: from.etag },
+            ),
+        );
+    let lookedTwice = false;
     async function read(part: Part) {
-        const bytes = await ask(async (abortSignal) => {
-            const { Body } = await source.client.send(
-                new GetObjectCommand({
-                    Bucket: source.bucket,
-                    Key: key,
-                    IfMatch: from!.etag,
-                    ...(plan.length > 1
-                        ? { Range: `bytes=${part.from}-${part.from + part.length - 1}` }
-                        : {}),
-                }),
-                { abortSignal },
-            );
-            if (!Body) throw new Error('The source object has no body.');
-            return Body.transformToByteArray();
-        });
-        if (bytes.byteLength !== part.length)
-            throw new Error(`The source gave ${bytes.byteLength} bytes of ${part.length}.`);
-        return bytes;
+        const bytes = await readOnce(part);
+        const fits = (read: Uint8Array) => !hashes || isPart(hashes, part.partNumber, sha256(read));
+        if (fits(bytes)) return bytes;
+        if (lookedTwice) throw new Unfit();
+        lookedTwice = true;
+        const second = await readOnce(part);
+        if (!fits(second)) throw new Unfit();
+        return second;
     }
     const proven = (md5s: string[]) =>
         name === nameOfParts(md5s) || (md5s.length === 1 && name === md5s[0]);
@@ -254,8 +309,9 @@ export async function copyObject(
         if (plan.length === 1) {
             const bytes = await read(plan[0]!);
             const digest = md5(bytes).digest('hex');
-            if (!proven([digest]) && md5(await read(plan[0]!)).digest('hex') !== digest)
+            if (!hashes && !proven([digest]) && md5(await read(plan[0]!)).digest('hex') !== digest)
                 throw new Error('The source gave other bytes the second time.');
+            if (!(await wanted())) throw new Unwanted();
             const put = new PutObjectCommand({
                 Bucket: target.bucket,
                 Key: key,
@@ -268,13 +324,14 @@ export async function copyObject(
             return { status: 'copied', ...outcome };
         }
 
-        // Put together by a run that ended before it could say so.
+        // Put together by a run that ended before it could say so. With `hashes` it is made anew all the same: what a store
+        // calls it says nothing of the bytes it has by now.
         const there = await ask((abort) => target.head(key, abort)).catch((error: unknown) => {
             // What AWS says of an object that isn't there, to credentials that may not list.
             if (isNotAllowed(error)) return null;
             throw error;
         });
-        if (there?.size === size && there.etag && bare(there.etag) === name)
+        if (!hashes && there?.size === size && there.etag && bare(there.etag) === name)
             return { status: 'copied', ...outcome };
 
         const found = await findUpload(target, key, plan, ask);
@@ -284,7 +341,8 @@ export async function copyObject(
         outcome.restarted = found?.restarted;
         // Those the upload holds anything of, right or not: sending one again replaces it.
         const sentBefore = new Set(found?.listed);
-        for (const partNumber of held.keys()) outcome.takenOver += plan[partNumber - 1]!.length;
+        const earlier = new Set(held.keys());
+        for (const partNumber of earlier) outcome.takenOver += plan[partNumber - 1]!.length;
 
         let asked = performance.now();
         /* Sends the parts whose bytes the target doesn't hold already, and gives back which. */
@@ -335,7 +393,15 @@ export async function copyObject(
                 false,
             );
             const md5s = () => plan.map((part) => held.get(part.partNumber)!.md5);
-            let doubtful = plan;
+            // Each part sent in this run was compared. Those from an earlier one were as well, as none begins without the
+            // list, and the source's name for the object says that they are these. Where it can't, they are read here for
+            // the first time.
+            if (hashes && !proven(md5s()))
+                await send(
+                    plan.filter((part) => earlier.has(part.partNumber)),
+                    true,
+                );
+            let doubtful = hashes ? [] : plan;
             for (let pass = 0; !proven(md5s()) && doubtful.length; pass++) {
                 if (pass === 3)
                     throw new Spoiled(
@@ -370,13 +436,14 @@ export async function copyObject(
             const end = (abort: AbortSignal) => target.abortMultipart(key, uploadId, abort);
             // Nobody finds this one again, so it is ended also by a worker that was told to stop.
             if (found === null) await quietly(end, undefined, LAST_WORDS_MS);
-            else if (error instanceof Unwanted || error instanceof Spoiled)
+            else if ([Unwanted, Unfit, Spoiled].some((kind) => error instanceof kind))
                 await quietly(end, signal);
             throw error;
         }
         return { status: 'copied', ...outcome };
     } catch (error) {
         if (error instanceof Unwanted) return { status: 'unwanted', ...outcome };
+        if (error instanceof Unfit) return { status: 'unfit', ...outcome };
         if (signal?.aborted) return { status: 'stopped', ...outcome };
         throw error;
     }
@@ -447,10 +514,19 @@ async function findUpload(
     return { ...best, restarted: best?.held.size ? undefined : unusable };
 }
 
+/* A page has at most a thousand. What is behind this many, sweepCopies ends. */
+const PAGES_OF_UPLOADS = 20;
 async function uploadsOf(target: ObjectStore, key: string, signal: AbortSignal) {
-    // By prefix: keys all have one length, so nothing but this object's own comes first.
-    const { uploads } = await target.listUploads(key, undefined, signal);
-    return uploads.filter((upload) => upload.key === key);
+    const found: { key: string; uploadId: string }[] = [];
+    let marker: Awaited<ReturnType<ObjectStore['listUploads']>>['next'];
+    for (let page = 0; page < PAGES_OF_UPLOADS; page++) {
+        // By prefix: keys all have one length, so nothing but this object's own comes first.
+        const { uploads, next } = await target.listUploads(key, marker, signal);
+        found.push(...uploads.filter((upload) => upload.key === key));
+        marker = next;
+        if (!marker) break;
+    }
+    return found;
 }
 
 /*
