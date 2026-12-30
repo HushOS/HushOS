@@ -119,14 +119,16 @@ export type FileCopy = Pick<EnqueueInput, 'parent' | 'signAs' | 'move'> & {
  * out of a space goes through. It is read once there is room for it beside those still going up
  * (@hushos/drive/copy-room), which may take minutes, so `resolve` says only then what is copied and
  * whether it still may be; and again after another wait, where the file is larger by then than it was
- * listed. Its record's attributes come along, every key this client doesn't know included.
+ * listed. Its record's attributes come along, every key this client doesn't know included. `stop`: nobody wants
+ * it any more. It ends every wait here, and what is read by then isn't queued.
  */
 export async function queueFileCopy(
     start: CopyStart,
     listed: DriveNode,
     resolve: () => Promise<FileCopy>,
+    stop?: AbortSignal,
 ) {
-    const room = await transfers.roomForCopy(roomOf(listed), () => stillCurrent(start));
+    const room = await transfers.roomForCopy(roomOf(listed), () => stillCurrent(start), stop);
     async function resolved() {
         const copy = await resolve();
         // Its bytes can still be read there, and would be a file again somewhere else.
@@ -157,7 +159,10 @@ export async function queueFileCopy(
                 photo: (await clientFor(node.workspaceId).photoOf(node)) ?? undefined,
                 room,
             };
-            return await queueCopy(start, bytes, input, still);
+            return await queueCopy(start, bytes, input, async () => {
+                await still?.();
+                stop?.throwIfAborted();
+            });
         } finally {
             await reader.close();
         }
@@ -173,6 +178,8 @@ export async function saveCopy(
     destination: DriveNode,
     source: 'link' | 'drive',
     onProgress?: (done: number) => void,
+    /* As in queueFileCopy; no folder is made after it either. */
+    stop?: AbortSignal,
 ) {
     // A sign-out while this reads and seals the bytes means none of it is kept afterwards.
     const start = copyStart();
@@ -187,17 +194,22 @@ export async function saveCopy(
     const formsOf = (node: DriveNode) =>
         source === 'link' ? copySignatureForms(node, source) : signedAs(node, ahead?.wait);
     async function saveFile(listed: DriveNode, into: DriveNode, name: string, from?: DriveNode) {
-        const upload = await queueFileCopy(start, listed, async () => {
+        const resolve = async () => {
             const node = source === 'drive' ? await fileNow(listed) : listed;
-            return { node, parent: into, name, signAs: await formsOf(node) };
-        });
+            const signAs = await formsOf(node);
+            stop?.throwIfAborted();
+            return { node, parent: into, name, signAs };
+        };
+        const upload = await queueFileCopy(start, listed, resolve, stop);
         if (from) coverOnceUp(from, into, listed, upload);
         tick();
     }
     async function saveTree(node: DriveNode, into: DriveNode, name: string, from?: DriveNode) {
         if (node.kind === 'file') return saveFile(node, into, name, from);
+        const { metadata: signAs } = await formsOf(node);
+        stop?.throwIfAborted();
         const [made] = await driveClient.createFolderPath(into, [name], {
-            signAs: (await formsOf(node)).metadata,
+            signAs,
             attributes: attributesFor(node),
         });
         tick();
@@ -210,6 +222,8 @@ export async function saveCopy(
     for (const node of nodes) rows.push(source === 'drive' ? await fileNow(node) : node);
     const ahead = source === 'drive' ? await checkedAhead(rows) : null;
     try {
+        // Checked, and none made yet: whoever stopped it meanwhile ends it here.
+        onProgress?.(0);
         for (const node of rows) {
             const name = free.next(node.name);
             await saveTree(node, destination, name);
