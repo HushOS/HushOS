@@ -261,24 +261,26 @@ class FamiliesModelRacesTest {
         val file = host.state.value.folders[family.rootId]!!.single { it.id == family.fileId }
         fun open() = host.state.value.folders.containsKey(family.rootId) && model.states[family.groupId] is FamilyState.Accepted
         fun lists() = server.requests.count { it == "GET /api/groups" }
+        // The turn a check that ends now would have taken.
+        fun now() = host.vault!!.families.revise()
         fun json(code: String?) = org.json.JSONObject().put("message", "Not now.").apply { if (code != null) put("code", code) }
         for (refusal in listOf(501 to json("unsupported"), 404 to json("not-found"), 426 to json("unsupported"), 403 to json("not-today"), 200 to org.json.JSONObject().put("groups", 1))) {
             val before = model.states[family.groupId] as FamilyState.Accepted
             server.falseReply = { _, path -> if (path == "groups") refusal else null }
             val session = model.begin()!!
             // Heard first by a pass, or by a join that just finished.
-            runBlocking { if (refusal.first == 403) model.joined(family.groupId, before, session, Long.MAX_VALUE / 2) else model.refreshFamilies(force = true) }
+            runBlocking { if (refusal.first == 403) model.joined(family.groupId, before, session, now()) else model.refreshFamilies(force = true) }
             assertFalse("$refusal", open())
             for ((what, ask) in listOf<Pair<String, suspend () -> Unit>>("the page" to { model.refreshFamily(family.summary) }, "the folder" to { model.reopen(family.rootId).join() },
                 "the editor" to { model.checkAgain(file) }, "the join screen" to { model.refreshFamily(family.summary, fromJoin = true) },
-                "a join" to { model.joined(family.groupId, before, session, Long.MAX_VALUE / 2) }, "Home" to { model.refreshFamilies() })) {
+                "a join" to { model.joined(family.groupId, before, session, now()) }, "Home" to { model.refreshFamilies() })) {
                 val asked = lists()
                 runBlocking { ask() }
                 eventually("$refusal: $what asked nothing") { lists() > asked }
                 assertFalse("$refusal: $what opened it", open())
             }
             // A check that was out, and what it found.
-            assertFalse("$refusal", runBlocking { model.adopt(before, family.summary, session, Long.MAX_VALUE / 2) } || open())
+            assertFalse("$refusal", runBlocking { model.adopt(before, family.summary, session, now()) } || open())
             // No answer after it is no list that came.
             server.falseReply = { _, path -> if (path == "groups") 503 to json("unavailable") else null }
             runBlocking { model.refreshFamily(family.summary) }
