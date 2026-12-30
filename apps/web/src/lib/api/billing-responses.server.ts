@@ -105,7 +105,13 @@ export const forgottenResponse = t.Object({ success: t.Literal(true) });
 /* Families */
 
 const standing = t.Union([t.Literal('payment-failed'), t.Literal('paused')]);
-const pool = t.Nullable(t.Object({ usedBytes: t.String(), quotaBytes: t.String() }));
+const pool = t.Nullable(
+    t.Object({
+        usedBytes: t.String(),
+        filesBytes: t.Optional(t.String()),
+        quotaBytes: t.String(),
+    }),
+);
 /* FamilyUsage: absent with billing off; `members` null for anyone who manages no one. */
 const usage = t.Optional(
     t.Object({
@@ -207,11 +213,19 @@ export const groupPlanResponse = t.Object({
 
 const duration = t.Union([t.Literal('once'), t.Literal('forever'), t.Literal('repeating')]);
 
-/* Commission earned per currency, minor units, paid out or still owed. */
+/* Commission earned per currency, minor units: not ready yet, ready to be paid out, and paid out. */
 const affiliateStats = t.Object({
     signups: t.Integer(),
     orders: t.Integer(),
-    earnings: t.Record(t.String(), t.Object({ unpaid: t.Integer(), paid: t.Integer() })),
+    earnings: t.Record(
+        t.String(),
+        t.Object({
+            waiting: t.Integer(),
+            nextReadyAt: t.Nullable(t.String()),
+            ready: t.Integer(),
+            paid: t.Integer(),
+        }),
+    ),
 });
 
 /* AffiliateView: the operator's. */
@@ -225,8 +239,18 @@ const affiliate = t.Object({
     duration,
     durationMonths: t.Nullable(t.Integer()),
     commissionBps: t.Integer(),
+    live: t.Boolean(),
     active: t.Boolean(),
+    parentId: t.Nullable(t.String()),
+    level: t.Integer(),
+    mayBringIn: t.Boolean(),
+    endedAt: t.Nullable(t.String()),
+    earningEndedAt: t.Nullable(t.String()),
+    accountDeleted: t.Boolean(),
+    readyDigest: t.Nullable(t.String()),
+    codeSettled: t.Boolean(),
     userId: t.Nullable(t.String()),
+    accountEmail: t.Nullable(t.String()),
     pendingEmail: t.Nullable(t.String()),
     notes: t.Nullable(t.String()),
     providerDiscountId: t.Nullable(t.String()),
@@ -244,7 +268,8 @@ const ownAffiliate = t.Object({
     duration,
     durationMonths: t.Nullable(t.Integer()),
     commissionBps: t.Integer(),
-    active: t.Boolean(),
+    live: t.Boolean(),
+    ended: t.Boolean(),
     hasDiscount: t.Boolean(),
     stats: affiliateStats,
 });
@@ -266,17 +291,96 @@ export const referralsResponse = t.Object({
     affiliates: t.Array(ownAffiliate),
 });
 
-/* GET /billing/affiliates: newest first. */
-export const affiliatesResponse = t.Array(affiliate);
+/* GET /billing/affiliates (AffiliateList): newest first, removed ones too. */
+export const affiliatesResponse = t.Object({ asOf: t.String(), affiliates: t.Array(affiliate) });
 
-/* POST /billing/affiliates and PATCH /billing/affiliates/:id. */
+/* POST /billing/affiliates, PATCH /billing/affiliates/:id and POST /billing/affiliates/:id/move. */
 export const affiliateResponse = affiliate;
 
 /* GET /billing/affiliates/handle. */
 export const handleResponse = t.Object({ free: t.Boolean() });
 
-/* DELETE /billing/affiliates/:id. */
-export const affiliateDeletedResponse = t.Object({ deleted: t.Literal(true) });
+/* DELETE /billing/affiliates/:id: `ended` where something hangs on them, so they stay in the books. */
+export const affiliateRemovedResponse = t.Object({
+    removed: t.Union([t.Literal('deleted'), t.Literal('ended')]),
+});
 
-/* POST /billing/affiliates/:id/paid: how many earnings were marked paid. */
-export const affiliatePaidResponse = t.Object({ paid: t.Integer() });
+const amounts = t.Record(t.String(), t.Integer());
+
+/* POST /billing/affiliates/:id/paid: what was marked paid, by currency. */
+export const affiliatePaidResponse = t.Object({ paid: amounts });
+
+/* GET /billing/affiliates/:id/orders (AffiliateOrders). Never who paid the order. */
+export const affiliateOrdersResponse = t.Object({
+    total: t.Integer(),
+    pageSize: t.Integer(),
+    orders: t.Array(
+        t.Object({
+            orderId: t.String(),
+            currency: t.String(),
+            netAmount: t.Integer(),
+            amount: t.Integer(),
+            state: t.Union([t.Literal('waiting'), t.Literal('ready'), t.Literal('paid')]),
+            orderPaidAt: t.String(),
+            readyAt: t.String(),
+            paidAt: t.Nullable(t.String()),
+            orderRefundedAt: t.Nullable(t.String()),
+            parts: t.Array(
+                t.Object({
+                    affiliateId: t.String(),
+                    name: t.String(),
+                    rateBps: t.Nullable(t.Integer()),
+                    amount: t.Integer(),
+                }),
+            ),
+        }),
+    ),
+});
+
+/* One thing as it was, or as it became: only the field its kind is about. */
+const changeValue = t.Nullable(
+    t.Object({
+        bps: t.Optional(t.Integer()),
+        code: t.Optional(t.String()),
+        parent: t.Optional(t.Nullable(t.Object({ id: t.String(), name: t.Nullable(t.String()) }))),
+        on: t.Optional(t.Boolean()),
+        paid: t.Optional(amounts),
+    }),
+);
+
+/* GET /billing/affiliates/changes (AffiliateChanges). */
+export const affiliateChangesResponse = t.Object({
+    total: t.Integer(),
+    pageSize: t.Integer(),
+    changes: t.Array(
+        t.Object({
+            id: t.Integer(),
+            affiliateId: t.String(),
+            affiliateName: t.String(),
+            what: t.Union([
+                t.Literal('added'),
+                t.Literal('rate'),
+                t.Literal('code'),
+                t.Literal('place'),
+                t.Literal('may-bring-in'),
+                t.Literal('active'),
+                t.Literal('ended'),
+                t.Literal('earning-ended'),
+                t.Literal('removed'),
+                t.Literal('paid'),
+            ]),
+            before: changeValue,
+            after: changeValue,
+            by: t.Object({
+                role: t.Union([
+                    t.Literal('operator'),
+                    t.Literal('above'),
+                    t.Literal('self'),
+                    t.Literal('system'),
+                ]),
+                name: t.Nullable(t.String()),
+            }),
+            at: t.String(),
+        }),
+    ),
+});

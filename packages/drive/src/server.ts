@@ -47,6 +47,7 @@ import type {
     ShareRecordView,
     SignatureHalves,
     UploadRefusedView,
+    ShorterTimeView,
     VersionTimeView,
 } from './api';
 import { addressesOf } from './addresses';
@@ -1504,6 +1505,13 @@ export async function listHistory(
             mayDelete: version.mayDelete,
             keyId: version.keyId ? b64(version.keyId) : null,
             keyEpoch: version.keyEpoch,
+            ...(version.kept && {
+                restoredFromAt: version.kept.restoredFromAt?.toISOString() ?? null,
+                stays: version.kept.stays && {
+                    until: version.kept.stays.until.toISOString(),
+                    atLeast: version.kept.stays.atLeast,
+                },
+            }),
         })),
         pastKeys: page.pastKeys.map((key) => ({
             keyId: b64(key.keyId),
@@ -1516,6 +1524,7 @@ export async function listHistory(
         nextCursor: page.nextCursor,
         whole: page.whole,
         versionChanges: page.versionChanges,
+        ...(page.earlier && { earlier: page.earlier }),
     } satisfies HistoryPage;
 }
 
@@ -1698,6 +1707,7 @@ export async function discardHistory(
     nodeId: string,
     whileCurrent: string,
     versionChanges: number,
+    versions?: number,
 ) {
     await requireAccess(userId, workspaceId, nodeId, 'editor');
     const result = await driveRepository.discardHistory({
@@ -1706,6 +1716,7 @@ export async function discardHistory(
         writer: userId,
         whileCurrent,
         versionChanges,
+        versions,
     });
     switch (result.status) {
         case 'moved':
@@ -2066,6 +2077,17 @@ export async function versionTime(userId: string, workspaceId: string): Promise<
 
 const notYoursToChoose = () =>
     forbidden('Only a family manager can choose how long versions are kept.');
+/* What choosing `keep` there would delete, for whoever is about to. Null where that can't be said in time. */
+export async function shorterVersionTime(
+    userId: string,
+    workspaceId: string,
+    keep: VersionTime,
+): Promise<ShorterTimeView> {
+    await requireHolder(userId, workspaceId, notYoursToChoose);
+    await limited(`version-time:${userId}`, 30, 60_000);
+    const goes = await versionTimeRepository.goneByShorter(workspaceId, keep);
+    return { goes: goes && { versions: goes.versions, bytes: goes.bytes.toString() } };
+}
 export async function chooseVersionTime(userId: string, workspaceId: string, keep: VersionTime) {
     await requireHolder(userId, workspaceId, notYoursToChoose);
     switch (await versionTimeRepository.chooseVersionTime(workspaceId, userId, keep)) {

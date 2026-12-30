@@ -373,6 +373,8 @@ export const historyResponse = t.Object({
             mayDelete: t.Boolean(),
             keyId: t.Nullable(t.String()),
             keyEpoch: t.Nullable(t.Integer()),
+            restoredFromAt: t.Optional(t.Nullable(t.String())),
+            stays: t.Optional(t.Nullable(t.Object({ until: t.String(), atLeast: t.Boolean() }))),
         }),
     ),
     pastKeys: t.Array(
@@ -389,6 +391,7 @@ export const historyResponse = t.Object({
     nextCursor: t.Nullable(t.String()),
     whole: t.Boolean(),
     versionChanges: t.Nullable(t.Integer()),
+    earlier: t.Optional(t.Object({ versions: t.Integer(), mayDelete: t.Boolean() })),
 });
 
 /* GET /drive/nodes/:id/shares. */
@@ -1400,6 +1403,11 @@ export const versionTimeResponse = t.Object({
     changesAt: t.Nullable(t.String()),
     goesAt: t.Nullable(t.String()),
     mayChoose: t.Boolean(),
+});
+
+/* GET /drive/workspaces/:id/version-time/shorter: what choosing a shorter time deletes, null where nobody can say. */
+export const shorterTimeResponse = t.Object({
+    goes: t.Nullable(t.Object({ versions: t.Integer(), bytes: t.String() })),
 });
 
 /*

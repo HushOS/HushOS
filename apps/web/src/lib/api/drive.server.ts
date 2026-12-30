@@ -889,6 +889,8 @@ export const driveApi = new Elysia()
                     body: t.Object({
                         workspaceId: uuidSchema,
                         versionChanges: t.Integer({ minimum: 0 }),
+                        // How many the person was asked about: 409 too where there are fewer by now.
+                        versions: t.Optional(t.Integer({ minimum: 0 })),
                     }),
                     response: { 200: historyDiscardedResponse },
                 },
@@ -899,6 +901,7 @@ export const driveApi = new Elysia()
                         params.id,
                         params.currentId,
                         body.versionChanges,
+                        body.versions,
                     ),
             )
             /*

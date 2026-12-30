@@ -403,11 +403,11 @@ export async function startCheckout(
  */
 export async function discountFor(userId: string, productId?: string) {
     const affiliate = await growthRepository.findAffiliateForCustomer(userId);
-    if (affiliate?.live && affiliate.providerDiscountId) return affiliate.providerDiscountId;
+    if (affiliate?.live && offeredDiscount(affiliate)) return offeredDiscount(affiliate);
     const code = await growthRepository.pendingReferralCode(userId);
     if (!code) return null;
     const resolved = await growthRepository.resolveCode(code);
-    if (resolved?.kind === 'affiliate') return resolved.affiliate.providerDiscountId ?? null;
+    if (resolved?.kind === 'affiliate') return offeredDiscount(resolved.affiliate);
     if (resolved?.kind === 'user') return null;
     // A paused creator's code is not the provider's to honour either.
     if (await growthRepository.findAffiliateByHandle(code)) return null;
@@ -417,6 +417,15 @@ export async function discountFor(userId: string, productId?: string) {
     if (offer && !coversProduct(offer.productIds, productId)) return null;
     return offer?.id ?? null;
 }
+
+/*
+ * An affiliate's discount, where Polar takes it: a checkout that carries one Polar has ended is
+ * refused whole, and a page would promise what checkout doesn't give. Null too while it isn't known.
+ */
+export const offeredDiscount = (affiliate: {
+    providerDiscountId: string | null;
+    providerDiscountWorks: boolean | null;
+}) => (affiliate.providerDiscountWorks ? affiliate.providerDiscountId : null);
 
 /* Whether an offer limited to `productIds` (none is every product) is for this one; without one picked, it is. */
 export const coversProduct = (productIds: string[], productId?: string) =>
@@ -503,7 +512,10 @@ export async function askProviderDiscount(
         match &&
         (!match.starts_at || Date.parse(match.starts_at) <= now) &&
         (!match.ends_at || Date.parse(match.ends_at) > now) &&
-        (match.max_redemptions === null || match.redemptions_count < match.max_redemptions);
+        (match.max_redemptions === null || match.redemptions_count < match.max_redemptions) &&
+        // An affiliate's own is only ever offered through them. Found here under a code they had
+        // before, as a deleted account's is until Polar has the neutral one.
+        !(await growthRepository.findAffiliateByDiscount(match.id));
     const value: ProviderDiscount | null = live
         ? {
               id: match.id,
@@ -612,6 +624,53 @@ export async function updateProviderDiscount(
                 { cause: error },
             );
         throw unavailable(error);
+    }
+}
+
+/* How far ahead a discount is ended: Polar needn't take a moment that has passed when it reads it. */
+const DISCOUNT_ENDS_IN_MS = 60_000;
+
+/*
+ * Lets an affiliate's code be redeemed at the provider, or not any more: by the discount's end date,
+ * which can change at any time and leaves the discount, and its id, where they are. `renamed` takes
+ * the place of a name and code that say whose it was. Answers what Polar's own answer says, `gone`
+ * where it has no such discount; throws what Polar threw.
+ */
+export async function setProviderDiscountWorks(
+    id: string,
+    works: boolean,
+    renamed?: { name: string; code: string },
+): Promise<boolean | 'gone'> {
+    const end = works ? null : new Date(Date.now() + DISCOUNT_ENDS_IN_MS);
+    try {
+        const discount = await polar().discounts.update(id, {
+            ends_at: end?.toISOString() ?? null,
+            ...renamed,
+        });
+        if (renamed && discount.code !== renamed.code)
+            throw new Error('Polar kept the code of a discount it was asked to rename.');
+        // Any end date left on it means it doesn't work again; one later than asked for, or none,
+        // that it hasn't ended.
+        if (!end) return !discount.ends_at;
+        return !discount.ends_at || !(Date.parse(discount.ends_at) <= end.getTime());
+    } catch (error) {
+        if (statusOf(error) === 404) return 'gone';
+        throw error;
+    } finally {
+        discountCache.clear();
+    }
+}
+
+/*
+ * Whether nobody ever used a discount, by the provider's own count. False too where it doesn't say:
+ * no such discount, no answer, or billing switched off since.
+ */
+export async function providerDiscountUnused(id: string) {
+    if (!billingEnabled()) return false;
+    try {
+        return (await polar().discounts.get(id)).redemptions_count === 0;
+    } catch {
+        return false;
     }
 }
 

@@ -5,6 +5,7 @@ import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { migrate } from 'drizzle-orm/pg-core';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, test } from 'vitest';
+import { affiliatesStats, type Executor } from './growth';
 
 /*
  * The affiliates and earnings of before anyone could have others below them, taken through the
@@ -103,6 +104,16 @@ test('everyone there is at the top of a tree of their own, with what they earned
         { ...before, order_id: 'order_1', commission_amount: 250 },
         { ...before, order_id: 'order_2', commission_amount: 100 },
     ]);
+    // Which is also what they are paid out by: ready 30 days after it, not a moment before.
+    await migrate(all, scratch, { migrationsFolder });
+    const stats = async (at: string) =>
+        (await affiliatesStats([nia], new Date(at), scratch as unknown as Executor))(nia).earnings;
+    expect(await stats('2026-12-31T09:59:59.999Z')).toEqual({
+        usd: { waiting: 350, nextReadyAt: new Date('2026-12-31T10:00:00Z'), ready: 0, paid: 0 },
+    });
+    expect(await stats('2026-12-31T10:00:00Z')).toEqual({
+        usd: { waiting: 0, nextReadyAt: null, ready: 350, paid: 0 },
+    });
     // Still one seller an order.
     await expect(earned(ben, 'order_1', 5)).rejects.toThrow('affiliate_earnings_order_key');
 }, 120_000);

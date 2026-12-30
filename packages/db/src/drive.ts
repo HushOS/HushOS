@@ -95,6 +95,7 @@ import { settlingPool, storageFigures, type StorageFigures } from './pool';
 import { versionsEnv } from '@hushos/env/versions';
 import { admit, noRoomToRestore, withRoom } from './version-space';
 import { driftOf } from './counted';
+import { staysOf } from './version-stays';
 import { openShareCursor, sealShareCursor } from './share-cursor';
 import {
     metadataSigned as metadataSignedStatement,
@@ -5129,6 +5130,13 @@ export async function listVersions(workspaceId: string, nodeId: string, asking?:
 export const seesEarlier = (access: Access | null, pastKeys: boolean) =>
     !pastKeys || (access !== null && atLeast(access.role, 'editor'));
 
+/* The earlier versions (v) of a file that discardHistory deletes. */
+const earlierThan = (nodeId: string) => sql`(
+    v.node_id = ${nodeId} and ${isEarlier(sql`v`)}
+    and not exists (select 1 from drive_nodes n where n.id = v.node_id and n.current_version_id = v.id))`;
+const earlierOf = (nodeId: string, which: SQL = sql`true`) =>
+    sql<number>`(select count(*)::int from file_versions v where ${earlierThan(nodeId)} and ${which})`;
+
 /* How many versions a page of a file's history has. */
 export const HISTORY_PAGE = 50;
 /*
@@ -5162,6 +5170,9 @@ export async function listHistory(input: {
         if (!holder && !access) return null;
         const writes = holder || (access !== null && atLeast(access.role, 'editor'));
         const whole = holder || seesEarlier(access, pastKeys);
+        const keeps = whole && versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED;
+        // Whom a manager has paused deletes nothing (requireStillWriter), a manager neither.
+        const paused = writes && (await isHeld(tx, userId, workspaceId));
         // Where the page before this one ended, looked up once: the row of a version that was deleted goes at last
         // too (removeEmptied), and a page after it would be an empty one, which reads as the end of the list.
         const ended = after
@@ -5179,8 +5190,13 @@ export async function listHistory(input: {
                 writtenBy: fileVersions.writtenBy,
                 keyId: fileVersions.keyId,
                 keyEpoch: fileVersions.keyEpoch,
-                // In the versions' own statement: a save right after it isn't in either.
+                restoredFromAt: fileVersions.restoredFromAt,
+                // In the versions' own statement: a save right after it isn't in any of these.
                 versionChanges: driveNodes.versionChanges,
+                earlier: keeps ? earlierOf(nodeId) : sql<number>`0`,
+                others: keeps
+                    ? earlierOf(nodeId, sql`v.written_by is distinct from ${userId}::uuid`)
+                    : sql<number>`0`,
             })
             .from(fileVersions)
             .innerJoin(driveNodes, eq(driveNodes.id, fileVersions.nodeId))
@@ -5217,6 +5233,10 @@ export async function listHistory(input: {
             .select({ currentVersionId: driveNodes.currentVersionId })
             .from(driveNodes)
             .where(eq(driveNodes.id, nodeId));
+        const stays =
+            keeps && page.some((row) => row.supersededAt)
+                ? await staysOf(tx, workspaceId, nodeId)
+                : null;
         return {
             currentVersionId: node?.currentVersionId ?? null,
             versions: page.map((row) => ({
@@ -5225,7 +5245,14 @@ export async function listHistory(input: {
                 createdAt: row.createdAt,
                 keyId: row.keyId,
                 keyEpoch: row.keyEpoch,
-                mayDelete: holder || (writes && row.writtenBy === userId),
+                mayDelete: !paused && (holder || (writes && row.writtenBy === userId)),
+                /* Only where this server keeps them, and for somebody who is told of them. */
+                kept: keeps
+                    ? {
+                          restoredFromAt: row.restoredFromAt,
+                          stays: stays?.get(row.version.id as string) ?? null,
+                      }
+                    : null,
             })),
             pastKeys: await pastKeysOf(
                 tx,
@@ -5238,6 +5265,14 @@ export async function listHistory(input: {
             whole,
             /* For discardHistory, which deletes those of the other pages too. */
             versionChanges: whole ? (rows[0]?.versionChanges ?? null) : null,
+            /* All of its earlier versions, and whether that deletes them for this person. */
+            earlier:
+                keeps && rows[0]
+                    ? {
+                          versions: rows[0].earlier,
+                          mayDelete: !paused && (holder || (writes && rows[0].others === 0)),
+                      }
+                    : null,
         };
     });
 }
@@ -5385,7 +5420,8 @@ export async function discardVersion(
  * Every earlier version of a file at once, only while `whileCurrent` is its present one and nothing was saved or
  * restored since listHistory gave `versionChanges`: a restore may have made the one the person asking looked at the
  * present one again, over one they haven't seen.
- * All of them or none, by the rule of each (discardVersion): `not-theirs` where one of them isn't.
+ * All of them or none, by the rule of each (discardVersion): `not-theirs` where one of them isn't. `versions`, how
+ * many somebody was asked about, holds it to that number: the worker may have cleared some of them since.
  */
 export async function discardHistory(input: {
     workspaceId: string;
@@ -5393,8 +5429,9 @@ export async function discardHistory(input: {
     writer: string;
     whileCurrent: string;
     versionChanges: number;
+    versions?: number;
 }) {
-    const { workspaceId, nodeId, writer, whileCurrent, versionChanges } = input;
+    const { workspaceId, nodeId, writer, whileCurrent, versionChanges, versions } = input;
     return db.transaction(async (tx) => {
         await lockWorkspace(tx, workspaceId, writer);
         const chain = await walk(tx, nodeId);
@@ -5414,6 +5451,12 @@ export async function discardHistory(input: {
         const currentVersionId = node?.currentVersionId ?? null;
         if (currentVersionId !== whileCurrent || node?.versionChanges !== versionChanges)
             return { status: 'moved' as const, currentVersionId };
+        if (versions !== undefined) {
+            const { rows } = await tx.execute<{ count: number }>(
+                sql`select ${earlierOf(nodeId)} as count`,
+            );
+            if (rows[0]!.count !== versions) return { status: 'moved' as const, currentVersionId };
+        }
         const earlier = and(
             isNotNull(fileVersions.supersededAt),
             ne(fileVersions.id, currentVersionId),
