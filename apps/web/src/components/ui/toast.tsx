@@ -99,11 +99,14 @@ function ToastDescription({ className, ...props }: ToastPrimitive.Description.Pr
 }
 
 /* The toast's one way back, such as Undo: words in the notice's accent colour. */
-function ToastActionButton(props: React.ComponentProps<'button'>) {
+function ToastActionButton({ className, ...props }: React.ComponentProps<'button'>) {
     return (
         <button
             type="button"
-            className="cursor-pointer rounded-md px-2 py-1 text-sm font-semibold text-snackbar-action outline-none hover:bg-on-snackbar/10 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-snackbar-action"
+            className={cn(
+                'cursor-pointer rounded-md px-2 py-1 text-sm font-semibold text-snackbar-action outline-none hover:bg-on-snackbar/10 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-snackbar-action',
+                className,
+            )}
             {...props}
         />
     );
