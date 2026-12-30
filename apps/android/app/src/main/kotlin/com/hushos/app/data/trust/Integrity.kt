@@ -529,10 +529,13 @@ fun metadataSignature(seed: ByteArray, statement: MetadataStatement, envelope: B
     else -> metadataResealSign(seed, prior, statement, envelope)
 }
 
-/* The same for a content-key envelope. */
+/*
+ * The same for a content-key envelope. A version 1 signature says nothing of a file in content suite 4, so its record is
+ * `Unchecked` however often it is looked at: the core signs that one as re-sealed, or no key change would get past it.
+ */
 fun versionSignature(seed: ByteArray, statement: VersionStatement, envelope: ByteArray, prior: Integrity?): ByteArray = when (prior) {
     null -> versionSign(seed, statement, envelope)
-    Integrity.UNCHECKED -> throw TrustUnavailable()
+    Integrity.UNCHECKED if statement.contentSuite != 4u -> throw TrustUnavailable()
     else -> versionResealSign(seed, prior, statement, envelope)
 }
 
