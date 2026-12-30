@@ -557,14 +557,20 @@ fun Vault.forgetFamilyCopies(ids: Collection<String>) {
 }
 
 /*
- * What other apps wrote to the files of a family that ended and that was never sent, deleted: only FamilySync.end asks. The
- * folders are let go of in the same hold of the copies lock, so no edit is made in them after. False when something stayed,
- * or the session is over.
+ * What other apps wrote to the files of a family that ended and that was never sent, deleted: only FamilySync.end asks. First
+ * `found` hears every folder it is in: `ids`, and those only an edit's own target still names, which goes with the edit. The
+ * folders are let go of in the same hold of the copies lock, so no edit is made in them, or closed, in between. False when
+ * something stayed or couldn't be looked at, or the session is over.
  */
-internal fun Vault.endFamilyEdits(groupId: String, ids: Collection<String>): Boolean = synchronized(familyCopiesLock) {
+internal fun Vault.endFamilyEdits(groupId: String, ids: Collection<String>, found: (folders: List<String>, all: Boolean) -> Unit): Boolean = synchronized(familyCopiesLock) {
     if (closed) return false
-    forgetFamilyCopies(ids)
-    FamilyCopies.deleteEdits(context.filesDir, ids, groupId)
+    var all = true
+    val named = FamilyCopies.unsent(context.filesDir) { all = false }.filter { it.family.equals(groupId, ignoreCase = true) }.map { it.workspaceId }
+        .filter { !it.equals(ownWorkspaceId, ignoreCase = true) }
+    val folders = (ids + named).distinctBy { it.lowercase() }
+    found(folders, all)
+    forgetFamilyCopies(folders)
+    FamilyCopies.deleteEdits(context.filesDir, folders) && all
 }
 
 /*

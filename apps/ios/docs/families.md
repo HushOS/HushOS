@@ -98,7 +98,8 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
 - BackgroundTransfers only applies the step (`apply`) and runs URLSession. Keep new recovery logic in the kit, where `FamilyQueueTests` can reach it.
 - `seal` runs off the pump: `FamilySync.ensureOpen`, the folder listed in its own workspace, then `Vault.sealUpload(waiting:)`.
 - Two seal at a time.
-- A list that leaves the family out ends no upload: `FamilySync.listedNow` asks for that family alone, and only the server's not-member is `notInFamily`, which removes the file. Still served, or no answer, waits; any other refusal fails the row, whose Retry has the file. The share sheet's `SaveTargets.open` goes by the same.
+- A list that leaves the family out ends no upload: `FamilySync.listedNow` asks for that family alone, and only the server's not-member is `notInFamily`, which removes the file. Still served, or no answer, waits; any other refusal fails the row, whose Retry has the file. The share sheet's `SaveTargets.open` goes by the same. The question and what follows from it are one turn of the family's, so an answer from before a check accepted it ends nothing after.
+- An upload that got no answer is left out of the pump for half a minute (`RetryPauses`); the others go on, and coming back to the app or a Retry ends the wait.
 
 ### Key-change wait
 
@@ -126,7 +127,7 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
 - Callers of the foreground `Vault.upload` treat `UploadLanded` as done.
 - An API 403 with `code: held` is `DriveAPIError.held` (a group manager's pause: nothing ended); any other 403 with a `code` is `DriveAPIError.forbidden`. Both final, never retried. The save path's clean-up keeps its row on held (`SaveItemFate.held`, `AbortFate.held`), never taken for lost access. Only the store's 403 (an expired part address) is retried.
 - Part tasks are described `<record>|<piece>|<server upload id>`. A callback naming another upload than the record's is dropped.
-- A sync that wipes a family calls `BackgroundTransfers.endFamily`, which fails its queued uploads, removes their plaintext (that of failed ones kept for a Retry too), and takes its queued keeps off the list.
+- A sync that wipes a family calls `BackgroundTransfers.endFamily`, which fails its queued uploads, removes their plaintext (that of failed ones kept for a Retry too), and takes its queued keeps off the list. The app's reconciling asks about the queue's families too (`StillHere.asks`), since the share sheet may have found the end first.
 
 ## Kept files of a family
 

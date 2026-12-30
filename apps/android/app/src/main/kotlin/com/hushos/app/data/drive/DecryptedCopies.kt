@@ -151,18 +151,22 @@ object FamilyCopies {
         for (id in workspaceIds) folder(cache, id)?.deleteRecursively()
     }
 
-    /*
-     * The unsent edits of a family that ended: those in its folders, and those whose target names the family (a folder nothing
-     * on this phone lists any more). Whether all of them went.
-     */
-    fun deleteEdits(files: File, workspaceIds: Collection<String>, groupId: String): Boolean {
-        val named = File(files, "${WriteBacks.EDITS}/family").listFiles().orEmpty().filter { workspace ->
-            workspace.walkTopDown().any { file ->
-                file.isFile && file.name.endsWith(".json") &&
-                    runCatching { WriteBacks.decodeTarget(file.readText())?.family }.getOrNull().equals(groupId, ignoreCase = true)
+    /* A folder with an unsent edit, by the target beside it: the family it is in, and the account that made it. */
+    data class Unsent(val workspaceId: String, val family: String, val account: String?)
+
+    /* Every one of them. `missed` is called for each folder or target the phone wouldn't read, which may be another. */
+    fun unsent(files: File, missed: () -> Unit = {}): Set<Unsent> {
+        val top = File(files, "${WriteBacks.EDITS}/family")
+        return top.walkTopDown().onFail { _, _ -> missed() }.filter { it.isFile && it.name.endsWith(".json") }.mapNotNullTo(HashSet()) { target ->
+            val text = try { target.readText() } catch (_: java.io.IOException) {
+                // Sent or dismissed meanwhile, it is nothing missed.
+                if (!java.nio.file.Files.notExists(target.toPath())) missed()
+                return@mapNotNullTo null
             }
+            WriteBacks.decodeTarget(text)?.family?.let { Unsent(target.relativeTo(top).path.substringBefore('/').lowercase(), it, WriteBacks.accountOf(text)) }
         }
-        return (workspaceIds.mapNotNull { edits(files, it) } + named).distinct().map { it.deleteRecursively() }.all { it }
     }
 
+    /* The unsent edits in these folders of a family that ended. Whether all of them went. */
+    fun deleteEdits(files: File, workspaceIds: Collection<String>): Boolean = workspaceIds.mapNotNull { edits(files, it) }.map { it.deleteRecursively() }.all { it }
 }

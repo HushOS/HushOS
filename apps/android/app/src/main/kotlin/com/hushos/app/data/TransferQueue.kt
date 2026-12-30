@@ -32,6 +32,7 @@ import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.drive.pullForWrite
 import com.hushos.app.data.drive.requireAtHead
 import com.hushos.app.data.families.FamilyFailure
+import com.hushos.app.data.families.FamilyRecords
 import com.hushos.app.data.families.FamilySessions
 import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.families.FamilyWords
@@ -779,7 +780,10 @@ object TransferQueue {
                     val session = Shared.session(context) ?: return Retry.GONE
                     val state = FamilySessions.of(session)
                     // The app being locked meanwhile ends nothing: the session goes on in the state that came after.
-                    fun over() = (if (state.locked) FamilySessions.of(session) else state).closed || !edit.isFile
+                    // One a family's end couldn't delete yet goes nowhere: it is there for the end to finish.
+                    val families = FamilyRecords.of(context)
+                    fun over() = (if (state.locked) FamilySessions.of(session) else state).closed || !edit.isFile ||
+                        target.family?.let { families.ending(session.userId, it.lowercase()) } == true
                     val saved = if (synchronized(FamilyCopies.LOCK) { over() }) null
                         else stage { publish -> synchronized(FamilyCopies.LOCK) { if (over()) null else publish() } }
                     if (saved == null && !superseded && !edit.isFile) {

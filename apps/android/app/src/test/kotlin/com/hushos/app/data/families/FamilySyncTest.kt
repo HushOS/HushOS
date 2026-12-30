@@ -541,6 +541,29 @@ class FamilySyncTest {
         }
     }
 
+    /*
+     * The family's record can't be opened and goes, HushOS starts again, and then the family ends. Fails unless the end finds what is
+     * unsaved in its folders, which knows only its folder.
+     */
+    @Test
+    fun whatIsUnsavedIsFoundThoughTheRecordWentFirst() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val phone = family.phone()
+        accepted(phone)
+        keep(phone)
+        phone.sync.dropRecord(family.groupId)
+        phone.vault.close()
+        startAgain()
+        family.listed = false
+        val next = family.phone(phone.folder)
+        assertEquals(emptyList<FamilySync.Revised>(), next.sync.listReconciling().second)
+        assertTrue(held(next))
+        family.notMember = true
+        assertEquals(listOf(FamilyState.Wiped), next.sync.listReconciling().second.map { it.state })
+        assertFalse(held(next))
+        assertEquals(emptyList<String>(), next.sync.unsettled(emptyList()))
+    }
+
     /* Somebody signs out once an end is finished and before the screens are told. Fails if whoever signs in next is told of it. */
     @Test
     fun anEndIsToldToItsOwnSessionOnly() {

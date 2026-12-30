@@ -689,14 +689,21 @@ class ProviderFamilies internal constructor(
         // Its order among the file's saves (never fails), then the edit marked as that save by one rename (no room needed):
         // from here it goes only once kept, dismissed, or let go of with its family or account. Both only while the account
         // it was opened in is still here (under the wipe's lock): after a sign-out nothing of it is written.
-        // The account left meanwhile: the edit goes (deleting writes nothing of it back).
-        val (number, closed) = WriteBacks.reserveAndClose(vault.context, slotOf(doc), edit, vault.ledgerGeneration) ?: run { WriteBacks.discardEdit(edit); return false }
+        // The account left meanwhile: the edit goes (deleting writes nothing of it back). Under the copies lock, as the family's
+        // end deletes them: it finds the edit before its rename or after, never between.
+        val (number, closed) = synchronized(FamilyCopies.LOCK) {
+            if (!edit.exists()) return false
+            WriteBacks.reserveAndClose(vault.context, slotOf(doc), edit, vault.ledgerGeneration) ?: run { WriteBacks.discardEdit(edit); return false }
+        }
         // Kept while its edit is there and the session lasts, whether or not the folder was let go of since the open: only
         // the family's end deletes an edit, under the copies lock. The copy into the slot is made outside that lock (a
         // sign-out's close on the main thread waits for it, never for a whole file's copy), and only published under it,
         // looked at again first.
         // The app being locked meanwhile lets go of nothing: the save is kept as ever, and sent at the unlock.
-        fun over() = vault.closed && !vault.locked || !closed.isFile
+        // One the end couldn't delete yet goes nowhere: it is there for the end to finish.
+        val records = com.hushos.app.data.families.FamilyRecords.of(vault.context)
+        fun ending() = records.ending(vault.api.session.userId, doc.groupId.lowercase())
+        fun over() = vault.closed && !vault.locked || !closed.isFile || ending()
         // A session that ended without its account leaving the phone keeps the closed edit, for that account's next sign-in
         // (reconcileEdits), as it keeps one of its own drive.
         if (synchronized(FamilyCopies.LOCK) { over() }) return false
@@ -706,7 +713,7 @@ class ProviderFamilies internal constructor(
             }.also { if (it == null && com.hushos.app.data.transfers.Reservations.generation != vault.ledgerGeneration) WriteBacks.discardEdit(closed) }
         } catch (failure: Exception) {
             // Its family ended while it was copied.
-            if (!closed.isFile) return false
+            if (!closed.isFile || ending()) return false
             // Not kept (a full disk, say): the closed edit stays, with a row to retry it when one can be written (else the
             // next reconcile makes it); the family's end deletes it.
             TransferQueue.stagingFailed(vault.context, target, closed, failure, vault.ledgerGeneration, number)

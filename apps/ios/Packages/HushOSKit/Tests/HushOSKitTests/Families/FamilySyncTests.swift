@@ -1186,6 +1186,88 @@ extension OnFakeDrive {
         }
 
         /*
+         * An upload asks about a family the list leaves out, and before the server's no reaches the phone the family is checked again and
+         * lets them in. Fails unless that no is over and done with before the check: what the check brings stays.
+         */
+        @Test func anAnswerFromBeforeTheyWereLetInAgainEndsNothing() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            server.listed = false
+            server.notMember = true
+            server.lock.withLock { server.holdsReply = { $0.url?.path.hasSuffix("/rosters") == true } }
+            let asked = Task { try await phone.sync.ensureOpen(family.groupId) }
+            #expect(await server.arrived())
+            server.listed = true
+            server.notMember = false
+            let checked = Tally()
+            let back = Task {
+                guard case .accepted = await phone.sync.sync(family.summary) else { return }
+                _ = try? await self.keep(family, phone, ref)
+                checked.add("in")
+            }
+            // Long enough for a check that waits for nobody.
+            for _ in 0..<200 where checked.names.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            server.heldRelease.signal()
+            await #expect(throws: FamilyFailure.self) { try await asked.value }
+            await back.value
+            #expect(checked.names == ["in"])
+            #expect(phone.records.read(userId: family.member.userId, groupId: family.groupId) != nil)
+            #expect(await held(phone, ref) == 2)
+        }
+
+        /*
+         * The share sheet finds the end of a family first, and the app's queue still has a failed upload into it. Fails unless the app,
+         * started later, asks about it too, and goes by the answer.
+         */
+        @Test func aFamilyOnlyTheQueueKnowsIsAskedAbout() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let sheet = try await family.phone(server)
+            guard case .accepted = await sheet.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            sheet.done()
+            let again = try await family.phone(server, records: sheet.records, guards: sheet.guards)
+            server.listed = false
+            server.notMember = true
+            await #expect(throws: FamilyFailure.self) { try await again.sync.ensureOpen(family.groupId) }
+            #expect(again.records.known(userId: family.member.userId).isEmpty)
+            again.done()
+
+            let app = try await family.phone(server, records: sheet.records, guards: sheet.guards, queued: { [family.groupId.uppercased()] })
+            defer { app.done() }
+            server.notMember = false
+            #expect(try await app.sync.listReconciling().removed.isEmpty)
+            #expect(await app.sync.unsettled([]) == [family.groupId])
+            server.notMember = true
+            #expect(try await app.sync.listReconciling().removed == [family.groupId])
+        }
+
+        /*
+         * The family's record can't be opened and goes, HushOS starts again, and then the family ends. Fails unless the end finds what
+         * is unsaved in its folders, which knows only its folder.
+         */
+        @Test func whatIsUnsavedIsFoundThoughTheRecordWentFirst() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            try await keep(family, phone, ref)
+            try await phone.sync.dropUnreadableRecord(family.groupId)
+            let next = try await family.phone(server, records: phone.records, guards: phone.guards)
+            defer { next.done() }
+            server.listed = false
+            #expect(try await next.sync.listReconciling().removed.isEmpty)
+            #expect(await held(next, ref) == 2)
+            server.notMember = true
+            #expect(try await next.sync.listReconciling().removed == [family.groupId])
+            #expect(await held(next, ref) == 0)
+            #expect(await next.sync.unsettled([]).isEmpty)
+        }
+
+        /*
          * Route 25 names one of this account's own folders as the family area's top folder: refused
          * as the family's Couldn't check, never opened through the personal key path, and nothing
          * personal becomes a family folder. Fails if the root is opened by its own workspace's path.
@@ -1943,7 +2025,7 @@ struct FamilyFixture {
     /* `account`: the session epoch its vault and sync are kept to (a test's own, so ending it touches no other test). */
     /* `renewed`: the account's keys as it replaced them on another device, which this phone unlocked with. */
     func phone(_ server: FamilyServer, renewed: FamilyPerson? = nil, records: FamilyRecords? = nil, guards: FamilyGuardStore? = nil, account: CopyEpoch = CopyEpoch(),
-               filesDomains: FamilyFilesDomains = TestFamilyDomains.throwaway()) async throws -> Phone {
+               filesDomains: FamilyFilesDomains = TestFamilyDomains.throwaway(), queued: @escaping @Sendable () async -> Set<String> = { [] }) async throws -> Phone {
         let session = SharedKeychain.Session(origin: FamilyServer.origin, token: "t", userId: member.userId)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FamilyServerProtocol.self]
@@ -1969,7 +2051,7 @@ struct FamilyFixture {
         let temporary = guards.folder.deletingLastPathComponent().appendingPathComponent(guards.folder.lastPathComponent + "-tmp", isDirectory: true)
         // The editors' unsaved changes too, never the app group's.
         let drafts = DraftStore(folder: guards.folder.deletingLastPathComponent().appendingPathComponent(guards.folder.lastPathComponent + "-drafts", isDirectory: true))
-        return Phone(vault: vault, sync: FamilySync(vault: vault, api: GroupsAPI(drive: api), records: store, temporary: temporary, drafts: drafts, filesDomains: filesDomains),
+        return Phone(vault: vault, sync: FamilySync(vault: vault, api: GroupsAPI(drive: api), records: store, temporary: temporary, drafts: drafts, filesDomains: filesDomains, queued: queued),
                      records: store, guards: guards, held: held, temporary: temporary, drafts: drafts)
     }
 

@@ -363,12 +363,16 @@ public actor FamilySync: FamilyJudge {
     public nonisolated let standing = FamilyStanding()
     /* Folders route 25 left out of each family's listing in the check now running: what was kept from them goes only if it ends accepted. */
     private var unlisted: [String: Set<String>] = [:]
+    /* The families the app's queue holds something of (`StillHere`). */
+    let queued: @Sendable () async -> Set<String>
     /* Families a leave from this phone is being sent for. */
     var leavingNow: Set<String> = []
 
     public init(vault: Vault, api: GroupsAPI? = nil, records: FamilyRecords = .shared, now: @escaping @Sendable () -> Date = { Date() },
-                temporary: URL = Unbacked.familyCopies, drafts: DraftStore = .shared, filesDomains: FamilyFilesDomains? = nil) {
+                temporary: URL = Unbacked.familyCopies, drafts: DraftStore = .shared, filesDomains: FamilyFilesDomains? = nil,
+                queued: @escaping @Sendable () async -> Set<String> = { await StillHere.queued() }) {
         self.vault = vault
+        self.queued = queued
         self.drafts = drafts
         // Whoever finds a family let go of (this process's sync, its reconcile, a leave), its Files location goes with it.
         let owner = AccountOwner(vault.session)
@@ -549,9 +553,16 @@ public actor FamilySync: FamilyJudge {
         do {
             let listed = try await list()
             if let found = listed.first(where: { $0.id.lowercased() == groupId.lowercased() }) { return found }
-            guard try await notMember(groupId) else { throw DriveAPIError.transport(FamilyWords.noAnswer) }
-            if unlisted(listed).contains(groupId.lowercased()) { _ = await removedNow(groupId) }
-            throw FamilyFailure.notInFamily
+            // Asked and acted on in one turn: an answer from before a check or a join accepted the family never ends it after.
+            let ended = try await exclusive(groupId) { () async throws -> Bool in
+                guard try await self.notMember(groupId) else { return false }
+                if await self.unlisted(listed).contains(groupId.lowercased()) {
+                    _ = await self.removedInTurn(groupId)
+                    await self.settle(groupId)
+                }
+                return true
+            }
+            throw ended ? FamilyFailure.notInFamily : DriveAPIError.transport(FamilyWords.noAnswer) as any Error
         } catch where Self.transient(error) {
             throw DriveAPI.noAnswer(error)
         }
@@ -583,7 +594,7 @@ public actor FamilySync: FamilyJudge {
         settledUnlisted.subtract(listed.map { $0.id.lowercased() })
         var wiped: [String] = []
         var failed: [String: String] = [:]
-        for groupId in unlisted(listed).sorted() {
+        for groupId in await unlisted(listed).sorted() {
             switch await checkUnlisted(groupId) {
             case .kept: break
             case .wiped:
@@ -596,7 +607,7 @@ public actor FamilySync: FamilyJudge {
         }
         // Still in a family, or one whose removal isn't settled yet: the background check keeps going. Only the background
         // pass, still in its session, lets it go (backgroundPass).
-        if listed.contains(where: { $0.state == "active" }) || !unsettled(listed).isEmpty || !failed.isEmpty { wantWork(true) }
+        if listed.contains(where: { $0.state == "active" }) || !failed.isEmpty { wantWork(true) } else if await !unsettled(listed).isEmpty { wantWork(true) }
         return (wiped, failed)
     }
 
@@ -604,11 +615,9 @@ public actor FamilySync: FamilyJudge {
      * The families this phone knows that `listed` doesn't name, but for those the server said this account isn't in. Any left
      * once they were asked about (`listReconciling`) may still hold what is looked for.
      */
-    public func unlisted(_ listed: [GroupSummary]) -> Set<String> {
-        var held = Set(records.groups(userId: userId))
-        held.formUnion(groupsOf.values.map { $0.lowercased() })
-        // One whose record went but not what was kept from it: asked about too, so no copy outlives the family here.
-        held.formUnion(Offline.keptFamilies())
+    public func unlisted(_ listed: [GroupSummary]) async -> Set<String> {
+        // Every family something may still be here of, its record gone or not: nothing of it outlives the family.
+        let held = await stillHere().union(groupsOf.values.map { $0.lowercased() })
         return held.filter(FamilyRecords.valid).subtracting(settledUnlisted).subtracting(listed.map { $0.id.lowercased() })
     }
 
@@ -620,6 +629,8 @@ public actor FamilySync: FamilyJudge {
     }
 
     private func askUnlisted(_ groupId: String) async -> Unlisted {
+        // It ended before, and may be left with a note alone: its end is finished whatever the server says now.
+        try? await finishEnd(groupId)
         let after = Int(records.read(userId: userId, groupId: groupId)?.rosterVersion ?? 0)
         do {
             _ = try await api.rosters(groupId, after: after)
@@ -654,6 +665,9 @@ public actor FamilySync: FamilyJudge {
         families[groupId] = nil
         settledUnlisted.insert(groupId.lowercased())
     }
+
+    /* As above, once nothing of the family's record is left here. */
+    private func settle(_ groupId: String) { if records.read(userId: userId, groupId: groupId) == nil { forgetSession(groupId) } }
 
     /* Route 3 as the last sync read it: who is in the family, named by the server. */
     public func detail(_ groupId: String) -> GroupDetail? { details[groupId] }
@@ -978,9 +992,10 @@ public actor FamilySync: FamilyJudge {
         return TemporaryCopies.forgetFamily(Array(workspaces), in: temporary, session: session)
     }
 
-    /* A device record nothing opens any more: its folders' rows and keys first (the sweep takes their copies), then the record. */
+    /* A device record nothing opens any more: its folders' rows and keys first (the sweep takes their copies), then the record. What is unsaved in them stays, and is found by their note. */
     func dropUnreadableRecord(_ groupId: String) async throws {
         let areas = await knownAreas(groupId)
+        try records.noteAreas(userId: userId, groupId: groupId, areas)
         // Its copies, and any zip of it still open, go now, as every revocation's do: the sweep below
         // only cleans copies.
         forgetCopies(Array(areas))
@@ -1027,12 +1042,13 @@ public actor FamilySync: FamilyJudge {
         // Another session's phone now: what is unsaved, and the editors open, are none of this one's. Its own check finds the end.
         guard session.stands else { return false }
         await step?("end")
-        // With what an earlier one left.
-        let workspaces = Set(workspaces + ((try? records.end(userId: userId, groupId: groupId)) ?? [])).sorted()
+        // With what an earlier one left, and the folders of a record that went before.
+        let noted = try? records.areas(userId: userId, groupId: groupId)
+        let workspaces = Set(workspaces + ((try? records.end(userId: userId, groupId: groupId)) ?? []) + (noted ?? [])).sorted()
         if !workspaces.isEmpty { records.noteEnd(userId: userId, groupId: groupId, workspaces) }
         await step?("drafts")
         // Still noted, the next check would take what is unsaved by then.
-        let gone = await vault.removeDrafts(in: workspaces, store: drafts) && records.endFinished(userId: userId, groupId: groupId)
+        let gone = await vault.removeDrafts(in: workspaces, store: drafts) && noted != nil && records.endFinished(userId: userId, groupId: groupId)
         await step?("told")
         // Locked meanwhile, too: with the note gone, nothing else tells the editor that waits to open again.
         session.whileSignedIn { vault.familyEnds.post(workspaces, of: userId) }

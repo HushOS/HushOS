@@ -420,6 +420,10 @@ object WriteBacks {
         return false
     }
 
+    /* The families whose files have a save pending in their slot. */
+    internal fun familiesOf(context: Context): Set<String> =
+        File(context.filesDir, "queue").list().orEmpty().filter(::isSlot).mapNotNullTo(HashSet()) { pending(context, it)?.target?.family }
+
     /* What is in `dir`: nothing only while there is no such folder. One that can't be read throws. */
     internal fun listedIn(dir: File): List<File> = dir.listFiles()?.toList() ?: if (dir.exists()) throw java.io.IOException("A folder can't be read.") else emptyList()
 

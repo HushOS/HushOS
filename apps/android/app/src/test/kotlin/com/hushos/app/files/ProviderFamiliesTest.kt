@@ -12,6 +12,7 @@ import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.indexAreas
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.families.FamilyFailure
+import com.hushos.app.data.families.FamilyRecords
 import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.trust.GuardUnsaved
@@ -2215,6 +2216,151 @@ class ProviderFamiliesTest {
             assertEquals(way, "own", own.readText())
             com.hushos.app.data.transfers.FailedTransfers.of(app).forget(row.id)
             family.leftUnmarked = emptySet()
+        }
+    }
+
+    /* HushOS stopped there. */
+    private class Stopped : Error()
+
+    /* This phone's families as the app itself finds them, over the disk the provider uses: another one after a restart. */
+    private fun appsPhone() = family.phone(File(app.noBackupFilesDir, FamilyRecords.FOLDER))
+
+    /*
+     * Another app closes a file of a family just as the family's end deletes what was never sent. Fails if the close doesn't wait for
+     * the end to be over.
+     */
+    @Test
+    fun aCloseWaitsForTheEndOfItsFamily() {
+        val provider = provider()
+        rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+        val families = familiesOf(provider)
+        val doc = FamilyDoc.of(file) as FamilyDoc.Node
+        val opened = families.vault.item(doc.workspaceId, doc.nodeId)!!
+        val edit = families.editFor(doc, "w").apply { writeText("late") }
+        val phone = appsPhone()
+        var saved: Result<Boolean>? = null
+        val closing = Thread { saved = runCatching { families.save(doc, edit, opened) } }
+        var asked = false
+        phone.sync.step = { at ->
+            if (at == "drafts" && !asked) {
+                asked = true
+                closing.start()
+                closing.join(1_000)
+                assertEquals("closed in the middle of the end", listOf(edit), unsentEdits())
+            }
+        }
+        family.notMember = true
+        assertEquals(FamilyState.Wiped, phone.sync.sync(family.summary))
+        closing.join(10_000)
+        assertTrue(asked)
+        assertEquals(false, saved!!.getOrThrow())
+        assertEquals(emptyList<File>(), unsentEdits())
+        assertNull(WriteBacks.pending(app, slot))
+    }
+
+    /*
+     * The family ended, and the disk wouldn't delete what was never sent. Fails unless a close and a Retry leave it where it is, the next
+     * check finishes the end, and what is written once the family let them in again is sent.
+     */
+    @Test
+    fun whatAnEndCouldntDeleteGoesNowhere() {
+        for (letInAgain in listOf(false, true)) {
+            family.notMember = false
+            val provider = provider()
+            rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+            val families = familiesOf(provider)
+            val doc = FamilyDoc.of(file) as FamilyDoc.Node
+            val opened = families.vault.item(doc.workspaceId, doc.nodeId)!!
+            val row = refusedByTheDisk(provider, "waiting for a Retry")
+            val edit = families.editFor(doc, "w").apply { writeText("still open") }
+            family.notMember = true
+            assertTrue(edit.parentFile!!.setWritable(false))
+            val phone = appsPhone()
+            assertTrue(phone.sync.sync(family.summary).let { it is FamilyState.Failed && it.removal })
+            assertEquals(2, unsentEdits().size)
+            assertFalse(families.save(doc, edit, opened))
+            assertEquals(TransferQueue.Retry.NOT_KEPT, TransferQueue.retryOutcome(app, row))
+            assertNull(WriteBacks.pending(app, slot))
+            assertTrue(edit.parentFile!!.setWritable(true))
+            family.notMember = !letInAgain
+            val next = appsPhone().sync.sync(family.summary)
+            assertTrue("$next", if (letInAgain) next is FamilyState.Accepted else next == FamilyState.Wiped)
+            assertEquals(emptyList<File>(), unsentEdits())
+            com.hushos.app.data.transfers.FailedTransfers.of(app).forget(row.id)
+            if (!letInAgain) continue
+            rows(provider().queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+            val again = refusedByTheDisk(provider(), "after it")
+            assertEquals(TransferQueue.Retry.SENT, TransferQueue.retryOutcome(app, again))
+        }
+    }
+
+    /*
+     * Only what was never sent still names the family here: its device record went unreadable and HushOS started again. The server's
+     * list leaves the family out, and says when asked whether this account is still in it. Fails unless it is asked, and goes by the answer.
+     */
+    @Test
+    fun aFamilyOnlyWhatWasNeverSentNamesIsAskedAbout() {
+        val own = WriteBacks.personalEdit(app, WriteBacks.Target(server.workspace, UUID.randomUUID().toString(), "own.txt", null, server.root), Shared.session(app)!!.userId).apply { writeText("own") }
+        val failed = com.hushos.app.data.transfers.FailedTransfers.of(app)
+        for (left in listOf("edit", "save in its slot", "failed upload")) {
+            family.notMember = false
+            family.listed = true
+            val provider = provider()
+            rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+            when (left) {
+                "edit" -> failed.forget(refusedByTheDisk(provider, left).id)
+                "save in its slot" -> { val doc = FamilyDoc.of(file) as FamilyDoc.Node; familiesOf(provider).let { writeBack(it, doc, it.editFor(doc, "w").apply { writeText(left) }) } }
+                else -> {
+                    val copy = File(app.filesDir, "queue/${UUID.randomUUID()}/content").apply { parentFile!!.mkdirs(); writeText(left) }
+                    failed.record(com.hushos.app.data.transfers.FailedTransfer(UUID.randomUUID().toString(), TransferQueue.UPLOAD, "Photo.jpg", "Refused.", 1L, file = copy.path,
+                        folder = family.rootId, family = family.groupId, familyWorkspace = family.workspaceId))
+                }
+            }
+            File(app.noBackupFilesDir, FamilyRecords.FOLDER).deleteRecursively()
+            family.listed = false
+            val phone = appsPhone()
+            assertEquals(left, listOf(family.groupId), phone.sync.unsettled(emptyList()))
+            assertEquals(left, emptyList<FamilySync.Revised>(), phone.sync.listReconciling().second)
+            assertEquals(left, listOf(family.groupId), phone.sync.unsettled(emptyList()))
+            family.notMember = true
+            val found = phone.sync.listReconciling().second
+            assertEquals(left, listOf(family.groupId to FamilyState.Wiped), found.map { it.groupId to it.state })
+            assertEquals(left, emptyList<File>(), unsentEdits())
+            // What the app does with every end it is told of (DriveViewModel).
+            TransferQueue.endFamily(app, family.groupId, Shared.session(app)!!) { _, _ -> Reservations.Abort.RELEASED }
+            assertEquals(left, emptyList<String>(), appsPhone().sync.unsettled(emptyList()))
+            assertEquals(left, "own", own.readText())
+            failed.forgetWhere { true }
+        }
+    }
+
+    /*
+     * HushOS is stopped while it deletes what was never sent of a family no record names any more, the edits' own targets gone first;
+     * or it can't look at all of it. Fails unless the next start finishes the end.
+     */
+    @Test
+    fun anEndOnlyTheEditsNameIsFinishedAfterAStop() {
+        for (way in listOf("stopped", "unreadable")) {
+            family.notMember = false
+            val provider = provider()
+            rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+            com.hushos.app.data.transfers.FailedTransfers.of(app).forget(refusedByTheDisk(provider, way).id)
+            val at = unsentEdits().single().parentFile!!
+            File(app.noBackupFilesDir, FamilyRecords.FOLDER).deleteRecursively()
+            family.notMember = true
+            val phone = appsPhone()
+            if (way == "stopped") {
+                phone.sync.step = { if (it == "drafts") throw Stopped() }
+                assertThrows(Stopped::class.java) { phone.sync.sync(family.summary) }
+                at.listFiles()!!.filter { it.name.endsWith(".json") }.forEach { assertTrue(it.delete()) }
+            } else {
+                assertTrue(at.setReadable(false))
+                assertTrue(phone.sync.sync(family.summary).let { it is FamilyState.Failed && it.removal })
+                assertTrue(at.setReadable(true))
+            }
+            assertEquals(way, 1, unsentEdits().size)
+            assertEquals(way, FamilyState.Wiped, appsPhone().sync.sync(family.summary))
+            assertEquals(way, emptyList<File>(), unsentEdits())
         }
     }
 

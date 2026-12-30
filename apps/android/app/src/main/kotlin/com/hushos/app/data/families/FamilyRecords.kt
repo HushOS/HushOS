@@ -108,13 +108,38 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
         Unit
     }
 
+    /*
+     * Whether the family ended and what is unsaved of it isn't all gone yet: none of it may go anywhere until it is (`put` keeps
+     * a family from being accepted meanwhile). So too where the phone can't say.
+     */
+    fun ending(userId: String, groupId: String): Boolean = runCatching { readEnd(userId, groupId) != null }.getOrDefault(true)
+
+    /*
+     * The folders of a record that goes while the family doesn't (FamilySync.dropRecord), added to those noted before: a draft knows
+     * only its folder, so without them the family's end wouldn't find it. They go with the end.
+     */
+    fun noteAreas(userId: String, groupId: String, areas: Collection<String>) = synchronized(LOCK) {
+        sameSession()
+        val all = (readAreas(userId, groupId) + areas.map { it.lowercase() }).distinct()
+        if (all.isNotEmpty()) write(file(userId, groupId, "areas") ?: throw Unsaved(), all.joinToString(" "))
+    }
+
+    /* Throws where the phone can't say. */
+    fun readAreas(userId: String, groupId: String): List<String> = synchronized(LOCK) {
+        val note = file(userId, groupId, "areas") ?: return emptyList()
+        if (java.nio.file.Files.notExists(note.toPath())) return emptyList()
+        (runCatching { note.readText() }.getOrNull() ?: throw Unsaved()).split(' ').filter { it.isNotEmpty() }
+    }
+
     /* `body` under the lock a sign-out takes, unless the account was wiped since this store was made, or `over` says its session ended. */
     internal fun unlessOver(over: () -> Boolean, body: () -> Unit): Unit = synchronized(LOCK) { if (GENERATION == generation && !over()) body() }
 
-    /* The end is finished: nothing remembers it any more. False when its note is still there, or the phone can't say. */
+    /* The end is finished: nothing remembers it any more. False when a note of it is still there, or the phone can't say. */
     fun deleteEnd(userId: String, groupId: String): Boolean = synchronized(LOCK) {
         val note = file(userId, groupId, "end") ?: return true
         if (GENERATION != generation || !open()) return false
+        // The end's own note last: it says there is something left to do.
+        file(userId, groupId, "areas")?.let { areas -> areas.delete(); if (!java.nio.file.Files.notExists(areas.toPath())) return false }
         note.delete()
         java.nio.file.Files.notExists(note.toPath()).also { gone -> if (gone) LEFT.remove(note.absolutePath) }
     }
@@ -174,6 +199,9 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
 
     /* The families this account holds a device record of on this phone, by the files' names. */
     fun groups(userId: String): List<String> = groups(userId, ".json")
+
+    /* And those a note is kept of: an end not finished, or a record that went before its family. */
+    internal fun known(userId: String): List<String> = listOf(".json", ".end", ".areas").flatMap { groups(userId, it) }.distinct()
 
     private fun groups(userId: String, suffix: String): List<String> {
         val prefix = "${userId.lowercase()}_"

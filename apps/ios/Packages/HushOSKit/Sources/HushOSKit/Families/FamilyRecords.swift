@@ -115,6 +115,9 @@ public struct FamilyRecords: Sendable {
     /* The families this account holds a device record of on this phone, by the record files' names. */
     public func groups(userId: String) -> [String] { groups(userId: userId, suffix: ".json") }
 
+    /* And those a note is kept of: an end not finished, or a record that went before its family. */
+    func known(userId: String) -> [String] { [".json", ".end", ".areas"].flatMap { groups(userId: userId, suffix: $0) } }
+
     func groups(userId: String, suffix: String) -> [String] {
         let prefix = "\(userId.lowercased())_"
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
@@ -216,10 +219,36 @@ public struct FamilyRecords: Sendable {
         }
     }
 
-    /* The end is finished: nothing remembers it any more. False when its note is still there, or the phone can't say. */
+    /*
+     * The folders of a record that goes while the family doesn't (`FamilySync.dropUnreadableRecord`), added to those noted before: a
+     * draft knows only its folder, so without them the family's end wouldn't find it. They go with the end.
+     */
+    func noteAreas(userId: String, groupId: String, _ areas: [String]) throws {
+        guard let url = file(userId, groupId, "areas") else { throw RecordsError.busy }
+        let all = Set(try self.areas(userId: userId, groupId: groupId) + areas.map { $0.lowercased() }).sorted()
+        guard !all.isEmpty else { return }
+        Unbacked.folder(folder)
+        var written = false
+        _ = whileOpen {
+            FileLock.withLock(lockPath, activity: activity) { written = (try? Data(all.joined(separator: " ").utf8).write(to: url, options: .atomic)) != nil }
+        }
+        guard written else { throw RecordsError.busy }
+    }
+
+    /* Throws where the phone can't say. */
+    func areas(userId: String, groupId: String) throws -> [String] {
+        guard let url = file(userId, groupId, "areas"), try !DraftStore.missing(url) else { return [] }
+        guard let data = try? Data(contentsOf: url) else { throw RecordsError.busy }
+        return String(decoding: data, as: UTF8.self).split(separator: " ").map(String.init)
+    }
+
+    /* The end is finished: nothing remembers it any more. False when a note of it is still there, or the phone can't say. */
     func endFinished(userId: String, groupId: String) -> Bool {
-        guard let url = file(userId, groupId, "end") else { return true }
+        guard let url = file(userId, groupId, "end"), let areas = file(userId, groupId, "areas") else { return true }
         return whileOpen {
+            // The end's own note last: it says there is something left to do.
+            try? FileManager.default.removeItem(at: areas)
+            guard (try? DraftStore.missing(areas)) == true else { return false }
             if !FileLock.withLock(lockPath, activity: activity, { try? FileManager.default.removeItem(at: url) }) { try? FileManager.default.removeItem(at: url) }
             guard (try? DraftStore.missing(url)) == true else { return false }
             session?.account.endsLeft[url.path] = nil
