@@ -56,6 +56,7 @@ import type {
 } from './api';
 import { addressesOf } from './addresses';
 import { objectKey, primaryStore } from './storage';
+import { missingParts } from './stored-parts';
 import { groupsEnv } from '@hushos/env/groups';
 import { identityV3 } from '@hushos/env/identity-v3';
 import { storageEnv } from '@hushos/env/storage';
@@ -2425,6 +2426,8 @@ export async function partUrls(
     };
 }
 
+const updateToUpload = () => new DriveError('unsupported', 'Update HushOS to upload.', 409);
+
 /* What one begin asks of the repository, once everything that needs no database has been checked. */
 function uploadToBegin(workspaceId: string, input: UploadBeginInput) {
     requireMadeFor(workspaceId, [
@@ -2438,8 +2441,7 @@ function uploadToBegin(workspaceId: string, input: UploadBeginInput) {
         throw new DriveError('invalid', 'Only a save in an editing session amends a version.');
     // An older suite than 3 would hand the server the file's exact size.
     const signed = identityV3.files && input.contentSuite === SIGNED_CONTENT_SUITE;
-    if (input.contentSuite !== CONTENT_SUITE && !signed)
-        throw new DriveError('unsupported', 'Update HushOS to upload.', 409);
+    if (input.contentSuite !== CONTENT_SUITE && !signed) throw updateToUpload();
     if (!signed && input.versionSignature === undefined)
         throw new DriveError('invalid', 'Invalid envelope.');
     return {
@@ -2651,6 +2653,10 @@ async function reserveUpload(input: driveRepository.UploadBegin) {
                 throw moveStale();
             case 'moving':
                 throw new DriveError('conflict', 'This file is already being moved.', 409);
+            case 'expired':
+                throw uploadExpired();
+            case 'unsupported':
+                throw updateToUpload();
             default:
                 throw partsRefused(result);
         }
@@ -2764,12 +2770,14 @@ export async function uploadParts(
 /* The upload's state and the parts the store already holds, for a resume. */
 export async function getUploadState(userId: string, workspaceId: string, uploadId: string) {
     const row = await openUpload(userId, workspaceId, uploadId);
-    const listed = () =>
-        row.contentSuite === SIGNED_CONTENT_SUITE
-            ? listedParts(userId, row)
-            : primaryStore().listParts(row.objectKey, row.multipartId);
-    const stored = row.status === 'open' ? await listed() : null;
-    return { upload: uploadView(row), parts: stored ?? [] };
+    const signed = row.contentSuite === SIGNED_CONTENT_SUITE;
+    if (row.status !== 'open') return { upload: uploadView(row), parts: [] };
+    const stored = signed
+        ? await listedParts(userId, row)
+        : await primaryStore().listParts(row.objectKey, row.multipartId);
+    // The store no longer had it open: finished meanwhile, most likely.
+    const now = signed && !stored ? await openUpload(userId, workspaceId, uploadId) : row;
+    return { upload: uploadView(now), parts: stored ?? [] };
 }
 
 /*
@@ -2847,17 +2855,19 @@ export async function completeUpload(
 }
 
 /*
- * What the store lists of an upload in suite 4, or null once it has made it one object. Where the store says that it
- * knows no such upload, and nobody has finished it, whatever was sent is lost: the upload is let go of, and its app
- * starts over. Only in the store's own words (`listParts`): any other answer, or none, is an error and changes nothing.
+ * What the store lists of an upload in suite 4, or null once it is one object there, or over. Where the store says that
+ * it knows no such upload, nobody has finished it since, and there is no object either, whatever was sent is lost: the
+ * upload is let go of, and its app starts over. Only in the store's own words (`listParts`, `head`): any other answer,
+ * or none, is an error and changes nothing.
  */
-async function listedParts(userId: string, row: UploadRow) {
-    const stored = await primaryStore().listParts(row.objectKey, row.multipartId);
+async function listedParts(userId: string, { workspaceId, id, objectKey, multipartId }: UploadRow) {
+    const store = primaryStore();
+    const stored = await store.listParts(objectKey, multipartId);
     if (stored) return stored;
-    // Read after the store said so: `completing` is written down before the store is told to finish.
-    const now = await driveRepository.getUpload(row.workspaceId, row.id);
-    if (now && now.status !== 'open') return null;
-    if (now) await abortUpload(userId, row.workspaceId, row.id);
+    if (await store.head(objectKey)) return null;
+    const over = await driveRepository.abortUpload(workspaceId, id, { by: userId });
+    // Finishing or over by now, as its row says under its lock, or not theirs to let go of: the caller hears which.
+    if (over.status !== 'ok' || over.alreadyAborted) return null;
     throw startOver();
 }
 
@@ -2868,11 +2878,7 @@ async function listedParts(userId: string, row: UploadRow) {
 async function partsAtStore(userId: string, row: LiveUploadRow): Promise<Part[] | null> {
     const stored = await listedParts(userId, row);
     if (!stored) return null;
-    const sizes = new Map(stored.map(({ partNumber, size }) => [partNumber, size]));
-    const { chunkCount, ciphertextSize } = row;
-    const due = Array.from({ length: chunkCount }, (_, at) => at + 1).filter(
-        (part) => sizes.get(part) !== partLength(Number(ciphertextSize), chunkCount, part),
-    );
+    const due = missingParts(row, stored);
     if (due.length) throw partsDue(due.slice(0, MAX_PART_URLS_PER_REQUEST), due.length);
     return stored;
 }
@@ -3248,8 +3254,7 @@ export async function beginUploads(
     const begun = await driveRepository.uploadsOfVersions(workspaceId, userId, ids);
     const opened = await eachAtStore(files, (file) =>
         tried(async () => {
-            if (file.contentSuite === SIGNED_CONTENT_SUITE)
-                throw new DriveError('unsupported', 'Update HushOS to upload.', 409);
+            if (file.contentSuite === SIGNED_CONTENT_SUITE) throw updateToUpload();
             const { node, ...rest } = file;
             const asked = uploadToBegin(workspaceId, {
                 ...rest,
@@ -3258,8 +3263,12 @@ export async function beginUploads(
                     : { ...node, parentId },
             });
             const { objectKey: key } = asked.object;
+            // Of another suite it isn't this one: refused as its ids are taken. The suite goes with the object.
             const before = begun.find(
-                (row) => row.versionId === file.versionId && row.objectKey === key,
+                (row) =>
+                    row.versionId === file.versionId &&
+                    row.objectKey === key &&
+                    [null, file.contentSuite].includes(row.contentSuite),
             );
             if (before) return { row: before };
             // Only a new file: a new version is asked of the file as well as the folder, and one

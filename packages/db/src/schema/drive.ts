@@ -663,6 +663,8 @@ export const driveUploads = pgTable(
          * every other upload.
          */
         partCheck: text('part_check').$type<PartCheck>(),
+        /* And how many of its parts have their hash written down (driveUploadHashes), or no request could end without counting them. */
+        hashedParts: integer('hashed_parts').notNull().default(0),
     },
     (table) => [
         index('drive_uploads_expiry_idx')

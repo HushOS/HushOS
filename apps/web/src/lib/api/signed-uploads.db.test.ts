@@ -16,7 +16,11 @@ vi.mock('@hushos/env/identity-v3', () => ({ identityV3: open }));
 /* The parts at the store, each with its size; null once they are one object. */
 const store = vi.hoisted(() => ({
     parts: new Map<number, number>() as Map<number, number> | null,
+    /* The size of the one object, once there is one. */
+    object: null as number | null,
     fails: null as Error | null,
+    /* What happens once the store has said what it lists. */
+    listed: null as (() => Promise<unknown>) | null,
 }));
 vi.mock('../../../../../packages/drive/src/storage', async (original) => ({
     ...(await original<object>()),
@@ -27,6 +31,9 @@ vi.mock('../../../../../packages/drive/src/storage', async (original) => ({
             `https://store.test/part/${part}?length=${length}`,
         listParts: async () => {
             if (store.fails) throw store.fails;
+            const then = store.listed;
+            store.listed = null;
+            await then?.();
             if (!store.parts) return null;
             return [...store.parts].map(([partNumber, size]) => ({
                 partNumber,
@@ -37,8 +44,10 @@ vi.mock('../../../../../packages/drive/src/storage', async (original) => ({
         completeMultipart: async (_key: string, _id: string, parts: { partNumber: number }[]) => {
             const sizes = store.parts!;
             store.parts = null;
-            return { size: parts.reduce((sum, { partNumber }) => sum + sizes.get(partNumber)!, 0) };
+            store.object = parts.reduce((sum, { partNumber }) => sum + sizes.get(partNumber)!, 0);
+            return { size: store.object };
         },
+        head: async () => (store.object === null ? null : { size: store.object }),
     }),
 }));
 
@@ -60,7 +69,7 @@ let top: { id: string; keyEpoch: number };
 beforeEach(async () => {
     open.files = true;
     store.parts = new Map();
-    store.fails = null;
+    store.object = store.fails = store.listed = null;
     await edge.resetDatabase();
     owner = await signedIn(edge);
     await helpers.holdOwnWorkspace(owner);
@@ -213,6 +222,33 @@ describe('refused, with what the app needs to go on', () => {
         expect(code(await ask(at))).toEqual([409, 'start-over', undefined]);
         expect(await reserved()).toBe(0n);
     });
+    test('completed twice at once, the second finding the store done: both are told of the file', async () => {
+        const { file, at } = await begun(2);
+        await post(`${at}/parts`, uploads.asBody(await file.signed([2])));
+        store.parts = new Map([
+            [1, PART],
+            [2, 4096],
+        ]);
+        let first: ReturnType<typeof complete> | undefined;
+        store.listed = async () => {
+            first = complete(at);
+            await first;
+        };
+        expect((await complete(at)).body).toMatchObject({ status: 'completed', published: false });
+        expect((await first!).body).toMatchObject({ status: 'completed', published: true });
+    });
+    test('cancelled while the store was asked: it is gone, and nobody is told to send it again', async () => {
+        const { at } = await begun(2);
+        store.parts = null;
+        store.listed = () => post(`${at}/abort`, {});
+        expect(code(await complete(at))).toEqual([404, 'not-found', undefined]);
+    });
+    test('whole at the store though never said to be finishing: it becomes the file', async () => {
+        const { file, at } = await begun(2);
+        await post(`${at}/parts`, uploads.asBody(await file.signed([2])));
+        [store.parts, store.object] = [null, PART + 4096];
+        expect((await complete(at)).body).toMatchObject({ status: 'completed', published: true });
+    });
     test.each([
         ['at its end', complete],
         ['as it is gone on with', state],
@@ -267,6 +303,62 @@ test('in suite 3 nothing of it is taken: no begin without a signature, no hashes
         [`${at}/complete`, {}],
     ] as const)
         expect(await ask(path, body)).toMatchObject({ status: 400, body: { code: 'invalid' } });
+});
+
+describe('suite 3', () => {
+    test('begins nothing new for an account that signs the bytes; what it had begun goes on', async () => {
+        const other = await signedIn(edge);
+        await helpers.holdOwnWorkspace(other);
+        const who = { ...other, email: '' };
+        const folder = await fixtures.root(who);
+        const ask = (path: string, body: object) =>
+            edge.call(
+                'POST',
+                path,
+                { workspaceId: other.workspaceId, ...body },
+                { cookie: other.cookie, api: '/api/drive' },
+            );
+        const file = await fixtures.uploadInput(who, who, folder);
+        const { body } = await ask('/uploads', file);
+        const { id, objectId } = body.upload;
+        await writing.onSigningVersion3(other.userId);
+        const fresh = await fixtures.uploadInput(who, who, folder);
+        expect(await ask('/uploads', fresh)).toMatchObject({
+            status: 409,
+            body: { code: 'unsupported' },
+        });
+        expect((await ask('/uploads', file)).body.upload).toMatchObject({ id, objectId });
+        store.parts = new Map([[1, body.parts[0].length]]);
+        const parts = [{ partNumber: 1, etag: 'e' }];
+        expect((await ask(`/uploads/${id}/complete`, { parts })).status).toBe(200);
+    });
+
+    test('a batch that names an open upload in suite 4 gets no addresses for it', async () => {
+        const file = await send(1);
+        await post('/uploads', await file.body([1], { with: 'signature' }));
+        const { parts: _, ...sent } = await file.body([1], { with: 'signature' });
+        const drive = await import('../../../../../packages/db/src/drive');
+        const audience = drive.audienceDigest((await drive.audienceOf(owner.workspaceId, top.id))!);
+        const { node, halves, ...fields } = sent;
+        const { parentId: __, ...rest } = node;
+        const files = [
+            {
+                ...fields,
+                node: rest,
+                contentSuite: 3,
+                contentKeyEnvelope: randomBytes(84).toString('base64url'),
+            },
+        ];
+        const reply = await post('/uploads/begin-batch', {
+            parentId: top.id,
+            audience: audience.toString('base64url'),
+            files,
+            halves,
+        });
+        expect(reply.status).toBe(200);
+        expect(reply.body.results).toEqual([expect.objectContaining({ status: 'refused' })]);
+        expect(reply.body.results[0]).not.toHaveProperty('parts');
+    });
 });
 
 test('while uploads in it are off none begins, and one that has begun goes on to its end', async () => {

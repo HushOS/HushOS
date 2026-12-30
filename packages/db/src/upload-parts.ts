@@ -3,6 +3,7 @@ import { SIGNED_CONTENT_SUITE } from '@hushos/crypto/content-v4';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
     lockWorkspace,
+    lockWriter,
     moreTime,
     overclaims,
     standing,
@@ -21,7 +22,6 @@ import {
     driveUploadHashes,
     driveUploads,
     fileVersions,
-    users,
 } from './schema';
 
 /*
@@ -79,7 +79,7 @@ export async function takeParts(
         return { status: 'no-such-part' };
     const its = eq(driveUploadHashes.uploadId, upload.id);
     if (parts.length) {
-        await tx
+        const added = await tx
             .insert(driveUploadHashes)
             .values(
                 parts.map(({ partNumber, hash }) => ({
@@ -88,7 +88,13 @@ export async function takeParts(
                     hash,
                 })),
             )
-            .onConflictDoNothing();
+            .onConflictDoNothing()
+            .returning({ part: driveUploadHashes.part });
+        if (added.length)
+            await tx
+                .update(driveUploads)
+                .set({ hashedParts: sql`${driveUploads.hashedParts} + ${added.length}` })
+                .where(eq(driveUploads.id, upload.id));
         const kept = await tx
             .select({ part: driveUploadHashes.part, hash: driveUploadHashes.hash })
             .from(driveUploadHashes)
@@ -108,7 +114,11 @@ export async function takeParts(
         if (changed.length)
             return { status: 'hash-changed', parts: changed.map(({ partNumber }) => partNumber) };
     }
-    const count = upload.chunkCount - (await tx.$count(driveUploadHashes, its));
+    const [now] = await tx
+        .select({ hashed: driveUploads.hashedParts })
+        .from(driveUploads)
+        .where(eq(driveUploads.id, upload.id));
+    const count = upload.chunkCount - now!.hashed;
     if (count > 0) {
         if (!signature) return { status: 'ok', signed: false };
         const { rows } = await tx.execute<{ part: number }>(sql`
@@ -209,12 +219,7 @@ export async function addParts(
     return transactionKeeping(['ok'], async (tx) => {
         if (sent.signature) {
             await lockWorkspace(tx, workspaceId);
-            // The account's own row before the upload's, as deleting it takes them; writing the signer takes it too.
-            await tx
-                .select({ id: users.id })
-                .from(users)
-                .where(eq(users.id, userId))
-                .for('key share');
+            await lockWriter(tx, userId);
         }
         const [upload] = await tx
             .select({

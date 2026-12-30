@@ -102,6 +102,7 @@ import {
 } from './record-signatures';
 import { heldObjectCondition } from './reports';
 import { settlingPool, storageFigures, type StorageFigures } from './pool';
+import { identityV3 } from '@hushos/env/identity-v3';
 import { versionsEnv } from '@hushos/env/versions';
 import { admit, noRoomToRestore, withRoom } from './version-space';
 import { driftOf } from './counted';
@@ -2833,6 +2834,14 @@ async function amendable(
 }
 
 /*
+ * The account's own row, for a write that names it as a version's signer: the database takes the lock then. After the
+ * drive's and before any upload's, as deleting the account takes them.
+ */
+export async function lockWriter(tx: Tx, userId: string) {
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('key share');
+}
+
+/*
  * The upload an earlier `beginUpload` of this very input made, still open: the answer to it was lost,
  * and the app asked again. Everything the first one stored is what this one says, or it isn't that
  * one: null, and the ids being taken refuses it as they do anyone's. Under the folder's lock, as the
@@ -2847,6 +2856,8 @@ async function begunAlready(tx: Tx, input: UploadBegin) {
             version: fileVersions,
             object: driveObjects,
             upload: driveUploads,
+            // As of now, not the transaction's start: the folder's lock may have been waited for.
+            over: sql<boolean>`${driveUploads.expiresAt} <= statement_timestamp()`,
         })
         .from(driveUploads)
         .innerJoin(fileVersions, eq(fileVersions.id, driveUploads.versionId))
@@ -2857,8 +2868,6 @@ async function begunAlready(tx: Tx, input: UploadBegin) {
                 eq(driveUploads.workspaceId, input.workspaceId),
                 eq(driveUploads.versionId, version.id),
                 eq(driveUploads.status, 'open'),
-                // As of now, not the transaction's start: the folder's lock may have been waited for.
-                gt(driveUploads.expiresAt, sql`statement_timestamp()`),
                 eq(fileVersions.writtenBy, input.userId),
                 // In suite 4 it is signed at its end: whether that was since, and what is sent now, is takeParts'.
                 input.bytes ? undefined : eq(fileVersions.signerId, input.userId),
@@ -2866,7 +2875,8 @@ async function begunAlready(tx: Tx, input: UploadBegin) {
         );
     // One in suite 4 may be given more hashes just now, which takes its own lock and not the folder's (addParts).
     const [row] = await (input.bytes ? found.for('update', { of: driveUploads }) : found);
-    if (!row) return null;
+    // Out of time, one in suite 4 is still said to be that one; of the others the ids are only taken.
+    if (!row || (row.over && !input.bytes)) return null;
     const keyEpoch = node.existing ? node.keyEpoch : node.envelopes.keyEpoch;
     const session = (node.existing && node.editSession) || null;
     const asked = {
@@ -2941,7 +2951,7 @@ async function begunAlready(tx: Tx, input: UploadBegin) {
         ],
         moveChangeSeq: row.upload.moveChangeSeq,
     };
-    return isDeepStrictEqual(asked, made) ? row.id : null;
+    return isDeepStrictEqual(asked, made) ? { id: row.id, over: row.over } : null;
 }
 
 export async function beginUpload(input: UploadBegin) {
@@ -2973,9 +2983,17 @@ async function beginUploadOnce(input: UploadBegin) {
             );
             return taken.status === 'ok' ? null : taken;
         };
+        /* The one that was begun by this very request before (begunAlready). */
+        const goingOn = async ({ id, over }: { id: string; over: boolean }) => {
+            if (over) return { status: 'expired' as const };
+            return (
+                (await taking(id)) ?? { status: 'ok' as const, uploadId: id, again: true as const }
+            );
+        };
         // Whether they may write there is asked below, of the very folder or file (`standing`), and
         // answered, not thrown: the caller has an upload open at the store to let go of.
         await lockWorkspace(tx, input.workspaceId);
+        if (signed) await lockWriter(tx, input.userId);
         let keyEpoch: number;
         let expectedVersionId: string | null = null;
         /* Where it lands, and the share it is written through (null: a member). */
@@ -2993,10 +3011,7 @@ async function beginUploadOnce(input: UploadBegin) {
             if (refused) return { status: refused };
             place = { chain, shareId };
             const again = await begunAlready(tx, input);
-            if (again)
-                return (
-                    (await taking(again)) ?? { status: 'ok' as const, uploadId: again, again: true }
-                );
+            if (again) return goingOn(again);
             // An editor's save (held to a folder) finds a trashed file, or one in a trashed folder,
             // gone from where it looked: stale, so it offers the moved-or-deleted choices. Naming
             // no current version, as completion does for a file gone from its folder.
@@ -3062,10 +3077,7 @@ async function beginUploadOnce(input: UploadBegin) {
             if (refused) return { status: refused };
             place = { chain: parent, shareId };
             const again = await begunAlready(tx, input);
-            if (again)
-                return (
-                    (await taking(again)) ?? { status: 'ok' as const, uploadId: again, again: true }
-                );
+            if (again) return goingOn(again);
             if (parent.trashed) return { status: 'parent-trashed' as const };
             if (await underUnrotatedParent(tx, input.workspaceId, parent))
                 return { status: 'rotating' as const };
@@ -3093,6 +3105,9 @@ async function beginUploadOnce(input: UploadBegin) {
         if (signed) {
             if ((await listVersionOf(tx, input.userId)) === 1) throw new NeedsIdentityV3Error();
         } else {
+            // And with it on, an account that has them begins nothing without: only what it had begun goes on, above.
+            if (identityV3.files && (await listVersionOf(tx, input.userId)) === 2)
+                return { status: 'unsupported' as const };
             if (!input.version.signature) return { status: 'bad-signature' as const };
             records.push(
                 versionSigned({
@@ -3480,10 +3495,15 @@ export async function startCompleting(
             upload.status === 'conflicted' && audience !== undefined && upload.refusedAt !== null;
         if (upload.status === 'conflicted' && !again)
             return { status: 'conflicted' as const, upload };
-        if (upload.status !== 'completing' && upload.expiresAt.getTime() <= Date.now())
+        // In suite 4 the signature is the last thing to come, and nothing finishes without it. With it, the time
+        // running out ends nothing by itself: only that somebody lets go of it does.
+        const signed = await isSigned(tx, upload.versionId);
+        const goesOn =
+            upload.status === 'completing' ||
+            (upload.status === 'open' && signed && upload.contentSuite === SIGNED_CONTENT_SUITE);
+        if (!goesOn && upload.expiresAt.getTime() <= Date.now())
             return { status: 'expired' as const };
-        // In suite 4 the signature is the last thing to come, and nothing finishes without it.
-        if (!(await isSigned(tx, upload.versionId))) return { status: 'signature-due' as const };
+        if (!signed) return { status: 'signature-due' as const };
         if (upload.status === 'open') {
             let checked: CheckedRecord | undefined;
             if (name) {

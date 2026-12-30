@@ -1283,6 +1283,13 @@ async function lockForDeletion(
         twoStep?: StepProof;
     },
 ) {
+    // Their own drive before the account, as every write in it takes the two.
+    await tx
+        .select({ id: workspaces.id })
+        .from(workspaces)
+        .innerJoin(personalWorkspaces, eq(personalWorkspaces.workspaceId, workspaces.id))
+        .where(eq(personalWorkspaces.userId, input.userId))
+        .for('update', { of: workspaces });
     const [user] = await tx
         .select(userFieldsWithEmailKey)
         .from(users)

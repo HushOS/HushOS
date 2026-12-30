@@ -2,7 +2,7 @@
     "type": "diff",
     "version": "10",
     "dialect": "postgres",
-    "id": "84ba594f-7c99-4f89-8a35-3485efefe7e0",
+    "id": "d57dbeec-ade7-43b4-b333-76c204260c26",
     "prevIds": ["d7236cd6-05ce-4dfb-a659-7bf6c18c4eaa"],
     "footprints": [
         {
@@ -25,6 +25,16 @@
                 "s|col|public.drive_uploads.part_check",
                 "n|col|public.drive_uploads.part_check",
                 "e|col|public.drive_uploads.part_check"
+            ],
+            "reads": ["n|tbl|public.drive_uploads", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_uploads", "hashed_parts"],
+            "writes": [
+                "s|col|public.drive_uploads.hashed_parts",
+                "n|col|public.drive_uploads.hashed_parts",
+                "e|col|public.drive_uploads.hashed_parts"
             ],
             "reads": ["n|tbl|public.drive_uploads", "n|sch|public"]
         },
@@ -132,6 +142,22 @@
                 "notNull": false,
                 "dimensions": 0,
                 "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "hashed_parts",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "0",
                 "generated": null,
                 "identity": null,
                 "entityType": "columns"

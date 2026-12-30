@@ -1,11 +1,14 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { asc, eq } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { registered, signedIn } from '../test/accounts';
 import {
     behindRow,
     closeDatabase,
     createTestFamily,
+    createTestIdentity,
     holdOwnWorkspace,
+    insertLegacyShare,
     lockObserver,
     resetDatabase,
     setTestMember,
@@ -13,10 +16,12 @@ import {
 import { account, driveOf, holdKey, type Account, type Item } from '../test/kept-device';
 import { sending, type Sending } from '../test/uploads-v4';
 import { onSigningVersion3, penV1, penV2 } from '../test/writing';
+import { deleteAccount } from './auth';
 import { db } from './client';
 import * as drive from './drive';
 import { NeedsIdentityV3Error, UpgradedIdentityError } from './record-signatures';
 import {
+    accountIdentities,
     driveNodes,
     driveObjectHashes,
     driveObjects,
@@ -370,6 +375,27 @@ describe('an upload’s end', () => {
         expect(await add(id, await file.signed([4]))).toEqual({ status: 'expired' });
     });
 
+    test('signed, the time running out ends nothing: it is finished after it as before', async () => {
+        const [file, unsigned] = [await send(2), await send(2)];
+        const [id, other] = [await begun(file, [1]), await begun(unsigned, [1])];
+        await add(id, await file.signed([2]));
+        await db.update(driveUploads).set({ expiresAt: new Date(Date.now() - 1000) });
+        expect(await complete(other, unsigned.size)).toEqual({ status: 'expired' });
+        expect(await complete(id, file.size)).toMatchObject({ status: 'published' });
+    });
+
+    test('its end asks for no more room: what the begin reserved is what it takes', async () => {
+        const file = await send(2);
+        await db
+            .update(workspaceStorage)
+            .set({ baseQuotaBytes: file.size })
+            .where(eq(workspaceStorage.workspaceId, family));
+        const id = await begun(file, [1]);
+        await add(id, await file.signed([2]));
+        expect(await complete(id, file.size)).toMatchObject({ status: 'published' });
+        expect(await space()).toEqual({ used: file.size, reserved: 0n });
+    });
+
     // The upload's row stays, unlike a new file's: its hashes have to be let go of by themselves.
     test('of a new version, cancelled or with its file deleted: no hash stays behind', async () => {
         const onto = await landed();
@@ -419,6 +445,89 @@ describe('an upload’s end', () => {
     });
 });
 
+describe('its uploader deletes their account at the same moment: each waits for the other in one order', () => {
+    /* Someone whose account can go: a credential and a live session. */
+    async function leaving() {
+        const { user, workspaceId } = await registered();
+        await db.delete(accountIdentities).where(eq(accountIdentities.userId, user.id));
+        await createTestIdentity(user.id);
+        const into = await driveOf(workspaceId, user.id).root();
+        await onSigningVersion3(user.id);
+        const sessionTokenHash = await signedIn(user.id);
+        return {
+            userId: user.id,
+            workspaceId,
+            into,
+            remove: () =>
+                deleteAccount({ userId: user.id, credentialVersion: 1, sessionTokenHash }),
+        };
+    }
+    /* Both queued behind one row, the first of them first. */
+    async function queued<T>(
+        table: 'workspaces' | 'file_versions',
+        id: string,
+        first: () => Promise<T>,
+        second: () => Promise<unknown>,
+    ) {
+        const held = lockObserver();
+        const waiting = async () => {
+            await held.query('select pg_stat_clear_snapshot()');
+            const [row] = await held.query(`select count(*)::int as n from pg_stat_activity
+                where datname = current_database() and wait_event_type = 'Lock'`);
+            return row.n;
+        };
+        try {
+            await held.query('begin');
+            await held.query(`select 1 from ${table} where id = $1 for update`, [id]);
+            const one = first();
+            await expect.poll(waiting).toBe(1);
+            const two = second();
+            await expect.poll(waiting).toBe(2);
+            await held.query('commit');
+            return await Promise.all([one, two]);
+        } finally {
+            await held.end();
+        }
+    }
+
+    test('signing in their own drive', async () => {
+        const lee = await leaving();
+        const { userId, workspaceId, into } = lee;
+        const file = await sending(workspaceId, userId, { into }, { chunks: 2 });
+        const id = await begun(file, [1]);
+        const last = await file.signed([2]);
+        const sign = () => addParts({ workspaceId, id }, userId, last, HOURS);
+        expect(await queued('workspaces', workspaceId, sign, lee.remove)).toEqual([
+            expect.objectContaining({ status: 'ok', signed: true }),
+            true,
+        ]);
+    });
+
+    test('begun again with all of its hashes, in somebody else’s drive', async () => {
+        const lee = await leaving();
+        const owner = await account();
+        const { workspaceId } = owner;
+        await holdOwnWorkspace(owner);
+        const into = await driveOf(workspaceId, owner.userId).root();
+        await insertLegacyShare({
+            workspaceId,
+            nodeId: into.id,
+            granterUserId: owner.userId,
+            granteeUserId: lee.userId,
+            role: 'editor',
+            keyEpoch: into.epoch,
+            shareEnvelope: randomBytes(4565),
+        });
+        const file = await sending(workspaceId, lee.userId, { into }, { chunks: 2 });
+        const id = await begun(file, [1]);
+        const again = () => file.begin([1, 2], { with: 'signature' });
+        expect(await queued('file_versions', file.versionId, again, lee.remove)).toEqual([
+            { status: 'ok', uploadId: id, again: true },
+            true,
+        ]);
+    });
+});
+
 test('hashes don’t wait for whoever else writes in the drive; the signature does', async () => {
     const file = await send(3);
     const id = await begun(file, [1]);
@@ -445,6 +554,14 @@ describe('begun again, its answer lost', () => {
         await add(id, await file.signed([3]));
         expect(await file.begin([1])).toEqual({ status: 'ok', uploadId: id, again: true });
         expect(await space()).toEqual({ used: 0n, reserved: file.size });
+    });
+
+    test('out of time it is said to be, and takes nothing more', async () => {
+        const file = await send(2);
+        const id = await begun(file, [1]);
+        await db.update(driveUploads).set({ expiresAt: new Date() }).where(eq(driveUploads.id, id));
+        expect(await file.begin([1, 2], { with: 'signature' })).toEqual({ status: 'expired' });
+        expect(await written(id)).toEqual([1]);
     });
 
     test('with another hash for a part it is refused, and the upload stays as it was', async () => {
