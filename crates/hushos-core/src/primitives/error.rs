@@ -12,6 +12,14 @@ pub enum CoreError {
     /// An envelope did not open: the wrong key, the wrong context, or damaged bytes.
     #[error("{0}")]
     Sealed(String),
+    /// A stored file's bytes aren't those its writer signed (content suite 4): found out before any of them were opened.
+    /// It says nothing of what the file is worth, only of the bytes that came: fetched again, they may be the right ones.
+    #[error("{0}")]
+    Changed(String),
+    /// The file is stored in a way only a later version of the app knows, or this caller doesn't ask for its check.
+    /// **Nothing was found out about the file**: never written down as a file that is damaged, missing or not whole.
+    #[error("{0}")]
+    UnknownSuite(String),
 }
 
 pub type CoreResult<T> = Result<T, CoreError>;
