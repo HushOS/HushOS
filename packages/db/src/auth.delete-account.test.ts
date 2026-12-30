@@ -667,6 +667,10 @@ test('is deleted however it is named: every key that leaves a row behind can los
             commissionBps: 2500,
         })
         .returning();
+    await growth.updateAffiliate(affiliate!.id, { commissionBps: 2400 }, undefined, {
+        role: 'self',
+        userId: leaver.userId,
+    });
     await db.insert(affiliateEarnings).values({
         affiliateId: affiliate!.id,
         orderId: 'order_1',

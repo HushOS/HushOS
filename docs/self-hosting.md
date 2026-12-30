@@ -841,13 +841,15 @@ A creator whose HushOS account is linked sees their code and earnings on their o
 
 - The operator links the account by email.
 - An email with no account yet is kept, and linked once an account signs up with it.
+- An order whose customer signed up through nobody is matched by its discount. HushOS keeps the id of every discount an affiliate has had (`affiliate_past_discounts` holds the earlier ones), so renewals go on earning after they get another.
 - Without billing, affiliates can still be enrolled and attributed, but no discount exists to apply.
 
 If an affiliate is removed while one of their orders is being paid, that order's commission can't be recorded:
 
 - The web server logs an error, `Commission not recorded: its affiliate was removed while the order was paid`.
-- The log names the order, discount, affiliate, code, amount and currency, under `billing` in its console output (JSON in production).
-- Pay that commission by hand.
+- The log names the order, discount, affiliate, code and currency, under `billing` in its console output (JSON in production).
+- `owed` lists each affiliate the order owes something, with the amount: the removed one, and any above them, by their commission when it was paid. It is empty if the order was paid after the removal.
+- Pay those by hand. HushOS keeps the order as settled this way and records no commission for it later.
 
 ### Codes made at Polar
 
@@ -2273,6 +2275,14 @@ From a deployment that still runs a separate API service:
 - Remove unused `WEB_ORIGIN`, `VITE_API_URL`, and `API_INTERNAL_URL` settings.
 - Deploy matching versions of the web, worker, and migration images.
 
+### Commissions while upgrading
+
+From a version older than 2.0.0, with billing on and affiliates enrolled:
+
+- Between the database migration and the start of the new web container, the old one can't record a commission. It answers Polar's `order.paid` webhook with an error.
+- Polar delivers that webhook again, and the new container records it. Start the new web container soon after the migration.
+- Going back to an older version afterwards leaves commissions unrecorded until you upgrade again.
+
 ### Families on by default
 
 **Upgrading to the families release changes behaviour.**
@@ -2774,7 +2784,7 @@ To roll back to the previous release:
 - `groups` and `drive_version_settings` are locked, reads included, and writes of `workspace_storage` wait, until the migration commits: milliseconds. It takes the three locks together or not at all and tries again for 30 seconds. Where something still reads or writes `groups`, requests that need that table wait behind each try, up to five seconds. Not had in time, the migration fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 
-#### The email before older versions go (`20261229233401_versions_notices`)
+#### The email before older versions go (`20261230005249_versions_notices`)
 
 - Adds the table `drive_version_notices`, who is owed an email about a plan that ended, the column `told_at` to `drive_version_settings`, and `gave_until` to `group_storage`: until when a family's plan is known to have given storage. It is empty until billing writes the family's storage next. No row is rewritten.
 - Both are locked together, reads included, for milliseconds. The migration tries for that for 30 seconds, and requests that need `group_storage` wait behind each try, up to five seconds. Not had by then, it fails with nothing applied. Run it again.
