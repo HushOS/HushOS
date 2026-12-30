@@ -1,0 +1,137 @@
+apps/web/src/components/account/account-dialogs.tsx
+  s_4677cab5ae2f49::t_8510661a71c1e3 3,15,17,438-443,458-461,469-471,502-506,511
+apps/web/src/components/drive/command-palette.tsx
+  s_4677cab5ae2f49::t_131ab2eb1a5416 198,200,202,204,211-212,221,635
+apps/web/src/components/drive/dialogs/storage-full-dialog.tsx
+  s_4677cab5ae2f49::t_2ef07ecfc658a8 98,133-135,138-139,141,152,256
+apps/web/src/components/drive/frozen-line.test.tsx
+  s_4677cab5ae2f49::t_8386336bacc845 128,132
+apps/web/src/components/drive/frozen-line.tsx
+  s_4677cab5ae2f49::t_50e0c626e07673 22-23,64-67,108,112-115,127,173
+apps/web/src/components/drive/trash-view.test.tsx
+  s_4677cab5ae2f49::t_6a64aa15b60d71 1,70-72,85-86,112-117,119,121-125,317-346
+apps/web/src/components/drive/trash-view.tsx
+  s_4677cab5ae2f49::t_f55f83d67cd79f 1,52-57,401,408-416,420,439,446-450,453,459,509,513,525,541,546,946,954-955,957-959
+apps/web/src/components/drive/waiting-loss.tsx
+  s_4677cab5ae2f49::t_6fc4dc7fdd089f 5-6,8,12,21-32
+apps/web/src/components/families/delete-folder-dialog.tsx
+  s_4677cab5ae2f49::t_1ff88102052581 17,49,55,59-65,110
+apps/web/src/components/families/leave-dialog.tsx
+  s_4677cab5ae2f49::t_6439dec3f0fffc 27,67-76,98-100,132,146,154,157,177,180-184
+apps/web/src/lib/api/add-links-off.test.ts
+  s_4677cab5ae2f49::t_dbf82db9707913 55
+apps/web/src/lib/api/add-links.db.test.ts
+  s_4677cab5ae2f49::t_89d9031e08423e 1213-1268
+apps/web/src/lib/api/add-links.server.ts
+  s_4677cab5ae2f49::t_c57db40714d3d5 29,380-385
+apps/web/src/lib/api/auth.server.ts
+  s_4677cab5ae2f49::t_17739a589f47be 36,368
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_4d050bb9695924 1348-1360
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_4adfc867979c43 11,2218
+apps/web/src/lib/api/drive.server.ts
+  s_4677cab5ae2f49::t_096263215ec642 68,577-578,584-586,591,811,815,1383,1386-1387
+apps/web/src/lib/api/groups.server.ts
+  s_4677cab5ae2f49::t_71dcce7e3233f3 40-41,380,489
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_ab3b7158ae4418 16-21,100-108,287-297,414-428
+apps/web/src/lib/drive/drive-api.test.ts
+  s_4677cab5ae2f49::t_4db4f08c1c55b8 134
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_f04e4b7933a68c 177-180,183,187,249-250,267-268,389
+apps/web/src/lib/drive/trash-batch.ts
+  s_4677cab5ae2f49::t_c0936dbde391e0 85-86
+apps/web/src/lib/drive/trash-place.ts
+  s_4677cab5ae2f49::t_a40c736225b2c4 1,7,52,58,112-116,120,158,167-172,179,184,231,235-245,251
+apps/web/src/lib/drive/trash.ts
+  s_4677cab5ae2f49::t_772fa6fc174d61 1,15,23-24,29,33,35,73,77
+apps/web/src/lib/drive/waiting-loss.test.tsx
+  s_4677cab5ae2f49::t_1f8433441a10c4 9,22,50-54,57-58,60-65,72,83,86,90,105,114,123-135
+apps/web/src/lib/drive/waiting-loss.ts
+  s_4677cab5ae2f49::t_a7648156822fcd 1,7,9,12-15,21-29,47-48,51-78,83-85,89,91,95-101,104,109,114-136,138
+apps/web/src/lib/drive/waiting-told.ts
+  s_4677cab5ae2f49::t_a71a91e9161afc 1-30
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_3dbba8dfc3cde5 1,950-961
+apps/web/src/lib/families/trash-place.ts
+  s_4677cab5ae2f49::t_76f88a40d0d0b9 86,88
+apps/web/src/lib/groups/api.ts
+  s_4677cab5ae2f49::t_cb6229687f7514 2,181-191
+apps/web/src/lib/groups/copy.ts
+  s_4677cab5ae2f49::t_c67d11424a05c9 225-226
+apps/web/src/lib/groups/outbox.ts
+  s_4677cab5ae2f49::t_63d984a84d3647 997-998,1009,1030,1165
+apps/web/src/lib/platform/api-client.ts
+  s_4677cab5ae2f49::t_50e592fe90f7a2 81-82
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_4c76b9791d825a 704-706
+packages/auth/src/api.ts
+  s_4677cab5ae2f49::t_cacacb955d117a 528-531
+packages/auth/src/client.ts
+  s_4677cab5ae2f49::t_22a3cc1f68945c 1355-1359,1377
+packages/auth/src/server.deletion.test.ts
+  s_4677cab5ae2f49::t_16c1e1f248aea3 29-31,151-158,164,180,255-303
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_a5f140942c1ccb 35,2272-2280,2304,2306-2315,2336
+packages/auth/src/tokens.ts
+  s_4677cab5ae2f49::t_77aab18213779a 52-53,87-88
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_ce72fedd839869 353-354
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_aa3b2dc4aa41d3 30-32,40,42,48,1252-1256,1268-1270,1276-1280,1282,1337,1341-1369
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_07831e96c1fbc1 28,5930-5931,5954-5955,5961-5973,6137-6138,6236-6237,6351-6352,6354-6360,6364-6370
+packages/db/src/groups.dissolve-notices.test.ts
+  s_4677cab5ae2f49::t_69b88bbeec3a13 272,364
+packages/db/src/groups.ts
+  s_4677cab5ae2f49::t_bebabd39d4b97e 21,304,956-958,964,977-979,1823-1824,2255-2257,2263,2297,2398,2410-2412,2426,2431,2447-2449,2462-2481,2487,2492,2516,3977-3978,3980,3989,4062
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_c86be87e021796 19
+packages/db/src/sent-files.ts
+  s_4677cab5ae2f49::t_da3677126379f8 325-327,333-335
+packages/db/src/waiting.test.ts
+  s_4677cab5ae2f49::t_06444ff161499c 1-301
+packages/db/src/waiting.ts
+  s_4677cab5ae2f49::t_8487d30b9d74c7 1-138
+packages/db/test/sharing-family.ts
+  s_4677cab5ae2f49::t_caa2504dc2cade 14,214-215,224,230,237-239,249-253
+packages/db/test/taking.ts
+  s_4677cab5ae2f49::t_f0ddfb110f2d51 27-31,105
+packages/drive/src/add-links-client.ts
+  s_4677cab5ae2f49::t_04de101934762c 224-225,227
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_788a40ba7015fd 1352-1378,1872-1877,1879-1883,1885-1889,2152-2153
+packages/drive/src/client.rotation-unopened.test.ts
+  s_4677cab5ae2f49::t_7c40647931acf6 806-825
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_9407b35e1d5d96 67-68,4766-4767,4769-4772,4798-4799,4801-4811,8579-8590,8612,8614
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_3be850e44d6214 293-298
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_6299f0f029fa95 26,1245-1246,1252-1256,1273,1349-1354,1356-1361,2269,2271-2275,2277
+packages/drive/src/take-in.ts
+  s_4677cab5ae2f49::t_f50cf9d40ec2dc 1,9,114-118
+packages/drive/src/write-gate.ts
+  s_4677cab5ae2f49::t_205f70fe51add2 186
+packages/groups/src/protocol.ts
+  s_4677cab5ae2f49::t_cf59bdb46fe75e 60-61
+packages/groups/src/server.ts
+  s_4677cab5ae2f49::t_1e113cc3e23245 48-54,2784-2791,2797-2805,2816,2955-2956,2962,2975
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "21ac548d6fe046b44dd4e0d167f85cdac8caa848",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
