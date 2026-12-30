@@ -840,7 +840,7 @@ Commissions:
 - are ready after that. Paying them is done outside HushOS. **Mark as paid** then marks exactly the earnings the page showed. If those changed meanwhile (a refund, or another operator's payout), nothing is marked and the page says so;
 - are kept as a payout with its amounts, the time and the operator, in `affiliate_changes`. There is no way to undo one in HushOS.
 
-An affiliate can be placed below another one, three levels deep. An order then pays everyone from the seller up out of the top one's commission, never more than that. `POST /api/billing/affiliates` takes a `parentId`; the discount is that of the one at the top unless another is given.
+An affiliate can be placed below another one, three levels deep. An order then pays everyone from the seller up out of the top one's commission, never more than that. The menu of each affiliate at `/app/admin/affiliates` has **Add below** and **Move**, and their page shows their orders and every change made to them. The discount of somebody added below is that of the one at the top unless another is given.
 
 A creator whose HushOS account is linked sees their code and earnings on their own Invite friends page.
 

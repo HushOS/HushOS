@@ -916,3 +916,33 @@ test('an order whose upper affiliate is removed while it is recorded goes to tho
     }
     expect(await shares('o1')).toEqual({ [cleo.id]: 1200, [ben.id]: 800 });
 }, 30_000);
+
+test('an order the database goes on refusing is given up after a few tries, whichever key it names', async () => {
+    const seller = await affiliate('ada', 2000);
+    const customer = await createTestAccount();
+    // The affiliate's key four times, then the account's, then the affiliate's again: the
+    // sequence goes on counting though each try is undone.
+    await db.execute(sql`create sequence refusals`);
+    await db.execute(sql`create function refuse() returns trigger language plpgsql as $$
+        declare tries bigint := nextval('refusals');
+        begin
+            -- Far past the limit, so that a loop without one ends here and fails.
+            if tries > 20 then return new; end if;
+            raise foreign_key_violation using constraint = case when tries = 5
+                then 'affiliate_earnings_user_id_users_id_fkey'
+                else 'affiliate_earnings_affiliate_id_affiliates_id_fkey' end;
+        end $$`);
+    await db.execute(
+        sql`create trigger refuse before insert on affiliate_earnings for each row execute function refuse()`,
+    );
+    try {
+        await expect(order(seller.id, 'o1', { userId: customer.userId })).rejects.toThrow();
+        const { rows } = await db.execute<{ tries: number }>(
+            sql`select last_value::int as tries from refusals`,
+        );
+        expect(rows[0]!.tries).toBe(5);
+    } finally {
+        await db.execute(sql`drop function refuse() cascade`);
+        await db.execute(sql`drop sequence refusals`);
+    }
+}, 10_000);

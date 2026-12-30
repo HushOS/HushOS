@@ -15,6 +15,7 @@ const node = (id: string, kind = 'file') =>
     ({ id, workspaceId: 'house', kind, name: id }) as unknown as DriveNode;
 const planOf = (...ids: string[]): Adding => ({
     nodes: ids.map((id) => node(id)),
+    photos: ids.map((id) => [id]),
     count: ids.length,
     bytes: ids.length * 1000,
     there: 0,
