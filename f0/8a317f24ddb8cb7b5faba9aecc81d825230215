@@ -1,0 +1,45 @@
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_fa3233acf40d7c 884-891
+apps/web/src/components/drive/list-actions.tsx
+  s_4677cab5ae2f49::t_30701e122018b1 232-239
+apps/web/src/components/drive/transfers-panel.test.tsx
+  s_4677cab5ae2f49::t_44061827200f77 1-71
+apps/web/src/components/drive/transfers-panel.tsx
+  s_01f69efdba56ca::t_5a53baa5b16be1 550-551,642,653-654,657,660,666-667,750-752,812-813,817,819,834
+apps/web/src/lib/drive/runs/copy-run.test.ts
+  s_4677cab5ae2f49::t_db7cc203fe8630 33,53
+apps/web/src/lib/drive/runs/copy-run.ts
+  s_4677cab5ae2f49::t_3083a61697ccae 20,25,33,41,68
+apps/web/src/lib/drive/save-copy.ts
+  s_4677cab5ae2f49::t_ca6943fbb51e41 69,76,80,82-83,96,100-101,109,158-160,165,169,172
+apps/web/src/lib/drive/transfers/stash.test.ts
+  s_4677cab5ae2f49::t_644945c6523d54 345-363
+apps/web/src/lib/drive/transfers/stash.ts
+  s_01f69efdba56ca::t_68446cde029d9f 4,54-58,167-168,174,184-187,201,205
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_79b0bc6c2173fe 4025-4033,4042,4069,4075,5140,5155
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f08a317f24ddb8cb7b5faba9aecc81d825230215",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
