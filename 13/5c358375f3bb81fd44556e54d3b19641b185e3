@@ -1,0 +1,50 @@
+packages/db/drizzle/20261230084546_affiliate_own_page/snapshot.json
+  s_4677cab5ae2f49::t_c0d3637008cebf 1-154
+packages/db/src/affiliate-own.ts
+  s_4677cab5ae2f49::t_b41e994c3bcf0e 1-251
+packages/billing/package.json
+  s_4677cab5ae2f49::t_d542474d2341af 11-12
+packages/db/drizzle/20261230084546_affiliate_own_page/migration.sql
+  s_4677cab5ae2f49::t_a81f2863e657ca 1-12
+packages/db/src/affiliate-own.test.ts
+  s_4677cab5ae2f49::t_cff3852b086a8b 1-301
+packages/billing/src/affiliate-own.ts
+  s_4677cab5ae2f49::t_517feefef33f2b 1-188
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_bc8f0e813bf168 14
+packages/billing/src/growth.ts
+  s_4677cab5ae2f49::t_122bc7409d7da6 83,89,569-571,600-604,636-642,709-715,922
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_b71666ffa28b7d 3479,3482,3673
+  s_4677cab5ae2f49::t_4938fe12078390 2883-2922
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_5159a3775195f4 37
+packages/db/src/growth.ts
+  s_4677cab5ae2f49::t_e0b7d77261918f 23,32,101,493-499,574-668,842,903-905,985-986,996-998,1063-1064
+packages/billing/src/affiliate-own.test.ts
+  s_4677cab5ae2f49::t_a92f14e713e97f 1-260
+packages/billing/src/api.ts
+  s_4677cab5ae2f49::t_23056b6b8975d0 316-380
+packages/db/src/schema/growth.ts
+  s_4677cab5ae2f49::t_c658de9ee60de3 17,149-162
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_ce9faacad6ba27 3169-3175
+packages/db/src/affiliate-tree.test.ts
+  s_4677cab5ae2f49::t_4e2546175f03a9 641,699,721
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "135c358375f3bb81fd44556e54d3b19641b185e3",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
