@@ -306,8 +306,10 @@ extension Auth {
         }
         request.timeoutInterval = 30
         let (data, response): (Data, URLResponse)
+        // A second step's refusal, which says nothing of the session, is told by its body, and only to a write.
+        let hears = Hears401(session)
         do {
-            (data, response) = try await URLSession(configuration: testTransport ?? .ephemeral).data(for: request)
+            (data, response) = try await URLSession(configuration: testTransport ?? .ephemeral).data(for: request, delegate: method == "GET" ? hears : nil)
         } catch {
             // Left (the sheet closed, the task ended): a cancellation, never "couldn't reach".
             if ErrorWords.isCancellation(error) { throw CancellationError() }
@@ -317,7 +319,7 @@ extension Auth {
         let reply = SessionReply(status: (response as? HTTPURLResponse)?.statusCode ?? 0, text: String(data: data, encoding: .utf8) ?? "", body: parsed, session: session)
         // A second step's own refusal says nothing of the session (`refusal`'s rule).
         if case .refused(let refusal, _) = stepChangeReplyRead(status: UInt16(clamping: reply.status), body: reply.text), StepError.named(refusal) { return reply }
-        SessionVerdicts.heard(reply.status, session)
+        hears.heard(reply.status)
         return reply
     }
 

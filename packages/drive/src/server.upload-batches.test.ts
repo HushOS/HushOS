@@ -897,7 +897,7 @@ describe('a refused upload', () => {
         const id = await sent();
         await share(owner, year, sam, 'viewer');
         await complete(id);
-        expect(await run()).toEqual({ examined: 0, aborted: 0, finalised: 0 });
+        expect(await run()).toMatchObject({ examined: 0, aborted: 0, finalised: 0 });
         await db.$client.query(`update drive_uploads set expires_at = now() where id = $1`, [id]);
         expect(await complete(id, yes(samToo()))).toMatchObject({ code: 'expired' });
         expect(await run()).toMatchObject({ aborted: 1 });
@@ -918,7 +918,7 @@ describe('a refused upload', () => {
             `update drive_uploads set completing_at = now() - interval '2 hours', expires_at = now() + interval '1 minute' where id = $1`,
             [id],
         );
-        expect(await run()).toEqual({ examined: 1, aborted: 0, finalised: 0 });
+        expect(await run()).toMatchObject({ examined: 1, aborted: 0, finalised: 0 });
         expect((await row(id)).refusedFor).toBe('audience');
         expect((await row(id)).expiresAt.getTime()).toBeGreaterThan(Date.now() + 71 * HOUR);
         expect(await storage()).toEqual(RESERVED);

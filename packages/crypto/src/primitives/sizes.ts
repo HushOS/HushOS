@@ -58,6 +58,10 @@ const ED25519 = { publicKey: 32, signature: 64 } as const;
 /* Ed25519 then ML-DSA over the same statement. */
 const hybridSignature = (mlDsa: { signature: number }) => ED25519.signature + mlDsa.signature;
 
+/* The most records one lattice signature is over, and a step of a record's path to it (signature-batch.ts). */
+export const BATCH_MAX = 256;
+export const BATCH_STEP = 32;
+
 /* A payload under a key only the holder has: nonce, body, tag. */
 const sealed = (payload: number) => NONCE + payload + TAG;
 

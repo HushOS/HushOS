@@ -246,6 +246,7 @@ const affiliate = t.Object({
     mayBringIn: t.Boolean(),
     endedAt: t.Nullable(t.String()),
     earningEndedAt: t.Nullable(t.String()),
+    used: t.Boolean(),
     accountDeleted: t.Boolean(),
     readyDigest: t.Nullable(t.String()),
     codeSettled: t.Boolean(),

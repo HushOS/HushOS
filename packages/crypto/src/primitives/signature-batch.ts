@@ -3,6 +3,7 @@ import { copyOf, decode, encode } from './keys';
 import { mlDsa87Sign, mlDsa87Verify } from './pq-v3';
 import { count, statement, text } from './signatures';
 import { IDENTITY_V3_SIGNATURE_CONTEXT } from './signatures-v3';
+import { BATCH_MAX, BATCH_STEP } from './sizes';
 
 /*
  * One ML-DSA-87 signature over up to 256 records written together
@@ -28,8 +29,8 @@ const CONTEXTS: Record<Writer['kind'], string> = {
     account: IDENTITY_V3_SIGNATURE_CONTEXT,
     link: LINK_WRITER_SIGNATURE_CONTEXT,
 };
-export const BATCH_MAX = 256;
-const HASH = 32;
+export { BATCH_MAX };
+const HASH = BATCH_STEP;
 
 /* The writer as every statement names it. */
 export function writerParts(writer: Writer) {

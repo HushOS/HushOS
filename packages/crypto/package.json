@@ -36,6 +36,7 @@
         "./padding": "./src/primitives/padding.ts",
         "./contacts": "./src/trust/contacts.ts",
         "./fingerprint": "./src/primitives/fingerprint.ts",
+        "./half-id": "./src/drive/half-id.ts",
         "./record-signature": "./src/drive/record-signature.ts",
         "./signed-records": "./src/drive/signed-records.ts",
         "./links": "./src/drive/links.ts",

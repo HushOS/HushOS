@@ -172,9 +172,22 @@ public struct TrashListing: Codable, Sendable {
     public let nextCursor: String?
 }
 
-public struct VersionURL: Codable, Sendable {
+public struct VersionURL: Decodable, Sendable {
     public let url: String
     public let urlExpiresAt: String?
+    /* The file as it is now, which may have another version by then, or be somewhere else. A link's visitor is told less of it, and an older server nothing. */
+    public let node: NodeView?
+    /* Whether it says anything of the file: without a `node`, that couldn't be read. */
+    let saysFile: Bool
+
+    private enum CodingKeys: CodingKey { case url, urlExpiresAt, node }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        url = try c.decode(String.self, forKey: .url)
+        urlExpiresAt = try c.decodeIfPresent(String.self, forKey: .urlExpiresAt)
+        node = try? c.decode(NodeView.self, forKey: .node)
+        saysFile = c.contains(.node)
+    }
 }
 
 public struct EpochRange: Codable, Sendable {

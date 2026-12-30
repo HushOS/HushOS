@@ -1944,7 +1944,7 @@ struct FamilyFixture {
     /* `renewed`: the account's keys as it replaced them on another device, which this phone unlocked with. */
     func phone(_ server: FamilyServer, renewed: FamilyPerson? = nil, records: FamilyRecords? = nil, guards: FamilyGuardStore? = nil, account: CopyEpoch = CopyEpoch(),
                filesDomains: FamilyFilesDomains = TestFamilyDomains.throwaway()) async throws -> Phone {
-        let session = SharedKeychain.Session(origin: "https://family.test", token: "t", userId: member.userId)
+        let session = SharedKeychain.Session(origin: FamilyServer.origin, token: "t", userId: member.userId)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FamilyServerProtocol.self]
         FamilyServer.current = server
@@ -1982,7 +1982,10 @@ struct FamilyFixture {
         let held: FamilyGuardStore
         let temporary: URL
         let drafts: DraftStore
-        func done() { Auth.testSession = nil; Auth.testTransport = nil; FamilyServer.current = nil }
+        func done() {
+            Auth.testSession = nil; Auth.testTransport = nil; FamilyServer.current = nil
+            AppUpdate.nothingOwed(FamilyServer.origin)
+        }
     }
 }
 
@@ -2005,8 +2008,17 @@ func familyGuards(_ person: FamilyPerson, writes: GuardSwitch = GuardSwitch()) -
                             generation: GuardGeneration()) { writes.writable }
 }
 
+extension AppUpdate {
+    /*
+     * An update a test's server asked for is kept for the whole process, as it is for the app until the app asks again at its next
+     * start. Every later test at that server would find it owed, and its own 426 not looked into.
+     */
+    static func nothingOwed(_ origin: String) { lock.withLock { _ = Unbacked.write(kept().filter { $0.key != origin }, file) } }
+}
+
 /* The group routes, the settings routes, and the family folder's and the member's own drive's tree, as the server has them. */
 final class FamilyServer: @unchecked Sendable {
+    static let origin = "https://family.test"
     nonisolated(unsafe) static var current: FamilyServer?
     let family: FamilyFixture
     let lock = NSLock()
@@ -2061,6 +2073,8 @@ final class FamilyServer: @unchecked Sendable {
     var holds: (@Sendable (URLRequest) -> Bool)?
     /* The same, answered as things stand when it arrives and held on its way back: a slow reply, out of date when it lands. */
     var holdsReply: (@Sendable (URLRequest) -> Bool)?
+    /* A request whose answer has this status, and breaks off three seconds into its body. With a type, or the system would wait for more to tell it by. */
+    var breaksOff: (@Sendable (URLRequest) -> Int?)?
     let heldArrived = DispatchSemaphore(value: 0)
     let heldRelease = DispatchSemaphore(value: 0)
     /* Whether the held request came, waited for off the cooperative threads; false when it never does. */
@@ -2192,7 +2206,16 @@ final class FamilyServer: @unchecked Sendable {
         lock.withLock { self.chain = chain; self.ignoringAfter = ignoringAfter }
     }
 
-    func put(_ nodes: NodeView...) { lock.withLock { for node in nodes { tree[node.id] = node } } }
+    func put(_ nodes: NodeView...) {
+        lock.withLock {
+            for node in nodes {
+                tree[node.id] = node
+                if let version = node.currentVersion?.id { fileOf[version] = node.id }
+            }
+        }
+    }
+    /* The file of each version put here, those replaced since too. */
+    private var fileOf: [String: String] = [:]
 
     /*
      * Workspace documents (a family folder's tag list) by workspace and kind, as packages/db keeps them: a write
@@ -2396,6 +2419,8 @@ final class FamilyServer: @unchecked Sendable {
 
     /* A server that keeps what moves and renames replace (KeptFamilyTests): asked before every other Drive route. */
     var keptRoute: ((_ method: String, _ rest: [String], _ sent: [String: Any], _ query: [URLQueryItem]) -> (Int, Any)?)?
+    /* Asked before anything else, the store's own requests too; status 0: the connection is lost. */
+    var everything: (@Sendable (_ method: String, _ path: String) -> (Int, Any)?)?
 
     /* Another family of the same member, on the same server: what names it, its folder or anything in it is answered there. */
     var beside: FamilyServer?
@@ -2426,6 +2451,7 @@ final class FamilyServer: @unchecked Sendable {
         let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let f = family
         let parts = path.split(separator: "/").map(String.init)
+        if let routed = lock.withLock({ everything })?(method, path) { return routed }
         // The object store: a part PUT, a ranged read of a version.
         if request.url?.host == "store.test" {
             if method == "PUT", parts.count == 2 {
@@ -2607,7 +2633,7 @@ final class FamilyServer: @unchecked Sendable {
             }
         case ("POST", let rest) where rest.count == 3 && rest[0] == "nodes":
             return lock.withLock {
-                guard let node = tree[rest[1]] else { return (404, ["message": "This item no longer exists."]) }
+                guard let node = tree[rest[1]] else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
                 let changed: NodeView
                 if rest[2] == "metadata", !metadataAnswers.isEmpty { return metadataAnswers.removeFirst() }
                 switch rest[2] {
@@ -2768,7 +2794,9 @@ final class FamilyServer: @unchecked Sendable {
             return (200, ["urls": ids.map { ["versionId": $0, "url": "https://store.test/\($0)"] }])
         case ("GET", let rest) where rest.count == 3 && rest[0] == "versions" && rest[2] == "url":
             lock.withLock { () -> (@Sendable () -> Void)? in defer { onVersionURL = nil }; return onVersionURL }?()
-            return (200, ["url": "https://store.test/\(rest[1])", "urlExpiresAt": "2026-10-19T11:00:00.000Z"])
+            // With the file as it is now, as packages/drive's downloadUrl.
+            let node = lock.withLock { fileOf[rest[1]].flatMap { tree[$0] } }.flatMap { try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }
+            return (200, ["url": "https://store.test/\(rest[1])", "urlExpiresAt": "2026-10-19T11:00:00.000Z"].merging(node.map { ["node": $0] } ?? [:]) { $1 } as [String: Any])
         // A server from before past keys: a file with some is served by the tests that give it them.
         case ("GET", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "history",
              ("POST", let rest) where rest.count == 4 && rest[2] == "versions" && rest[3] == "restore":
@@ -2882,6 +2910,15 @@ final class FamilyServerProtocol: URLProtocol {
             body = data
         }
         let server = FamilyServer.current
+        if let status = server?.lock.withLock({ server?.breaksOff })?(request) {
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data("{".utf8))
+            Thread.detachNewThread {
+                Thread.sleep(forTimeInterval: 3)
+                self.client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            }
+            return
+        }
         if let server, let holds = server.lock.withLock({ server.holds }), holds(request) {
             server.lock.withLock { server.holds = nil }
             server.heldArrived.signal()

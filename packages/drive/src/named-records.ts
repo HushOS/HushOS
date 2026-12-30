@@ -13,6 +13,15 @@ export type NamedRecord = {
 /* Version 1's 64 bytes in Base64url: whatever is longer is signed in version 2, or after it. */
 export const isLongerText = (signature: string | null | undefined) => (signature?.length ?? 0) > 86;
 
+/* Whether any of an item's records, or of the versions given with it, is that, or was before a change of keys. */
+export const signsLonger = (node: DriveSignedNode) =>
+    [
+        { signature: node.metadataSignature, rekey: node.metadataRekey },
+        ...(node.versions ?? []),
+    ].some(isLongerRecord);
+export const isLongerRecord = ({ signature, rekey }: Pick<By, 'signature' | 'rekey'>) =>
+    [signature, rekey?.signature, rekey?.origin.signature].some(isLongerText);
+
 /*
  * A record as a row has it. After a change of keys `rekey` has that one's signature, `signature` at most the one older
  * apps read, and the origin's own is another still.
@@ -33,7 +42,7 @@ type By = {
 function peopleOf(records: By[]): NamedRecord['people'] {
     return records.flatMap(({ signer, signature, rekey }) => {
         const { origin } = rekey ?? {};
-        const longer = [signature, rekey?.signature, origin?.signature].some(isLongerText);
+        const longer = isLongerRecord({ signature, rekey });
         const writer = origin?.signerId ?? origin?.signer?.id;
         return [signer, writer].flatMap((id) => (id ? [{ id, longer }] : []));
     });
@@ -62,6 +71,15 @@ export function namedInNodes(nodes: readonly DriveSignedNode[]): NamedRecord[] {
     });
 }
 
+/* Every signature of an item's records and of what a member's batch replaced of it. */
+export const signaturesInReplaced = (page: ReplacedPage) =>
+    page.items.flatMap(({ node, versions, replaced }) =>
+        [
+            { signature: node.metadataSignature, rekey: node.metadataRekey },
+            ...versions,
+            ...replaced.parts,
+        ].flatMap(({ signature, rekey }) => [signature, rekey?.signature, rekey?.origin.signature]),
+    );
 /* Whom an item's records name and what a member's batch replaced of it, all of which its holder is told of the item. */
 export function namedInReplaced(page: ReplacedPage): NamedRecord[] {
     return page.items.map(({ node, versions, replaced }) => ({

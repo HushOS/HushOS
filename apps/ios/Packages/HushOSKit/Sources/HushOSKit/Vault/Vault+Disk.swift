@@ -138,7 +138,7 @@ extension Vault: DiskDrive {
 
     private func listed(_ id: String, in folder: String) async throws -> Listed {
         do {
-            let found = try await surely(in: workspaceId(of: folder)) { try await openListing(of: folder) }
+            let found = try await surely(in: workspaceId(of: folder)) { try await openListing(of: folder, for: id) }
             guard found.listing.children.contains(where: { $0.id == id }) else { return .absent }
             // There, and not to be opened here: said as that, never as gone.
             if let closed = found.closed.first(where: { $0.key.nodeId == id.lowercased() }) { throw closed.value.error }
