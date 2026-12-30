@@ -874,15 +874,22 @@ export async function copyEvidence(
 
 /*
  * Copies of a report's objects that were begun and never finished: a worker that was stopped leaves its parts, which are
- * the file's bytes as well. Where the store doesn't let these credentials list them, its own rule has to end them.
+ * the file's bytes as well. Where the store doesn't let these credentials list them, its own rule has to end them. One
+ * that is listed and can't be ended leaves the report to the next run.
  */
 async function endEvidenceUploads(evidence: ObjectStore, reportId: string) {
-    try {
-        const { uploads } = await evidence.listUploads(evidenceKey(reportId, ''));
-        for (const { key, uploadId } of uploads) await evidence.abortMultipart(key, uploadId);
-    } catch (error) {
-        if (!isNotAllowed(error)) throw error;
-    }
+    let marker: Awaited<ReturnType<ObjectStore['listUploads']>>['next'];
+    do {
+        const page = await evidence
+            .listUploads(evidenceKey(reportId, ''), marker)
+            .catch((error: unknown) => {
+                if (isNotAllowed(error)) return null;
+                throw error;
+            });
+        if (!page) return;
+        for (const { key, uploadId } of page.uploads) await evidence.abortMultipart(key, uploadId);
+        marker = page.next;
+    } while (marker);
 }
 
 /*

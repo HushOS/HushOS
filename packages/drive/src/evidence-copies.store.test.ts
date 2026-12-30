@@ -1,4 +1,4 @@
-import { PutObjectCommand } from '@aws-sdk/client-s3';
+import { PutObjectCommand, S3ServiceException } from '@aws-sdk/client-s3';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { reportsRepository } from '@hushos/db';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
@@ -74,7 +74,7 @@ test('a copy that was made and not written down, or only begun, goes when the re
     expect(await run({ copyFrom })).toMatchObject({ copied: 0, failed: 1 });
     expect(await evidence.store.head(made.key)).not.toBeNull();
     const begun = await reported();
-    await evidence.store.createMultipart(begun.key);
+    for (const _ of [1, 2]) await evidence.store.createMultipart(begun.key);
 
     for (const { id } of [made, begun])
         await reportsRepository.resolveReport(id, owner.userId, {
@@ -85,7 +85,25 @@ test('a copy that was made and not written down, or only begun, goes when the re
     const deleteLatest: ObjectStore['deleteLatest'] = async (key) => {
         if (key !== begun.key) await evidence.store.deleteLatest(key);
     };
-    expect(await run({ deleteLatest })).toMatchObject({ copied: 0, purged: 2 });
+    // It lists one at a time.
+    const listUploads: ObjectStore['listUploads'] = async (prefix, marker) => {
+        const { uploads } = await evidence.store.listUploads(prefix);
+        const [first, second] = uploads
+            .sort((a, b) => (a.uploadId < b.uploadId ? -1 : 1))
+            .filter(({ uploadId }) => !marker?.uploadId || uploadId > marker.uploadId);
+        return { uploads: first ? [first] : [], next: second && first };
+    };
+    const abortMultipart: ObjectStore['abortMultipart'] = async () => {
+        throw new S3ServiceException({
+            name: 'AccessDenied',
+            $fault: 'client',
+            $metadata: { httpStatusCode: 403 },
+        });
+    };
+    const refused = run({ deleteLatest, listUploads, abortMultipart });
+    await expect(refused).rejects.toMatchObject({ name: 'AccessDenied' });
+    // So that report is tried again. The other had nothing to end, and is done.
+    expect(await run({ deleteLatest, listUploads })).toMatchObject({ copied: 0, purged: 1 });
     expect(await evidence.store.head(made.key)).toBeNull();
     // The one that is still open keeps what it has.
     expect(await evidence.store.head(open.key)).toMatchObject({ size: 4096 });
