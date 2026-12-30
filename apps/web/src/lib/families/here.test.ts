@@ -19,6 +19,7 @@ const server = vi.hoisted(() => ({
     /* Each stop that arrived, and whether it ended one. */
     stops: [] as ('ended' | 'nothing ran' | 'failed')[],
     holds: true as boolean | 'unread' | Promise<boolean>,
+    looked: 0,
 }));
 vi.mock('@/lib/groups/api', async (original) => ({
     ...(await original<object>()),
@@ -54,6 +55,7 @@ vi.mock('@/lib/groups/api', async (original) => ({
 }));
 vi.mock('@/lib/families/own-entry', () => ({
     holdsEntry: async () => {
+        server.looked++;
         if (server.holds === 'unread') throw new Error('no answer');
         return server.holds;
     },
@@ -67,6 +69,8 @@ const { NOTICE_TAPPED, TAKEOVER_NEWS } = await import('@/lib/account/web-push');
 const { familySynced } = await import('./families-keys');
 const { familiesQueryOptions } = await import('./families-shell');
 const { OPENING_HOLDS_MS, watchHere } = await import('./here');
+const { listFamilies } = await import('@/lib/groups/sync');
+const { groupsApi } = await import('@/lib/groups/api');
 
 let client: QueryClient;
 let front = true;
@@ -93,6 +97,16 @@ const show = (visible: boolean) => {
 };
 const click = () => {
     window.dispatchEvent(new Event('focus'));
+    return settled();
+};
+/* The app-wide pass (families.ts syncFamilies) reads the list for itself, whatever is on screen. */
+const passes = async () => {
+    await listFamilies({ userId: ME, api: groupsApi } as never);
+    await settled();
+};
+/* A phone's width, its sidebar closed, on a page that shows no family: the pass alone reads the list. */
+const narrow = () => {
+    ends.push(watchHere(client, ME));
     return settled();
 };
 /* The list read again with nobody there: a poll, or a network that came back. */
@@ -267,14 +281,118 @@ test('a list read just before HushOS was opened counts: what is asked later isnâ
     expect(server.stops).toEqual([]);
 });
 
-test('coming back reads anew before it says anything: one that ended meanwhile gets no stop', async () => {
+test('a list older than five minutes is read anew before anything is said: one that ended meanwhile gets no stop', async () => {
     await open();
     await checked();
     asks();
     await poll();
     server.takeover = undefined;
+    await pass(6 * 60_000);
     await click();
     expect(server.stops).toEqual([]);
+});
+
+test('with no page or sidebar that asks for the list, what the app-wide pass read is enough', async () => {
+    asks();
+    await narrow();
+    await passes();
+    await checked();
+    expect(server.stops).toEqual(['ended']);
+    expect(server.lists).toBeLessThanOrEqual(2);
+});
+
+test('a window that stayed in sight: whoever clicks into it is there, for what began meanwhile too', async () => {
+    await narrow();
+    await passes();
+    await checked();
+    asks();
+    await pass(6 * 60_000);
+    expect(server.stops).toEqual([]);
+    await click();
+    expect(server.stops).toEqual(['ended']);
+
+    // Within five minutes nothing is asked for it, and the next list there is still finds somebody here.
+    asks();
+    await pass(60_000);
+    const lists = server.lists;
+    await click();
+    expect(server.lists).toBe(lists);
+    expect(server.stops).toEqual(['ended']);
+    await pass(60_000);
+    await passes();
+    expect(server.stops).toEqual(['ended', 'ended']);
+});
+
+test('many clicks into the window read the list once in five minutes, and never for who manages no family', async () => {
+    const clicks = async (roles: string[]) => {
+        server.roles = roles;
+        await passes();
+        await checked();
+        server.lists = 0;
+        const read: number[] = [];
+        for (const minutes of [1, 5, 1, 1]) {
+            await pass(minutes * 60_000);
+            for (let at = 0; at < 10; at++) await click();
+            read.push(server.lists);
+        }
+        return read;
+    };
+    await narrow();
+    expect(await clicks(['members'])).toEqual([0, 1, 1, 1]);
+    expect(await clicks([])).toEqual([0, 0, 0, 0]);
+    // One that got no answer isn't asked again with every click either.
+    await clicks(['members']);
+    server.listFails = true;
+    await pass(6 * 60_000);
+    server.lists = 0;
+    for (let at = 0; at < 10; at++) await click();
+    await pass(10_000);
+    // With the one retry any list gets.
+    expect(server.lists).toBeLessThanOrEqual(2);
+});
+
+test('coming back to the tab is one opening: the focus with it asks for nothing beside what the app reads then', async () => {
+    await narrow();
+    await passes();
+    await checked();
+    await show(false);
+    await pass(10 * 60_000);
+    asks();
+    server.lists = 0;
+    front = true;
+    document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+    window.dispatchEvent(new Event('focus'));
+    await settled();
+    // The pass reads the list as the tab comes back, and that is the one looked at.
+    expect(server.lists).toBe(0);
+    await passes();
+    expect(server.stops).toEqual(['ended']);
+});
+
+test('a click goes by a list from minutes ago that names one, without asking again first', async () => {
+    await narrow();
+    await passes();
+    await checked();
+    asks();
+    await passes();
+    await pass(2 * 60_000);
+    expect(server.stops).toEqual([]);
+    const { lists } = server;
+    await click();
+    expect(server.stops).toEqual(['ended']);
+    // Read once more after the stop, to show what is so.
+    expect(server.lists).toBe(lists + 1);
+});
+
+test('one that was stopped gets no second stop from the list before it', async () => {
+    asks();
+    await open();
+    server.listFails = true;
+    await checked();
+    expect(server.stops).toEqual(['ended']);
+    await click();
+    await click();
+    expect(server.stops).toEqual(['ended']);
 });
 
 test('a reload the app made itself is nobody', async () => {
@@ -363,11 +481,16 @@ test('whoever holds none of the keys the list names says nothing; earlier keys, 
     await checked([3]);
     await poll();
     expect(server.stops).toEqual([]);
+    // Their keys are looked up once for each check of the family, not with every click.
+    const { looked } = server;
+    for (let at = 0; at < 5; at++) await click();
+    expect(server.looked).toBe(looked);
     server.holds = 'unread';
+    await checked([3]);
     await click();
     expect(server.stops).toEqual([]);
     server.holds = true;
-    await poll();
+    await checked([3]);
     expect(server.stops).toEqual(['ended']);
 
     asks();

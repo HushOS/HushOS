@@ -45,6 +45,7 @@ import {
     type PendingPerson,
 } from '@/lib/families/families';
 import { readTakeoverAgain } from '@/lib/families/here';
+import { useOwnKeys } from '@/lib/families/own-keys';
 import { takeoverDay } from '@/lib/families/takeover-time';
 import { removeBlocker } from '@/lib/families/family-leave';
 import {
@@ -943,11 +944,10 @@ export function MemberList({
     }
 
     /*
-     * A stand-in's take-over ended by hand. This app ends it by itself as a manager opens it (here.ts),
-     * so this is left where it got no answer. Not for somebody
-     * whose keys the list no longer names: they can't manage the family, and the stand-in is there for that.
+     * A stand-in's take-over ended by hand. This app ends it by itself as a manager opens it (here.ts), so
+     * this is left where it got no answer, and only for whoever that would do it for (own-keys.ts).
      */
-    const mayStop = () => manager && !view?.ownEntryWrongAt.includes(view.rosterVersion);
+    const mayStop = useOwnKeys(userId, groupId, manager && takeover !== undefined) === 'held';
     async function stopTakeover(member: FamilyMember) {
         setBusy(true);
         try {
@@ -967,7 +967,7 @@ export function MemberList({
             });
         } finally {
             setBusy(false);
-            void readTakeoverAgain(queryClient, userId, groupId);
+            readTakeoverAgain(queryClient, userId, groupId);
         }
     }
 
@@ -1145,7 +1145,7 @@ export function MemberList({
                                                         Make them the organizer
                                                     </DropdownMenuItem>
                                                 )}
-                                            {takesOver && mayStop() && (
+                                            {manager && takesOver && mayStop && (
                                                 <DropdownMenuItem
                                                     onClick={() => void stopTakeover(member)}
                                                 >

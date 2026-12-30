@@ -3,7 +3,7 @@ import { unlockedNow } from '@/lib/auth/auth-view';
 import { pinTrust } from '@hushos/crypto/pins';
 import { readSettingsForWrite } from '@/lib/trust/contacts';
 import { shownName } from '@/lib/trust/shown-name';
-import { firstName } from '@/lib/families/families-shell';
+import { canManage, firstName } from '@/lib/families/families-shell';
 import { pinOf } from '@/lib/families/family-pin';
 import { takeoverTime } from '@/lib/families/takeover-time';
 import { groupsApi } from '@/lib/groups/api';
@@ -241,10 +241,19 @@ function backupCodesLeft(left: number) {
     return left === 1 ? '1 is left.' : `${left} are left.`;
 }
 
-/* The words for an event, from what this tab can read; the sender only when checked. */
-async function noticeFor(id: string): Promise<Notice | null> {
+/*
+ * What this tab says of an event. The words name people and families, and take a request or several to
+ * write: whoever locked HushOS or signed out meanwhile gets the worker's generic line, whatever the kind.
+ */
+async function wordsFor(id: string) {
     const userId = unlockedNow();
     if (!userId) return null;
+    const notice = await noticeFor(userId, id);
+    return unlockedNow() === userId ? notice : null;
+}
+
+/* The words for an event, from what this tab can read; the sender only when checked. */
+async function noticeFor(userId: string, id: string): Promise<Notice | null> {
     const notification = await readNotice(id);
     switch (notification.kind) {
         case 'new-device':
@@ -396,12 +405,15 @@ const readNotice = async (id: string) =>
  * A family's stand-in (docs/groups-design.md 3.7, "Who is told"). The event names nobody: the family and the
  * stand-in are called what its list of members says now, and with either missing there are no words. By the
  * kind, never by what this person is in the family by now: one sent again keeps the kind it was recorded with.
- * The time is the one the event was made with, here in this browser's own time zone.
+ *
+ * A push can arrive a day late. What it asks of somebody is said only while the family's own answer still has
+ * that take-over, with the time from there, in this browser's own time zone; "now manages" only of somebody
+ * who does. Otherwise there are no words, and the browser's general line leaves a newer notice on screen.
  */
 async function takeoverNotice(userId: string, notification: TakeoverNotice) {
     const { groupId } = notification.data;
     window.dispatchEvent(new CustomEvent(TAKEOVER_NEWS, { detail: groupId }));
-    const { group, members } = await groupsApi.group(groupId);
+    const { group, members, takeover } = await groupsApi.group(groupId);
     const family = shownName(group.name);
     if (!family) return null;
     const says = (body: string): Notice => ({
@@ -415,17 +427,24 @@ async function takeoverNotice(userId: string, notification: TakeoverNotice) {
         case 'stand-in-named':
             return says(`You’re the stand-in for ${family}.`);
         case 'takeover-ready':
-            return says(`You can take over ${family} now.`);
+            return takeover?.userId === userId ? says(`You can take over ${family} now.`) : null;
     }
     const { standInUserId } = notification.data;
     const self = standInUserId === userId;
-    const name = members.find((member) => member.userId === standInUserId)?.name;
-    const sam = shownName(firstName(name ?? ''));
+    const standIn = members.find((member) => member.userId === standInUserId);
+    const sam = shownName(firstName(standIn?.name ?? ''));
     if (!sam) return null;
+    /* The family's take-over, if it is still the one asked for by `readyAt` (the day can move on). */
+    const still = (readyAt: string) =>
+        takeover?.userId === standInUserId && Date.parse(takeover.readyAt) >= Date.parse(readyAt)
+            ? takeover
+            : null;
     switch (notification.kind) {
         case 'takeover-asked':
         case 'takeover-soon': {
-            const from = takeoverTime(notification.data.readyAt);
+            const runs = still(notification.data.readyAt);
+            if (!runs) return null;
+            const from = takeoverTime(runs.readyAt);
             return says(
                 self
                     ? `You asked to take over ${family}. You can from ${from}.`
@@ -433,11 +452,14 @@ async function takeoverNotice(userId: string, notification: TakeoverNotice) {
             );
         }
         case 'takeover-asked-family':
-            return says(`${sam} asked to take over ${family}.`);
+            return still(notification.data.readyAt)
+                ? says(`${sam} asked to take over ${family}.`)
+                : null;
         case 'takeover-stopped':
             return says(`${sam}’s takeover was stopped.`);
         case 'takeover-done':
         case 'takeover-done-family':
+            if (standIn?.state !== 'active' || !canManage(standIn.roles)) return null;
             return says(self ? `You now manage ${family}.` : `${sam} now manages ${family}.`);
     }
 }
@@ -499,7 +521,7 @@ export function answerPushes(userId: string, open: (url: string) => void) {
         }
         const port = event.ports[0];
         if (data?.type !== 'push-notice' || typeof data.id !== 'string' || !port) return;
-        void noticeFor(data.id)
+        void wordsFor(data.id)
             .catch(() => null)
             .then((notice) => port.postMessage(notice));
     });

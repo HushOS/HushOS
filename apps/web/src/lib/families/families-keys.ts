@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import { familyChecked } from '@/lib/families/family-index-state';
+import { forgetList } from '@/lib/groups/families-list';
 import { closesFamily, type FailedSync } from '@/lib/groups/refused';
 import type { SyncResult } from '@/lib/groups/sync';
 
@@ -120,4 +121,5 @@ authClient.store.subscribe((state, previous) => {
     if (state.unlockedUserId === previous.unlockedUserId) return;
     session++;
     forgetWords();
+    if (!state.unlockedUserId) forgetList();
 });

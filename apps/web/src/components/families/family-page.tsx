@@ -52,6 +52,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
+    familiesQueryOptions,
     canManage,
     familiesSyncQueryOptions,
     familyQueryOptions,
@@ -71,6 +72,7 @@ import {
     planTabShown,
 } from '@/lib/families/family-billing';
 import { leaveBlocker } from '@/lib/families/family-leave';
+import { useTakeoverTold } from '@/lib/families/takeover-told';
 import { useFamilyWork } from '@/lib/families/family-work';
 import type { GroupSummary } from '@/lib/groups/api';
 import type { GroupNotice } from '@/lib/groups/context';
@@ -163,15 +165,13 @@ export function FamilyPage({
     useEffect(() => {
         if (listed !== undefined && listed < newest) void askAgain();
     }, [listed, newest, askAgain]);
-    // And once the list of families, which is asked for more often, tells otherwise of a stand-in's
-    // take-over than the answer held here.
-    const told = summary.takeover?.readyAt;
-    const held = detail.data?.takeover?.readyAt;
-    useEffect(() => {
-        if (listed !== undefined && told !== held) void askAgain();
-        // Once for each thing the list tells: the family's own answer is the word on it.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [told, askAgain]);
+    // And while the list of families tells otherwise of a stand-in's take-over than the answer held here.
+    const { dataUpdatedAt: listAt } = useQuery({ ...familiesQueryOptions(userId), enabled: false });
+    useTakeoverTold({
+        list: { at: listAt, readyAt: summary.takeover?.readyAt },
+        family: { at: detail.dataUpdatedAt, readyAt: detail.data?.takeover?.readyAt },
+        ask: askAgain,
+    });
     const work = useFamilyWork(groupId);
     const manager = canManage(summary.roles);
     const pending = useQuery({

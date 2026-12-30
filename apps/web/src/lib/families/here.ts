@@ -1,10 +1,12 @@
-import { QueryObserver, type QueryClient } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { NOTICE_TAPPED, TAKEOVER_NEWS } from '@/lib/account/web-push';
 import { authClient } from '@/lib/auth/auth-client';
 import { isLeaving, unlockedNow } from '@/lib/auth/auth-view';
-import { onFamilySynced, wordNow } from '@/lib/families/families-keys';
+import { onFamilySynced } from '@/lib/families/families-keys';
 import { canManage, familiesQueryOptions, familyKeys } from '@/lib/families/families-shell';
+import { ownKeys } from '@/lib/families/own-keys';
 import { groupsApi, type GroupSummary } from '@/lib/groups/api';
+import { newestList, onListed } from '@/lib/groups/families-list';
 import { openedByItself } from '@/lib/platform/own-reload';
 
 /*
@@ -18,9 +20,10 @@ import { openedByItself } from '@/lib/platform/own-reload';
  * - the password was typed here (the saved unlock opens by itself, at any time);
  * - a notice was tapped.
  *
- * It asks for nothing of its own: the lists of families that the app reads anyway are looked at as they
- * arrive. Only once one of them says that a take-over runs is anything more asked or sent, so a family
- * without one costs no request. No timer starts anything here either.
+ * It goes by the newest list of families, whoever read it (lib/groups/families-list.ts). The app reads one
+ * anyway as it opens, unlocks or comes back. A focus alone does none of that, so then this asks: once in five
+ * minutes, and only for whoever managed a family by the last list. For everybody else, and on every other
+ * click into the window, it costs no request. No timer starts anything here either.
  *
  * Nothing says a stop is done before the server did, and one that failed is tried again when the next list
  * or check arrives, then at the next opening. Two tabs may each say it: the server ends it once.
@@ -34,8 +37,15 @@ import { openedByItself } from '@/lib/platform/own-reload';
  * who was here at most ten minutes before, out of thirty days.
  */
 export const OPENING_HOLDS_MS = 10 * 60_000;
-/* A list read this shortly before an opening counts for it: it isn't read again then (familiesQueryOptions). */
+/* A list asked for this shortly before an opening settles it: it isn't read again then (familiesQueryOptions). */
 const JUST_READ_MS = 15_000;
+/*
+ * One up to this old is acted on if it names a take-over: the server knows whether that still runs, and ending
+ * one that doesn't is nothing. One that names none says nothing of what began since, and settles nothing.
+ */
+const FRESH_MS = 5 * 60_000;
+/* The focus that comes with a tab brought back is the same opening, and the app reads the list for that. */
+const SAME_RETURN_MS = 1_000;
 
 /* Families this account manages in which somebody else is taking over. A stop by the stand-in takes their own back. */
 export const takenOver = (families: readonly GroupSummary[] | undefined, userId: string) =>
@@ -44,49 +54,36 @@ export const takenOver = (families: readonly GroupSummary[] | undefined, userId:
             state === 'active' && canManage(roles) && takeover && takeover.userId !== userId,
     );
 
+const readList = (queryClient: QueryClient, userId: string) =>
+    queryClient
+        .fetchQuery({ ...familiesQueryOptions(userId), staleTime: 0 })
+        .catch(() => undefined);
 /* After a stop, or news of one: the list and the family are read again, and say themselves what is so. */
-export const readTakeoverAgain = (queryClient: QueryClient, userId: string, groupId: string) =>
-    Promise.all(
-        [familyKeys.list(userId), familyKeys.family(userId, groupId)].map((queryKey) =>
-            queryClient.invalidateQueries({ queryKey, exact: true }),
-        ),
-    );
-
-/*
- * Whether this account can still sign for the family. `none`: it holds none of the keys its entry names (it
- * started over), so it says nothing, or the stand-in couldn't help in that very case. `unknown`: this device
- * hasn't checked the family yet, or got no answer. A family it refuses is no doubt about the keys.
- */
-async function ownKeys(userId: string, groupId: string): Promise<'held' | 'none' | 'unknown'> {
-    const word = wordNow(groupId);
-    if (word?.status === 'failed' || word?.status === 'fork') return 'held';
-    if (word?.status !== 'accepted') return 'unknown';
-    const { view } = word;
-    if (!view.ownEntryWrongAt.includes(view.rosterVersion)) return 'held';
-    const entry = view.members.find((member) => member.userId === userId);
-    if (!entry) return 'unknown';
-    try {
-        const { holdsEntry } = await import('@/lib/families/own-entry');
-        return (await holdsEntry(entry)) ? 'held' : 'none';
-    } catch {
-        return 'unknown';
-    }
+export function readTakeoverAgain(queryClient: QueryClient, userId: string, groupId: string) {
+    // On screen or not: the next opening goes by it. Never a read already on its way, which may be from before.
+    void queryClient
+        .cancelQueries({ queryKey: familyKeys.list(userId), exact: true })
+        .then(() => readList(queryClient, userId));
+    const queryKey = familyKeys.family(userId, groupId);
+    void queryClient.invalidateQueries({ queryKey, exact: true });
 }
 
 type Opening = {
     at: number;
-    /* Lists that arrived before this say nothing for it. */
-    from: number;
     /* The families it still has to say it in, by the first list it met. */
     about: Set<string> | null;
 };
 
 /* Runs while the app is on screen (drive-shell.tsx); the returned function ends it. */
 export function watchHere(queryClient: QueryClient, userId: string) {
-    const options = familiesQueryOptions(userId);
     let opening: Opening | null = null;
     let looking = false;
     let again = false;
+    /* When the last stop was answered: a list asked for before that still names what it ended. */
+    let stoppedAt = 0;
+    /* When a focus last asked for the list, with an answer or without. */
+    let askedAt = 0;
+    let shownAt = 0;
 
     const visible = () => document.visibilityState === 'visible';
     const present = () => visible() && unlockedNow() === userId && !isLeaving();
@@ -94,21 +91,22 @@ export function watchHere(queryClient: QueryClient, userId: string) {
         const age = at ? Date.now() - at.at : -1;
         return at !== null && at === opening && age >= 0 && age <= OPENING_HOLDS_MS;
     };
-    const list = () => {
-        const state = queryClient.getQueryState<GroupSummary[]>(options.queryKey);
-        return state?.data
-            ? { running: takenOver(state.data, userId), at: state.dataUpdatedAt }
-            : null;
+    /* What the newest list says for an opening at `at`: the families with a take-over running, or nothing yet. */
+    const running = (at: number) => {
+        const list = newestList(userId);
+        if (!list || list.askedAt < stoppedAt) return null;
+        const families = takenOver(list.groups, userId).map((family) => family.id);
+        const age = at - list.askedAt;
+        return age <= (families.length > 0 ? FRESH_MS : JUST_READ_MS) ? new Set(families) : null;
     };
 
     async function once() {
         const mine = opening;
-        const read = list();
-        if (!holds(mine) || !present() || !read || read.at < mine.from) return;
-        const running = new Set(read.running.map((family) => family.id));
-        mine.about ??= running;
+        const named = holds(mine) && present() ? running(mine.at) : null;
+        if (!mine || !named) return;
+        mine.about ??= named;
         for (const groupId of mine.about) {
-            if (running.has(groupId)) {
+            if (named.has(groupId)) {
                 const keys = await ownKeys(userId, groupId);
                 // Gone from the front, locked or opened anew while that was looked at.
                 if (!holds(mine) || !present()) return;
@@ -119,7 +117,8 @@ export function watchHere(queryClient: QueryClient, userId: string) {
                     } catch {
                         continue;
                     }
-                    void readTakeoverAgain(queryClient, userId, groupId);
+                    stoppedAt = Date.now();
+                    readTakeoverAgain(queryClient, userId, groupId);
                 }
             }
             mine.about.delete(groupId);
@@ -139,36 +138,36 @@ export function watchHere(queryClient: QueryClient, userId: string) {
 
     function opened() {
         if (!visible()) return;
-        const now = Date.now();
-        // One is said to run already: read anew first, which is on its way where the tab came back.
-        const known = (list()?.running.length ?? 0) > 0;
-        opening = { at: now, from: known ? now : now - JUST_READ_MS, about: null };
-        if (known && present())
-            void queryClient.fetchQuery({ ...options, staleTime: 0 }).catch(() => {});
+        opening = { at: Date.now(), about: null };
         void look();
     }
-    // Every click back into the window: by the list held here alone, unless that says one runs.
-    const focused = () => {
-        if (present() && (list()?.running.length ?? 0) > 0) opened();
-    };
+    function shown() {
+        shownAt = Date.now();
+        opened();
+    }
+    function focused() {
+        const now = Date.now();
+        if (now - shownAt < SAME_RETURN_MS) return;
+        opened();
+        const list = newestList(userId);
+        const manages = list?.groups.some(
+            ({ state, roles }) => state === 'active' && canManage(roles),
+        );
+        if (!present() || !list || !manages) return;
+        if (now - Math.max(list.askedAt, askedAt) <= FRESH_MS) return;
+        askedAt = now;
+        void readList(queryClient, userId);
+    }
 
     // A notice reached this tab: what it shows, and what the next click into it goes by, is read again.
     // That is no opening, so nothing is said for it.
     const told = (event: Event) =>
-        void readTakeoverAgain(queryClient, userId, (event as CustomEvent<string>).detail);
+        readTakeoverAgain(queryClient, userId, (event as CustomEvent<string>).detail);
 
-    document.addEventListener('visibilitychange', opened);
+    document.addEventListener('visibilitychange', shown);
     window.addEventListener('focus', focused);
-    window.addEventListener(NOTICE_TAPPED, opened);
+    window.addEventListener(NOTICE_TAPPED, focused);
     window.addEventListener(TAKEOVER_NEWS, told);
-    // Each new list, once: not the start of a read, or a stop that failed would go again by the old one.
-    let listAt = queryClient.getQueryState(options.queryKey)?.dataUpdatedAt ?? 0;
-    const listed = ({ dataUpdatedAt }: { dataUpdatedAt: number }) => {
-        if (dataUpdatedAt === listAt) return;
-        listAt = dataUpdatedAt;
-        void look();
-    };
-
     const stops = [
         authClient.store.subscribe((state, before) => {
             if (state.unlockedUserId === before.unlockedUserId) return;
@@ -176,15 +175,15 @@ export function watchHere(queryClient: QueryClient, userId: string) {
             else if (!state.restoring) opened();
             else void look();
         }),
-        new QueryObserver(queryClient, { ...options, enabled: false }).subscribe(listed),
+        onListed(() => void look()),
         onFamilySynced(() => void look()),
     ];
     if (!openedByItself()) opened();
     return () => {
         opening = null;
-        document.removeEventListener('visibilitychange', opened);
+        document.removeEventListener('visibilitychange', shown);
         window.removeEventListener('focus', focused);
-        window.removeEventListener(NOTICE_TAPPED, opened);
+        window.removeEventListener(NOTICE_TAPPED, focused);
         window.removeEventListener(TAKEOVER_NEWS, told);
         for (const stop of stops) stop();
     };

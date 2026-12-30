@@ -13,7 +13,13 @@ const READY = '2027-01-27T10:14:00.000Z';
 vi.hoisted(() => vi.stubEnv('TZ', 'Europe/Berlin'));
 const server = vi.hoisted(() => ({
     event: {} as object,
-    family: null as { group: { name: string }; members: { userId: string; name: string }[] } | null,
+    family: null as {
+        group: { name: string };
+        members: { userId: string; name: string; state?: string; roles?: string[] }[];
+        takeover?: { userId: string; readyAt: string };
+    } | null,
+    /* What happens while the family is asked for. */
+    meanwhile: null as (() => void) | null,
 }));
 vi.mock('@/lib/platform/api-client', () => ({
     apiClient: () => ({
@@ -24,6 +30,8 @@ vi.mock('@/lib/platform/api-client', () => ({
 vi.mock('@/lib/groups/api', () => ({
     groupsApi: {
         group: async (id: string) => {
+            await Promise.resolve();
+            server.meanwhile?.();
             if (id !== FAMILY || !server.family) throw new Error('not a member');
             return server.family;
         },
@@ -61,7 +69,16 @@ beforeEach(() => {
             { userId: SAM, name: 'Sam Walker' },
         ],
     };
+    server.meanwhile = null;
 });
+/* The family's answer: `who` is taking over, or manages it by now. */
+const runs = (who: string, readyAt = READY) => {
+    server.family!.takeover = { userId: who, readyAt };
+};
+const manages = (who: string) => {
+    for (const member of server.family!.members)
+        Object.assign(member, { state: 'active', roles: member.userId === who ? ['members'] : [] });
+};
 
 test('each kind has its words, to Sam and to the others', async () => {
     const sam = { standInUserId: SAM, readyAt: READY };
@@ -69,18 +86,23 @@ test('each kind has its words, to Sam and to the others', async () => {
     const asked =
         'Sam asked to take over Walker. Open HushOS to stop this. Otherwise Sam can from 27 January, 11:14.';
     const mine = 'You asked to take over Walker. You can from 27 January, 11:14.';
-    expect({
-        named: await body('stand-in-named'),
-        asked: await body('takeover-asked', sam),
-        askedSelf: await body('takeover-asked', self),
-        askedFamily: await body('takeover-asked-family', sam),
-        soon: await body('takeover-soon', sam),
-        stopped: await body('takeover-stopped', sam),
-        ready: await body('takeover-ready'),
-        done: await body('takeover-done', sam),
-        doneSelf: await body('takeover-done', self),
-        doneFamily: await body('takeover-done-family', sam),
-    }).toEqual({
+    const said: Record<string, string | null> = {};
+    said.named = await body('stand-in-named');
+    runs(SAM);
+    said.asked = await body('takeover-asked', sam);
+    said.askedFamily = await body('takeover-asked-family', sam);
+    said.soon = await body('takeover-soon', sam);
+    runs(ME);
+    said.askedSelf = await body('takeover-asked', self);
+    said.ready = await body('takeover-ready');
+    delete server.family!.takeover;
+    said.stopped = await body('takeover-stopped', sam);
+    manages(SAM);
+    said.done = await body('takeover-done', sam);
+    said.doneFamily = await body('takeover-done-family', sam);
+    manages(ME);
+    said.doneSelf = await body('takeover-done', self);
+    expect(said).toEqual({
         named: 'You’re the stand-in for Walker.',
         asked,
         askedSelf: mine,
@@ -95,6 +117,7 @@ test('each kind has its words, to Sam and to the others', async () => {
 });
 
 test('a tap opens the family’s page, and what came of an asking takes its place on screen', async () => {
+    runs(SAM);
     const asked = await ask('takeover-asked', { standInUserId: SAM, readyAt: READY });
     const stopped = await ask('takeover-stopped', { standInUserId: SAM });
     expect(asked?.url).toBe('/app/family');
@@ -112,4 +135,44 @@ test('nothing is said without both names, or by a locked tab', async () => {
     server.family = { group: { name: 'Walker' }, members: [{ userId: SAM, name: 'Sam' }] };
     authClient.store.setState({ unlockedUserId: null });
     expect(await body('takeover-stopped', sam)).toBeNull();
+});
+
+test('an asking that comes late says nothing of one that was stopped since, or of another', async () => {
+    const sam = { standInUserId: SAM, readyAt: READY };
+    const late = async () => [
+        await ask('takeover-asked', sam),
+        await ask('takeover-asked-family', sam),
+        await ask('takeover-soon', sam),
+    ];
+    // Null is the browser's general line, in a place of its own: "was stopped" stays on screen.
+    expect(await late()).toEqual([null, null, null]);
+    expect(await ask('takeover-ready')).toBeNull();
+    runs(ME);
+    expect(await late()).toEqual([null, null, null]);
+    runs(SAM);
+    expect(await ask('takeover-ready')).toBeNull();
+    runs(SAM, '2027-01-26T10:14:00.000Z');
+    expect(await late()).toEqual([null, null, null]);
+    // The day can move on, and the family's own is the one that is true.
+    runs(SAM, '2027-01-29T10:14:00.000Z');
+    expect((await ask('takeover-asked', sam))?.body).toContain('Sam can from 29 January, 11:14.');
+});
+
+test('“now manages” is said only of somebody who still does', async () => {
+    const sam = { standInUserId: SAM };
+    manages(ME);
+    expect(await body('takeover-done', sam)).toBeNull();
+    expect(await body('takeover-done-family', sam)).toBeNull();
+    manages(SAM);
+    Object.assign(server.family!.members.at(-1)!, { state: 'removed' });
+    expect(await body('takeover-done', sam)).toBeNull();
+});
+
+test('HushOS locked, or in somebody else’s hands, while the names were on their way: nothing is named', async () => {
+    const others: (string | null)[] = [null, SAM];
+    for (const unlockedUserId of others) {
+        authClient.store.setState({ unlockedUserId: ME });
+        server.meanwhile = () => authClient.store.setState({ unlockedUserId });
+        expect(await ask('takeover-stopped', { standInUserId: SAM })).toBeNull();
+    }
 });

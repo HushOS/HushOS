@@ -189,6 +189,15 @@ vi.mock('@/lib/groups/copy', async (original) => ({
     errorCopy: (cause: Error) => cause.message,
     outcomeCopy: () => null,
 }));
+/* Whether this account holds a key its entry on the member list names, its earlier ones included. */
+let holdsEntry: boolean | null = true;
+vi.mock('@/lib/families/own-entry', () => ({
+    holdsEntry: async () => {
+        if (holdsEntry === null) throw new Error('no answer');
+        return holdsEntry;
+    },
+}));
+const { familySynced, forgetWords } = await import('@/lib/families/families-keys');
 const { ChangedMembers, MemberList, PendingList, letInTarget, notificationIsFor } =
     await import('./members');
 
@@ -214,7 +223,7 @@ function viewWith(managers: string[]): GroupView {
     } as unknown as GroupView;
 }
 
-function list(needsCheck: string[]) {
+function list(needsCheck: string[], takeover?: { userId: string; readyAt: string }) {
     render(
         <QueryClientProvider client={new QueryClient()}>
             <MemberList
@@ -230,6 +239,7 @@ function list(needsCheck: string[]) {
                 manager
                 names={{ [SAM]: 'Sam', [ANA]: 'Ana' }}
                 needsCheck={needsCheck}
+                takeover={takeover}
             />
         </QueryClientProvider>,
     );
@@ -242,6 +252,53 @@ const promotedSam = () =>
             (op as { userId: string }).userId === SAM &&
             (op as { roles: string[] }).roles.includes('members'),
     );
+
+/*
+ * A manager may end a take-over by hand exactly where the app would by itself (lib/families/own-keys.ts):
+ * never before this device knows whether they hold a key the member list names for them.
+ */
+describe('stopping a take-over by hand', () => {
+    beforeEach(() => {
+        forgetWords();
+        holdsEntry = true;
+    });
+    const checked = (ownEntryWrongAt: number[]) =>
+        familySynced('g', {
+            status: 'accepted',
+            view: { ...viewWith([]), rosterVersion: 3, ownEntryWrongAt },
+            areas: [],
+        } as never);
+    const offered = async () => {
+        const user = userEvent.setup();
+        list([], { userId: SAM, readyAt: '2027-01-27T10:14:00.000Z' });
+        await new Promise((done) => setTimeout(done, 50));
+        await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
+        await screen.findByRole('menuitem', { name: 'Let them manage the family' });
+        return screen.queryByRole('menuitem', { name: 'Stop the takeover' }) !== null;
+    };
+
+    test('not before the family was checked here', async () => {
+        expect(await offered()).toBe(false);
+    });
+    test('for whoever holds what the list names', async () => {
+        checked([]);
+        expect(await offered()).toBe(true);
+    });
+    test('for whoever holds an earlier identity it names', async () => {
+        checked([3]);
+        expect(await offered()).toBe(true);
+    });
+    test('not for whoever started over', async () => {
+        checked([3]);
+        holdsEntry = false;
+        expect(await offered()).toBe(false);
+    });
+    test('not while the keys couldn’t be read', async () => {
+        checked([3]);
+        holdsEntry = null;
+        expect(await offered()).toBe(false);
+    });
+});
 
 /*
  * No role waits for a check (the manager rule, dropped 2026-12-01,
