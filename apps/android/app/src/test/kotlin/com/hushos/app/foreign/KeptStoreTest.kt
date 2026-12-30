@@ -509,7 +509,7 @@ class KeptStoreTest {
         val kept = place()
         val older = place(kept.nodeId)
         keep(kept, "kept")
-        file(kept, "card").let { it.writeBytes(it.readBytes().also { bytes -> bytes[0] = 2 }) }
+        file(kept, "card").let { it.writeBytes(it.readBytes().also { bytes -> bytes[0] = 3 }) }
         put(older, "older")
         assertEquals(KeptStore.Recovered(emptyList(), mapOf(kept to KeptDoubt.NEWER)), store().recover(key()))
         assertEquals(setOf(kept), named())
@@ -570,7 +570,7 @@ class KeptStoreTest {
         val old = place()
         val new = place(old.nodeId)
         keep(old, "old")
-        val card = file(old, "card").also { it.writeBytes(it.readBytes().also { bytes -> bytes[0] = 2 }) }.readBytes()
+        val card = file(old, "card").also { it.writeBytes(it.readBytes().also { bytes -> bytes[0] = 3 }) }.readBytes()
         refused(KeptDoubt.NEWER) { keep(old, "again") }
         keep(new, "new")
         assertArrayEquals(card, file(old, "card").readBytes())

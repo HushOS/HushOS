@@ -300,7 +300,7 @@ extension OnFakeDrive {
                 KeptLists.clear()
             }
             try manager.copyItem(at: photo, to: stray)
-            for (file, at, byte) in [(letter.appendingPathComponent("card"), 0, UInt8(2)), (photo.appendingPathComponent("card"), 9, UInt8(0))] {
+            for (file, at, byte) in [(letter.appendingPathComponent("card"), 0, UInt8(3)), (photo.appendingPathComponent("card"), 9, UInt8(0))] {
                 var bytes = [UInt8](try Data(contentsOf: file))
                 bytes[at] = at == 0 ? byte : ~bytes[at]
                 try Data(bytes).write(to: file)

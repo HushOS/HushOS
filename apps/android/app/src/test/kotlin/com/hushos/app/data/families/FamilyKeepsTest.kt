@@ -450,7 +450,7 @@ class FamilyKeepsTest {
         // Its card says another version: it opens nowhere else, and no list names it.
         val stray = File(broken.parentFile, java.util.UUID.randomUUID().toString())
         assertTrue(broken.copyRecursively(stray))
-        File(later, "card").run { writeBytes(readBytes().also { it[0] = 2 }) }
+        File(later, "card").run { writeBytes(readBytes().also { it[0] = 3 }) }
         File(broken, "card").run { writeBytes(readBytes().also { it[9] = it[9].toInt().inv().toByte() }) }
         newProcess()
         vault().startKept()
