@@ -806,7 +806,7 @@ extension Vault: FamilySharesLedger {
             guard let repaired = try areaLedger.familySharesRepair(
                 workspaceId: workspaceId, current: json, documentVersion: number, rosters: try await servedRosters(of: workspaceId),
                 mark: try sharesMarks.read(workspaceId), live: live.compactMap(\.digest),
-                ended: owed.map { FamilyListEntry(digest: "", nodeId: $0.nodeId, grantee: $0.grantee) }, writer: try await listedKeys(workspaceId))
+                ended: owed.map { FamilyEnd(nodeId: $0.nodeId, grantee: $0.grantee) }, writer: try await listedKeys(workspaceId))
             else { return nil }
             do {
                 try await writeList(workspaceId, base: read.version, json: repaired.document)

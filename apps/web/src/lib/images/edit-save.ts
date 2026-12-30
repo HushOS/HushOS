@@ -151,9 +151,12 @@ export type Purged =
     | { status: 'left' }
     /* None is: one is by somebody else, and only the owner or a family's manager may delete those. */
     | { status: 'not-yours' }
-    /* What the file's history holds can't be told, by somebody who may only read it by now: nothing was deleted. */
+    /*
+     * What the file's history holds can't be told, by somebody who may only read it by now, or couldn't be as the
+     * question opened: nothing was deleted.
+     */
     | { status: 'unknown' }
-    /* The current version isn't the one this save made: nothing was deleted. */
+    /* The current version isn't the one this save made, or there are versions nobody was asked about: nothing was deleted. */
     | { status: 'not-current' }
     /* A sign-out started, or the device locked: nothing more was asked, and nobody is told. */
     | { status: 'over' }
@@ -163,8 +166,11 @@ export type Purged =
 /*
  * Deletes every version of `file` but `saved`, the version the save just made: all of them in one request, or none.
  * Only while `saved` is the current one: a version someone else saved since stays, and so does everything under it.
- * The look before is only the first check: the request names `saved` and the file's changes as they were then, and
- * the server refuses it, in the delete's own transaction, once either is another. Without an answer the history is
+ * And only the versions the person was asked about: `counted` is the file's changes as the question opened
+ * (`historyNow`), and the save itself is the one change since. Another (a save, or a save put back over) deletes
+ * nothing, and so does a question that couldn't count them (null). The look before is only the first check: the
+ * request names `saved` and that number, and the server refuses it, in the delete's own transaction, once either is
+ * another. Without an answer the history is
  * read again: a delete that landed counts as done, so only `saved` left, and current, is a purge. `stands` is asked
  * before every request (lib/account/device-session.ts `sessionNow`, taken as the save began): a confirmed deletion
  * never goes on into a sign-out, or for whoever signs in next. It waits for the file's place to take writes: news
@@ -175,6 +181,7 @@ export async function purgeEarlierVersions(
     client: VersionsClient,
     file: DriveNode,
     saved: string,
+    counted: number | null,
     stands: () => boolean,
     stop?: AbortSignal,
 ): Promise<Purged> {
@@ -183,6 +190,9 @@ export async function purgeEarlierVersions(
     if (!now) return { status: 'unknown' };
     if (now.currentVersionId !== saved) return { status: 'not-current' };
     if (now.alone) return { status: 'purged' };
+    if (counted === null) return { status: 'unknown' };
+    const versionChanges = counted + 1;
+    if (now.versionChanges !== versionChanges) return { status: 'not-current' };
     const wanted = () => {
         if (!stands() || stop?.aborted) throw new Error('Not wanted any more.');
     };
@@ -190,7 +200,7 @@ export async function purgeEarlierVersions(
         wanted();
         await client.admitQueued(file.workspaceId);
         wanted();
-        await client.discardHistory(file, saved, { versionChanges: now.versionChanges }, wanted);
+        await client.discardHistory(file, saved, { versionChanges }, wanted);
         return { status: 'purged' };
     } catch (error) {
         if (isStale(error)) return { status: 'not-current' };

@@ -145,7 +145,6 @@ import type { AcceptedRosters } from './groups/group-trust';
 import { rosterEntry } from './groups/groups';
 import { FAMILY_FOLDER, createAreaLedger, type AreaLedger } from './groups/area-ledger';
 import {
-    endsFamilyEntry,
     checkMark,
     checkRecordAsGrantee,
     granteeKeysDigest,
@@ -1360,8 +1359,8 @@ type BaseResults = {
         document: FamilySharesDocument;
         mark: FamilySharesMark;
         kept: string[];
-        /* The records on the served list that what this device owes it (`ended`) takes off. */
-        ended: string[];
+        /* The entries on the served list that what this device owes it (`ended`) takes off. */
+        ended: FamilyListEntry[];
     } | null;
     driveOpenLink: { opened: true };
     driveSealReport: { envelopes: { userId: string; keyEnvelope: string }[] };
@@ -4279,11 +4278,7 @@ export function createCryptoSession() {
                         document: repaired.document,
                         mark: repaired.mark,
                         kept: repaired.verified.list.entries.map((entry) => entry.digest),
-                        ended: served.list.entries
-                            .filter((at) =>
-                                message.input.ended.some((end) => endsFamilyEntry(end, at)),
-                            )
-                            .map((at) => at.digest),
+                        ended: repaired.ended,
                     }
                 );
             }
