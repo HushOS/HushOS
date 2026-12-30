@@ -1,15 +1,19 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
-import type { StorageBreakdown } from '@hushos/drive/api';
 import type { ReactNode } from 'react';
-import { goingWords, RemoveVersions } from '@/components/account/remove-versions';
+import { RemoveVersions } from '@/components/account/remove-versions';
 import { Setting, SettingsGroup } from '@/components/account/settings';
 import { buttonVariants } from '@/components/ui/button';
 import { formatBytes } from '@/lib/drive/drive';
 import { VersionTimeSetting } from '@/components/drive/version-time';
 import { filesIn, formatSpace, roomTaken, storageQueryOptions } from '@/lib/billing/queries';
-import { removableVersions, storageBreakdownQueryOptions } from '@/lib/billing/storage';
+import {
+    removableVersions,
+    removeWords,
+    storageBreakdownQueryOptions,
+    storageParts,
+} from '@/lib/billing/storage';
 
 /*
  * How much room is left and what is using it: files, earlier versions and the
@@ -81,17 +85,6 @@ export function StorageMeter({
     );
 }
 
-/* `own`: what this account's files take, with their earlier versions unless those `makeRoom`. */
-function partsOf(breakdown: StorageBreakdown, own: number, makeRoom: boolean) {
-    const versions = Number(breakdown.supersededBytes);
-    const trash = Number(breakdown.trashBytes);
-    if (!makeRoom) return { files: Math.max(0, own - trash - versions), versions, trash };
-    // Those of files in the Trash are with the others then, so that files and the Trash are what is used.
-    const all = Number(removableVersions(breakdown).bytes);
-    const binned = Math.max(0, trash - (all - versions));
-    return { files: Math.max(0, own - binned), versions: all, trash: binned };
-}
-
 /* `title` names the group where the page holds more than storage. */
 export function StorageCard({ userId, title }: { userId: string; title?: string }) {
     const queryClient = useQueryClient();
@@ -121,7 +114,7 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
         : used;
     // What Remove deletes: those of files in the Trash too, which the Trash's own figure has.
     const removable = removableVersions(breakdown.data);
-    const parts = breakdown.data && partsOf(breakdown.data, own, makeRoom);
+    const parts = breakdown.data && storageParts(breakdown.data, own, makeRoom);
     const full = pool !== null && BigInt(storage.data.availableBytes) <= 0n;
 
     return (
@@ -181,10 +174,7 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
                                     userId={userId}
                                     drives={[{ upTo: breakdown.data?.removableUpTo }]}
                                 >
-                                    This deletes {goingWords(removable)}
-                                    {(!removable.all || removable.bytes > BigInt(parts.versions)) &&
-                                        ', including from files in the Trash,'}{' '}
-                                    and can’t be undone.
+                                    {removeWords(removable, { shown: parts.versions })}
                                 </RemoveVersions>
                             )
                         }

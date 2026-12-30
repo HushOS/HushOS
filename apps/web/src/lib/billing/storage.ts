@@ -3,6 +3,7 @@ import { sessionNow } from '@/lib/account/device-session';
 import {
     driveClient,
     driveOpenQueryOptions,
+    formatBytes,
     invalidateFolders,
     stillWanted,
 } from '@/lib/drive/drive';
@@ -48,6 +49,36 @@ export function removableVersions(breakdown: StorageBreakdown | undefined) {
     const bytes = BigInt(breakdown?.removableBytes ?? breakdown?.supersededBytes ?? '0');
     const { removableUpTo: upTo } = breakdown ?? {};
     return { bytes, all, any: upTo === undefined ? bytes > 0n || !all : upTo !== null };
+}
+
+/*
+ * The question's words. A server that can't tell all of it has only the least it is. `shown` is the figure beside it,
+ * which leaves out those of files in the Trash where the server counts them with the Trash.
+ */
+export function removeWords(
+    { bytes, all }: { bytes: bigint; all: boolean },
+    of: { shown: number } | { family: string },
+) {
+    const what =
+        bytes === 0n ? 'every earlier version' : `${all ? '' : 'at least '}${formatBytes(bytes)}`;
+    const where =
+        'family' in of
+            ? ` in ${of.family}`
+            : !all || bytes > BigInt(of.shown)
+              ? ', including from files in the Trash,'
+              : '';
+    return `This deletes ${what}${where} and can’t be undone.`;
+}
+
+/* What the storage page lists. `own`: what this account's files take, with their earlier versions unless those `makeRoom`. */
+export function storageParts(breakdown: StorageBreakdown, own: number, makeRoom: boolean) {
+    const versions = Number(breakdown.supersededBytes);
+    const trash = Number(breakdown.trashBytes);
+    if (!makeRoom) return { files: Math.max(0, own - trash - versions), versions, trash };
+    // Those of files in the Trash are with the others then, so that files and the Trash are what is used.
+    const all = Number(removableVersions(breakdown).bytes);
+    const binned = Math.max(0, trash - (all - versions));
+    return { files: Math.max(0, own - binned), versions: all, trash: binned };
 }
 
 /*

@@ -1,15 +1,23 @@
 import sodium from 'libsodium-wrappers';
 import { decryptKey, encryptKey } from '../primitives/aead';
 import { digestOf, encodeStatement, integer, sameBytes, uuid } from '../primitives/canonical';
-import { CryptoError, UnopenedError } from '../primitives/errors';
+import { CryptoError, UnknownSuiteError, UnopenedError } from '../primitives/errors';
 import { deriveId, ID_SEED_BYTES } from '../primitives/ids';
 import { copyOf, encode } from '../primitives/keys';
 import { kem1024Keypair } from '../primitives/pq-v3';
 import { openAnonymousV3, sealAnonymousV3, type AnonymousKind } from '../primitives/sealing-v3';
 import { SIZES } from '../primitives/sizes';
 import {
+    readSignedRecord,
+    SIGNED_CONTENT_SUITE,
+    SIGNED_RECORD_BYTES,
+    signedRecordBytes,
+    type SignedVersionRecord,
+} from './content-v4';
+import {
     ambiguousJson,
     checkName,
+    CONTENT_SUITE,
     readVersionRecord,
     VERSION_RECORD_BYTES,
     versionRecordBytes,
@@ -40,8 +48,8 @@ import {
  *   given it later.
  * - The pass is what a visitor shows the server: it follows from the link key, so a wrong password
  *   gives another one.
- * - A drop is one sent file: a key sealed to the link's public keys, and under it the version record
- *   and what the sender's device says of the file.
+ * - A drop is one sent file: a key sealed to the link's public keys, and under it the box: which content
+ *   suite the file is in, what that suite needs to open it, and what the sender's device says of it.
  *
  * Every key is HKDF-SHA-256 with one salt and an info that names its use and the link. Every seal is
  * a 24-byte nonce and XChaCha20-Poly1305 bound to what it belongs to. One version, one length, but for
@@ -56,15 +64,21 @@ const DROP_INFO = 'hushos/drive/request-drop/v1';
 const KEY = 32;
 const NONCE = 24;
 const TAG = 16;
-const DETAILS_STEP = 256;
-const DETAILS_MAX_BYTES = 4096;
 /* A type and its subtype as they are registered (RFC 6838), without parameters, and a time in UTC as ISO 8601 writes it. */
 const MIME = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$/;
 const TIME =
     /^([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/;
-/* What is sealed beside a drop's key: the version record, and the details at their shortest and longest. */
-export const DROP_BODY_MIN_BYTES = NONCE + VERSION_RECORD_BYTES + DETAILS_STEP + TAG;
-export const DROP_BODY_MAX_BYTES = NONCE + VERSION_RECORD_BYTES + DETAILS_MAX_BYTES + TAG;
+/*
+ * A drop's box, before it is sealed: its form, the content suite, what that suite needs, the details as
+ * JSON, and spaces up to a whole number of steps. The first two bytes stay where they are in every later form.
+ */
+const BOX_FORM = 2;
+const BOX_HEAD = 2;
+const BOX_STEP = 256;
+const BOX_STEPS_MAX = 17;
+const ROOT_BYTES = 32;
+export const DROP_BODY_MIN_BYTES = NONCE + BOX_STEP + TAG;
+export const DROP_BODY_MAX_BYTES = NONCE + BOX_STEPS_MAX * BOX_STEP + TAG;
 
 const LINK_CHANGED = 'This link could not be opened. It may be incomplete or damaged.';
 const RECORD_UNREADABLE = 'This link’s keys could not be opened.';
@@ -474,33 +488,30 @@ function dropKind(ctx: DropContext): AnonymousKind {
         other: DROP_UNREADABLE,
     };
 }
+/* The number stays for every form: a later one still opens here, and says inside that it isn't known. */
 const bodyStatement = (ctx: DropContext) =>
-    encodeStatement([`${DROP}/body`, 1, ...dropFields(ctx)]);
+    encodeStatement([`${DROP}/body`, 2, ...dropFields(ctx)]);
+
+/*
+ * What opens a sent file's object, by the content suite it is in. `root`: the 32 bytes over its sealed
+ * chunks (content-root.ts), as the sender's device made it. Whoever takes the file in holds the stored
+ * object to it before signing.
+ */
+export type DropFile =
+    | { suite: typeof CONTENT_SUITE; record: VersionRecord }
+    | { suite: typeof SIGNED_CONTENT_SUITE; record: SignedVersionRecord; root: Uint8Array };
 
 /* A file's key and details for the link's maker alone; `publicKeys` are those openAddFilesBox gave. */
 export async function sealDrop(
-    record: VersionRecord,
+    file: DropFile,
     details: DropDetails,
     publicKeys: Uint8Array,
     ctx: DropContext,
 ) {
     exactly(publicKeys, SIZES.addFiles.publicKeys, 'link keys');
-    const said = new TextEncoder().encode(
-        JSON.stringify({
-            name: checkName(details.name),
-            mime: typeOf(details.mime),
-            modified: timeOf(details.modified),
-            from: details.from === null ? null : cleanSenderName(details.from),
-        }),
-    );
-    // Never past DETAILS_MAX_BYTES: each part has its own limit, and all of them together are shorter.
-    const padded = Math.ceil(said.length / DETAILS_STEP) * DETAILS_STEP;
-    const body = new Uint8Array(VERSION_RECORD_BYTES + padded).fill(0x20);
-    const version = versionRecordBytes(record);
+    const body = boxBytes(file, details);
     const key = crypto.getRandomValues(new Uint8Array(KEY));
     try {
-        body.set(version);
-        body.set(said, VERSION_RECORD_BYTES);
         const recipient = {
             encryptionPublicKey: publicKeys.subarray(0, KEY),
             kemPublicKey: publicKeys.subarray(KEY),
@@ -511,27 +522,77 @@ export async function sealDrop(
         };
     } finally {
         key.fill(0);
-        version.fill(0);
         body.fill(0);
-        said.fill(0);
     }
+}
+
+export function boxBytes(file: DropFile, details: DropDetails) {
+    const said = new TextEncoder().encode(
+        JSON.stringify({
+            name: checkName(details.name),
+            mime: typeOf(details.mime),
+            modified: timeOf(details.modified),
+            from: details.from === null ? null : cleanSenderName(details.from),
+        }),
+    );
+    let root = new Uint8Array();
+    if (file.suite === SIGNED_CONTENT_SUITE) {
+        exactly(file.root, ROOT_BYTES, 'file root');
+        root = copyOf(file.root);
+    }
+    const record =
+        file.suite === SIGNED_CONTENT_SUITE
+            ? signedRecordBytes(file.record)
+            : versionRecordBytes(file.record);
+    const parts = [new Uint8Array([BOX_FORM, file.suite]), record, root, said];
+    const length = parts.reduce((sum, part) => sum + part.length, 0);
+    // Never past BOX_STEPS_MAX: each part has its own limit, and all of them together are shorter.
+    const body = new Uint8Array(Math.ceil(length / BOX_STEP) * BOX_STEP).fill(0x20);
+    let at = 0;
+    for (const part of parts) {
+        body.set(part, at);
+        at += part.length;
+    }
+    record.fill(0);
+    said.fill(0);
+    try {
+        // What the maker couldn't open is never sent.
+        readBox(body, file.suite).file.record.contentKey.fill(0);
+    } catch {
+        body.fill(0);
+        throw new CryptoError('Invalid file key or size.');
+    }
+    return body;
+}
+
+/*
+ * Asked before anything of a sent file is decoded or its length looked at: a later suite's may be another.
+ */
+export function sentSuiteKnown(contentSuite: number) {
+    if (contentSuite > SIGNED_CONTENT_SUITE) throw new UnknownSuiteError();
 }
 
 /*
  * One sent file, or UnopenedError: anybody with the link can send bytes that are no drop. What a
  * changed page wrote against the rules is left out and the file still opens.
+ *
+ * `contentSuite` is the one the server has on the stored object, and the box has to name the same.
+ * UnknownSuiteError where either names one that only a later version of HushOS knows: that says nothing
+ * of the file, which is left as it is.
  */
 export async function openDrop(
     drop: { keyEnvelope: Uint8Array; bodyEnvelope: Uint8Array },
     keys: { privateKey: Uint8Array; kemSecretKey: Uint8Array },
     ctx: DropContext,
+    contentSuite: number,
 ) {
     const refused = () => new UnopenedError(DROP_UNREADABLE);
+    sentSuiteKnown(contentSuite);
     const { keyEnvelope, bodyEnvelope } = drop;
     if (
         bodyEnvelope.length < DROP_BODY_MIN_BYTES ||
         bodyEnvelope.length > DROP_BODY_MAX_BYTES ||
-        (bodyEnvelope.length - DROP_BODY_MIN_BYTES) % DETAILS_STEP
+        (bodyEnvelope.length - DROP_BODY_MIN_BYTES) % BOX_STEP
     )
         throw refused();
     // Told apart from a bad drop: the ids and keys are ours.
@@ -548,13 +609,41 @@ export async function openDrop(
             bodyEnvelope.subarray(0, NONCE),
             statement,
         );
-        const details = readDetails(body.subarray(VERSION_RECORD_BYTES));
-        return { record: readVersionRecord(body.subarray(0, VERSION_RECORD_BYTES)), details };
-    } catch {
-        throw refused();
+        return readBox(body, contentSuite);
+    } catch (error) {
+        throw error instanceof UnknownSuiteError ? error : refused();
     } finally {
         key?.fill(0);
         body?.fill(0);
+    }
+}
+
+/* `body` is at least a step long, which is more than any suite's part. */
+export function readBox(body: Uint8Array, contentSuite: number) {
+    const [form = 0, suite = 0] = body;
+    if (form > BOX_FORM || (form === BOX_FORM && suite > SIGNED_CONTENT_SUITE))
+        throw new UnknownSuiteError();
+    if (form !== BOX_FORM || suite !== contentSuite) throw new UnopenedError(DROP_UNREADABLE);
+    let at = BOX_HEAD;
+    const next = (length: number) => body.subarray(at, (at += length));
+    const fileOf = (): DropFile => {
+        if (suite === CONTENT_SUITE)
+            return { suite, record: readVersionRecord(next(VERSION_RECORD_BYTES)) };
+        if (suite !== SIGNED_CONTENT_SUITE) throw new UnopenedError(DROP_UNREADABLE);
+        const record = readSignedRecord(next(SIGNED_RECORD_BYTES));
+        // A thumbnail's hash that says there is none.
+        if (record.thumbnailHash?.every((byte) => byte === 0)) {
+            record.contentKey.fill(0);
+            throw new UnopenedError(DROP_UNREADABLE);
+        }
+        return { suite, record, root: next(ROOT_BYTES).slice() };
+    };
+    const file = fileOf();
+    try {
+        return { file, details: readDetails(body.subarray(at)) };
+    } catch (error) {
+        file.record.contentKey.fill(0);
+        throw error;
     }
 }
 

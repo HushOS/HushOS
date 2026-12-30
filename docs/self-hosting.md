@@ -2860,6 +2860,12 @@ To roll back to the previous release:
 - `groups` and `drive_version_settings` are locked, reads included, and writes of `workspace_storage` wait, until the migration commits: milliseconds. It takes the three locks together or not at all and tries again for 30 seconds. Where something still reads or writes `groups`, requests that need that table wait behind each try, up to five seconds. Not had in time, the migration fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 
+#### A file sent through a link says what form it is in (`20261230160605_sent_file_box`)
+
+- Lets the sealed details of a file on its way in come with the end of its upload: `key_envelope` and `body` of `drive_sent_files` may be empty while a file is still being sent, and are emptied for those. The table is locked, reads included, for milliseconds. Nothing reads or writes it unless `DRIVE_ADD_LINKS_ENABLED=true`.
+- With that setting on, files sent before this and still waiting can't be opened after it: take them in first. One that is left shows in the folder as damaged, takes up its space, and can only be deleted. Pages for adding files that are open need a reload, and a file under way starts over. No release had the setting.
+- Rolling back can leave the schema, with `DRIVE_ADD_LINKS_ENABLED` unset: the previous release and this one can't open each other's sent files.
+
 #### Uploads in the new form of stored files (`20261230151224_upload_hashes`)
 
 - Adds the table `drive_upload_hashes` and the columns `part_check` and `hashed_parts` to `drive_uploads`, for uploads in the form that [the migration before it](#room-for-a-new-form-of-stored-files-20261230034905_content_suite_4) made room for. The server doesn't take them yet, so all of it stays empty.

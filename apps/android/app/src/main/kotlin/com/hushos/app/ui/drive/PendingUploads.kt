@@ -10,7 +10,7 @@ import java.util.UUID
  * dropped with it: never rebuilt from what the panel shows or WorkManager still holds, so clearing the panel or a prune
  * takes none away. A row is made at the job's first look, unless that finds it landed and this process didn't queue it
  * (`queuedHere`): it may have landed days ago and its file be anywhere since, so it counts as gone. A row learns
- * its node from the job (its output once landed, its progress before), and goes on a failure or a cancel, or once the
+ * its node from the job (its output once landed, `begun` or its progress before), and goes on a failure or a cancel, or once the
  * drive accounts for the file it made (`accounted`). A job's row, once gone, is never made again.
  *
  * Main thread only, where the queue, the feed and the session's end are all heard.
@@ -24,6 +24,8 @@ internal class PendingUploads(private val queuedHere: (UUID) -> Boolean = Transf
 
     private val entries = LinkedHashMap<UUID, Entry>()
     private val retired = HashSet<UUID>()
+    /* The node each job under way last began, whether or not it has its row yet. */
+    private val begun = HashMap<UUID, String>()
 
     val rows: List<PendingRow> get() = entries.values.map { it.row }
 
@@ -44,6 +46,16 @@ internal class PendingUploads(private val queuedHere: (UUID) -> Boolean = Transf
         claims.clear()
         entries.clear()
         retired.clear()
+        begun.clear()
+    }
+
+    /* `job` began `node` (BegunUploads). Whether a row changed. */
+    fun began(job: UUID, node: String): Boolean {
+        if (job in retired) return false
+        begun[job] = node
+        val held = entries[job]?.takeIf { it.landedAt == null && it.row.node != node } ?: return false
+        held.row = held.row.copy(node = node)
+        return true
     }
 
     /*
@@ -66,7 +78,7 @@ internal class PendingUploads(private val queuedHere: (UUID) -> Boolean = Transf
                 continue
             }
             // The landed node is the job's answer; a run's progress may name an earlier attempt's node.
-            val node = info.outputData.getString(UploadOutput.NODE) ?: info.progress.getString(UploadOutput.NODE)
+            val node = info.outputData.getString(UploadOutput.NODE) ?: begun[info.id] ?: info.progress.getString(UploadOutput.NODE)
             val held = entries.getOrPut(info.id) { Entry(PendingRow("upload:${info.id}", into, name(info), folder = false, node = node)) }
             if (node != null && node != held.row.node) held.row = held.row.copy(node = node)
             if (info.state == WorkInfo.State.SUCCEEDED && held.landedAt == null) held.landedAt = DriveState.stamp()
@@ -77,6 +89,7 @@ internal class PendingUploads(private val queuedHere: (UUID) -> Boolean = Transf
 
     private fun retire(job: UUID): PendingRow? {
         retired.add(job)
+        begun.remove(job)
         return entries.remove(job)?.row
     }
 

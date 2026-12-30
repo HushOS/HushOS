@@ -10,7 +10,7 @@
 use crate::drive::content_root::{hash, CheckedHashes, CHUNK_HASH_BYTES};
 use crate::drive::drive::{
     chunk_nonce, chunk_plaintext_len, content_layout, context_id, derive_subkey, trailer_len,
-    version_context, Content, ContentLayout, VersionContext, CHUNK_BYTES, CONTENT_SUITE,
+    version_context, Content, ContentKey, ContentLayout, VersionContext, CHUNK_BYTES, CONTENT_SUITE,
     THUMBNAIL_KDF_CONTEXT, THUMBNAIL_KDF_SUBKEY, THUMBNAIL_MAX_BYTES,
 };
 use crate::primitives::bytes::{expect_len, Redacted, SecretBytes, KEY_BYTES, TAG_BYTES};
@@ -38,6 +38,20 @@ pub struct SignedVersionRecord {
     pub thumbnail_bytes: u32,
     /// The hash of the thumbnail as it is stored; `None` for a file without one.
     pub thumbnail_hash: Option<Vec<u8>>,
+}
+
+impl From<SignedVersionRecord> for ContentKey {
+    fn from(record: SignedVersionRecord) -> Self {
+        let SignedVersionRecord { key, plaintext_size, thumbnail_bytes, thumbnail_hash } = record;
+        ContentKey { key, plaintext_size, thumbnail_bytes, thumbnail_hash }
+    }
+}
+
+impl From<ContentKey> for SignedVersionRecord {
+    fn from(content: ContentKey) -> Self {
+        let ContentKey { key, plaintext_size, thumbnail_bytes, thumbnail_hash } = content;
+        SignedVersionRecord { key, plaintext_size, thumbnail_bytes, thumbnail_hash }
+    }
 }
 
 impl fmt::Debug for SignedVersionRecord {
@@ -68,6 +82,11 @@ pub fn signed_version_seal(
 ) -> CoreResult<Vec<u8>> {
     let node_key = Zeroizing::new(node_key);
     expect_len("nodeKey", &node_key, KEY_BYTES)?;
+    seal(&node_key, &signed_record_bytes(&record)?, &signed_version_context(&ctx)?)
+}
+
+/* What a version's envelope and a sent file's box (add_files.rs) hold of its bytes. */
+pub(crate) fn signed_record_bytes(record: &SignedVersionRecord) -> CoreResult<Zeroizing<Vec<u8>>> {
     expect_len("contentKey", &record.key, KEY_BYTES)?;
     signed_content_layout(record.plaintext_size, record.thumbnail_bytes)?;
     let hash = record.thumbnail_hash.as_deref();
@@ -80,7 +99,7 @@ pub fn signed_version_seal(
     body.extend_from_slice(&record.thumbnail_bytes.to_be_bytes());
     body.extend_from_slice(hash.unwrap_or(&[0; CHUNK_HASH_BYTES]));
     body.extend_from_slice(&(CHUNK_BYTES as u32).to_be_bytes());
-    seal(&node_key, &body, &signed_version_context(&ctx)?)
+    Ok(body)
 }
 
 pub fn signed_version_open(
@@ -91,7 +110,11 @@ pub fn signed_version_open(
     let node_key = Zeroizing::new(node_key);
     expect_len("nodeKey", &node_key, KEY_BYTES)?;
     expect_len("envelope", &envelope, VERSION_ENVELOPE_4)?;
-    let body = Zeroizing::new(open(&node_key, &envelope, &signed_version_context(&ctx)?)?);
+    read_signed_record(&Zeroizing::new(open(&node_key, &envelope, &signed_version_context(&ctx)?)?))
+}
+
+pub(crate) fn read_signed_record(body: &[u8]) -> CoreResult<SignedVersionRecord> {
+    expect_len("record", body, VERSION_RECORD_4)?;
     let four = |at: usize| u32::from_be_bytes(body[at..at + 4].try_into().expect("4 bytes"));
     if u64::from(four(CHUNK_AT)) != CHUNK_BYTES {
         return Err(unknown_suite());

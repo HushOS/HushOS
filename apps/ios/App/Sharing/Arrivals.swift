@@ -151,6 +151,7 @@ private struct AsideGroupSection: View {
         switch first.why {
         case .damaged: return one ? "It’s damaged." : "They’re damaged."
         case .unopened: return "This device can’t open \(one ? "it" : "them")."
+        case .later: return "Update HushOS to add \(one ? "this file" : "these files")."
         case .folder: return "This folder can’t take \(one ? "it" : "them")."
         case .seen(let by):
             // A contact by the name this person keeps, anyone else by address.

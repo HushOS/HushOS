@@ -152,7 +152,10 @@ type Entry = {
     /* As the person had it when they chose the file, or said of this one since. */
     keepLocation: boolean;
     ready: ReadyFile | null;
-    /* Sealed, and not begun yet: asked again, the server takes it for the same file. */
+    /*
+     * Sealed: asked again, the server takes it for the same file. Its box goes with the end, and is
+     * this page's alone until then, like the rest: closed before, nothing of the file arrives.
+     */
     prepared: Prepared | null;
     turn: AbortController | null;
 };
@@ -315,7 +318,7 @@ export function createSender(options: SenderOptions) {
     }
     function letGo(entry: Entry) {
         entry.ready = null;
-        if (entry.prepared) forget(entry.prepared.objectId);
+        if (entry.prepared) forget(entry.prepared.file.objectId);
         entry.prepared = null;
     }
     const forget = (objectId: string) =>
@@ -407,16 +410,16 @@ export function createSender(options: SenderOptions) {
                 throw isShut(error) ? new Stop({ to: 'open-again' }) : error;
             }
         }
-        const prepared = entry.prepared;
-        const { id, objectId } = prepared;
-        const size = Number(prepared.ciphertextSize);
+        const { file, box } = entry.prepared;
+        const { id, objectId } = file;
+        const size = Number(file.ciphertextSize);
         // The server may hold a place for it: not where it refused to begin.
         let open = false;
         // Its end was asked for, and what came of that isn't known.
         let unsure = false;
         try {
             if (size >= refusedSize) throw new Stop({ to: 'full' });
-            const begun = await insist(() => at.begin(prepared), 'begin', signal).catch(
+            const begun = await insist(() => at.begin(file), 'begin', signal).catch(
                 (error: unknown) => {
                     open = !(error instanceof Stop);
                     throw error;
@@ -426,13 +429,14 @@ export function createSender(options: SenderOptions) {
             // Taken off the list while the server made its place.
             signal.throwIfAborted();
             set(entry, { status: 'sending', progress: 0 });
-            const parts = await sendPieces(entry, ready, at, prepared, begun, signal);
+            const parts = await sendPieces(entry, ready, at, file, begun, signal);
             set(entry, { status: 'finishing', progress: 1 });
             await insist(
                 async () => {
                     try {
                         const answer: { received?: boolean } | null = await at.complete(
-                            prepared,
+                            file,
+                            box,
                             parts,
                         );
                         // Not the server's: a page of the network's own, say.
@@ -464,7 +468,7 @@ export function createSender(options: SenderOptions) {
         entry: Entry,
         { bytes }: ReadyFile,
         at: AddPage,
-        { id, objectId, chunkCount, ciphertextSize }: Prepared,
+        { id, objectId, chunkCount, ciphertextSize }: Prepared['file'],
         begun: PartUrls,
         outer: AbortSignal,
     ) {

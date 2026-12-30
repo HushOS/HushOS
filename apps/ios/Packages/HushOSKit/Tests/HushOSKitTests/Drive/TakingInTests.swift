@@ -120,11 +120,11 @@ import Testing
 
     @Test func aDamagedFileStaysOutAndOneThatCouldntBeReadWaitsUnsaid() async throws {
         let drive = Drive(), taking = TakingIn()
-        drive.files = [Self.file("cut"), Self.file("shut", .damaged), Self.file("key", .link), Self.file("later"), Self.file("b", Self.said(nil))]
+        drive.files = [Self.file("cut"), Self.file("shut", .damaged), Self.file("key", .link), Self.file("new", .later), Self.file("later"), Self.file("b", Self.said(nil))]
         (drive.damaged, drive.unread) = (["cut"], ["later"])
         try await taking.round(drive)
         #expect(drive.sent.map(\.names) == [[TakingIn.nameless]])
-        #expect(Self.why(taking) == ["cut": .damaged, "shut": .damaged, "key": .unopened])
+        #expect(Self.why(taking) == ["cut": .damaged, "shut": .damaged, "key": .unopened, "new": .later])
         drive.unread = []
         try await taking.round(drive)
         #expect(drive.sent.last?.names == ["later.pdf"])

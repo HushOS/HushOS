@@ -70,7 +70,7 @@ export function linksOf(f: Family) {
         const input = sentFileInput(on, over);
         const begun = await beginSentFile(input);
         if (begun.status !== 'ok') throw new Error(begun.status);
-        const started = await startReceiving(input.visit, input.id);
+        const started = await startReceiving(input.visit, input.id, input.object.id, input.box);
         if (started.status !== 'ok') throw new Error(started.status);
         return {
             input,

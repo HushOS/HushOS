@@ -6,6 +6,12 @@ import { formatBytes, formatDay, formatTime, formatWhen } from '@/lib/drive/driv
 
 const DAY_MS = 86_400_000;
 
+/* How long they may be kept, from the shortest. */
+export const VERSION_TIMES: readonly VersionTime[] = ['30 days', '1 year', '10 years'];
+/* Whether `keep` deletes any, and so is asked about. One chosen a moment ago doesn't count yet: what is kept now would be lost. */
+export const losesVersions = (time: Pick<VersionTimeView, 'chosen' | 'now'>, keep: VersionTime) =>
+    VERSION_TIMES.indexOf(keep) < VERSION_TIMES.indexOf(time.now ?? time.chosen);
+
 /* What is kept, by the drive's time as it counts now: null where that can't be told. */
 export function keptWords(time: VersionTimeView | undefined): string | null {
     if (!time?.now) return null;
@@ -24,6 +30,12 @@ export function shorterWords(keep: VersionTime, goes: ShorterTimeView['goes']) {
     const size = goes && goes.bytes !== '0' ? `, ${formatBytes(goes.bytes)},` : '';
     return `${what} older than ${keep}${size} ${goes?.versions === 1 ? 'goes' : 'go'} from tomorrow. This can’t be undone.`;
 }
+
+/* The question before every earlier version of a file goes. */
+export const deleteAllWords = (versions: number) =>
+    versions === 1
+        ? 'Delete the earlier version?'
+        : `Delete ${versions.toLocaleString('en-US')} earlier versions?`;
 
 type Stays = { until: string; atLeast: boolean } | null | undefined;
 /* For a version's details. Null where nobody can say. */

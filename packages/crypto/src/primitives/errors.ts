@@ -37,6 +37,17 @@ export class UnopenedError extends CryptoError {
 }
 
 /*
+ * The file is stored in a way only a later version of HushOS knows. Nothing was found out about it: never written down
+ * as a file that is damaged, missing or not whole.
+ */
+export class UnknownSuiteError extends CryptoError {
+    constructor() {
+        super('Update HushOS to open this file.');
+        this.name = 'UnknownSuiteError';
+    }
+}
+
+/*
  * A request refused before anything in the session changed, such as older
  * keys served than the ones open: the session is as it was, so neither the
  * worker nor the client has reason to start over or lock.
