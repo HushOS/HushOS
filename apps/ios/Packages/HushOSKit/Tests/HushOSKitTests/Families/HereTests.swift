@@ -139,14 +139,15 @@ import Testing
 
     @Test func aListAskedForEarlierOrBeforeAStopSaysNothing() {
         var lists = NewestList()
+        func came(_ takeover: String?, to ask: NewestList.Ask) -> Bool { lists.came([Self.family(takeover, roles: [])], to: ask) }
         let (first, second) = (lists.asks(at: .now), lists.asks(at: .now))
-        #expect(lists.came([Self.family(nil, roles: [])], to: second))
-        #expect(!lists.came([Self.family(Self.sam, roles: [])], to: first))
+        #expect(came(nil, to: second))
+        #expect(!came(Self.sam, to: first))
         #expect(lists.list?.groups.first?.takeover == nil)
         let late = lists.asks(at: .now)
         lists.outdate()
         #expect(lists.list == nil)
-        #expect(!lists.came([Self.family(Self.sam, roles: [])], to: late))
-        #expect(lists.came([Self.family(nil, roles: [])], to: lists.asks(at: .now)))
+        #expect(!came(Self.sam, to: late))
+        #expect(came(nil, to: lists.asks(at: .now)))
     }
 }
