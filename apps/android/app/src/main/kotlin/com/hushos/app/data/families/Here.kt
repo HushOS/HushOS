@@ -112,7 +112,8 @@ class Here(private val scope: CoroutineScope, private val work: CoroutineContext
         // Those a newer list no longer names have ended.
         mine.about = mine.about?.intersect(named) ?: named
         for (groupId in mine.about.orEmpty()) {
-            val keys = withContext(work) { families.ownKeys(groupId) }
+            // The session may end meanwhile and close what this reads.
+            val keys = withContext(work) { runCatching { families.ownKeys(groupId) }.getOrDefault(OwnKeys.UNKNOWN) }
             if (!stands(mine, families)) return
             if (keys == OwnKeys.UNKNOWN) continue
             if (keys == OwnKeys.HELD) {
