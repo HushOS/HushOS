@@ -452,12 +452,12 @@ private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> U
         title = { Text("Remove earlier versions?") },
         text = { Text("The ${formatSpace(state.storage?.supersededBytes ?: 0)} of earlier versions is deleted and can’t be restored.") },
         confirmButton = { TextButton(onClick = {
-            removing = false; busy = true
-            val freed = state.storage?.supersededBytes ?: 0
-            val count = state.storage?.supersededVersions ?: 0
-            scope.launch {
-                if (model.discardEarlierVersions()) model.notify("Removed ${if (count == 1) "1 earlier version" else "$count earlier versions"} · ${formatSpace(freed)} freed")
-                else model.notify("Couldn’t remove the earlier versions. Check your connection and try again.")
+            removing = false
+            val shown = state.storage
+            val count = shown?.supersededVersions
+            if (shown != null) scope.launch {
+                busy = true
+                if (model.discardEarlierVersions(shown)) model.notify("Removed ${if (count == 1) "1 earlier version" else "$count earlier versions"} · ${formatSpace(shown.supersededBytes)} freed")
                 busy = false
             }
         }) { Text("Remove", color = alpine.danger) } },

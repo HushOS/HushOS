@@ -12,9 +12,6 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
-import com.hushos.app.data.editor.ImageSave
-import com.hushos.app.data.editor.ImageVersions
-import com.hushos.app.data.editor.Purged
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.movedBy
 import com.hushos.app.data.transfers.ImageClean
@@ -729,7 +726,7 @@ class PastKeysTest {
         past.page = 2
         val fresh = phone()
         assertEquals(listOf("v3", "v2", "v1", "v0", "first"), fresh.versions(fresh.file()).map { String(bytes(fresh, it.id)) })
-        assertEquals(5, fresh.versionsNow(fresh.file())!!.size)
+        assertEquals(5, fresh.versionsNow(fresh.file())!!.versions.size)
         // Said on any page that this account isn't told of every version: no list to decide by.
         past.whole = false
         assertNull(fresh.versionsNow(fresh.file()))
@@ -778,22 +775,26 @@ class PastKeysTest {
         assertTrue(past.pages < 8)
     }
 
-    /* Replace and delete, where the server doesn't tell of every version: not offered, and never said to be done. */
+    /*
+     * Replace and delete, where the server doesn't tell of every version: not offered, nothing deleted, and never said to be done.
+     * Told of all of them, one request takes them all.
+     */
     @Test
-    fun nothingIsSaidToBeDeletedFromAListThatIsntWhole() {
-        val kept = version(0).id
-        past.whole = false
+    fun nothingIsSaidToBeDeletedFromAHistoryThatIsntWhole() {
+        server.newVersion(f, second)
+        val kept = server.node(f).version!!.id
         val fresh = phone()
+        val asked = server.node(f).versionChanges - 1
+        fun deletes() = synchronized(server.requests) { server.requests.filter { it.startsWith("DELETE") } }
+        past.whole = false
         assertFalse(ImageClean.mayReplaceOriginal(fresh.versionsNow(fresh.file())))
-        val deleted = ArrayList<String>()
-        val history = object : ImageVersions {
-            override fun list() = fresh.versionsNow(fresh.file())
-            override fun discard(versionId: String, whileCurrent: String?) { deleted.add(versionId) }
-        }
-        assertEquals(Purged.SOME_LEFT, ImageSave.purgeEarlier(kept, history))
-        assertTrue(deleted.isEmpty())
+        val history = VaultHistory(fresh, fresh.file())
+        assertEquals(HistoryPurge.NOT_YOURS, history.purgeAfterSave(kept, asked) { true })
+        assertEquals(emptyList<String>(), deletes())
         past.whole = true
         assertTrue(ImageClean.mayReplaceOriginal(fresh.versionsNow(fresh.file())))
-        assertEquals(Purged.ALL, ImageSave.purgeEarlier(kept, history))
+        assertEquals(HistoryPurge.DELETED, history.purgeAfterSave(kept, asked) { true })
+        assertEquals(listOf(kept), server.node(f).versions.map { it.id })
+        assertEquals(1, deletes().size)
     }
 }

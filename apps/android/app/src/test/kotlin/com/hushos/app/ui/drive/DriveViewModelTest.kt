@@ -449,6 +449,58 @@ class DriveViewModelTest {
     }
 
     /*
+     * Remove earlier versions. The last batch lands and its answer is lost: the figures are read again, and nothing is left, so it is
+     * done, and shown so. Then a sign-out while a batch is out: nothing more of it is asked, and nothing said. Fails if a batch is
+     * sent again without an answer, asks for more than the question counted, or goes on after the session.
+     */
+    @Test
+    fun removingEarlierVersionsEndsWithThemOrWithTheSession() {
+        val there = java.util.concurrent.atomic.AtomicInteger(3)
+        val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val upTo = "2026-12-01T00:00:00.123456Z"
+        server.extraRoutes = { _, parts, _, body ->
+            when {
+                parts.first() == "drive" && parts.last() == "storage" -> 200 to there.get().let { left ->
+                    org.json.JSONObject().put("trashBytes", "0").put("trashItems", 0).put("supersededBytes", "0").put("supersededVersions", 0)
+                        .put("removableBytes", "${left * 10}").put("removableUpTo", if (left == 0) org.json.JSONObject.NULL else upTo)
+                }
+                parts.last() == "discard-superseded" -> { sent += body.getString("upTo"); 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0).put("removable", there.decrementAndGet()) }
+                else -> null
+            }
+        }
+        server.dropReply = { _, path -> path.endsWith("discard-superseded") && there.get() == 0 }
+        fun remove(): () -> Boolean? {
+            model.refreshStorage()
+            eventually("the figures") { model.state.value.storage?.removableBytes == there.get() * 10L }
+            var done: Boolean? = null
+            val shown = model.state.value.storage!!
+            model.viewModelScope.launch { done = model.discardEarlierVersions(shown) }
+            return { done }
+        }
+        val first = remove()
+        eventually("over") { first() != null }
+        assertEquals(true, first())
+        assertEquals(List(3) { upTo }, sent.toList())
+        assertEquals(0L, model.state.value.storage?.removableBytes)
+        there.set(3)
+        sent.clear()
+        val (asked, let) = heldBack("discard-superseded")
+        try {
+            val second = remove()
+            eventually("a batch is out") { asked.count == 0L }
+            model.signOut()
+            eventually("signed out") { signOutEnded() && model.state.value.gate == Gate.SIGNED_OUT }
+            let.countDown()
+            eventually("over") { second() != null }
+            settle()
+            assertEquals(false to 1, second() to sent.size)
+            assertEquals(null to null, model.state.value.let { it.notice to it.error })
+        } finally {
+            let.countDown()
+        }
+    }
+
+    /*
      * Another screen still holds the vault as its person signs out. Fails if it goes on answering, or if the next session's is closed
      * with it.
      */

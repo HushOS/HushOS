@@ -34,6 +34,8 @@ data class FileVersions(
     val versions: List<VersionListView>,
     /* False where this account isn't told of every version: that one isn't listed says nothing then. */
     val whole: Boolean,
+    /* As the list was read (`HistoryTop.versionChanges`); null from a server that doesn't say. */
+    val changes: Int? = null,
 )
 
 /* What the web says of a restore that can't be (packages/drive). */
@@ -67,7 +69,7 @@ internal fun VersionListView.content(node: NodeView, key: ByteArray): ContentKey
  * Every version a file has now; null where the server doesn't tell this account of all of them. What is decided by a version
  * not being there any more is decided from this alone, never from `versions`.
  */
-fun Vault.versionsNow(item: Opened): List<VersionListView>? = api.history(item.id, item.node.workspaceId).takeIf { it.whole }?.versions
+fun Vault.versionsNow(item: Opened): FileVersions? = api.history(item.id, item.node.workspaceId).takeIf { it.whole }
 
 /*
  * Versions of a file opened and checked, each on its own, in the order given: with the keys its past ones are under, and whether

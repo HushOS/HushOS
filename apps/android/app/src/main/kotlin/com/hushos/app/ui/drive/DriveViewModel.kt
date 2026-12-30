@@ -105,6 +105,7 @@ import com.hushos.app.data.photos.PhotoRowNow
 import com.hushos.app.data.photos.photo
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.DriveRefused
+import com.hushos.app.data.drive.EarlierVersions
 import com.hushos.app.data.drive.ofDrive
 import com.hushos.app.data.account.SessionUser
 import com.hushos.app.data.drive.ShareCopies
@@ -121,6 +122,7 @@ import com.hushos.app.data.vault.DeletedForever
 import com.hushos.app.data.vault.deleteForever
 import com.hushos.app.data.vault.opensNowhere
 import com.hushos.app.data.vault.tryAgain
+import com.hushos.app.data.vault.versionsNow
 import com.hushos.app.data.vault.checkKept
 import com.hushos.app.data.vault.keptToCheck
 import com.hushos.app.data.drive.VersionListView
@@ -4676,16 +4678,43 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return result.isSuccess
     }
 
-    /* Removes every earlier version now; files keep their current one. */
-    suspend fun discardEarlierVersions(): Boolean {
-        // A batch at a time, as emptying the trash goes, until nothing is left or nothing moves.
-        val ok = io { vault ->
-            var step = vault.api.discardSuperseded(vault.workspaceId)
-            while (step.remaining > 0 && step.purged > 0) step = vault.api.discardSuperseded(vault.workspaceId)
-            true
-        } ?: false
+    /* Every earlier version in this drive as `shown` counted them (`EarlierVersions.remove`). Whether none is left; what is, and why, is said. */
+    suspend fun discardEarlierVersions(shown: StorageBreakdown): Boolean {
+        val session = families.begin() ?: return false
+        val stands = { families.current(session) }
+        val removed = EarlierVersions.remove(shown, stands, batch = { upTo -> families.inVault(session) { it.discardEarlierVersions(upTo, stands) } },
+            figures = { families.inVault(session) { ofDrive { it.api.storage(it.workspaceId) } }?.getOrNull()?.also { now -> _state.update { it.copy(storage = now) } } })
+        if (removed is EarlierVersions.Removed.Over) return false
         refreshStorage(); refreshAccount()
-        return ok
+        val left = removed as? EarlierVersions.Removed.Left ?: return true
+        when {
+            left.why is NotAuthenticated -> sessionLost()
+            left.bytes != null -> notify("Couldn’t remove the earlier versions. ${formatSpace(left.bytes)} left. Try again.")
+            left.why != null -> requestFailed(left.why, null)
+            else -> notify("Couldn’t remove the earlier versions. Try again.")
+        }
+        return false
+    }
+
+    /* What a delete for good began in: its session, and the family of what it deletes as it stood. */
+    private open class DeleteRun(val session: com.hushos.app.ui.families.FamilySession, val mark: com.hushos.app.ui.families.FamiliesModel.TrashMark)
+
+    private fun beginDelete(workspaceId: String): DeleteRun? = families.begin()?.let { DeleteRun(it, families.trashMark(families.familyOf(workspaceId), it)) }
+
+    private fun stands(run: DeleteRun) = families.trashStands(run.mark, run.session)
+
+    /*
+     * `block` against the vault it began in, with what is asked again right before its request goes (`Vault.deletingForGood`).
+     * Null when it failed, which is said, or once the session or the family is over, which nobody is told here.
+     */
+    private suspend fun <T : Any> deleting(workspaceId: String, failure: ((String) -> Unit)? = null, block: (Vault, () -> Boolean) -> T): T? {
+        val run = beginDelete(workspaceId) ?: return null
+        val result = families.inVault(run.session) { vault -> block(vault) { families.trashMayWrite(run.mark, run.session, workspaceId) } } ?: return null
+        val error = result.exceptionOrNull() ?: return result.getOrThrow()
+        error.rethrowIfCancelled()
+        if (!stands(run)) return null
+        if (error is NotAuthenticated) sessionLost() else if (error !is com.hushos.app.data.vault.SessionEnded) requestFailed(error, failure)
+        return null
     }
 
     /*
@@ -4694,7 +4723,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * which are only read again.
      */
     suspend fun makeRoom(versions: Boolean) {
-        if (versions) discardEarlierVersions() else { emptyTrash().join(); refreshAccount() }
+        if (versions) state.value.storage?.let { discardEarlierVersions(it) } else { emptyTrash().join(); refreshAccount() }
     }
 
     fun refreshStorage() = viewModelScope.launch {
@@ -4898,7 +4927,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val asked = vault
         _state.update { it.copy(trashing = it.trashing + node.id) }
         try {
-            val outcome = io({ why -> notify("Couldn’t delete it. $why") }) { it.deleteForever(node) }
+            val outcome = deleting(node.workspaceId, { why -> notify("Couldn’t delete it. $why") }) { vault, allowed -> vault.deleteForever(node, allowed) }
             if (vault !== asked) return@launch
             when (outcome) {
                 DeletedForever.GONE -> { dropRows(setOf(node.id)); notify("Deleted forever") }
@@ -5701,11 +5730,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * Remove location and camera details, from Who can open this? (data/transfers/ImageClean.kt): the item cleaned as a
      * new file beside it, or as a new version of it with every earlier version deleted. The cleaned item comes back with
      * what takes a copy away again when the share or link isn't made (shareCleaned and linkCleaned see to it). A cancel of
-     * the calling coroutine stops it and removes what was made; a failure says why in words.
+     * the calling coroutine stops it and removes what was made; a failure says why in words. `asked`: `asksToReplace`'s, for a
+     * replacement.
      */
-    suspend fun cleanForSharing(item: Opened, mode: com.hushos.app.data.transfers.ImageClean.Mode, startedFrom: String):
+    suspend fun cleanForSharing(item: Opened, mode: com.hushos.app.data.transfers.ImageClean.Mode, startedFrom: String, asked: Int?):
         Result<com.hushos.app.data.transfers.ImageClean.Cleaned> {
-        val opening = vault ?: return Result.failure(com.hushos.app.data.transfers.ImageConvertRefused(com.hushos.core.toolFailedMessage()))
+        val run = beginDelete(item.node.workspaceId) ?: return Result.failure(com.hushos.app.data.transfers.ImageConvertRefused(com.hushos.core.toolFailedMessage()))
+        val opening = run.session.owner
         val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
         val memory = android.app.ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }.totalMem
         val large = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_LARGE_HEAP != 0
@@ -5718,8 +5749,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
                     val drive = com.hushos.app.data.transfers.VaultCleanDrive(writer, opening,
-                        com.hushos.app.data.transfers.SaveRunJournal.of(context), memory, heap)
-                    com.hushos.app.data.transfers.ImageClean.make(drive, item, mode, startedFrom).also { made.set(it) }
+                        com.hushos.app.data.transfers.SaveRunJournal.of(context), memory, heap) { families.trashMayWrite(run.mark, run.session, item.node.workspaceId) }
+                    com.hushos.app.data.transfers.ImageClean.make(drive, item, mode, startedFrom, asked).also { made.set(it) }
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 // Made, and nobody is left to share it: the copy goes; one that stays is said.
@@ -6264,7 +6295,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Deletes an earlier version for good. */
     suspend fun discardVersion(item: Opened, version: VersionListView): Boolean {
-        val ok = io { it.discardVersion(item, version); true } ?: false
+        val ok = deleting(item.node.workspaceId) { vault, allowed -> vault.discardVersion(item, version, allowed); true } ?: false
         if (ok) refreshStorage()
         return ok
     }
@@ -6290,12 +6321,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (families.isFamilyItem(row.item)) families.trashTop(row.item.node.workspaceId) else null to "Files"
 
     /* What a run in a Trash began in: its session, and the family as it stood. */
-    private class TrashRun(val place: TrashPlace, val session: com.hushos.app.ui.families.FamilySession, val mark: com.hushos.app.ui.families.FamiliesModel.TrashMark)
+    private class TrashRun(val place: TrashPlace, session: com.hushos.app.ui.families.FamilySession, mark: com.hushos.app.ui.families.FamiliesModel.TrashMark) : DeleteRun(session, mark)
 
     private fun beginTrash(place: TrashPlace): TrashRun? =
         families.begin()?.let { TrashRun(place, it, families.trashMark((place as? TrashPlace.Family)?.groupId, it)) }
-
-    private fun stands(run: TrashRun) = families.trashStands(run.mark, run.session)
 
     /*
      * One request for a Trash row, through its own workspace's gate in the vault (a family folder's is asked again right
@@ -6304,7 +6333,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     private suspend fun sendTrash(run: TrashRun, row: TrashItem, block: (Vault, com.hushos.app.data.vault.TrashGate) -> Unit): TrashRuns.Sent {
         if (!stands(run)) return TrashRuns.Sent.Stopped
-        val mayWrite = { families.trashMayWrite(run.mark, run.session, row.item) }
+        val mayWrite = { families.trashMayWrite(run.mark, run.session, row.item.node.workspaceId) }
         if (!mayWrite()) return TrashRuns.Sent.Failed(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
         val gate = com.hushos.app.data.vault.TrashGate(run.mark.groupId, mayWrite)
         val result = families.inVault(run.session) { block(it, gate) } ?: return TrashRuns.Sent.Stopped
@@ -6522,7 +6551,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* Whether the server says every version of `item` is this person's to delete; no without an answer. */
-    suspend fun mayReplaceOriginal(item: Opened): Boolean = quietly { ImageClean.mayReplaceOriginal(it.versions(item)) } ?: false
+    suspend fun mayReplaceOriginal(item: Opened): Boolean = quietly { ImageClean.mayReplaceOriginal(it.versionsNow(item)) } ?: false
+
+    /* The changes `item` has as "Replace and delete the original?" is asked, or why it can't be (`ImageClean.asks`). */
+    suspend fun asksToReplace(item: Opened): Result<Int?> {
+        val vault = vault ?: return Result.failure(com.hushos.app.data.vault.SessionEnded())
+        return runCatching { withContext(Dispatchers.IO) { ImageClean.asks(vault.versionsNow(item), item.name) } }
+            .onFailure { it.rethrowIfCancelled(); if (it is NotAuthenticated && this.vault === vault) sessionLost() }
+    }
 
     /* What to do with a picked file whose name a file in the folder already has, as the web asks. */
     enum class Conflict { REPLACE, KEEP_BOTH, SKIP }
