@@ -20,11 +20,16 @@ export type Signer = { id: string };
 export type VersionView = {
     id: string;
     objectId: string;
-    /* 72 bytes under suite 1, 84 under suites 2 and 3, where it also seals the sizes. */
+    /* 72 bytes under suite 1, 84 under suites 2 and 3, where it also seals the sizes, 120 under suite 4. */
     contentKeyEnvelope: string;
     status: 'pending' | 'ready' | 'purged';
     objectStatus: 'pending' | 'ready' | 'missing';
     contentSuite: number;
+    /*
+     * Suite 4 only: the root over the stored file (@hushos/crypto/content-root), as the server says it. What counts is
+     * that the signature holds with it.
+     */
+    contentRoot?: string;
     chunkSize: number;
     chunkCount: number;
     contentNonce: string;
@@ -358,6 +363,7 @@ export type LookPage = Omit<KeptPage, 'items' | 'nextCursor'> & {
             id: string;
             objectId: string;
             contentSuite: number;
+            contentRoot?: string;
             contentKeyEnvelope: string;
             origin: string | null;
             unopened?: true;
@@ -426,6 +432,7 @@ export type ReplacedPage = Omit<KeptPage, 'items'> & {
             id: string;
             objectId: string;
             contentSuite: number;
+            contentRoot?: string;
             contentKeyEnvelope: string;
             /* Suite 1 only, as VersionView has it. */
             plaintextSize: string | null;
@@ -533,6 +540,7 @@ export type RotationWorkNode = NodeView & {
         objectId: string;
         contentKeyEnvelope: string;
         contentSuite: number;
+        contentRoot?: string;
         plaintextSize: string | null;
         /* Who signed the envelope being replaced. */
         signer: Signer | null;
@@ -1329,6 +1337,7 @@ export type WaitingFileView = {
     keyEnvelope: string;
     body: string;
     contentSuite: number;
+    contentRoot?: string;
     chunkSize: number;
     chunkCount: number;
     contentNonce: string;
@@ -1547,6 +1556,28 @@ export type VersionTimeView = {
     /* Whether this person may choose another now: on a plan, for their own files or a family they manage. */
     mayChoose: boolean;
 };
+
+/*
+ * Where a stored file is, in every answer that has an address: of one version, of several, of a report's, a link's
+ * and of what waits to be taken in. The same answer has `urlExpiresAt`, good for all of it.
+ *
+ * Suites 1 to 3: `url`, the whole file, and nothing else.
+ *
+ * Suite 4: `pieces`, and never `url`. In the file's order, from 0 to `ciphertextSize` without a gap, bytes as decimal
+ * strings, and no chunk across two. A reader holds an answer to exactly that and refuses any other. It takes nothing
+ * for granted of how large a piece is, that all are equal, or how many there are, and passes over fields it doesn't
+ * know, in a piece as well.
+ *
+ * `hashes` only where it was asked for (`hashes=1`, or `hashes: true` in a body): SHA-256 of each sealed chunk, one
+ * after the other, as Base64url. It is held to the root the version's signature holds with before the first chunk is
+ * opened, never the other way round. Asked for and not there, `hashesLeftOut` says why: `ask-alone`, the answer was
+ * full, and the file asked for by itself brings it; `none`, the server has none, and it can be made from the whole
+ * file. Any other word is read as `none`. Never with thumbnails: the version's envelope has the thumbnail's own hash.
+ */
+export type PieceView = { url: string; from: string; bytes: string };
+export type AddressView =
+    | { url: string }
+    | { pieces: PieceView[]; hashes?: string; hashesLeftOut?: 'ask-alone' | 'none' };
 
 /*
  * Presigned GETs for the objects of ready versions. The server does not know

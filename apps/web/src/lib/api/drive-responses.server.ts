@@ -49,6 +49,8 @@ const visitorVersionFields = {
     status: t.Union([t.Literal('pending'), t.Literal('ready'), t.Literal('purged')]),
     objectStatus: t.Union([t.Literal('pending'), t.Literal('ready'), t.Literal('missing')]),
     contentSuite: t.Integer(),
+    // Suite 4 only: the root its writer signed.
+    contentRoot: t.Optional(t.String()),
     chunkSize: t.Integer(),
     chunkCount: t.Integer(),
     contentNonce: t.String(),
@@ -492,6 +494,7 @@ export const lookResponse = t.Object({
                     id: t.String(),
                     objectId: t.String(),
                     contentSuite: t.Integer(),
+                    contentRoot: t.Optional(t.String()),
                     contentKeyEnvelope: t.String(),
                     origin: t.Nullable(t.String()),
                     unopened: t.Optional(t.Literal(true)),
@@ -559,6 +562,7 @@ export const replacedResponse = t.Object({
                     id: t.String(),
                     objectId: t.String(),
                     contentSuite: t.Integer(),
+                    contentRoot: t.Optional(t.String()),
                     contentKeyEnvelope: t.String(),
                     plaintextSize: t.Nullable(t.String()),
                     contentNonce: t.String(),
@@ -710,6 +714,7 @@ export const rotationWorkNode = t.Object({
             objectId: t.String(),
             contentKeyEnvelope: t.String(),
             contentSuite: t.Integer(),
+            contentRoot: t.Optional(t.String()),
             plaintextSize: t.Nullable(t.String()),
             signer: t.Nullable(signer),
             signature: t.Nullable(t.String()),
@@ -1067,11 +1072,22 @@ export const landedUploadsResponse = t.Object({
 export const abortedUploadResponse = t.Object({ aborted: t.Boolean() });
 
 /*
+ * Where a stored file is (AddressView in packages/drive/src/api.ts): `url` for suites 1 to 3 and nothing else, for
+ * suite 4 the pieces, and the list of its hashes or why it isn't there, if it was asked for.
+ */
+const address = {
+    url: t.Optional(t.String()),
+    pieces: t.Optional(t.Array(t.Object({ url: t.String(), from: t.String(), bytes: t.String() }))),
+    hashes: t.Optional(t.String()),
+    hashesLeftOut: t.Optional(t.Union([t.Literal('ask-alone'), t.Literal('none')])),
+};
+
+/*
  * Presigned GETs by version (GET /drive/thumbnails, POST /drive/versions/urls and the link
  * visitor's two): versions not readable or not ready are left out, so the list may be shorter.
  */
 export const objectUrlsResponse = t.Object({
-    urls: t.Array(t.Object({ versionId: t.String(), url: t.String() })),
+    urls: t.Array(t.Object({ versionId: t.String(), ...address })),
     urlExpiresAt: t.String(),
 });
 
@@ -1080,7 +1096,7 @@ export const objectUrlsResponse = t.Object({
  * grantee's node has changeSeq null.
  */
 export const downloadUrlResponse = t.Object({
-    url: t.String(),
+    ...address,
     urlExpiresAt: t.String(),
     node,
     version,
@@ -1088,7 +1104,7 @@ export const downloadUrlResponse = t.Object({
 
 /* GET /drive/links/versions/:versionId/url: as above, as a visitor sees it (no signer anywhere). */
 export const linkDownloadUrlResponse = t.Object({
-    url: t.String(),
+    ...address,
     urlExpiresAt: t.String(),
     node: visitorNode,
     version: visitorVersion,
@@ -1278,6 +1294,7 @@ export const waitingFilesResponse = t.Object({
             keyEnvelope: t.String(),
             body: t.String(),
             contentSuite: t.Integer(),
+            contentRoot: t.Optional(t.String()),
             chunkSize: t.Integer(),
             chunkCount: t.Integer(),
             contentNonce: t.String(),
@@ -1286,7 +1303,7 @@ export const waitingFilesResponse = t.Object({
             taken: t.Optional(
                 t.Object({ nodeId: t.String(), versionId: t.String(), takenSeq: t.Integer() }),
             ),
-            url: t.String(),
+            ...address,
             urlExpiresAt: t.String(),
         }),
     ),
