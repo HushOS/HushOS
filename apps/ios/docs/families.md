@@ -414,6 +414,15 @@ Files: `FamilyFiles.swift`, `Files/FamilyFileProvider.swift`. The PR (#282) list
 - The file also holds each family's revocation generation. All of it is written under `local/files-family-domains.lock`.
 - An acceptance of a renamed family adds the existing domain again with the new name (`add` updates it).
 
+### Opened from the copy kept on this phone
+
+`FamilyFilesSource.download`, by the rules in AGENTS.md ("Keep downloaded"), and further:
+
+- With an answer, the family is checked as for every other read.
+- While nobody answers, the location's record names the folder, no let-go or refusal of it is pending, nothing kept from it is being removed, and the mirror's rows are the ones an accepted check read (`Mirror.confirm`).
+- An extension that has just started holds none of the family's keys, so the file's name, type and date are its card's. The card says which metadata version it is of, and one of another than the row's isn't opened. The app's sync brings it up to date (`Vault.renewCards`), after a rename and for a card from before it said so. A card's date never changes with that: it says which of two versions came later.
+- That item is given to Files and filed nowhere.
+
 ### Let-gos
 
 - A definite let-go is posted by any process (`FamilyReleases(lettingGo:)`, `Revised.letsFilesGo`): a not-member wipe, a fork, a definite refusal, waiting or unchecked. It may be found by the app, the background pass or the extension's own sync.

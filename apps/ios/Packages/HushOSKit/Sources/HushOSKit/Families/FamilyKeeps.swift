@@ -99,6 +99,8 @@ extension Vault {
     public struct KeptLook: Sendable {
         public var fetch: [KeptFetch] = []
         public var changed = false
+        /* Kept files whose card isn't known to say their name as it is. */
+        var cards: [KeptCard] = []
     }
 
     /*
@@ -163,6 +165,9 @@ extension Vault {
                             if entry.name != row.name {
                                 Offline.rename(entry, to: row)
                                 look.changed = true
+                            }
+                            if entry.sealed == true, let place = KeptPlace(entry), cardsRenewed[place] != row.node.metadataVersion {
+                                look.cards.append(KeptCard(place: place, item: row))
                             }
                         } else if row.node.currentVersion != nil, Offline.isKeepDue(entry.keptID) {
                             look.fetch.append(KeptFetch(item: row, folder: folder))
@@ -259,6 +264,7 @@ extension FamilySync {
             let found = await vault.followKept(workspace, of: groupId) { asked in await self.mayDecide(groupId, asked: asked) }
             look.fetch += found.fetch
             look.changed = look.changed || found.changed
+            await vault.renewCards(found.cards)
         }
         return look
     }

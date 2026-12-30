@@ -101,7 +101,7 @@ enum FamilyErrors {
             return NSFileProviderError(.noSuchItem)
         case FamilyFilesError.otherAccount, FamilyFilesError.signedOut:
             return FileProviderExtension.translate(NSFileProviderError(.notAuthenticated), domain: domain)
-        case FamilyFilesError.unavailable, FamilyFilesError.keyChange:
+        case FamilyFilesError.unavailable, FamilyFilesError.unanswered, FamilyFilesError.keyChange:
             // Asked again later, with nothing of what Files holds dropped.
             return NSFileProviderError(.serverUnreachable)
         case _ where !ErrorWords.isCancellation(error) && FamilySync.transient(error):
@@ -203,7 +203,7 @@ extension FileProviderExtension {
      */
     func familyContents(_ identifier: NSFileProviderItemIdentifier, source: FamilyFilesSource, progress: Progress) async throws -> (URL, NSFileProviderItem) {
         guard let ref = FamilyFileIds.ref(identifier.rawValue) else { throw FamilyFilesError.notInFamily }
-        let (file, opened) = try await source.download(ref) { fraction in progress.completedUnitCount = Int64(fraction * 100) }
+        let (file, opened) = try await source.download(ref, allowed: { try AppLock.shared.requireFilesAllowed() }) { fraction in progress.completedUnitCount = Int64(fraction * 100) }
         return (file, FamilyItem(opened))
     }
 }

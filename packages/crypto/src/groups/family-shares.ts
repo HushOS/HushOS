@@ -392,8 +392,36 @@ export type FamilySharesList = {
 };
 /* One live share or link on the list. */
 export type FamilyShareEntry = { digest: string; addedAt: number; nodeId: string; grantee: string };
-/* What a writer asks for: a record and the item and recipient it is for. */
-export type FamilyListEntry = Omit<FamilyShareEntry, 'addedAt'>;
+/*
+ * What a writer asks for: a record and the item and recipient it is for. `addedAt` as read for one
+ * that stays; left out (or 0) for one listed now, which gets the version it goes on at.
+ */
+export type FamilyListEntry = Omit<FamilyShareEntry, 'addedAt'> & { addedAt?: number };
+/*
+ * What an end, or a share made in place of others, takes off the list: the entries of its item and
+ * recipient, only the record `digest` where it names one, and only those added up to the version
+ * `addedAt` where it names one, never the record `except`. One listed later stays, whoever listed
+ * it, also for the very same record: sharing again lists it at a new version. With no `addedAt` it
+ * is closed at the first version read for it, by whoever keeps it.
+ */
+export type FamilyEnd = {
+    nodeId: string;
+    grantee: string;
+    digest?: string;
+    addedAt?: number;
+    except?: string;
+};
+export function endsFamilyEntry(end: FamilyEnd, entry: FamilyListEntry) {
+    if (end.nodeId !== entry.nodeId || end.grantee !== entry.grantee) return false;
+    if (end.except === entry.digest) return false;
+    if (end.digest !== undefined && end.digest !== entry.digest) return false;
+    // An entry whose version isn't one stays, unless the end asks for none.
+    return (
+        end.addedAt === undefined || (isListVersion(entry.addedAt) && entry.addedAt <= end.addedAt)
+    );
+}
+export const isListVersion = (value: unknown): value is number =>
+    Number.isSafeInteger(value) && (value as number) >= 1;
 
 /* A recipient as the list names one: a user id, or `link:<linkId>`. */
 function granteeOf(value: unknown) {
@@ -535,10 +563,9 @@ export async function verifyFamilyShares(input: {
 
 /*
  * The list's next version by `writer`, signed: `entries` as the caller wants
- * them (mergeFamilyShares on a conflict), each digest once (the same one
- * twice for different items or recipients is refused), each new digest
- * added at this version and each kept one at the version that added it,
- * following `current` (null for the first). Signed only by a member active
+ * them, each digest once (the same one twice for different items or
+ * recipients is refused): one that names the version `current` has it at
+ * keeps it, and any other is listed now, at this version, following `current` (null for the first). Signed only by a member active
  * at the chain's head, under the keys their entry names.
  */
 export async function writeFamilyShares(input: {
@@ -565,7 +592,7 @@ export async function writeFamilyShares(input: {
         rosterVersion: input.chain.roster.rosterVersion,
         entries: uniqueEntries(input.entries).map((at) => ({
             digest: at.digest,
-            addedAt: before.get(at.digest) ?? version,
+            addedAt: at.addedAt && before.get(at.digest) === at.addedAt ? at.addedAt : version,
             nodeId: at.nodeId,
             grantee: at.grantee,
         })),
@@ -600,31 +627,11 @@ function uniqueEntries(entries: readonly FamilyListEntry[]): FamilyListEntry[] {
         const seen = out.get(at.digest);
         if (seen && (seen.nodeId !== at.nodeId || seen.grantee !== at.grantee))
             throw new CryptoError('Invalid family share list.');
-        out.set(at.digest, { digest: at.digest, nodeId: at.nodeId, grantee: at.grantee });
+        out.set(at.digest, { ...at });
     }
     return [...out.values()].sort((a, b) =>
         a.digest < b.digest ? -1 : a.digest > b.digest ? 1 : 0,
     );
-}
-
-/*
- * Three ways, as the tag list merges (design 3), on entries by digest: what
- * the other writer holds, with what this one added since `base` and without
- * what it removed. Sorted by digest.
- */
-export function mergeFamilyShares(
-    base: readonly FamilyListEntry[],
-    mine: readonly FamilyListEntry[],
-    theirs: readonly FamilyListEntry[],
-): FamilyListEntry[] {
-    const was = new Set(base.map((at) => at.digest));
-    const now = new Set(mine.map((at) => at.digest));
-    const out = new Map(theirs.map((at) => [at.digest, at]));
-    for (const at of mine) if (!was.has(at.digest)) out.set(at.digest, at);
-    for (const digest of was) if (!now.has(digest)) out.delete(digest);
-    return [...out.values()]
-        .map((at) => ({ digest: at.digest, nodeId: at.nodeId, grantee: at.grantee }))
-        .sort((a, b) => (a.digest < b.digest ? -1 : a.digest > b.digest ? 1 : 0));
 }
 
 /*
@@ -987,7 +994,7 @@ function freshness(
  *   saw one has nothing to hold it to, and takes the served list's, as it always did);
  * - the family's live shares and links do (`live`, their records' digests): a share the server has
  *   ended is left out, though the mark may be older than its end and someone listed it again.
- * Less what this device ended and still owes the list (`ended`). So it carries nothing that serving
+ * Less what this device ended and still owes the list (`ended`, by endsFamilyEntry). So it carries nothing that serving
  * this device the list it last saw would not.
  *
  * Its version is one past the largest of the document's number, the newest version seen and the
@@ -1003,7 +1010,7 @@ export async function repairFamilyShares(input: {
     served: VerifiedFamilyShares;
     mark: FamilySharesMark | null;
     live: ReadonlySet<string>;
-    ended?: readonly { nodeId: string; grantee: string }[];
+    ended?: readonly FamilyEnd[];
     writerUserId: string;
     signer: HybridSigningKey;
     signerMlDsaPublicKey: Uint8Array;
@@ -1034,7 +1041,7 @@ export async function repairFamilyShares(input: {
         (at) =>
             (!held || held.has(at.digest)) &&
             input.live.has(at.digest) &&
-            !input.ended?.some((pair) => pair.nodeId === at.nodeId && pair.grantee === at.grantee),
+            !input.ended?.some((end) => endsFamilyEntry(end, at)),
     );
     const at = served.documentVersion;
     const newest = newestSeen(mark, at);

@@ -325,12 +325,13 @@ describe('the expiry job', () => {
             `update drive_uploads set completing_at = now() - interval '2 hours' where id = $1`,
             [uploadId],
         );
-        return name;
+        return { uploadId, name };
     }
-    const run = () =>
+    const whole = async (): Promise<{ size: number } | null> => ({ size: Number(MiB) });
+    const run = (head: (key: string) => ReturnType<typeof whole> = whole) =>
         expireUploads({
             primary: {
-                head: async () => ({ size: Number(MiB) }),
+                head,
                 abortMultipart: async () => {},
             } as unknown as ObjectStore,
             replica: null,
@@ -342,7 +343,7 @@ describe('the expiry job', () => {
             await stranded();
             await change();
             // Counted once, as let go of: an operator reads these.
-            expect(await run()).toEqual({ examined: 1, aborted: 1, finalised: 0 });
+            expect(await run()).toMatchObject({ examined: 1, aborted: 1, finalised: 0 });
             expect(await files()).toBe(0);
             expect(await storage()).toEqual(NOTHING);
         },
@@ -355,8 +356,42 @@ describe('the expiry job', () => {
         expect(await storage()).toEqual({ used: MiB, reserved: 0n });
     });
 
+    test('leaves an upload for the next run when the store gives no answer, and goes on with the others', async () => {
+        const left = await stranded();
+        const { objectKey } = (await driveRepository.getUpload(owner.workspaceId, left.uploadId))!;
+        await stranded();
+        await db.$client.query(
+            `update drive_uploads set expires_at = now() - interval '1 hour' where id = $1`,
+            [await begun()],
+        );
+        const answers = await run(async (key) => {
+            if (key === objectKey) throw new Error('503');
+            return whole();
+        });
+        expect(answers).toMatchObject({ finalised: 1, aborted: 1, failed: 1 });
+        expect(await storage()).toEqual({ used: MiB, reserved: MiB });
+        expect(await run()).toMatchObject({ examined: 1, finalised: 1, failed: 0 });
+        expect(await files()).toBe(2);
+    });
+
+    test('leaves alone an upload that is being finished again since the store was asked', async () => {
+        const { uploadId } = await stranded();
+        // Without every part it finishes nothing, and is no attempt.
+        await expect(
+            server.completeUpload(guest.userId, owner.workspaceId, uploadId, []),
+        ).rejects.toThrow('Every part must be listed exactly once.');
+        const counts = await run(async () => {
+            await driveRepository.startCompleting(owner.workspaceId, uploadId, guest.userId);
+            return null;
+        });
+        expect(counts).toMatchObject({ examined: 1, aborted: 0 });
+        store.meanwhile = async () => {};
+        expect(await complete(uploadId)).toMatchObject({ status: 'completed', published: true });
+        expect(await storage()).toEqual({ used: MiB, reserved: 0n });
+    });
+
     test('the name record the route was sent lands with the file', async () => {
-        const name = await stranded(true);
+        const { name } = await stranded(true);
         expect(await run()).toMatchObject({ finalised: 1 });
         const listed = await server.listChildren(owner.userId, owner.workspaceId, project.id);
         expect(listed.children[0]).toMatchObject({

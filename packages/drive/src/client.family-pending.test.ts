@@ -1,5 +1,6 @@
+import type { FamilyEnd, FamilySharesMark } from '@hushos/crypto';
 import { shareRecordStatement } from '@hushos/crypto/family-shares';
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { DriveApi } from './api';
 import { DriveApiError } from './api';
 import {
@@ -7,7 +8,6 @@ import {
     createDriveClient,
     type DriveNode,
     type FamilyCarried,
-    type FamilyPair,
     type FamilySharing,
     type Rpc,
 } from './client';
@@ -17,9 +17,10 @@ import {
  * (docs/family-sharing-design.md 3, 4): the server has already granted or
  * ended the share, so the client says the list is behind instead of failing
  * or pretending, keeps an ended record's removal on this device until a later
- * write takes it off, and never takes off a record that is live again. And a
+ * write takes it off, and never takes off one that was listed since. And a
  * key change reports only what the server took. The worker keeps the list as
- * plain digests here: the crypto is the worker's own tests'.
+ * plain entries here, each with the version it was added at as the worker's
+ * own rule gives it: the crypto is the worker's own tests'.
  */
 
 const WS = '11111111-1111-4111-8111-111111111111';
@@ -29,13 +30,18 @@ const N1 = '44444444-4444-4444-8444-444444444444';
 const node = { id: N1, workspaceId: WS, keyEpoch: 5, kind: 'file', parentId: null } as DriveNode;
 
 /* The record the worker signs for a share of N1 (or of `nodeId`), as the server serves it, and its list digest. */
-async function recordOf(role: 'viewer' | 'editor', rosterVersion = 2, nodeId = N1) {
+async function recordOf(
+    role: 'viewer' | 'editor',
+    rosterVersion = 2,
+    nodeId = N1,
+    grantee = GRANTEE,
+) {
     const statement = shareRecordStatement({
         groupId: '77777777-7777-4777-8777-777777777777',
         workspaceId: WS,
         nodeId,
-        grantee: GRANTEE,
-        granteeKeyDigest: 'A'.repeat(43),
+        grantee,
+        granteeKeyDigest: grantee.startsWith('link:') && role === 'viewer' ? '' : 'A'.repeat(43),
         role,
         granterUserId: USER,
         granterKeyVersion: 1,
@@ -52,21 +58,32 @@ async function recordOf(role: 'viewer' | 'editor', rosterVersion = 2, nodeId = N
         },
         digest,
         /* Its entry on the list: the digest, and the item and recipient it names. */
-        entry: { digest, nodeId, grantee: GRANTEE },
+        entry: { digest, nodeId, grantee },
     };
 }
 type Rec = Awaited<ReturnType<typeof recordOf>>;
-type Entry = Rec['entry'];
+type Entry = Rec['entry'] & { addedAt?: number };
 
 /*
  * The server: the folder's list (its entries, plain), and the live share to GRANTEE on N1, whose
  * record a new role replaces. `serve` stands in for a server that serves another record.
  */
 function harness(start: Entry[]) {
-    let stored = { version: 1, entries: start };
+    // The list's own version goes with the document's here.
+    let stored: { version: number; entries: Entry[] } = {
+        version: 1,
+        entries: start.map((at) => ({ addedAt: 1, ...at })),
+    };
+    // This device's mark of the list, and whether the list can be read at all.
+    let mark: FamilySharesMark | null = null;
+    let read: 'served' | 'fails' | 'hangs' = 'served';
+    const seen: string[] = [];
+    let loseWrite = false;
+    let beaten: (() => void) | null = null;
+    let reading: (() => void) | null = null;
     // Each write the server refuses as if the network dropped it, while above zero.
     let failWrites = 0;
-    const pending = new Map<string, FamilyPair[]>();
+    const pending = new Map<string, FamilyEnd[]>();
     // The record the worker seals next, and the live share on the node.
     let next: Rec | null = null;
     let row: { id: string; record: Rec['record'] } | null = null;
@@ -84,16 +101,34 @@ function harness(start: Entry[]) {
                     version: input.version,
                 };
             case 'familySharesCheck': {
-                const document = input.document as { entries: Entry[] } | null;
+                const document = input.document as { entries: Entry[] };
+                const listVersion = input.documentVersion as number;
                 return {
-                    list: document
-                        ? { listVersion: 1, entries: document.entries, digest: 'x' }
-                        : null,
-                    mark: { seen: [] },
+                    list: { listVersion, entries: document.entries, digest: 'x' },
+                    mark: {
+                        seen: [[1, listVersion, 'x', document.entries.map((at) => at.digest)]],
+                    },
                 };
             }
-            case 'familySharesSign':
-                return { document: { entries: input.entries }, mark: { seen: [] } };
+            case 'familySharesSign': {
+                // As writeFamilyShares: an entry as it was read keeps its version, any other is new.
+                const before = new Map(
+                    (input.current as { entries: Entry[] }).entries.map((at) => [
+                        at.digest,
+                        at.addedAt,
+                    ]),
+                );
+                const version = (input.documentVersion as number) + 1;
+                const entries = (input.entries as Entry[]).map((at) => ({
+                    ...at,
+                    addedAt:
+                        at.addedAt && before.get(at.digest) === at.addedAt ? at.addedAt : version,
+                }));
+                return {
+                    document: { entries },
+                    mark: { seen: [[1, version, 'x', entries.map((at) => at.digest)]] },
+                };
+            }
             case 'driveSealDocument':
                 return { envelope: JSON.stringify(input.document) };
             case 'driveSealShare':
@@ -105,6 +140,11 @@ function harness(start: Entry[]) {
     const api = {
         document: async (_ws: string, kind: string) => {
             expect(kind).toBe(FAMILY_SHARES_DOCUMENT);
+            seen.push('list');
+            if (read === 'fails') throw new TypeError('Failed to fetch');
+            if (read === 'hangs') return new Promise<never>(() => {});
+            reading?.();
+            reading = null;
             return {
                 document: {
                     kind,
@@ -120,6 +160,9 @@ function harness(start: Entry[]) {
             _kind: string,
             body: { version: number; envelope: string },
         ) => {
+            seen.push(`write, ${(pending.get(WS) ?? []).length} owed`);
+            beaten?.();
+            beaten = null;
             if (failWrites > 0) {
                 failWrites--;
                 throw new Error('Network error');
@@ -129,7 +172,22 @@ function harness(start: Entry[]) {
                 version: stored.version + 1,
                 entries: (JSON.parse(body.envelope) as { entries: Entry[] }).entries,
             };
+            if (loseWrite) {
+                loseWrite = false;
+                throw new TypeError('Failed to fetch');
+            }
             return { document: { version: stored.version } };
+        },
+        revokeLink: async () => {
+            seen.push('end');
+            if (loseAnswer) {
+                loseAnswer = false;
+                throw new TypeError('Failed to fetch');
+            }
+            return { revoked: true };
+        },
+        startRotation: async () => {
+            throw new DriveApiError('busy', 'conflict', 409);
         },
         // A live share to the same person is replaced: same row, the new record.
         share: async (_ws: string, _node: string, body: { record: Rec['record'] }) => {
@@ -153,6 +211,7 @@ function harness(start: Entry[]) {
                 : [],
         }),
         revokeShare: async () => {
+            seen.push('end');
             if (refuse) throw refuse;
             // Ended before: the server says so, as it does to whoever may end it.
             if (!row) throw new DriveApiError('This share no longer exists.', 'ended', 404);
@@ -166,8 +225,8 @@ function harness(start: Entry[]) {
     } as unknown as DriveApi;
     const familyShares: FamilySharing = {
         rosters: async () => [],
-        readMark: () => null,
-        writeMark: () => {},
+        readMark: () => mark,
+        writeMark: (_ws, next) => void (mark = next),
         readPending: (ws) => pending.get(ws) ?? [],
         writePending: (ws, pairs) => void pending.set(ws, pairs),
     };
@@ -184,7 +243,22 @@ function harness(start: Entry[]) {
         client,
         stored: () => stored.entries.map((at) => at.digest),
         version: () => stored.version,
-        replaceList: (entries: Entry[]) => void (stored = { version: stored.version + 1, entries }),
+        /* Another device's next version of the list: what it kept as it was, what it listed now. */
+        replaceList: (entries: Entry[]) => {
+            const version = stored.version + 1;
+            stored = { version, entries: entries.map((at) => ({ addedAt: version, ...at })) };
+        },
+        entries: () => stored.entries,
+        listAnswers: (how: typeof read) => void (read = how),
+        mark: (to: FamilySharesMark | null) => void (mark = to),
+        /* What was asked, in order. */
+        asked: seen,
+        loseNextWriteAnswer: () => void (loseWrite = true),
+        /* Another device writes just before this one's next write lands. */
+        beatNextWrite: (write: () => void) => void (beaten = write),
+        /* Something else happens on this device while its next read is on its way. */
+        duringNextRead: (what: () => void) => void (reading = what),
+        owes: (ends: FamilyEnd[]) => void pending.set(WS, ends),
         pending: () => pending.get(WS) ?? [],
         failNextWrites: (n: number) => void (failWrites = n),
         sealNext: (rec: Rec) => void (next = rec),
@@ -317,7 +391,8 @@ describe('an ended share whose list write fails', () => {
         h.failNextWrites(1);
         expect(await h.end()).toEqual({ listed: false });
         expect(h.stored()).toEqual([a.digest]);
-        expect(h.pending()).toEqual([{ nodeId: N1, grantee: GRANTEE }]);
+        // The list at version 2 held its record: nothing listed later is its.
+        expect(h.pending()).toEqual([{ nodeId: N1, grantee: GRANTEE, addedAt: 2 }]);
         // The next share in the folder writes the list: it takes the kept record off too.
         expect(await h.share(b)).toMatchObject({ listed: true });
         expect(h.stored()).toEqual([b.digest]);
@@ -346,6 +421,314 @@ describe('an ended share whose list write fails', () => {
         expect(await h.share(a)).toMatchObject({ listed: true });
         expect(h.pending()).toEqual([]);
         expect(h.stored()).toEqual([a.digest]);
+    });
+});
+
+describe('a share listed after the end it follows', () => {
+    test('by somebody else stays, and only the ended one comes off when its removal is tried again', async () => {
+        const [ended, since] = [await recordOf('viewer'), await recordOf('viewer', 3)];
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(ended);
+        h.failNextWrites(1);
+        expect(await h.end()).toEqual({ listed: false });
+        // Another member's device lists theirs beside it, as a merge of two writes leaves it.
+        h.replaceList([...h.entries(), since.entry]);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([since.digest]);
+        expect(h.pending()).toEqual([]);
+    });
+
+    test('stays though its record is the very same, and nothing of the end is owed any more', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.failNextWrites(1);
+        await h.end();
+        // Its maker shares again on another device: the same record, listed at the version it wrote.
+        h.replaceList([a.entry]);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([a.digest]);
+        expect(h.pending()).toEqual([]);
+    });
+
+    test('stays where it was listed between the end and this device’s own write', async () => {
+        const [ended, since] = [await recordOf('viewer'), await recordOf('viewer', 3)];
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(ended);
+        h.beatNextWrite(() => h.replaceList([since.entry]));
+        expect(await h.end()).toEqual({ listed: true });
+        expect(h.stored()).toEqual([since.digest]);
+    });
+
+    test('a link’s next record stays, whether it edits now or only shows again', async () => {
+        const link = `link:${GRANTEE}`;
+        const [editor, viewer] = [
+            await recordOf('editor', 2, N1, link),
+            await recordOf('viewer', 2, N1, link),
+        ];
+        for (const [before, after] of [
+            [viewer, editor],
+            [editor, viewer],
+            [viewer, viewer],
+        ] as const) {
+            const h = harness([before.entry]);
+            await h.client.open(USER);
+            // The end got no answer and never landed: the link goes on, under its next record.
+            h.loseNextAnswer();
+            await expect(
+                h.client.endFamilyGrant(WS, {
+                    kind: 'link',
+                    id: GRANTEE,
+                    nodeId: N1,
+                    record: before.record,
+                }),
+            ).rejects.toThrow('Failed to fetch');
+            h.replaceList([after.entry]);
+            expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+            expect(h.stored()).toEqual([after.digest]);
+        }
+    });
+
+    test('a share made here that was listed though the answer was lost stays at the next try', async () => {
+        const [viewer, editor] = [await recordOf('viewer'), await recordOf('editor')];
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(viewer);
+        h.loseNextWriteAnswer();
+        expect(await h.share(editor)).toMatchObject({ listed: false });
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([editor.digest]);
+    });
+
+    test('a share made again here stays though the list is not written, also after an end still owed', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.failNextWrites(1);
+        expect(await h.share(a)).toMatchObject({ listed: false });
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([a.digest]);
+        h.failNextWrites(2);
+        await h.end();
+        expect(await h.share(a)).toMatchObject({ listed: false });
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([a.digest]);
+    });
+
+    test('the same record listed again stays once the end that named it has read the list', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        // Nothing to go by before the end but its record; then the list reads, and isn't written.
+        h.mark(null);
+        h.listAnswers('fails');
+        expect(await h.end()).toEqual({ listed: false });
+        h.listAnswers('served');
+        h.failNextWrites(1);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(1);
+        h.replaceList([a.entry]);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([a.digest]);
+    });
+
+    test('a share made again here is not put back once another device took it off meanwhile', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.beatNextWrite(() => h.replaceList([]));
+        expect(await h.share(a)).toMatchObject({ listed: false });
+        expect(h.stored()).toEqual([]);
+    });
+
+    test('two devices that list the same record at once leave one entry for it', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([a.entry]);
+        await h.client.open(USER);
+        h.beatNextWrite(() => h.replaceList([a.entry]));
+        expect(await h.share(a)).toMatchObject({ listed: true });
+        expect(h.entries()).toEqual([{ ...a.entry, addedAt: 3 }]);
+    });
+});
+
+describe('what an end takes off the list', () => {
+    afterEach(() => void vi.useRealTimers());
+    const markAt = (version: number, records: string[]): FamilySharesMark => ({
+        seen: [[1, version, 'x', records]],
+    });
+
+    test('is every entry the list has for the item and person, an old role’s as well', async () => {
+        const [viewer, editor] = [await recordOf('viewer'), await recordOf('editor')];
+        const h = harness([viewer.entry, editor.entry]);
+        await h.client.open(USER);
+        h.sealNext(editor);
+        await h.share(editor);
+        h.replaceList([viewer.entry, editor.entry]);
+        expect(await h.end()).toEqual({ listed: true });
+        expect(h.stored()).toEqual([]);
+    });
+
+    test('is owed before the list is written', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.asked.length = 0;
+        await h.end();
+        // The list is looked at, the share ended, and the list read again and written.
+        expect(h.asked).toEqual(['list', 'end', 'list', 'write, 1 owed']);
+        expect(h.pending()).toEqual([]);
+    });
+
+    test('is the role a new one replaced, also when the list could not be read then', async () => {
+        const [viewer, editor] = [await recordOf('viewer'), await recordOf('editor')];
+        // With this device's mark to go by, and with none.
+        for (const seen of [markAt(2, [editor.digest]), null]) {
+            const h = harness([]);
+            await h.client.open(USER);
+            await h.share(editor);
+            h.mark(seen);
+            h.listAnswers('fails');
+            expect(await h.share(viewer)).toMatchObject({ listed: false });
+            h.listAnswers('served');
+            // Never the record it put in its place, however that came on the list.
+            h.replaceList([...h.entries(), viewer.entry]);
+            expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+            expect(h.stored()).toEqual([viewer.digest]);
+        }
+    });
+
+    test('stays owed when it came to be owed after the list was asked for', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([a.entry]);
+        await h.client.open(USER);
+        h.owes([{ nodeId: 'elsewhere', grantee: GRANTEE, addedAt: 1 }]);
+        // Another tab ends a share listed after the version this read brings.
+        const theirs = { nodeId: N1, grantee: GRANTEE, addedAt: 5 };
+        const ahead = { ...a.entry, addedAt: 5 };
+        h.replaceList([]);
+        h.duringNextRead(() => h.owes([...h.pending(), theirs]));
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(1);
+        expect(h.pending()).toEqual([theirs]);
+        h.replaceList([ahead]);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
+    });
+
+    test('is left to a later edit where another tab shared its record again while the list was read', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([a.entry]);
+        await h.client.open(USER);
+        const end = { nodeId: N1, grantee: GRANTEE, addedAt: 1 };
+        h.owes([end]);
+        h.duringNextRead(() => h.owes([{ ...end, except: a.digest }]));
+        await h.client.retryFamilyRemovals(WS);
+        expect(h.stored()).toEqual([a.digest]);
+    });
+
+    test('is owed no more once the list is found without it, whoever took it off', async () => {
+        const [a, other] = [
+            await recordOf('viewer'),
+            await recordOf('viewer', 2, '99999999-9999-4999-8999-999999999999'),
+        ];
+        const h = harness([other.entry]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.failNextWrites(1);
+        await h.end();
+        expect(h.pending()).toHaveLength(1);
+        h.replaceList([other.entry]);
+        const before = h.version();
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.version()).toBe(before);
+        expect(h.stored()).toEqual([other.digest]);
+    });
+
+    test('goes by the newest list this device saw when the list can’t be read, and the end goes out', async () => {
+        const [a, since] = [await recordOf('viewer'), await recordOf('viewer', 3)];
+        for (const [mark, owed] of [
+            // Seen on it: everything up to that version is what was ended, and nothing later.
+            [markAt(2, [a.digest]), [{ addedAt: 2 }]],
+            // Listed since this device last looked: the record itself too.
+            [markAt(1, []), [{ addedAt: 1 }, { digest: a.digest }]],
+            // Nothing seen: the record alone, never whatever the pair has.
+            [null, [{ digest: a.digest }]],
+        ] as const) {
+            const h = harness([]);
+            await h.client.open(USER);
+            await h.share(a);
+            h.mark(mark);
+            h.listAnswers('fails');
+            expect(await h.end()).toEqual({ listed: false });
+            expect(h.asked).toContain('end');
+            expect(h.pending()).toEqual(
+                owed.map((at) => ({ nodeId: N1, grantee: GRANTEE, ...at })),
+            );
+            h.listAnswers('served');
+            h.replaceList([...h.entries(), since.entry]);
+            expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+            expect(h.stored()).toEqual([since.digest]);
+        }
+    });
+
+    test('goes by item and person where neither the list nor the row says which record it was', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        // Listed at a version this device hasn't seen.
+        h.mark(markAt(1, []));
+        h.listAnswers('fails');
+        expect(
+            await h.client.revokeShare(node, { id: 's1', grantee: { id: GRANTEE }, record: null }),
+        ).toEqual({ listed: false });
+        h.listAnswers('served');
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
+    });
+
+    test('never holds the end up for longer than three seconds', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.listAnswers('hangs');
+        h.asked.length = 0;
+        vi.useFakeTimers();
+        void h.end();
+        await vi.advanceTimersByTimeAsync(2_900);
+        expect(h.asked).toEqual(['list']);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(h.asked).toContain('end');
+    });
+
+    test('kept by an earlier release, with no version or record, is all the pair has, once', async () => {
+        const [a, since] = [await recordOf('viewer'), await recordOf('viewer', 3)];
+        const h = harness([a.entry]);
+        await h.client.open(USER);
+        h.owes([{ nodeId: N1, grantee: GRANTEE }]);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
+        h.replaceList([since.entry]);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([since.digest]);
+    });
+
+    test('kept by an earlier release goes back to the list first read for it, and no further', async () => {
+        const [a, since] = [await recordOf('viewer'), await recordOf('viewer', 3)];
+        const h = harness([a.entry]);
+        await h.client.open(USER);
+        h.owes([{ nodeId: N1, grantee: GRANTEE }]);
+        h.failNextWrites(1);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(1);
+        h.replaceList([...h.entries(), since.entry]);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([since.digest]);
     });
 });
 

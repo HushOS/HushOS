@@ -185,6 +185,9 @@ public actor Vault {
     var familyGuardOwed: Set<String> { Set(familyGuardDebts.keys.map(\.groupId)) }
     /* How long a write waits so, before it is refused as late; a test's may be shorter. */
     var guardWait = Duration.seconds(10)
+    /* How an upload waits, in seconds, before a part, or its completion, is sent again. The app's own wait keeps a server in
+       trouble from being asked without end (RetryPauseTests); a test's may be shorter. */
+    var retryPause: @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     /* How a batch of photos waits before it is asked about again; a test doesn't. */
     var backupPause: @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     /* Each family folder route 25 named this session, lowercased, to its family. */
@@ -419,6 +422,12 @@ public actor Vault {
     var workspaceHints: [String: String] = [:]
     public func hint(workspace: String, for nodeId: String) { workspaceHints[nodeId] = workspace }
 
+    /* What the server said of items while this vault answers for the Files app and that isn't in the mirror yet (`note`), by lowercased workspace. */
+    var notesOwed: [String: ItemsSaid.Of] = [:]
+    /* Said by the Files extension as it starts: its vaults `hear`. */
+    public nonisolated(unsafe) static var inFiles = false
+    /* The kept cards known to say their item's name as it is: the version of its record each was found or written at (`renewCards`). */
+    var cardsRenewed: [KeptPlace: UInt64] = [:]
     /* The top folder being made, so callers that arrive meanwhile wait for it instead of making a second. */
     var makingRoot: Task<WorkspaceView, Error>?
     /* The workspace being read, so callers that arrive meanwhile (the first list and the live sync at launch) share it. */
@@ -502,7 +511,10 @@ public actor Vault {
         thumbnailAddresses = ThumbnailAddresses { try await api.thumbnails(workspaceId: $0, versionIds: $1) }
         copySession = copies ?? TemporaryCopies.session(account)
         serial = Self.made.next()
-        defer { api.writeGate.set { [weak self] workspaceId in try await self?.finalGate(workspaceId) } }
+        defer {
+            api.writeGate.set { [weak self] workspaceId in try await self?.finalGate(workspaceId) }
+            if Self.inFiles { hear() }
+        }
         // Copies an earlier version left flat, a share's among them, whose workspace nothing records: gone before any opens.
         TemporaryCopies.dropFlatCopies()
         // In the group's `local` folder, which is out of backups however these files are rewritten.
@@ -548,6 +560,7 @@ public actor Vault {
         private let lock = NSLock()
         private var value: UInt64 = 0
         func next() -> UInt64 { lock.withLock { value &+= 1; return value } }
+        var now: UInt64 { lock.withLock { value } }
     }
 
     /* Sign-out, deletion, a removed device: the session's vault is closed, and the keys it holds go. */
@@ -1005,6 +1018,8 @@ public actor Vault {
         workspace = view
         workspaceKey = key
     }
+    /* Tests: the same drive as only the copy kept here has it, with the server still to be asked. */
+    func adoptAsSaved() { (savedWorkspace, savedWorkspaceKey, workspace) = (workspace, workspaceKey, nil) }
 
     /*
      * The identity's private keys, opened once under the account key. An identity served as
@@ -1026,7 +1041,7 @@ public actor Vault {
             if let openingIdentity {
                 task = openingIdentity
             } else {
-                task = Task { try await self.openIdentity(generation: generation) }
+                task = BackupTurn.apart { Task { try await self.openIdentity(generation: generation) } }
                 openingIdentity = task
             }
             let result = await task.result
@@ -1140,7 +1155,7 @@ public actor Vault {
         let parentEpoch = epoch ?? node.parentKeyEpoch
         // A family folder's keys come from the area ledger alone (see `open`): never under a key cached here.
         if isFamilyWorkspace(node.workspaceId) {
-            throw DriveAPIError.server(500, FamilyWords.openAgain)
+            throw DriveAPIError.server(DriveAPIError.own, FamilyWords.openAgain)
         }
         let parentId = node.parentId ?? node.workspaceId
         if parentId == node.workspaceId {
@@ -1389,7 +1404,7 @@ public actor Vault {
      */
     func adopt(_ node: NodeView, nodeKey key: Data, metadata: NodeMetadata, in workspaceId: String, fromShare: Bool = false) throws -> Opened {
         guard node.workspaceId.lowercased() == workspaceId.lowercased() else {
-            throw DriveAPIError.server(500, "HushOS answered for a different drive.")
+            throw DriveAPIError.server(DriveAPIError.own, "HushOS answered for a different drive.")
         }
         try node.checkEnvelopeSuite()
         try admitId(node, family: isFamilyWorkspace(node.workspaceId))
@@ -1544,8 +1559,8 @@ public actor Vault {
         try await openListing(of: folderId, in: workspace).listing
     }
 
-    /* The same, with the children that didn't open here: the listing names them, and whoever reads it must not take them for gone. */
-    func openListing(of folderId: String, in workspace: String? = nil) async throws -> OpenedListing {
+    /* The same, with the children that didn't open here: the listing names them, and whoever reads it must not take them for gone. `sought`: the item it is asked for. */
+    func openListing(of folderId: String, in workspace: String? = nil, for sought: String? = nil) async throws -> OpenedListing {
         try refuseEndedSession()
         let workspaceId: String
         if let workspace { workspaceId = workspace } else { workspaceId = try await self.workspaceId(of: folderId) }
@@ -1569,7 +1584,16 @@ public actor Vault {
             after = page.nextCursor
         } while after != nil
         guard let base = first, let last else { throw notThere("This folder no longer exists.") }
+        if let sought = sought?.lowercased(), !([base.folder] + base.ancestors + all).contains(where: { $0.id.lowercased() == sought }) {
+            try await missing(sought, from: folderId, in: workspaceId)
+        }
         return OpenedListing(listing: Listing(folder: base.folder, ancestors: base.ancestors, children: all, nextCursor: nil), folder: last, closed: closed)
+    }
+
+    /* Looked for in the server's list of its folder and not there, which no row says. Not where that was the wrong place to look: the app has it in another folder since. */
+    func missing(_ id: String, from folderId: String, in workspaceId: String) async throws {
+        guard mirror?.chain(workspaceId, id)?.first.map({ $0.parentId?.lowercased() == folderId.lowercased() }) ?? true else { return }
+        try await api.ear.missing(id, in: workspaceId)
     }
 
     /* A folder's children, opened and sorted folders first; `workspace` as listChildren's. */
@@ -1618,7 +1642,7 @@ public actor Vault {
         if let root = workspace.root, root.id == nodeId {
             listing = try await listChildren(of: root.id)
         } else if let parent = lastSeen(nodeId) {
-            listing = try await listChildren(of: parent)
+            listing = try await openListing(of: parent, for: nodeId).listing
         } else {
             throw notOpened("Open this item again, then try again.")
         }
@@ -1634,7 +1658,7 @@ public actor Vault {
         if let root = workspace.root, root.id == nodeId {
             found = try await openListing(of: root.id)
         } else if let parent = lastSeen(nodeId) {
-            found = try await openListing(of: parent)
+            found = try await openListing(of: parent, for: nodeId)
         } else {
             throw notOpened("Open this item again, then try again.")
         }
@@ -1774,7 +1798,22 @@ public actor Vault {
         // Begun as no family's (a share's, maybe): once its folder is proven a family's, nothing more comes down under that key.
         let beganFamily = isFamilyWorkspace(item.node.workspaceId)
         let url = try await api.versionURL(opened.versionId, workspaceId: item.node.workspaceId)
-        guard var objectURL = URL(string: url.url) else { throw DriveAPIError.server(500, "Bad object URL") }
+        try await fetch(FileAsked(item: item, opened: opened, address: url.url, family: beganFamily), sealed: sealed, to: file, gate: gate, progress: progress)
+        return opened
+    }
+
+    /* A file the server was asked for, and what it answered. */
+    struct FileAsked: Sendable {
+        let item: Opened
+        let opened: OpenedVersion
+        let address: String
+        /* Whether its drive was a family's as it was asked for. */
+        let family: Bool
+    }
+
+    func fetch(_ asked: FileAsked, sealed: Bool = false, to file: (Content) throws -> URL, gate: FamilyCopyGate, progress: @Sendable (Double) -> Void) async throws {
+        let (item, opened, beganFamily) = (asked.item, asked.opened, asked.family)
+        guard var objectURL = URL(string: asked.address) else { throw DriveAPIError.server(500, "Bad object URL") }
         // Resumable: a dropped chunk is fetched again, an expired address renewed, and a `.part`
         // an earlier try left is continued from its last whole chunk; it moves into place whole.
         // Every chunk, the padding's too, so the fetches never tell the store where the file ends;
@@ -1792,7 +1831,6 @@ public actor Vault {
             if !beganFamily, isFamilyWorkspace(item.node.workspaceId) { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
             return try await SealedChunk.fetch(api, objectURL, opened, index, sealed: sealed, gate: gate)
         }
-        return opened
     }
 
     /*
@@ -1834,6 +1872,10 @@ public actor Vault {
     /* Tests only: runs before each chunk of a download is fetched (a family's proof landing mid-download). */
     var beforeChunk: (@Sendable (UInt64) async -> Void)?
     func setBeforeChunk(_ hook: (@Sendable (UInt64) async -> Void)?) { beforeChunk = hook }
+
+    /* Tests only: runs once a file for the Files app is whole, before it is asked for the last time whether it may go there. */
+    var beforeHandOver: (@Sendable () async -> Void)?
+    func setBeforeHandOver(_ hook: (@Sendable () async -> Void)?) { beforeHandOver = hook }
     #endif
 
     /*
