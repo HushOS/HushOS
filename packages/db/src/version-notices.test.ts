@@ -674,8 +674,12 @@ describe('a subscription at billing', () => {
             expect(await leaves('2025-08-31', one.file)).toBe(2);
         });
 
-        test('paid for two days while the worker was away: told anew', async () => {
-            await is('2025-06-10', 'active');
+        test.each([
+            ['paid', 'active'],
+            // Which gives storage, though billing counts nothing as paid for by it.
+            ['charged again', 'past_due'],
+        ])('%s for two days while the worker was away: told anew', async (_, again) => {
+            await is('2025-06-10', again);
             await is('2025-06-12', status);
             expect(await leaves('2025-06-26', one.file)).toBe(2);
             expect(await job()).toEqual([one.email]);
@@ -725,6 +729,46 @@ describe('a subscription at billing', () => {
         await setClock(at('2025-06-10'));
         await familyPays(groupId, null);
         expect(await job()).toEqual([]);
+    });
+
+    test.each(['stays', 'leaves'])(
+        'a member’s own files: a family’s plan that gave some again while the worker was away, and Ben %s',
+        async (then) => {
+            const { ben, groupId } = await familyWith(10n * GIB);
+            const file = await history(ben);
+            for (const [day, status] of [
+                ['2025-05-20', 'active'],
+                ['2025-05-25', 'unpaid'],
+                ['2025-06-10', 'past_due'],
+                ['2025-06-12', 'unpaid'],
+            ] as const) {
+                await setClock(at(day));
+                await familyPays(groupId, { ...plan('2025-12-01'), id: 'sub_theirs', status });
+                if (day === '2025-05-25') expect(await job()).toEqual([await emailOf(ben)]);
+            }
+            await setClock(at('2025-06-13'));
+            if (then === 'leaves')
+                await setTestMember({ groupId, userId: ben.userId, state: 'left' });
+            expect(await leaves('2025-06-26', file)).toBe(2);
+            expect(await job()).toEqual([await emailOf(ben)]);
+        },
+    );
+
+    test('a family’s plan whose time ran out ended then, whenever billing hears', async () => {
+        const { folder, groupId } = await familyWith(10n * GIB);
+        const theirs = { ...plan('2025-06-01'), id: 'sub_theirs' };
+        await familyPays(groupId, theirs);
+        const ended = async (day: string, status: string) => {
+            await setClock(at(day));
+            await familyPays(groupId, { ...theirs, status });
+            const { workspaceId } = folder;
+            return (await drivePlans(db, [workspaceId])).get(workspaceId)!.endedAt;
+        };
+        for (const [day, status] of [
+            ['2025-06-03', 'past_due'],
+            ['2025-06-08', 'unpaid'],
+        ] as const)
+            expect(await ended(day, status)).toBe(at('2025-06-01').getTime());
     });
 
     test('a member’s own files wait for the family’s, and those of somebody who left don’t', async () => {

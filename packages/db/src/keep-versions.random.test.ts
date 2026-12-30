@@ -22,6 +22,7 @@ import { setClock, startClock, stopClock } from '../test/clock';
 import { closeDatabase, createTestFamily, holdOwnWorkspace, resetDatabase } from '../test/helpers';
 import {
     billingHears,
+    chargedAgain,
     currentOf,
     earlierOf,
     familyPays,
@@ -45,7 +46,7 @@ import { tellOfEndedPlans, type VersionNotice } from './version-notices';
 /*
  * What happens to a file in any order: saves by two people, restores of both kinds, versions deleted by hand, the
  * time chosen, plans that end by themselves or as billing ends them, also while the worker is at it, and that come
- * back, billing that hears of an end late, the email about it, which goes out late or not at all for a while, the
+ * back, or give storage again for a few days that the worker never sees, billing that hears of an end late, the email about it, which goes out late or not at all for a while, the
  * setting turned on and off between two saves and in the middle of one, and a worker that comes when it does; and in
  * a drive or a family's pool that is full, other files that come and go, what each upload is told, and room made for
  * them. After each step the versions that are left are held against the table of docs/version-history-design.md
@@ -629,6 +630,28 @@ async function run(seed: number, kind: Kind, steps: number) {
             }
             if (below(2)) await actions.worker();
         },
+        async givesAgain() {
+            // One that isn't paid, and gives storage again for some days while the worker is away: another end, whoever
+            // was told of the last.
+            const days = () => (1 + below(5)) * DAY;
+            await plan(now + days());
+            for (const again of [false, true]) {
+                if (again) {
+                    until = now + days();
+                    await chargedAgain(new Date(until));
+                }
+                await goOn(until! - now + HOUR);
+                await billingHears('unpaid');
+                [heard, told, failedOnce] = [true, null, false];
+                log.push(`unpaid since ${new Date(until!).toISOString()}`);
+                await check([]);
+                for (let i = below(3); i > 0; i--) {
+                    await actions.mail(false);
+                    await goOn(HOUR + below(DAY));
+                }
+            }
+            if (below(2)) await actions.worker();
+        },
         async again() {
             const [size] = waiting.splice(below(waiting.length), 1);
             if (size) await actions.another(size);
@@ -778,6 +801,7 @@ async function run(seed: number, kind: Kind, steps: number) {
         'mail',
         'mail',
         'endsMeanwhile',
+        'givesAgain',
     ] as const;
     const ofRoom = [
         'save',

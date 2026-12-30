@@ -207,6 +207,45 @@ export async function billingHears(what: 'ended' | 'unpaid' = 'ended') {
         });
     }
 }
+/* The card of whoever has an unpaid subscription is charged again: there is a plan until then. */
+export async function chargedAgain(until: Date) {
+    const again = <Row>(row: Row) => ({
+        ...row,
+        status: 'past_due',
+        endedAt: null,
+        currentPeriodStart: new Date(),
+        currentPeriodEnd: until,
+    });
+    const own = await db
+        .select()
+        .from(billingSubscriptions)
+        .where(
+            and(isNull(billingSubscriptions.endedAt), eq(billingSubscriptions.status, 'unpaid')),
+        );
+    for (const row of own)
+        await applyCustomerState({
+            ...(await reading()),
+            userId: row.userId,
+            customerId: `customer of ${row.userId}`,
+            subscriptions: [again(row)],
+        });
+    const families = await db
+        .select()
+        .from(groupBillingSubscriptions)
+        .where(
+            and(
+                isNull(groupBillingSubscriptions.endedAt),
+                eq(groupBillingSubscriptions.status, 'unpaid'),
+            ),
+        );
+    for (const row of families)
+        await applyGroupState({
+            ...(await reading()),
+            groupId: row.groupId,
+            customerId: `customer of ${row.groupId}`,
+            subscriptions: [{ ...again(row), paidTier: undefined }],
+        });
+}
 
 /* Until somebody else waits for a lock, for a test whose connection holds one; or, with false, until `done`. */
 export async function waited(done = () => false) {

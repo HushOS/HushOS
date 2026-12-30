@@ -2774,10 +2774,10 @@ To roll back to the previous release:
 - `groups` and `drive_version_settings` are locked, reads included, and writes of `workspace_storage` wait, until the migration commits: milliseconds. It takes the three locks together or not at all and tries again for 30 seconds. Where something still reads or writes `groups`, requests that need that table wait behind each try, up to five seconds. Not had in time, the migration fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 
-#### The email before older versions go (`20261229214444_versions_notices`)
+#### The email before older versions go (`20261229233401_versions_notices`)
 
-- Adds the table `drive_version_notices`, who is owed an email about a plan that ended, and the column `told_at` to `drive_version_settings`. No row is rewritten.
-- `drive_version_settings` is locked, reads included, for milliseconds. The migration waits at most five seconds for that (`lock_timeout`). Not had in time, it fails with nothing applied. Run it again.
+- Adds the table `drive_version_notices`, who is owed an email about a plan that ended, the column `told_at` to `drive_version_settings`, and `gave_until` to `group_storage`: until when a family's plan is known to have given storage. It is empty until billing writes the family's storage next. No row is rewritten.
+- Both are locked together, reads included, for milliseconds. The migration tries for that for 30 seconds, and requests that need `group_storage` wait behind each try, up to five seconds. Not had by then, it fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema. That release knows of no email, so with `DRIVE_KEEP_VERSIONS_ENABLED` on it deletes older versions 30 days after a plan ended, told or not.
 
 #### Links for adding files end once (`20261229040710_add_links_pin`)

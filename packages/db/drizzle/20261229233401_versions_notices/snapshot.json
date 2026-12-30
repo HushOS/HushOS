@@ -2,7 +2,7 @@
     "type": "diff",
     "version": "10",
     "dialect": "postgres",
-    "id": "dabf37ae-ee53-423d-acbe-e9f44195bb0c",
+    "id": "21c9027d-1b18-4a70-ac16-7b56e7e58877",
     "prevIds": ["b118593d-7635-436c-a86d-fe052d60318e"],
     "footprints": [
         {
@@ -28,6 +28,16 @@
                 "e|col|public.drive_version_settings.told_at"
             ],
             "reads": ["n|tbl|public.drive_version_settings", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "group_storage", "gave_until"],
+            "writes": [
+                "s|col|public.group_storage.gave_until",
+                "n|col|public.group_storage.gave_until",
+                "e|col|public.group_storage.gave_until"
+            ],
+            "reads": ["n|tbl|public.group_storage", "n|sch|public"]
         },
         {
             "statementType": "create_index",
@@ -245,6 +255,22 @@
                 "schema": "public",
                 "table": "drive_version_settings",
                 "name": "told_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "group_storage",
+                "name": "gave_until",
                 "type": "timestamp with time zone",
                 "typeSchema": null,
                 "notNull": false,

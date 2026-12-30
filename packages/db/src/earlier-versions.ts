@@ -414,15 +414,16 @@ const isLive = (subscription: SQL) =>
 const ms = (at: SQL) => sql`(extract(epoch from ${at}) * 1000)::float8`;
 /*
  * A family's plan, for its folders and its members' own files alike: whether there is one now and with how much
- * space, and when the last one ended. Billing empties the family's storage as a plan ends, so that is asked of the
- * plans it had: one that never served it (`served_until`) is none. `unsure`: it has one that billing can't read.
- * `had`: what the last one gave, null where that isn't known. `open`: a subscription of its is live. `stopped_at`:
- * when the last one stopped giving anything, which one that isn't paid does before it is closed.
+ * space, and when the last one ended. Billing empties the family's storage as a plan ends, and writes down until when
+ * that gave something (`gave_until`). A server from before doesn't, so the plans it had are asked as well: one that
+ * never served it (`served_until`) is none. The latest counts. `unsure`: it has one that billing can't read. `had`:
+ * what the last one gave, null where that isn't known. `open`: a subscription of its is live. `stopped_at`: when the
+ * last one stopped giving anything, which one that isn't paid does before it is closed.
  */
 const familyPlan = (groupId: SQL, at: SQL) => sql`(
     select coalesce(g.expires_at > ${at}, false) as live, g.quota_bytes,
-           greatest(g.expires_at, had.ended_at) as ended_at,
-           greatest(g.expires_at, had.served_until) as stopped_at,
+           greatest(g.expires_at, g.gave_until, had.ended_at) as ended_at,
+           greatest(g.expires_at, g.gave_until, had.served_until) as stopped_at,
            not coalesce(g.expires_at > ${at}, false) and had.unread as unsure, had.open,
            coalesce(nullif(g.quota_bytes, 0), had.quota_bytes) as had
     from group_storage g, lateral (
