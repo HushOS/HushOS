@@ -1,0 +1,193 @@
+AGENTS.md
+  s_4677cab5ae2f49::t_04a690d870864c 29
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_aa77de2bbf1537 431-445,1237
+apps/ios/Files/FamilyFileProvider.swift
+  s_4677cab5ae2f49::t_967c219b9b42b3 104,206
+apps/ios/Files/FileProviderExtension.swift
+  s_4677cab5ae2f49::t_75000c2269c497 96-98,259,262
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Account.swift
+  s_4677cab5ae2f49::t_7f9af813b36359 309-310,312,322
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/SessionVerdict.swift
+  s_4677cab5ae2f49::t_5551df1195d7ff 22-24,26,28,35-37,41-46,49-51,55
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_ffbd025ba98d92 41-42,159-165,262,278,284,287,312,323,332-333,338,341-346,349,351,354-371,459,466-467,470,515-521,541,544-547
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveModels.swift
+  s_4677cab5ae2f49::t_dd8370b240bd56 175,178-190
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/ItemsSaid.swift
+  s_4677cab5ae2f49::t_b73ebd9c409967 1-164
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/KeptObject.swift
+  s_4677cab5ae2f49::t_84b76dbb5d6757 1-109
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/KeptStore.swift
+  s_4677cab5ae2f49::t_d10b45976b3dbf 416-461,1003-1008
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Mirror.swift
+  s_4677cab5ae2f49::t_a307d7c4a9213f 751-842,987
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Offline.swift
+  s_4677cab5ae2f49::t_779bbdd8b62ee6 502,716-717,923
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/StandingNoes.swift
+  s_4677cab5ae2f49::t_12d169f5e69ffc 1-112
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyFiles.swift
+  s_4677cab5ae2f49::t_a71b7ccd9103ee 733-734,981,1108-1110,1132-1133,1135-1136,1140-1142,1144-1158,1168-1174,1177-1183,1185,1190-1204
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyKeeps.swift
+  s_4677cab5ae2f49::t_1e505a9321eca0 102-103,169-171,267
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_750b53299393b9 685-686,708,710-712,732-734,887
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI.swift
+  s_4677cab5ae2f49::t_ae0120d19d41b1 355,359,371-375
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoFinder.swift
+  s_4677cab5ae2f49::t_1b79e2e2e18476 109-112,388,531-534,536-537,703,705-708
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/AppUpdate.swift
+  s_4677cab5ae2f49::t_e88d551eb296a3 37,39-44
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/SessionOver.swift
+  s_4677cab5ae2f49::t_d362bed38c61d0 73-99,116
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_4677cab5ae2f49::t_5670dd1e20009c 413,516-519
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Disk.swift
+  s_4677cab5ae2f49::t_7cd52f945dbe8a 141
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+FamilyIndex.swift
+  s_4677cab5ae2f49::t_d30834dcb82e40 179,227
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+FilesKept.swift
+  s_4677cab5ae2f49::t_c5d888c31827dd 1-350
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_dc9f175aa991fa 2116
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_b1fa56a03cacc8 422-427,511-514,560,1018-1019,1155,1404,1559-1560,1584-1586,1590-1595,1642,1658,1798-1813,1872-1875
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/SessionVerdictTests.swift
+  s_4677cab5ae2f49::t_a6f2e0927296bd 43-59
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/ItemsSaidTests.swift
+  s_4677cab5ae2f49::t_8a86e6b1a0176a 1-119
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/KeptStoreTests.swift
+  s_4677cab5ae2f49::t_57cd77ae33bd34 176-215
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyKeepTests.swift
+  s_4677cab5ae2f49::t_1b276a59cef792 793-822
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_37488aae3f2cfd 1947,1985-1988,2011-2018,2021,2076-2077,2209-2218,2422-2423,2454,2636,2797-2799,2913-2921
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/PhotoFinderTests.swift
+  s_4677cab5ae2f49::t_cd6dee760e88fb 812-923
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/LargeDownloadTests.swift
+  s_4677cab5ae2f49::t_82de3f71649082 26-69,116,181
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/FilesKeptTests.swift
+  s_4677cab5ae2f49::t_2d5190617a4661 1-1518
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/VaultCloseTests.swift
+  s_4677cab5ae2f49::t_2362ec079ef0eb 490,500-504
+apps/ios/docs/families.md
+  s_4677cab5ae2f49::t_54c0f4f180adba 417-425
+apps/web/src/components/admin/affiliate-actions.tsx
+  s_4677cab5ae2f49::t_eb4a20fabb1ce1 1-632
+apps/web/src/components/admin/affiliate-books.tsx
+  s_4677cab5ae2f49::t_179a4183e0c1a2 1-220
+apps/web/src/components/admin/affiliate-code.tsx
+  s_4677cab5ae2f49::t_fb55d43f03af61 1-34
+apps/web/src/components/admin/affiliate-dialog.tsx
+  s_4677cab5ae2f49::t_37a9182954bf9a 1,3,38,44,46,52-53,58,69-71,73,75-76,82-83,89-93,101-102,104-109,111,116-117,123-126,128-139,142,149-154,171-175,183-189,211,408,443,452-455,461-462,473-474,488-489,492-508,511-543,546-550,552-654
+apps/web/src/components/admin/affiliate-lines.tsx
+  s_4677cab5ae2f49::t_51e4f2ba4cbb32 1-66
+apps/web/src/components/admin/affiliate-table.tsx
+  s_4677cab5ae2f49::t_3ad1f835f1eabe 1-397
+apps/web/src/components/drive/dialogs/move-dialog.tsx
+  s_4677cab5ae2f49::t_51520fe4e4bc82 3,45-47,243,253-254,265-273,311-312,314-317,513-517,525-533
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_1ae9796a6e6957 103,125,1132,1135-1143,1173-1174,1179
+apps/web/src/components/drive/transfers-panel.tsx
+  s_4677cab5ae2f49::t_d65edc4523d542 2,56-57,85,316-317,431-433
+apps/web/src/components/photos/add-to-album-dialog.test.tsx
+  s_4677cab5ae2f49::t_8bf18e742f62a4 18
+apps/web/src/components/photos/add-to-album-dialog.tsx
+  s_4677cab5ae2f49::t_578092b7654da5 32,34,379,412,416,432,456-471,551-554,556,565-573
+apps/web/src/components/ui/toast.tsx
+  s_4677cab5ae2f49::t_a96fd101a49c0a 172-173,177-182,190
+apps/web/src/lib/admin/affiliate-changes.ts
+  s_4677cab5ae2f49::t_ecb8f1b950c690 1-45
+apps/web/src/lib/admin/affiliate-form.test.ts
+  s_4677cab5ae2f49::t_50f8c6a910bc04 4,106-143
+apps/web/src/lib/admin/affiliate-form.ts
+  s_4677cab5ae2f49::t_234b5f1ca56601 16,31,45-56,66,85,103,105,108-123,125-126,135,139-143,145-156
+apps/web/src/lib/admin/affiliate-open.ts
+  s_4677cab5ae2f49::t_070ef97738d962 1-28
+apps/web/src/lib/admin/affiliate-tree.ts
+  s_4677cab5ae2f49::t_303a803bc5c9bd 1-169
+apps/web/src/lib/api/billing-responses.server.ts
+  s_4677cab5ae2f49::t_c0e2aa4c829edb 249
+apps/web/src/lib/api/billing-responses.test.ts
+  s_4677cab5ae2f49::t_d72b48a6b2eb18 278
+apps/web/src/lib/billing/earnings.test.ts
+  s_4677cab5ae2f49::t_86ddecf8466128 1-30
+apps/web/src/lib/billing/earnings.ts
+  s_4677cab5ae2f49::t_ff595ce9e7e415 9,45-67
+apps/web/src/lib/billing/growth.ts
+  s_4677cab5ae2f49::t_5a420f8ef5f49f 33-48
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_642ccdcd40746f 12,609-610,628-635,640,650
+apps/web/src/lib/drive/room-wait.ts
+  s_4677cab5ae2f49::t_983616267234f3 1-96
+apps/web/src/lib/drive/transfers/transfer-headline.ts
+  s_4677cab5ae2f49::t_6b3ef86229738e 2,9,18-30,70,93
+apps/web/src/lib/drive/transfers/transfers.ts
+  s_4677cab5ae2f49::t_1e77ada898de4a 43,463-468
+apps/web/src/lib/photos/add-to-album.test.ts
+  s_4677cab5ae2f49::t_1ef16d3fcfcf84 1,85,89-92,464-474
+apps/web/src/lib/photos/add-to-album.ts
+  s_4677cab5ae2f49::t_b4a72b7802bdaa 17,32-33,127,153,257,272,277-279,283-291,299
+apps/web/src/routeTree.gen.ts
+  s_4677cab5ae2f49::t_db6237cf103efd 93-94,543-554,689,696,775,782,869,876,962,969,1048,1055,1141,1148,1764-1777,1990,1993,2012-2013,2018-2019
+apps/web/src/routes/_authenticated/app/_drive/admin.affiliates.$affiliateId.tsx
+  s_4677cab5ae2f49::t_d529221b4e5104 1-259
+apps/web/src/routes/_authenticated/app/_drive/admin.affiliates.index.tsx
+  s_4677cab5ae2f49::t_c06079e74d2a7c 1-86
+apps/web/src/test/affiliate-paid-question.test.tsx
+  s_4677cab5ae2f49::t_b056e418b1f481 14-19,30,56
+crates/hushos-core/src/drive/chunk_sealing.rs
+  s_4677cab5ae2f49::t_9f4a03ea35ae4f 43-73
+crates/hushos-core/src/drive/device_copies.rs
+  s_4677cab5ae2f49::t_feb8381b35a0ce 314-317,321,362-364,431,459,526,727,740-741,771-772
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_bb9a53045a220f 843
+packages/billing/src/api.ts
+  s_4677cab5ae2f49::t_826179e34f7101 279-280
+packages/billing/src/growth.ts
+  s_4677cab5ae2f49::t_adcd7142a27388 116
+packages/db/src/affiliate-tree.test.ts
+  s_4677cab5ae2f49::t_7cbccf7700b6aa 919-948
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_851fda9af373b5 3370-3372,3381,3417-3418,3455-3460,3781-3783,3790,3794,3813,3825-3832,4490-4491,4497,4538,4583-4587,4589-4605
+packages/db/src/growth.ts
+  s_4677cab5ae2f49::t_e5f59316efed99 1023-1031,1033-1035,1437-1442,1803,1810-1812,1814
+packages/drive/package.json
+  s_4677cab5ae2f49::t_980a166bfa0172 42-43
+packages/drive/src/client.attributes.test.ts
+  s_4677cab5ae2f49::t_62cdfcf19b7dcc 20,1099-1199
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_1ea240125d58d5 108,1308-1309,4974-4975,5048-5051,5153,5159,5186,5190,8478-8479
+packages/drive/src/jobs.ts
+  s_4677cab5ae2f49::t_99fb8acbc09ccd 47-56,78-80,85-99,101-105,107-137,143-144,147,505-506,515-528,530-567,573-579
+packages/drive/src/making-room.ts
+  s_4677cab5ae2f49::t_50c16c16a343d8 1-88
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_9cdb137dcfc5eb 2739,2756-2757,2765
+packages/drive/src/server.upload-access.test.ts
+  s_4677cab5ae2f49::t_c58610d2ec662b 328,330-331,334,346,359-392,394
+packages/drive/src/server.upload-batches.test.ts
+  s_4677cab5ae2f49::t_bb8fe032364857 900,921
+packages/drive/src/transfers.making-room.test.ts
+  s_4677cab5ae2f49::t_4dc1dbd908bfa1 1-148
+packages/drive/src/transfers.ts
+  s_4677cab5ae2f49::t_e3245504b76242 40,96,600,1051,1057,1309-1354,1359-1361,1363-1368,2593,3449,3454-3458,3476-3479
+packages/jobs/src/jobs/drive.ts
+  s_4677cab5ae2f49::t_b6409d418d69fb 50-54,90-94,96-97
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "58a05b30be19b81936c923b8e7e48fb7e6432768",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
