@@ -546,7 +546,7 @@ The store can check each part for us. S3 refuses a part whose SHA-256 isn't the 
 
 So a wrong hash in the middle can't get in, and it doesn't rest on anyone checking a sample.
 
-**It was tried** against the Garage we run (v2.5.0), with the presigned addresses we use. The right hash is taken. A part that doesn't match is refused with 400, and so is an address used without its hash. One used with another hash gets 403. S3 documents the same. **R2 has not been tried.** Its page lists SHA-256 for parts in one table and doesn't name the header under `UploadPart`; it does name `Content-MD5` there. Trying it on a test bucket is the first thing to do. If only MD5 works, the address is made for the MD5 and the device takes both from one buffer: every row of the table still holds but the second, where the device's word is left.
+**It was tried** against the Garage we run (v2.5.0), with the presigned addresses we use. The right hash is taken. A part that doesn't match is refused with 400, and so is an address used without its hash. One used with another hash gets 403. S3 documents the same. **R2 was tried since:** it holds a part to the SHA-256 that is signed as its payload's (`x-amz-content-sha256`) and to its MD5. So the server tries the forms when it starts and uses the first that its store holds to ([Checking uploads at the store](self-hosting.md#checking-uploads-at-the-store)). Where only MD5 works, the address is made for the MD5 and the device takes both from one buffer: every row of the table still holds but the second, where the device's word is left.
 
 **What it costs**, for 8 MiB on this Mac, fastest of twelve:
 
@@ -764,7 +764,7 @@ So all of it goes in with reading suite 4, in one PR (section 13, 8), and a test
 
 **The change-over is one step for everyone.** There is no soft version of it that doesn't show false alarms. Somebody whose phone hasn't updated yet has to before going on, and a phone that can't update is out.
 
-Second: what checks an upload now rests on the store refusing a wrong part. Garage does. R2, which holds hushos.com's files, has not been tried, and if it doesn't, one row of the table in section 5 falls back on our own code being right.
+Second: what checks an upload now rests on the store refusing a wrong part. Garage and R2, which holds hushos.com's files, do, each in a form of its own. At a store that checks MD5 alone, one row of the table in section 5 falls back on our own code being right.
 
 Third: no phone has been measured and no real drive listed. Section 4 says what that can and can't change.
 

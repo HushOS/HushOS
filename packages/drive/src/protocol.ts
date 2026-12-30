@@ -194,6 +194,8 @@ export type Capabilities = {
     photos?: true;
     /* Files keep more earlier versions, for a time that can be chosen (docs/version-history-design.md 1). Absent while off. */
     keepVersions?: true;
+    /* An upload in suite 4 that begins now needs the MD5 of each part beside its hash. Absent where it doesn't. */
+    partMd5?: true;
 };
 
 /* How long a drive may keep its earlier versions. */
@@ -245,6 +247,20 @@ export type DriveErrorCode =
      * name the file's bytes (400). Nothing was written: the app moves the account to version 3 keys and asks again.
      */
     | 'needs-identity-v3'
+    /*
+     * An upload in content suite 4, whose parts' hashes are written down before their addresses are given (all 409).
+     * `hash-changed`: `data.parts` have another hash already, so the file starts over with a new key and nonce.
+     * `signature-due`: these are the last hashes, or it is being completed, and the version isn't signed.
+     * `parts-due`: signed or completed too early; `data.parts` are the first of the `data.count` still missing.
+     * `needs-md5`: a part came without its MD5, and the store checks this upload's parts by that: the same again with it.
+     * `start-over`: the store has lost what was sent, and the upload is let go of: the file is sent as a new upload,
+     * with a new key and nonce.
+     */
+    | 'hash-changed'
+    | 'signature-due'
+    | 'parts-due'
+    | 'needs-md5'
+    | 'start-over'
     /* A share or link made or changed in a family folder, where sharing is not offered. */
     | 'family-sharing'
     /* A move out of a company's area its policy doesn't allow (docs/families-shared-pool.md 6.4). */
