@@ -22,6 +22,7 @@ pub(crate) mod device_copies;
 #[allow(clippy::module_inception)]
 pub(crate) mod drive;
 pub(crate) mod free_name;
+pub(crate) mod hash_reader;
 pub(crate) mod history;
 pub(crate) mod kept;
 pub(crate) mod link_note;

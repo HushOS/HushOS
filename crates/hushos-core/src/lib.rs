@@ -53,6 +53,7 @@ pub use drive::content_v4::*;
 pub use drive::device_copies::*;
 pub use drive::drive::*;
 pub use drive::free_name::*;
+pub use drive::hash_reader::*;
 pub use drive::history::*;
 pub use drive::kept::*;
 pub use drive::link_note::*;
