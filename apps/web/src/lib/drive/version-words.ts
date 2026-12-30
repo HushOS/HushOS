@@ -73,5 +73,7 @@ export function whenExactly(iso: string, options?: { lower: boolean }) {
     const when = formatWhen(iso, options);
     return when.includes(',') ? when : `${when}, ${formatTime(iso)}`;
 }
+/* The day alone, as a row says what it was restored from; its details say the time. "today", "30 Oct", "30 Oct 2025". */
+export const dayListed = (iso: string) => formatWhen(iso, { lower: true }).split(',')[0]!;
 /* "the version from today, 14:08", for what became of one. */
 export const versionFrom = (iso: string) => `the version from ${whenExactly(iso, { lower: true })}`;

@@ -173,7 +173,7 @@ export const reportEventResponse = t.Object({ event: reportEvent });
 /* Overview */
 
 /*
- * GET /admin/overview: counts and bytes, the store audit's missing objects, and the billing lists
+ * GET /admin/overview: counts and bytes, the store audit's missing and damaged objects, and the billing lists
  * operators act on in Polar's dashboard (ids and amounts only). Amounts are minor units.
  */
 export const overviewResponse = t.Object({
@@ -185,6 +185,8 @@ export const overviewResponse = t.Object({
         missing: t.Integer(),
         pending: t.Integer(),
         unreplicated: t.Integer(),
+        damaged: t.Integer(),
+        listsLost: t.Integer(),
         cold: t.Integer(),
         bytes: t.String(),
         lastAuditedAt: t.Nullable(t.String()),
@@ -197,7 +199,18 @@ export const overviewResponse = t.Object({
             workspaceId: t.String(),
             ciphertextSize: t.String(),
             replicatedAt: t.Nullable(t.String()),
+            copyFits: t.Nullable(t.Boolean()),
             auditedAt: t.Nullable(t.String()),
+        }),
+    ),
+    damaged: t.Array(
+        t.Object({
+            objectId: t.String(),
+            workspaceId: t.String(),
+            ciphertextSize: t.String(),
+            replicatedAt: t.Nullable(t.String()),
+            copyFits: t.Nullable(t.Boolean()),
+            damagedAt: t.Nullable(t.String()),
         }),
     ),
     stuckPlanChanges: t.Array(

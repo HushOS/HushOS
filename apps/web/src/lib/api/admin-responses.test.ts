@@ -252,6 +252,8 @@ const overview: Overview = {
         missing: 2,
         pending: 7,
         unreplicated: 90,
+        damaged: 1,
+        listsLost: 3,
         cold: 1200,
         bytes: GiB(305),
         lastAuditedAt: iso(3),
@@ -264,6 +266,7 @@ const overview: Overview = {
             workspaceId,
             ciphertextSize: '5242912',
             replicatedAt: iso(1),
+            copyFits: true,
             auditedAt: iso(3),
         },
         // Never replicated, and lost before the audit caught it again.
@@ -272,7 +275,18 @@ const overview: Overview = {
             workspaceId,
             ciphertextSize: '0',
             replicatedAt: null,
+            copyFits: null,
             auditedAt: null,
+        },
+    ],
+    damaged: [
+        {
+            objectId,
+            workspaceId,
+            ciphertextSize: '5242912',
+            replicatedAt: null,
+            copyFits: null,
+            damagedAt: iso(3),
         },
     ],
     stuckPlanChanges: [
@@ -379,6 +393,7 @@ const quietOverview: Overview = {
     workspaces: { total: 0, usedBytes: '0' },
     objects: { ...overview.objects, bytes: '0', lastAuditedAt: null },
     missing: [],
+    damaged: [],
     stuckPlanChanges: [],
     refundsOwed: [],
     unrefundable: [],
@@ -705,6 +720,7 @@ const cases: Record<string, Case> = {
         stray: (v) =>
             [v.people, v.workspaces, v.objects, v.outbox, v.reports].concat(
                 v.missing,
+                v.damaged,
                 v.stuckPlanChanges,
                 v.refundsOwed,
                 v.unrefundable,

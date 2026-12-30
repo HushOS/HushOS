@@ -527,7 +527,13 @@ export function createObjectStore(config: StoreConfig) {
             {
                 verified = false,
                 partSize = COPY_PART_SIZE,
-            }: { verified?: boolean; partSize?: number } = {},
+                each,
+            }: {
+                verified?: boolean;
+                partSize?: number;
+                /* Told of what goes over, piece by piece in order. */
+                each?: (bytes: Uint8Array) => void;
+            } = {},
         ) {
             const head = await source.client.send(
                 new HeadObjectCommand({ Bucket: source.bucket, Key: key }),
@@ -548,6 +554,7 @@ export function createObjectStore(config: StoreConfig) {
                 verified ? createHash('sha256').update(bytes).digest('base64') : undefined;
             if (size <= partSize) {
                 const bytes = await read(0, Math.max(size - 1, 0));
+                each?.(bytes);
                 await client.send(
                     new PutObjectCommand({
                         Bucket,
@@ -564,6 +571,7 @@ export function createObjectStore(config: StoreConfig) {
                 const parts: { partNumber: number; etag: string; checksum?: string }[] = [];
                 for (let from = 0, partNumber = 1; from < size; from += partSize, partNumber++) {
                     const bytes = await read(from, Math.min(from + partSize, size) - 1);
+                    each?.(bytes);
                     const checksum = digest(bytes);
                     const part = await client.send(
                         new UploadPartCommand({

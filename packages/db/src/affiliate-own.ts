@@ -1,16 +1,12 @@
+import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import {
-    and,
-    asc,
-    count,
-    countDistinct,
-    eq,
-    inArray,
-    isNotNull,
-    isNull,
-    or,
-    sql,
-} from 'drizzle-orm';
-import { alias, union } from 'drizzle-orm/pg-core';
+    broughtIn,
+    broughtTogether,
+    type FigurePeriod,
+    PERIODS,
+    within,
+} from './affiliate-brought';
 import { earned, orderGone, refundsOfOrder } from './affiliate-due';
 import { invitationsBy } from './affiliate-invitations';
 import { db } from './client';
@@ -20,26 +16,15 @@ import {
     type Executor,
     linkPendingAffiliates,
     live,
+    operatorsChoices,
 } from './growth';
-import {
-    affiliateCustomers,
-    affiliateEarnings,
-    affiliateOrderRefunds,
-    affiliates,
-    referrals,
-    users,
-} from './schema';
+import { affiliateEarnings, affiliateOrderRefunds, affiliates, users } from './schema';
 
 /*
  * What an affiliate sees on their own page: their places, whoever is below each, and what both
  * brought them. Every amount is of an earning of their own, by who sold the order: nobody else's
  * earnings are read, so nothing here says what somebody else is paid or owed.
  */
-
-/* The last 7 and 30 days, to the hour the page was read, and all there is. */
-export const FIGURE_DAYS = { week: 7, month: 30, all: null } as const;
-export type FigurePeriod = keyof typeof FIGURE_DAYS;
-const PERIODS = Object.keys(FIGURE_DAYS) as FigurePeriod[];
 
 /* `brought`: people who came through them. `orders` and `earned` are of the reader's own earnings. */
 export type Figures = { brought: number; orders: number; earned: Record<string, number> };
@@ -62,24 +47,10 @@ const sum = (all: PeriodFigures[]) => {
     return total;
 };
 
-/* A figure of one period, by when what it counts happened. */
-const within = (at: typeof users.createdAt | typeof affiliateEarnings.orderPaidAt, asOf: Date) =>
-    Object.fromEntries(
-        PERIODS.map((period) => {
-            const days = FIGURE_DAYS[period];
-            return [
-                period,
-                days
-                    ? sql`${at} > ${asOf.toISOString()}::timestamptz - make_interval(hours => ${days * 24})`
-                    : sql`true`,
-            ];
-        }),
-    ) as Record<FigurePeriod, ReturnType<typeof sql>>;
-
 /*
  * What these places earned, by place and by who sold it. An order counts by when it was paid, with
- * what is left of it after refunds; one with nothing left doesn't. A row from before its seller was kept is of whoever has the order's part
- * of depth 0.
+ * what is left of it after refunds; one with nothing left doesn't. A row from before its seller was
+ * kept is of whoever has the order's part of depth 0.
  */
 async function earnedBySeller(placeIds: string[], asOf: Date, tx: Executor) {
     const first = alias(affiliateEarnings, 'first');
@@ -131,52 +102,6 @@ async function earnedBySeller(placeIds: string[], asOf: Date, tx: Executor) {
     return byPlace;
 }
 
-/*
- * Who came through these: accounts that signed up through them, or whose owner
- * used their code, each once, by when the account was made.
- */
-const cameThrough = (ids: string[], executor: Executor) =>
-    union(
-        executor
-            .select({ id: referrals.affiliateId, userId: referrals.referredUserId })
-            .from(referrals)
-            .where(and(isNotNull(referrals.affiliateId), inArray(referrals.affiliateId, ids))),
-        executor
-            .select({ id: affiliateCustomers.affiliateId, userId: affiliateCustomers.userId })
-            .from(affiliateCustomers)
-            .where(inArray(affiliateCustomers.affiliateId, ids)),
-    ).as('came');
-
-/* How many came through each of these. */
-export async function broughtIn(ids: string[], asOf: Date, executor: Executor = db) {
-    const came = cameThrough(ids, executor);
-    const made = within(users.createdAt, asOf);
-    const rows = await executor
-        .select({
-            id: came.id,
-            week: sql<number>`(count(*) filter (where ${made.week}))::int`,
-            month: sql<number>`(count(*) filter (where ${made.month}))::int`,
-            all: count(),
-        })
-        .from(came)
-        .innerJoin(users, eq(users.id, came.userId))
-        .groupBy(came.id);
-    return new Map(rows.map((row) => [row.id!, row]));
-}
-
-/* And through all of them together: somebody who came through two is one person. */
-async function broughtTogether(ids: string[], asOf: Date, executor: Executor) {
-    const came = cameThrough(ids, executor);
-    const made = within(users.createdAt, asOf);
-    const people = (period: FigurePeriod) =>
-        sql<number>`(count(distinct ${came.userId}) filter (where ${made[period]}))::int`;
-    const [row] = await executor
-        .select({ week: people('week'), month: people('month'), all: countDistinct(came.userId) })
-        .from(came)
-        .innerJoin(users, eq(users.id, came.userId));
-    return row!;
-}
-
 const placeColumns = {
     id: affiliates.id,
     parentId: affiliates.parentId,
@@ -190,6 +115,8 @@ const placeColumns = {
     active: affiliates.active,
     live: sql<boolean>`${live}`,
     ended: sql<boolean>`${affiliates.endedAt} is not null`,
+    /* Whoever was removed goes on earning, unless an operator ended that or their account is gone. */
+    earns: sql<boolean>`${affiliates.earningEndedAt} is null`,
     accountDeleted: sql<boolean>`${affiliates.accountDeletedAt} is not null`,
 };
 
@@ -238,6 +165,7 @@ export async function ownPlaces(userId: string) {
             };
             const people = new Map(placeIds.map((id) => [id, below(id)]));
             const everybody = [...people.values()].flat().map(({ id }) => id);
+            const choices = await operatorsChoices(everybody, tx);
             const invitations = await invitationsBy(userId, tx);
             const statsOf = await affiliatesStats(placeIds, asOf, tx);
             const earned = await earnedBySeller(placeIds, asOf, tx);
@@ -260,7 +188,11 @@ export async function ownPlaces(userId: string) {
                     const own = figuresOf(place.id);
                     const mineBelow = people
                         .get(place.id)!
-                        .map((person) => ({ ...person, figures: figuresOf(person.id) }))
+                        .map((person) => ({
+                            ...person,
+                            figures: figuresOf(person.id),
+                            operatorsChoice: choices(person.id),
+                        }))
                         .filter((person) => !person.ended || !isNothing(person.figures));
                     const known = new Set([place.id, ...people.get(place.id)!.map(({ id }) => id)]);
                     const elsewhere = sum(

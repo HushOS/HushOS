@@ -61,7 +61,7 @@ fn refused() -> CoreError {
 pub(crate) struct WaitingKey {
     key: Zeroizing<[u8; KEY_BYTES]>,
     context: Vec<u8>,
-    workspace: String,
+    pub(crate) workspace: String,
 }
 
 impl WaitingKey {
@@ -71,6 +71,10 @@ impl WaitingKey {
     /* Of a large one's parts (`LargeBackup`). */
     pub(crate) fn parts(account_key: &[u8], at: &WaitingPlace) -> CoreResult<Self> {
         Self::of("hushos/waiting-parts", account_key, at)
+    }
+    /* Of an upload in content suite 4 (`UploadSealer::keep`). */
+    pub(crate) fn upload(account_key: &[u8], at: &WaitingPlace) -> CoreResult<Self> {
+        Self::of("hushos/waiting-upload", account_key, at)
     }
 
     fn of(kind: &str, account_key: &[u8], at: &WaitingPlace) -> CoreResult<Self> {

@@ -18,6 +18,7 @@ export const queues = {
     billingSettleAffiliates: 'billing.settle-affiliates',
     billingReadRefunds: 'billing.read-refunds',
     driveExpireUploads: 'drive.expire-uploads',
+    driveFinishUploads: 'drive.finish-uploads',
     driveDeleteObjects: 'drive.delete-objects',
     driveReplicate: 'drive.replicate',
     driveReplicateLarge: 'drive.replicate-large',
@@ -59,6 +60,7 @@ export type JobPayloads = {
     [queues.billingSettleAffiliates]: Record<string, never>;
     [queues.billingReadRefunds]: Record<string, never>;
     [queues.driveExpireUploads]: Record<string, never>;
+    [queues.driveFinishUploads]: Record<string, never>;
     [queues.driveDeleteObjects]: Record<string, never>;
     [queues.driveReplicate]: Record<string, never>;
     [queues.driveReplicateLarge]: Record<string, never>;
@@ -260,6 +262,7 @@ export async function ensureQueues(boss: PgBoss) {
     // Drive's sweeps are idempotent and bounded; one of each at a time is enough.
     for (const queue of [
         queues.driveExpireUploads,
+        queues.driveFinishUploads,
         queues.driveDeleteObjects,
         queues.drivePurge,
         queues.driveMakeRoom,

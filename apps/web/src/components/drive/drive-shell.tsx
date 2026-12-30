@@ -11,12 +11,10 @@ import {
     type ReactNode,
 } from 'react';
 import { useRouter } from '@tanstack/react-router';
-import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { FirstPaintContext } from '@/components/drive/first-paint';
 import { Spinner } from '@/components/shared/motion';
-import { UnlockDevice } from '@/components/auth/unlock-device';
-import { authClient } from '@/lib/auth/auth-client';
+import { Centered, LockedHere, SignOutFailed, useLock } from '@/components/auth/lock-gate';
 import { useAuthView } from '@/lib/auth/auth-view';
 import { ContactFlowHost } from '@/components/drive/sharing/contact-flow';
 import { KeptEdits } from '@/components/drive/viewers/kept-edits';
@@ -38,6 +36,7 @@ import { forgetSpaceReads } from '@/lib/drive/forget-space';
 import { useChangeFeed } from '@/lib/drive/feed';
 import { watchArrivals } from '@/lib/drive/arrivals';
 import { watchKept } from '@/lib/drive/kept-items';
+import { forgetAffiliates } from '@/lib/billing/own-affiliate';
 import { preloadViewers } from '@/lib/viewers/preload';
 import { resumePendingRotation } from '@/lib/drive/rotation';
 import { prepareDownloads } from '@/lib/drive/transfers/downloads';
@@ -105,6 +104,7 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
         void queryClient.resetQueries({ queryKey: driveKeys.all });
         // The worker forgot every family's chain and folder keys too: each family is checked again.
         void queryClient.resetQueries({ queryKey: ['families'] });
+        forgetAffiliates(queryClient);
     }, [unlocked, queryClient]);
     // A family wiped from this device, or a folder it no longer has: what was read of it goes too.
     useEffect(
@@ -261,25 +261,8 @@ function outsidePage(event: KeyboardEvent) {
 let paintedFor: string | null = null;
 
 export function DriveShell({ user, children }: { user: SessionUser; children: ReactNode }) {
-    const unlockedUser = useAuthView((state) => state.unlockedUserId);
-    const restoring = useAuthView((state) => state.restoring);
-    const unlocked = unlockedUser === user.id;
-    const lockRevision = useAuthView((state) => state.lockRevision);
-    // Saved device access is tried before anything is called locked, so a refresh
-    // shows "opening" and then the folder, never a flash of the unlock form. A
-    // query, so the attempt is made once per account, credential and lock, and
-    // its settling is the flag, not a state of this component's own.
-    const restored = useQuery({
-        queryKey: ['auth', 'restore', user.id, user.credentialVersion, lockRevision],
-        queryFn: () =>
-            authClient.restore(user, { validated: true }).then(
-                () => true,
-                () => false,
-            ),
-        staleTime: Infinity,
-        retry: false,
-    });
-    const attempted = restored.isFetched;
+    // While saved access is tried this shows "opening", and then the folder.
+    const { unlocked, trying, lockRevision } = useLock(user);
     // The same query the runtime holds open: no second request, no second open.
     const opened = useQuery({ ...driveOpenQueryOptions(user.id), enabled: unlocked });
     const router = useRouter();
@@ -329,7 +312,7 @@ export function DriveShell({ user, children }: { user: SessionUser; children: Re
     useLayoutEffect(() => {
         if (ready && !painted) settle();
     });
-    const opening = unlocked ? opened.isPending || (ready && !painted) : restoring || !attempted;
+    const opening = unlocked ? opened.isPending || (ready && !painted) : trying;
     if (!opening && late) setLate(false);
     // The hidden page takes no keys: a shortcut would open a dialog over the line, or act on a
     // list nobody can see. Window capture runs before TanStack Hotkeys' document listeners.
@@ -353,25 +336,7 @@ export function DriveShell({ user, children }: { user: SessionUser; children: Re
 
     let body: ReactNode = null;
     if (!unlocked) {
-        if (!opening)
-            body = (
-                <Centered>
-                    <h1 className="text-[26px] leading-tight font-extrabold tracking-[-0.03em]">
-                        HushOS is locked here
-                    </h1>
-                    <p className="mt-1.5 text-[15px] text-muted-foreground">
-                        Enter your password to open your files on this browser.
-                    </p>
-                    {signOutFailed && (
-                        <Alert variant="destructive" className="mt-5 text-left">
-                            <AlertDescription>
-                                Signing out didn’t finish. Check your connection, then try again.
-                            </AlertDescription>
-                        </Alert>
-                    )}
-                    <UnlockDevice user={user} className="mt-5 w-full" />
-                </Centered>
-            );
+        if (!opening) body = <LockedHere user={user} signOutFailed={signOutFailed} />;
     } else if (opened.isError)
         body = (
             <Centered>
@@ -381,13 +346,7 @@ export function DriveShell({ user, children }: { user: SessionUser; children: Re
                 <p className="mt-1.5 text-[15px] text-muted-foreground">
                     {driveError(opened.error)}
                 </p>
-                {signOutFailed && (
-                    <Alert variant="destructive" className="mt-5 text-left">
-                        <AlertDescription>
-                            Signing out didn’t finish. Check your connection, then try again.
-                        </AlertDescription>
-                    </Alert>
-                )}
+                {signOutFailed && <SignOutFailed />}
                 <div className="mt-5 flex gap-2">
                     <Button onClick={() => void opened.refetch()}>Try again</Button>
                     <Button variant="ghost" onClick={() => void signOut()}>
@@ -419,14 +378,6 @@ export function DriveShell({ user, children }: { user: SessionUser; children: Re
             {opening && <Opening onLate={markLate} />}
             {body}
         </>
-    );
-}
-
-function Centered({ children }: { children: ReactNode }) {
-    return (
-        <div className="flex flex-1 items-center justify-center px-5 py-16 sm:px-8">
-            <div className="flex w-full max-w-[380px] flex-col items-start">{children}</div>
-        </div>
     );
 }
 
