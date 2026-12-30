@@ -3377,7 +3377,7 @@ pub fn group_version_rekeyed_integrity(
     trust: GroupRekeyedTrust,
     record: RekeyedVersion,
 ) -> GroupRekeyedVerdict {
-    group_rekeyed(node_key.map(|key| Rekeyed::of_version(&key, &record)), trust)
+    group_rekeyed(node_key.and_then(|key| Rekeyed::of_version(&key, &record)), trust)
 }
 
 #[cfg(test)]

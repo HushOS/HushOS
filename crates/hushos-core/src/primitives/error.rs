@@ -20,6 +20,9 @@ pub enum CoreError {
     /// **Nothing was found out about the file**: never written down as a file that is damaged, missing or not whole.
     #[error("{0}")]
     UnknownSuite(String),
+    /// This account's identity has to be upgraded before it can sign this: the app upgrades it and asks again, once.
+    #[error("{0}")]
+    UpgradeFirst(String),
 }
 
 pub type CoreResult<T> = Result<T, CoreError>;
@@ -30,6 +33,10 @@ pub(crate) fn changed() -> CoreError {
 
 pub(crate) fn unknown_suite() -> CoreError {
     CoreError::UnknownSuite("Update HushOS to open this file.".into())
+}
+
+pub(crate) fn upgrade_first() -> CoreError {
+    CoreError::UpgradeFirst("Your keys need upgrading first. Unlock again and retry.".into())
 }
 
 pub(crate) fn input(message: impl Into<String>) -> CoreError {
