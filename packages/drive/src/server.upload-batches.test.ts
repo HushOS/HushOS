@@ -963,7 +963,7 @@ describe('a refused upload', () => {
             expect(deleted).toEqual([key]);
         });
 
-        test('however many wait, they take no other upload’s turn', async () => {
+        test('any other goes, as its app can only start over then; and however many wait, they take no turn of its', async () => {
             for (let count = 0; count < 3; count++) await sent();
             const { upload } = await server.beginUpload(
                 owner.userId,
@@ -976,6 +976,8 @@ describe('a refused upload', () => {
             const listed = (await driveRepository.listExpiredUploads(1)).map(({ id }) => id);
             expect(listed).toHaveLength(2);
             expect(listed[0]).toBe(upload.id);
+            expect(await run(null)).toMatchObject({ examined: 4, aborted: 1 });
+            expect(await driveRepository.getUpload(owner.workspaceId, upload.id)).toBeNull();
         });
     });
 
