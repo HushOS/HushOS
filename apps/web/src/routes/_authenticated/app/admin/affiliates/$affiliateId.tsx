@@ -26,7 +26,7 @@ import { formatMoney } from '@/lib/platform/format';
  * them, every order they earned from and every change made to them. Of one deleted since, the
  * changes are what is left.
  */
-export const Route = createFileRoute('/_authenticated/app/_drive/admin/affiliates/$affiliateId')({
+export const Route = createFileRoute('/_authenticated/app/admin/affiliates/$affiliateId')({
     beforeLoad: ({ context }) => {
         if (context.user.role !== 'admin') throw redirect({ to: '/app/drive' });
     },

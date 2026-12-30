@@ -19,7 +19,7 @@ import { linesOf } from '@/lib/billing/affiliate-people';
  * What an affiliate earns, by themselves and by whoever is below them. Nothing here says who their
  * customers are, or what anybody else is paid.
  */
-export const Route = createFileRoute('/_authenticated/app/_drive/affiliate/')({
+export const Route = createFileRoute('/_authenticated/app/affiliate/')({
     validateSearch: (search: Record<string, unknown>): { place?: string } =>
         typeof search.place === 'string' ? { place: search.place } : {},
     head: () => ({ meta: [{ title: 'Affiliate · HushOS' }] }),

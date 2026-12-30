@@ -24,7 +24,7 @@ import { describeCommission } from '@/lib/billing/percent';
 import { findPerson, linesOf, personName, personState } from '@/lib/billing/affiliate-people';
 
 /* Somebody below an affiliate: their terms, and what they bring whoever is looking. */
-export const Route = createFileRoute('/_authenticated/app/_drive/affiliate/$personId')({
+export const Route = createFileRoute('/_authenticated/app/affiliate/$personId')({
     head: () => ({ meta: [{ title: 'Affiliate · HushOS' }] }),
     component: () => (
         <OwnAffiliatePage title="Affiliate">

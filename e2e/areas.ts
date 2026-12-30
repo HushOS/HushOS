@@ -280,9 +280,9 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
     { paths: [`${APP}/_drive/contacts`], specs: ['contacts'] },
     {
         paths: [
-            `${APP}/_drive/referrals`,
+            `${APP}/referrals`,
             // No spec opens an affiliate's own page yet; this one has the menus that lead to it.
-            `${APP}/_drive/affiliate.`,
+            `${APP}/affiliate/`,
             'apps/web/src/components/affiliates/',
             'apps/web/src/routes/r/',
         ],

@@ -22,7 +22,7 @@ import {
 import { storageQueryOptions, useBillingEnabled } from '@/lib/billing/queries';
 import { formatSpace } from '@/lib/platform/format';
 
-export const Route = createFileRoute('/_authenticated/app/_drive/referrals')({
+export const Route = createFileRoute('/_authenticated/app/referrals')({
     head: () => ({ meta: [{ title: 'Invite friends · HushOS' }] }),
     component: Referrals,
 });
