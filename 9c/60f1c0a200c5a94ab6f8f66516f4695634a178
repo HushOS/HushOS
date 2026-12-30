@@ -1,0 +1,59 @@
+apps/web/src/components/account/remove-versions.tsx
+  s_4677cab5ae2f49::t_8889a3f51bff86 24-27,55,61-62,127,132,149
+apps/web/src/components/account/storage-card.tsx
+  s_4677cab5ae2f49::t_ee5fedea44f05c 6,11,84-85,88,111-112,119-121,124,155,174-176,184,217-220,223
+apps/web/src/components/app/app-sidebar.tsx
+  s_4677cab5ae2f49::t_f05e6bdd607282 1,195,203
+apps/web/src/components/drive/dialogs/storage-full-dialog.tsx
+  s_4677cab5ae2f49::t_f5689011d6182a 121-122,125,189,201,254
+apps/web/src/components/drive/dialogs/version-history.tsx
+  s_4677cab5ae2f49::t_b25e90b4681579 246-247
+apps/web/src/components/drive/version-time.tsx
+  s_4677cab5ae2f49::t_236a42ea494c18 17,40-42,48,97
+apps/web/src/components/families/family-billing.tsx
+  s_4677cab5ae2f49::t_fcbf43a5903c92 75,172,1870
+apps/web/src/components/families/family-page.tsx
+  s_4677cab5ae2f49::t_3f776c6dca2a2c 723-724,726-729
+apps/web/src/components/families/leave-dialog.tsx
+  s_4677cab5ae2f49::t_6565447ece990e 16,57-58
+apps/web/src/lib/api/auth-responses.server.ts
+  s_4677cab5ae2f49::t_e34c3dc834e00f 43
+apps/web/src/lib/api/auth-responses.test.ts
+  s_4677cab5ae2f49::t_30c5e9fcf61a05 315
+apps/web/src/lib/billing/queries.ts
+  s_4677cab5ae2f49::t_a8778a9ca2fab3 13
+apps/web/src/lib/billing/storage.test.ts
+  s_4677cab5ae2f49::t_3a75327ee8cdc4 62,91-95,127
+apps/web/src/lib/billing/storage.ts
+  s_4677cab5ae2f49::t_893e6dcd59eeee 44,49-50,87,113-118,127-131
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_0e4babaafd4496 196-197
+apps/web/src/lib/families/family-billing.ts
+  s_4677cab5ae2f49::t_c8005a873a1b58 18,422,596
+apps/web/src/lib/platform/format.ts
+  s_4677cab5ae2f49::t_acb922d1950a9e 42,44-45,47-50
+apps/web/src/routes/join/route.tsx
+  s_4677cab5ae2f49::t_6f2f4d2251c077 13,273
+packages/auth/src/api.ts
+  s_4677cab5ae2f49::t_ce6b99f76ba29d 55,59-63
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_a915440640860c 1177,1193,1213
+packages/db/src/files-room.test.ts
+  s_4677cab5ae2f49::t_66cbd36f0bcd97 23,165-194
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9c60f1c0a200c5a94ab6f8f66516f4695634a178",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
