@@ -87,11 +87,17 @@ export function createRecordWriters(ask: DriveApi['writers']) {
             let brought: Map<string, WriterKeys | null>;
             try {
                 const records = { nodeIds: ids('node'), versionIds: ids('version') };
-                const answer = await ask(workspaceId, records);
+                const answer = await ask(
+                    workspaceId,
+                    records,
+                    ...(wait?.signal ? [wait.signal] : []),
+                );
                 brought = new Map(
                     answer.people.map((each) => [each.id.toLowerCase(), keysOf(each)]),
                 );
             } catch {
+                // Called off: whoever else waits for them asks for itself.
+                if (wait?.signal?.aborted) return;
                 // Failed, refused, or not to be read. It is the last: the rest are asked about at the next look too.
                 for (const { held } of left) if (stands(held)) held.failedAt = Date.now();
                 return;
@@ -164,6 +170,7 @@ export function createRecordWriters(ask: DriveApi['writers']) {
                 const { answer, leftOut } = held;
                 if (answer?.keys) return [id, answer.keys];
                 const nothing = answer || [...records.keys()].every((each) => leftOut.has(each));
+                if (!nothing) wait?.missing?.set(id, 'no answer');
                 return [id, nothing ? 'nothing' : 'no answer'];
             }),
         );

@@ -14,6 +14,9 @@
  *
  * It belongs to the session it began in, and may take longer than that lasts. `begunIn`: whose session it was, by the
  * drive it is about, since a family's folder may be let go of alone (`stillIn`).
+ *
+ * `missing`: for one item somebody looks at, why what isn't here isn't: a half by its id, a person's keys by theirs.
+ * `signal`: nobody waits any more, and what was asked for this alone is called off.
  */
 export const LONGEST_WAIT_MS = 10_000;
 /* For what is only looked at: whoever shows it goes on after ten seconds, and an answer after them still counts. */
@@ -29,6 +32,8 @@ export type ActWait = {
     readonly batches: Map<string, HalfBatch>;
     readonly inHand: HalfBatch[];
     readonly begunIn: Map<string, object>;
+    readonly missing?: Map<string, 'left out' | 'no answer'>;
+    readonly signal?: AbortSignal;
 };
 export const newWait = (longest = LONGEST_WAIT_MS): ActWait => ({
     left: longest,

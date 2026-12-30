@@ -94,7 +94,7 @@ import {
 import { MAX_FOLDER_BATCH, MAX_KEPT_CONFIRM, ROOT_NAME } from './protocol';
 import { createKeptPass } from './kept';
 import { LOOKED_FOR_MS, moreWait, newWait, stillIn, type ActWait } from './act-wait';
-import { createEvidence, type Evidence } from './evidence';
+import { createEvidence, unanswered, type Evidence } from './evidence';
 import {
     namedInNodes,
     namedInReplaced,
@@ -4380,16 +4380,34 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /*
      * What a file, or a folder, checks as with what the server keeps beside its records in version 2, for whoever looks
      * at that one item: nothing is asked for one in version 1. `version`: this one of the file in place of the present
-     * one. A record that still `waits` in the answer is one no answer came about; with an answer that left something
-     * out it is `unchecked`. Throws once the session is over.
+     * one, as `versions` lists it. A record that still `waits` in the answer was `asked` about and got none, late,
+     * refused or offline alike; with an answer that left something out it is `unchecked`. `signal`: nobody looks any
+     * more, and whatever is said then is nobody's. Throws once the session is over.
      */
-    async function lookAt(node: DriveNode, version?: ListedVersion): Promise<NodeIntegrity | null> {
-        const row = version ? { ...node, currentVersion: version } : node;
+    async function lookAt(
+        node: DriveNode,
+        version?: ListedVersion & { keyEpoch: number },
+        signal?: AbortSignal,
+    ): Promise<NodeIntegrity | null> {
         if (!node.integrity) return null;
-        const wait = newWait(LOOKED_FOR_MS);
+        const row = version
+            ? { ...node, keyEpoch: version.keyEpoch, currentVersion: version }
+            : node;
+        const wait: ActWait = { ...newWait(LOOKED_FOR_MS), missing: new Map(), signal };
         const found = await inAct(wait, node.workspaceId, () => verify([row], { wait }));
         const { waits, ...integrity } = found.get(node.id)!;
-        return waits && wait.left <= 0 ? { ...integrity, waits } : integrity;
+        if (!waits) return integrity;
+        const none = unanswered(
+            signedNodeOf(row, row.currentVersion ? [row.currentVersion] : []),
+            wait,
+        );
+        const still = {
+            metadata: waits.metadata && none.metadata,
+            version: waits.version && none.version,
+        };
+        return still.metadata || still.version
+            ? { ...integrity, waits: { ...still, asked: true } }
+            : integrity;
     }
     /* The record as a rename sends it, or a new version's completion: checked, sealed and signed alike. */
     async function sealRecord(
@@ -5245,6 +5263,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 waits?: true;
                 rekeyed: RekeyNote | null;
                 listed?: Listed;
+                keyEpoch: number;
             })[];
         const open = () =>
             rpc('driveOpenVersions', {
@@ -5294,6 +5313,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const check = checked.get(version.id);
             return {
                 ...version,
+                // The file's, that opened them: a look at one of them goes by it (lookAt).
+                keyEpoch,
                 ...(check?.listed ? { listed: check.listed } : {}),
                 // One under a past key is what its writer signed, and there when the key ended: with only
                 // the first known, nobody can say that it is as old as it says.

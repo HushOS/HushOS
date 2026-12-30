@@ -2031,9 +2031,11 @@ export function createCryptoSession() {
             const integrity = await read(record);
             const stored = longerSignature(record.signature);
             if (integrity !== 'unchecked' || !stored) return { integrity };
+            // Whose account is gone from the row: no half that comes says who they were.
+            if (!record.signer) return { integrity };
             let writer = pairsAt(record.signer);
             if (!writer) {
-                const id = record.signer!.toLowerCase();
+                const id = record.signer.toLowerCase();
                 const pin = Object.entries(signers).find(([one]) => one.toLowerCase() === id)?.[1]
                     .pin;
                 if (!pin) return { integrity };

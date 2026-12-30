@@ -246,6 +246,21 @@ describe('a listing', () => {
         expect(askedFor(drive)).toEqual(NOTHING);
     });
 
+    test('checks the rest of a folder beside a row nobody can be named for', async () => {
+        const drive = await driveInVersionTwo();
+        const { put, top, friend, rows } = drive;
+        const file = await put('file', 'a.txt', top, friend, 1);
+        const odd = await put('file', 'b.txt', top, friend, 2);
+        const signature = Buffer.from(odd.metadataSignature!, 'base64url');
+        // In the form of a key change, which stands beside its own word only.
+        signature.writeUInt8(4, 1);
+        signature.writeUInt32BE(1, 8);
+        const metadataSignature = signature.toString('base64url');
+        rows.set(odd.id, { ...odd, metadataSigner: null, metadataSignature });
+        expect(read(await drive.listed(file.id))).toEqual(['verified', 'verified']);
+        expect((read(await drive.listed(odd.id)) as string[])[0]).toBe('unchecked');
+    });
+
     test('says who wrote what an act found good, though the server gives nothing out any more', async () => {
         const drive = await driveInVersionTwo();
         const file = await drive.put('file', 'a.txt', drive.top, drive.friend, 2);
@@ -296,7 +311,46 @@ describe('one item somebody looks at', () => {
         await save(held, owner, 2);
         const later = await drive.listed(held.id);
         expect((await client.lookAt(later))!.version).toBe('verified');
-        expect((await client.lookAt(later, first))!.version).toBe('unchecked');
+        expect((await client.lookAt(later, { ...first, keyEpoch: 1 }))!.version).toBe('unchecked');
+    });
+
+    test('says of each of its records alone whether an answer came, and none that failed is one', async () => {
+        const drive = await driveInVersionTwo();
+        const { client, put, top, friend } = drive;
+        const file = await put('file', 'a.txt', top, friend, 2);
+        drive.leaveOut(file.currentVersion!.signature);
+        drive.server.writers = async () => {
+            throw new TypeError('Failed to fetch');
+        };
+        const row = await drive.listed(file.id);
+        const waits = { metadata: true, version: false, asked: true };
+        const said = await client.lookAt(row);
+        expect(said).toMatchObject({ metadata: 'unchecked', version: 'unchecked', waits });
+    });
+
+    test('that nobody looks at any more is no longer asked about', async () => {
+        const drive = await driveInVersionTwo();
+        const { client, put, top, friend } = drive;
+        const row = await drive.listed((await put('file', 'a.txt', top, friend, 2)).id);
+        const other = await drive.listed((await put('file', 'b.txt', top, friend, 2)).id);
+        const closed = new AbortController();
+        drive.server.halves = drive.server.writers = () =>
+            new Promise((_, refuse) => {
+                closed.signal.addEventListener('abort', () => refuse(new TypeError('Aborted')));
+            });
+        const looking = client.lookAt(row, undefined, closed.signal);
+        await vi.waitFor(() => expect(askedFor(drive)).toEqual({ halves: 1, writers: 1 }));
+        // Somebody else looks, and waits for the same person's keys.
+        drive.server.halves = async () => {};
+        const beside = client.lookAt(other);
+        await vi.waitFor(() => expect(askedFor(drive)).toEqual({ halves: 2, writers: 1 }));
+        drive.server.writers = async () => {};
+        closed.abort();
+        await looking;
+        for (const what of ['signatureHalves', 'writers'])
+            expect(drive.asked(what)[0]!.at(-1)).toBe(closed.signal);
+        // What was called off is held against nobody.
+        expect(await beside).toMatchObject({ metadata: 'verified', version: 'verified' });
     });
 
     test('is waited for longer than whoever shows it waits, and a lock ends that', async () => {
@@ -313,7 +367,7 @@ describe('one item somebody looks at', () => {
         expect(value).toMatchObject({
             metadata: 'unchecked',
             version: 'unchecked',
-            waits: { metadata: true, version: true },
+            waits: { metadata: true, version: true, asked: true },
         });
         vi.useRealTimers();
         let answer = () => {};

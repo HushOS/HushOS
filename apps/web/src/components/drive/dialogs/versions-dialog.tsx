@@ -63,10 +63,17 @@ function versionIssues(version: {
     integrity: RecordIntegrity | null;
     signer?: Signer | null;
     rekeyed?: RekeyNote | null;
+    waits?: true;
 }): IntegrityIssue[] {
     if (!version.integrity) return [];
     // A re-keyed version names its writer, or for a re-key of its own the re-keyer.
-    return recordIssues('version', version.integrity, version.signer ?? null, version.rekeyed);
+    return recordIssues(
+        'version',
+        version.integrity,
+        version.signer ?? null,
+        version.rekeyed,
+        version.waits ? 'unasked' : null,
+    );
 }
 
 /* Counts the dialog's openings, each with its own list (VersionList). */

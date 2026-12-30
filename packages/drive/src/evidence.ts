@@ -64,18 +64,45 @@ export const halfIdsIn = (nodes: readonly DriveSignedNode[]) => [
  * Those a check of them needs. Beside a key change's word a record's own is for older apps, and one that isn't a
  * signature of version 2 at all is wrong, or a later app's, by its form: no half is ever kept of either.
  */
-const needed = (nodes: readonly DriveSignedNode[]) =>
-    recordsOf(nodes).flatMap((record) =>
-        idsOf(record.rekey ? { ...record, signature: null } : record, hasHalf),
-    );
+const neededOf = (record: Signed) =>
+    idsOf(record.rekey ? { ...record, signature: null } : record, hasHalf);
+const needed = (nodes: readonly DriveSignedNode[]) => recordsOf(nodes).flatMap(neededOf);
+
+/*
+ * Whether a record still waits for an answer: not where one left out something it needs, whatever else is missing
+ * (ActWait's `missing`).
+ */
+export function unanswered(node: DriveSignedNode, { missing }: Pick<ActWait, 'missing'>) {
+    const named = namedInNodes([node]);
+    const waits = (record: Signed, id: string) => {
+        const people = named.find((one) => one.id === id)?.people ?? [];
+        const why = [...neededOf(record), ...people.map((one) => one.id.toLowerCase())].map((one) =>
+            missing?.get(one),
+        );
+        return !why.includes('left out') && why.includes('no answer');
+    };
+    const [version] = node.versions ?? [];
+    return {
+        metadata: waits(nameOf(node), node.id),
+        version: version !== undefined && waits(version, version.id),
+    };
+}
 
 export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'>) {
-    const people = createRecordWriters((workspaceId, records) => api.writers(workspaceId, records));
+    const people = createRecordWriters((...asked) => api.writers(...asked));
     let session = 0;
 
     /* Rejects when it failed or can't be read. */
-    async function request(workspaceId: string, ids: string[]): Promise<Halves> {
-        const { batches, records } = await api.signatureHalves(workspaceId, ids);
+    async function request(
+        workspaceId: string,
+        ids: string[],
+        signal?: AbortSignal,
+    ): Promise<Halves> {
+        const { batches, records } = await api.signatureHalves(
+            workspaceId,
+            ids,
+            ...(signal ? [signal] : []),
+        );
         const wanted = new Set(ids);
         const readable = batches.map(isHalfOver);
         return new Map(
@@ -114,7 +141,7 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
         const send = async () => {
             while (!over && !failed && session === startedIn && next < queue.length) {
                 const some = queue.slice(next, (next += MAX_HALVES_ASKED));
-                const ask = () => request(workspaceId, some);
+                const ask = () => request(workspaceId, some, wait.signal);
                 try {
                     const halves = await ask().catch(async () => {
                         await new Promise((done) => setTimeout(done, ONCE_MORE_AFTER_MS));
@@ -134,6 +161,7 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
         for (const id of ids) {
             const half = came.get(id);
             if (half) found.set(id, half);
+            else wait.missing?.set(id, answered && !failed ? 'left out' : 'no answer');
         }
         if (answered && !failed)
             for (const batch of again)

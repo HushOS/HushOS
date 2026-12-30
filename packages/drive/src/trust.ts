@@ -540,10 +540,11 @@ export type NodeIntegrity = {
     version: RecordIntegrity | null;
     via?: { metadata: string | null; version: string | null };
     /*
-     * Which `unchecked` record is signed in version 2 and lacks only what the server keeps beside it, which nobody
-     * asked for yet: a list says nothing of it. Whatever goes by the verdict itself takes it as `unchecked`.
+     * Which `unchecked` record is signed in version 2 and lacks only what the server keeps beside it. While nobody
+     * asked for that, a list says nothing of it; `asked`: somebody did, and no answer came. Whatever goes by the
+     * verdict itself takes both as `unchecked`.
      */
-    waits?: { metadata: boolean; version: boolean };
+    waits?: { metadata: boolean; version: boolean; asked?: true };
     rekeyed?: { metadata: RekeyNote | null; version: RekeyNote | null };
 };
 
@@ -582,6 +583,8 @@ export type IntegrityIssue = {
     integrity: Exclude<RecordIntegrity, 'verified' | 'seen' | 'saved-from-link'>;
     signer: Signer | null;
     rekey?: { cause: RekeyCause; rekeyer: RecordIntegrity };
+    /* No answer came to check it with: it isn't checked, rather than something that couldn't be. */
+    unanswered?: true;
 };
 
 /*
@@ -615,11 +618,15 @@ export function recordIssues(
     integrity: RecordIntegrity,
     signer: Signer | null,
     note?: RekeyNote | null,
-    /* It is `unchecked` only for what wasn't asked for (NodeIntegrity's `waits`). What else there is of it is said. */
-    waits = false,
+    /*
+     * It is `unchecked` only for what the server keeps beside it (NodeIntegrity's `waits`): not asked for yet, or
+     * without an answer. What else there is of it is said.
+     */
+    waits: 'unasked' | 'unanswered' | null = null,
 ): IntegrityIssue[] {
     const issues: IntegrityIssue[] = [];
-    const marked = !waits && !UNMARKED.includes(integrity);
+    const marked = waits !== 'unasked' && !UNMARKED.includes(integrity);
+    const without = waits ? { unanswered: true as const } : {};
     // Said by itself, and of nobody, whatever else is known of the record.
     if (integrity === 'newer-app') return [{ record, integrity, signer: null }];
     if (note) {
@@ -646,6 +653,7 @@ export function recordIssues(
                     record,
                     integrity: integrity as IntegrityIssue['integrity'],
                     signer: note.writer,
+                    ...without,
                 });
             if (!INFO_ONLY.includes(rekeyer))
                 issues.push({
@@ -658,7 +666,12 @@ export function recordIssues(
         return issues;
     }
     if (marked)
-        issues.push({ record, integrity: integrity as IntegrityIssue['integrity'], signer });
+        issues.push({
+            record,
+            integrity: integrity as IntegrityIssue['integrity'],
+            signer,
+            ...without,
+        });
     return issues;
 }
 
@@ -680,13 +693,16 @@ export function integrityIssues(
     },
 ): IntegrityIssue[] {
     if (!node.integrity || node.integrity === PENDING) return [];
+    const { waits } = node.integrity;
+    const waiting = (record: 'metadata' | 'version') =>
+        waits?.[record] ? (waits.asked ? 'unanswered' : 'unasked') : null;
     const issues: IntegrityIssue[] = [
         ...recordIssues(
             'metadata',
             node.integrity.metadata,
             node.metadataSigner ?? null,
             node.integrity.rekeyed?.metadata,
-            node.integrity.waits?.metadata,
+            waiting('metadata'),
         ),
         ...(node.integrity.version === null
             ? []
@@ -695,7 +711,7 @@ export function integrityIssues(
                   node.integrity.version,
                   node.currentVersion?.signer ?? null,
                   node.integrity.rekeyed?.version,
-                  node.integrity.waits?.version,
+                  waiting('version'),
               )),
     ];
     return sortIssues(issues);

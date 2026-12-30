@@ -4732,8 +4732,10 @@ export function createGroupSession(host: GroupHost) {
     }
 
     async function verify(
-        input: GroupRequests['groupVerify'],
+        handed: GroupRequests['groupVerify'],
     ): Promise<GroupResults['groupVerify']> {
+        // Each record may be judged twice, by the same.
+        const input = structuredClone(handed);
         const groupId = uuid(input.groupId, 'group id');
         const { workspaceId } = input;
         // The family is the one the folder was opened under here, never the caller's word for it.
