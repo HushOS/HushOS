@@ -40,6 +40,7 @@ export const photo = plain('photo');
 export const photo_index = plain('photo_index');
 export const add_links_document = plain('add_links_document');
 export const drop_details = plain('drop_details');
+export const sent_box = plain('sent_box');
 export const chunk = plain('chunk');
 export const look = plain('look');
 export const replaced = plain('replaced');
@@ -47,6 +48,8 @@ export const ring = plain('ring');
 export const past = plain('past');
 export const link_writer = plain('link_writer');
 export const signed_v2 = plain('signed_v2');
+export const stored_v4 = plain('stored_v4');
+export const stored_pieces = plain('stored_pieces');
 
 const USERS = [
     '00000001-abcd-4abc-8abc-abcdefabcdef',

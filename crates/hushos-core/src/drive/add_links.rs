@@ -10,8 +10,8 @@
 use crate::drive::add_files::{
     add_files_box_seal, add_files_keys, add_files_pass, add_files_pin, add_files_secret, drop_open,
     link_title_open, link_title_seal, maker_record_open, maker_record_seal, records_seed, sent_file_ids,
-    AddFilesContext, AddFilesKeys, DropContext, DropDetails, FamilyKey, LinkSeed, MakerContext, MakerRecord,
-    SealedDrop,
+    sent_suite_known, AddFilesContext, AddFilesKeys, DropContext, DropDetails, DropFile, FamilyKey, LinkSeed,
+    MakerContext, MakerRecord, SealedDrop,
 };
 use crate::drive::add_links_document::{
     add_link, prune_links, read_add_links, tidy_links, write_add_links, AddLinkEntry, AddLinks, ReadAddLinks,
@@ -21,7 +21,7 @@ use crate::drive::links::{
     check_link_password, link_key, link_password_key, LINK_SALT_BYTES, LINK_SECRET_BYTES, LINK_TOKEN_BYTES,
 };
 use crate::primitives::bytes::{decode, encode, random, KEY_BYTES};
-use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::primitives::error::{input, unknown_suite, CoreError, CoreResult};
 use crate::primitives::ids::NewId;
 use crate::AreaLedger;
 use sha2::{Digest as _, Sha256};
@@ -156,6 +156,9 @@ pub enum OpenedSentFile {
     /// Its sizes are the object's as far as the server lists it. Only its last chunk, opened, proves them.
     /// `node` and `version` are the ids it has in the drive, whoever takes it in.
     Opened { content: ContentKey, details: DropDetails, node: NewId, version: NewId },
+    /// Only a later version of the app can open it, which says nothing of the file: never deleted by itself, and never
+    /// closed as taken in.
+    UnknownSuite,
     /// It is no file its link's page sent, or it is damaged.
     Damaged,
 }
@@ -518,7 +521,11 @@ fn files_open(ctx: AddFilesContext, seed: &[u8], files: Vec<SentFile>) -> CoreRe
     let keys = add_files_keys(seed.to_vec(), ctx.link_id.clone())?;
     Ok(files
         .iter()
-        .map(|file| sent_open(&ctx, seed, &keys, file).unwrap_or(OpenedSentFile::Damaged))
+        .map(|file| match sent_open(&ctx, seed, &keys, file) {
+            Ok(opened) => opened,
+            Err(CoreError::UnknownSuite(_)) => OpenedSentFile::UnknownSuite,
+            Err(_) => OpenedSentFile::Damaged,
+        })
         .collect())
 }
 
@@ -528,6 +535,7 @@ fn sent_open(
     keys: &AddFilesKeys,
     file: &SentFile,
 ) -> CoreResult<OpenedSentFile> {
+    sent_suite_known(file.content_suite)?;
     let at = DropContext {
         workspace_id: ctx.workspace_id.clone(),
         link_id: ctx.link_id.clone(),
@@ -538,18 +546,16 @@ fn sent_open(
         key_envelope: decode("file key", &file.key_envelope, None)?,
         body_envelope: decode("file details", &file.body, None)?,
     };
-    let opened = drop_open(at, keys.clone(), sealed)?;
+    let opened = drop_open(at, keys.clone(), sealed, file.content_suite)?;
+    // Suite 4 is taken in once the apps hold its stored bytes to the root in the box.
+    let DropFile::Padded(content) = opened.file else { return Err(unknown_suite()) };
     // They decide how the object is read, so they must be the object's.
-    let layout =
-        content_layout(CONTENT_SUITE, opened.content.plaintext_size, opened.content.thumbnail_bytes)?;
-    if file.content_suite != CONTENT_SUITE
-        || layout.chunk_count != file.chunk_count
-        || layout.ciphertext_size != file.ciphertext_size
-    {
+    let layout = content_layout(CONTENT_SUITE, content.plaintext_size, content.thumbnail_bytes)?;
+    if layout.chunk_count != file.chunk_count || layout.ciphertext_size != file.ciphertext_size {
         return Ok(OpenedSentFile::Damaged);
     }
     let [node, version] = sent_file_ids(seed, ctx, &file.object_id)?;
-    Ok(OpenedSentFile::Opened { content: opened.content, details: opened.details, node, version })
+    Ok(OpenedSentFile::Opened { content, details: opened.details, node, version })
 }
 
 /* What a computer runs when it is opened, or a phone installs; and documents that carry macros. */
@@ -721,9 +727,14 @@ mod tests {
             drop_id: USER.into(),
             object_id: FOLDER.into(),
         };
-        let content = ContentKey { key: random(32).into(), plaintext_size: size, thumbnail_bytes: 0 };
+        let content = ContentKey {
+            key: random(32).into(),
+            plaintext_size: size,
+            thumbnail_bytes: 0,
+            thumbnail_hash: None,
+        };
         let details = DropDetails { name: Some(name.into()), mime: None, modified: None, from: None };
-        let sealed = drop_seal(at.clone(), public_keys.to_vec(), content, details).unwrap();
+        let sealed = drop_seal(at.clone(), public_keys.to_vec(), DropFile::Padded(content), details).unwrap();
         let layout = content_layout(CONTENT_SUITE, size, 0).unwrap();
         SentFile {
             id: at.drop_id,
@@ -757,6 +768,50 @@ mod tests {
         let whole: Vec<bool> =
             opened.iter().map(|one| matches!(one, OpenedSentFile::Opened { .. })).collect();
         assert_eq!(whole, [true, false, false, false, false, false, false, true]);
+        // Nor does one only a later version can open, and it isn't called damaged: a suite the server names, and
+        // one that is known and not taken in yet.
+        let content = ContentKey {
+            key: random(32).into(),
+            plaintext_size: 5,
+            thumbnail_bytes: 0,
+            thumbnail_hash: None,
+        };
+        let sealed = drop_seal(
+            DropContext {
+                workspace_id: SPACE.into(),
+                link_id: LINK.into(),
+                drop_id: good.id.clone(),
+                object_id: good.object_id.clone(),
+            },
+            keys.clone(),
+            DropFile::Signed { content, root: random(32) },
+            DropDetails { name: Some("a".into()), mime: None, modified: None, from: None },
+        )
+        .unwrap();
+        let next = SentFile {
+            content_suite: 4,
+            key_envelope: encode(&sealed.key_envelope),
+            body: encode(&sealed.body_envelope),
+            ..good.clone()
+        };
+        let bad = SentFile { id: OTHER.into(), ..good.clone() };
+        // Its envelopes may be written as no version before it reads.
+        let unread = SentFile {
+            content_suite: 5,
+            key_envelope: "no drop".into(),
+            body: "nor this".into(),
+            ..good.clone()
+        };
+        let later = vec![unread, bad, next, good.clone()];
+        assert!(matches!(
+            sent_files_open(link.clone(), key.clone(), later).unwrap()[..],
+            [
+                OpenedSentFile::UnknownSuite,
+                OpenedSentFile::Damaged,
+                OpenedSentFile::UnknownSuite,
+                OpenedSentFile::Opened { .. }
+            ]
+        ));
         // A link whose record doesn't open here says nothing of its files.
         assert!(unopened(sent_files_open(link, random(32), vec![good])));
     }
@@ -832,7 +887,7 @@ mod tests {
                     OpenedSentFile::Opened { details, node, version, .. } => {
                         (details.name.as_deref(), &*node.id, &*version.id)
                     }
-                    OpenedSentFile::Damaged => (None, "", ""),
+                    OpenedSentFile::UnknownSuite | OpenedSentFile::Damaged => (None, "", ""),
                 })
                 .collect()
         }

@@ -68,8 +68,8 @@ const sealFields = {
 const endSchema = t.String({ format: 'date-time' });
 /* 0 for a document that isn't there. */
 const documentVersionSchema = t.Integer({ minimum: 0, maximum: 2147483646 });
-/* 340 to 4,180 bytes in steps; the service checks the steps (DROP_BODY). */
-const dropBodySchema = t.String({ minLength: 454, maxLength: 5574, pattern: '^[A-Za-z0-9_-]+$' });
+/* 296 to 4,392 bytes in steps; the service checks the steps (DROP_BODY). */
+const dropBodySchema = t.String({ minLength: 395, maxLength: 5856, pattern: '^[A-Za-z0-9_-]+$' });
 
 /*
  * Once `sent` is over, taken or refused, the maker hears of what it gave rise to, after the reply. A
@@ -127,8 +127,6 @@ const routes = new Elysia()
                 id: uuidSchema,
                 objectId: uuidSchema,
                 objectIdSeed: idSeedSchema,
-                keyEnvelope: bytesSchema(SIZES.addFiles.dropKey),
-                body: dropBodySchema,
                 contentSuite: t.Integer({ minimum: 1, maximum: 255 }),
                 chunkCount: t.Integer({ minimum: 1, maximum: 10_000 }),
                 contentNonce: bytesSchema(16),
@@ -171,6 +169,8 @@ const routes = new Elysia()
             body: t.Object({
                 ticket: visitTicketSchema,
                 objectId: uuidSchema,
+                keyEnvelope: bytesSchema(SIZES.addFiles.dropKey),
+                body: dropBodySchema,
                 parts: t.Array(partSchema, { minItems: 1, maxItems: 10_000 }),
             }),
             response: { 200: receivedResponse },

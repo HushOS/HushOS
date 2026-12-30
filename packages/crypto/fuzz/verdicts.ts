@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import sodium from 'libsodium-wrappers';
 import { encodeStatement, parseStatement } from '../src/primitives/canonical';
 import { deviceSessionStatement } from '../src/account/device-identity';
-import { CryptoError } from '../src/primitives/errors';
+import { CryptoError, UnknownSuiteError, UnopenedError } from '../src/primitives/errors';
 import {
     digestBase64url,
     digestHex,
@@ -52,9 +52,10 @@ import {
     type ServedKeys,
     type SuccessionLink,
 } from '../src/account/identity';
-import { readDetails } from '../src/drive/add-files';
+import { addFilesKeys, openDrop, readDetails } from '../src/drive/add-files';
 import { readAddLinks, writeAddLinks } from '../src/drive/add-links-document';
 import { decryptKey, encryptKey } from '../src/primitives/aead';
+import { sealAnonymousV3 } from '../src/primitives/sealing-v3';
 import { decode, encode } from '../src/primitives/keys';
 import { openRecovery } from '../src/account/recovery';
 import {
@@ -76,6 +77,17 @@ import {
 import { checkGroupPin, keyCommitment, pinVerified, type GroupPin } from '../src/trust/pins';
 import { readableLinks } from '../src/account/identity-links';
 import { contentLength, decryptChunk, encryptChunk } from '../src/drive/drive';
+import { checkedHashes, chunkHash, contentRoot } from '../src/drive/content-root';
+import {
+    decryptSignedChunk,
+    decryptSignedThumbnail,
+    encryptSignedChunk,
+    encryptSignedThumbnail,
+    openSignedVersion,
+    signedContentLength,
+    signedVersionContext,
+} from '../src/drive/content-v4';
+import { storedPieces } from '../src/drive/stored-pieces';
 import {
     linkTrust,
     linkWordStatement,
@@ -246,6 +258,7 @@ export const TARGETS = [
     'photo_index',
     'add_links_document',
     'drop_details',
+    'sent_box',
     'chunk',
     'look',
     'replaced',
@@ -253,6 +266,8 @@ export const TARGETS = [
     'past',
     'link_writer',
     'signed_v2',
+    'stored_v4',
+    'stored_pieces',
 ] as const;
 export type Target = (typeof TARGETS)[number];
 
@@ -2314,12 +2329,18 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
             return addLinksDocument(data);
         case 'drop_details':
             return dropDetails(data);
+        case 'sent_box':
+            return sentBox(data);
         case 'link_writer':
             return withJson(data, linkWriterVerdict);
         case 'signed_v2':
             return withJson(data, signedV2);
         case 'chunk':
             return chunk(data);
+        case 'stored_v4':
+            return storedV4(data);
+        case 'stored_pieces':
+            return withJson(data, storedPiecesVerdict);
         case 'look':
             return withJson(data, look);
         case 'replaced':
@@ -2433,6 +2454,121 @@ async function chunk(data: Uint8Array): Promise<Verdict> {
     return ok({ bytes: Buffer.from(opened.subarray(0, size)).toString('hex'), stored });
 }
 
+const V4 = {
+    workspaceId: '11111111-1111-4111-8111-111111111111',
+    objectId: '66666666-6666-4666-8666-666666666666',
+};
+const hexOf = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
+/* What `work` gives, or null for a refusal. */
+const orNull = <T>(work: Promise<T>) =>
+    work.catch((error: unknown) => {
+        if (error instanceof CryptoError) return null;
+        throw error;
+    });
+
+/* A file of content suite 4, from its version record's bytes or a small one changed (`stored_v4` in targets.rs). */
+async function storedV4(data: Uint8Array): Promise<Verdict> {
+    if (data.length < 1) return refused;
+    if (data[0]! % 2 === 0) {
+        await sodium.ready;
+        const ctx = {
+            ...V4,
+            nodeId: '22111111-1111-4111-8111-111111111111',
+            versionId: '33111111-1111-4111-8111-111111111111',
+        };
+        const [key, nonce, body] = [
+            new Uint8Array(32).fill(7),
+            new Uint8Array(24),
+            new Uint8Array(80),
+        ];
+        body.set(data.subarray(1, 81));
+        const sealed = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
+            body,
+            signedVersionContext(ctx),
+            null,
+            nonce,
+            key,
+        );
+        const envelope = new Uint8Array([...nonce, ...sealed]);
+        const record = await orNull(openSignedVersion(envelope, key, ctx));
+        if (!record) return refused;
+        return ok({
+            key: hexOf(record.contentKey),
+            size: record.plaintextSize,
+            thumbnail: record.thumbnailBytes,
+            hash: record.thumbnailHash && hexOf(record.thumbnailHash),
+        });
+    }
+    if (data.length < 5) return refused;
+    const plaintextSize = (data[1]! | (data[2]! << 8)) % 4097;
+    const thumbnailBytes = data[4]!;
+    const ctx = { ...V4, index: 0, chunkCount: 1, plaintextSize, thumbnailBytes };
+    const [key, nonce] = [new Uint8Array(32).fill(7), new Uint8Array(16).fill(9)];
+    const plain = new Uint8Array(signedContentLength(plaintextSize, thumbnailBytes));
+    for (let at = 0; at < plaintextSize; at++) plain[at] = at * 31;
+    let sealed = await encryptSignedChunk(plain, key, nonce, ctx);
+    let thumbnailHash: Uint8Array | null = null;
+    if (thumbnailBytes) {
+        const webp = new Uint8Array(thumbnailBytes).fill(5);
+        const made = await encryptSignedThumbnail(webp, key, nonce, { ...V4, plaintextSize });
+        sealed = new Uint8Array([...sealed, ...made.sealed]);
+        thumbnailHash = made.hash;
+    }
+    const stored = hexOf(sealed);
+    const object = { objectId: V4.objectId, contentNonce: nonce, objectBytes: sealed.length };
+    const list = await chunkHash(sealed);
+    const hashes = await checkedHashes(object, list, await contentRoot(object, list));
+    for (let change = 0; change < 16 && 5 + change * 3 + 3 <= data.length; change++) {
+        const [kind, low, high] = data.subarray(5 + change * 3);
+        const at = (low! | (high! << 8)) % Math.max(1, sealed.length);
+        if (kind! % 3 === 0 && sealed.length) sealed[at]! ^= 1 << (Math.floor(kind! / 3) % 8);
+        else if (kind! % 3 === 1) sealed = sealed.slice(0, at);
+        else sealed = new Uint8Array([...sealed, low!]);
+    }
+    const opened = await orNull(decryptSignedChunk(sealed, hashes, key, nonce, ctx));
+    invariant((opened !== null) === (hexOf(sealed) === stored), 'only the listed chunk opens');
+    const version = { contentKey: key, plaintextSize, thumbnailBytes, thumbnailHash };
+    const thumbnail = await orNull(decryptSignedThumbnail(sealed, version, nonce, V4));
+    return ok({
+        bytes: opened && hexOf(opened.subarray(0, plaintextSize)),
+        thumbnail: thumbnail && hexOf(thumbnail),
+        stored,
+    });
+}
+
+/* How a server says it cut a stored file, and where bytes of it are (src/drive/stored-pieces.ts). */
+async function storedPiecesVerdict(value: Doc): Promise<Verdict | undefined> {
+    const whole = (number: unknown) => Number.isSafeInteger(number) && (number as number) >= 0;
+    const { suite, plaintextSize, thumbnailBytes, pieces, asks } = value as Record<string, any>;
+    if (![suite, plaintextSize, thumbnailBytes].every(whole)) return undefined;
+    if (suite > 0xffffffff || thumbnailBytes > 0xffffffff) return undefined;
+    if (!Array.isArray(pieces) || !Array.isArray(asks)) return undefined;
+    const text = (piece: any) => typeof piece?.from === 'string' && typeof piece.bytes === 'string';
+    if (!pieces.every(text)) return undefined;
+    const found = <T>(work: () => T) => {
+        try {
+            return work();
+        } catch (error) {
+            if (error instanceof CryptoError) return null;
+            throw error;
+        }
+    };
+    const stored = found(() => storedPieces({ suite, plaintextSize, thumbnailBytes }, pieces));
+    if (!stored) return refused;
+    const out: unknown[] = [];
+    for (const ask of asks) {
+        if (ask?.thumbnail === true) out.push(found(() => stored.thumbnail()));
+        else if (ask?.chunk !== undefined && ask?.chunk !== null) {
+            if (!whole(ask.chunk)) return undefined;
+            out.push(found(() => stored.chunk(ask.chunk)));
+        } else {
+            if (!whole(ask?.offset) || !whole(ask?.length)) return undefined;
+            out.push(found(() => stored.plain(ask.offset, ask.length)));
+        }
+    }
+    return ok(out);
+}
+
 /*
  * What a family folder keeps of its links (src/drive/add-links-document.ts), as any member could have
  * written it. Nothing is skipped. Invariant: what was read, written again, reads the same.
@@ -2459,6 +2595,71 @@ function dropDetails(data: Uint8Array): Verdict {
     } catch {
         return refused;
     }
+}
+
+/* A link of the target's own, and one key sealed to it for every box: only what is inside is of interest. */
+const DROPS = {
+    workspaceId: '11111111-1111-4111-8111-111111111111',
+    linkId: '22111111-1111-4111-8111-111111111111',
+    dropId: '33111111-1111-4111-8111-111111111111',
+    objectId: '44111111-1111-4111-8111-111111111111',
+};
+let sentTo: Promise<{ keys: AddFilesKeys; keyEnvelope: Uint8Array }> | undefined;
+type AddFilesKeys = Awaited<ReturnType<typeof addFilesKeys>>;
+const boundTo = (...fields: unknown[]) =>
+    new TextEncoder().encode(JSON.stringify([...fields, ...Object.values(DROPS)]));
+async function aLink() {
+    const keys = await addFilesKeys(new Uint8Array(32).fill(7), DROPS.linkId);
+    const recipient = {
+        encryptionPublicKey: keys.publicKeys.subarray(0, 32),
+        kemPublicKey: keys.publicKeys.subarray(32),
+    };
+    const keyEnvelope = await sealAnonymousV3(new Uint8Array(32).fill(7), recipient, {
+        info: 'hushos/drive/request-drop/v1',
+        fields: boundTo('hushos/drive/request-drop', 1, 'ml-kem-1024'),
+        invalid: '',
+        other: '',
+    });
+    return { keys, keyEnvelope };
+}
+
+/*
+ * A sent file's box as whoever made the link opens it (src/drive/add-files.ts), as targets.rs has it: the suite
+ * the server says, whether what follows is as long as it is (odd) or filled with spaces to a whole step, and what
+ * the box holds, sealed to the link. `later` for what only a later version knows. Nothing is skipped.
+ */
+async function sentBox(data: Uint8Array): Promise<Verdict> {
+    if (data.length < 2) return refused;
+    const said = data.subarray(2);
+    const length = data[1]! % 2 ? said.length : Math.ceil(said.length / 256) * 256;
+    const plain = new Uint8Array(length).fill(0x20);
+    plain.set(said);
+    const { keys, keyEnvelope } = await (sentTo ??= aLink());
+    const nonce = new Uint8Array(24);
+    const bound = boundTo('hushos/drive/request-drop/body', 2);
+    const sealed = await encryptKey(plain, new Uint8Array(32).fill(7), nonce, bound);
+    const drop = { keyEnvelope, bodyEnvelope: new Uint8Array([...nonce, ...sealed]) };
+    let opened;
+    try {
+        opened = await openDrop(drop, keys, DROPS, data[0]!);
+    } catch (error) {
+        if (error instanceof UnknownSuiteError) return ok('later');
+        if (error instanceof UnopenedError) return refused;
+        throw error;
+    }
+    const { file, details } = opened;
+    invariant(file.suite === data[0] && length > 0 && length % 256 === 0, 'a box of ours');
+    const [hash, root] = file.suite === 4 ? [file.record.thumbnailHash, file.root] : [null, null];
+    invariant((hash !== null) === (file.suite === 4 && file.record.thumbnailBytes > 0), 'its hash');
+    return ok({
+        suite: file.suite,
+        key: hexOf(file.record.contentKey),
+        size: file.record.plaintextSize,
+        thumbnail: file.record.thumbnailBytes,
+        hash: hash && hexOf(hash),
+        root: root && hexOf(root),
+        details,
+    });
 }
 
 /*

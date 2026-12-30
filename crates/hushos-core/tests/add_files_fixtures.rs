@@ -60,7 +60,7 @@ fn both_languages_links_and_what_was_sent_open_here() {
         assert!(record.token == held("token") && record.from_password == held("fromPassword"), "{made_by}");
         assert_eq!(record.pin, pin, "{made_by}");
         let drops = link["drops"].as_array().unwrap();
-        assert_eq!(drops.len(), 2);
+        assert_eq!(drops.len(), 3);
         for drop in drops {
             let at = DropContext {
                 workspace_id: workspace.clone(),
@@ -72,14 +72,19 @@ fn both_languages_links_and_what_was_sent_open_here() {
                 key_envelope: bytes(drop, "keyEnvelope"),
                 body_envelope: bytes(drop, "bodyEnvelope"),
             };
-            let opened = drop_open(at, keys.clone(), sealed).unwrap();
-            assert_eq!(opened.content.key, bytes(drop, "contentKey"), "{made_by}");
-            assert_eq!(Some(opened.content.plaintext_size), drop["plaintextSize"].as_u64(), "{made_by}");
-            assert_eq!(
-                Some(opened.content.thumbnail_bytes.into()),
-                drop["thumbnailBytes"].as_u64(),
-                "{made_by}"
-            );
+            let suite = drop["contentSuite"].as_u64().unwrap() as u32;
+            let opened = drop_open(at, keys.clone(), sealed, suite).unwrap();
+            let (key, size, thumbnail) = match opened.file {
+                DropFile::Padded(content) => (content.key, content.plaintext_size, content.thumbnail_bytes),
+                DropFile::Signed { content, root } => {
+                    assert_eq!((suite, root), (4, bytes(drop, "root")), "{made_by}");
+                    assert_eq!(content.thumbnail_hash, Some(bytes(drop, "thumbnailHash")), "{made_by}");
+                    (content.key, content.plaintext_size, content.thumbnail_bytes)
+                }
+            };
+            assert_eq!(key, bytes(drop, "contentKey"), "{made_by}");
+            assert_eq!(Some(size), drop["plaintextSize"].as_u64(), "{made_by}");
+            assert_eq!(Some(thumbnail.into()), drop["thumbnailBytes"].as_u64(), "{made_by}");
             let said = |key: &str| drop["details"][key].as_str().map(str::to_string);
             let details = DropDetails {
                 name: said("name"),
@@ -96,9 +101,9 @@ fn both_languages_links_and_what_was_sent_open_here() {
     }
 }
 
-/* A record from before addresses had a pin, as each language sealed it then: for the files that wait alone. */
+/* A record from before addresses had a pin, as each language sealed it then. What was sent then is in a box nothing reads any more. */
 #[test]
-fn a_record_from_before_opens_what_waits_and_nothing_else() {
+fn a_record_from_before_gives_its_seed_and_nothing_else() {
     let links: Value = serde_json::from_str(include_str!("../fixtures/add-files-before.json")).unwrap();
     for link in links.as_array().unwrap() {
         let text = |value: &Value, key: &str| value[key].as_str().unwrap().to_string();
@@ -127,7 +132,7 @@ fn a_record_from_before_opens_what_waits_and_nothing_else() {
             body_envelope: base64url_decode(text(drop, "bodyEnvelope")).unwrap(),
         };
         let keys = add_files_keys(opened.seed.to_vec(), maker.link_id.clone()).unwrap();
-        assert_eq!(drop_open(at, keys, sealed).unwrap().details.name, Some(text(&drop["details"], "name")));
+        assert!(matches!(drop_open(at, keys, sealed, 3), Err(CoreError::Sealed(_))));
         assert!(maker_record_open(maker, held("settingsKey"), held("makerRecord")).is_err());
     }
 }

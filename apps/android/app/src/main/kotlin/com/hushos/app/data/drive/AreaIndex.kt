@@ -137,6 +137,7 @@ private class AreaReading(val report: SyncReport, val handed: Map<String, ULong>
 private fun Vault.pullArea(index: AreaIndex) {
     if (!stands(index)) throw FamilyIndexStale()
     val asked = System.nanoTime()
+    val began = ItemsSaid.now()
     // Nothing is judged by it while it changes, nor once this pull got no answer.
     val check = familyState.acceptedCheck(index.groupId)
     index.check = null
@@ -162,7 +163,7 @@ private fun Vault.pullArea(index: AreaIndex) {
         // What the next launch may draw from this copy before it asks: only what this very check vouches for, under a top folder that opened.
         if (check != null && check == familyState.acceptedCheck(index.groupId) && stands(index) && topOpen(index)) {
             // Only the next launch goes by the mark: this reading stands without it. An ended session's end is passed on.
-            try { familyMirror.confirm(index.workspaceId, read.at, letGoes) } catch (error: SQLiteException) {
+            try { if (familyMirror.confirm(index.workspaceId, read.at, letGoes)) settleSaid(index.workspaceId, read.at.cursor.toLong(), began) } catch (error: SQLiteException) {
                 android.util.Log.w("HushOSAreas", "family folder mark: ${error.javaClass.simpleName}")
             }
         }
@@ -178,6 +179,7 @@ private fun Vault.readArea(index: AreaIndex, letGoes: Long): AreaReading {
     val handed = LinkedHashMap<String, ULong>()
     // The deletions the page just handed over names. They count once the feed went on from it: a page it refused says nothing.
     var named: Set<String> = emptySet()
+    var took: (() -> Unit)? = null
     var at = familyMirror.state(index.workspaceId)
     try {
         var step = index.feed.begin()
@@ -186,19 +188,22 @@ private fun Vault.readArea(index: AreaIndex, letGoes: Long): AreaReading {
             if (step is FeedStep.Commit || step is FeedStep.Ask || (step is FeedStep.Finished && step.report.reachedHead)) {
                 index.deleted.addAll(named)
                 named = emptySet()
+                took?.invoke()
+                took = null
             }
             val answer: FeedAnswer = when (val now = step) {
                 is FeedStep.ReadState -> FeedAnswer.State(familyMirror.state(index.workspaceId).also { at = it })
                 is FeedStep.Ask -> {
-                    val body = api.changesBody(index.workspaceId, now.since.toLong(), now.limit.toInt())
+                    val answer = api.changesBody(index.workspaceId, now.since.toLong(), now.limit.toInt())
                     // Read as this app reads it before any of it is kept: a row it can't read would stand at the cursor and never come again.
-                    val page = ChangeFeed.from(JSONObject(body))
+                    val page = ChangeFeed.from(JSONObject(answer.body))
                     heardKept(index.workspaceId, page.kept, page.head, page.replaced)
                     named = page.changes.mapNotNullTo(HashSet()) { change -> change.nodeId?.takeIf { change.kind == "tombstone" } }
-                    FeedAnswer.Page(body)
+                    took = answer.took
+                    FeedAnswer.Page(answer.body)
                 }
                 // A disk that takes no page ends the session as the feed ends it, which may have reached the head already.
-                is FeedStep.Commit -> when (try { familyMirror.commit(index.workspaceId, now.batch, letGoes) } catch (_: SQLiteException) { null }) {
+                is FeedStep.Commit -> when (try { familyMirror.commit(index.workspaceId, now.batch, letGoes) } catch (_: SQLiteException) { said.unwritten(index.workspaceId); null }) {
                     FamilyMirror.Committed.COMMITTED -> { at = now.batch.next; FeedAnswer.Committed }
                     FamilyMirror.Committed.MOVED -> FeedAnswer.Moved
                     FamilyMirror.Committed.LET_GO -> throw FamilyIndexStale()

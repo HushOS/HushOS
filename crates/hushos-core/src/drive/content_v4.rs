@@ -3,18 +3,19 @@
 //! envelope holds the hash of the sealed thumbnail, so that one can be checked by itself, and the size of a chunk,
 //! which each chunk is bound to as well. 8 MiB is the only size anything here takes.
 //!
-//! [`crate::version_open`] and [`crate::chunk_decrypt`] go on refusing it: a caller that opened it as suites 1 to 3 are
-//! opened would leave out the check of the bytes.
+//! The apps read it through [`crate::version_open`], [`crate::chunk_decrypt`] and the other readers, which take the
+//! checked list from the [`Content`] (`content_reading.rs`) and refuse a file without it. Nothing seals it yet:
+//! [`crate::chunk_encrypt`] and the rest go on refusing it.
 
 use crate::drive::content_root::{hash, CheckedHashes, CHUNK_HASH_BYTES};
 use crate::drive::drive::{
-    chunk_nonce, chunk_plaintext_len, content_layout, context_id, derive_subkey, trailer_len, Content,
-    ContentLayout, VersionContext, CHUNK_BYTES, CONTENT_SUITE, THUMBNAIL_KDF_CONTEXT, THUMBNAIL_KDF_SUBKEY,
-    THUMBNAIL_MAX_BYTES,
+    chunk_nonce, chunk_plaintext_len, content_layout, context_id, derive_subkey, trailer_len,
+    version_context, Content, ContentKey, ContentLayout, VersionContext, CHUNK_BYTES, CONTENT_SUITE,
+    THUMBNAIL_KDF_CONTEXT, THUMBNAIL_KDF_SUBKEY, THUMBNAIL_MAX_BYTES,
 };
 use crate::primitives::bytes::{expect_len, Redacted, SecretBytes, KEY_BYTES, TAG_BYTES};
 use crate::primitives::envelope::{context, open, open_with_nonce, seal, seal_with_nonce};
-use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::primitives::error::{changed, input, unknown_suite, CoreError, CoreResult};
 use crate::primitives::signatures::MAX_SAFE_INTEGER;
 use crate::primitives::sizes::{VERSION_ENVELOPE_4, VERSION_RECORD_4};
 use serde_json::json;
@@ -39,6 +40,20 @@ pub struct SignedVersionRecord {
     pub thumbnail_hash: Option<Vec<u8>>,
 }
 
+impl From<SignedVersionRecord> for ContentKey {
+    fn from(record: SignedVersionRecord) -> Self {
+        let SignedVersionRecord { key, plaintext_size, thumbnail_bytes, thumbnail_hash } = record;
+        ContentKey { key, plaintext_size, thumbnail_bytes, thumbnail_hash }
+    }
+}
+
+impl From<ContentKey> for SignedVersionRecord {
+    fn from(content: ContentKey) -> Self {
+        let ContentKey { key, plaintext_size, thumbnail_bytes, thumbnail_hash } = content;
+        SignedVersionRecord { key, plaintext_size, thumbnail_bytes, thumbnail_hash }
+    }
+}
+
 impl fmt::Debug for SignedVersionRecord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SignedVersionRecord")
@@ -52,14 +67,7 @@ impl fmt::Debug for SignedVersionRecord {
 
 /* The version envelope's associated data. What a key change compares and carries is sealed under it too. */
 pub(crate) fn signed_version_context(ctx: &VersionContext) -> CoreResult<Vec<u8>> {
-    Ok(context(&[
-        json!("hushos/drive/content-key"),
-        json!(SIGNED_CONTENT_SUITE),
-        json!(context_id(&ctx.workspace_id, "workspace id")?),
-        json!(context_id(&ctx.node_id, "node id")?),
-        json!(context_id(&ctx.version_id, "version id")?),
-        json!(context_id(&ctx.object_id, "object id")?),
-    ]))
+    version_context(ctx, SIGNED_CONTENT_SUITE)
 }
 
 /// How suite 4 lays a file out: as suite 3 does.
@@ -74,6 +82,11 @@ pub fn signed_version_seal(
 ) -> CoreResult<Vec<u8>> {
     let node_key = Zeroizing::new(node_key);
     expect_len("nodeKey", &node_key, KEY_BYTES)?;
+    seal(&node_key, &signed_record_bytes(&record)?, &signed_version_context(&ctx)?)
+}
+
+/* What a version's envelope and a sent file's box (add_files.rs) hold of its bytes. */
+pub(crate) fn signed_record_bytes(record: &SignedVersionRecord) -> CoreResult<Zeroizing<Vec<u8>>> {
     expect_len("contentKey", &record.key, KEY_BYTES)?;
     signed_content_layout(record.plaintext_size, record.thumbnail_bytes)?;
     let hash = record.thumbnail_hash.as_deref();
@@ -86,7 +99,7 @@ pub fn signed_version_seal(
     body.extend_from_slice(&record.thumbnail_bytes.to_be_bytes());
     body.extend_from_slice(hash.unwrap_or(&[0; CHUNK_HASH_BYTES]));
     body.extend_from_slice(&(CHUNK_BYTES as u32).to_be_bytes());
-    seal(&node_key, &body, &signed_version_context(&ctx)?)
+    Ok(body)
 }
 
 pub fn signed_version_open(
@@ -97,10 +110,14 @@ pub fn signed_version_open(
     let node_key = Zeroizing::new(node_key);
     expect_len("nodeKey", &node_key, KEY_BYTES)?;
     expect_len("envelope", &envelope, VERSION_ENVELOPE_4)?;
-    let body = Zeroizing::new(open(&node_key, &envelope, &signed_version_context(&ctx)?)?);
+    read_signed_record(&Zeroizing::new(open(&node_key, &envelope, &signed_version_context(&ctx)?)?))
+}
+
+pub(crate) fn read_signed_record(body: &[u8]) -> CoreResult<SignedVersionRecord> {
+    expect_len("record", body, VERSION_RECORD_4)?;
     let four = |at: usize| u32::from_be_bytes(body[at..at + 4].try_into().expect("4 bytes"));
     if u64::from(four(CHUNK_AT)) != CHUNK_BYTES {
-        return Err(input("This file was stored in a way this app does not support."));
+        return Err(unknown_suite());
     }
     let plaintext_size = u64::from_be_bytes(body[KEY_BYTES..THUMBNAIL_AT].try_into().expect("8 bytes"));
     let thumbnail_bytes = four(THUMBNAIL_AT);
@@ -122,12 +139,12 @@ pub fn signed_version_open(
 /* The layout of a file in suite 4; any other suite's is refused here, as suite 4 is by theirs. */
 fn layout_of(content: &Content) -> CoreResult<ContentLayout> {
     if content.suite != SIGNED_CONTENT_SUITE {
-        return Err(input(format!("Unsupported content suite {}.", content.suite)));
+        return Err(input("This file isn't in content suite 4."));
     }
     signed_content_layout(content.plaintext_size, content.thumbnail_bytes)
 }
 
-fn chunk_context(content: &Content, index: u64, chunk_count: u64) -> CoreResult<Vec<u8>> {
+pub(crate) fn signed_chunk_context(content: &Content, index: u64, chunk_count: u64) -> CoreResult<Vec<u8>> {
     Ok(context(&[
         json!("hushos/drive/content"),
         json!(SIGNED_CONTENT_SUITE),
@@ -153,7 +170,12 @@ pub fn signed_chunk_encrypt(content: Content, index: u64, plaintext: Vec<u8>) ->
     }
     plaintext.resize(chunk_plaintext_len(layout.content_length, index) as usize, 0);
     let nonce = chunk_nonce(&content, index)?;
-    seal_with_nonce(&content.key, &nonce, &plaintext, &chunk_context(&content, index, layout.chunk_count)?)
+    seal_with_nonce(
+        &content.key,
+        &nonce,
+        &plaintext,
+        &signed_chunk_context(&content, index, layout.chunk_count)?,
+    )
 }
 
 /// One chunk opened: the file's bytes in it, padding dropped. A part that isn't in the checked list, whoever sealed it,
@@ -164,21 +186,26 @@ pub fn signed_chunk_decrypt(
     index: u64,
     ciphertext: Vec<u8>,
 ) -> CoreResult<Vec<u8>> {
-    let damaged = || CoreError::Sealed("This file could not be decrypted. It may be damaged.".into());
-    let layout = layout_of(&content)?;
-    if index >= layout.chunk_count {
+    if index >= layout_of(&content)?.chunk_count {
         return Err(input("chunk index is past the end"));
     }
     if !hashes.holds(index, &ciphertext) {
-        return Err(damaged());
+        return Err(changed());
     }
+    unlisted_chunk_open(&content, index, &ciphertext)
+}
+
+/* The same without the list: whether a record's key opens the chunk. Of what the file is worth it says nothing. */
+pub(crate) fn unlisted_chunk_open(content: &Content, index: u64, ciphertext: &[u8]) -> CoreResult<Vec<u8>> {
+    let damaged = || CoreError::Sealed("This file could not be decrypted. It may be damaged.".into());
+    let layout = layout_of(content)?;
     let length = chunk_plaintext_len(layout.content_length, index) as usize + TAG_BYTES;
     let last = index + 1 == layout.chunk_count;
     if ciphertext.len() < length || (!last && ciphertext.len() != length) {
         return Err(damaged());
     }
-    let nonce = chunk_nonce(&content, index)?;
-    let aad = chunk_context(&content, index, layout.chunk_count)?;
+    let nonce = chunk_nonce(content, index)?;
+    let aad = signed_chunk_context(content, index, layout.chunk_count)?;
     let mut plaintext =
         open_with_nonce(&content.key, &nonce, &ciphertext[..length], &aad).map_err(|_| damaged())?;
     plaintext.truncate(chunk_plaintext_len(content.plaintext_size, index) as usize);
@@ -223,7 +250,7 @@ pub fn signed_thumbnail_encrypt(content: Content, thumbnail: Vec<u8>) -> CoreRes
 }
 
 /// The thumbnail at the end of `fetched`, held to `thumbnail_hash` (the one in the version's envelope) before it is
-/// opened: whoever has the file's key could seal another.
+/// opened: whoever has the file's key could seal another. Fewer bytes than it has aren't it either.
 pub fn signed_thumbnail_decrypt(
     content: Content,
     thumbnail_hash: Vec<u8>,
@@ -231,12 +258,12 @@ pub fn signed_thumbnail_decrypt(
 ) -> CoreResult<Vec<u8>> {
     let damaged = || CoreError::Sealed("This thumbnail could not be decrypted. It may be damaged.".into());
     let trailer = trailer_len(content.thumbnail_bytes)? as usize;
-    if trailer == 0 || fetched.len() < trailer {
+    if trailer == 0 {
         return Err(damaged());
     }
-    let sealed = &fetched[fetched.len() - trailer..];
+    let sealed = fetched.len().checked_sub(trailer).map(|at| &fetched[at..]).ok_or_else(changed)?;
     if hash(sealed)[..] != thumbnail_hash[..] {
-        return Err(damaged());
+        return Err(changed());
     }
     let seal = thumbnail_seal(&content)?;
     open_with_nonce(seal.key.as_slice(), &seal.nonce, sealed, &seal.aad).map_err(|_| damaged())
@@ -246,7 +273,7 @@ pub fn signed_thumbnail_decrypt(
 mod tests {
     use super::*;
     use crate::drive::content_root::{content_root, CheckedHashes, StoredObject};
-    use crate::{chunk_decrypt, chunk_length, version_open};
+    use crate::{chunk_decrypt, chunk_length, version_open, version_rekey, version_reseal, ContentKey};
 
     const WORKSPACE: &str = "11111111-1111-4111-8111-111111111111";
     const OBJECT: &str = "44444444-4444-4444-8444-444444444444";
@@ -269,6 +296,8 @@ mod tests {
             nonce: vec![3; 16],
             plaintext_size,
             thumbnail_bytes,
+            thumbnail_hash: None,
+            hashes: None,
         }
     }
     /* The parts of a file as they are stored, and the thumbnail's hash. */
@@ -292,7 +321,7 @@ mod tests {
     #[test]
     fn a_chunk_is_bound_to_exactly_what_the_note_names() {
         let expected = format!(r#"["hushos/drive/content",4,"{WORKSPACE}","{OBJECT}",1,2,8388609,8388608]"#);
-        assert_eq!(chunk_context(&content(CHUNK_BYTES + 1, 0), 1, 2).unwrap(), expected.as_bytes());
+        assert_eq!(signed_chunk_context(&content(CHUNK_BYTES + 1, 0), 1, 2).unwrap(), expected.as_bytes());
     }
 
     #[test]
@@ -380,7 +409,8 @@ mod tests {
         let other = signed_thumbnail_encrypt(content.clone(), vec![8; 500]).unwrap();
         assert!(signed_thumbnail_decrypt(content.clone(), hash.unwrap(), other.sealed.clone()).is_err());
         assert!(signed_thumbnail_decrypt(content.clone(), other.hash.clone(), other.sealed).is_ok());
-        assert!(signed_thumbnail_decrypt(content.clone(), other.hash, vec![0; 100]).is_err());
+        let short = signed_thumbnail_decrypt(content.clone(), other.hash, vec![0; 100]);
+        assert!(matches!(short, Err(CoreError::Changed(_))));
         for length in [0, 499, 501] {
             assert!(signed_thumbnail_encrypt(content.clone(), vec![9; length]).is_err());
         }
@@ -411,8 +441,22 @@ mod tests {
         ] {
             assert!(signed_version_open(elsewhere, vec![1; 32], envelope.clone()).is_err());
         }
-        for suite in [2, 3, 4] {
-            assert!(version_open(place(), suite, vec![1; 32], envelope.clone(), None).is_err());
+        // What the apps open, what a key change carries, and what a move seals again.
+        let same = |opened: ContentKey| {
+            assert_eq!((&opened.key, opened.plaintext_size), (&record.key, record.plaintext_size));
+            assert_eq!((opened.thumbnail_bytes, &opened.thumbnail_hash), (500, &record.thumbnail_hash));
+            opened
+        };
+        let opened = same(version_open(place(), 4, vec![1; 32], envelope.clone(), None).unwrap());
+        for again in [
+            version_rekey(place(), 4, vec![1; 32], vec![9; 32], envelope.clone()).unwrap(),
+            version_reseal(place(), 4, vec![9; 32], opened).unwrap(),
+        ] {
+            assert_eq!(again.len(), 120);
+            same(version_open(place(), 4, vec![9; 32], again, None).unwrap());
+        }
+        for suite in [1, 2, 3, 5] {
+            assert!(version_open(place(), suite, vec![1; 32], envelope.clone(), Some(1)).is_err());
         }
         for wrong in [
             SignedVersionRecord { thumbnail_hash: None, ..record.clone() },

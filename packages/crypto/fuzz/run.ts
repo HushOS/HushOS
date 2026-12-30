@@ -122,6 +122,8 @@ const MAX_LEN: Record<RunTarget, number> = {
     add_links_document: 1024,
     // Every field at its longest is 832.
     drop_details: 1024,
+    // The longest box is 4,352: room for a step too many.
+    sent_box: 4864,
     // A head of four bytes and sixteen changes.
     chunk: 64,
     // The same with what the items hold beside them.
@@ -135,6 +137,10 @@ const MAX_LEN: Record<RunTarget, number> = {
     link_writer: 8192,
     // One lattice key and one lattice signature.
     signed_v2: 16384,
+    // A record of 80 bytes, or a head of four and sixteen changes.
+    stored_v4: 96,
+    // A file's pieces and a few questions.
+    stored_pieces: 4096,
     // A zip with a few entries; the fixtures larger than this are cut, which is itself a test.
     archive: 65536,
     // A tar's headers are 512 bytes and its records 10 KiB: a few entries, or a tar.gz of a few.

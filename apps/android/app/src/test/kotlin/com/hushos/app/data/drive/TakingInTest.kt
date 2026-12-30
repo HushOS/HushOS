@@ -129,13 +129,13 @@ class TakingInTest {
 
     @Test
     fun aDamagedFileStaysOutAndOneThatCouldntBeReadWaitsUnsaid() = runBlocking {
-        val drive = Drive(file("cut"), file("shut", WaitingFile.Opened.Damaged), file("key", WaitingFile.Opened.Link), file("later"), file("b", said(null)))
+        val drive = Drive(file("cut"), file("shut", WaitingFile.Opened.Damaged), file("key", WaitingFile.Opened.Link), file("new", WaitingFile.Opened.Later), file("later"), file("b", said(null)))
         val taking = TakingIn()
         drive.damaged = setOf("cut")
         drive.unread = setOf("later")
         taking.round(drive)
         assertEquals(listOf(listOf(TakingIn.NAMELESS)), drive.sent.map { it.names })
-        assertEquals(mapOf("cut" to Why.Damaged, "shut" to Why.Damaged, "key" to Why.Unopened), why(taking))
+        assertEquals(mapOf("cut" to Why.Damaged, "shut" to Why.Damaged, "key" to Why.Unopened, "new" to Why.Later), why(taking))
         drive.unread = emptySet()
         taking.round(drive)
         assertEquals(listOf("later.pdf"), drive.sent.last().names)

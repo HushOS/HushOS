@@ -529,12 +529,17 @@ export async function pooledFamilyOf(tx: Conn, userId: string, at = new Date()) 
 
 /*
  * Each active member's own files (their personal workspace's stored bytes: My files with its
- * Trash and older versions), and the family folders' total, for the family's managers (3.9).
+ * Trash, and older versions unless `live`), and the family folders' total, for the family's managers (3.9).
  * Exact here; billing rounds them before anything leaves the server.
  */
-export async function memberUsage(tx: Conn, groupId: string) {
+export async function memberUsage(tx: Conn, groupId: string, look: Look = {}) {
+    const own = storedIn(sql`${workspaceStorage}`, look).used;
+    const shared = storedIn(sql`s`, look).used;
     const members = await tx
-        .select({ userId: groupMemberships.userId, usedBytes: workspaceStorage.usedBytes })
+        .select({
+            userId: groupMemberships.userId,
+            usedBytes: sql`${own}`.mapWith(workspaceStorage.usedBytes),
+        })
         .from(groupMemberships)
         .innerJoin(personalWorkspaces, eq(personalWorkspaces.userId, groupMemberships.userId))
         .innerJoin(
@@ -549,7 +554,7 @@ export async function memberUsage(tx: Conn, groupId: string) {
             ),
         );
     const folders = await tx.execute<{ used: string }>(sql`
-        select coalesce(sum(s.used_bytes), 0)::text as used
+        select coalesce(sum(${shared}), 0)::text as used
         from ${workspaceStorage} s
         join ${workspaces} w on w.id = s.workspace_id
         where w.group_id = ${groupId}

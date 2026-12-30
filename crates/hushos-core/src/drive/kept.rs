@@ -13,14 +13,14 @@
 
 use crate::drive::drive::{
     metadata_read, metadata_words_open, node_open_checked, node_wrap_checked, previous_root_key_open,
-    version_open, version_rekey_with, ContentKey, MetadataContext, MetadataRead, NodeKeyContext,
-    NodeMetadata, VersionContext,
+    version_envelope_len, version_open, version_rekey_with, ContentKey, MetadataContext, MetadataRead,
+    NodeKeyContext, NodeMetadata, VersionContext,
 };
 use crate::drive::links::{link_secret_open, LinkContext, LinkSecret};
 use crate::drive::ring::HeldKey;
 use crate::primitives::bytes::{decode, expect_len, SecretBytes, KEY_BYTES};
 use crate::primitives::canonical::uuid;
-use crate::primitives::error::{input, CoreResult};
+use crate::primitives::error::{input, CoreError, CoreResult};
 use crate::primitives::sizes::KEY_ENVELOPE;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -1153,6 +1153,8 @@ impl KeptKeys {
         envelope: Vec<u8>,
         row_size: Option<u64>,
     ) -> CoreResult<ContentKey> {
+        // Before any key is looked for: that this release doesn't know the suite is so whether there is one or not.
+        version_envelope_len(suite)?;
         self.with_each(&ctx.node_id, key_epoch, |key| {
             version_open(ctx.clone(), suite, key, envelope.clone(), row_size)
         })
@@ -1170,6 +1172,8 @@ impl KeptKeys {
         envelope: Vec<u8>,
     ) -> CoreResult<Vec<u8>> {
         let new_key = Zeroizing::new(new_key);
+        // Of a suite only a later release knows, no key can be said not to open it.
+        version_envelope_len(suite)?;
         self.had(&ctx.node_id, key_epoch)
             .find_map(|key| version_rekey_with(&ctx, suite, key, &new_key, &envelope).ok())
             .ok_or_else(|| input(NOTHING_OPENS))
@@ -1190,16 +1194,25 @@ impl KeptKeys {
         key_epoch: u64,
         open: impl Fn(Vec<u8>) -> CoreResult<T>,
     ) -> CoreResult<T> {
-        self.had(node_id, key_epoch)
-            .find_map(|key| open(key.to_vec()).ok())
-            .ok_or_else(|| input(NOTHING_OPENS))
+        let mut refusal = input(NOTHING_OPENS);
+        for key in self.had(node_id, key_epoch) {
+            match open(key.to_vec()) {
+                Ok(opened) => return Ok(opened),
+                // Not that it doesn't open: that this release can't say.
+                Err(unknown @ CoreError::UnknownSuite(_)) => refusal = unknown,
+                Err(_) => {}
+            }
+        }
+        Err(refusal)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drive::drive::{version_context, version_reseal};
     use crate::primitives::bytes::{encode, random};
+    use crate::primitives::envelope::{open, seal};
     use crate::{metadata_seal, version_seal, CoreError};
 
     const WORKSPACE: &str = "11111111-1111-4111-8111-111111111111";
@@ -1302,7 +1315,10 @@ mod tests {
                 kept.open_version(version.clone(), 1, 3, envelope.clone(), None).unwrap().key,
                 content
             );
-            assert!(kept.open_version(version.clone(), 2, 3, envelope.clone(), None).is_err());
+            // With no key at that epoch, and by a suite nobody knows yet for what it is.
+            let refused = |suite| kept.open_version(version.clone(), 2, suite, envelope.clone(), None);
+            assert!(matches!(refused(3), Err(CoreError::Input(_))));
+            assert!(matches!(refused(5), Err(CoreError::UnknownSuite(_))));
             let fresh = random(32);
             let sealed = kept.rekey_version(version.clone(), 1, 3, fresh.clone(), envelope.clone()).unwrap();
             assert_eq!(version_open(version.clone(), 3, fresh.clone(), sealed, None).unwrap().key, content);
@@ -1316,6 +1332,34 @@ mod tests {
             };
             let envelope = node_wrap_checked(&child, under, &content).unwrap();
             assert_eq!(kept.open_node(child, envelope).unwrap(), content);
+        }
+    }
+
+    /* The key opens it, and it names chunks of a size only a later app knows: not a damaged file, and it says so. */
+    #[test]
+    fn a_later_app_s_record_under_a_kept_key_is_not_called_damaged() {
+        let Swapped { kept, right, swapped, .. } = swapped();
+        let version = VersionContext {
+            workspace_id: WORKSPACE.into(),
+            node_id: id(1),
+            version_id: id(8),
+            object_id: id(9),
+        };
+        let context = version_context(&version, 4).unwrap();
+        for under in [right, swapped] {
+            let content = ContentKey {
+                key: random(32).into(),
+                plaintext_size: 5,
+                thumbnail_bytes: 0,
+                thumbnail_hash: None,
+            };
+            let sealed = version_reseal(version.clone(), 4, under.clone(), content).unwrap();
+            let mut record = open(&under, &sealed, &context).unwrap();
+            // The chunk size stands last.
+            *record.last_mut().unwrap() ^= 1;
+            let later = seal(&under, &record, &context).unwrap();
+            let refused = kept.open_version(version.clone(), 1, 4, later, None);
+            assert!(matches!(refused, Err(CoreError::UnknownSuite(_))));
         }
     }
 

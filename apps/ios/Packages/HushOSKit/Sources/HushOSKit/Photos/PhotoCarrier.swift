@@ -29,7 +29,10 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
         var missing: [Int] { urls.keys.filter { etags[$0] == nil }.sorted() }
     }
 
-    /* New addresses for the parts of an upload, of the session they were sealed in (`tag`). UploadOver: the server has it no longer. */
+    /*
+     * New addresses for these parts of an upload, or for the first of them and as many as the server names at once, of the session
+     * they were sealed in (`tag`). One question; UploadOver: the server has it no longer.
+     */
     public typealias Addresses = @Sendable (_ uploadId: String, _ space: String, _ parts: [Int], _ tag: String) async throws -> [Int: String]
 
     /* What iOS wants to hear once the app is through with all it had to say. Kept before the session is made, which may say all of it at once. */
@@ -83,23 +86,9 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     private static let appWake = Wake()
     public static let shared = PhotoCarrier { id, space, parts, tag in
         guard let session = SharedKeychain.sessionInUse, session.tag == tag else { throw SessionOver() }
-        let api = DriveAPI(session: session)
-        return try await runs(parts, stands: { SharedKeychain.sessionInUse?.tag == tag }) { from in
-            // That the upload is over only the server can say, and in so many words.
-            do { return try await api.partUrls(uploadId: id, workspaceId: space, from: from, count: 64, certain: true).parts.reduce(into: [:]) { $0[$1.partNumber] = $1.url } }
-            catch DriveAPIError.notFound { throw UploadOver() }
-        }
-    }
-    /* The server names them in runs, and each is a question of its own: the session may have moved since the one before. */
-    static func runs(_ parts: [Int], stands: () -> Bool, _ ask: (_ from: Int) async throws -> [Int: String]) async throws -> [Int: String] {
-        var fresh: [Int: String] = [:]
-        while let from = parts.first(where: { fresh[$0] == nil }) {
-            guard stands() else { throw SessionOver() }
-            let more = try await ask(from)
-            guard more[from] != nil else { throw URLError(.badServerResponse) }
-            fresh.merge(more) { $1 }
-        }
-        return fresh
+        // That the upload is over only the server can say, and in so many words.
+        do { return try await DriveAPI(session: session).partUrls(uploadId: id, workspaceId: space, from: parts[0], count: 64, certain: true).parts.reduce(into: [:]) { $0[$1.partNumber] = $1.url } }
+        catch DriveAPIError.notFound { throw UploadOver() }
     }
 
     private convenience init(addresses: @escaping Addresses) {
@@ -385,15 +374,28 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
         if moved { await stopOthers() }
     }
 
+    /*
+     * Each question is one of its own: since the one before, the upload may have been let go of, the session have moved, or this
+     * version be served no more.
+     */
+    private func fresh(_ id: String, _ its: Row, _ parts: [Int]) async throws -> [Int: String] {
+        var fresh: [Int: String] = [:]
+        while case let left = parts.filter({ fresh[$0] == nil }), let first = left.first {
+            guard lock.withLock({ rows[id]?.turn == its.turn }), signedIn() == its.session else { throw SessionOver() }
+            if outdated() { throw UpdateOwed() }
+            let more = try await addresses(id, its.space, left, its.session)
+            guard more[first] != nil else { throw URLError(.badServerResponse) }
+            fresh.merge(more) { $1 }
+        }
+        return fresh
+    }
+
     private func renew(_ id: String, _ its: Row, _ parts: [Int]) async {
         // Let go of, or given anew, while the ones before it were asked about: the question alone would hold its room at the server.
         guard lock.withLock({ if rows[id]?.turn == its.turn { return true } else { asking.remove(its.turn); return false } }) else { return }
         var fresh: [Int: String]?, gone = false
         // Without an answer they wait: for the next time the app is awake, and asks what became of them.
-        do {
-            if outdated() { throw UpdateOwed() }
-            fresh = try await addresses(id, its.space, parts, its.session)
-        } catch is UploadOver { gone = true } catch {}
+        do { fresh = try await self.fresh(id, its, parts) } catch is UploadOver { gone = true } catch {}
         let mine = lock.withLock {
             // Let go of meanwhile, or given anew: the answer isn't about those parts.
             guard rows[id]?.turn == its.turn else { return false }

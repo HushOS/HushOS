@@ -4596,15 +4596,17 @@ describe('group verdicts', () => {
             signerKeyVersion: 1,
             signature: encode(list.signature),
         };
-        const versionsWith = async (key: typeof pastKey) =>
+        const pageWith = async (...versions: (typeof line & { pastKey: typeof pastKey })[]) =>
             (
                 await alice.call('groupVerify', {
                     groupId,
                     workspaceId: ws,
                     writers: [bobWriter],
-                    nodes: [{ ...served, versions: [{ ...line, pastKey: key }] }],
+                    nodes: [{ ...served, versions }],
                 })
-            ).nodes[0]!.versions[0]!;
+            ).nodes[0]!.versions;
+        const versionsWith = async (key: typeof pastKey) =>
+            (await pageWith({ ...line, pastKey: key }))[0]!;
         expect(await versionsWith(pastKey)).toMatchObject({
             integrity: 'former-member',
             listed: 'listed',
@@ -4613,6 +4615,13 @@ describe('group verdicts', () => {
             integrity: 'former-member',
             listed: 'unlisted',
         });
+        // One in a suite nobody knows yet can't be told, and the next is read as ever.
+        expect(
+            await pageWith({ ...line, id: GRAND, contentSuite: 9, pastKey }, { ...line, pastKey }),
+        ).toMatchObject([
+            { id: GRAND, integrity: 'unchecked', listed: 'unchecked' },
+            { id: LATER, integrity: 'former-member', listed: 'listed' },
+        ]);
         // A current envelope the node's key does not open (the server's own doing, for all a
         // reader knows): couldn't confirm, never Bob's verdict and never Alice's fault.
         const swapped = await alice.call('groupVerify', {
@@ -7701,7 +7710,7 @@ describe('a link that lets people add files, on a family folder', () => {
         const [contentKey, contentNonce] = [generateKey(), generateContentNonce()];
         const said = { name: 'beach.jpg', mime: null, modified: null, from: 'Erik' };
         const drop = await sealDrop(
-            { contentKey, plaintextSize: 5, thumbnailBytes: 0 },
+            { suite: 3, record: { contentKey, plaintextSize: 5, thumbnailBytes: 0 } },
             said,
             keys,
             { ...ctx, dropId: DROP, objectId: OBJECT },

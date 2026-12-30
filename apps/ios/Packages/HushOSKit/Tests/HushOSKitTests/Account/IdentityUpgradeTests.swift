@@ -84,6 +84,14 @@ extension OnFakeDrive {
             }
         }
 
+        /* A pass of photo backup is the first to need the account's keys, and is stopped as it does. Fails if whoever waits for the same read gets none: a share would end with "couldn't be opened". */
+        @Test func thePassThatNeedsThemFirstIsNotTheOnlyOne() async throws {
+            defer { done() }
+            let vault = await vault(IdentityServer(stored: v2)), turn = BackupTurn()
+            turn.stops()
+            #expect(try await BackupTurn.$current.withValue(turn) { try await vault.identityKeys() }.keyVersion == v2.keyVersion)
+        }
+
         @Test func aDeviceThatLosesTheRaceOpensTheWinnersIdentity() async throws {
             defer { done() }
             let old = versionOne(v2)

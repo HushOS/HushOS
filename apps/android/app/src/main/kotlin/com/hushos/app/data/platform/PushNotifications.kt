@@ -10,6 +10,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.hushos.app.data.PushTokens
 import com.hushos.app.data.account.ApprovalPushes
+import com.hushos.app.data.families.TakeoverPushes
+import com.hushos.app.data.families.TakeoverTime
 import com.hushos.app.data.account.AuthUnreachable
 import com.hushos.app.data.drive.CLIENT_HEADER
 import com.hushos.app.data.drive.NotAuthenticated
@@ -128,8 +130,7 @@ internal fun pushRequest(session: Shared.Session, path: String, method: String =
             connection.outputStream.use { it.write(body.toString().toByteArray()) }
         }
         status = connection.responseCode
-        val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-        text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        text = com.hushos.app.data.drive.StandingNoes.of(session).answer(status, com.hushos.app.data.drive.Asked(path, method)) { (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" }
     } catch (error: java.io.IOException) {
         throw AuthUnreachable()
     } finally {
@@ -414,8 +415,8 @@ object PushNotifications {
      * the fallback whenever anything doesn't hold (a tag that isn't this registration's, another account signed in, a
      * fetch that fails, an event gone). An event read is marked seen. Blocking: PushService runs it under its deadline.
      */
-    fun notice(context: Context, data: Map<String, String>): Pair<PushNotice, PushOpening> {
-        val fallback = pushNoticeFallback().let { it to PushOpening.of(it, null) }
+    fun notice(context: Context, data: Map<String, String>): PushShown {
+        val fallback = PushShown.fallback
         val id = data["id"] ?: return fallback
         val tag = data["tag"] ?: return fallback
         val session = Shared.session(context) ?: return fallback
@@ -428,19 +429,37 @@ object PushNotifications {
             markSeen(context, listOf(id))
             // Another device is asking this one to confirm it's you: an app that is open reads its requests now (ApprovalPushes).
             if (event.kind == PushEventKind.APPROVAL_REQUEST) ApprovalPushes.arrived()
-            pushNotice(event, sender(context, event, session)).let { it to PushOpening.of(it, event) }
+            words(context, event, session)
         }.getOrElse { fallback }
+    }
+
+    /*
+     * The core's words for an event. A stand-in's need their family as the server has it now (a push can come a day late): read
+     * over the session the event was read over, never with keys, since the phone may be locked. With App lock on nobody is
+     * named. Without an answer the words are the fallback, by the core. Blocking.
+     */
+    private fun words(context: Context, event: PushEvent, session: Shared.Session): PushShown {
+        val over = PushShown.Over(session, com.hushos.app.data.account.AppLock.isOn(context))
+        fun shown(notice: PushNotice) = PushShown(notice, PushOpening.of(notice, event), over)
+        if (!com.hushos.core.pushNeedsFamily(event.kind)) return shown(pushNotice(event, sender(context, event, session)))
+        val groupId = event.groupId?.lowercase()?.takeIf(com.hushos.app.data.families.FamilyRecords::valid)
+        val family = groupId?.let { id ->
+            TakeoverPushes.arrived(id)
+            runCatching { pushRequest(session, "/api/groups/$id", timeout = 6_000).takeIf { it.status == 200 }?.let { com.hushos.core.pushFamilyRead(it.text, id) } }.getOrNull()
+        }
+        val from = family?.takeover?.let { TakeoverTime.moment(it.readyAt) }
+        return shown(com.hushos.core.pushTakeoverNotice(event, session.userId.lowercase(), family, from, !over.locked))
     }
 
     /*
      * When the app opens or comes back, signed in: what the server holds for this device that no push showed
      * (`GET /api/notifications`, which also answers the device's open ping, so later events are not held back as
      * coalesced). Only while this phone has notifications on for the account. Unseen events come back in the core's
-     * words, at most the last ten; every one listed is marked seen. Blocking.
+     * words, at most the last ten, each to `post` before the next is read; every one listed is marked seen. Blocking.
      */
-    fun catchUp(context: Context): List<Triple<String, PushNotice, PushOpening>> {
-        val session = Shared.session(context) ?: return emptyList()
-        if (registration(context)?.belongsTo(session) != true) return emptyList()
+    fun catchUp(context: Context, post: (String, PushShown) -> Unit) {
+        val session = Shared.session(context) ?: return
+        if (registration(context)?.belongsTo(session) != true) return
         val events = mutableListOf<PushEvent>()
         for (page in 0 until 5) {
             val reply = runCatching { pushRequest(session, "/api/notifications") }.getOrNull()?.takeIf { it.status == 200 } ?: break
@@ -451,7 +470,7 @@ object PushNotifications {
         val seen = seen(context).toSet()
         val unseen = events.filterNot { it.id in seen }.distinctBy { it.id }
         markSeen(context, events.map { it.id })
-        return unseen.takeLast(10).map { event -> pushNotice(event, sender(context, event, session)).let { Triple(event.id, it, PushOpening.of(it, event)) } }
+        for (event in unseen.takeLast(10)) post(event.id, words(context, event, session))
     }
 
     /*
@@ -470,6 +489,31 @@ object PushNotifications {
                 // Turned on while they were read.
                 ?.takeUnless { com.hushos.app.data.account.AppLock.isOn(context) }
         }.getOrNull()
+    }
+}
+
+/*
+ * A notice and what a tap on it opens, with what its words were read `over` (none for the fallback): they may name people of
+ * the account signed in then, and the reading takes a while.
+ */
+data class PushShown(val notice: PushNotice, val opening: PushOpening, val over: Over?) {
+    data class Over(val session: Shared.Session, val locked: Boolean)
+
+    /* As it may be shown now: null once that session or its notifications are gone, the fallback where App lock was switched meanwhile. */
+    fun now(context: Context): PushShown? =
+        if (over == null) this else now(Shared.session(context), PushNotifications.registration(context), com.hushos.app.data.account.AppLock.isOn(context))
+
+    /* The same session with no wipe in between; its address may have been learnt meanwhile. */
+    internal fun now(session: Shared.Session?, registration: PushRegistration?, locked: Boolean): PushShown? = when {
+        over == null -> this
+        !com.hushos.app.data.account.Auth.stillSignedIn(session, over.session) || session?.generation != over.session.generation -> null
+        registration?.belongsTo(over.session) != true -> null
+        locked != over.locked -> fallback
+        else -> this
+    }
+
+    companion object {
+        val fallback: PushShown get() = pushNoticeFallback().let { PushShown(it, PushOpening.of(it, null), null) }
     }
 }
 
@@ -513,10 +557,14 @@ object PushNotices {
     }
 
     /*
-     * `event`: the event a notice is about, so a catch-up that finds it again replaces it rather than adding one. `opening`:
-     * what its tap opens (by default where the notice says, with nothing more).
+     * `event`: the event a notice is about, so a catch-up that finds it again replaces it rather than adding one. One that says
+     * what it is about (PushNotice.about) takes the place of the one before about the same thing instead. A `pushed` one is
+     * always seen, as the fallback if need be; one found by asking is nobody's once its account is gone. Under the lock a
+     * sign-out clears them under, so none that names anybody is posted after it.
      */
-    fun post(context: Context, notice: PushNotice, event: String? = null, opening: PushOpening = PushOpening.of(notice, null)) {
+    @Synchronized
+    fun post(context: Context, found: PushShown, event: String?, pushed: Boolean) {
+        val (notice, opening) = found.now(context) ?: if (pushed) PushShown.fallback else return
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
@@ -528,7 +576,8 @@ object PushNotices {
             PushChannel.FAMILIES -> FAMILIES
             PushChannel.OTHER -> OTHER
         }
-        val id = event?.hashCode() ?: (System.nanoTime() % Int.MAX_VALUE).toInt()
+        val about = notice.about
+        val id = about?.hashCode() ?: event?.hashCode() ?: (System.nanoTime() % Int.MAX_VALUE).toInt()
         val tap = PendingIntent.getActivity(
             context, id,
             opening.into(Intent(context, com.hushos.app.MainActivity::class.java)).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -553,14 +602,15 @@ object PushNotices {
                 .setLocalOnly(true)
                 .build())
             .setLocalOnly(true)
-        runCatching { manager.notify(id, builder.build()) }
+        runCatching { manager.notify(about, id, builder.build()) }
     }
 
     /* Sign-out and every wipe: notices that may name a contact go with the account. */
+    @Synchronized
     fun clear(context: Context) {
         runCatching {
             val system = context.getSystemService(NotificationManager::class.java)
-            system.activeNotifications.filter { it.notification.channelId in CHANNELS }.forEach { system.cancel(it.id) }
+            system.activeNotifications.filter { it.notification.channelId in CHANNELS }.forEach { system.cancel(it.tag, it.id) }
         }
     }
 }
@@ -576,25 +626,30 @@ sealed interface PushOpening {
     data class Plain(val open: String) : PushOpening
     /* The family's page, Let them in open for `waiting` (null: whoever has waited longest). */
     data class LetIn(val groupId: String, val waiting: String?) : PushOpening
+    /* The family's page, for news of its stand-in. */
+    data class Family(val groupId: String) : PushOpening
     data class Folder(val id: String) : PushOpening
 
     /* As the intent carries it: the action `OPEN:<open>`, and for Let them in the family (`group`) and who waits (`waiting`). */
     fun into(intent: Intent): Intent = when (this) {
         is Plain -> intent.setAction("${PushNotices.OPEN}:$open")
         is LetIn -> intent.setAction("${PushNotices.OPEN}:families").putExtra(GROUP, groupId).apply { waiting?.let { putExtra(WAITING, it) } }
+        is Family -> intent.setAction("${PushNotices.OPEN}:family").putExtra(GROUP, groupId)
         is Folder -> intent.setAction("${PushNotices.OPEN}:folder").putExtra(FOLDER, id)
     }
 
-    /* The screen's request for it (DriveViewModel.openRequest): `letin:<group>:<waiting or nothing>` for Let them in, `node:<id>` for a folder. */
+    /* The screen's request for it (DriveViewModel.openRequest): `letin:<group>:<waiting or nothing>` for Let them in, `node:<id>` for a folder, `familypage:<group>`. */
     val request: String? get() = when (this) {
         is Plain -> open.takeIf { it in PLAIN && it != "app" }
         is LetIn -> "letin:$groupId:${waiting.orEmpty()}"
+        is Family -> "$PAGE$groupId"
         is Folder -> "node:$id"
     }
 
     companion object {
         private const val GROUP = "com.hushos.app.push.GROUP"
         private const val WAITING = "com.hushos.app.push.WAITING"
+        private const val PAGE = "familypage:"
         private const val FOLDER = "com.hushos.app.push.FOLDER"
         private val PLAIN = setOf("devices", "account", "shared:false", "families", "app")
 
@@ -605,6 +660,7 @@ sealed interface PushOpening {
             PushOpen.SHARED -> Plain("shared:false")
             PushOpen.APP -> Plain("app")
             PushOpen.FOLDER -> event?.nodeId?.lowercase()?.takeIf(::isId)?.let(::Folder) ?: Plain("app")
+            PushOpen.FAMILY -> event?.groupId?.lowercase()?.takeIf(::isId)?.let(::Family) ?: Plain("families")
             PushOpen.FAMILIES -> event?.takeIf { it.kind == PushEventKind.FAMILY_WAITING }?.groupId?.lowercase()?.takeIf(::isId)
                 ?.let { LetIn(it, event.waitingUserId?.lowercase()?.takeIf(::isId)) } ?: Plain("families")
         }
@@ -618,9 +674,13 @@ sealed interface PushOpening {
             if (open == "families") intent.getStringExtra(GROUP)?.takeIf(::isId)?.let { group ->
                 return LetIn(group, intent.getStringExtra(WAITING)?.takeIf(::isId))
             }
+            if (open == "family") return intent.getStringExtra(GROUP)?.takeIf(::isId)?.let(::Family) ?: Plain("families")
             if (open == "folder") intent.getStringExtra(FOLDER)?.takeIf(::isId)?.let { return Folder(it) }
             return Plain(open.takeIf { it in PLAIN } ?: "app")
         }
+
+        /* The family of the screen's `familypage:` request; null for anything else. */
+        fun pageOf(request: String): String? = request.takeIf { it.startsWith(PAGE) }?.removePrefix(PAGE)?.takeIf(::isId)
 
         /* The screen's `letin:` request read back (SettingsScreen): the family and who waits, ids only, else null. */
         fun fromRequest(request: String): LetIn? {

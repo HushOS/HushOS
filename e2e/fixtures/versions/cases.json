@@ -1,0 +1,285 @@
+{
+    "about": "What the web, the iPhone and Android say and reckon of a file's earlier versions where the server keeps more than one. Each client's tests read it; change none of them alone. Times without a zone are the device's own. {day}, {time} and {size} stand for how a client writes the date, the time or the bytes beside them; every other word is meant as it is.",
+    "kept": [
+        {
+            "time": { "chosen": "30 days", "now": "30 days" },
+            "says": "Versions are kept for 30 days, while there’s room."
+        },
+        {
+            "time": { "chosen": "1 year", "now": "1 year" },
+            "says": "Versions are kept for 30 days, then one a month for 1 year, while there’s room."
+        },
+        {
+            "time": { "chosen": "10 years", "now": "10 years" },
+            "says": "Versions are kept for 30 days, then one a month for 10 years, while there’s room."
+        },
+        {
+            "time": { "chosen": "10 years", "now": "30 days" },
+            "says": "Versions are kept for 30 days, while there’s room."
+        },
+        {
+            "time": { "chosen": "30 days", "now": "1 year", "changesAt": "2026-12-31T09:00" },
+            "day": "2026-12-31T09:00",
+            "says": "From {day}, versions are kept for 30 days, while there’s room."
+        },
+        {
+            "time": { "chosen": "1 year", "now": "10 years", "changesAt": "2026-12-31T09:00" },
+            "day": "2026-12-31T09:00",
+            "says": "From {day}, versions are kept for 30 days, then one a month for 1 year, while there’s room."
+        },
+        {
+            "time": { "chosen": "10 years", "now": "10 years", "goesAt": "2027-01-29T09:00" },
+            "day": "2027-01-29T09:00",
+            "says": "From {day}, versions are kept for 30 days, while there’s room."
+        },
+        { "time": { "chosen": "1 year", "now": null }, "says": null }
+    ],
+    "asksFirst": [
+        { "chosen": "1 year", "now": "1 year", "keep": "30 days", "asks": true },
+        { "chosen": "10 years", "now": "10 years", "keep": "1 year", "asks": true },
+        { "chosen": "1 year", "now": "1 year", "keep": "10 years", "asks": false },
+        { "chosen": "30 days", "now": "1 year", "keep": "1 year", "asks": false },
+        { "chosen": "30 days", "now": "10 years", "keep": "1 year", "asks": true },
+        { "chosen": "10 years", "now": "30 days", "keep": "1 year", "asks": false },
+        { "chosen": "10 years", "now": null, "keep": "1 year", "asks": true }
+    ],
+    "shorter": [
+        {
+            "keep": "30 days",
+            "goes": { "versions": 12, "bytes": "1288490188" },
+            "says": "12 versions older than 30 days, {size}, go from tomorrow. This can’t be undone."
+        },
+        {
+            "keep": "1 year",
+            "goes": { "versions": 1, "bytes": "4096" },
+            "says": "1 version older than 1 year, {size}, goes from tomorrow. This can’t be undone."
+        },
+        {
+            "keep": "30 days",
+            "goes": { "versions": 1200, "bytes": "0" },
+            "says": "1,200 versions older than 30 days go from tomorrow. This can’t be undone."
+        },
+        {
+            "keep": "30 days",
+            "goes": null,
+            "says": "Versions older than 30 days go from tomorrow. This can’t be undone."
+        }
+    ],
+    "stays": [
+        {
+            "now": "2026-12-30T21:00",
+            "until": "2027-01-29T09:00",
+            "atLeast": false,
+            "details": "Until {day}, while there’s room",
+            "row": null
+        },
+        {
+            "now": "2026-12-30T21:00",
+            "until": "2027-01-29T09:00",
+            "atLeast": true,
+            "details": "Until {day} or longer, while there’s room",
+            "row": null
+        },
+        {
+            "now": "2026-12-30T21:00",
+            "until": "2027-01-06T21:00",
+            "atLeast": false,
+            "details": "Until {day}, while there’s room",
+            "row": null
+        },
+        {
+            "now": "2026-12-30T21:00",
+            "until": "2027-01-06T20:59",
+            "atLeast": false,
+            "details": "Until {day}, while there’s room",
+            "row": "Goes 6 Jan"
+        },
+        {
+            "now": "2026-12-30T21:00",
+            "until": "2027-01-03T09:00",
+            "atLeast": true,
+            "details": "Until {day} or longer, while there’s room",
+            "row": null
+        },
+        {
+            "now": "2026-12-30T21:00",
+            "until": "2026-12-30T20:00",
+            "atLeast": false,
+            "details": "Until {day}, while there’s room",
+            "row": "Goes 30 Dec"
+        }
+    ],
+    "listed": [
+        { "now": "2026-12-30T21:00", "at": "2026-12-30T14:08", "under": "Today", "says": "{time}" },
+        { "now": "2026-12-30T21:00", "at": "2026-12-30T00:00", "under": "Today", "says": "{time}" },
+        {
+            "now": "2026-12-30T21:00",
+            "at": "2026-12-29T23:59",
+            "under": "Yesterday",
+            "says": "{time}"
+        },
+        { "now": "2026-12-30T21:00", "at": "2026-12-28T23:59", "under": "{day}", "says": "{time}" },
+        { "now": "2026-12-30T21:00", "at": "2026-11-30T00:00", "under": "{day}", "says": "{time}" },
+        {
+            "now": "2026-12-30T21:00",
+            "at": "2026-11-29T23:59",
+            "under": "November",
+            "says": "{day}, {time}"
+        },
+        { "now": "2027-01-10T08:00", "at": "2026-12-20T14:08", "under": "{day}", "says": "{time}" },
+        {
+            "now": "2027-01-10T08:00",
+            "at": "2026-11-20T14:08",
+            "under": "November 2026",
+            "says": "{day}, {time}"
+        }
+    ],
+    "deleteAll": [
+        { "versions": 1, "asks": "Delete the earlier version?" },
+        { "versions": 2, "asks": "Delete 2 earlier versions?" },
+        { "versions": 1000, "asks": "Delete 1,000 earlier versions?" }
+    ],
+    "storage": [
+        {
+            "name": "earlier versions make room by themselves",
+            "account": { "usedBytes": "9000", "filesBytes": "5000", "versionsMakeRoom": true },
+            "drive": {
+                "trashBytes": "1000",
+                "supersededBytes": "3000",
+                "removableBytes": "3600",
+                "removableUpTo": "2026-12-30T20:00:00.000Z"
+            },
+            "used": 5000,
+            "own": 5000,
+            "files": 4600,
+            "versions": 3600,
+            "trash": 400,
+            "any": true,
+            "upTo": "2026-12-30T20:00:00.000Z",
+            "says": "This deletes {size} and can’t be undone.",
+            "size": 3600
+        },
+        {
+            "name": "they still count, though the server tells the files apart",
+            "account": { "usedBytes": "9000", "filesBytes": "5000", "versionsMakeRoom": false },
+            "drive": {
+                "trashBytes": "1000",
+                "supersededBytes": "3000",
+                "removableBytes": "3600",
+                "removableUpTo": "2026-12-30T20:00:00.000Z"
+            },
+            "used": 9000,
+            "own": 9000,
+            "files": 5000,
+            "versions": 3000,
+            "trash": 1000,
+            "any": true,
+            "upTo": "2026-12-30T20:00:00.000Z",
+            "says": "This deletes {size}, including from files in the Trash, and can’t be undone.",
+            "size": 3600
+        },
+        {
+            "name": "the same, without any in the Trash",
+            "account": { "usedBytes": "9000", "filesBytes": "6000" },
+            "drive": {
+                "trashBytes": "1000",
+                "supersededBytes": "3000",
+                "removableBytes": "3000",
+                "removableUpTo": "2026-12-30T20:00:00.000Z"
+            },
+            "used": 9000,
+            "own": 9000,
+            "files": 5000,
+            "versions": 3000,
+            "trash": 1000,
+            "any": true,
+            "upTo": "2026-12-30T20:00:00.000Z",
+            "says": "This deletes {size} and can’t be undone.",
+            "size": 3000
+        },
+        {
+            "name": "one restored takes no bytes of its own, and is one all the same",
+            "account": { "usedBytes": "5000", "filesBytes": "5000", "versionsMakeRoom": true },
+            "drive": {
+                "trashBytes": "0",
+                "supersededBytes": "0",
+                "removableBytes": "0",
+                "removableUpTo": "2026-12-30T20:00:00.000Z"
+            },
+            "used": 5000,
+            "own": 5000,
+            "files": 5000,
+            "versions": 0,
+            "trash": 0,
+            "any": true,
+            "upTo": "2026-12-30T20:00:00.000Z",
+            "says": "This deletes every earlier version and can’t be undone."
+        },
+        {
+            "name": "none",
+            "account": { "usedBytes": "5000", "filesBytes": "5000", "versionsMakeRoom": true },
+            "drive": {
+                "trashBytes": "0",
+                "supersededBytes": "0",
+                "removableBytes": "0",
+                "removableUpTo": null
+            },
+            "used": 5000,
+            "own": 5000,
+            "files": 5000,
+            "versions": 0,
+            "trash": 0,
+            "any": false,
+            "upTo": null
+        },
+        {
+            "name": "a server that knows no size of all of them, and no last one",
+            "account": { "usedBytes": "9000" },
+            "drive": { "trashBytes": "1000", "supersededBytes": "3000" },
+            "used": 9000,
+            "own": 9000,
+            "files": 5000,
+            "versions": 3000,
+            "trash": 1000,
+            "any": true,
+            "upTo": null,
+            "says": "This deletes at least {size}, including from files in the Trash, and can’t be undone.",
+            "size": 3000
+        },
+        {
+            "name": "in a family's storage, somebody's own",
+            "account": {
+                "usedBytes": "90000",
+                "filesBytes": "70000",
+                "versionsMakeRoom": true,
+                "own": { "usedBytes": "9000", "filesBytes": "5000" }
+            },
+            "drive": {
+                "trashBytes": "1000",
+                "supersededBytes": "3000",
+                "removableBytes": "3600",
+                "removableUpTo": "2026-12-30T20:00:00.000Z"
+            },
+            "used": 70000,
+            "own": 5000,
+            "files": 4600,
+            "versions": 3600,
+            "trash": 400,
+            "any": true,
+            "upTo": "2026-12-30T20:00:00.000Z",
+            "says": "This deletes {size} and can’t be undone.",
+            "size": 3600
+        }
+    ],
+    "makingRoom": [
+        { "status": 503, "data": { "retryInSeconds": 60 }, "waitsMs": 60000 },
+        { "status": 503, "data": { "retryInSeconds": 0.2 }, "waitsMs": 1000 },
+        { "status": 503, "data": { "retryInSeconds": 7200 }, "waitsMs": 900000 },
+        { "status": 503, "data": {}, "waitsMs": null },
+        { "status": 503, "data": { "retryInSeconds": 0 }, "waitsMs": null },
+        { "status": 503, "data": { "retryInSeconds": -5 }, "waitsMs": null },
+        { "status": 503, "data": { "retryInSeconds": "60" }, "waitsMs": null },
+        { "status": 500, "data": { "retryInSeconds": 60 }, "waitsMs": null },
+        { "status": 429, "data": { "retryInSeconds": 60 }, "waitsMs": null }
+    ]
+}
