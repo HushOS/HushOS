@@ -513,6 +513,8 @@ describe('affiliates and earnings', () => {
         // Withdrawn before any commission was recorded: the late delivery records none.
         expect(await growth.withdrawEarning('order_late')).toBe('none');
         expect(await earn('order_late')).toEqual([]);
+        // But it was a sale of theirs, so they aren't deleted as somebody nothing came of.
+        expect(await growth.hasBooks(created.id)).toBe(true);
         // Recorded, then withdrawn while unpaid: gone, and a replayed delivery doesn't bring it back.
         expect(await earn('order_kept')).toHaveLength(1);
         expect(await growth.withdrawEarning('order_kept')).toBe('withdrawn');

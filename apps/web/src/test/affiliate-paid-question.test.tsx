@@ -66,15 +66,22 @@ const listed = (asOf: string, ready: number, digest: string): AffiliateList => (
         } as AffiliateView,
     ],
 });
-test('a payout is asked about and marked as it was shown, though more is ready by then', async () => {
-    server.list = async () => listed('2026-12-30T12:00:00.000Z', 2000, 'a'.repeat(64));
+const button = (amount: string) =>
+    screen.findByRole('button', { name: `Mark ${amount} as paid to Nia Cole` });
+function opened() {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
         <QueryClientProvider client={client}>
             <Page />
         </QueryClientProvider>,
     );
-    fireEvent.click(await screen.findByRole('button', { name: 'Mark $20 as paid to Nia Cole' }));
+    return client;
+}
+
+test('a payout is asked about and marked as it was shown, though more is ready by then', async () => {
+    server.list = async () => listed('2026-12-30T12:00:00.000Z', 2000, 'a'.repeat(64));
+    const client = opened();
+    fireEvent.click(await button('$20'));
     const question = within(await screen.findByRole('alertdialog'));
     server.list = async () => listed('2026-12-30T12:10:00.000Z', 5000, 'b'.repeat(64));
     await client.invalidateQueries({ queryKey: ['growth', 'affiliates'] });
@@ -93,4 +100,20 @@ test('a payout is asked about and marked as it was shown, though more is ready b
             ],
         ]),
     );
+});
+
+test('what was just paid can’t be asked about again until the list has been read again', async () => {
+    server.list = async () => listed('2026-12-30T12:00:00.000Z', 2000, 'a'.repeat(64));
+    opened();
+    fireEvent.click(await button('$20'));
+    const question = within(await screen.findByRole('alertdialog'));
+    server.list = () => Promise.reject(new Error('Offline'));
+    fireEvent.click(question.getByRole('button', { name: 'Mark as paid' }));
+    await screen.findByText('This list couldn’t be updated. Amounts may be paid already.');
+    // The old amount is still there, and sending it again is what the button would ask for.
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(await button('$20')).toBeDisabled();
+    server.list = async () => listed('2026-12-30T12:10:00.000Z', 500, 'c'.repeat(64));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await button('$5')).toBeEnabled();
 });

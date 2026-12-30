@@ -1,8 +1,8 @@
 import type { AffiliateInput, AffiliateView, ShownReady } from '@hushos/billing/api';
 import { createFileRoute, redirect } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { PlusIcon } from 'lucide-react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { PlusIcon, RotateCcwIcon } from 'lucide-react';
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { CopyValue } from '@/components/shared/copy-value';
 import { Spinner } from '@/components/shared/motion';
@@ -55,6 +55,7 @@ import {
 import { formatWhen } from '@/lib/drive/drive';
 import { affiliatesQueryOptions, describeCommission, describeDiscount } from '@/lib/billing/growth';
 import { growthApi } from '@/lib/billing/growth-api';
+import { noAnswer } from '@/lib/platform/no-answer';
 import { useDebouncedValue } from '@/lib/platform/use-debounced-value';
 import { money, NOTHING, readyAmounts, waitingAmounts } from '@/lib/billing/earnings';
 
@@ -84,6 +85,8 @@ function message(error: unknown) {
     return error instanceof Error ? error.message : 'Please try again.';
 }
 
+const PAYING = ['growth', 'affiliates', 'paid'];
+
 function Affiliates() {
     const queryClient = useQueryClient();
     const list = useQuery(affiliatesQueryOptions);
@@ -102,6 +105,36 @@ function Affiliates() {
             setBusy(null);
         }
     }
+    // Runs on when the page is left, and until the list has been read again; never kept for later,
+    // as a request made offline otherwise would be.
+    const pay = useMutation({
+        mutationKey: PAYING,
+        networkMode: 'always',
+        mutationFn: ({ id, shown }: { id: string; shown: ShownReady; done: string }) =>
+            growthApi.markAffiliatePaid(id, shown),
+        onSuccess: (_, { done }) => toast.add({ type: 'success', title: done }),
+        onError: (error) =>
+            toast.add(
+                noAnswer(error)
+                    ? {
+                          type: 'error',
+                          title: 'No answer',
+                          description: 'It may be marked. Check the list before you pay again.',
+                      }
+                    : { type: 'error', title: 'That didn’t work', description: message(error) },
+            ),
+        onSettled: () =>
+            queryClient.invalidateQueries({ queryKey: affiliatesQueryOptions.queryKey }),
+    });
+    /*
+     * Only amounts read since the last payout, by a read that went through, can be asked about: older
+     * ones may be paid already, and the operator sends the money before the server can refuse.
+     */
+    const unread = list.isError || list.isPaused;
+    const payable =
+        useIsMutating({ mutationKey: PAYING }) === 0 &&
+        !unread &&
+        !queryClient.getQueryState(affiliatesQueryOptions.queryKey)?.isInvalidated;
     return (
         <div className="flex flex-1 flex-col pb-10">
             <OperatorHeader
@@ -121,17 +154,29 @@ function Affiliates() {
                 }
             />
             <div className="flex flex-col gap-6 px-5 sm:px-8">
-                {list.isPending ? (
-                    <div className="flex items-center justify-center py-10 text-muted-foreground">
-                        <Spinner />
+                {unread && (
+                    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md bg-destructive-soft px-4 py-2">
+                        <p role="alert" className="text-sm text-destructive">
+                            {list.data
+                                ? 'This list couldn’t be updated. Amounts may be paid already.'
+                                : 'The affiliates didn’t load.'}
+                        </p>
+                        <Button
+                            variant="outline"
+                            disabled={list.isFetching}
+                            onClick={() => void list.refetch()}
+                        >
+                            <RotateCcwIcon />
+                            Try again
+                        </Button>
                     </div>
-                ) : !list.data ? (
-                    <p
-                        role="alert"
-                        className="rounded-md bg-destructive-soft px-4 py-3 text-sm text-destructive"
-                    >
-                        {message(list.error)}
-                    </p>
+                )}
+                {!list.data ? (
+                    !unread && (
+                        <div className="flex items-center justify-center py-10 text-muted-foreground">
+                            <Spinner />
+                        </div>
+                    )
                 ) : list.data.affiliates.length === 0 ? (
                     <p className="py-12 text-center text-sm text-muted-foreground">
                         No affiliates yet.
@@ -175,12 +220,9 @@ function Affiliates() {
                                         )
                                     }
                                     asOf={list.data.asOf}
+                                    payable={payable}
                                     onPaid={(shown, done) =>
-                                        void act(
-                                            affiliate.id,
-                                            () => growthApi.markAffiliatePaid(affiliate.id, shown),
-                                            done,
-                                        )
+                                        pay.mutate({ id: affiliate.id, shown, done })
                                     }
                                     onDelete={() =>
                                         void act(
@@ -210,6 +252,7 @@ function AffiliateRow({
     busy,
     hasBelow,
     asOf,
+    payable,
     onToggle,
     onPaid,
     onDelete,
@@ -219,6 +262,8 @@ function AffiliateRow({
     busy: boolean;
     hasBelow: boolean;
     asOf: string;
+    /* Whether a payout can be asked about by what the row shows. */
+    payable: boolean;
     onToggle: () => void;
     onPaid: (shown: ShownReady, done: string) => void;
     onDelete: () => void;
@@ -328,7 +373,7 @@ function AffiliateRow({
                                 variant="ghost"
                                 size="xs"
                                 aria-label={`Mark ${ready} as paid to ${affiliate.name}`}
-                                disabled={busy}
+                                disabled={busy || !payable}
                                 onClick={() => {
                                     setAsked({ affiliate, asOf });
                                     setPaying(true);

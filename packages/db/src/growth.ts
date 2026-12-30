@@ -1730,10 +1730,15 @@ export async function recordEarning(
             : await clockNow(order);
         // Held over every try below, so no other delivery comes in between two of them.
         await lockOrder(order, input.orderId);
+        // Refunded before it was delivered, the order says only now whose it was (`hasBooks`).
+        const seller = sql`${input.affiliateId}::uuid`;
         const [withdrawn] = await order
-            .select({ orderId: affiliateWithdrawnOrders.orderId })
-            .from(affiliateWithdrawnOrders)
-            .where(eq(affiliateWithdrawnOrders.orderId, input.orderId));
+            .update(affiliateWithdrawnOrders)
+            .set({
+                affiliateIds: sql`array_append(array_remove(affiliate_ids, ${seller}), ${seller})`,
+            })
+            .where(eq(affiliateWithdrawnOrders.orderId, input.orderId))
+            .returning({ orderId: affiliateWithdrawnOrders.orderId });
         if (withdrawn) return [];
         const [already] = await order
             .select({ id: affiliateEarnings.id })
