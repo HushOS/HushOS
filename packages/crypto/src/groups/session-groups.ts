@@ -61,7 +61,13 @@ import type { DriveNodeEnvelopes, DriveOpenedNode } from '../session';
 import type { GuardEntry } from '../trust/first-seen';
 import type { SignerPin } from '../trust/writer-keys';
 import { createHeldHalves } from '../drive/held-halves';
-import { proofsIn, type ServedHalves } from '../drive/row-verdict';
+import {
+    edAlone,
+    longerSignature,
+    proofsIn,
+    type ProofOf,
+    type ServedHalves,
+} from '../drive/row-verdict';
 import { recordOfRow, type SignedRecord } from '../drive/signed-records';
 import {
     acceptKept,
@@ -197,7 +203,7 @@ import {
     type VersionStatement,
 } from '../primitives/signatures';
 import { grantAreaKey, openAreaSelfGrant, type WorkspaceKeyEnvelope } from '../drive/workspace';
-import { judgeWith, recordVerdicts } from './group-verdicts';
+import { judgeWith, recordVerdicts, type RecordVerdicts } from './group-verdicts';
 import {
     FAMILY_SHARES_DOCUMENT,
     UNREADABLE_LIST,
@@ -1138,12 +1144,15 @@ export type GroupResults = {
             id: string;
             metadata: GroupIntegrity;
             via: string | null;
+            /* As in DriveVerifiedNode. */
+            waits?: true;
             /* A re-keyed record's re-keyer and binding (its verdict above is its origin's). */
             metadataRekey?: GroupRekeyCheck | null;
             versions: {
                 id: string;
                 integrity: GroupIntegrity;
                 via: string | null;
+                waits?: true;
                 rekey?: GroupRekeyCheck | null;
                 /* Of one under a past key: whether it is on the list that closed the key. */
                 listed?: Listed;
@@ -2362,7 +2371,7 @@ export function createGroupSession(host: GroupHost) {
         reading: GroupReading,
         writers: GroupWriter[],
         trusted: Map<string, TrustedSigner>,
-        halves: ServedHalves | undefined,
+        proofOf: ProofOf,
         signs: boolean,
     ) {
         const { userId, served, history } = host.identity();
@@ -2378,7 +2387,7 @@ export function createGroupSession(host: GroupHost) {
                 [...areasOf(groupId)].map(([at, area]) => [at, area.version]),
             ),
             verified,
-            proofOf: proofsIn(halves),
+            proofOf,
             held: heldHalves,
             signs,
         });
@@ -2454,7 +2463,7 @@ export function createGroupSession(host: GroupHost) {
     ) {
         const { groupId, reading } = areaReading(workspaceId, group);
         const { writers, halves } = group;
-        return verdicts(groupId, workspaceId, reading, writers, trusted, halves, true);
+        return verdicts(groupId, workspaceId, reading, writers, trusted, proofsIn(halves), true);
     }
     /* Who wrote a family folder's records, as its member list says, and who of them is in it now. */
     function writersOf(workspaceId: string, group: GroupRotationTrust) {
@@ -4731,15 +4740,32 @@ export function createGroupSession(host: GroupHost) {
         if (ledger.familyOf(workspaceId) !== groupId)
             throw new CryptoError('This folder is not one of this family’s.');
         const reading = readingOf(groupId);
-        const verdict = verdicts(
-            groupId,
-            workspaceId,
-            reading,
-            input.writers,
-            personalOf(input.writers),
-            input.halves,
-            input.signs === true,
-        );
+        const by = (proofOf: ProofOf) =>
+            verdicts(
+                groupId,
+                workspaceId,
+                reading,
+                input.writers,
+                personalOf(input.writers),
+                proofOf,
+                input.signs === true,
+            );
+        const verdict = by(proofsIn(input.halves));
+        let alone: RecordVerdicts | null = null;
+        /* Whether a verdict leaves open only what the server may still bring (DriveVerifiedNode). */
+        const waiting = async (
+            { integrity }: { integrity: GroupIntegrity },
+            again: (verdict: RecordVerdicts) => Promise<{ integrity: GroupIntegrity }>,
+            ...signatures: (string | null | undefined)[]
+        ): Promise<{ waits?: true }> => {
+            if (
+                integrity !== 'unchecked' ||
+                !signatures.some((one) => longerSignature(one ?? null))
+            )
+                return {};
+            const half = await again((alone ??= by(edAlone)));
+            return half.integrity === 'unchecked' ? {} : { waits: true };
+        };
         const nodes: GroupResults['groupVerify']['nodes'] = [];
         for (const node of input.nodes) {
             const key =
@@ -4754,28 +4780,43 @@ export function createGroupSession(host: GroupHost) {
             };
             let metadata: { integrity: GroupIntegrity; via: string | null };
             let metadataRekey: GroupRekeyCheck | null = null;
+            let waits: { waits?: true };
             if (node.metadataRekey) {
-                const checked = await verdict.rekeyed(
-                    servedRekeyedRecord(
-                        'metadata',
-                        metadataStatement,
-                        node.keyEpoch ?? 0,
-                        node.metadataEnvelope,
-                        node.metadataRekey,
-                    ),
-                    key,
-                    node.metadataSigner,
-                );
+                const { signature, origin } = node.metadataRekey;
+                const check = (judge: RecordVerdicts) =>
+                    judge.rekeyed(
+                        servedRekeyedRecord(
+                            'metadata',
+                            metadataStatement,
+                            node.keyEpoch ?? 0,
+                            node.metadataEnvelope,
+                            node.metadataRekey!,
+                        ),
+                        key,
+                        node.metadataSigner,
+                    );
+                const checked = await check(verdict);
                 metadata = checked.origin;
                 metadataRekey = rekeyCheckOf(checked);
-            } else
-                metadata = await verdict(
-                    async () =>
-                        metadataStatements(metadataStatement, decode(node.metadataEnvelope)),
-                    node.metadataSigner,
-                    node.metadataSignature,
-                    () => recordOfRow('metadata', metadataStatement, decode(node.metadataEnvelope)),
-                );
+                const again = async (judge: RecordVerdicts) => (await check(judge)).origin;
+                waits = await waiting(metadata, again, signature, origin.signature);
+            } else {
+                const check = (judge: RecordVerdicts) =>
+                    judge(
+                        async () =>
+                            metadataStatements(metadataStatement, decode(node.metadataEnvelope)),
+                        node.metadataSigner,
+                        node.metadataSignature,
+                        () =>
+                            recordOfRow(
+                                'metadata',
+                                metadataStatement,
+                                decode(node.metadataEnvelope),
+                            ),
+                    );
+                metadata = await check(verdict);
+                waits = await waiting(metadata, check, node.metadataSignature);
+            }
             const versions: GroupResults['groupVerify']['nodes'][number]['versions'] = [];
             for (const version of node.versions ?? []) {
                 const statement = {
@@ -4796,40 +4837,52 @@ export function createGroupSession(host: GroupHost) {
                     : null;
                 const under = past ? { listed: past.listed } : {};
                 if (version.rekey) {
-                    const checked = await verdict.rekeyed(
-                        servedRekeyedRecord(
-                            'version',
-                            statement,
-                            past?.epoch ?? node.keyEpoch ?? 0,
-                            version.contentKeyEnvelope,
-                            version.rekey,
-                        ),
-                        past ? past.key : key,
-                        version.signer,
-                    );
+                    const { rekey } = version;
+                    const check = (judge: RecordVerdicts) =>
+                        judge.rekeyed(
+                            servedRekeyedRecord(
+                                'version',
+                                statement,
+                                past?.epoch ?? node.keyEpoch ?? 0,
+                                version.contentKeyEnvelope,
+                                rekey,
+                            ),
+                            past ? past.key : key,
+                            version.signer,
+                        );
+                    const checked = await check(verdict);
+                    const again = async (judge: RecordVerdicts) => (await check(judge)).origin;
+                    const open = [rekey.signature, rekey.origin.signature];
+                    const waits = await waiting(checked.origin, again, ...open);
                     past?.key?.fill(0);
                     versions.push({
                         id: version.id,
                         ...checked.origin,
+                        ...waits,
                         rekey: rekeyCheckOf(checked),
                         ...under,
                     });
                     continue;
                 }
-                const result = await verdict(
-                    async () => versionStatements(statement, decode(version.contentKeyEnvelope)),
-                    version.signer,
-                    version.signature,
-                    // One in suite 4 says what its bytes are, and no row brings that yet: it reads `newer-app`.
-                    () => recordOfRow('version', statement, decode(version.contentKeyEnvelope)),
-                );
+                const check = (judge: RecordVerdicts) =>
+                    judge(
+                        async () =>
+                            versionStatements(statement, decode(version.contentKeyEnvelope)),
+                        version.signer,
+                        version.signature,
+                        // One in suite 4 says what its bytes are, and no row brings that yet: it reads `newer-app`.
+                        () => recordOfRow('version', statement, decode(version.contentKeyEnvelope)),
+                    );
+                const result = await check(verdict);
+                const open = await waiting(result, check, version.signature);
                 past?.key?.fill(0);
-                versions.push({ id: version.id, ...result, ...under });
+                versions.push({ id: version.id, ...result, ...open, ...under });
             }
             nodes.push({
                 id: node.id,
                 metadata: metadata.integrity,
                 via: metadata.via,
+                ...waits,
                 ...(metadataRekey ? { metadataRekey } : {}),
                 versions,
             });

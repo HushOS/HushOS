@@ -16,25 +16,30 @@
  * drive it is about, since a family's folder may be let go of alone (`stillIn`).
  */
 export const LONGEST_WAIT_MS = 10_000;
+/* For what is only looked at: whoever shows it goes on after ten seconds, and an answer after them still counts. */
+export const LOOKED_FOR_MS = 60_000;
 export type Half = { count: number; signature: string; index: number; path: string };
 /* `halves` null: not in hand. */
 export type HalfBatch = { ids: readonly string[]; halves: ReadonlyMap<string, Half> | null };
 export type ActWait = {
     left: number;
+    /* What each batch has. */
+    readonly longest: number;
     readonly at: number;
     readonly batches: Map<string, HalfBatch>;
     readonly inHand: HalfBatch[];
     readonly begunIn: Map<string, object>;
 };
-export const newWait = (): ActWait => ({
-    left: LONGEST_WAIT_MS,
+export const newWait = (longest = LONGEST_WAIT_MS): ActWait => ({
+    left: longest,
+    longest,
     at: Date.now(),
     batches: new Map(),
     inHand: [],
     begunIn: new Map(),
 });
 export function moreWait(wait: ActWait) {
-    if (wait.left > 0) wait.left = LONGEST_WAIT_MS;
+    if (wait.left > 0) wait.left = wait.longest;
 }
 
 /* Throws once the session it began in with this drive is over. Asked before anything else is done by it. */

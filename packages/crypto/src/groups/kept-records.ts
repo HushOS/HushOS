@@ -188,6 +188,7 @@ async function joined(
         held: by.held,
     };
     const form = own.is === 'v2' ? (own.form as Exclude<typeof own.form, 'rekeyed'>) : null;
+    const proofs = { rekeyer: proofOf(by.signature), origin: form && proofOf(own.signature) };
     const { keys, signer } = known.origin ?? {};
     const inVersion1 = () => (keys && signer ? versionOnePair(origin.writer, keys, signer) : null);
     const verdicts = await keptIntegrity(
@@ -197,10 +198,10 @@ async function joined(
             signature: by.signature,
             origin,
             form,
-            proofs: {
-                rekeyer: proofOf(by.signature),
-                origin: form && proofOf(own.signature),
-            },
+            proofs:
+                proofs.rekeyer === 'not asked' || proofs.origin === 'not asked'
+                    ? 'not asked'
+                    : { rekeyer: proofs.rekeyer, origin: proofs.origin },
         },
         nodeKey,
         {

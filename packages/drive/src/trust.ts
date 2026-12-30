@@ -539,6 +539,11 @@ export type NodeIntegrity = {
     metadata: RecordIntegrity;
     version: RecordIntegrity | null;
     via?: { metadata: string | null; version: string | null };
+    /*
+     * Which `unchecked` record is signed in version 2 and lacks only what the server keeps beside it, which nobody
+     * asked for yet: a list says nothing of it. Whatever goes by the verdict itself takes it as `unchecked`.
+     */
+    waits?: { metadata: boolean; version: boolean };
     rekeyed?: { metadata: RekeyNote | null; version: RekeyNote | null };
 };
 
@@ -610,8 +615,11 @@ export function recordIssues(
     integrity: RecordIntegrity,
     signer: Signer | null,
     note?: RekeyNote | null,
+    /* It is `unchecked` only for what wasn't asked for (NodeIntegrity's `waits`). What else there is of it is said. */
+    waits = false,
 ): IntegrityIssue[] {
     const issues: IntegrityIssue[] = [];
+    const marked = !waits && !UNMARKED.includes(integrity);
     // Said by itself, and of nobody, whatever else is known of the record.
     if (integrity === 'newer-app') return [{ record, integrity, signer: null }];
     if (note) {
@@ -633,7 +641,7 @@ export function recordIssues(
                 rekey: { cause: 'unconfirmed', rekeyer },
             });
         else {
-            if (!UNMARKED.includes(integrity))
+            if (marked)
                 issues.push({
                     record,
                     integrity: integrity as IntegrityIssue['integrity'],
@@ -649,7 +657,7 @@ export function recordIssues(
         }
         return issues;
     }
-    if (!UNMARKED.includes(integrity))
+    if (marked)
         issues.push({ record, integrity: integrity as IntegrityIssue['integrity'], signer });
     return issues;
 }
@@ -678,6 +686,7 @@ export function integrityIssues(
             node.integrity.metadata,
             node.metadataSigner ?? null,
             node.integrity.rekeyed?.metadata,
+            node.integrity.waits?.metadata,
         ),
         ...(node.integrity.version === null
             ? []
@@ -686,6 +695,7 @@ export function integrityIssues(
                   node.integrity.version,
                   node.currentVersion?.signer ?? null,
                   node.integrity.rekeyed?.version,
+                  node.integrity.waits?.version,
               )),
     ];
     return sortIssues(issues);

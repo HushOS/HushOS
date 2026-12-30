@@ -3884,17 +3884,26 @@ describe('group verdicts', () => {
             records: [{ id: halfId(metadataSignature)!, batch: 0, index, path: encode(path) }],
         };
         const links = [{ kind: 'upgrade' as const, ...link }];
-        const said = async (given?: typeof halves) => {
+        const known = [writer({ links }, publicIdentityV3(identity))];
+        const listed = async (
+            { writers, ...row }: { writers?: typeof known; metadataVersion?: number } = {},
+            given?: typeof halves,
+        ) => {
             const { nodes } = await alice.call('groupVerify', {
                 groupId,
                 workspaceId: ws,
-                writers: [writer({ links }, publicIdentityV3(identity))],
-                nodes: [{ ...signed, metadataSignature }],
+                writers: writers ?? known,
+                nodes: [{ ...signed, metadataSignature, ...row }],
                 ...(given ? { halves: given } : {}),
             });
-            return nodes[0]!.metadata;
+            return nodes[0]!;
         };
-        expect(await said()).toBe('unchecked');
+        const said = async (given?: typeof halves) => (await listed({}, given)).metadata;
+        // Only the half is missing, which the server may bring.
+        expect(await listed()).toMatchObject({ metadata: 'unchecked', waits: true });
+        // Not where the writer's keys are missing too, nor where no half could make it good.
+        expect(await listed({ writers: [] })).not.toHaveProperty('waits');
+        expect(await listed({ metadataVersion: 2 })).not.toHaveProperty('waits');
         expect(await said(halves)).toBe('verified');
         expect(await said()).toBe('verified');
         alice.session.reset();

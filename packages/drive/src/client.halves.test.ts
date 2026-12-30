@@ -8,7 +8,7 @@ import type { NodeView, ReplacedPage } from './api';
 import { newWait } from './act-wait';
 import type { DriveNode } from './client';
 import { createMemoryMirror } from './mirror';
-import { PENDING, RECORD_UNSURE } from './trust';
+import { integrityIssues, PENDING, RECORD_UNSURE } from './trust';
 
 /*
  * What a person does with records signed in version 2, whose lattice halves the server keeps apart: it waits for them
@@ -193,9 +193,8 @@ describe('nor do more requests follow an answer that isn’t whole for somebody 
                     await act(work);
                     await act(work);
                 };
-                await twice(async () =>
-                    client.copyTree(await drive.listed(folder.id), into, 'copies'),
-                );
+                // What its copy asks first; making 130 folders each time says no more of what is asked.
+                await twice(async () => client.checkAhead([await drive.listed(folder.id)]));
                 await twice(async () => client.copyFile(await row(), into, 'copy'));
                 await twice(async () => client.checkNow([await row()]));
                 // From here on the file is another where it went on.
@@ -225,11 +224,25 @@ describe('nor do more requests follow an answer that isn’t whole for somebody 
 });
 
 describe('a listing', () => {
-    test('asks for nothing and waits for nothing, and says that it couldn’t check', async () => {
+    test('asks for nothing and waits for nothing, and says nothing of what only looks unchecked for that', async () => {
         const drive = await driveInVersionTwo();
-        const file = await drive.put('file', 'a.txt', drive.top, drive.friend, 2);
+        const { put, top, friend, rows } = drive;
+        const file = await put('file', 'a.txt', top, friend, 2);
+        const crossed = await put('file', 'b.txt', top, friend, 2);
+        const other = { metadataSignature: file.metadataSignature };
+        rows.set(crossed.id, { ...crossed, ...other });
         drive.server.halves = () => new Promise(() => {});
-        expect(read(await drive.listed(file.id))).toEqual(['unchecked', 'unchecked']);
+        const row = await drive.listed(file.id);
+        expect(read(row)).toEqual(['unchecked', 'unchecked']);
+        expect(integrityIssues(row)).toEqual([]);
+        // What no half could make good is said at once, and beside it nothing of the other record.
+        const wrong = await drive.listed(crossed.id);
+        expect(integrityIssues(wrong)).toMatchObject([
+            { record: 'metadata', integrity: 'bad-signature' },
+        ]);
+        // With whom this person trusts out of reach it is as any that couldn't be checked.
+        delete drive.trust[friend.userId];
+        expect(integrityIssues(await drive.listed(file.id))).toHaveLength(2);
         expect(askedFor(drive)).toEqual(NOTHING);
     });
 
@@ -244,6 +257,73 @@ describe('a listing', () => {
         // Whose keys they are is judged anew: with the pin gone they are nobody's.
         delete drive.trust[drive.friend.userId];
         expect((read(await drive.listed(file.id)) as string[])[1]).toBe('unknown-signer');
+    });
+});
+
+describe('one item somebody looks at', () => {
+    test('is asked about, and says what came of it', async () => {
+        const drive = await driveInVersionTwo();
+        const { client, put, top, friend, owner, save, rows } = drive;
+        const old = await put('file', 'old.txt', top, friend, 1);
+        const [good, held] = [
+            await put('file', 'good.txt', top, friend, 2),
+            await put('file', 'held.txt', top, friend, 2),
+        ];
+        expect(await client.lookAt(await drive.listed(old.id))).toMatchObject({
+            metadata: 'verified',
+            version: 'verified',
+        });
+        expect(askedFor(drive)).toEqual(NOTHING);
+        expect(await client.lookAt(await drive.listed(good.id))).toEqual(
+            expect.objectContaining({ metadata: 'verified', version: 'verified' }),
+        );
+        expect(askedFor(drive)).toEqual({ halves: 1, writers: 1 });
+        // By keys nobody has of somebody asked about already: no half that comes would tell.
+        const ninth = Buffer.from(good.metadataSignature!, 'base64url');
+        ninth.writeUInt32BE(9, 4);
+        rows.set(good.id, { ...good, metadataSignature: ninth.toString('base64url') });
+        expect(integrityIssues(await drive.listed(good.id))).toMatchObject([
+            { record: 'metadata', integrity: 'unchecked' },
+        ]);
+        // Left out: that is an answer, and said as any check that couldn't be made.
+        drive.leaveOut(held.currentVersion!.signature);
+        const row = await drive.listed(held.id);
+        const without = await client.lookAt(row);
+        expect(without).toMatchObject({ metadata: 'verified', version: 'unchecked' });
+        expect(integrityIssues({ ...row, integrity: without })).toHaveLength(1);
+        // An earlier version in the place of the present one.
+        const first = held.currentVersion!;
+        await save(held, owner, 2);
+        const later = await drive.listed(held.id);
+        expect((await client.lookAt(later))!.version).toBe('verified');
+        expect((await client.lookAt(later, first))!.version).toBe('unchecked');
+    });
+
+    test('is waited for longer than whoever shows it waits, and a lock ends that', async () => {
+        const drive = await driveInVersionTwo();
+        const { client, put, top, friend, owner } = drive;
+        const row = await drive.listed((await put('file', 'a.txt', top, friend, 2)).id);
+        onTheClock();
+        drive.server.halves = () => new Promise((resolve) => setTimeout(resolve, 30_000));
+        const slow = await byTheClock(client.lookAt(row));
+        expect(slow.value).toMatchObject({ metadata: 'verified', version: 'verified' });
+        const other = await drive.listed((await put('file', 'b.txt', top, friend, 2)).id);
+        drive.server.halves = () => new Promise(() => {});
+        const { value } = await byTheClock(client.lookAt(other));
+        expect(value).toMatchObject({
+            metadata: 'unchecked',
+            version: 'unchecked',
+            waits: { metadata: true, version: true },
+        });
+        vi.useRealTimers();
+        let answer = () => {};
+        drive.server.halves = () => new Promise<void>((resolve) => (answer = resolve));
+        const looking = expect(client.lookAt(other)).rejects.toThrow('locked');
+        await vi.waitFor(() => expect(drive.asked('signatureHalves')).toHaveLength(3));
+        client.close();
+        await client.open(owner.userId);
+        answer();
+        await looking;
     });
 });
 

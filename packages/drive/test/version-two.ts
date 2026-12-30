@@ -76,10 +76,12 @@ export async function person(name: string) {
 }
 
 type Version = 1 | 2;
+/* The two of every drive in one test file: their keys take most of the time to make a drive. */
+const both = Promise.all([person('Olga'), person('Femi')]);
 export type Tools = { call: Call; owner: Person; friend: Person; trust: DriveSigners };
 /* `over`: what else the client is made with, a family folder's judges for one. */
 export async function driveInVersionTwo(over?: (tools: Tools) => DriveClientOptions) {
-    const [owner, friend] = await Promise.all([person('Olga'), person('Femi')]);
+    const [owner, friend] = await both;
     const ws = randomUUID();
     const call = await owner.open();
     const grant = await createWorkspaceGrant(owner.root, owner.userId, ws, 1);

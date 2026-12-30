@@ -93,7 +93,7 @@ import {
 } from './api';
 import { MAX_FOLDER_BATCH, MAX_KEPT_CONFIRM, ROOT_NAME } from './protocol';
 import { createKeptPass } from './kept';
-import { moreWait, newWait, stillIn, type ActWait } from './act-wait';
+import { LOOKED_FOR_MS, moreWait, newWait, stillIn, type ActWait } from './act-wait';
 import { createEvidence, type Evidence } from './evidence';
 import {
     namedInNodes,
@@ -352,6 +352,9 @@ export function replacedInput(page: ReplacedPage): CryptoRequests['driveJudgeRep
         })),
     };
 }
+/* Whether a version is on the list its past key was closed with, as far as it is under one. */
+const onItsList = (version: { listed?: Listed } | undefined) =>
+    (version?.listed ?? 'listed') === 'listed';
 /* A node's signed records as driveVerify takes them; `versions` are the ones to check. */
 export function signedNodeOf(node: NodeView, versions: VersionView[]): DriveSignedNode {
     return {
@@ -518,12 +521,15 @@ export type VerifiedRecords = {
     id: string;
     metadata: RecordIntegrity;
     via: string | null;
+    /* `unchecked` for want of what the server keeps beside a record in version 2, and for that alone. */
+    waits?: true;
     /* A re-keyed record's re-keyer and binding; its own verdict above is its origin's. */
     metadataRekey?: RekeyChecked | null;
     versions: {
         id: string;
         integrity: RecordIntegrity;
         via: string | null;
+        waits?: true;
         rekey?: RekeyChecked | null;
         /* Of one under a past key: whether it is on the list that closed the key. */
         listed?: Listed;
@@ -1627,7 +1633,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 };
                 out.set(node.id, {
                     metadata: result?.metadata ?? 'unchecked',
-                    version: node.currentVersion ? (version?.integrity ?? 'unchecked') : null,
+                    // As in versions(): one that isn't on the list its past key was closed with is nobody's for certain.
+                    version: node.currentVersion
+                        ? (onItsList(version) && version?.integrity) || 'unchecked'
+                        : null,
+                    ...(result?.waits || version?.waits
+                        ? {
+                              waits: {
+                                  metadata: result?.waits === true,
+                                  version: version?.waits === true && onItsList(version),
+                              },
+                          }
+                        : {}),
                     ...(options.verify
                         ? {
                               via: {
@@ -1814,11 +1831,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             id: node.id,
             metadata: node.metadata,
             via: null,
+            ...(node.waits ? { waits: true } : {}),
             metadataRekey: node.metadataRekey ? { ...node.metadataRekey, via: null } : null,
             versions: node.versions.map((version) => ({
                 id: version.id,
                 integrity: version.integrity,
                 via: null,
+                ...(version.waits ? { waits: true } : {}),
                 rekey: version.rekey ? { ...version.rekey, via: null } : null,
                 ...(version.listed ? { listed: version.listed } : {}),
             })),
@@ -4358,6 +4377,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             throw plain ? error : new Error(RECORD_UNSURE);
         }
     }
+    /*
+     * What a file, or a folder, checks as with what the server keeps beside its records in version 2, for whoever looks
+     * at that one item: nothing is asked for one in version 1. `version`: this one of the file in place of the present
+     * one. A record that still `waits` in the answer is one no answer came about; with an answer that left something
+     * out it is `unchecked`. Throws once the session is over.
+     */
+    async function lookAt(node: DriveNode, version?: ListedVersion): Promise<NodeIntegrity | null> {
+        const row = version ? { ...node, currentVersion: version } : node;
+        if (!node.integrity) return null;
+        const wait = newWait(LOOKED_FOR_MS);
+        const found = await inAct(wait, node.workspaceId, () => verify([row], { wait }));
+        const { waits, ...integrity } = found.get(node.id)!;
+        return waits && wait.left <= 0 ? { ...integrity, waits } : integrity;
+    }
     /* The record as a rename sends it, or a new version's completion: checked, sealed and signed alike. */
     async function sealRecord(
         node: DriveNode,
@@ -5209,6 +5242,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             return [] as (VersionListView & { pastKey?: PastKey } & {
                 content: DriveContentInfo | null;
                 integrity: RecordIntegrity | null;
+                waits?: true;
                 rekeyed: RekeyNote | null;
                 listed?: Listed;
             })[];
@@ -5263,11 +5297,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 ...(check?.listed ? { listed: check.listed } : {}),
                 // One under a past key is what its writer signed, and there when the key ended: with only
                 // the first known, nobody can say that it is as old as it says.
-                integrity: link
-                    ? null
-                    : check && (check.listed ?? 'listed') === 'listed'
-                      ? check.integrity
-                      : 'unchecked',
+                integrity: link ? null : (onItsList(check) && check?.integrity) || 'unchecked',
+                ...(check?.waits && onItsList(check) ? { waits: true as const } : {}),
                 rekeyed: link
                     ? null
                     : rekeyNoteOf(version.rekey, version.signer ?? null, check?.rekey),
@@ -8574,6 +8605,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
          * checkToSign does; the editors then sign as re-sealed, and save what was typed all the same.
          */
         checkNow: checkAllToSign,
+        lookAt,
         checkToSign,
         checkAhead,
         /* Rows the server answered a write with, opened and checked as a listing's are. */
