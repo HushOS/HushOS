@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import type * as driveClientModule from '@hushos/drive/client';
 import type { DriveNode } from '@hushos/drive/client';
 import { newWait } from '@hushos/drive/act-wait';
-import { RECORD_UNSURE } from '@hushos/drive/trust';
+import { PENDING, RECORD_UNSURE, shownIntegrity } from '@hushos/drive/trust';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type * as contactsModule from '@/lib/trust/contacts';
 import type * as syncModule from '@/lib/groups/sync';
@@ -64,7 +64,7 @@ vi.mock('@/lib/groups/sync', async (original) => ({
 const walked = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('@/lib/drive/folder-walk-lock', () => ({ folderWalkLock: walked }));
 const { authClient } = await import('@/lib/auth/auth-client');
-const { driveClient, refreshKeyChange, refusedNow } = await import('@/lib/drive/drive');
+const { driveClient, lookedAt, refreshKeyChange, refusedNow } = await import('@/lib/drive/drive');
 const { driveApi } = await import('@/lib/drive/drive-api');
 const { NotYet } = await import('@/lib/drive/transfers/held-files');
 const { areaClient, openArea, openForSearch, pruneAreas, seeFamilyShares } =
@@ -284,6 +284,28 @@ test('keys still changing are no refusal yet; a folder that is read only here is
     expect(open).not.toHaveBeenCalled();
     check.finds = { ...state, write: 'read-only' };
     expect((await refusedNow(AREA, () => true))?.refused).toBe('This folder is read only here.');
+});
+
+test('what somebody looked at is judged by the family as each accepted check leaves it, and asked about once', async () => {
+    const halves = vi.spyOn(driveApi, 'signatureHalves');
+    halves.mockResolvedValue({ batches: [], records: [] });
+    const plans = {
+        ...record,
+        metadataSignature: 'A'.repeat(102),
+        integrity: PENDING,
+    } as DriveNode;
+    const verdict = () => shownIntegrity(lookedAt.look(plans)?.verdict ?? null)?.metadata;
+    const close = lookedAt.show(plans);
+    await vi.waitFor(() => expect(verdict()).toBe('verified'));
+    // Whoever wrote it has left since.
+    vi.mocked(authClient.rpc).mockImplementation((async () => ({
+        loaded: true,
+        nodes: [{ id: record.id, metadata: 'former-member', via: 'roster', versions: [] }],
+    })) as never);
+    familySynced(GROUP, { status: 'accepted', areas: [state] } as never);
+    await vi.waitFor(() => expect(verdict()).toBe('former-member'));
+    expect(halves).toHaveBeenCalledTimes(1);
+    close();
 });
 
 test('a folder goes on as accepted through a check without an answer, and closes with an end', () => {

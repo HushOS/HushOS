@@ -34,6 +34,17 @@ const read = (node: DriveNode | null) =>
         : [node?.integrity?.metadata, node?.integrity?.version];
 const unsure = (work: Promise<unknown>) =>
     expect(work).rejects.toThrow('HushOS couldn’t check who wrote this');
+/* Somebody opens it: it is asked about, and judged by what came. */
+async function lookAt(
+    { client }: Drive,
+    node: DriveNode,
+    version?: Parameters<Drive['client']['lookAt']>[1],
+    signal = new AbortController().signal,
+) {
+    const item = client.lookAt(node, version);
+    await item.ask(signal);
+    return { ...item, integrity: await item.judge() };
+}
 /* Everything is let run, and the clock is moved on until `work` is over. */
 async function byTheClock<T>(work: Promise<T>) {
     const from = Date.now();
@@ -282,20 +293,20 @@ describe('a listing', () => {
 describe('one item somebody looks at', () => {
     test('is asked about, and says what came of it', async () => {
         const drive = await driveInVersionTwo();
-        const { client, put, top, friend, owner, save, rows } = drive;
+        const { put, top, friend, owner, save, rows } = drive;
         const old = await put('file', 'old.txt', top, friend, 1);
         const [good, held] = [
             await put('file', 'good.txt', top, friend, 2),
             await put('file', 'held.txt', top, friend, 2),
         ];
-        const lookAt = async (...of: Parameters<typeof client.lookAt>) =>
-            (await client.lookAt(...of)).integrity;
-        expect(await lookAt(await drive.listed(old.id))).toMatchObject({
+        const found = async (...of: [DriveNode, Parameters<typeof lookAt>[2]?]) =>
+            (await lookAt(drive, ...of)).integrity;
+        expect(await found(await drive.listed(old.id))).toMatchObject({
             metadata: 'verified',
             version: 'verified',
         });
         expect(askedFor(drive)).toEqual(NOTHING);
-        expect(await lookAt(await drive.listed(good.id))).toEqual(
+        expect(await found(await drive.listed(good.id))).toEqual(
             expect.objectContaining({ metadata: 'verified', version: 'verified' }),
         );
         expect(askedFor(drive)).toEqual({ halves: 1, writers: 1 });
@@ -309,20 +320,20 @@ describe('one item somebody looks at', () => {
         // Left out: that is an answer, and said as any check that couldn't be made.
         drive.leaveOut(held.currentVersion!.signature);
         const row = await drive.listed(held.id);
-        const without = await lookAt(row);
+        const without = await found(row);
         expect(without).toMatchObject({ metadata: 'verified', version: 'unchecked' });
         expect(integrityIssues({ ...row, integrity: without })).toHaveLength(1);
         // An earlier version in the place of the present one.
         const first = held.currentVersion!;
         await save(held, owner, 2);
         const later = await drive.listed(held.id);
-        expect((await lookAt(later)).version).toBe('verified');
-        expect((await lookAt(later, { ...first, keyEpoch: 1 })).version).toBe('unchecked');
+        expect((await found(later)).version).toBe('verified');
+        expect((await found(later, { ...first, keyEpoch: 1 })).version).toBe('unchecked');
     });
 
     test('says of each of its records alone whether an answer came, and none that failed is one', async () => {
         const drive = await driveInVersionTwo();
-        const { client, put, top, friend } = drive;
+        const { put, top, friend } = drive;
         const file = await put('file', 'a.txt', top, friend, 2);
         drive.leaveOut(file.currentVersion!.signature);
         drive.server.writers = async () => {
@@ -330,38 +341,54 @@ describe('one item somebody looks at', () => {
         };
         const row = await drive.listed(file.id);
         const waits = { metadata: 'unanswered', version: null };
-        const { integrity } = await client.lookAt(row);
+        const { integrity, ask, judge, whole } = await lookAt(drive, row);
         expect(integrity).toMatchObject({ metadata: 'unchecked', version: 'unchecked', waits });
+        expect(whole()).toBe(false);
+        // Asked about once more: what came before stays, and what comes now is added.
+        drive.server.without.clear();
+        drive.server.writers = async () => {};
+        drive.leaveOut(file.metadataSignature);
+        await ask(new AbortController().signal);
+        expect(await judge()).toMatchObject({ metadata: 'verified', version: 'verified' });
+        expect(whole()).toBe(true);
     });
 
     test('is judged again by whom this person trusts since, and the server hears nothing of that', async () => {
         const drive = await driveInVersionTwo();
-        const { client, put, top, friend, trust } = drive;
+        const { put, top, friend, trust } = drive;
         const pinned = trust[friend.userId]!;
         delete trust[friend.userId];
         const row = await drive.listed((await put('file', 'a.txt', top, friend, 2)).id);
-        const { integrity, judge } = await client.lookAt(row);
+        const { integrity, judge, whole } = await lookAt(drive, row);
         expect(read({ ...row, integrity })).toEqual(['unknown-signer', 'unknown-signer']);
         const none = await drive.listed((await put('file', 'b.txt', top, friend, 2)).id);
         drive.server.halves = async () => {
             throw new TypeError('Failed to fetch');
         };
         onTheClock();
-        const { value: unanswered } = await byTheClock(client.lookAt(none));
+        const { value: unanswered } = await byTheClock(lookAt(drive, none));
+        // However long after: also of what no answer came for, and of keys that another look had no answer about since.
+        vi.setSystemTime(Date.now() + 3_600_000);
+        drive.server.writers = drive.server.halves;
+        await byTheClock(lookAt(drive, none));
         const asked = drive.server.log.length;
         trust[friend.userId] = pinned;
-        // However long after: also of what no answer came for, and of keys looked up too long ago for anything else.
-        vi.setSystemTime(Date.now() + 3_600_000);
         const { value: now } = await byTheClock(judge());
         expect(now).toMatchObject({ metadata: 'verified', version: 'verified' });
         const { value: still } = await byTheClock(unanswered!.judge());
         expect(still).toMatchObject({ waits: { metadata: 'unanswered', version: 'unanswered' } });
         expect(drive.server.log.slice(asked)).toEqual([]);
+        // Whether there is more to ask hangs on what came, not on who is known: opened again it asks for nothing.
+        expect(whole()).toBe(true);
+        delete trust[friend.userId];
+        await byTheClock(judge());
+        expect(whole()).toBe(true);
+        expect(unanswered!.whole()).toBe(false);
     });
 
     test('that nobody looks at any more is no longer asked about', async () => {
         const drive = await driveInVersionTwo();
-        const { client, put, top, friend } = drive;
+        const { put, top, friend } = drive;
         const row = await drive.listed((await put('file', 'a.txt', top, friend, 2)).id);
         const other = await drive.listed((await put('file', 'b.txt', top, friend, 2)).id);
         const closed = new AbortController();
@@ -369,11 +396,11 @@ describe('one item somebody looks at', () => {
             new Promise((_, refuse) => {
                 closed.signal.addEventListener('abort', () => refuse(new TypeError('Aborted')));
             });
-        const looking = client.lookAt(row, undefined, closed.signal);
+        const looking = lookAt(drive, row, undefined, closed.signal);
         await vi.waitFor(() => expect(askedFor(drive)).toEqual({ halves: 1, writers: 1 }));
         // Somebody else looks, and waits for the same person's keys.
         drive.server.halves = async () => {};
-        const beside = client.lookAt(other);
+        const beside = lookAt(drive, other);
         await vi.waitFor(() => expect(askedFor(drive)).toEqual({ halves: 2, writers: 1 }));
         drive.server.writers = async () => {};
         closed.abort();
@@ -393,11 +420,11 @@ describe('one item somebody looks at', () => {
         const row = await drive.listed((await put('file', 'a.txt', top, friend, 2)).id);
         onTheClock();
         drive.server.halves = () => new Promise((resolve) => setTimeout(resolve, 30_000));
-        const slow = await byTheClock(client.lookAt(row));
+        const slow = await byTheClock(lookAt(drive, row));
         expect(slow.value!.integrity).toMatchObject({ metadata: 'verified', version: 'verified' });
         const other = await drive.listed((await put('file', 'b.txt', top, friend, 2)).id);
         drive.server.halves = () => new Promise(() => {});
-        const { value } = await byTheClock(client.lookAt(other));
+        const { value } = await byTheClock(lookAt(drive, other));
         expect(value!.integrity).toMatchObject({
             metadata: 'unchecked',
             version: 'unchecked',
@@ -406,7 +433,7 @@ describe('one item somebody looks at', () => {
         vi.useRealTimers();
         let answer = () => {};
         drive.server.halves = () => new Promise<void>((resolve) => (answer = resolve));
-        const looking = expect(client.lookAt(other)).rejects.toThrow('locked');
+        const looking = expect(lookAt(drive, other)).rejects.toThrow('locked');
         await vi.waitFor(() => expect(drive.asked('signatureHalves')).toHaveLength(3));
         client.close();
         await client.open(owner.userId);

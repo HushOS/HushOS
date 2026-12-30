@@ -582,18 +582,15 @@ function useSaid<T extends VersionRow | null>(
     version: T,
     names: SignerNames,
 ): Said | (T & null) {
-    const found = useLook(
-        version && isLookedAt(node, version) ? node : null,
-        version ?? undefined,
-    )?.found;
+    const look = useLook(version && isLookedAt(node, version) ? node : null, version ?? undefined);
     if (!version) return null as T & null;
     // The name they typed is kept on the file, for the version it was made with: another came from somebody else.
     const made = version.createdAt === node.createdAt ? sentOf(node) : null;
     const sent = version.byLink ? sentWords(made ?? { name: null }) : null;
-    const issues = versionIssues(version, found);
+    const issues = versionIssues(version, look);
     const writer = issues.length
         ? null
-        : versionWriter(version, versionVerdict(version, found), names);
+        : versionWriter(version, versionVerdict(version, look), names);
     return { issues, writer, sent };
 }
 

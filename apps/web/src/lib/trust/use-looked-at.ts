@@ -44,15 +44,14 @@ export function useLookAt<T extends DriveNode | null>(
             done();
         };
     }, [of, rest]);
-    const found = look?.found;
     const judged = useMemo(() => {
         if (!node || version) return node;
-        const integrity = withLook(node.integrity, found);
+        const integrity = withLook(node.integrity, look);
         return integrity === node.integrity ? node : { ...node, integrity };
-    }, [node, version, found]);
+    }, [node, version, look]);
     const open = waitsStill(version ? versionChecks(version) : (node?.integrity ?? null));
     return {
         judged,
-        waiting: asks && open && (!look || look.is === 'over' || look.is === 'asked'),
+        waiting: asks && open && (look?.waiting ?? true),
     };
 }

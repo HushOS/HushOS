@@ -1,4 +1,5 @@
 import { lastChanged, type DriveNode } from '@hushos/drive/client';
+import { integrityIssues } from '@hushos/drive/trust';
 import { OFFICE_LIMIT, officeKind } from '@/lib/viewers/office';
 import type { FileReader } from '@hushos/drive/downloads';
 import { useHotkey } from '@tanstack/react-hotkeys';
@@ -305,10 +306,14 @@ export function Preview({
     const held = headerRow(shown, current, editing);
     const looked = visiting ? null : editing ? held : current;
     const { waiting } = useLookAt(looked, { version: version?.row });
-    // Said by what a look found of it, in the row as here.
-    const headed = slid ? null : held;
-    const found = useLook(headed)?.found;
-    const marked = headed && { ...headed, integrity: withLook(headed.integrity, found) };
+    // Said by what a look found of it, in the row as here; a draft of another text by nothing that is found.
+    const look = useLook(slid ? null : held);
+    const marked = slid
+        ? null
+        : headerRow(shown, current, editing, (row) => ({
+              ...row,
+              integrity: withLook(row.integrity, look),
+          }));
     /*
      * A file signed in version 2 is checked before it is shown, for ten seconds at most, while it loads all the same.
      * One that is on screen stays there, whatever is asked about it later.
@@ -317,6 +322,7 @@ export function Preview({
     const [onScreen, setOnScreen] = useState<string | null>(null);
     if (!waiting && !editing && onScreen !== body) setOnScreen(body);
     const unjudged = waiting && !editing && onScreen !== body;
+    const unsure = marked !== null && integrityIssues(marked)[0]?.integrity === 'unchecked';
     const sent = marked && sentOf(marked);
     const index = current ? files.findIndex((file) => file.id === current.id) : -1;
     /* The open one's place, or that of the one in the row's middle. */
@@ -574,8 +580,8 @@ export function Preview({
                                         {/* The name and its mark from one row: while editing, the version the text is. */}
                                         <MiddleName name={(slid ?? marked ?? shown).name} />
                                     </DialogTitle>
-                                    {/* Asked about again, one that had no answer says nothing until it has. */}
-                                    {!version && marked && !(unjudged && found?.waits) && (
+                                    {/* Asked about again, one that couldn't be checked says nothing until it was. */}
+                                    {!version && marked && !(unjudged && unsure) && (
                                         <UnverifiedMark node={marked} />
                                     )}
                                     {/* The versions list marks an earlier one; what was asked as it opened is said here. */}

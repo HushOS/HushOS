@@ -54,13 +54,4 @@ test('nothing of a selection is copied while the last of it can’t be told; els
     await copying(checked);
     expect(ahead).not.toHaveBeenCalled();
     expect(made.mock.calls.map(([, , , , by]) => by)).toEqual([checked, checked]);
-    // Stopped while they were checked: nothing is made.
-    made.mockClear();
-    const stop = () => {
-        throw new Error('Stopped.');
-    };
-    await expect(copyInto(queryClient, picked, into, stop, async (row) => row)).rejects.toThrow(
-        'Stopped.',
-    );
-    expect(made).not.toHaveBeenCalled();
 });

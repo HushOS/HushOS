@@ -32,6 +32,7 @@ import {
     familyFoldersChanged,
     familyFoldersOpening,
     forgetSpace,
+    lookedAt,
     onSpacesClosed,
     pruneSpaces,
     registerSpace,
@@ -559,6 +560,8 @@ onFamilySynced((groupId, result) => {
         if (held?.groupId !== groupId) continue;
         follow(held, state);
         held.gone.mirror = false;
+        // Somebody may have left, or have other keys: what they signed is judged by the family as it is now.
+        lookedAt.judgeAgain(state.workspaceId);
     }
     pruneAreas(
         groupId,

@@ -5,7 +5,6 @@ import {
     shownIntegrity,
     signersFromPins,
     type IntegrityIssue,
-    type NodeIntegrity,
 } from '@hushos/drive/trust';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { cn } from 'cn';
@@ -35,6 +34,7 @@ import {
     isLookedAt,
     versionIssues,
     withLook,
+    type Look,
     type LookedAt,
     type VersionRow,
 } from '@/lib/trust/looked-at';
@@ -213,10 +213,10 @@ type MarkProps = {
     variant?: 'badge' | 'icon';
     className?: string;
 };
-const issuesOf = ({ node, version }: MarkProps, found?: NodeIntegrity | null) =>
+const issuesOf = ({ node, version }: MarkProps, look?: Look) =>
     version
-        ? versionIssues(version, found)
-        : integrityIssues({ ...node, integrity: withLook(node.integrity, found) });
+        ? versionIssues(version, look)
+        : integrityIssues({ ...node, integrity: withLook(node.integrity, look) });
 export function UnverifiedMark(props: MarkProps) {
     const { node, version } = props;
     if (isLookedAt(node, version)) return <LookedAtMark {...props} />;
@@ -226,7 +226,7 @@ export function UnverifiedMark(props: MarkProps) {
 }
 /* Of one in version 2: with what a look at it found, and nothing of what waits for one until there was one. */
 function LookedAtMark(props: MarkProps) {
-    const issues = issuesOf(props, useLook(props.node, props.version)?.found);
+    const issues = issuesOf(props, useLook(props.node, props.version));
     return issues.length ? <IssuesMark {...props} issues={issues} /> : null;
 }
 

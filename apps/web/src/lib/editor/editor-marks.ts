@@ -43,8 +43,10 @@ export function markedRow(
     listed: DriveNode | null,
     target: DriveNode,
     read: EditorRead,
+    /* The row with what is found of it (lib/trust/looked-at.ts). */
+    judged: (row: DriveNode) => DriveNode = (row) => row,
 ): DriveNode {
-    const row = checkedRow(listed, target, read);
+    const row = judged(checkedRow(listed, target, read));
     if (!read.contentUnknown) return row;
     // Text from another version than this row's: no verdict of this row's version speaks for it.
     return {
@@ -77,7 +79,8 @@ export function headerRow(
     shown: DriveNode | null,
     listed: DriveNode | null,
     editing: { target: DriveNode; read: EditorRead } | null,
+    judged: (row: DriveNode) => DriveNode = (row) => row,
 ): DriveNode | null {
-    if (!editing || !shown) return shown;
-    return markedRow(listed, editing.target, editing.read);
+    if (!shown) return shown;
+    return editing ? markedRow(listed, editing.target, editing.read, judged) : judged(shown);
 }

@@ -55,7 +55,7 @@ vi.mock('@/lib/drive/drive', async () => {
     };
     return {
         clientFor: () => client,
-        lookedAt: createLookedAt(async () => {
+        lookedAt: createLookedAt(() => {
             throw new Error('No version here is looked at.');
         }),
         driveKeys: { versions: (id: string) => ['versions', id] },

@@ -28,7 +28,6 @@ import {
     type FolderPlace,
     type ListCapabilities,
 } from '@/lib/drive/folder-capabilities';
-import { copyRun, whatIn } from '@/lib/drive/runs/copy-run';
 import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { mayReport } from '@/lib/drive/sent-by';
@@ -230,10 +229,7 @@ export function useListActions({
         const nodes = outermost(picked);
         try {
             const root = (await queryClient.fetchQuery(folderQueryOptions(rootId))).folder;
-            const made = await copyRun(`Copying ${whatIn(nodes)}`, (went, still) =>
-                saveCopy(queryClient, nodes, root, 'drive', went, still),
-            );
-            if (made === null) return;
+            const made = await saveCopy(queryClient, nodes, root, 'drive');
             cue('close');
             toast.add({
                 type: 'success',

@@ -173,8 +173,6 @@ export async function saveCopy(
     destination: DriveNode,
     source: 'link' | 'drive',
     onProgress?: (done: number) => void,
-    /* Asked before each file is read, and again before it is queued: throws where nobody wants it any more. */
-    still?: () => void,
 ) {
     // A sign-out while this reads and seals the bytes means none of it is kept afterwards.
     const start = copyStart();
@@ -190,15 +188,8 @@ export async function saveCopy(
         source === 'link' ? copySignatureForms(node, source) : signedAs(node, ahead?.wait);
     async function saveFile(listed: DriveNode, into: DriveNode, name: string, from?: DriveNode) {
         const upload = await queueFileCopy(start, listed, async () => {
-            still?.();
             const node = source === 'drive' ? await fileNow(listed) : listed;
-            return {
-                node,
-                parent: into,
-                name,
-                signAs: await formsOf(node),
-                still: async () => still?.(),
-            };
+            return { node, parent: into, name, signAs: await formsOf(node) };
         });
         if (from) coverOnceUp(from, into, listed, upload);
         tick();
@@ -219,8 +210,6 @@ export async function saveCopy(
     for (const node of nodes) rows.push(source === 'drive' ? await fileNow(node) : node);
     const ahead = source === 'drive' ? await checkedAhead(rows) : null;
     try {
-        // Checked, and none made yet: whoever stopped it meanwhile ends it here.
-        onProgress?.(0);
         for (const node of rows) {
             const name = free.next(node.name);
             await saveTree(node, destination, name);

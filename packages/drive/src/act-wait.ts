@@ -1,3 +1,5 @@
+import type { WriterKeys } from './record-writers';
+
 /*
  * What one thing a person asked for goes by while it waits for what the server may still bring of who signed its
  * records. `at`: when it was asked for. What went without an answer before then is asked about again
@@ -15,8 +17,8 @@
  * It belongs to the session it began in, and may take longer than that lasts. `begunIn`: whose session it was, by the
  * drive it is about, since a family's folder may be let go of alone (`stillIn`).
  *
- * `missing`: for one item somebody looks at, why what isn't here isn't: a half by its id, a person's keys by theirs.
- * `signal`: nobody waits any more, and what was asked for this alone is called off.
+ * `look`: for one item somebody looks at, what came for it. It outlives the wait. `signal`: nobody waits any more, and
+ * what was asked for this alone is called off.
  */
 export const LONGEST_WAIT_MS = 10_000;
 /* For what is only looked at: whoever shows it goes on after ten seconds, and an answer after them still counts. */
@@ -24,6 +26,17 @@ export const LOOKED_FOR_MS = 60_000;
 export type Half = { count: number; signature: string; index: number; path: string };
 /* `halves` null: not in hand. */
 export type HalfBatch = { ids: readonly string[]; halves: ReadonlyMap<string, Half> | null };
+/*
+ * What came for one item somebody looks at, by the ids of its halves and of the people it names: all that it is checked
+ * with, for as long as this page keeps it, and nothing of whom this person trusts. `leftOut`: an answer came without
+ * that half. `made`: the last check of it could be made at all.
+ */
+export type LookEvidence = {
+    readonly halves: Map<string, Half>;
+    readonly leftOut: Set<string>;
+    readonly people: Map<string, WriterKeys | 'nothing' | 'no answer'>;
+    made: boolean;
+};
 export type ActWait = {
     left: number;
     /* What each batch has. */
@@ -32,7 +45,7 @@ export type ActWait = {
     readonly batches: Map<string, HalfBatch>;
     readonly inHand: HalfBatch[];
     readonly begunIn: Map<string, object>;
-    readonly missing?: Map<string, 'left out' | 'no answer'>;
+    readonly look?: LookEvidence;
     readonly signal?: AbortSignal;
 };
 export const newWait = (longest = LONGEST_WAIT_MS): ActWait => ({
@@ -65,13 +78,17 @@ export function holdBatch(wait: ActWait, batch: HalfBatch, halves = batch.halves
     while (wait.inHand.length > IN_HAND) wait.inHand.shift()!.halves = null;
 }
 
-/* Whether `work` was over before the wait was. It goes on by itself after it, and never throws here. */
+/* Whether `work` was over before the wait was, or was called off. It goes on by itself after it, and never throws here. */
 export async function overWithin(work: Promise<unknown>, wait: ActWait): Promise<boolean> {
     const from = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let end = () => {};
     const late = new Promise<false>((resolve) => {
-        timer = setTimeout(() => resolve(false), Math.max(0, wait.left));
+        end = () => resolve(false);
+        timer = setTimeout(end, Math.max(0, wait.left));
     });
+    if (wait.signal?.aborted) end();
+    wait.signal?.addEventListener('abort', end);
     const over = work.then(
         () => true,
         () => true,
@@ -84,5 +101,6 @@ export async function overWithin(work: Promise<unknown>, wait: ActWait): Promise
         return inTime;
     } finally {
         clearTimeout(timer);
+        wait.signal?.removeEventListener('abort', end);
     }
 }

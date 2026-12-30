@@ -159,19 +159,22 @@ export function createRecordWriters(ask: DriveApi['writers']) {
                 });
                 asked.push(asking.done);
             }
-            const over = Promise.all(asked);
-            if (!wait) await over;
-            // The next thing a person does asks for itself: what this one gave up on may never come.
-            else if (!(await overWithin(over, wait)))
+            const answers = Promise.all(asked);
+            if (!wait) await answers;
+            // The next thing a person does asks for itself: what this one gave up on may never come. One that was
+            // called off ends by itself, and may have waited for what somebody else asked.
+            else if (!(await overWithin(answers, wait)) && !wait.signal?.aborted)
                 for (const { held } of due.values()) held.asking = null;
         }
         return new Map(
             theirs.map(([id, { held, records }]): [string, KnownKeys] => {
                 const { answer, leftOut } = held;
-                if (answer?.keys) return [id, answer.keys];
                 const nothing = answer || [...records.keys()].every((each) => leftOut.has(each));
-                if (!nothing) wait?.missing?.set(id, 'no answer');
-                return [id, nothing ? 'nothing' : 'no answer'];
+                const now = answer?.keys ?? (nothing ? 'nothing' : 'no answer');
+                // An item somebody looked at is judged by what came for it, also once it is no longer held here.
+                const kept = now === 'no answer' ? (wait?.look?.people.get(id) ?? now) : now;
+                wait?.look?.people.set(id, kept);
+                return [id, kept];
             }),
         );
     }

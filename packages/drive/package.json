@@ -34,7 +34,6 @@
         "./tags": "./src/tags.ts",
         "./backup": "./src/backup.ts",
         "./trust": "./src/trust.ts",
-        "./verdicts": "./src/verdicts.ts",
         "./named-records": "./src/named-records.ts",
         "./record-writers": "./src/record-writers.ts",
         "./act-wait": "./src/act-wait.ts",

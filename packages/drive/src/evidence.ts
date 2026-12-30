@@ -7,6 +7,7 @@ import {
     type ActWait,
     type Half,
     type HalfBatch,
+    type LookEvidence,
 } from './act-wait';
 import type { DriveApi, SignatureHalves } from './api';
 import { namedInNodes } from './named-records';
@@ -73,12 +74,12 @@ const needed = (nodes: readonly DriveSignedNode[]) => recordsOf(nodes).flatMap(n
 
 /*
  * Whether whoever wrote a record, or changed its keys, still waits for an answer: not where one left out something of
- * theirs, whatever else is missing (ActWait's `missing`). Where nothing of the writer's is, theirs hangs on the
- * other's: only a change of keys that is good tells whether it kept what was written.
+ * theirs, whatever else is missing. Where nothing of the writer's is, theirs hangs on the other's: only a change of
+ * keys that is good tells whether it kept what was written.
  */
 export function unanswered(
     node: DriveSignedNode,
-    { missing }: Pick<ActWait, 'missing'>,
+    look: LookEvidence,
     { record, who }: { record: 'metadata' | 'version'; who: 'writer' | 'rekeyer' },
 ) {
     const [version] = node.versions ?? [];
@@ -86,15 +87,28 @@ export function unanswered(
         record === 'metadata'
             ? { ...nameOf(node), signer: node.metadataSigner }
             : { ...version, signature: version?.signature ?? null };
-    const why = (half: string | null | undefined, person: string | null | undefined) =>
-        [half && hasHalf(half) ? halfId(half) : null, person?.toLowerCase()].flatMap(
-            (one) => (one && missing?.get(one)) || [],
-        );
+    const why = (half: string | null | undefined, person: string | null | undefined) => {
+        const id = half && hasHalf(half) ? halfId(half) : null;
+        return [
+            ...(id && !look.halves.has(id)
+                ? [look.leftOut.has(id) ? 'left out' : 'no answer']
+                : []),
+            ...(person && look.people.get(person.toLowerCase()) === 'no answer'
+                ? ['no answer']
+                : []),
+        ];
+    };
     const theirs = rekey ? why(rekey.signature, signer) : [];
     const own = rekey ? why(rekey.origin.signature, rekey.origin.signerId) : why(signature, signer);
     const whys = who === 'rekeyer' || !own.length ? theirs : own;
     return !whys.includes('left out') && whys.includes('no answer');
 }
+
+/* Whether all there is to ask about this item came. It hangs on what came alone, never on what a check says. */
+export const hasAllOf = (node: DriveSignedNode, look: LookEvidence) =>
+    look.made &&
+    needed([node]).every((id) => look.halves.has(id)) &&
+    ![...look.people.values()].includes('no answer');
 
 export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'>) {
     const people = createRecordWriters((...asked) => api.writers(...asked));
@@ -169,7 +183,8 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
         for (const id of ids) {
             const half = came.get(id);
             if (half) found.set(id, half);
-            else wait.missing?.set(id, answered && !failed ? 'left out' : 'no answer');
+            else if (answered && !failed) wait.look?.leftOut.add(id);
+            else wait.look?.leftOut.delete(id);
         }
         if (answered && !failed)
             for (const batch of again)
@@ -205,12 +220,15 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
         moreWait(wait);
         // Both at once, on the one wait: each counts it from where it was.
         const [forHalves, forPeople] = [{ ...wait }, { ...wait }];
-        const [halves, known] = await Promise.all([
+        const [came, known] = await Promise.all([
             halvesOf(workspaceId, ids, forHalves),
             whose?.size ? people.know(workspaceId, whose, forPeople) : undefined,
         ]);
         wait.left = Math.min(wait.left, forHalves.left, forPeople.left);
         if (session !== startedIn) throw new Error('Your account was locked.');
+        // Of an item somebody looks at, what came before stays until another comes.
+        for (const [id, half] of came) wait.look?.halves.set(id, half);
+        const halves = wait.look?.halves ?? came;
         const short =
             needed(nodes).some((id) => !halves.has(id)) ||
             [...(known?.values() ?? [])].includes('no answer');
@@ -240,11 +258,20 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
     }
 
     /* The keys that are here of whom these records name, with nothing asked. */
-    const known = (workspaceId: string, nodes: readonly DriveSignedNode[], me: string) =>
-        writers(workspaceId, namedBy(nodes, me));
-    function writers(workspaceId: string, whose: Named | null): Pick<Evidence, 'writers'> {
+    const known = (
+        workspaceId: string,
+        nodes: readonly DriveSignedNode[],
+        me: string,
+        look?: LookEvidence,
+    ) => writers(workspaceId, namedBy(nodes, me), look);
+    function writers(
+        workspaceId: string,
+        whose: Named | null,
+        look?: LookEvidence,
+    ): Pick<Evidence, 'writers'> {
         const here = [...(whose?.keys() ?? [])].flatMap((id) => {
-            const keys = people.held(workspaceId, id);
+            const kept = look?.people.get(id);
+            const keys = people.held(workspaceId, id) ?? (typeof kept === 'object' ? kept : null);
             const mlDsaPublicKey = keys?.served?.mlDsaPublicKey ?? null;
             return keys ? [{ id, mlDsaPublicKey, links: keys.links ?? [] }] : [];
         });
