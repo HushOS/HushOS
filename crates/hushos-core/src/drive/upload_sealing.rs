@@ -897,7 +897,9 @@ mod tests {
         }
         assert!(matches!(upload.part(count - 1, vec![0]), Err(CoreError::Changed(_))));
         // Pieces are given out before anybody knows whether they are the file's.
-        assert!(upload.clone().part_writer(1).is_err());
+        for index in 0..count {
+            assert!(matches!(upload.clone().part_writer(index), Err(CoreError::Input(_))));
+        }
 
         for part_hashes in [vec![], vec![0; 32 * 4], vec![0; 32 * 6], vec![0; 32 * 5 - 1]] {
             let file = UploadFile { part_hashes: Some(part_hashes), ..file(plain.len(), 0) };
