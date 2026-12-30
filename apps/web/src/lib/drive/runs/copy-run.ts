@@ -17,11 +17,12 @@ class CopyStopped extends Error {}
  * Null the moment it is stopped, whatever `work` still waits for; it says no more then, and one request that was on its
  * way may still make something. `work` calls `went` with how many are made, and with 0 right before the first, which
  * throws once it was stopped, and looks at `room.signal` before it makes anything after a wait. `room`: the row says that
- * the drive makes room.
+ * the drive makes room. `how`: "added" for what goes up as uploads of its own, which may still fail.
  */
 export async function copyRun<T>(
     title: string,
     work: (went: (made: number) => void, room: RoomWait) => Promise<T>,
+    how: 'copied' | 'added' = 'copied',
 ): Promise<T | null> {
     const stands = sessionNow();
     const stop = new AbortController();
@@ -29,7 +30,7 @@ export async function copyRun<T>(
     let row: ReturnType<typeof toolRunRows.add> | null = null;
     const line = () => {
         if (making) return MAKING_ROOM;
-        return made ? `${made.toLocaleString('en-US')} copied` : 'Starting';
+        return made ? `${made.toLocaleString('en-US')} ${how}` : 'Starting';
     };
     const timer = setTimeout(() => {
         if (!stands()) return;
@@ -37,7 +38,7 @@ export async function copyRun<T>(
             {
                 title,
                 cancelQuestion: 'Stop copying?',
-                cancelWarning: 'What’s copied already stays.',
+                cancelWarning: `What’s ${how} already stays.`,
                 phase: 'making',
                 line: line(),
                 progress: null,
@@ -64,9 +65,7 @@ export async function copyRun<T>(
         if (!(error instanceof CopyStopped)) throw error;
         if (stands())
             toast.add({
-                title: made
-                    ? `Stopped after ${made === 1 ? '1 item' : `${made} items`}`
-                    : 'Stopped',
+                title: made ? `Stopped. ${made.toLocaleString('en-US')} ${how}` : 'Stopped',
             });
         return null;
     } finally {

@@ -66,19 +66,21 @@ const stillCurrent = (start: CopyStart) =>
  * Stashes a copy's bytes, sealed for the account it began for, and queues it. Checked before
  * the stash, during it (stash.ts), and after; a stash already written for a copy that is then
  * refused is deleted. Throws SignedOutError when the session changed. `still` is the last question
- * before it is queued, and throws where it may not be after all.
+ * before it is queued, and throws where it may not be after all. `stop`: as in queueFileCopy.
  */
 export async function queueCopy(
     start: CopyStart,
     bytes: Uint8Array,
     input: EnqueueInput,
     still?: () => Promise<unknown>,
+    stop?: AbortSignal,
 ) {
     if (!start.account || !stillCurrent(start)) throw new SignedOutError();
     const account = start.account;
-    const stash = await stashBytes(bytes, { account, current: () => stillCurrent(start) });
+    const stash = await stashBytes(bytes, { account, current: () => stillCurrent(start), stop });
     try {
-        await still?.();
+        stop?.throwIfAborted();
+        if (still) await orStopped(still(), stop);
         if (!stillCurrent(start)) throw new SignedOutError();
         return transfers.enqueue([{ ...input, stash: stash ?? undefined }], start)[0]!;
     } catch (error) {
@@ -91,11 +93,12 @@ export async function queueCopy(
  * A file's bytes as they go up again: from memory, never a Blob the browser could page to disk, with the
  * source's own thumbnail, so nothing renders one from the plaintext.
  */
-async function memoryFileOf(
+function memoryFileOf(
     node: DriveNode,
     name: string,
     bytes: Uint8Array<ArrayBuffer>,
-): Promise<MemoryFile> {
+    thumbnail: MemoryFile['thumbnail'],
+): MemoryFile {
     return {
         kind: 'memory',
         name,
@@ -103,7 +106,7 @@ async function memoryFileOf(
         type: node.metadata?.mime ?? '',
         lastModified: Date.parse(lastChanged(node)) || Date.now(),
         parts: [bytes],
-        thumbnail: await thumbnailBytes(node),
+        thumbnail,
     };
 }
 
@@ -152,22 +155,21 @@ export async function queueFileCopy(
             // Part of a file must never stand for it, least of all in place of a moved one.
             if (truncated || (size !== null && bytes.byteLength !== size))
                 throw new Error(`“${node.name}” couldn’t be read whole.`);
+            // Both asked for before anything takes the bytes along: one that is stopped meanwhile leaves them nowhere.
+            const thumbnail = await orStopped(thumbnailBytes(node), stop);
+            const photo = await orStopped(clientFor(node.workspaceId).photoOf(node), stop);
             // Sealed to the stash first: the upload moves the bytes to the worker, after which this
             // page no longer holds them, and a reload goes on from there.
             const input: EnqueueInput = {
                 ...into,
-                file: await orStopped(memoryFileOf(node, name, bytes), stop),
+                file: memoryFileOf(node, name, bytes, thumbnail),
                 name,
                 origin: 'copy',
                 attributes: node.metadata?.attributes,
-                photo:
-                    (await orStopped(clientFor(node.workspaceId).photoOf(node), stop)) ?? undefined,
+                photo: photo ?? undefined,
                 room,
             };
-            return await queueCopy(start, bytes, input, async () => {
-                await still?.();
-                stop?.throwIfAborted();
-            });
+            return await queueCopy(start, bytes, input, still, stop);
         } finally {
             // It ends the reading at once, and is itself over only once the server answered.
             const closed = reader.close();

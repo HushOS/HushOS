@@ -4022,8 +4022,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return saveTags(assign(current, node.id, tagIds));
     }
 
-    /* A page of a folder, with every ancestor opened so the chain of keys is complete. `wait`: as decorate. */
-    async function listFolder(folderId: string, wait?: ActWait): Promise<FolderListing> {
+    /*
+     * A page of a folder, with every ancestor opened so the chain of keys is complete. `wait`: as decorate. `wanted` is
+     * asked after each page, and throws once nobody wants it any more.
+     */
+    async function listFolder(
+        folderId: string,
+        wait?: ActWait,
+        wanted?: () => void,
+    ): Promise<FolderListing> {
         let ws = workspaceFor(folderId);
         let link = viaLink(ws);
         const children: NodeView[] = [];
@@ -4032,6 +4039,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         try {
             do {
                 const page = await api.children(ws, folderId, cursor, link);
+                wanted?.();
                 first ??= page;
                 children.push(...page.children);
                 cursor = page.nextCursor ?? undefined;
@@ -4058,11 +4066,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 }
             }
             if (!found) throw error;
+            wanted?.();
             first = found;
             children.push(...found.children);
             cursor = found.nextCursor ?? undefined;
             while (cursor) {
                 const page = await api.children(ws, folderId, cursor, link);
+                wanted?.();
                 children.push(...page.children);
                 cursor = page.nextCursor ?? undefined;
             }
@@ -5127,7 +5137,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      *
      * The server is asked for nothing but halves and keys that the copy itself wouldn't ask for: a folder this device
      * has is looked through here, and one it hasn't is listed once, for this and for the copy (`children`).
-     * `wanted` is asked before each folder and each batch, and throws once nobody wants it any more.
+     * `wanted` is asked before each folder, page and batch, and throws once nobody wants it any more.
      */
     async function checkAhead(
         nodes: readonly DriveNode[],
@@ -5142,7 +5152,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 catalogueState.phase === 'ready' ? settledListing(folder.id)?.children : undefined;
             if (here) return here;
             moreWait(wait);
-            return (await listFolder(folder.id, wait)).children;
+            return (await listFolder(folder.id, wait, wanted)).children;
         };
         const byDrive = new Map<string, DriveNode[]>();
         const note = (node: DriveNode) => {

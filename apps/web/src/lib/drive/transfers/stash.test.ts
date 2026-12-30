@@ -342,6 +342,25 @@ describe('the sealed upload stash', () => {
         expect(textOf(await other.stash.open(name!, described))).toBe(plain);
     });
 
+    it.each([
+        ['before it is sealed', 1],
+        ['once it is written', 2],
+    ])('ends at once when it is stopped while another tab has the lock, %s', async (_, held) => {
+        let asked = 0;
+        // Another tab has it, and doesn't give it back.
+        const exclusive = <T>(work: () => Promise<T>) =>
+            ++asked === held ? new Promise<T>(() => {}) : work();
+        const fs = privateFileSystem();
+        const { stash } = setup(fs, await worker(), exclusive);
+        const stop = new AbortController();
+        const guard = { account: 'user-1', current: () => true, stop: stop.signal };
+        const put = stash.put(canary, guard);
+        await vi.waitFor(() => expect(asked).toBe(held));
+        stop.abort();
+        expect(await put).toBeNull();
+        expect(fs.stashes()).toEqual([]);
+    });
+
     it('leaves no folder behind once wiped: tidying and reading after a sign-out make none', async () => {
         const fs = privateFileSystem();
         const { stash } = setup(fs, await worker());

@@ -30,7 +30,7 @@ test('a copy that is stopped is off the list at once, whatever it waits for, and
     goOn();
     await vi.advanceTimersByTimeAsync(0);
     expect(went).toBe(0);
-    expect(said.splice(0)).toMatchObject([{ title: 'Stopped after 1 item' }]);
+    expect(said.splice(0)).toMatchObject([{ title: 'Stopped. 1 copied' }]);
 });
 
 test('a copy says that the drive makes room, and stopping it ends that wait: nothing more is sent', async () => {
@@ -50,6 +50,6 @@ test('a copy says that the drive makes room, and stopping it ends that wait: not
     expect(await copy).toBeNull();
     await vi.advanceTimersByTimeAsync(600_000);
     expect(sent).toBe(1);
-    expect(said).toMatchObject([{ title: 'Stopped after 1 item' }]);
+    expect(said).toMatchObject([{ title: 'Stopped. 1 copied' }]);
     expect(toolRunRows.getState()).toEqual([]);
 });
