@@ -889,7 +889,7 @@ If an affiliate is deleted in the moment one of their orders is recorded, that o
 - The log names the order, discount, affiliate, code and currency, under `billing` in its console output (JSON in production).
 - `owed` lists each affiliate the order owes something, with the amount: the removed one, and any above them, by their commission when it was paid, less what was refunded by then. It is empty if the order was paid after the removal.
 - Pay those by hand. HushOS keeps the order as settled this way and records no commission for it later.
-- If that order is refunded whole later, an error says so once: `An order whose commission was to be paid by hand was refunded whole`. If that refund fails after all, the commission is owed again, and HushOS doesn't log it. A refund of part of it isn't logged.
+- If that order is refunded whole later, an error says so once: `An order whose commission was to be paid by hand was refunded whole`. If a refund of it fails after that, HushOS doesn't log it: look at the order at Polar before paying anything. A refund of part of it isn't logged.
 
 ### Codes made at Polar
 

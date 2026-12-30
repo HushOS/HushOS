@@ -149,12 +149,12 @@ export async function noteRefundEvent(
 
 /*
  * To whoever was told to pay an order's commission by hand: nothing of it is owed any more. Said once,
- * so what happens if the refund fails is said with it.
+ * so what to do if a refund fails is said with it.
  */
 export const sayByHandRefunded = (order: string) =>
     log.error({
         message:
-            'An order whose commission was to be paid by hand was refunded whole: nothing of it is owed. If that refund fails later, it is owed after all',
+            'An order whose commission was to be paid by hand was refunded whole: nothing of it is owed. If a refund of it fails later, look at the order at Polar before paying anything',
         billing: { order },
     });
 
