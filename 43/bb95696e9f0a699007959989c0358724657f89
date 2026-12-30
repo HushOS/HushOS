@@ -1,0 +1,51 @@
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_df15c7a733fb64 394
+apps/ios/App/Sharing/Sharing.swift
+  s_4677cab5ae2f49::t_4fa78e434108ee 67-68,456,461,499
+apps/ios/App/Viewers/ImageEditorView.swift
+  s_4677cab5ae2f49::t_53a2280e6e3ad4 875
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageDecisions.swift
+  s_4677cab5ae2f49::t_de16c82030a851 28-29,31,35,55-56,92,98-99,147-148
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageEditing.swift
+  s_4677cab5ae2f49::t_e89cab064a8528 764-765,769,778
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ImageClean.swift
+  s_4677cab5ae2f49::t_e6f11b27be5c1a 401,419-431,435-436,438,442,445,462,480,493-498,508,515,558,570-571,573,575,620
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/VersionPages.swift
+  s_4677cab5ae2f49::t_7c738a18f1c453 87-92,104-106
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Versions.swift
+  s_4677cab5ae2f49::t_19f9e18aa88199 39-40,42,51,187,207-208,211,286,288
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageDecisionsTests.swift
+  s_4677cab5ae2f49::t_eacb44f91b6f6b 178,180
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageEditingTests.swift
+  s_4677cab5ae2f49::t_46a23296de8143 559,565,584,594-612,621,684,1050,1056,1060,1296
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/TextEditingTests.swift
+  s_4677cab5ae2f49::t_2b2e6a3552d9b5 314-318,356
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySharingTests.swift
+  s_4677cab5ae2f49::t_2b5384ef9ec225 2812,2830-2831
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyWriteTests.swift
+  s_4677cab5ae2f49::t_ba2b9b576e7786 1484,1497
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ImageCleanTests.swift
+  s_4677cab5ae2f49::t_74d15ccb9c48a4 94-96,98-99,103,153,323,416,571-597
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/PastKeysTests.swift
+  s_4677cab5ae2f49::t_309caca217f492 586-587,591
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/PastShelf.swift
+  s_4677cab5ae2f49::t_d06d128095ce2e 33-34,165-166,182
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/VersionPagesTests.swift
+  s_4677cab5ae2f49::t_aefb5652d893a6 48,53-64
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "43bb95696e9f0a699007959989c0358724657f89",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
