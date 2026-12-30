@@ -53,6 +53,7 @@ import {
     opensByItself,
     transferHeadline,
     waitsForKeyChange,
+    movesNow,
     waitsForRoom,
     WAITING_FOR_CONNECTION as WAITING,
 } from '@/lib/drive/transfers/transfer-headline';
@@ -427,7 +428,7 @@ function runUploads(uploads: readonly UploadItem[], offline: boolean) {
                   ? `Paused · ${sent}`
                   : offline
                     ? `${WAITING} · ${sent}`
-                    : live.every(waitsForRoom)
+                    : live.some(waitsForRoom) && !live.some(movesNow)
                       ? MAKING_ROOM
                       : sent,
         pausable: live.filter((item) => item.status === 'uploading' || item.status === 'queued'),

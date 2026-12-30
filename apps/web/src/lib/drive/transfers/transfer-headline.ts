@@ -24,6 +24,12 @@ export function waitsForRoom(item: Pick<UploadItem, 'status' | 'waitingFor'>) {
     return waits(item) && item.waitingFor === MAKING_ROOM;
 }
 
+/* One that is on its way, and waits for nothing. */
+export function movesNow(item: Pick<UploadItem, 'status' | 'waitingFor'>) {
+    const under = ['preparing', 'uploading', 'completing'].includes(item.status);
+    return under && !waits(item);
+}
+
 /* A paused one whose bytes are being opened or checked: it goes on by itself, so it waits. */
 export function opensByItself(item: Pick<UploadItem, 'status' | 'opening'>) {
     return item.status === 'paused' && item.opening === true;
@@ -61,13 +67,7 @@ export function transferHeadline({
     offline: boolean;
 }): { title: string; mode: HeadlineMode; uploading: number; moving: number; waiting: number } {
     const waiting = uploads.filter(waitsForKeyChange).length;
-    const uploading = uploads.filter(
-        (item) =>
-            !waits(item) &&
-            (item.status === 'preparing' ||
-                item.status === 'uploading' ||
-                item.status === 'completing'),
-    ).length;
+    const uploading = uploads.filter(movesNow).length;
     const moving = uploading + downloadsActive;
     const count = (status: string) =>
         uploads.filter((item) => item.status === status).length +

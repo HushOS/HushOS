@@ -121,7 +121,7 @@ import {
     type SortOrder,
 } from '@/lib/drive/drive';
 import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
-import { roomNotice } from '@/lib/drive/room-wait';
+import { copiesOf, endedWait, roomNotice } from '@/lib/drive/room-wait';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { mayReport } from '@/lib/drive/sent-by';
 import { forgetUnshared, sayEnded, useSharedFolder } from '@/lib/drive/share-ended';
@@ -129,7 +129,6 @@ import { SHARE_ENDED, sharedRoles } from '@/lib/drive/shared-folder';
 import { cue } from '@/lib/platform/sounds';
 import { placeTagsQueryOptions } from '@/lib/drive/tags';
 import { lastChanged, folderColour, tagsOf, type TagRegistry } from '@hushos/drive/client';
-import { RoomWaitEnded } from '@hushos/drive/making-room';
 import { trashSelection } from '@/lib/drive/trash-selection';
 import { restoredSeen } from '@/lib/drive/restored';
 import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
@@ -1131,11 +1130,11 @@ export function FolderView({
         let moved = 0;
         try {
             if (copy) {
-                moved = await copyInto(
+                await copyInto(
                     queryClient,
                     nodes,
                     destination,
-                    undefined,
+                    (done) => (moved = done),
                     undefined,
                     undefined,
                     roomNotice(),
@@ -1169,7 +1168,7 @@ export function FolderView({
                     : undefined,
             });
         } catch (error) {
-            if (error instanceof RoomWaitEnded) return;
+            if (endedWait(error, { went: moved, of: copiesOf(nodes) })) return;
             cue('error');
             toast.add({
                 type: 'error',

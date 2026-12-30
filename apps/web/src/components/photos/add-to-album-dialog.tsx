@@ -29,9 +29,9 @@ import { toast } from '@/components/ui/toast';
 import { sessionNow } from '@/lib/account/device-session';
 import { seen, seersOf, type Seer } from '@/lib/drive/backup-here';
 import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
-import { MAKING_ROOM, RoomWaitEnded } from '@hushos/drive/making-room';
+import { MAKING_ROOM } from '@hushos/drive/making-room';
 import { driveError, folderQueryOptions, formatBytes } from '@/lib/drive/drive';
-import { useRoomWait } from '@/lib/drive/room-wait';
+import { endedWait, useRoomWait } from '@/lib/drive/room-wait';
 import { filesFromInput } from '@/lib/drive/transfers/dropped-files';
 import { enqueueDropped } from '@/lib/drive/transfers/uploads';
 import {
@@ -409,10 +409,11 @@ function Confirm({
             queryClient.setQueryData(seersKey(into), now);
             throw new Error('Who can see them has changed.');
         });
+        let plan: Adding | undefined;
         try {
             await stands();
             // And somebody may have put one of the photos in, or changed one.
-            const plan = what && (await addingNow());
+            plan = what && (await addingNow());
             if (what && plan && !sameAdding(what, plan)) {
                 if (!here()) return;
                 queryClient.setQueryData(addingKey, plan);
@@ -452,9 +453,18 @@ function Confirm({
             });
         } catch (error) {
             if (!here()) return;
-            const cancelled = error instanceof RoomWaitEnded;
-            if (!cancelled) cue('error');
-            stopped(cancelled ? '' : driveError(error));
+            // Of those that were to go in this time, the photos that did, each with what stands behind it.
+            const went = (nodes ?? []).filter((photo) => {
+                const ids = whole([photo]).map(({ id }) => id);
+                const its = plan?.nodes.filter(({ id }) => ids.includes(id)) ?? [];
+                return its.length > 0 && its.every(({ id }) => gone.current.has(id));
+            }).length;
+            if (endedWait(error, { went, of: plan?.count ?? 0, done: 'added' })) {
+                setProgress(null);
+            } else {
+                cue('error');
+                stopped(driveError(error));
+            }
             // What went in already is no part of the next try, nor is what was said of a photo that changed.
             void queryClient.invalidateQueries({ queryKey: addingKey.slice(0, 3) });
         }

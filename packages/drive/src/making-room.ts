@@ -21,48 +21,70 @@ export function makingRoom(error: unknown): number | null {
 }
 
 /* Somebody who waits with a copy: told when it begins to wait and goes on, and may end that at any moment. */
-export type RoomWait = { making: (now: boolean) => void; signal: AbortSignal };
+export type RoomWait = {
+    making: (now: boolean) => void;
+    signal: AbortSignal;
+    /* Before it is sent again: throws where it may not go any more, since it may have waited for hours. */
+    still?: () => Promise<void>;
+};
+/* It is over: cancelled by them, or with their session (`signedOut`), which nobody is told of. */
 export class RoomWaitEnded extends Error {
-    constructor() {
+    constructor(readonly signedOut = false) {
         super('Cancelled.');
         this.name = 'RoomWaitEnded';
     }
 }
-/* What `send` answers, once there is room for it. Without anybody who waits, a refusal like any other. */
+/* Before each file of a copy: Cancel may have been pressed while the one before it was let in. */
+export function notCancelled(room: RoomWait | undefined) {
+    if (room?.signal.aborted) throw new RoomWaitEnded();
+}
+/*
+ * What `send` answers, once there is room for it. Without anybody who waits, a refusal like any other. `session` ends
+ * the wait as well, at once.
+ */
 export async function onceRoom<T>(
-    wait: RoomWait | undefined,
+    room: RoomWait | undefined,
+    session: AbortSignal,
     send: () => Promise<T>,
-    /* Throws where it is not to be sent any more: another account is signed in here by now. */
-    still: () => void,
 ): Promise<T> {
+    if (!room) return send();
     let waiting = false;
+    const goesOn = () => {
+        if (waiting && session.aborted) throw new RoomWaitEnded(true);
+        notCancelled(room);
+    };
     try {
         for (;;) {
+            goesOn();
             try {
                 return await send();
             } catch (error) {
                 const pause = makingRoom(error);
-                if (!wait || pause === null) throw error;
-                if (!waiting) wait.making((waiting = true));
-                await sleep(pause, wait.signal);
-                still();
+                if (pause === null) throw error;
+                if (!waiting) room.making((waiting = true));
+                await sleep(pause, AbortSignal.any([room.signal, session]));
+                goesOn();
+                await room.still?.();
             }
         }
+    } catch (error) {
+        // What came of a request the session ended under is nobody's to read.
+        if (waiting && session.aborted) throw new RoomWaitEnded(true);
+        throw error;
     } finally {
-        if (waiting) wait!.making(false);
+        if (waiting) room.making(false);
     }
 }
-function sleep(ms: number, signal: AbortSignal) {
-    return new Promise<void>((resolve, reject) => {
-        const ended = () => {
+/* That long, or until `ended`. */
+function sleep(ms: number, ended: AbortSignal) {
+    if (ended.aborted) return;
+    return new Promise<void>((resolve) => {
+        const over = () => {
             clearTimeout(timer);
-            reject(new RoomWaitEnded());
-        };
-        const timer = setTimeout(() => {
-            signal.removeEventListener('abort', ended);
+            ended.removeEventListener('abort', over);
             resolve();
-        }, ms);
-        if (signal.aborted) return ended();
-        signal.addEventListener('abort', ended, { once: true });
+        };
+        const timer = setTimeout(over, ms);
+        ended.addEventListener('abort', over);
     });
 }

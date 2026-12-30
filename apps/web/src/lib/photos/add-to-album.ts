@@ -14,7 +14,7 @@ import {
     trashedNow,
 } from '@/lib/drive/drive';
 import { copyNames } from '@/lib/drive/free-name';
-import type { RoomWait } from '@hushos/drive/making-room';
+import { notCancelled, type RoomWait } from '@hushos/drive/making-room';
 import { copyStart, queueFileCopy, SAVE_COPY_MAX_BYTES } from '@/lib/drive/save-copy';
 
 /*
@@ -266,11 +266,14 @@ export async function addToAlbum(
         gone.set(node.id, node);
         onProgress(gone.size);
     };
-    const rowOf = async (said: DriveNode) => {
+    const still = async () => {
         await stands();
         const refused = refuseWrite(album);
         if (refused) throw new Error(refused);
         if (trashedNow(album)) throw new Error(`“${album.name}” is no longer there.`);
+    };
+    const rowOf = async (said: DriveNode) => {
+        await still();
         return asSaid(said);
     };
     if (near.length)
@@ -281,7 +284,7 @@ export async function addToAlbum(
             (done) => went(near[done - 1]!),
             rowOf,
             ahead,
-            room,
+            room && { ...room, still },
         );
     if (!far.length) return nodes.some((node) => !isNear(node, album));
     const children = await inIt(queryClient, album);
@@ -290,6 +293,7 @@ export async function addToAlbum(
         children.map(({ name }) => name),
     );
     for (const [at, said] of far.entries()) {
+        notCancelled(room);
         await queueFileCopy(start, said, async () => {
             const node = await rowOf(said);
             const signAs = await signedAs(node, ahead.wait);

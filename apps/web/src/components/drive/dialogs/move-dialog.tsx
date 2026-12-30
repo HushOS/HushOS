@@ -1,6 +1,6 @@
 import type { BackupPlace } from '@hushos/crypto/backup-record';
 import type { DriveNode } from '@hushos/drive/client';
-import { MAKING_ROOM, RoomWaitEnded } from '@hushos/drive/making-room';
+import { MAKING_ROOM } from '@hushos/drive/making-room';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRightIcon } from 'lucide-react';
 import { useState } from 'react';
@@ -42,7 +42,7 @@ import {
 import { folderCapabilities } from '@/lib/drive/folder-capabilities';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { sharedRoles } from '@/lib/drive/shared-folder';
-import { useRoomWait } from '@/lib/drive/room-wait';
+import { copiesOf, endedWait, useRoomWait } from '@/lib/drive/room-wait';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -248,6 +248,7 @@ function MovePicker({
         const said = seers.data ? (backup.data ?? null) : null;
         const open = seers.data ?? [];
         const record = backupRecord(userId);
+        let copied = 0;
         try {
             if (pick) {
                 if (destination.workspaceId !== pick.workspaceId) return;
@@ -262,7 +263,7 @@ function MovePicker({
                           queryClient,
                           nodes,
                           destination,
-                          setProgress,
+                          (done) => setProgress((copied = done)),
                           undefined,
                           undefined,
                           room.begin(),
@@ -304,7 +305,7 @@ function MovePicker({
             cue('success');
             onOpenChange(false);
         } catch (error) {
-            if (error instanceof RoomWaitEnded) return onOpenChange(false);
+            if (endedWait(error, { went: copied, of: copiesOf(nodes) })) return onOpenChange(false);
             cue('error');
             setError(driveError(error));
             await invalidateFolders(queryClient, currentParent, destination.id);
