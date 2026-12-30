@@ -276,6 +276,8 @@ export type AffiliateView = {
     /* Removed: they go on earning on customers they brought, until `earningEndedAt` if that is set. */
     endedAt: string | null;
     earningEndedAt: string | null;
+    /* Whether anything hangs on them: removed, they stay in the books, where one unused is deleted. */
+    used: boolean;
     /* Their account is gone; the name stays only while they are owed something. */
     accountDeleted: boolean;
     /* Which earnings are ready, to send back with what was paid; none when nothing is. */

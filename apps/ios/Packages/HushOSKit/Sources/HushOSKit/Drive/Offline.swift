@@ -499,7 +499,7 @@ public enum Offline {
             let now = Entry(id: item.id, name: item.name, versionId: place.versionId, size: item.size, mime: item.metadata.mime,
                             keptAt: existing?.keptAt ?? ISO8601DateFormatter().string(from: Date()), workspaceId: item.node.workspaceId,
                             folderId: existing.map { $0.folderId } ?? folder, groupId: at.groupId, byLink: item.sentBy != nil)
-            // A new name alone is the list's: the card keeps the one it was sealed with.
+            // A new name alone is the list's: the card is sealed again behind it, for a family's file (`Vault.renewCards`).
             guard (try? kept.store.record(now, kept.key) { $0.failures[at.key] = nil }) != nil else { return false }
             if let existing { dropReadable(existing) }
             return true
@@ -713,7 +713,8 @@ extension Vault {
      */
     static func putSealed(_ item: Opened, _ content: Content, at place: KeptPlace, _ key: KeptFileKey, userId: String, gate: FamilyCopyGate,
                           fetched directory: URL? = nil, check: @escaping @Sendable () throws -> Void) async throws {
-        let card = CopyCard(content: content, name: item.name, mime: item.metadata.mime, modified: item.metadata.modified, sealedHere: false)
+        let card = CopyCard(content: content, name: item.name, mime: item.metadata.mime, modified: item.metadata.modified, sealedHere: false,
+                            metadataVersion: item.metadataIsStale ? nil : item.node.metadataVersion)
         try await KeptLists.apart {
             try KeptLists.whileComing(place) {
                 let store = KeptStore(userId: userId, within: { try gate.perform($0); return true })
@@ -919,7 +920,7 @@ extension Vault {
     /* Whether `error` may be what a folder that is gone answers a new file with: nothing is asked for any other. */
     static func asksFolder(_ error: Error) -> Bool {
         switch error {
-        case DriveAPIError.notFound, DriveAPIError.trashed, DriveAPIError.server(409, _), DriveAPIError.server(500, _): true
+        case DriveAPIError.notFound, DriveAPIError.trashed, DriveAPIError.server(409, _), DriveAPIError.server(500, _), DriveAPIError.server(DriveAPIError.own, _): true
         default: false
         }
     }

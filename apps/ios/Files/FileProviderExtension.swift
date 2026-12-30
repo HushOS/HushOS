@@ -93,6 +93,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         self.domain = domain
         family = FamilyFileIds.group(ofDomain: domain.identifier.rawValue)
         NewInstallation.note()
+        #if os(iOS)
+        Vault.inFiles = true
+        #endif
         Unbacked.apply()
         // Copies of family folders no record names any more (let go of while this process was away) go before anything is answered.
         FamilyFilesDomains.shared.sweepUnrecorded()
@@ -238,7 +241,6 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             let task = Task {
                 do {
                     let (file, item) = try await familyContents(itemIdentifier, source: try requireFamily(), progress: progress)
-                    try Self.stillAllowed(file)
                     completionHandler(file, item, nil)
                 } catch {
                     completionHandler(nil, nil, FamilyErrors.translate(error, domain: self.domain.identifier))
@@ -250,42 +252,20 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let task = Task {
             var asked: Vault?
             do {
-                // The vault first (opening may claim this folder for the account), then the copy's gate, kept to that
-                // vault's session: an account change after it writes nothing, and the claim itself never refuses this download.
                 let vault = try self.gate.open()
                 asked = vault
-                let copyGate = vault.copyGate(familyWorkspace: nil)
-                let rootId = try await vault.rootId()
                 // Decrypted into the extension's own temporary directory; Files moves it into place. The path is the
                 // item's and its version's, so when Files asks again after a failure the partial is continued, not orphaned.
-                let item = try await vault.resolve(itemIdentifier.rawValue)
-                let directory = Unbacked.downloads
-                    .appendingPathComponent("\(item.id)/\(item.node.currentVersion?.id ?? "none")", isDirectory: true)
-                try copyGate.perform {
-                    #if os(macOS)
-                    // Marked out of backups as it is made: a Mac keeps it in the shared folder, which a backup takes.
-                    Unbacked.folder(Unbacked.downloads)
-                    #endif
-                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                }
-                let file = directory.appendingPathComponent("content")
-                try await vault.download(itemIdentifier.rawValue, to: file, gate: copyGate) { fraction in
+                let copy = try await vault.contentsForFiles(itemIdentifier.rawValue, allowed: { try AppLock.shared.requireFilesAllowed() }) { fraction in
                     progress.completedUnitCount = Int64(fraction * 100)
                 }
-                let opened = try await vault.resolve(itemIdentifier.rawValue)
-                try Self.stillAllowed(file)
-                completionHandler(file, FileProviderItem(opened, rootId: rootId), nil)
+                completionHandler(copy.file, FileProviderItem(copy.item, rootId: copy.rootId), nil)
             } catch {
                 completionHandler(nil, nil, Self.translate(await Self.said(error, of: itemIdentifier, asked)))
             }
         }
         progress.cancellationHandler = { task.cancel() }
         return progress
-    }
-
-    /* App lock turned on while it was downloaded: the copy goes, and isn't handed over. */
-    private static func stillAllowed(_ file: URL) throws {
-        do { try AppLock.shared.requireFilesAllowed() } catch { try? FileManager.default.removeItem(at: file); throw error }
     }
 
     private func parentNodeId(_ identifier: NSFileProviderItemIdentifier, vault: Vault) async throws -> String {

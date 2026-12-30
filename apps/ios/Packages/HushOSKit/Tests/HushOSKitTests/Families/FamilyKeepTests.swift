@@ -791,6 +791,36 @@ extension OnFakeDrive {
         }
 
         /*
+         * The Files extension names a kept family file by its card, and only where the card is of the name the file has now. The app
+         * sees to that: after a rename anywhere, and for a card from before it said which name it is of. Fails if such a file never
+         * opens in Files without a network again.
+         */
+        @Test(arguments: ["renamed", "an earlier app's"]) func aCardFollowsItsFilesName(what: String) async throws {
+            let kit = try kit()
+            try await on(kit) { phone in
+                try await keep(kit.family.photo.id, kit, phone)
+                let place = try #require(Offline.entries().first.flatMap(KeptPlace.init))
+                let (store, key) = (KeptStore(userId: kit.family.member.userId), try await phone.vault.keepable())
+                var card: CopyCard? { store.held(place, key)?.card }
+                #expect(card?.metadataVersion == kit.family.photo.metadataVersion, "a new keep doesn't say which name it is of")
+                if what == "renamed" {
+                    let renamed = try metadataSeal(ctx: MetadataContext(workspaceId: kit.family.workspaceId, nodeId: kit.family.photo.id, metadataVersion: 2), nodeKey: kit.family.photoKey,
+                                                   metadata: NodeMetadata(name: "Shore.jpg", mime: "image/jpeg", size: nil, modified: nil, attributes: [:]))
+                    change(kit, kit.family.photo.with(metadataVersion: 2, metadataEnvelope: base64urlEncode(bytes: renamed)))
+                } else { try store.renew(place, key) { $0.metadataVersion = nil; return true } }
+                // The disk doesn't give it at first: that is no card brought up to date.
+                let file = store.folder(place).appendingPathComponent("card").path
+                try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file)
+                _ = await phone.sync.followKept(kit.family.groupId, pulling: true)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
+                _ = await phone.sync.followKept(kit.family.groupId, pulling: true)
+                #expect(card?.name == (what == "renamed" ? "Shore.jpg" : "Beach.jpg"))
+                #expect(card?.metadataVersion == (what == "renamed" ? 2 : kit.family.photo.metadataVersion))
+                #expect(Offline.entries().first.flatMap(Offline.bytes) == kit.family.photoBytes)
+            }
+        }
+
+        /*
          * No verdict deletes nothing: a feed with no answer, and a row whose key a change on its way hasn't
          * reached (it doesn't open here). One the feed no longer names goes only on the server's own 404 for it, never a
          * proxy's, nor while the family's folder is refused as a whole; and only once the family, asked again after it, is
