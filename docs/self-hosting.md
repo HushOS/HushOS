@@ -3226,3 +3226,13 @@ SQL
 - The worker reads every refund and dispute there ever was on its first start. Commissions on orders refunded before are corrected then: look at the affiliates' pages before the next payout. A commission that an earlier version logged as paid out on an order refunded whole, for you to settle, counts as settled (`order_refunded_at`): nothing more comes off for it.
 - With a split-role setup, the default privileges cover the new table.
 - **Mark as paid** in a container of the previous release marks commissions whole, whatever was refunded. What is too much comes off the next payout. Don't use it during the rollout.
+
+#### Affiliates' own page release (`20261230151302_affiliate_own_page`)
+
+- Creates two tables; both start empty, and nothing is rewritten.
+    - `affiliate_former_handles`: the slugs and codes affiliates have given up, as hashes without a key. Codes are public while they are in use, and no account is named.
+    - `affiliate_invitations`: the open invitations affiliates have sent, with the address each went to. A row goes when it is answered or taken back, and the cleanup job deletes one 14 days after it was sent.
+- It holds `users` and `affiliates` against writes, trying for up to 5 seconds, until drizzle's transaction commits: milliseconds.
+- With a split-role setup, the default privileges cover the new tables.
+- A code changed through a container of the previous release isn't kept there, but it is in the record of changes, which is asked too. Such a container doesn't know that an open invitation holds a code: if an operator gives it to somebody there, whoever was invited needs a new invitation.
+- Without `OPAQUE_SERVER_SETUP`, the limits on invitations, and that nobody is invited again by the same person for a year after saying no, start over when the server restarts, as every rate limit does.
