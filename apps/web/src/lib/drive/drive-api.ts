@@ -30,11 +30,7 @@ async function several(reply: Promise<Addresses>) {
 async function single<A extends { url?: string }>(reply: Promise<A>) {
     const address = await reply;
     if (fetchable(address)) return address;
-    throw new DriveApiError(
-        'This file was stored in a way this app does not support.',
-        'unavailable',
-        400,
-    );
+    throw new DriveApiError('Update HushOS to open this file.', 'unsupported', 409);
 }
 
 /*
