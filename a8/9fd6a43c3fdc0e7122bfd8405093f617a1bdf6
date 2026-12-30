@@ -1,0 +1,21 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/ReplacedFamilyTest.kt
+  s_b0145b4547d2b9::t_574646c269a5ca 167-168,171,174-175,177
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/ReplacedFamilyTests.swift
+  s_b0145b4547d2b9::t_5a2e4eb2607936 251-252,254,260-262
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a89fd6a43c3fdc0e7122bfd8405093f617a1bdf6",
+  "prompts": {},
+  "sessions": {
+    "s_b0145b4547d2b9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c672-5e57-7503-9596-13cf24ce4dcc",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
