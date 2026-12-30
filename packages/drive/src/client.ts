@@ -8084,6 +8084,22 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
 
     /*
+     * What stands at the top of a file's history, for whoever deletes the rest at once (`discardHistory`): the version
+     * that is the file, the number the server holds that to, and whether it is alone. Null as `versionsNow`.
+     */
+    async function historyNow(node: Pick<DriveNode, 'id' | 'workspaceId'>) {
+        const page = await api.history(node.workspaceId, node.id, undefined, true);
+        const { whole, versionChanges, versions, earlier } = page;
+        if (!whole || versionChanges === null) return null;
+        return {
+            currentVersionId:
+                earlier?.currentVersionId ?? versions.find(({ current }) => current)?.id ?? null,
+            versionChanges,
+            alone: versions.length === 1 && !page.nextCursor,
+        };
+    }
+
+    /*
      * An item this person shares out: its name and what it is. The catalogue's row where that is the
      * very row the server served, settled this session and its key at hand; else opened through its
      * folder chain, which may ask the server for it.
@@ -8708,6 +8724,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         versions,
         versionsPage,
         checkVersions,
+        historyNow,
         restoreVersion,
         discardHistory,
         removeUnsharedCopy,

@@ -314,11 +314,9 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
 
 /*
  * Deletes every version of `node` but `kept`, the version this save minted, by the image editor's
- * own purge (edit-save.ts `purgeEarlierVersions`): nothing goes unless `kept` is current in the list
- * deleted from, and each delete names `kept` (`whileCurrent`), so the server refuses it, in the
- * delete's own transaction, once another version is current (a save or a restore since) and the
- * purge stops there. A sheet closed meanwhile stops before the next deletion. The list is read again
- * after: only `kept` may be left. A sign-out or a lock ends it there too (`stands`), like a closed
+ * own purge (edit-save.ts `purgeEarlierVersions`): all go or none, and only while `kept` is current; the server
+ * refuses it once another version is (a save or a restore since). A sheet closed meanwhile stops before it. The list
+ * is read again after: only `kept` may be left. A sign-out or a lock ends it there too (`stands`), like a closed
  * sheet. Resolves with the file as listed now, still at `kept`.
  */
 async function purgeEarlier(
@@ -331,9 +329,8 @@ async function purgeEarlier(
     const client = clientFor(node.workspaceId);
     const purged = await purgeEarlierVersions(
         {
-            versionsNow: (file) => client.versionsNow(file),
-            discardVersion: (file, versionId, whileCurrent) =>
-                client.discardVersion(file, versionId, whileCurrent),
+            historyNow: (file) => client.historyNow(file),
+            discardHistory: (file, currentId, seen) => client.discardHistory(file, currentId, seen),
             admitQueued: placeTakesWrites,
         },
         node,
@@ -344,9 +341,9 @@ async function purgeEarlier(
     if (signal.aborted || !stands()) throw new ToolCancelled();
     if (purged.status === 'unsupported') throw new Error(PURGE_UNSUPPORTED(node.name));
     if (purged.status !== 'purged') throw new Error(PURGE_INCOMPLETE(node.name));
-    const left = await client.versionsNow(node);
+    const left = await client.historyNow(node);
     if (!stands()) throw new ToolCancelled();
-    if (left?.length !== 1 || left[0]!.id !== kept || !left[0]!.current)
+    if (!left?.alone || left.currentVersionId !== kept)
         throw new Error(PURGE_INCOMPLETE(node.name));
     const listing = await queryClient.fetchQuery({
         ...folderQueryOptions(node.parentId!, node.workspaceId),

@@ -20,7 +20,7 @@ type Stays = { until: string; atLeast: boolean } | null | undefined;
 /* For a version's details. Null where nobody can say. */
 export const staysWords = (stays: Stays) =>
     stays
-        ? `${stays.atLeast ? 'At least until' : 'Until'} ${formatDay(stays.until)}, while there’s room`
+        ? `Until ${formatDay(stays.until)}${stays.atLeast ? ' or longer' : ''}, while there’s room`
         : null;
 const dayMonth = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
 /* On its row only in its last week, and only where that is the day. */

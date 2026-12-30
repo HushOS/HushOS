@@ -429,9 +429,9 @@ describe('no save leaves behind what its edit removes with nobody asked', () => 
 });
 
 type Version = { id: string; bytes: number[]; thumbnail: number[] | null; mime: string | null };
-type Stored = { id: string; name: string; versions: Version[] };
+type Stored = { id: string; name: string; versions: Version[]; changes?: number };
 
-/* A folder as the server keeps it, and its versions client (list, delete). */
+/* A folder as the server keeps it, and its versions client (look, delete). */
 function bench() {
     const files = new Map<string, Stored>();
     const plans: RunPlan[] = [];
@@ -510,45 +510,49 @@ function bench() {
     const deleted: string[] = [];
     const versions: VersionsClient & {
         refuse: Set<string>;
-        /* How many lists of the versions this account is told all of, before it may only read the file. */
+        /* How many looks at the history this account is told all of, before it may only read the file. */
         whole: number;
+        /* As the request arrives, before the server decides. */
         onDelete?: () => void;
         /*
-         * A server from before held deletes: its 501 `unsupported` for a Drive route it doesn't define, or
-         * an older one's bare 404 (not the route's own "no such version").
+         * A server from before that delete: its 501 `unsupported` for a Drive route it doesn't define, or
+         * an older one's bare 404 (not the route's own "no such file").
          */
         fromBefore?: { status: 404 | 501; code: string };
-        /* Deletes that land but whose answer is lost on the way back. */
-        loseAnswer: Set<string>;
+        /* It lands, but its answer is lost on the way back. */
+        loseAnswer?: boolean;
         asked: string[];
     } = {
         refuse: new Set(),
         whole: Infinity,
-        loseAnswer: new Set(),
         asked: [],
-        async versionsNow(node) {
+        async historyNow(node) {
             if (versions.whole-- <= 0) return null;
-            const list = files.get(node.id)!.versions;
-            return list
-                .map((version, index) => ({ id: version.id, current: index === list.length - 1 }))
-                .reverse();
+            const { versions: list, changes = 0 } = files.get(node.id)!;
+            return {
+                currentVersionId: list.at(-1)!.id,
+                versionChanges: changes,
+                alone: list.length === 1,
+            };
         },
         admitQueued: async () => {},
-        async discardVersion(node, versionId, whileCurrent) {
-            versions.asked.push(versionId);
-            if (versions.fromBefore && whileCurrent !== undefined)
+        // As the server decides it, in the delete's own transaction: all of them, or none.
+        async discardHistory(node, currentId, seen) {
+            versions.asked.push(currentId);
+            if (versions.fromBefore)
                 throw Object.assign(new Error('Please try again.'), versions.fromBefore);
-            if (versions.refuse.has(versionId)) throw new Error('refused');
-            const stored = files.get(node.id)!;
-            // As the server decides it, in the delete's own transaction.
-            if (whileCurrent !== undefined && stored.versions.at(-1)!.id !== whileCurrent)
-                throw Object.assign(new Error('moved'), { code: 'stale' });
             versions.onDelete?.();
-            if (stored.versions.at(-1)!.id === versionId)
-                throw new Error('the current version is never deleted');
-            stored.versions = stored.versions.filter((version) => version.id !== versionId);
-            deleted.push(versionId);
-            if (versions.loseAnswer.has(versionId)) throw new Error('No answer.');
+            const stored = files.get(node.id)!;
+            if (
+                stored.versions.at(-1)!.id !== currentId ||
+                (stored.changes ?? 0) !== seen.versionChanges
+            )
+                throw Object.assign(new Error('moved'), { code: 'stale' });
+            const beneath = stored.versions.slice(0, -1).map(({ id }) => id);
+            if (beneath.some((id) => versions.refuse.has(id))) throw new Error('refused');
+            stored.versions = stored.versions.slice(-1);
+            deleted.push(...beneath);
+            if (versions.loseAnswer) throw new Error('No answer.');
         },
     };
     return { files, plans, signed, folder, add, asNode, start, current, versions, deleted };
@@ -625,11 +629,12 @@ describe('Replace and delete the original', () => {
         });
         if (saved.status !== 'saved' || !saved.versionId) throw new Error('saved');
         const purged = await purgeEarlierVersions(b.versions, file, saved.versionId, here);
-        expect(purged).toEqual({ status: 'purged', deleted: 2 });
+        expect(purged).toEqual({ status: 'purged' });
+        expect(b.versions.asked).toEqual([saved.versionId]);
         expect(b.files.get(id)!.versions.map((version) => version.bytes)).toEqual([[0]]);
     });
 
-    test('news that moment doesn’t leave the original behind: each delete waits until the place takes it', async () => {
+    test('news that moment doesn’t leave the original behind: the delete waits until the place takes it', async () => {
         const b = bench();
         const id = b.add('photo.jpg', [1, 2]);
         const file = b.asNode(id);
@@ -643,12 +648,12 @@ describe('Replace and delete the original', () => {
         // As the drive client's write gate: refused until its news is in (DriveClient admitQueued).
         let behind = true;
         b.versions.admitQueued = async () => void (behind = false);
-        const discard = b.versions.discardVersion.bind(b.versions);
-        b.versions.discardVersion = async (...args) => {
+        const discard = b.versions.discardHistory.bind(b.versions);
+        b.versions.discardHistory = async (...args) => {
             if (behind) throw new Error('This folder changed on another device.');
             await discard(...args);
         };
-        expect(await purgeEarlierVersions(b.versions, file, saved.versionId, here)).toMatchObject({
+        expect(await purgeEarlierVersions(b.versions, file, saved.versionId, here)).toEqual({
             status: 'purged',
         });
         expect(b.files.get(id)!.versions.map((version) => version.bytes)).toEqual([[0]]);
@@ -676,64 +681,39 @@ describe('Replace and delete the original', () => {
         expect(b.files.get(id)!.versions).toHaveLength(3);
     });
 
-    test('goes on past a version that won’t go, and says one is left', async () => {
+    test('deletes nothing when one of them won’t go, and says they are left', async () => {
         const b = bench();
         const id = b.add('photo.jpg', [1]);
         const file = b.asNode(id);
-        b.files
-            .get(id)!
-            .versions.push({ id: 'v-stuck', bytes: [2], thumbnail: null, mime: 'image/jpeg' });
-        b.files
-            .get(id)!
-            .versions.push({ id: 'v-new', bytes: [3], thumbnail: null, mime: 'image/jpeg' });
+        const { versions } = b.files.get(id)!;
+        versions.push({ id: 'v-stuck', bytes: [2], thumbnail: null, mime: 'image/jpeg' });
+        versions.push({ id: 'v-new', bytes: [3], thumbnail: null, mime: 'image/jpeg' });
         b.versions.refuse.add('v-stuck');
         expect(await purgeEarlierVersions(b.versions, file, 'v-new', here)).toEqual({
-            status: 'partial',
-            deleted: 1,
-            left: 1,
+            status: 'left',
         });
-        expect(b.files.get(id)!.versions.map((version) => version.id)).toEqual([
-            'v-stuck',
-            'v-new',
-        ]);
+        expect(b.files.get(id)!.versions).toHaveLength(3);
     });
 
-    test('stops when someone else’s save lands part way, and deletes nothing under it', async () => {
+    test.each([
+        ['someone else’s save lands', { id: 'theirs' }],
+        // Put back over a save this person never saw: the same version on top, another history beneath.
+        ['someone else’s save and its undoing land', null],
+    ])('deletes nothing when %s after the look', async (_, on) => {
         const b = bench();
         const id = b.add('photo.jpg', [1]);
         const file = b.asNode(id);
-        b.files
-            .get(id)!
-            .versions.push({ id: 'v-a', bytes: [2], thumbnail: null, mime: 'image/jpeg' });
-        b.files
-            .get(id)!
-            .versions.push({ id: 'v-b', bytes: [3], thumbnail: null, mime: 'image/jpeg' });
-        b.files
-            .get(id)!
-            .versions.push({ id: 'v-saved', bytes: [4], thumbnail: null, mime: 'image/jpeg' });
-        // After the first delete, their save lands: the listing the purge read is out of date.
-        let landed = false;
+        const stored = b.files.get(id)!;
+        stored.versions.push({ id: 'v-saved', bytes: [4], thumbnail: null, mime: 'image/jpeg' });
         b.versions.onDelete = () => {
-            if (landed) return;
-            landed = true;
-            queueMicrotask(() =>
-                b.files.get(id)!.versions.push({
-                    id: 'theirs',
-                    bytes: [9],
-                    thumbnail: null,
-                    mime: 'image/jpeg',
-                }),
-            );
+            stored.changes = (stored.changes ?? 0) + 1;
+            if (on)
+                stored.versions.push({ ...on, bytes: [9], thumbnail: null, mime: 'image/jpeg' });
         };
-        const purged = await purgeEarlierVersions(b.versions, file, 'v-saved', here);
-        expect(purged).toEqual({ status: 'partial', deleted: 1, left: 0, moved: true });
-        // One earlier version went before their save; the other two stay, under their version.
-        expect(b.deleted).toHaveLength(1);
-        expect(b.files.get(id)!.versions.map((version) => version.id)).toEqual(
-            [file.currentVersion!.id, 'v-a', 'v-b', 'v-saved', 'theirs'].filter(
-                (v) => v !== b.deleted[0],
-            ),
-        );
+        expect(await purgeEarlierVersions(b.versions, file, 'v-saved', here)).toEqual({
+            status: 'not-current',
+        });
+        expect(b.deleted).toEqual([]);
     });
 });
 
@@ -756,7 +736,7 @@ describe('Replace and delete against what the server does', () => {
         { status: 501, code: 'unsupported' },
         { status: 404, code: 'unavailable' },
     ] as const)(
-        'a server from before held deletes ($status) deletes nothing, and nothing more is asked',
+        'a server from before that delete ($status) deletes nothing, and nothing more is asked',
         async (answer) => {
             const { b, id, file } = threeVersions();
             b.versions.fromBefore = answer;
@@ -769,22 +749,20 @@ describe('Replace and delete against what the server does', () => {
         },
     );
 
-    test('a sign-out part way ends it: no other version is deleted, and the history isn’t read again', async () => {
-        const { b, id, file } = threeVersions();
+    test('a sign-out part way ends it: the history isn’t read again', async () => {
+        const { b, file } = threeVersions();
         let signedIn = true;
         b.versions.onDelete = () => (signedIn = false);
         // Its answer lost too, which otherwise has the history read again.
-        b.versions.loseAnswer.add(file.currentVersion!.id).add('v-a');
-        const read = vi.spyOn(b.versions, 'versionsNow');
-        expect(await purgeEarlierVersions(b.versions, file, 'v-saved', () => signedIn)).toEqual({
-            status: 'over',
-        });
-        expect(b.versions.asked).toHaveLength(1);
-        expect(b.files.get(id)!.versions).toHaveLength(2);
+        b.versions.loseAnswer = true;
+        const read = vi.spyOn(b.versions, 'historyNow');
+        const purge = () => purgeEarlierVersions(b.versions, file, 'v-saved', () => signedIn);
+        expect(await purge()).toEqual({ status: 'over' });
         expect(read).toHaveBeenCalledTimes(1);
         // Over before it begins (the save landed as the sign-out started): nothing is asked at all.
-        await purgeEarlierVersions(b.versions, file, 'v-saved', () => false);
+        await purge();
         expect(read).toHaveBeenCalledTimes(1);
+        expect(b.versions.asked).toHaveLength(1);
     });
 
     test('nothing is called deleted by somebody who isn’t told of every version', async () => {
@@ -793,19 +771,18 @@ describe('Replace and delete against what the server does', () => {
         const purge = () => purgeEarlierVersions(b.versions, file, 'v-saved', here);
         expect(await purge()).toEqual({ status: 'unknown' });
         expect(b.versions.asked).toEqual([]);
-        // Nor once that is so half way: one delete has no answer, and what is left can't be told.
+        // Nor once that is so half way: the delete has no answer, and what is left can't be told.
         b.versions.whole = 1;
         b.versions.refuse.add('v-a');
-        expect(await purge()).toEqual({ status: 'partial', deleted: 1, left: 1 });
-        expect(b.files.get(id)!.versions).toHaveLength(2);
+        expect(await purge()).toEqual({ status: 'left' });
+        expect(b.files.get(id)!.versions).toHaveLength(3);
     });
 
-    test('a delete that landed but lost its answer counts, once the history shows it gone', async () => {
+    test('a delete that landed but lost its answer counts, once the history shows them gone', async () => {
         const { b, id, file } = threeVersions();
-        b.versions.loseAnswer.add('v-a');
+        b.versions.loseAnswer = true;
         expect(await purgeEarlierVersions(b.versions, file, 'v-saved', here)).toEqual({
             status: 'purged',
-            deleted: 2,
         });
         expect(b.files.get(id)!.versions.map((version) => version.id)).toEqual(['v-saved']);
     });

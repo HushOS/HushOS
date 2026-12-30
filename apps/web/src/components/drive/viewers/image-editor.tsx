@@ -1037,13 +1037,9 @@ export function ImageEditor({
                 const purged = result.versionId
                     ? await purgeEarlierVersions(
                           {
-                              versionsNow: (file) => clientFor(file.workspaceId).versionsNow(file),
-                              discardVersion: (file, versionId, whileCurrent) =>
-                                  clientFor(file.workspaceId).discardVersion(
-                                      file,
-                                      versionId,
-                                      whileCurrent,
-                                  ),
+                              historyNow: (file) => clientFor(file.workspaceId).historyNow(file),
+                              discardHistory: (file, currentId, seen) =>
+                                  clientFor(file.workspaceId).discardHistory(file, currentId, seen),
                               admitQueued: placeTakesWrites,
                           },
                           listed,

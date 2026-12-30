@@ -31,6 +31,7 @@ import { Button } from '@/components/ui/button';
 import {
     Dialog,
     DialogContent,
+    DialogDescription,
     DialogFooter,
     DialogHeader,
     DialogTitle,
@@ -279,7 +280,7 @@ export function VersionHistory({
         }
     }
 
-    const said = (version: Version) => saidOf(version, checked.get(version.checkedOf), names);
+    const said = (version: Version) => saidOf(node, version, checked.get(version.checkedOf), names);
     const view = (version: Version) => {
         setLost(false);
         setViewing({ version, over: present });
@@ -343,10 +344,11 @@ export function VersionHistory({
     const kept = keptWords(time);
     return (
         <>
-            <DialogHeader>
-                <DialogTitle className={away.length ? 'pr-10' : undefined}>
-                    Versions of “{node.name}”
-                </DialogTitle>
+            <DialogHeader className="pr-0">
+                <DialogTitle>Versions</DialogTitle>
+                <DialogDescription className="line-clamp-2" title={node.name}>
+                    {node.name}
+                </DialogDescription>
             </DialogHeader>
             {away.length > 0 && (
                 // Beside the button that closes the dialog.
@@ -422,7 +424,7 @@ export function VersionHistory({
                         ? {
                               meta: [
                                   whenExactly(cameAt(shown)),
-                                  said(shown).writer?.name,
+                                  said(shown).sent ?? said(shown).writer?.name,
                                   sizeOf(shown),
                               ]
                                   .filter(Boolean)
@@ -446,7 +448,6 @@ export function VersionHistory({
                 <DialogContent className="sm:max-w-[420px]">
                     {detail && (
                         <Details
-                            node={node}
                             version={detail}
                             said={said(detail)}
                             names={names}
@@ -477,14 +478,10 @@ type Asked =
 /* Whether what was to be deleted is, by the server's own list. */
 async function isGone(node: DriveNode, asked: Asked) {
     const client = clientFor(node.workspaceId);
-    const now =
-        asked.kind === 'one'
-            ? await client.versionsNow(node).catch(() => null)
-            : await client.versionsPage(node).catch(() => null);
-    if (!now) return false;
-    return 'versions' in now
-        ? now.earlier?.versions === 0
-        : asked.kind === 'one' && !now.some(({ id }) => id === asked.version.id);
+    if (asked.kind === 'all')
+        return (await client.historyNow(node).catch(() => null))?.alone === true;
+    const now = await client.versionsNow(node).catch(() => null);
+    return now !== null && !now.some(({ id }) => id === asked.version.id);
 }
 
 /*
@@ -533,12 +530,26 @@ function sayRestored(queryClient: QueryClient, made: DriveNode, before: string, 
 }
 
 /* What a row, the viewer and the details say of who wrote a version: the one place its check becomes words. */
-type Said = { issues: IntegrityIssue[]; writer: ReturnType<typeof versionWriter> };
-function saidOf(version: Version, check: ReturnType<Checks['get']>, names: SignerNames): Said {
+type Said = {
+    issues: IntegrityIssue[];
+    writer: ReturnType<typeof versionWriter>;
+    /* "Greta, by link", for one that came through a link. */
+    sent: string | null;
+};
+function saidOf(
+    node: DriveNode,
+    version: Version,
+    check: ReturnType<Checks['get']>,
+    names: SignerNames,
+): Said {
+    // The name they typed is kept on the file, for the version it was made with: another came from somebody else.
+    const made = version.createdAt === node.createdAt ? sentOf(node) : null;
+    const sent = version.byLink ? sentWords(made ?? { name: null }) : null;
     const issues = check?.integrity
         ? recordIssues('version', check.integrity, version.signer ?? null, check.rekeyed)
         : [];
-    return { issues, writer: issues.length ? null : versionWriter(version, check, names) };
+    const writer = issues.length ? null : versionWriter(version, check, names);
+    return { issues, writer, sent };
 }
 
 /* What is chosen in it is done to the list as it stood when it opened. */
@@ -569,10 +580,11 @@ function Row({
 }) {
     const there = version.objectStatus === 'ready';
     const facts = [
-        said.writer && firstName(said.writer.name),
+        said.sent ?? (said.writer && firstName(said.writer.name)),
         sizeOf(version),
         version.objectStatus === 'missing' && 'missing',
-        version.restoredFromAt && `From ${whenExactly(version.restoredFromAt, { lower: true })}`,
+        version.restoredFromAt &&
+            `Restored from ${whenExactly(version.restoredFromAt, { lower: true })}`,
         goesWords(version.stays, now),
     ].filter(Boolean);
     return (
@@ -640,23 +652,18 @@ function More({ failed, busy, onMore }: { failed: boolean; busy: boolean; onMore
 }
 
 function Details({
-    node,
     version,
     said,
     names,
     stays,
 }: {
-    node: DriveNode;
     version: Version;
     said: Said;
     names: SignerNames;
     stays: string | null;
 }) {
-    const { writer } = said;
+    const { writer, sent } = said;
     const [issue] = said.issues;
-    // The name they typed is kept on the file, for the version it was made with: another came from somebody else.
-    const made = version.createdAt === node.createdAt ? sentOf(node) : null;
-    const sent = version.byLink ? sentWords(made ?? { name: null }) : null;
     return (
         <>
             <DialogHeader>
