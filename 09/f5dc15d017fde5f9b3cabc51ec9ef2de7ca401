@@ -1,0 +1,61 @@
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_f298389921c24c 25-26
+packages/crypto/src/primitives/sizes.ts
+  s_4677cab5ae2f49::t_b5206ae9bfaada 167
+packages/db/drizzle/20261230034905_content_suite_4/migration.sql
+  s_4677cab5ae2f49::t_148f7763b896af 1-46
+packages/db/drizzle/20261230034905_content_suite_4/snapshot.json
+  s_4677cab5ae2f49::t_b91686b28bd77f 1-458
+packages/db/src/content-suite-4.test.ts
+  s_4677cab5ae2f49::t_734d74a9a0362d 1-454
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_850fefc7304e11 40,102,115,897,1017-1018,1094-1098,1262,1276,1284,1332-1333,1337-1338,1341-1346,2484-2491,2493-2495,3046,4225-4228,4264,4878,4886-4888,5053,6409-6411,6418-6444,6446-6456
+packages/db/src/history.ts
+  s_4677cab5ae2f49::t_05653c074cf2f2 13,34,101,174-177
+packages/db/src/kept-repair.ts
+  s_4677cab5ae2f49::t_d9b68a62417c71 329,498,700,789-790
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_2ee4b2898b1b48 14
+packages/db/src/record-signatures.ts
+  s_4677cab5ae2f49::t_1deaaeccab7b1e 250-262,447-448
+packages/db/src/reports.ts
+  s_4677cab5ae2f49::t_892e725b865492 317,690
+packages/db/src/restore.ts
+  s_4677cab5ae2f49::t_226a1ce30d1c5f 135,155
+packages/db/src/rotations.ts
+  s_4677cab5ae2f49::t_1ed82faacc2a4d 283-284,397,521,1342,1604-1609,1795,1809,1833
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_1a7f8e532fe8bf 44-50,243-246,284-309,437,449,544-545,558,1716,1719,1777,1786
+packages/db/src/signatures.ts
+  s_4677cab5ae2f49::t_e1d979df488263 3,167-181
+packages/db/src/sizes.test.ts
+  s_4677cab5ae2f49::t_62472883a6aa41 29
+packages/db/src/take-in.ts
+  s_4677cab5ae2f49::t_de5e9dc6e2f6e4 73,147,226
+packages/db/test/files-v4.ts
+  s_4677cab5ae2f49::t_91ed154b7f9aaf 1-93
+packages/db/test/history-device.ts
+  s_4677cab5ae2f49::t_9cbeaf7208fe97 22-28,418-420,425,428
+packages/db/test/kept-device.ts
+  s_4677cab5ae2f49::t_5727684ccf6321 2,485-491,500,502-505,509
+packages/db/test/signed.ts
+  s_4677cab5ae2f49::t_b125775fe388cb 19,78-82,462,573,582
+packages/db/test/writing.ts
+  s_4677cab5ae2f49::t_40cf2bace5a862 60-61,101-107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "09f5dc15d017fde5f9b3cabc51ec9ef2de7ca401",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
