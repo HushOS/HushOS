@@ -1,0 +1,23 @@
+apps/web/src/routes/_authenticated/app/admin/index.tsx
+  s_01f69efdba56ca::t_a79d62965e6287 383-384
+docs/drive-design.md
+  s_01f69efdba56ca::t_10bab683578e07 139-148,2047,2209-2211,2213
+docs/self-hosting.md
+  s_01f69efdba56ca::t_b58646ef50f372 117-118,128,1840,1842-1845,1847,1859
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4c7fcd29359d8136a07ed8758c0276d11eac83ec",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
