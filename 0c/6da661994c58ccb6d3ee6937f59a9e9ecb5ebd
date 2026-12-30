@@ -1,0 +1,71 @@
+apps/web/src/components/drive/dialogs/version-history.test.tsx
+  s_4677cab5ae2f49::t_262c205ca78439 58
+apps/web/src/components/drive/dialogs/version-history.tsx
+  s_4677cab5ae2f49::t_cd4247025cdf7b 585,590,593
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_d71d4c1bb7e7b1 125,884,1135-1142
+apps/web/src/components/drive/list-actions.tsx
+  s_4677cab5ae2f49::t_32a45d516dd183 232
+apps/web/src/components/drive/sharing/unverified-mark.tsx
+  s_4677cab5ae2f49::t_1743028042549c 37,216,218-219,229
+apps/web/src/components/drive/viewers/preview.tsx
+  s_4677cab5ae2f49::t_9ceded1aafa4c2 2,309-316,325,583-584
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_38c8e2dbf35394 142-143,632
+apps/web/src/lib/drive/room-wait.ts
+  s_4677cab5ae2f49::t_ef36632dd577df 14
+apps/web/src/lib/drive/save-copy.ts
+  s_4677cab5ae2f49::t_9d87afeb22798f 192
+apps/web/src/lib/editor/editor-marks.test.ts
+  s_4677cab5ae2f49::t_c8e88c1263b48e 5,46-65
+apps/web/src/lib/editor/editor-marks.ts
+  s_4677cab5ae2f49::t_9a39a78e51a8f6 46-47,49,82,84-85
+apps/web/src/lib/families/spaces.test.ts
+  s_4677cab5ae2f49::t_60914f81df680b 5,67,289-310
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_e8e391aaaedf2f 35,563-564
+apps/web/src/lib/trust/looked-at.test.ts
+  s_4677cab5ae2f49::t_94e3bb136d2c91 5-13,35-36,39,44-75,83-84,86-91,107-108,118,121-123,130,132,134,137-139,143,149,156,163,167-168,172-176,178-197,202-204,208,210,213-228,232-234,236-242,246-255,258-261,263,283-284,290,301-312
+apps/web/src/lib/trust/looked-at.ts
+  s_4677cab5ae2f49::t_c7c2d52dc93e7d 10,17-19,21-24,26-27,31-32,36,39-42,45,49-54,62-70,72-73,75-92,101-108,110-115,124-138,141,144-149,152-153,155-162,164-179,190,194,196,199-200,202-204,206,208-212,214,221-222,224-227,232
+apps/web/src/lib/trust/use-looked-at.ts
+  s_4677cab5ae2f49::t_1258fe251413f2 49,51,55
+packages/drive/src/act-wait.ts
+  s_4677cab5ae2f49::t_76165ed18c9baf 1-2,20-21,29-39,48,81,85,87-88,90-91,104
+packages/drive/src/client.halves.test.ts
+  s_4677cab5ae2f49::t_32c6fd203e6df6 37-47,296,302-304,309,323,330-331,336,344,346-353,358,362,369-373,381-386,391,399,403,423,427,436
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_62ee9bd878a36f 98-106,148,413,425,1645-1647,1649-1655,1664-1677,1683,1690,1700,1713,1868,4435-4437,4439-4443,4445,4449-4457,4459-4469,5362
+packages/drive/src/evidence.test.ts
+  s_4677cab5ae2f49::t_cf8a22fe67211b 4,6,369,371-378,380,393-413
+packages/drive/src/evidence.ts
+  s_9c0cb0785ba07d::t_967c6c4d9ca7e0 10,77-78,82,90-100,107-112,186-187,223,229-231,261-271,273-274
+packages/drive/src/record-writers.test.ts
+  s_4677cab5ae2f49::t_03185f7201aa0c 278-337
+packages/drive/src/record-writers.ts
+  s_9c0cb0785ba07d::t_a5bea121c363d2 162-166,173-177
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0c6da661994c58ccb6d3ee6937f59a9e9ecb5ebd",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_9c0cb0785ba07d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "eb616044-4f1c-41ee-88ff-763e5662ce74",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
