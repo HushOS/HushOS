@@ -26,15 +26,15 @@ extension Offline {
         if isUnreachable(error) || error as? FamilyFilesError == .unanswered { return true }
         let status: Int
         switch error {
-        // A page in HushOS's place, without its words: a Wi-Fi sign-in, a proxy. A family's routes say that themselves (`GroupsAPI.get`).
+        // A page in HushOS's place, without its words: a Wi-Fi sign-in, a proxy.
         case DriveAPIError.notFound(DriveAPIError.noReply), DriveAPIError.server(_, DriveAPIError.noReply): return true
         case DriveAPIError.server(let said, _): status = said
-        case let error as GroupsAPIError: status = error.status
+        case let error as GroupsAPIError: return DriveAPIError.saysNothing(error.status, code: error.code)
         case let error as URLError: return error.code != .cancelled
         default: return false
         }
         // 501 is this server's own word for what it doesn't have, and `own` was never asked of one.
-        return status == 0 || [408, 429].contains(status) || status >= 500 && ![501, DriveAPIError.own].contains(status)
+        return status != DriveAPIError.own && DriveAPIError.saysNothing(status, code: "")
     }
 
     /* How long the server is waited for where the kept copy could be opened without it. */

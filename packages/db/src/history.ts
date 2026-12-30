@@ -10,7 +10,7 @@ import {
     type SigningAccount,
 } from './record-signatures';
 import { driveHistoryKeys, fileVersions } from './schema';
-import { digest, historyListStatement, listedVersion } from './signatures';
+import { digest, historyListStatement, listedVersion, storedBytes } from './signatures';
 
 /*
  * A file's past keys in a key change (docs/version-history-design.md 4). The change seals the present version again
@@ -31,6 +31,7 @@ type Earlier = {
     id: string;
     object_id: string;
     content_suite: number;
+    content_root: Buffer | null;
     content_key_envelope: Buffer;
     signer: string | null;
     signature: Buffer | null;
@@ -97,7 +98,7 @@ const unsettled = (nodeIds: readonly string[], closed: readonly PastKeyOf[]) => 
       and (closed.key_id is null or v.key_id_waits or p.version_id is not null)`;
 async function earlierOf(tx: Tx, nodeIds: readonly string[], closed: readonly PastKeyOf[]) {
     const { rows } = await tx.execute<Earlier>(sql`
-        select v.node_id, v.id, v.object_id, o.content_suite, v.content_key_envelope, v.signer, v.signature,
+        select v.node_id, v.id, v.object_id, o.content_suite, o.content_root, v.content_key_envelope, v.signer, v.signature,
                v.rekey_signature, v.key_id, v.key_epoch, v.key_id_waits, v.unopened, v.replaced
         from (select v.*, p.version_id is not null as replaced from ${unsettled(nodeIds, closed)}) v
         join drive_objects o on o.id = v.object_id
@@ -170,8 +171,10 @@ export function listOf(versions: readonly Earlier[], listVersion: ListVersion) {
                     objectId: version.object_id,
                     contentSuite: version.content_suite,
                     contentKeyEnvelope: version.content_key_envelope,
-                    // Nothing stored so far has a root over its bytes (versionSigned in drive.ts).
-                    bytes: 'unread',
+                    bytes: storedBytes({
+                        contentSuite: version.content_suite,
+                        contentRoot: version.content_root,
+                    }),
                     signerId: version.signer,
                     signature: version.signature,
                     rekeySignature: version.rekey_signature,

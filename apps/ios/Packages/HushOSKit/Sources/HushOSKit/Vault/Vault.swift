@@ -1568,7 +1568,8 @@ public actor Vault {
         var last: NodeView? = nil
         repeat {
             try refuseEndedSession()
-            let page = try await api.children(of: folderId, workspaceId: workspaceId, after: after)
+            // A no closes a family folder on screen, so only HushOS's is one there.
+            let page = try await api.children(of: folderId, workspaceId: workspaceId, after: after, worded: isFamilyWorkspace(workspaceId))
             if let afterListingPage { await afterListingPage() }
             // Out while the page was on its way: nothing of it is opened or indexed.
             try refuseEndedSession()

@@ -104,9 +104,7 @@ enum FamilyErrors {
         case FamilyFilesError.unavailable, FamilyFilesError.unanswered, FamilyFilesError.keyChange:
             // Asked again later, with nothing of what Files holds dropped.
             return NSFileProviderError(.serverUnreachable)
-        case let failure as GroupsAPIError where failure.status == 0:
-            return NSFileProviderError(.serverUnreachable)
-        case let failure as LocalizedError where failure.errorDescription == FamilyWords.noAnswer:
+        case _ where !ErrorWords.isCancellation(error) && FamilySync.transient(error):
             // No answer from the server: Files asks again, and keeps what it holds.
             return NSFileProviderError(.serverUnreachable)
         default:

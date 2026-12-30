@@ -5,11 +5,7 @@ import {
     meetsMinimum,
     parseClientHeader,
 } from '@hushos/drive/protocol';
-import {
-    GROUP_WRITE_HEADER,
-    GROUP_WRITE_HERE,
-    GROUP_WRITE_PROTOCOL,
-} from '@hushos/groups/protocol';
+import { GROUP_WRITE_CHANGES, GROUP_WRITE_HEADER, GROUP_WRITE_HERE } from '@hushos/groups/protocol';
 
 /*
  * The client floor on family-changing routes (docs/optional-verification.md
@@ -23,7 +19,8 @@ import {
  * included, keeps serving it as before.
  *
  * A web tab says which rules it follows in GROUP_WRITE_HEADER, a number
- * (@hushos/groups/protocol) bumped only when those rules change: hushos.com
+ * (@hushos/groups/protocol), and the lowest one served (GROUP_WRITE_CHANGES)
+ * goes up only when those rules change: hushos.com
  * deploys every merge without bumping the release version, so the version
  * can't tell an old tab from a new one, and a floor at the release would
  * refuse every tab on every release. A tab that sends no number is from
@@ -72,7 +69,7 @@ export function groupWriteNumber(header: string | null | undefined) {
 export function followsGroupWrites(
     client: string,
     header: string | null | undefined,
-    minimum: number = GROUP_WRITE_PROTOCOL,
+    minimum: number = GROUP_WRITE_CHANGES,
 ) {
     if (client !== 'web') return true;
     return (groupWriteNumber(header) ?? 0) >= minimum;

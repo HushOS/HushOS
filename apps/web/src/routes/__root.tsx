@@ -41,6 +41,7 @@ import { Button } from '@/components/ui/button';
 import { Toaster } from '@/components/ui/toast';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { trackMoved } from '@/lib/platform/moved';
+import { watchOwnReloads } from '@/lib/platform/own-reload';
 import { sessionHint } from '@/lib/auth/session';
 import { keepSiteFacts, siteFacts } from '@/lib/site/site-facts';
 import { initSounds } from '@/lib/platform/sounds';
@@ -222,6 +223,7 @@ function Document({ children, release }: { children: ReactNode; release: string 
     useEffect(() => {
         setServedRelease(release);
         startReleaseChecks();
+        watchOwnReloads();
         initSounds();
         trackMoved();
         installAnalyticsFilter();

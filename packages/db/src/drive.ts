@@ -37,6 +37,7 @@ import {
     topFolders,
     type ShareRecordInput,
 } from './family-shares';
+import { SIGNED_CONTENT_SUITE } from '@hushos/crypto/content-v4';
 import { linkEnds } from '@hushos/crypto/identity-links';
 import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { SIZES } from '@hushos/crypto/sizes';
@@ -94,10 +95,12 @@ import { settlingPool, storageFigures, type StorageFigures } from './pool';
 import { versionsEnv } from '@hushos/env/versions';
 import { admit, noRoomToRestore, withRoom } from './version-space';
 import { driftOf } from './counted';
+import { staysOf } from './version-stays';
 import { openShareCursor, sealShareCursor } from './share-cursor';
 import {
     metadataSigned as metadataSignedStatement,
     signedForm,
+    storedBytes,
     versionSigned as versionSignedStatement,
     type SignedStatement,
 } from './signatures';
@@ -110,6 +113,7 @@ import {
     driveLinks,
     driveNodes,
     driveObjectDeletions,
+    driveObjectHashes,
     driveObjects,
     driveRotations,
     driveShareEvents,
@@ -891,6 +895,7 @@ const versionColumns = {
     chunkCount: driveObjects.chunkCount,
     contentNonce: driveObjects.contentNonce,
     contentSuite: driveObjects.contentSuite,
+    contentRoot: driveObjects.contentRoot,
     objectStatus: driveObjects.status,
     createdAt: fileVersions.createdAt,
     readyAt: fileVersions.readyAt,
@@ -1010,6 +1015,8 @@ export type VersionRow = {
     chunkCount: number;
     contentNonce: Buffer;
     contentSuite: number;
+    /* Suite 4 only: what its writer's signature says of the bytes. */
+    contentRoot: Buffer | null;
     objectStatus: 'pending' | 'ready' | 'missing';
     createdAt: Date;
     readyAt: Date | null;
@@ -1085,7 +1092,11 @@ export async function selectNodes(tx: Tx, ids: string[]) {
 }
 
 export type { SignedStatement };
-export { OutdatedIdentityError, UpgradedIdentityError } from './record-signatures';
+export {
+    NeedsIdentityV3Error,
+    OutdatedIdentityError,
+    UpgradedIdentityError,
+} from './record-signatures';
 /*
  * The Ed25519 key `userId` signs records with now, or null without an
  * identity. A version 1 identity signs nothing: clients upgrade it on unlock
@@ -1249,6 +1260,7 @@ async function versionVouchedFor(tx: Tx, versionId: string) {
             nodeId: fileVersions.nodeId,
             objectId: fileVersions.objectId,
             contentSuite: driveObjects.contentSuite,
+            contentRoot: driveObjects.contentRoot,
             writerLink: fileVersions.writerLink,
             signerId: fileVersions.signerId,
             envelope: fileVersions.contentKeyEnvelope,
@@ -1262,7 +1274,7 @@ async function versionVouchedFor(tx: Tx, versionId: string) {
         .where(eq(fileVersions.id, versionId));
     if (!version) return true;
     if (version.writerLink) return false;
-    const { workspaceId, nodeId, contentSuite } = version;
+    const { workspaceId, nodeId, contentSuite, contentRoot } = version;
     return vouchedFor(tx, version, (contentKeyEnvelope, signature) =>
         versionSigned({
             workspaceId,
@@ -1270,6 +1282,7 @@ async function versionVouchedFor(tx: Tx, versionId: string) {
             versionId,
             objectId: version.objectId!,
             contentSuite,
+            contentRoot,
             contentKeyEnvelope,
             signature,
         }),
@@ -1317,14 +1330,21 @@ export function versionSigned(input: {
     versionId: string;
     objectId: string;
     contentSuite: number;
+    /* The root on the row of that very object: never one the caller was sent. */
+    contentRoot: Buffer | null;
     contentKeyEnvelope: Buffer;
     signature: Buffer;
 }): SentRecord {
-    const { signature, contentKeyEnvelope: envelope, ...statement } = input;
+    const { signature, contentKeyEnvelope: envelope, contentRoot, ...statement } = input;
+    const { contentSuite } = input;
     return {
         ...versionSignedStatement({ ...statement, contentKeyEnvelope: envelope }, signature),
-        // Nothing stored so far has a root over its bytes: suite 4 brings one, on the object.
-        record: { record: 'version', statement, envelope, bytes: 'unread' },
+        record: {
+            record: 'version',
+            statement,
+            envelope,
+            bytes: storedBytes({ contentSuite, contentRoot }),
+        },
     };
 }
 
@@ -2462,9 +2482,18 @@ export async function adjustStorage(tx: Tx, workspaceId: string, used: bigint, r
         .where(eq(workspaceStorage.workspaceId, workspaceId));
 }
 
-/* The version envelope's length follows the object's suite: the key alone (1), or the key with the sizes (2 and 3). */
+/*
+ * The version envelope's length follows the object's suite: the key alone (1), the key with the sizes (2 and 3), or
+ * those with the thumbnail's hash and the chunk's size (4).
+ */
+const ENVELOPE_LENGTHS: Record<number, number> = {
+    ...SIZES.versionEnvelope,
+    [SIGNED_CONTENT_SUITE]: SIZES.versionEnvelopeV4,
+};
 export function envelopeLengthFor(contentSuite: number) {
-    return SIZES.versionEnvelope[contentSuite === 1 ? 1 : 3];
+    const length = ENVELOPE_LENGTHS[contentSuite];
+    if (length === undefined) throw new Error('Not a content suite this server knows.');
+    return length;
 }
 
 /*
@@ -3015,6 +3044,7 @@ async function beginUploadOnce(input: UploadBegin) {
                 versionId: input.version.id,
                 objectId: input.object.id,
                 contentSuite: input.object.contentSuite,
+                contentRoot: null, // no upload in suite 4 is taken yet
                 contentKeyEnvelope: input.version.contentKeyEnvelope,
                 signature: input.version.signature,
             }),
@@ -4193,7 +4223,10 @@ async function attachUploadOnce(
         if (row.objectId === null || row.ciphertextSize === null)
             return { status: 'not-conflicted' as const, uploadStatus: row.status };
         const [object] = await tx
-            .select({ contentSuite: driveObjects.contentSuite })
+            .select({
+                contentSuite: driveObjects.contentSuite,
+                contentRoot: driveObjects.contentRoot,
+            })
             .from(driveObjects)
             .where(eq(driveObjects.id, row.objectId));
         if (!object) return { status: 'not-conflicted' as const, uploadStatus: row.status };
@@ -4229,6 +4262,7 @@ async function attachUploadOnce(
                 versionId: row.versionId,
                 objectId: row.objectId,
                 contentSuite: object.contentSuite,
+                contentRoot: object.contentRoot,
                 contentKeyEnvelope: input.contentKeyEnvelope,
                 signature: input.versionSignature,
             }),
@@ -4842,8 +4876,7 @@ export async function placeForFile(tx: Tx, { workspaceId, node }: NewFile) {
 export async function signedNewFile(
     tx: Tx,
     { workspaceId, userId, node, version, halves }: NewFile,
-    objectId: string,
-    contentSuite: number,
+    object: { objectId: string; contentSuite: number; contentRoot: Buffer | null },
 ) {
     const records = [
         metadataSigned(workspaceId, node.id, 'file', 1, node.envelopes),
@@ -4851,8 +4884,9 @@ export async function signedNewFile(
             workspaceId,
             nodeId: node.id,
             versionId: version.id,
-            objectId,
-            contentSuite,
+            objectId: object.objectId,
+            contentSuite: object.contentSuite,
+            contentRoot: object.contentRoot,
             contentKeyEnvelope: version.contentKeyEnvelope,
             signature: version.signature,
         }),
@@ -5017,7 +5051,7 @@ async function copyFileOnce(input: CopyFile) {
         if (input.version.contentKeyEnvelope.length !== envelopeLengthFor(version.contentSuite))
             return { status: 'invalid' as const };
         const from = { nodeId: input.sourceNodeId, versionId: version.id };
-        const signed = await signedNewFile(tx, input, version.objectId, version.contentSuite);
+        const signed = await signedNewFile(tx, input, version);
         if (!signed) return { status: 'bad-signature' as const };
         // The source is named by its version alone: its records may have been signed anew since the
         // app read them. Every app says that it changed, and copying it again works.
@@ -5096,6 +5130,13 @@ export async function listVersions(workspaceId: string, nodeId: string, asking?:
 export const seesEarlier = (access: Access | null, pastKeys: boolean) =>
     !pastKeys || (access !== null && atLeast(access.role, 'editor'));
 
+/* The earlier versions (v) of a file that discardHistory deletes. */
+const earlierThan = (nodeId: string) => sql`(
+    v.node_id = ${nodeId} and ${isEarlier(sql`v`)}
+    and not exists (select 1 from drive_nodes n where n.id = v.node_id and n.current_version_id = v.id))`;
+const earlierOf = (nodeId: string, which: SQL = sql`true`) =>
+    sql<number>`(select count(*)::int from file_versions v where ${earlierThan(nodeId)} and ${which})`;
+
 /* How many versions a page of a file's history has. */
 export const HISTORY_PAGE = 50;
 /*
@@ -5129,6 +5170,9 @@ export async function listHistory(input: {
         if (!holder && !access) return null;
         const writes = holder || (access !== null && atLeast(access.role, 'editor'));
         const whole = holder || seesEarlier(access, pastKeys);
+        const keeps = whole && versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED;
+        // Whom a manager has paused deletes nothing (requireStillWriter), a manager neither.
+        const paused = writes && (await isHeld(tx, userId, workspaceId));
         // Where the page before this one ended, looked up once: the row of a version that was deleted goes at last
         // too (removeEmptied), and a page after it would be an empty one, which reads as the end of the list.
         const ended = after
@@ -5146,8 +5190,13 @@ export async function listHistory(input: {
                 writtenBy: fileVersions.writtenBy,
                 keyId: fileVersions.keyId,
                 keyEpoch: fileVersions.keyEpoch,
-                // In the versions' own statement: a save right after it isn't in either.
+                restoredFromAt: fileVersions.restoredFromAt,
+                // In the versions' own statement: a save right after it isn't in any of these.
                 versionChanges: driveNodes.versionChanges,
+                earlier: keeps ? earlierOf(nodeId) : sql<number>`0`,
+                others: keeps
+                    ? earlierOf(nodeId, sql`v.written_by is distinct from ${userId}::uuid`)
+                    : sql<number>`0`,
             })
             .from(fileVersions)
             .innerJoin(driveNodes, eq(driveNodes.id, fileVersions.nodeId))
@@ -5184,6 +5233,10 @@ export async function listHistory(input: {
             .select({ currentVersionId: driveNodes.currentVersionId })
             .from(driveNodes)
             .where(eq(driveNodes.id, nodeId));
+        const stays =
+            keeps && page.some((row) => row.supersededAt)
+                ? await staysOf(tx, workspaceId, nodeId)
+                : null;
         return {
             currentVersionId: node?.currentVersionId ?? null,
             versions: page.map((row) => ({
@@ -5192,7 +5245,14 @@ export async function listHistory(input: {
                 createdAt: row.createdAt,
                 keyId: row.keyId,
                 keyEpoch: row.keyEpoch,
-                mayDelete: holder || (writes && row.writtenBy === userId),
+                mayDelete: !paused && (holder || (writes && row.writtenBy === userId)),
+                /* Only where this server keeps them, and for somebody who is told of them. */
+                kept: keeps
+                    ? {
+                          restoredFromAt: row.restoredFromAt,
+                          stays: stays?.get(row.version.id as string) ?? null,
+                      }
+                    : null,
             })),
             pastKeys: await pastKeysOf(
                 tx,
@@ -5205,6 +5265,14 @@ export async function listHistory(input: {
             whole,
             /* For discardHistory, which deletes those of the other pages too. */
             versionChanges: whole ? (rows[0]?.versionChanges ?? null) : null,
+            /* All of its earlier versions, and whether that deletes them for this person. */
+            earlier:
+                keeps && rows[0]
+                    ? {
+                          versions: rows[0].earlier,
+                          mayDelete: !paused && (holder || (writes && rows[0].others === 0)),
+                      }
+                    : null,
         };
     });
 }
@@ -5352,7 +5420,8 @@ export async function discardVersion(
  * Every earlier version of a file at once, only while `whileCurrent` is its present one and nothing was saved or
  * restored since listHistory gave `versionChanges`: a restore may have made the one the person asking looked at the
  * present one again, over one they haven't seen.
- * All of them or none, by the rule of each (discardVersion): `not-theirs` where one of them isn't.
+ * All of them or none, by the rule of each (discardVersion): `not-theirs` where one of them isn't. `versions`, how
+ * many somebody was asked about, holds it to that number: the worker may have cleared some of them since.
  */
 export async function discardHistory(input: {
     workspaceId: string;
@@ -5360,8 +5429,9 @@ export async function discardHistory(input: {
     writer: string;
     whileCurrent: string;
     versionChanges: number;
+    versions?: number;
 }) {
-    const { workspaceId, nodeId, writer, whileCurrent, versionChanges } = input;
+    const { workspaceId, nodeId, writer, whileCurrent, versionChanges, versions } = input;
     return db.transaction(async (tx) => {
         await lockWorkspace(tx, workspaceId, writer);
         const chain = await walk(tx, nodeId);
@@ -5381,6 +5451,12 @@ export async function discardHistory(input: {
         const currentVersionId = node?.currentVersionId ?? null;
         if (currentVersionId !== whileCurrent || node?.versionChanges !== versionChanges)
             return { status: 'moved' as const, currentVersionId };
+        if (versions !== undefined) {
+            const { rows } = await tx.execute<{ count: number }>(
+                sql`select ${earlierOf(nodeId)} as count`,
+            );
+            if (rows[0]!.count !== versions) return { status: 'moved' as const, currentVersionId };
+        }
         const earlier = and(
             isNotNull(fileVersions.supersededAt),
             ne(fileVersions.id, currentVersionId),
@@ -6373,24 +6449,54 @@ export async function reopenDeletions(undoDays: number, limit = 1000) {
  * may have made it and told nobody, and deleting what isn't there does no harm. Only an upload that
  * never became a file is done with: none was ever copied.
  *
+ * The list of its hashes goes with the primary copy, and here alone: every way a stored file can go ends here, and
+ * one that a report holds doesn't come this far (listPendingObjectDeletions).
+ *
  * Without a replica (null) the row is done. Should one be configured again, reopenDeletions finds those
  * whose object it had, or may have.
  */
 export async function markPrimaryDeleted(objectId: string, undoUntil: Date | null) {
     const now = new Date();
     const copied = sql`(${driveObjectDeletions.replicated} or ${driveObjectDeletions.copyBegun} is distinct from false)`;
-    await db
-        .update(driveObjectDeletions)
-        .set({
-            primaryDeletedAt: now,
-            failedAt: null,
-            deleteReplicaAfter:
-                undoUntil &&
-                sql`case when ${copied} then least(${undoUntil}::timestamptz,
-                    now() + make_interval(days => ${driveObjectDeletions.replicaDays})) end`,
-            doneAt: undoUntil ? sql`case when ${copied} then null else now() end` : sql`now()`,
+    await db.transaction(async (tx) => {
+        await tx
+            .update(driveObjectDeletions)
+            .set({
+                primaryDeletedAt: now,
+                failedAt: null,
+                deleteReplicaAfter:
+                    undoUntil &&
+                    sql`case when ${copied} then least(${undoUntil}::timestamptz,
+                        now() + make_interval(days => ${driveObjectDeletions.replicaDays})) end`,
+                doneAt: undoUntil ? sql`case when ${copied} then null else now() end` : sql`now()`,
+            })
+            .where(eq(driveObjectDeletions.objectId, objectId));
+        await tx.delete(driveObjectHashes).where(eq(driveObjectHashes.objectId, objectId));
+    });
+}
+
+/*
+ * How long the lists of these stored files are (drive_object_hashes), and the lists. Whoever knows a file's id may
+ * not read its list for that: the caller has asked who may read the file.
+ */
+export async function hashListLengths(objectIds: string[]) {
+    if (!objectIds.length) return new Map<string, number>();
+    const rows = await db
+        .select({
+            objectId: driveObjectHashes.objectId,
+            length: sql<number>`octet_length(${driveObjectHashes.hashes})`,
         })
-        .where(eq(driveObjectDeletions.objectId, objectId));
+        .from(driveObjectHashes)
+        .where(inArray(driveObjectHashes.objectId, objectIds));
+    return new Map(rows.map((row) => [row.objectId, row.length]));
+}
+export async function hashLists(objectIds: string[]) {
+    if (!objectIds.length) return new Map<string, Buffer>();
+    const rows = await db
+        .select()
+        .from(driveObjectHashes)
+        .where(inArray(driveObjectHashes.objectId, objectIds));
+    return new Map(rows.map((row) => [row.objectId, row.hashes]));
 }
 
 /* Replica copies whose undo window has passed. */

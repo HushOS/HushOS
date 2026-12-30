@@ -68,7 +68,7 @@ final class StandingNoes: @unchecked Sendable {
 
     /* In HushOS's own words, whatever its code: a proxy's page refuses nothing. */
     func heard(_ status: Int, _ body: Data, to request: URLRequest) {
-        guard DriveAPI.isNo(status, body), status != 401, DriveAPI.ownCode(try? JSONSerialization.jsonObject(with: body) as? [String: Any]) != nil else { return }
+        guard DriveAPI.isNo(status, body), status != 401, DriveAPIError.ownCode(try? JSONSerialization.jsonObject(with: body) as? [String: Any]) != nil else { return }
         let tooOld = status == 426
         // Also where it is only about that request, which is looked into (`served`).
         if tooOld { stands(.version, DriveAPI.tooOld) }

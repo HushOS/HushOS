@@ -591,7 +591,7 @@ extension FamilySync {
     }
 
     private static func couldntCheck(_ summary: GroupSummary, _ state: FamilyState?) -> String {
-        if case .failed(let words)? = state { return words }
+        if case .failed(let words, _)? = state { return words }
         return ManageWords.couldntCheck(summary.name)
     }
 

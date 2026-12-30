@@ -687,16 +687,13 @@ struct FileViewer: View {
         return seenListed == current.ref && store.folders[current.node.parentId ?? ""] != nil && listedHere == nil
     }
 
-    /* Its family removed, forked or refused: nothing of it stays on screen but an editor with unsaved changes, where it hasn't ended (`editorStays`). */
+    /* Its family removed, forked or refused, or this app refused: nothing of it stays on screen but an editor with unsaved changes, where it hasn't ended (`editorStays`). */
     private var familyGone: Bool {
         guard version == nil else { return false }
         guard store.isFamily(current), let groupId = store.familyAreaGroups[current.node.workspaceId.lowercased()],
               let state = store.familyStates[groupId] else { return false }
-        switch state {
-        case .accepted: return false
-        case .failed(let words): return words != FamilyWords.noAnswer
-        default: return true
-        }
+        // Not for want of an answer: what is open stays then.
+        return FamilyReleases.letsGo(state)
     }
 
     private var titled: String { passing.map { timeline == nil ? items[$0].name : passingName ?? current.name } ?? current.name }

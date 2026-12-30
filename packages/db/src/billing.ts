@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, isNotNull, isNull, ne, notInArray, sql } from 'drizzle-orm';
+import { versionsEnv } from '@hushos/env/versions';
 import { db } from './client';
 import { LIVE_STATUSES } from './plan-status';
 import { memberUsage, poolUsage, pooledFamilyOf, takePoolLock } from './pool';
+import { setRight } from './counted';
+import { drivesOf } from './version-space';
 
 export { wholeGibUp } from './pool';
 import {
@@ -1890,10 +1893,26 @@ export async function getGroupPool(groupId: string) {
  * and first-purchase guards compare with a tier; never the exact total, which
  * would tell a payer another member's bytes. Uploads in flight are apart: the
  * summary shows what is stored, the upload check counts both.
+ *
+ * `files`: the same without earlier versions of files, which make room by themselves under a
+ * plan; null on a server that doesn't keep them.
  */
 export async function getPoolUsage(groupId: string) {
-    const usage = await poolUsage(db, groupId);
-    return { used: usage.counted, reserved: usage.reserved };
+    const usage = await poolUsage(db, groupId, { files: versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED });
+    return { used: usage.counted, files: usage.files ?? null, reserved: usage.reserved };
+}
+
+/*
+ * What a plan has to hold for the family to have it, as the downgrade and first-purchase guards
+ * compare it with a tier of `room` bytes: `files` above, or all it stores where versions aren't kept.
+ * Before that is too much for it, a drive that was counted wrongly is set right.
+ */
+export async function poolMustHold(groupId: string, room: bigint) {
+    const live = versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED;
+    const held = async () => (await poolUsage(db, groupId, { live })).counted;
+    const first = await held();
+    if (first <= room || !(await setRight(await drivesOf(db, { groupId })))) return first;
+    return held();
 }
 
 /* The family's most recent plan that has ended, for the notice once none is live. */

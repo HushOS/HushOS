@@ -2,6 +2,7 @@ import { queryOptions, useQuery } from '@tanstack/react-query';
 import { useFamilyWork } from '@/lib/families/family-work-state';
 import { driveApi } from '@/lib/drive/drive-api';
 import { groupsApi } from '@/lib/groups/api';
+import { listed } from '@/lib/groups/families-list';
 import { goesWhenRefused } from '@/lib/platform/no-answer';
 
 /*
@@ -46,7 +47,7 @@ export function useGroupsEnabled() {
 export const familiesQueryOptions = (userId: string) =>
     queryOptions({
         queryKey: familyKeys.list(userId),
-        queryFn: async () => (await groupsApi.listGroups()).groups,
+        queryFn: () => listed(userId, async () => (await groupsApi.listGroups()).groups),
         staleTime: 15_000,
         refetchOnWindowFocus: true,
         ...goesWhenRefused,
@@ -70,6 +71,8 @@ export const pendingQueryOptions = (userId: string, groupId: string) =>
         staleTime: 5_000,
         retry: 1,
     });
+
+export const firstName = (name: string) => name.trim().split(/\s+/)[0] || name;
 
 export function canManage(roles: readonly string[] | undefined) {
     return Boolean(roles?.includes('members'));

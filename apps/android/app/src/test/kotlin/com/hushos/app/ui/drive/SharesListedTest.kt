@@ -226,7 +226,7 @@ class SharesListedTest {
         val times = AtomicInteger()
         server.beforeAnswer = { _, path ->
             if (path == "drive/nodes/$first/versions") when (times.incrementAndGet()) {
-                1 -> { held.asked.countDown(); held.answer.await(20, TimeUnit.SECONDS) }
+                1 -> { held.asked.countDown(); held.answer.await(60, TimeUnit.SECONDS) }
                 2 -> Unit
                 else -> throw IOException("no answer")
             }

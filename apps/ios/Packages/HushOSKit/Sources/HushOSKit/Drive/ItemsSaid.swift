@@ -64,7 +64,7 @@ struct ItemsSaid: Sendable, Equatable {
          */
         func gone(_ status: Int, _ said: [String: Any]) -> Set<String> {
             // Without the server's words and code it is from something in between.
-            guard let code = DriveAPI.ownCode(said) else { return [] }
+            guard let code = DriveAPIError.ownCode(said) else { return [] }
             if status == 404 { return items.union(folders) }
             // To a write it may say only that this person can't change the item, or for now, who may open it all the same.
             if status == 403, reads { return items }
@@ -144,7 +144,7 @@ final class ItemsEar: @unchecked Sendable {
     /* Whether the server says that an upload is finished, let go of or not there, so that nothing more is asked of it. A page in its place says nothing, and it is asked again. */
     private static func isOver(_ last: String, _ status: Int, _ body: Data) -> Bool {
         guard ["complete", "abort"].contains(last), let said = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return false }
-        if status == 404 { return DriveAPI.ownCode(said) == "not-found" }
+        if status == 404 { return DriveAPIError.ownCode(said) == "not-found" }
         return (200 ..< 300).contains(status) && (last == "abort" ? said["aborted"] as? Bool == true : said["status"] as? String == "completed")
     }
 

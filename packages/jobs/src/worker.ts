@@ -41,6 +41,7 @@ import {
     reconcileBilling,
     reissueGroupCut,
 } from './jobs/reconcile-billing';
+import { settleAffiliateCodes } from './jobs/settle-affiliates';
 
 /*
  * The background worker: one process, started with `bun run --cwd packages/jobs start`
@@ -220,7 +221,20 @@ if (billingEnabled()) {
                 if (job) await reissueGroupCut(job);
             },
         );
-} else await boss.unschedule(queues.reconcileBilling);
+    // What an account's deletion, a crash or a Polar that was away left to do for affiliates' codes.
+    await boss.schedule(queues.billingSettleAffiliates, '*/5 * * * *', {}, { tz: 'UTC' });
+    await boss.send(queues.billingSettleAffiliates, {});
+    await boss.work<JobPayloads[typeof queues.billingSettleAffiliates]>(
+        queues.billingSettleAffiliates,
+        { batchSize: 1, pollingIntervalSeconds: 30 },
+        async ([job]) => {
+            if (job) await settleAffiliateCodes(job);
+        },
+    );
+} else {
+    await boss.unschedule(queues.reconcileBilling);
+    await boss.unschedule(queues.billingSettleAffiliates);
+}
 
 /*
  * Drive: uploads past their expiry hourly, the deletion outbox and replication

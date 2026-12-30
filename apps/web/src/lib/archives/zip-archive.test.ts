@@ -134,6 +134,31 @@ function expectListedWhereItsPathSays(listed: Listed[], table: FolderTable, name
     }
 }
 
+/* zip64-5g.zip's entry of 5 GiB is read whole at night (long-tests.yml), and where CI sees this code changed. */
+const long = process.env.LONG_TESTS === '1';
+/* The largest entry read whole on every run. */
+const WHOLE_MAX = 1024 ** 3;
+const FIRST_PART = 64 * 1024 ** 2;
+
+/* The start of an entry of zeros, byte for byte, until whoever takes it stops: damage before that has read less. */
+async function expectItsFirstPart(archive: ZipArchive, index: number, label: string) {
+    const zeros = Buffer.alloc(1024 ** 2);
+    let read = 0;
+    let other = 0;
+    const download = archive.download(index, (chunk) => {
+        for (let at = 0; at < chunk.length; at += zeros.length) {
+            const piece = chunk.subarray(at, at + zeros.length);
+            if (zeros.compare(piece, 0, piece.length, 0, piece.length) !== 0) other++;
+        }
+        read += chunk.length;
+        if (read >= FIRST_PART) throw new Error('Enough.');
+    });
+    expect(await outcome(() => download), label).toBe('damaged');
+    expect(read, label).toBeGreaterThanOrEqual(FIRST_PART);
+    expect(read, label).toBeLessThan(2 * FIRST_PART);
+    expect(other, label).toBe(0);
+}
+
 describe('every fixture, as expected.json says', () => {
     it('covers every fixture make.ts writes, and nothing else', () => {
         // The fixtures made for extraction alone are extract.json's (lib/extract/fixtures.test.ts).
@@ -245,6 +270,10 @@ describe('every fixture, as expected.json says', () => {
                     expect(await outcome(() => archive.check(index, password)), label).toBe(
                         want.check,
                     );
+                    if (!long && entry.size > WHOLE_MAX) {
+                        await expectItsFirstPart(archive, index, label);
+                        continue;
+                    }
                     const hash = createHash('sha256');
                     expect(
                         await outcome(() =>
@@ -342,7 +371,8 @@ describe('every fixture, as expected.json says', () => {
                     }
                 }
             },
-            // zip64-5g.zip inflates and hashes 5 GiB of zeros: about a minute here, over two on a CI runner.
+            // zip64-5g.zip read whole (`long`) inflates and hashes 5 GiB of zeros: about a minute here,
+            // over two on a CI runner.
             600_000,
         );
 });

@@ -2860,7 +2860,7 @@ class SaveResultTest {
                         }))
                     // Its body had to have `nodeIds`.
                     since == "an older server" && segments.lastOrNull() == "purge-batch" -> 422 to JSONObject().put("type", "validation")
-                    since == "an older server, past its cap" && segments.lastOrNull() == "purge-batch" -> 413 to JSONObject().put("code", "too-large")
+                    since == "an older server, past its cap" && segments.lastOrNull() == "purge-batch" -> 413 to JSONObject().put("code", "too-large").put("message", "Too much at once.")
                     // A family folder's, for a member who doesn't manage it.
                     since == "not theirs to delete" && segments.lastOrNull() == "purge-batch" ->
                         200 to JSONObject().put("results", org.json.JSONArray((0 until body.getJSONArray("made").length()).map { i ->

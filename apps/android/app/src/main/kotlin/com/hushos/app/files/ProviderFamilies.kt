@@ -135,7 +135,7 @@ class ProviderFamilies internal constructor(
      * (a removal wipes it in this vault's ledger, its copies with it), then each active family synced. A family accepted
      * is a root; one whose sync got no answer keeps the root it had (its ledger kept it, as the app keeps it read only);
      * anything else (a removal, a fork, an unchecked or refused chain, a family still waiting to be let in) has none.
-     * A list that didn't answer keeps every root as it was. Files is told of the roots and of each family whose folders
+     * A list that didn't answer keeps every root as it was; one that was refused leaves none. Files is told of the roots and of each family whose folders
      * changed.
      */
     fun load(): List<FamilyRoot> = synchronized(loadLock) { loadHeld() }
@@ -157,10 +157,10 @@ class ProviderFamilies internal constructor(
             sync.listReconciling().also { gone = it.second }.first
         } catch (error: NotAuthenticated) {
             throw error
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             // No answer: the roots it had stay, read only until a sync accepts them again, and never a folder revoked since
-            // it was accepted.
-            val kept = before.orEmpty().mapNotNull { unrevoked(it)?.readOnly() }
+            // it was accepted. Refused, none is shown until a list comes again, as after a family's own check.
+            val kept = if (FamilySync.transient(error)) before.orEmpty().mapNotNull { unrevoked(it)?.readOnly() } else emptyList()
             snapshot = Snapshot(kept, clock(), signal, failed = true)
             tell(before, kept)
             return kept
@@ -177,7 +177,7 @@ class ProviderFamilies internal constructor(
                 // until a sync accepts the family again.
                 is FamilyState.Failed -> {
                     if (state.removal) wiped.add(summary.id.lowercase())
-                    if (state.words == FamilyWords.NO_ANSWER) { failed = true; kept[summary.id.lowercase()]?.let(::unrevoked)?.readOnly() } else null
+                    if (state.transient) { failed = true; kept[summary.id.lowercase()]?.let(::unrevoked)?.readOnly() } else null
                 }
                 FamilyState.Wiped -> { wiped.add(summary.id.lowercase()); null }
                 else -> null

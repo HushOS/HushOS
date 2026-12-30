@@ -805,7 +805,7 @@ internal class OwedRetry {
 
         /* Whether an answer, whom to trust, or another key change's end may be all that is missing. */
         private fun passes(error: Throwable): Boolean = FamilySync.transient(error) || error is DriveRefused || error is TrustUnavailable ||
-            (error is ApiError && (error.status == 403 || error.code == "rotating"))
+            (error is ApiError && (error.status == 403 || error.code == "rotating" || com.hushos.app.data.drive.busy(error.status)))
     }
 }
 

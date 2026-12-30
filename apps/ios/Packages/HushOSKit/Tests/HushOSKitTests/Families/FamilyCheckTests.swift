@@ -278,7 +278,7 @@ extension OnFakeDrive {
                 _ = try await phone.sync.checkMatch(family.groupId, member: creator(family), rosterVersion: 2, code: Array(repeating: "word", count: 12))
                 Issue.record("They match went on without the member list")
             } catch let removed as FamilyRemovedNow {
-                guard case .failed(let words) = removed.removed.state else { Issue.record("a failed wipe was passed on as \(removed.removed.state)"); return }
+                guard case .failed(let words, _) = removed.removed.state else { Issue.record("a failed wipe was passed on as \(removed.removed.state)"); return }
                 #expect(words == GuardWords.unsaved)
                 #expect(removed.removed.revision > 0)
             }

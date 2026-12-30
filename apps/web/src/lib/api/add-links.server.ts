@@ -32,6 +32,7 @@ import {
     audienceSchema,
     bytesSchema,
     cursorSchema,
+    askedForHashes,
     describeFailure,
     documentEnvelopeSchema,
     epochSchema,
@@ -52,7 +53,7 @@ import {
     halvesSchema,
     uploadBatchSize,
     uuidSchema,
-    versionEnvelopeSchema,
+    anyVersionEnvelopeSchema,
     visitTicketSchema,
 } from '@/lib/api/shared.server';
 
@@ -365,11 +366,15 @@ const routes = new Elysia()
                     query: t.Object({
                         after: cursorSchema,
                         everyone: t.Optional(t.Literal('1')),
+                        hashes: askedForHashes,
                     }),
                     response: { 200: waitingFilesResponse },
                 },
                 async ({ user, query }) =>
-                    takingIn.waitingFiles(user.id, query.after, query.everyone === '1'),
+                    takingIn.waitingFiles(user.id, query.after, {
+                        everyone: query.everyone === '1',
+                        hashes: query.hashes === '1',
+                    }),
             )
             .post(
                 '/drive/add-links/waiting/take-in',
@@ -389,7 +394,7 @@ const routes = new Elysia()
                                 }),
                                 versionId: uuidSchema,
                                 versionIdSeed: idSeedSchema,
-                                contentKeyEnvelope: versionEnvelopeSchema,
+                                contentKeyEnvelope: anyVersionEnvelopeSchema,
                                 keyId: t.Optional(keyNameSchema),
                                 versionSignature: recordSignatureSchema,
                                 mends: t.Optional(keyEnvelopeSchema),
