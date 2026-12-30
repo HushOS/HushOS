@@ -49,6 +49,7 @@ private actor ListServer: FamilySharesLedger {
     func readList(_ workspaceId: String) async throws -> FamilySharesRead {
         whileRead?(&owes.ends)
         whileRead = nil
+        if paysWhileRead { (owes.looks, paysWhileRead) = ([], false) }
         return FamilySharesRead(version: version, json: version == 0 ? nil : "listed")
     }
 
@@ -95,7 +96,13 @@ private actor ListServer: FamilySharesLedger {
     }
     private var pendingWrite: [FamilyListEntry] = []
 
+    /* A repair pays what looks are owed while the list is read; and those owed as the last write was sent. */
+    private var paysWhileRead = false
+    func payWhileRead() { paysWhileRead = true }
+    var looksAsSent: [FamilyLook] = []
+
     func writeList(_ workspaceId: String, base: Int, json: String) async throws {
+        looksAsSent = owes.looks
         if !others.isEmpty {
             let change = others.removeFirst()
             version += 1
@@ -324,6 +331,37 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
         await server.whenAsked { $0.looks.append(FamilyLook(grant: Self.sam, except: "live")) }
         _ = try? await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: [FamilyLook(grant: Self.sam)]))
         #expect(await server.pairs == ["n/sam/live"])
+        // One owed since before says nothing of it.
+        #expect(await server.owes.looks.contains { $0.except == "live" })
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: [FamilyLook(grant: Self.sam)]))
+        #expect(await server.pairs.isEmpty)
+    }
+
+    /* A look tried again by two at once, with no answer for either, stays one. Fails if each leaves another, and they double every time. */
+    @Test func aLookTriedAgainStaysOne() async throws {
+        let server = ListServer()
+        await server.holds([FamilyListEntry(digest: "a", nodeId: "n", grantee: "sam", addedAt: 1)])
+        await server.serves(nil)
+        let look = FamilyLook(grant: Self.sam)
+        await server.owesLook(look)
+        for _ in 0 ..< 2 { _ = try? await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: [look])) }
+        #expect(await server.owes.looks == [look])
+        await server.refuse(["unreadable", "unreadable"], repairs: [])
+        for _ in 0 ..< 2 { _ = try? await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: [look])) }
+        #expect(await server.owes.looks == [look])
+    }
+
+    /*
+     * A share's look is owed as its list is sent, whatever a repair on the way paid. Fails if the app, closed right after,
+     * leaves nothing to look again.
+     */
+    @Test func aShareOwesItsLookAsItsListIsSent() async throws {
+        let server = ListServer()
+        await server.shares(entry("n", "sam", "a"))
+        await server.payWhileRead()
+        try await FamilySharesList.list(entry("n", "sam", "a"), in: Self.folder, on: server, before: 0)
+        #expect(await server.looksAsSent.map(\.except) == ["a"])
+        #expect(await server.owes.isEmpty)
     }
 
     /*
@@ -363,6 +401,11 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
         try await FamilySharesList.list(entry("n", "sam", "editor"), in: Self.folder, on: server, before: 0)
         #expect(await server.entries.count == 4096)
         #expect(await server.pairs.last == "n/sam/editor")
+        // Shared here again while it is asked: not taken off, so the new one finds no room.
+        await server.whenAsked { $0.looks.append(FamilyLook(grant: Self.sam, except: "editor")) }
+        await server.serves(["viewer"])
+        _ = try? await FamilySharesList.list(entry("n", "sam", "viewer"), in: Self.folder, on: server, before: 0)
+        #expect(await server.pairs.contains("n/sam/editor"))
     }
 
     /*
@@ -709,7 +752,7 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
         let older = "The server sent an older list of this folder’s shares than this device has seen."
         let server = ListServer()
         await server.refuse([unlinked, gap], repairs: [true, true])
-        #expect(try await Self.share(entry("a", "u1", "d1"), on: server))
+        try await Self.share(entry("a", "u1", "d1"), on: server)
         #expect(await server.repairsAsked == 2)
         #expect(await server.pairs == ["a/u1/d1"])
 

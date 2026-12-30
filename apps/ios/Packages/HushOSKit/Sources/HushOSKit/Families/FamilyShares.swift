@@ -360,32 +360,44 @@ enum FamilySharesList {
      */
     static func update(_ workspaceId: String, on ledger: some FamilySharesLedger, change: FamilyListChange) async throws {
         var change = change
+        let sharing = change.add != nil
         for time in 0 ... looks {
+            // Only a share just made owes its look under another name: any other tried again stays the same one.
+            let anew = change.add != nil
             let listed: [FamilyListEntry]
             do {
                 listed = try await edited(workspaceId, on: ledger, change: change)
             } catch {
-                _ = await owing(FamilyOwed(looks: change.looks.map(\.again)), in: workspaceId, on: ledger, than: change.looks)
-                if time > 0, change.add != nil { return }
+                if anew { _ = await owing(FamilyOwed(looks: change.looks.map(\.again)), in: workspaceId, on: ledger, than: change.looks) }
+                if time > 0, sharing { return }
                 throw error
             }
             let paid = change.looks
+            let before = await ledger.owed(workspaceId)
             let (found, unpaid) = await compared(paid, with: listed, in: workspaceId, on: ledger)
-            // Not one shared here again since, as what is owed for that share says.
-            let owed = await ledger.owed(workspaceId)
-            let since = Dictionary(grouping: owed.ends.map { ($0.grant, $0.except) } + owed.looks.filter { !paid.contains($0) }.map { ($0.grant, $0.except) },
-                                   by: \.0).mapValues { $0.compactMap(\.1) }
-            let gone = found.filter { !(since[$0.grant]?.contains($0.digest ?? "") ?? false) }
-            let add = change.add
-            change = await owing(FamilyOwed(ends: gone, looks: unpaid.map(\.again)), in: workspaceId, on: ledger, than: paid)
-            change.add = add
+            let again = await sharedSince(before, in: workspaceId, on: ledger)
+            let gone = found.filter { !again.contains(Shared($0.grant, $0.digest)) }
+            change = await owing(FamilyOwed(ends: gone, looks: anew ? unpaid.map(\.again) : unpaid), in: workspaceId, on: ledger, than: paid)
             if unpaid.isEmpty { return }
             // No answer, or listed again behind every edit: the family's next check goes on from here.
             if gone.isEmpty || time == looks {
-                if add == nil { throw FamilySharesStale() }
+                if !sharing { throw FamilySharesStale() }
                 return
             }
         }
+    }
+
+    private struct Shared: Hashable {
+        let grant: FamilyGrant
+        let digest: String?
+        init(_ grant: FamilyGrant, _ digest: String?) { (self.grant, self.digest) = (grant, digest) }
+    }
+
+    /* What was shared here again since `before` was owed: what is owed for that share excepts it. One owed longer says nothing of it. */
+    private static func sharedSince(_ before: FamilyOwed, in workspaceId: String, on ledger: some FamilySharesLedger) async -> Set<Shared> {
+        let now = await ledger.owed(workspaceId)
+        return Set(now.ends.filter { !before.ends.contains($0) }.map { Shared($0.grant, $0.except) }
+            + now.looks.filter { !before.looks.contains($0) }.map { Shared($0.grant, $0.except) })
     }
 
     /*
@@ -468,10 +480,13 @@ enum FamilySharesList {
             let off = taken(by: ends, from: list.entries)
             var next = list.entries.filter { $0.digest != change.add?.digest && !off.contains($0.digest) }
             if let add = change.add {
-                let same = next.filter { FamilyGrant($0) == FamilyGrant(add) }
+                let grant = FamilyGrant(add)
+                let same = next.filter { FamilyGrant($0) == grant }
                 // No room for what it replaces beside it: looked at before, not after.
+                let before = await ledger.owed(workspaceId)
                 if next.count >= most, !same.isEmpty, let live = await ledger.served(same, in: workspaceId) {
-                    next.removeAll { same.contains($0) && !live.contains($0.digest) }
+                    let again = await sharedSince(before, in: workspaceId, on: ledger)
+                    next.removeAll { same.contains($0) && !live.contains($0.digest) && !again.contains(Shared(grant, $0.digest)) }
                 }
                 // Listed now, at the version written, also where the list holds the very same record.
                 next.append(FamilyListEntry(digest: add.digest, nodeId: add.nodeId, grantee: add.grantee))
@@ -479,6 +494,11 @@ enum FamilySharesList {
                 return next
             }
             let signed = try await ledger.signList(workspaceId, current: read, entries: next)
+            if change.add != nil {
+                // Its look again, which a repair on the way may have paid: from here it is listed.
+                let looks = change.looks
+                await ledger.pend(workspaceId) { now in now.looks += looks.filter { !now.looks.contains($0) } }
+            }
             do {
                 try await ledger.writeList(workspaceId, base: read.version, json: signed.document)
             } catch is FamilySharesStale {
