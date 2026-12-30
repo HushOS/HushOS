@@ -1,0 +1,107 @@
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_6b6b45f61c2d24 875
+Cargo.lock
+  s_4677cab5ae2f49::t_c4bb429957843f 1459
+Cargo.toml
+  s_01f69efdba56ca::t_6488ff01def739 4-10
+crates/hushos-bindgen/Cargo.toml
+  s_01f69efdba56ca::t_c30f02aebe3065 13
+crates/hushos-client/Cargo.toml
+  s_01f69efdba56ca::t_247b613bad3416 22
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_7284aa8258795d 14
+crates/hushos-core/Cargo.toml
+  s_01f69efdba56ca::t_00c279d56c73fa 45-46
+crates/hushos-core/tests/bytes_over_uniffi.rs
+  s_4677cab5ae2f49::t_65b7842a6ad06e 1-42
+crates/hushos-native/Cargo.toml
+  s_01f69efdba56ca::t_14ed9ba60be632 17-18
+crates/hushos-native/src/lib.rs
+  s_01f69efdba56ca::t_dd77f2f7d044aa 16-19
+crates/uniffi-core-patched/.cargo_vcs_info.json
+  s_01f69efdba56ca::t_340c42859ce2eb 1-6
+crates/uniffi-core-patched/Cargo.lock
+  s_01f69efdba56ca::t_27f7b455cd7d9d 1-213
+crates/uniffi-core-patched/Cargo.toml
+  s_01f69efdba56ca::t_2c0c968e8637a6 1-64
+crates/uniffi-core-patched/Cargo.toml.orig
+  s_01f69efdba56ca::t_0949db4410f993 1-40
+crates/uniffi-core-patched/LICENSE
+  s_01f69efdba56ca::t_9e96261a2b88c0 1-373
+crates/uniffi-core-patched/PATCH.md
+  s_4677cab5ae2f49::t_15813d0b6765dc 1-30
+crates/uniffi-core-patched/README.md
+  s_01f69efdba56ca::t_0a545123fa3070 1-94
+crates/uniffi-core-patched/release.toml
+  s_01f69efdba56ca::t_5ece6875724ae1 1-15
+crates/uniffi-core-patched/src/arc_or_owned.rs
+  s_01f69efdba56ca::t_8b84b06c5b554f 1-29
+crates/uniffi-core-patched/src/custom_types.rs
+  s_01f69efdba56ca::t_2b21e430e3cbe2 1-22
+crates/uniffi-core-patched/src/ffi/callbackinterface.rs
+  s_01f69efdba56ca::t_70589e44f19505 1-210
+crates/uniffi-core-patched/src/ffi/ffibuffer.rs
+  s_01f69efdba56ca::t_eb959d345fabea 1-305
+crates/uniffi-core-patched/src/ffi/ffidefault.rs
+  s_01f69efdba56ca::t_c1e2c3ab08f385 1-66
+crates/uniffi-core-patched/src/ffi/ffiserialize.rs
+  s_01f69efdba56ca::t_5005a5bdaa14c3 1-404
+crates/uniffi-core-patched/src/ffi/foreignbytes.rs
+  s_01f69efdba56ca::t_7107f2f6eae0a2 1-331
+crates/uniffi-core-patched/src/ffi/foreigncallbacks.rs
+  s_01f69efdba56ca::t_f6fd07c48ad9c4 1-45
+crates/uniffi-core-patched/src/ffi/foreignfuture.rs
+  s_01f69efdba56ca::t_38af673fe49562 1-242
+crates/uniffi-core-patched/src/ffi/handle.rs
+  s_01f69efdba56ca::t_4ed20339501c83 1-107
+crates/uniffi-core-patched/src/ffi/mod.rs
+  s_01f69efdba56ca::t_f2db37f4fef1ac 1-30
+crates/uniffi-core-patched/src/ffi/rustbuffer.rs
+  s_01f69efdba56ca::t_048a6bbf0908b6 1-335
+crates/uniffi-core-patched/src/ffi/rustcalls.rs
+  s_01f69efdba56ca::t_e11f78637251bb 1-311
+crates/uniffi-core-patched/src/ffi/rustfuture/future.rs
+  s_01f69efdba56ca::t_0bd316fd535711 1-310
+crates/uniffi-core-patched/src/ffi/rustfuture/mod.rs
+  s_01f69efdba56ca::t_f9b8dc792e4f7b 1-193
+crates/uniffi-core-patched/src/ffi/rustfuture/scheduler.rs
+  s_01f69efdba56ca::t_11bf673be856f8 1-154
+crates/uniffi-core-patched/src/ffi/rustfuture/tests.rs
+  s_01f69efdba56ca::t_2dad34ebc50284 1-268
+crates/uniffi-core-patched/src/ffi_converter_impls.rs
+  s_01f69efdba56ca::t_e6e143284a2a9a 1-695
+crates/uniffi-core-patched/src/ffi_converter_traits.rs
+  s_01f69efdba56ca::t_ffa1887c098ac2 1-676
+crates/uniffi-core-patched/src/lib.rs
+  s_01f69efdba56ca::t_a6e311d54fd65b 1-301
+crates/uniffi-core-patched/src/metadata.rs
+  s_01f69efdba56ca::t_873487dd62855d 1-291
+crates/uniffi-core-patched/src/oneshot.rs
+  s_01f69efdba56ca::t_d2fd3c67bcb9b6 1-84
+packages/config/oxfmt.ts
+  s_4677cab5ae2f49::t_eef3cb4864c2b7 23-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6aca3a7bd2fec10edcd9d4fdbe64f0018861da09",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
