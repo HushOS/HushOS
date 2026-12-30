@@ -317,6 +317,14 @@ export const affiliateWithdrawnOrders = pgTable(
     {
         orderId: text('order_id').primaryKey(),
         reason: text().notNull().default('refunded').$type<'refunded' | 'own' | 'by-hand'>(),
+        /*
+         * Whose order it was, as far as anybody was known to earn from it: no earning says so any
+         * more, and an affiliate who had one isn't unused.
+         */
+        affiliateIds: uuid('affiliate_ids')
+            .array()
+            .notNull()
+            .default(sql`'{}'`),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     },
     (table) => [

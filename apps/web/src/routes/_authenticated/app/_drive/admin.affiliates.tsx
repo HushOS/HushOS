@@ -1,4 +1,4 @@
-import type { AffiliateInput, AffiliateView } from '@hushos/billing/api';
+import type { AffiliateInput, AffiliateView, ShownReady } from '@hushos/billing/api';
 import { createFileRoute, redirect } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { PlusIcon } from 'lucide-react';
@@ -125,7 +125,7 @@ function Affiliates() {
                     <div className="flex items-center justify-center py-10 text-muted-foreground">
                         <Spinner />
                     </div>
-                ) : list.isError ? (
+                ) : !list.data ? (
                     <p
                         role="alert"
                         className="rounded-md bg-destructive-soft px-4 py-3 text-sm text-destructive"
@@ -174,15 +174,12 @@ function Affiliates() {
                                                 : `${affiliate.name} resumed`,
                                         )
                                     }
-                                    onPaid={(ready) =>
+                                    asOf={list.data.asOf}
+                                    onPaid={(shown, done) =>
                                         void act(
                                             affiliate.id,
-                                            () =>
-                                                growthApi.markAffiliatePaid(affiliate.id, {
-                                                    asOf: list.data.asOf,
-                                                    ready: readyAmounts(affiliate.stats.earnings),
-                                                }),
-                                            `${ready} marked as paid to ${affiliate.name}`,
+                                            () => growthApi.markAffiliatePaid(affiliate.id, shown),
+                                            done,
                                         )
                                     }
                                     onDelete={() =>
@@ -212,6 +209,7 @@ function AffiliateRow({
     affiliate,
     busy,
     hasBelow,
+    asOf,
     onToggle,
     onPaid,
     onDelete,
@@ -220,8 +218,9 @@ function AffiliateRow({
     affiliate: AffiliateView;
     busy: boolean;
     hasBelow: boolean;
+    asOf: string;
     onToggle: () => void;
-    onPaid: (ready: string) => void;
+    onPaid: (shown: ShownReady, done: string) => void;
     onDelete: () => void;
     onSaved: () => Promise<unknown>;
 }) {
@@ -229,6 +228,9 @@ function AffiliateRow({
     const waits = waitingAmounts(affiliate.stats.earnings);
     const [editing, setEditing] = useState(false);
     const [paying, setPaying] = useState(false);
+    // What the question asks about, kept from the press: the operator goes to their bank and comes
+    // back, and the list may be another one by then.
+    const [asked, setAsked] = useState({ affiliate, asOf });
     const [deleting, setDeleting] = useState(false);
     return (
         <>
@@ -327,7 +329,10 @@ function AffiliateRow({
                                 size="xs"
                                 aria-label={`Mark ${ready} as paid to ${affiliate.name}`}
                                 disabled={busy}
-                                onClick={() => setPaying(true)}
+                                onClick={() => {
+                                    setAsked({ affiliate, asOf });
+                                    setPaying(true);
+                                }}
                             >
                                 Mark as paid
                             </Button>
@@ -369,29 +374,12 @@ function AffiliateRow({
                             </AlertDialogFooter>
                         </AlertDialogContent>
                     </AlertDialog>
-                    <AlertDialog open={paying} onOpenChange={setPaying}>
-                        <AlertDialogContent>
-                            <AlertDialogHeader>
-                                <AlertDialogTitle>
-                                    Mark {ready} as paid to {affiliate.name}?
-                                </AlertDialogTitle>
-                                <AlertDialogDescription>
-                                    Send the money first. This can’t be undone.
-                                </AlertDialogDescription>
-                            </AlertDialogHeader>
-                            <AlertDialogFooter>
-                                <AlertDialogCancel>Not yet</AlertDialogCancel>
-                                <AlertDialogAction
-                                    onClick={() => {
-                                        setPaying(false);
-                                        onPaid(ready);
-                                    }}
-                                >
-                                    Mark as paid
-                                </AlertDialogAction>
-                            </AlertDialogFooter>
-                        </AlertDialogContent>
-                    </AlertDialog>
+                    <PaidQuestion
+                        {...asked}
+                        open={paying}
+                        onOpenChange={setPaying}
+                        onPaid={onPaid}
+                    />
                 </td>
             </tr>
             <AffiliateDialog
@@ -401,6 +389,72 @@ function AffiliateRow({
                 onSaved={onSaved}
             />
         </>
+    );
+}
+
+/*
+ * Asks before a payout is marked, about the affiliate and amounts it was opened with, and hands on
+ * exactly those. With what tells whom to pay: the account, and the operator's own notes.
+ */
+function PaidQuestion({
+    affiliate,
+    asOf,
+    open,
+    onOpenChange,
+    onPaid,
+}: {
+    affiliate: AffiliateView;
+    asOf: string;
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    onPaid: (shown: ShownReady, done: string) => void;
+}) {
+    const ready = money(affiliate.stats.earnings, 'ready');
+    const facts = [
+        { label: 'Account', value: affiliate.accountEmail ?? affiliate.pendingEmail },
+        { label: 'Notes', value: affiliate.notes },
+    ].filter(({ value }) => value);
+    return (
+        <AlertDialog open={open} onOpenChange={onOpenChange}>
+            <AlertDialogContent>
+                <AlertDialogHeader>
+                    <AlertDialogTitle>
+                        Mark {ready} as paid to {affiliate.name}?
+                    </AlertDialogTitle>
+                    <AlertDialogDescription>
+                        Send the money first. This can’t be undone.
+                    </AlertDialogDescription>
+                </AlertDialogHeader>
+                {facts.length > 0 && (
+                    <dl className="flex max-h-60 flex-col gap-3 overflow-y-auto text-left text-sm whitespace-normal">
+                        {facts.map(({ label, value }) => (
+                            <div key={label}>
+                                <dt className="font-semibold">{label}</dt>
+                                <dd className="break-words whitespace-pre-line">{value}</dd>
+                            </div>
+                        ))}
+                    </dl>
+                )}
+                <AlertDialogFooter>
+                    <AlertDialogCancel>Not yet</AlertDialogCancel>
+                    <AlertDialogAction
+                        onClick={() => {
+                            onOpenChange(false);
+                            onPaid(
+                                {
+                                    asOf,
+                                    ready: readyAmounts(affiliate.stats.earnings),
+                                    digest: affiliate.readyDigest ?? '',
+                                },
+                                `${ready} marked as paid to ${affiliate.name}`,
+                            );
+                        }}
+                    >
+                        Mark as paid
+                    </AlertDialogAction>
+                </AlertDialogFooter>
+            </AlertDialogContent>
+        </AlertDialog>
     );
 }
 

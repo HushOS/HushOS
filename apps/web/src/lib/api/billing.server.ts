@@ -32,6 +32,9 @@ import {
     urlResponse,
 } from '@/lib/api/billing-responses.server';
 
+/* Where a page of a list begins: a whole number, as the database takes no other. */
+const pageOffset = t.Numeric({ minimum: 0, maximum: 1_000_000, multipleOf: 1 });
+
 /* Plans, checkout, families' billing, referrals and affiliates (/api/billing). */
 export const billingApi = new Elysia()
     .use(guards)
@@ -347,6 +350,7 @@ export const billingApi = new Elysia()
                             t.String({ minLength: 1, maxLength: 10 }),
                             t.Integer({ minimum: 0 }),
                         ),
+                        digest: t.String({ pattern: '^[0-9a-f]{64}$' }),
                     }),
                     response: { 200: affiliatePaidResponse },
                 },
@@ -362,7 +366,7 @@ export const billingApi = new Elysia()
                 {
                     params: t.Object({ id: uuidSchema }),
                     query: t.Object({
-                        offset: t.Optional(t.Numeric({ minimum: 0, maximum: 1_000_000 })),
+                        offset: t.Optional(pageOffset),
                     }),
                     response: { 200: affiliateOrdersResponse },
                 },
@@ -376,7 +380,7 @@ export const billingApi = new Elysia()
                 {
                     query: t.Object({
                         affiliate: t.Optional(uuidSchema),
-                        offset: t.Optional(t.Numeric({ minimum: 0, maximum: 1_000_000 })),
+                        offset: t.Optional(pageOffset),
                     }),
                     response: { 200: affiliateChangesResponse },
                 },

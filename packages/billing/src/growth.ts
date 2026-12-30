@@ -27,6 +27,7 @@ import {
     findProviderDiscount,
     listCatalogue,
     offeredDiscount,
+    providerDiscountUnused,
     setProviderDiscountWorks,
     updateProviderDiscount,
 } from './server';
@@ -113,9 +114,11 @@ function viewOf(row: WithStats) {
         endedAt: row.endedAt?.toISOString() ?? null,
         earningEndedAt: row.earningEndedAt?.toISOString() ?? null,
         accountDeleted: row.accountDeletedAt !== null,
+        readyDigest: row.readyDigest,
         codeSettled:
             !billingEnabled() || !row.providerDiscountId || row.providerDiscountWorks === row.live,
         userId: row.userId,
+        accountEmail: row.accountEmail,
         pendingEmail: row.pendingEmail,
         notes: row.notes,
         providerDiscountId: row.providerDiscountId,
@@ -148,7 +151,8 @@ async function ownView(
         commissionBps: row.commissionBps,
         live: row.live,
         ended: row.endedAt !== null,
-        hasDiscount: row.providerDiscountId !== null,
+        // As their page has it: what isn't given now isn't for them to promise either.
+        hasDiscount: row.live && offeredDiscount(row) !== null,
         stats: { ...stats, earnings: earningsView(stats.earnings) },
     } satisfies OwnAffiliateView;
 }
@@ -447,12 +451,8 @@ function validate(input: AffiliateInput) {
 export async function createAffiliate(input: NewAffiliate, by?: growthRepository.ChangedBy) {
     let made: string | null = null;
     const adding = growthRepository.withHandlesHeld(async (tx) => {
-        const { percentOff, duration, durationMonths, ...rest } = input;
-        const offer =
-            percentOff !== undefined && duration !== undefined
-                ? { percentOff, duration, durationMonths }
-                : await offerAtTop(input.parentId, tx);
-        const { name, slug, code, durationMonths: months } = validate({ ...rest, ...offer });
+        const offer = await offerOf(input, tx);
+        const { name, slug, code, durationMonths: months } = validate({ ...input, ...offer });
         // Before the provider: a refused handle must not leave a discount behind at Polar.
         await assertHandleFree(slug, undefined, 'slug', tx);
         await assertHandleFree(code, undefined, 'code', tx);
@@ -492,20 +492,33 @@ export async function createAffiliate(input: NewAffiliate, by?: growthRepository
         if (made) await dropDiscountOf(made);
         throw error;
     });
+    // Below somebody paused, the code Polar just made shouldn't work there either.
+    await settleNow([row.id]);
     return view(row.id);
 }
 
-/* The discount of whoever is at the top of the tree somebody is added to. */
-async function offerAtTop(parentId: string | null | undefined, tx: growthRepository.Executor) {
-    if (!parentId) throw new BillingError('Say what the code takes off, and for how long.');
-    const parent = await growthRepository.getAffiliate(parentId, tx);
-    const top = parent && (await growthRepository.getAffiliate(parent.treeId!, tx));
-    if (!top) throw new growthRepository.AffiliateRuleError('gone');
-    return {
-        percentOff: top.percentOff,
-        duration: top.duration,
-        durationMonths: top.durationMonths,
-    };
+/*
+ * What a new affiliate's code takes off. Below somebody, the percentage and the duration are each the
+ * one of whoever is at the top there unless it is given. Months belong to their duration: the top's
+ * never go with one that was named, and named ones never go unsaid.
+ */
+async function offerOf(input: NewAffiliate, tx: growthRepository.Executor) {
+    let { percentOff, duration, durationMonths } = input;
+    if (percentOff === undefined || duration === undefined) {
+        if (!input.parentId)
+            throw new BillingError('Say what the code takes off, and for how long.');
+        const parent = await growthRepository.getAffiliate(input.parentId, tx);
+        const top = parent && (await growthRepository.getAffiliate(parent.treeId!, tx));
+        if (!top) throw new growthRepository.AffiliateRuleError('gone');
+        percentOff ??= top.percentOff;
+        if (duration === undefined) {
+            duration = top.duration;
+            durationMonths ??= top.durationMonths;
+        }
+    }
+    if (durationMonths && duration !== 'repeating')
+        throw new BillingError('A number of months needs a discount that lasts some months.');
+    return { percentOff, duration, durationMonths };
 }
 
 /*
@@ -752,15 +765,20 @@ export async function removeAffiliate(
 }
 
 /*
- * No row is held while Polar deletes the discount, so an order paid meanwhile is recorded as any
- * other: they are looked at again after, and stay. A Polar that wouldn't leaves them removed.
+ * Only where nothing here nor at Polar says that anybody ever used their code: in any doubt they
+ * stay, removed, and what comes later still finds them. No row is held while Polar deletes the
+ * discount, so an order paid meanwhile is recorded as any other: they are looked at again after, and
+ * stay. A Polar that wouldn't leaves them removed.
  */
 async function deleteUnused(id: string, by: growthRepository.ChangedBy) {
     try {
         return await growthRepository.withAffiliateLock(id, async (tx) => {
             const row = await growthRepository.getAffiliate(id, tx);
             if (!row || (await growthRepository.hasBooks(id, tx))) return false;
-            if (row.providerDiscountId) await deleteProviderDiscount(row.providerDiscountId);
+            if (row.providerDiscountId) {
+                if (!(await providerDiscountUnused(row.providerDiscountId))) return false;
+                await deleteProviderDiscount(row.providerDiscountId);
+            }
             await growthRepository.getAffiliate(id, tx, { forUpdate: true });
             if (await growthRepository.hasBooks(id, tx)) return false;
             return growthRepository.deleteAffiliate(id, tx, by);
@@ -779,11 +797,7 @@ export async function markAffiliatePaid(
     by: growthRepository.ChangedBy,
 ) {
     const marked = await explained(
-        growthRepository.markEarningsPaid(
-            id,
-            { asOf: new Date(shown.asOf), ready: shown.ready },
-            by,
-        ),
+        growthRepository.markEarningsPaid(id, { ...shown, asOf: new Date(shown.asOf) }, by),
     );
     if (!marked) throw missing();
     return { paid: marked.paid };

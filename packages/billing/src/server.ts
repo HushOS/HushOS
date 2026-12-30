@@ -649,13 +649,28 @@ export async function setProviderDiscountWorks(
         });
         if (renamed && discount.code !== renamed.code)
             throw new Error('Polar kept the code of a discount it was asked to rename.');
-        // An end date later than the one asked for is no end yet.
-        return !discount.ends_at || Date.parse(discount.ends_at) > (end?.getTime() ?? 0) + 1000;
+        // Any end date left on it means it doesn't work again; one later than asked for, or none,
+        // that it hasn't ended.
+        if (!end) return !discount.ends_at;
+        return !discount.ends_at || !(Date.parse(discount.ends_at) <= end.getTime());
     } catch (error) {
         if (statusOf(error) === 404) return 'gone';
         throw error;
     } finally {
         discountCache.clear();
+    }
+}
+
+/*
+ * Whether nobody ever used a discount, by the provider's own count. False too where it doesn't say:
+ * no such discount, no answer, or billing switched off since.
+ */
+export async function providerDiscountUnused(id: string) {
+    if (!billingEnabled()) return false;
+    try {
+        return (await polar().discounts.get(id)).redemptions_count === 0;
+    } catch {
+        return false;
     }
 }
 

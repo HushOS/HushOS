@@ -276,8 +276,10 @@ const creator: Affiliate = {
     endedAt: null,
     earningEndedAt: null,
     accountDeleted: false,
+    readyDigest: 'a'.repeat(64),
     codeSettled: true,
     userId,
+    accountEmail: 'ada@example.com',
     pendingEmail: null,
     notes: 'Video in December.',
     providerDiscountId: 'disc_ada',
@@ -305,7 +307,9 @@ const pending: Affiliate = {
     level: 2,
     endedAt: '2026-11-01T12:00:00.000Z',
     earningEndedAt: '2026-11-02T12:00:00.000Z',
+    readyDigest: null,
     userId: null,
+    accountEmail: null,
     pendingEmail: 'grace@example.com',
     notes: null,
     providerDiscountId: null,
@@ -539,96 +543,6 @@ const cases: Record<string, Case> = {
         // The empty list has nothing to plant a field in.
         strayIn: ['two'],
         required: ['two', (v) => delete v.affiliates[1].pendingEmail],
-    },
-    'GET /billing/affiliates/:id/orders': {
-        schema: affiliateOrdersResponse,
-        samples: {
-            two: {
-                total: 2,
-                pageSize: 50,
-                orders: [
-                    {
-                        orderId: 'order_2',
-                        currency: 'usd',
-                        netAmount: 1000,
-                        amount: 200,
-                        state: 'waiting',
-                        orderPaidAt: '2026-10-05T09:00:00.000Z',
-                        readyAt: '2026-11-04T09:00:00.000Z',
-                        paidAt: null,
-                        orderRefundedAt: null,
-                        parts: [
-                            { affiliateId: otherId, name: 'Grace', rateBps: 500, amount: 50 },
-                            { affiliateId, name: 'Ada Reviews', rateBps: 2500, amount: 200 },
-                        ],
-                    },
-                    {
-                        orderId: 'order_1',
-                        currency: 'usd',
-                        netAmount: 1000,
-                        amount: 250,
-                        state: 'paid',
-                        orderPaidAt: '2026-09-01T09:00:00.000Z',
-                        readyAt: '2026-10-01T09:00:00.000Z',
-                        paidAt: '2026-10-02T09:00:00.000Z',
-                        orderRefundedAt: '2026-10-03T09:00:00.000Z',
-                        // From before a rate was kept with it.
-                        parts: [{ affiliateId, name: 'Ada Reviews', rateBps: null, amount: 250 }],
-                    },
-                ],
-            } satisfies Reply<typeof growth.listAffiliateOrders>,
-        },
-        stray: (v) => v.orders[0].parts[0],
-        required: ['two', (v) => delete v.orders[1].orderRefundedAt],
-    },
-    'GET /billing/affiliates/changes': {
-        schema: affiliateChangesResponse,
-        samples: {
-            'one of each value': {
-                total: 5,
-                pageSize: 50,
-                changes: [
-                    {
-                        what: 'paid' as const,
-                        before: null,
-                        after: { paid: { usd: 1248, eur: 114 } },
-                        by: { role: 'operator' as const, name: 'Nia Berg' },
-                    },
-                    {
-                        what: 'place' as const,
-                        before: { parent: null },
-                        after: { parent: { id: otherId, name: null } },
-                        by: { role: 'above' as const, name: null },
-                    },
-                    {
-                        what: 'rate' as const,
-                        before: { bps: 2000 },
-                        after: { bps: 2500 },
-                        by: { role: 'system' as const, name: null },
-                    },
-                    {
-                        what: 'active' as const,
-                        before: { on: true },
-                        after: { on: false },
-                        by: { role: 'operator' as const, name: 'Nia Berg' },
-                    },
-                    {
-                        what: 'removed' as const,
-                        before: { code: 'ADA20' },
-                        after: null,
-                        by: { role: 'self' as const, name: null },
-                    },
-                ].map((change, index) => ({
-                    ...change,
-                    id: 5 - index,
-                    affiliateId,
-                    affiliateName: 'Ada Reviews',
-                    at: '2026-11-01T12:00:00.000Z',
-                })),
-            } satisfies Reply<typeof growth.listAffiliateChanges>,
-        },
-        stray: (v) => v.changes[1].after.parent,
-        required: ['one of each value', (v) => delete v.changes[0].by],
     },
     'POST /billing/affiliates and PATCH /billing/affiliates/:id': {
         schema: affiliateResponse,

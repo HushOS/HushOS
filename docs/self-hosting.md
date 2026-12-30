@@ -837,7 +837,7 @@ Commissions:
 
 - are recorded from Polar's `order.paid` webhook, once per order;
 - wait for 30 days from the moment the customer paid, by when the order can't be refunded any more. A commission recorded by a version older than 2.0.0 counts from when it was recorded;
-- are ready after that. Paying them is done outside HushOS. **Mark as paid** then marks exactly the amount the page showed. If that changed meanwhile (a refund, or another operator's payout), nothing is marked and the page says so;
+- are ready after that. Paying them is done outside HushOS. **Mark as paid** then marks exactly the earnings the page showed. If those changed meanwhile (a refund, or another operator's payout), nothing is marked and the page says so;
 - are kept as a payout with its amounts, the time and the operator, in `affiliate_changes`. There is no way to undo one in HushOS.
 
 An affiliate can be placed below another one, three levels deep. An order then pays everyone from the seller up out of the top one's commission, never more than that. `POST /api/billing/affiliates` takes a `parentId`; the discount is that of the one at the top unless another is given.
@@ -851,13 +851,13 @@ A creator whose HushOS account is linked sees their code and earnings on their o
 
 #### Pausing and removing
 
-Pausing an affiliate stops their page and code, and those of everybody below them. Removing one stops theirs for good, and those below come under the one above. Neither touches what customers they already brought pay: those keep their discount, and the affiliate goes on earning.
+Pausing an affiliate stops their page and code, and those of everybody below them. Removing one stops theirs for good, and those below come under the one above. Neither touches what customers they already brought pay: those keep their discount, as far as Polar does what is said below, and the affiliate goes on earning.
 
-- **Somebody nothing ever came of** (no order, no sign-up, nobody ever below) is deleted with their discount, and the code is free again.
+- **Somebody nothing ever came of** is deleted with their discount, and the code is free again. That is one with no order, refunded ones included, no sign-up, nobody ever below, no earlier discount, and whose discount Polar says nobody ever used. If Polar doesn't answer, they stay in the list as removed.
 - **Anybody else** stays in the list as removed, with what they are owed. Their code is never given to somebody else.
 - **An affiliate who was invited and deletes their HushOS account** is removed the same way and earns nothing more. Their code and address are replaced at once, here and at Polar. Their name and your notes stay only while they are owed something, so that you know whom to pay.
 
-At Polar, a stopped code is ended by the discount's end date, a minute ahead of the change. A discount past its end date can't be redeemed; Polar keeps applying it to the subscriptions that have it. A resumed affiliate's end date is taken away again.
+At Polar, a stopped code is ended by the discount's end date, a minute ahead of the change. As Polar's code stands today (read in December 2026, not promised in its documentation), a discount past its end date can't be redeemed, and goes on applying to the subscriptions that have it. A resumed affiliate's end date is taken away again.
 
 - HushOS asks Polar right after the change. What Polar didn't take, the worker asks again: after 5 minutes at first, then after pauses that double, up to a day.
 - Until Polar has answered, the affiliate's page and checkout promise no discount, and `/app/admin/affiliates` says that the code still works at Polar, or isn't back yet.
@@ -2307,7 +2307,7 @@ From a version older than 2.0.0, with billing on and affiliates enrolled:
 
 From a version older than 2.0.0, with billing on and affiliates enrolled:
 
-- Older versions stopped a paused affiliate's page, but their code could still be typed at Polar's checkout. The new worker ends those codes at Polar within minutes of its first start, through the discount's end date. Customers who have the discount keep it.
+- Older versions stopped a paused affiliate's page, but their code could still be typed at Polar's checkout. The new worker ends those codes at Polar within minutes of its first start, through the discount's end date. Customers who have the discount keep it, as [Polar's code stands today](#pausing-and-removing).
 - The `billing.settle-affiliates` event of that first run counts them (`codes.ended`), without names. To keep a code working, resume the affiliate.
 - It needs the `discounts:write` scope, as enrolling does.
 - Going back to an older version leaves those codes ended. Resume the affiliate in the new version first, or take the end date away in the Polar dashboard.
@@ -3143,10 +3143,10 @@ SQL
 - It is one transaction, and it refuses to run unless `pgboss` records version 48. Jobs, queues and schedules stay; only the two columns go.
 - Then start the previous release's containers. Rolled forward again, this release's worker adds the columns back.
 
-#### Affiliates' payouts release (`20261230030822_affiliate_payouts`)
+#### Affiliates' payouts release (`20261230032939_affiliate_payouts`)
 
-- Adds nullable columns to `affiliates` (`provider_discount_works`, with a constant default, `provider_discount_refused`, `account_deleted_at`) and `affiliate_earnings` (`payout_id`), an index on the last, and `paid` among the kinds `affiliate_changes` takes. Nothing is rewritten.
-- It takes `affiliates`, `affiliate_changes` and `affiliate_earnings` whole, together or not at all, trying for up to 30 seconds. They are held until drizzle's transaction commits: milliseconds. An order paid meanwhile waits, or is delivered again by Polar.
+- Adds columns to `affiliates` (`provider_discount_works`, with a constant default, `provider_discount_refused`, `account_deleted_at`) and `affiliate_earnings` (`payout_id`), an index on the last, a list of whose the order was to `affiliate_withdrawn_orders` (`affiliate_ids`, empty by default), and `paid` among the kinds `affiliate_changes` takes. Nothing is rewritten.
+- It takes `affiliates`, `affiliate_changes`, `affiliate_earnings` and `affiliate_withdrawn_orders` whole, together or not at all, trying for up to 30 seconds. They are held until drizzle's transaction commits: milliseconds. An order paid meanwhile waits, or is delivered again by Polar.
 - The worker of this release ends the codes of paused affiliates at Polar on its first run. See [Codes of paused affiliates](#codes-of-paused-affiliates).
 - With a split-role setup, the default privileges cover it: no new table.
 - Containers of the previous release beside the new ones go on recording orders. A pause made through one of them reaches Polar with the new worker's next run. **Mark paid** in one of them marks everything unpaid at once, waiting commission included, so don't use it during the rollout.

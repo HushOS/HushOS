@@ -2,7 +2,7 @@
     "type": "diff",
     "version": "10",
     "dialect": "postgres",
-    "id": "d00c0a44-590d-45d8-9ae7-af6f157d9db6",
+    "id": "cae2da69-6a97-42df-bb23-595855cf7265",
     "prevIds": ["a07f8ae2-01bd-4fe2-8fc8-265e457943b1"],
     "footprints": [
         {
@@ -14,6 +14,16 @@
                 "e|col|public.affiliate_earnings.payout_id"
             ],
             "reads": ["n|tbl|public.affiliate_earnings", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "affiliate_withdrawn_orders", "affiliate_ids"],
+            "writes": [
+                "s|col|public.affiliate_withdrawn_orders.affiliate_ids",
+                "n|col|public.affiliate_withdrawn_orders.affiliate_ids",
+                "e|col|public.affiliate_withdrawn_orders.affiliate_ids"
+            ],
+            "reads": ["n|tbl|public.affiliate_withdrawn_orders", "n|sch|public"]
         },
         {
             "statementType": "add_column",
@@ -111,6 +121,22 @@
                 "notNull": false,
                 "dimensions": 0,
                 "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_withdrawn_orders",
+                "name": "affiliate_ids",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 1,
+                "default": "'{}'",
                 "generated": null,
                 "identity": null,
                 "entityType": "columns"

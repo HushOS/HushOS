@@ -271,9 +271,12 @@ export type AffiliateView = {
     earningEndedAt: string | null;
     /* Their account is gone; the name stays only while they are owed something. */
     accountDeleted: boolean;
+    /* Which earnings are ready, to send back with what was paid; none when nothing is. */
+    readyDigest: string | null;
     /* Whether the provider's checkout takes the code, or refuses it, as `live` says; false while it is being told. */
     codeSettled: boolean;
     userId: string | null;
+    accountEmail: string | null;
     /* An email given before its account existed; linked, and cleared, when that account signs up. */
     pendingEmail: string | null;
     notes: string | null;
@@ -314,8 +317,9 @@ export type AffiliateInput = {
 };
 
 /*
- * Somebody to add. Below another one (`parentId`), what is left out of the discount is as the one at
- * the top of that tree has it; at the top, all of it has to be there.
+ * Somebody to add. Below another one (`parentId`), the percentage and the duration are each as the
+ * one at the top of that tree has them when left out; at the top, both have to be there. A duration
+ * of some months always comes with its own number of them.
  */
 export type NewAffiliate = Omit<AffiliateInput, 'percentOff' | 'duration'> &
     Partial<Pick<AffiliateInput, 'percentOff' | 'duration'>> & {
@@ -328,7 +332,7 @@ export type AffiliatePatch = Partial<AffiliateInput> & { active?: boolean; mayBr
 export type AffiliateList = { asOf: string; affiliates: AffiliateView[] };
 
 /* What an operator was shown as ready, and paid: exactly that is marked, or nothing. */
-export type ShownReady = { asOf: string; ready: Record<string, number> };
+export type ShownReady = { asOf: string; ready: Record<string, number>; digest: string };
 
 export type AffiliateOrder = {
     /* The provider's id, to look the order up there. */

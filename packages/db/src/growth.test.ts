@@ -480,9 +480,14 @@ describe('affiliates and earnings', () => {
         await db
             .update(affiliateEarnings)
             .set({ orderPaidAt: sql`${affiliateEarnings.orderPaidAt} - interval '31 days'` });
+        const asOf = new Date();
         await growth.markEarningsPaid(
             created.id,
-            { asOf: new Date(), ready: { usd: 199, inr: 19975 } },
+            {
+                asOf,
+                ready: { usd: 199, inr: 19975 },
+                digest: (await growth.readyDigests([created.id], asOf))(created.id)!,
+            },
             { role: 'operator', userId: null },
         );
         stats = await growth.affiliateStats(created.id);
