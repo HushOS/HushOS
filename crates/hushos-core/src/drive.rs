@@ -47,4 +47,5 @@ pub(crate) mod shares_v3;
 pub(crate) mod short_text;
 pub(crate) mod signed_records;
 pub(crate) mod stored_file;
+pub(crate) mod stored_pieces;
 pub(crate) mod walk_looks;

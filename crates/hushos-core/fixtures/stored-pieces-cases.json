@@ -1,0 +1,882 @@
+{
+    "cases": [
+        {
+            "name": "one piece",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "20447280"
+                }
+            ],
+            "asks": [
+                {
+                    "chunk": 0,
+                    "is": {
+                        "piece": 0,
+                        "start": 0,
+                        "end": 8388623
+                    }
+                },
+                {
+                    "chunk": 1,
+                    "is": {
+                        "piece": 0,
+                        "start": 8388624,
+                        "end": 16777247
+                    }
+                },
+                {
+                    "chunk": 2,
+                    "is": {
+                        "piece": 0,
+                        "start": 16777248,
+                        "end": 20447279
+                    }
+                },
+                {
+                    "chunk": 3,
+                    "is": null
+                },
+                {
+                    "thumbnail": true,
+                    "is": {
+                        "piece": 0,
+                        "start": 20381728,
+                        "end": 20447279
+                    }
+                },
+                {
+                    "offset": 0,
+                    "length": 1,
+                    "is": {
+                        "index": 0,
+                        "piece": 0,
+                        "start": 0,
+                        "end": 8388623,
+                        "skip": 0,
+                        "take": 1
+                    }
+                },
+                {
+                    "offset": 8388607,
+                    "length": 2,
+                    "is": {
+                        "index": 0,
+                        "piece": 0,
+                        "start": 0,
+                        "end": 8388623,
+                        "skip": 8388607,
+                        "take": 1
+                    }
+                },
+                {
+                    "offset": 8388608,
+                    "length": 11611392,
+                    "is": {
+                        "index": 1,
+                        "piece": 0,
+                        "start": 8388624,
+                        "end": 16777247,
+                        "skip": 0,
+                        "take": 8388608
+                    }
+                },
+                {
+                    "offset": 19999999,
+                    "length": 1,
+                    "is": {
+                        "index": 2,
+                        "piece": 0,
+                        "start": 16777248,
+                        "end": 20447279,
+                        "skip": 3222783,
+                        "take": 1
+                    }
+                },
+                {
+                    "offset": 19999999,
+                    "length": 2,
+                    "is": null
+                },
+                {
+                    "offset": 20000000,
+                    "length": 1,
+                    "is": null
+                },
+                {
+                    "offset": 5,
+                    "length": 0,
+                    "is": null
+                }
+            ]
+        },
+        {
+            "name": "a piece for each chunk",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "8388624"
+                },
+                {
+                    "from": "8388624",
+                    "bytes": "8388624"
+                },
+                {
+                    "from": "16777248",
+                    "bytes": "3670032"
+                }
+            ],
+            "asks": [
+                {
+                    "chunk": 0,
+                    "is": {
+                        "piece": 0,
+                        "start": 0,
+                        "end": 8388623
+                    }
+                },
+                {
+                    "chunk": 1,
+                    "is": {
+                        "piece": 1,
+                        "start": 0,
+                        "end": 8388623
+                    }
+                },
+                {
+                    "chunk": 2,
+                    "is": {
+                        "piece": 2,
+                        "start": 0,
+                        "end": 3670031
+                    }
+                },
+                {
+                    "chunk": 3,
+                    "is": null
+                },
+                {
+                    "thumbnail": true,
+                    "is": {
+                        "piece": 2,
+                        "start": 3604480,
+                        "end": 3670031
+                    }
+                },
+                {
+                    "offset": 8388607,
+                    "length": 2,
+                    "is": {
+                        "index": 0,
+                        "piece": 0,
+                        "start": 0,
+                        "end": 8388623,
+                        "skip": 8388607,
+                        "take": 1
+                    }
+                },
+                {
+                    "offset": 16777216,
+                    "length": 3222784,
+                    "is": {
+                        "index": 2,
+                        "piece": 2,
+                        "start": 0,
+                        "end": 3670031,
+                        "skip": 0,
+                        "take": 3222784
+                    }
+                }
+            ]
+        },
+        {
+            "name": "pieces of different sizes",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 0,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "16777248"
+                },
+                {
+                    "from": "16777248",
+                    "bytes": "3670032"
+                }
+            ],
+            "asks": [
+                {
+                    "chunk": 0,
+                    "is": {
+                        "piece": 0,
+                        "start": 0,
+                        "end": 8388623
+                    }
+                },
+                {
+                    "chunk": 1,
+                    "is": {
+                        "piece": 0,
+                        "start": 8388624,
+                        "end": 16777247
+                    }
+                },
+                {
+                    "chunk": 2,
+                    "is": {
+                        "piece": 1,
+                        "start": 0,
+                        "end": 3670031
+                    }
+                },
+                {
+                    "offset": 8388615,
+                    "length": 3000,
+                    "is": {
+                        "index": 1,
+                        "piece": 0,
+                        "start": 8388624,
+                        "end": 16777247,
+                        "skip": 7,
+                        "take": 3000
+                    }
+                },
+                {
+                    "offset": 16777215,
+                    "length": 100,
+                    "is": {
+                        "index": 1,
+                        "piece": 0,
+                        "start": 8388624,
+                        "end": 16777247,
+                        "skip": 8388607,
+                        "take": 1
+                    }
+                },
+                {
+                    "offset": 16777216,
+                    "length": 100,
+                    "is": {
+                        "index": 2,
+                        "piece": 1,
+                        "start": 0,
+                        "end": 3670031,
+                        "skip": 0,
+                        "take": 100
+                    }
+                }
+            ]
+        },
+        {
+            "name": "the shortest last chunk beside another",
+            "suite": 4,
+            "plaintextSize": 8391608,
+            "thumbnailBytes": 65536,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "8388624"
+                },
+                {
+                    "from": "8388624",
+                    "bytes": "262160"
+                }
+            ],
+            "asks": [
+                {
+                    "chunk": 1,
+                    "is": {
+                        "piece": 1,
+                        "start": 0,
+                        "end": 262159
+                    }
+                },
+                {
+                    "thumbnail": true,
+                    "is": {
+                        "piece": 1,
+                        "start": 196608,
+                        "end": 262159
+                    }
+                },
+                {
+                    "offset": 8388608,
+                    "length": 3000,
+                    "is": {
+                        "index": 1,
+                        "piece": 1,
+                        "start": 0,
+                        "end": 262159,
+                        "skip": 0,
+                        "take": 3000
+                    }
+                }
+            ]
+        },
+        {
+            "name": "an empty file",
+            "suite": 4,
+            "plaintextSize": 0,
+            "thumbnailBytes": 0,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "272"
+                }
+            ],
+            "asks": [
+                {
+                    "chunk": 0,
+                    "is": {
+                        "piece": 0,
+                        "start": 0,
+                        "end": 271
+                    }
+                },
+                {
+                    "chunk": 1,
+                    "is": null
+                },
+                {
+                    "offset": 0,
+                    "length": 1,
+                    "is": null
+                },
+                {
+                    "offset": 0,
+                    "length": 0,
+                    "is": null
+                }
+            ]
+        },
+        {
+            "name": "32 GB in pieces of 5 GiB",
+            "suite": 4,
+            "plaintextSize": 32000000000,
+            "thumbnailBytes": 60000,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "5360330736"
+                },
+                {
+                    "from": "5360330736",
+                    "bytes": "5360330736"
+                },
+                {
+                    "from": "10720661472",
+                    "bytes": "5360330736"
+                },
+                {
+                    "from": "16080992208",
+                    "bytes": "5360330736"
+                },
+                {
+                    "from": "21441322944",
+                    "bytes": "5360330736"
+                },
+                {
+                    "from": "26801653680",
+                    "bytes": "5410662480"
+                }
+            ],
+            "asks": [
+                {
+                    "chunk": 0,
+                    "is": {
+                        "piece": 0,
+                        "start": 0,
+                        "end": 8388623
+                    }
+                },
+                {
+                    "chunk": 638,
+                    "is": {
+                        "piece": 0,
+                        "start": 5351942112,
+                        "end": 5360330735
+                    }
+                },
+                {
+                    "chunk": 639,
+                    "is": {
+                        "piece": 1,
+                        "start": 0,
+                        "end": 8388623
+                    }
+                },
+                {
+                    "chunk": 3814,
+                    "is": {
+                        "piece": 5,
+                        "start": 5192558256,
+                        "end": 5200946879
+                    }
+                },
+                {
+                    "thumbnail": true,
+                    "is": {
+                        "piece": 5,
+                        "start": 5410596928,
+                        "end": 5410662479
+                    }
+                },
+                {
+                    "offset": 5360320511,
+                    "length": 8388608,
+                    "is": {
+                        "index": 638,
+                        "piece": 0,
+                        "start": 5351942112,
+                        "end": 5360330735,
+                        "skip": 8388607,
+                        "take": 1
+                    }
+                },
+                {
+                    "offset": 31999999999,
+                    "length": 1,
+                    "is": {
+                        "index": 3814,
+                        "piece": 5,
+                        "start": 5192558256,
+                        "end": 5200946879,
+                        "skip": 5849087,
+                        "take": 1
+                    }
+                }
+            ]
+        },
+        {
+            "name": "chunks of padding alone",
+            "suite": 4,
+            "plaintextSize": 16777216005,
+            "thumbnailBytes": 0,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "16785636624"
+                },
+                {
+                    "from": "16785636624",
+                    "bytes": "125829360"
+                }
+            ],
+            "asks": [
+                {
+                    "chunk": 2000,
+                    "is": {
+                        "piece": 0,
+                        "start": 16777248000,
+                        "end": 16785636623
+                    }
+                },
+                {
+                    "chunk": 2001,
+                    "is": {
+                        "piece": 1,
+                        "start": 0,
+                        "end": 8388623
+                    }
+                },
+                {
+                    "chunk": 2015,
+                    "is": {
+                        "piece": 1,
+                        "start": 117440736,
+                        "end": 125829359
+                    }
+                },
+                {
+                    "chunk": 2016,
+                    "is": null
+                },
+                {
+                    "offset": 16777216004,
+                    "length": 1,
+                    "is": {
+                        "index": 2000,
+                        "piece": 0,
+                        "start": 16777248000,
+                        "end": 16785636623,
+                        "skip": 4,
+                        "take": 1
+                    }
+                }
+            ]
+        },
+        {
+            "name": "a file of suite 3",
+            "suite": 3,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "20447280"
+                }
+            ],
+            "asks": [
+                {
+                    "chunk": 2,
+                    "is": {
+                        "piece": 0,
+                        "start": 16777248,
+                        "end": 20447279
+                    }
+                },
+                {
+                    "thumbnail": true,
+                    "is": {
+                        "piece": 0,
+                        "start": 20381728,
+                        "end": 20447279
+                    }
+                },
+                {
+                    "offset": 8388609,
+                    "length": 9,
+                    "is": {
+                        "index": 1,
+                        "piece": 0,
+                        "start": 8388624,
+                        "end": 16777247,
+                        "skip": 1,
+                        "take": 9
+                    }
+                }
+            ]
+        },
+        {
+            "name": "a file of suite 2, without padding",
+            "suite": 2,
+            "plaintextSize": 8388618,
+            "thumbnailBytes": 2000,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "8390666"
+                }
+            ],
+            "asks": [
+                {
+                    "chunk": 1,
+                    "is": {
+                        "piece": 0,
+                        "start": 8388624,
+                        "end": 8390665
+                    }
+                },
+                {
+                    "thumbnail": true,
+                    "is": {
+                        "piece": 0,
+                        "start": 8325114,
+                        "end": 8390665
+                    }
+                },
+                {
+                    "offset": 8388608,
+                    "length": 10,
+                    "is": {
+                        "index": 1,
+                        "piece": 0,
+                        "start": 8388624,
+                        "end": 8390665,
+                        "skip": 0,
+                        "take": 10
+                    }
+                },
+                {
+                    "offset": 8388608,
+                    "length": 11,
+                    "is": null
+                }
+            ]
+        },
+        {
+            "name": "no pieces",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [],
+            "asks": null
+        },
+        {
+            "name": "the last piece missing",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "8388624"
+                },
+                {
+                    "from": "8388624",
+                    "bytes": "8388624"
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "a byte short",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "20447279"
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "a byte more",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "20447281"
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "a gap",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "8388624"
+                },
+                {
+                    "from": "16777248",
+                    "bytes": "3670032"
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "a chunk twice",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "16777248"
+                },
+                {
+                    "from": "8388624",
+                    "bytes": "12058656"
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "out of order",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "8388624",
+                    "bytes": "12058656"
+                },
+                {
+                    "from": "0",
+                    "bytes": "8388624"
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "beginning behind the first byte",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "8388624",
+                    "bytes": "12058656"
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "a chunk in two pieces",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "8388625"
+                },
+                {
+                    "from": "8388625",
+                    "bytes": "12058655"
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "an empty piece",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "8388624"
+                },
+                {
+                    "from": "8388624",
+                    "bytes": "0"
+                },
+                {
+                    "from": "8388624",
+                    "bytes": "12058656"
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "the thumbnail in a piece of its own",
+            "suite": 2,
+            "plaintextSize": 8388608,
+            "thumbnailBytes": 2000,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "8388624"
+                },
+                {
+                    "from": "8388624",
+                    "bytes": "2016"
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "a number with a zero before it",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "00",
+                    "bytes": "20447280"
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "a number with a sign",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "+0",
+                    "bytes": "20447280"
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "a number with a space",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": " 0",
+                    "bytes": "20447280"
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "no number",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": ""
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "a number with an exponent",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "2e7"
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "a number below nothing",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "-20447280"
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "a number past what every client counts to",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "9007199254740992"
+                }
+            ],
+            "asks": null
+        },
+        {
+            "name": "more bytes than any file, in two",
+            "suite": 4,
+            "plaintextSize": 20000000,
+            "thumbnailBytes": 500,
+            "pieces": [
+                {
+                    "from": "0",
+                    "bytes": "8388624"
+                },
+                {
+                    "from": "8388624",
+                    "bytes": "18446744073709551615"
+                }
+            ],
+            "asks": null
+        }
+    ]
+}
