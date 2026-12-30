@@ -11,6 +11,7 @@ The client side of the HushOS protocol in Rust. Every app that is not the web us
 - `#![forbid(unsafe_code)]`.
 - Swift and Kotlin come from UniFFI (`#[uniffi::export]`, `derive(uniffi::Record)`) behind the `uniffi` feature.
     - The feature is on by default and off for a WebAssembly build.
+    - A UniFFI upgrade must look at `crates/uniffi-core-patched` (`PATCH.md` there says how): UniFFI's own crate, changed so that a `Vec<u8>` crosses in one copy. Every `uniffi` is pinned to the release it is made from, and `crates/hushos-native` doesn't compile without it.
     - The apps load this crate inside `crates/hushos-native`, with `hushos-client`. Each crate keeps its own `uniffi.toml`.
 - No I/O. The crate seals and opens; the apps fetch and store.
     - Keep it that way, so the same crate serves the iOS app, the File Provider extension, the Android app and the DocumentsProvider without a runtime.
