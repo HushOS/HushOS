@@ -153,7 +153,7 @@ extension FamilySync {
         switch state {
         case .accepted: return nil
         case .fork: return "This family looks different on this device. Check it from the family page."
-        case .failed(let words): return words
+        case .failed(let words, _): return words
         case .wiped: return FamilyFailure.notInFamily.message
         case .waiting, .unchecked: return GuardWords.unreadable
         }
@@ -353,7 +353,7 @@ public struct FamilyRemovedNow: Error, LocalizedError {
     public let removed: FamilySync.Revised
     public let cause: GroupsAPIError
     public var errorDescription: String? {
-        if case .failed(let words) = removed.state { return words }
+        if case .failed(let words, _) = removed.state { return words }
         return FamilyFailure.notInFamily.message
     }
 }

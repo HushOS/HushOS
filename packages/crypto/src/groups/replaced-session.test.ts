@@ -10,6 +10,7 @@ import {
     type KeptDrive,
     type KeptDriveNode,
 } from '../drive/kept-testkit';
+import { halfId } from '../drive/half-id';
 import { encode } from '../primitives/keys';
 import type { GroupIntegrity } from './group-trust';
 import {
@@ -31,8 +32,12 @@ type Host = Parameters<typeof createReplacedSession>[0];
 type Said = { integrity: GroupIntegrity; bound?: boolean };
 const signature = encode(randomBytes(64));
 const by = (signer: string): SignedBy => ({ signer, signature });
-/* The same in version 2. */
-const longer = (signer: string): SignedBy => ({ signer, signature: encode(randomBytes(76)) });
+/* The same in version 2, as a row has it: `written`, by an account's first keys. */
+const HEAD = Buffer.from([2, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+const longer = (signer: string): SignedBy => ({
+    signer,
+    signature: encode(Buffer.concat([HEAD, randomBytes(64)])),
+});
 /* Sealed again by CAROL from what `writer` signed. */
 const again = (writer: string): SignedBy => ({
     signer: CAROL,
@@ -54,14 +59,20 @@ async function look(
     signed: { name?: SignedBy; keptName?: SignedBy; keptVersion?: SignedBy },
     said: Record<string, Said>,
     active: string[] = [CAROL, DAVE],
+    /* What of a version 2 record's evidence isn't here. */
+    without: { half?: SignedBy; person?: string } = {},
 ) {
     const { workspaceId, page, ...keys } = drive.replaced(item);
     const session = createReplacedSession({
         pageKeys: () => keys,
         earlierKeys: async () => [],
-        writers: () => ({
+        // As the real ones: nothing can be told without the halves they are handed.
+        writers: (_, { halves }) => ({
             verdicts: Object.assign(
-                async (_: unknown, signer: string | null) => ({ ...said[signer!]!, via: null }),
+                async (_: unknown, signer: string | null) => ({
+                    ...(halves ? said[signer!]! : { integrity: 'unchecked' }),
+                    via: null,
+                }),
                 {
                     rekeyed: async (record: { origin: { signerId: string } }) => {
                         const { bound = true, integrity } = said[record.origin.signerId]!;
@@ -89,13 +100,22 @@ async function look(
             },
         },
     ];
+    const halves = Object.values(signed)
+        .filter((one) => one !== without.half)
+        .map(({ signature }) => ({ id: halfId(signature) ?? '', batch: 0, index: 0, path: '' }));
     const input: JudgeReplaced = {
         workspaceId,
         page: { ...page, items } as unknown as ReplacedPage,
         grants: [],
-        group: null as never,
+        group: {
+            halves: { batches: [], records: halves },
+            unanswered: without.person ? [without.person.toUpperCase()] : [],
+        } as never,
     };
-    const [found] = await session.judge(input, () => {});
+    const judged = session.judge(input, () => {});
+    // It goes by what it was given, whatever becomes of that while it looks.
+    Object.assign(input.group, { halves: undefined, unanswered: active });
+    const [found] = await judged;
     return { found: found!, session, workspaceId };
 }
 async function unreadableVersion(label: string) {
@@ -180,6 +200,50 @@ test('a name nobody can check now waits, and is never put back as this person’
     expect(await lookAt(mine, by(CAROL), cannot(DAVE))).toMatchObject(waits);
     expect(await lookAt(mine, by(CAROL), can)).toMatchObject(back({ name: 1 }));
     expect(await lookAt(by(DAVE), by(CAROL), cannot(DAVE))).toMatchObject(back({ name: 1 }));
+});
+
+test('without a half, or an answer about somebody, it waits whatever the check would say of whoever wrote it', async () => {
+    const drive = await keptDrive('missing', { family: true });
+    const item = await drive.make('item', drive.root);
+    await drive.batch(item);
+    item.metadataEnvelope = await drive.named(item.id, item.nowKey, 1, 'Something else');
+    const [mine, theirs] = [longer(DAVE), longer(CAROL)];
+    const lookAt = async (
+        integrity: GroupIntegrity,
+        without: { half?: SignedBy; person?: string },
+    ) =>
+        (
+            await look(
+                drive,
+                item,
+                { name: theirs, keptName: mine },
+                { [DAVE]: { integrity }, [CAROL]: { integrity: 'unknown-signer' } },
+                undefined,
+                without,
+            )
+        ).found;
+    for (const integrity of ['verified', 'unknown-signer', 'unchecked'] as const)
+        for (const without of [
+            { half: mine },
+            { half: theirs },
+            { person: DAVE },
+            { person: CAROL },
+        ])
+            expect(await lookAt(integrity, without)).toMatchObject({
+                verdict: { do: 'wait', for: 'unchecked' },
+            });
+    // With all of it here it is settled by what the check says.
+    expect(await lookAt('unknown-signer', {})).toMatchObject({
+        verdict: { do: 'wait', for: 'signature' },
+    });
+    expect(await lookAt('verified', {})).toMatchObject(back({ name: 1 }));
+    // One that is no signature of version 2, by its form, has no half to wait for.
+    const none = { signer: DAVE, signature: encode(randomBytes(76)) };
+    const said = { [DAVE]: { integrity: 'bad-signature' }, [CAROL]: verified } as const;
+    const { found } = await look(drive, item, { name: theirs, keptName: none }, said, undefined, {
+        half: none,
+    });
+    expect(found).not.toMatchObject({ verdict: { do: 'wait', for: 'unchecked' } });
 });
 
 test('a file the server has none of decides nothing, and one it can’t reach is asked again', async () => {

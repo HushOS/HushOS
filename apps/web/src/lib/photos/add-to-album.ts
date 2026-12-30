@@ -3,7 +3,7 @@ import { THUMBNAIL_MAX_BYTES } from '@hushos/crypto/drive';
 import { contentSize, type DriveNode } from '@hushos/drive/client';
 import { plannedSize } from '@hushos/drive/transfers';
 import type { QueryClient } from '@tanstack/react-query';
-import { signedAs } from '@/lib/drive/checked';
+import { checkedAhead, signedAs } from '@/lib/drive/checked';
 import {
     clientFor,
     copyInto,
@@ -258,6 +258,8 @@ export async function addToAlbum(
     const left = nodes.filter(({ id }) => !gone.has(id));
     const near = left.filter((node) => isNear(node, album));
     const far = left.filter((node) => !isNear(node, album));
+    // All of them before the first goes in.
+    const ahead = await checkedAhead(left);
     const went = (node: DriveNode) => {
         gone.set(node.id, node);
         onProgress(gone.size);
@@ -270,7 +272,7 @@ export async function addToAlbum(
         return asSaid(said);
     };
     if (near.length)
-        await copyInto(queryClient, near, album, (done) => went(near[done - 1]!), rowOf);
+        await copyInto(queryClient, near, album, (done) => went(near[done - 1]!), rowOf, ahead);
     if (!far.length) return nodes.some((node) => !isNear(node, album));
     const children = await inIt(queryClient, album);
     const names = copyNames(
@@ -280,7 +282,7 @@ export async function addToAlbum(
     for (const [at, said] of far.entries()) {
         await queueFileCopy(start, said, async () => {
             const node = await rowOf(said);
-            const signAs = await signedAs(node);
+            const signAs = await signedAs(node, ahead.wait);
             return { node, parent: album, name: names[at]!, signAs, still: () => rowOf(said) };
         });
         went(said);

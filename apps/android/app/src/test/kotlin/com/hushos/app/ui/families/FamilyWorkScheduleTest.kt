@@ -370,6 +370,23 @@ class FamilyWorkScheduleTest {
     }
 
     /*
+     * The server refuses the families' list to the background check while this phone keeps a family: it is asked for again. A phone
+     * that keeps none is done. Fails if a refused list ends a family's background check, or keeps one going for nothing.
+     */
+    @Test
+    fun aRefusedListIsAskedForAgainWhileAFamilyIsKept() {
+        val app = RuntimeEnvironment.getApplication()
+        val vault = Vault(app, DriveApi(Shared.session(app)!!))
+        fun pass() = com.hushos.app.data.FamilyWalkWork.run(app, vault, stop = {})
+        server.falseReply = { _, path -> if (path == "groups") 501 to org.json.JSONObject().put("code", "unsupported").put("message", "Not here.") else null }
+        assertEquals(com.hushos.app.data.FamilyWalkWork.Outcome.DONE, pass())
+        server.falseReply = null
+        pass()
+        server.falseReply = { _, path -> if (path == "groups") 501 to org.json.JSONObject().put("code", "unsupported").put("message", "Not here.") else null }
+        assertEquals(com.hushos.app.data.FamilyWalkWork.Outcome.RETRY, pass())
+    }
+
+    /*
      * The background work's sync meets not-member, but the wipe can't finish (the family guard can't be read): the family
      * is refused, and the screens let go of it too, saying why, rather than drawing it as accepted. Fails if only a
      * finished wipe reaches the screens.

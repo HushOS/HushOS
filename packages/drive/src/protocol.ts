@@ -117,6 +117,8 @@ export const BATCH_PART_URLS = 4;
  */
 export const MAX_COPIES_CHECK = 200;
 export const COPIES_CHECKS_PER_MINUTE = 120;
+/* The most lattice halves one signature-halves request asks for. */
+export const MAX_HALVES_ASKED = 64;
 /* The most records one writers or former-writers request asks about, and how many of each an account makes a minute. */
 export const MAX_WRITER_RECORDS = 64;
 export const WRITERS_PER_MINUTE = 120;

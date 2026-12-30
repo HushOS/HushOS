@@ -2023,6 +2023,8 @@ export interface DriveApi {
         nodeId: string,
         options?: { frozen?: boolean; repair?: boolean },
     ): Promise<{ rotation: RotationView }>;
+    /* The lattice halves by these ids, up to MAX_HALVES_ASKED: one it hasn't got is left out. */
+    signatureHalves(workspaceId: string, ids: string[]): Promise<SignatureHalves>;
     /* Whom these records name, up to MAX_WRITER_RECORDS of both kinds together. */
     writers(
         workspaceId: string,

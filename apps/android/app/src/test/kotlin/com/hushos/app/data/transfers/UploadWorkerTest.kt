@@ -1161,7 +1161,7 @@ class UploadWorkerTest {
         val id = TransferQueue.upload(app, File(app.cacheDir, "plan").apply { writeText("mine") }, "Plan.txt", "text/plain", server.root, file, replacingVersion = chosen.takeIf { said })
         val inner = server.extraRoutes!!
         server.extraRoutes = { method, segments, query, body ->
-            if (method == "POST" && segments == listOf("drive", "uploads")) 400 to org.json.JSONObject().put("message", "Refused.") else inner(method, segments, query, body)
+            if (method == "POST" && segments == listOf("drive", "uploads")) 400 to org.json.JSONObject().put("code", "invalid").put("message", "Refused.") else inner(method, segments, query, body)
         }
         runToItsFailure(id)
         server.extraRoutes = inner
@@ -1238,7 +1238,7 @@ class UploadWorkerTest {
         server.extraRoutes = { method, segments, query, body ->
             if (method == "POST" && segments == listOf("drive", "uploads")) {
                 if (refused++ == 0) 409 to org.json.JSONObject().put("code", "rotating").put("message", "Keys are changing.")
-                else 400 to org.json.JSONObject().put("message", "Invalid upload.")
+                else 400 to org.json.JSONObject().put("code", "invalid").put("message", "Invalid upload.")
             } else inner(method, segments, query, body)
         }
         var left = false
@@ -1282,7 +1282,7 @@ class UploadWorkerTest {
             // Its begin refused for good once it gets there: a failure that is said, not the network's.
             val inner = server.extraRoutes!!
             server.extraRoutes = { method, segments, query, body ->
-                if (method == "POST" && segments == listOf("drive", "uploads")) 400 to org.json.JSONObject().put("message", "Invalid upload.")
+                if (method == "POST" && segments == listOf("drive", "uploads")) 400 to org.json.JSONObject().put("code", "invalid").put("message", "Invalid upload.")
                 else inner(method, segments, query, body)
             }
         }

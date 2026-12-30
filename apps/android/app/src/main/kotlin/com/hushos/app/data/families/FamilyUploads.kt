@@ -88,9 +88,9 @@ object FamilyUploads {
             FamilyState.Wiped -> throw FamilyFailure.notInFamily
             // No answer, a timeout, throttling or a server error anywhere in the sync (route 2, 5, 6, 25): the network's.
             is FamilyState.Failed -> throw when {
-                state.transient || state.words == FamilyWords.NO_ANSWER -> Unreachable()
+                state.transient -> Unreachable()
                 // This version is no longer served: the drive's refusal, so the upload waits for the update as any other does.
-                state.words == com.hushos.app.data.platform.Problems.UPDATE -> com.hushos.app.data.drive.ApiError(426, state.words, "unsupported")
+                state.outdated -> com.hushos.app.data.drive.ApiError(426, state.words, "unsupported")
                 else -> FamilyFailure(state.words)
             }
             else -> throw FamilyFailure(FamilySync.checkWordsOf(state))
@@ -217,11 +217,10 @@ object FamilyUploads {
         }
     }
 
-    /* A group route's no answer, timeout, throttling or server error: the network's, so the job runs again later. */
+    /* A group route without an answer: the network's, so the job runs again later. */
     private fun <T> transient(body: () -> T): T = try {
         body()
     } catch (error: GroupsApiError) {
-        if (error.status == 0 || error.status == 408 || error.status == 429 || error.status >= 500) throw Unreachable()
-        throw error
+        throw if (FamilySync.transient(error)) Unreachable() else error
     }
 }

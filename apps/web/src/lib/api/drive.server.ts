@@ -7,6 +7,7 @@ import { SIZES } from '@hushos/crypto/sizes';
 import {
     LINK_TOKEN_HEADER,
     MAX_BATCH_PARTS,
+    MAX_HALVES_ASKED,
     MAX_KEPT_CONFIRM,
     MAX_PART_URLS_PER_REQUEST,
     MAX_SIGNATURE_BATCHES,
@@ -379,7 +380,10 @@ export const driveApi = new Elysia()
                 {
                     params: t.Object({ id: uuidSchema }),
                     body: t.Object({
-                        ids: t.Array(bytesSchema(32), { minItems: 1, maxItems: 64 }),
+                        ids: t.Array(bytesSchema(32), {
+                            minItems: 1,
+                            maxItems: MAX_HALVES_ASKED,
+                        }),
                     }),
                     response: { 200: signatureHalvesResponse },
                 },

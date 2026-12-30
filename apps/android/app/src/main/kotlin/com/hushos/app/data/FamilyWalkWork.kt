@@ -17,7 +17,6 @@ import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.pullForWrite
 import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.families.FamilySync
-import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.families.walk
 import com.hushos.app.data.families.rekeyDue
 import com.hushos.app.data.families.seeFamilyShares
@@ -144,7 +143,7 @@ object FamilyWalkWork {
                     is FamilyState.Accepted -> state.view
                     // No answer, a timeout, throttling or a server error: the family is checked again with backoff.
                     // A removal whose wipe didn't finish is asked about again too, until it does.
-                    is FamilyState.Failed -> { if (state.transient || state.removal || state.words == FamilyWords.NO_ANSWER) again = true; null }
+                    is FamilyState.Failed -> { if (state.transient || state.removal) again = true; null }
                     else -> null
                 }
                 // A manager's device: every item whose share or link ended and still needs new keys, after the walks.
@@ -219,7 +218,8 @@ object FamilyWalkWork {
             Outcome.STOPPED
         } catch (error: Exception) {
             // Cut off by the session's end, which reads as an answer that didn't come: nothing is left to try again under it.
-            if (!current(context, session)) Outcome.SIGNED_OUT else if (FamilySync.transient(error)) Outcome.RETRY else Outcome.DONE
+            // A list refused while a family is kept here ends no check of it: it is asked for again.
+            if (!current(context, session)) Outcome.SIGNED_OUT else if (FamilySync.transient(error) || runCatching { families.unsettled(emptyList()).isNotEmpty() }.getOrDefault(true)) Outcome.RETRY else Outcome.DONE
         }
     }
 }

@@ -16,6 +16,11 @@ const world = vi.hoisted(() => ({
     /* What each source verifies as when it is asked for certain; null: the check can't run. */
     checks: { metadata: 'verified', version: 'verified' } as NodeIntegrity | null,
     signed: [] as unknown[],
+    /* A record in version 2 that couldn't be told: the client's look ahead says so. */
+    untold: null as string | null,
+    waits: [] as unknown[],
+    /* What came into the folder after it was checked. */
+    since: [] as unknown[],
     queued: [] as { name?: string; attributes?: unknown; move?: unknown }[],
     /* The write state either end has as each item goes: a family sync may change it mid-move. */
     refusal: null as string | null,
@@ -51,12 +56,27 @@ const folder = {
     metadata: { name: 'Plans', attributes: folderAttributes },
 } as unknown as DriveNode;
 
+const sinceIn = (id: string) => (['source-folder', 'empty-folder'].includes(id) ? world.since : []);
 vi.mock('@/lib/drive/drive', () => ({
     fileNow: async (node: DriveNode) => node,
     clientFor: (workspaceId: string) => ({
-        checkToSign: async () => {
+        checkToSign: async (_node: DriveNode, wait: unknown) => {
+            world.waits.push(wait);
             if (!world.checks) throw new Error(RECORD_UNSURE);
             return world.checks;
+        },
+        checkAhead: async (nodes: DriveNode[], wait: unknown) => {
+            world.waits.push(wait);
+            const inside = (id: string) =>
+                id === 'source-folder' && !world.left
+                    ? [file]
+                    : id === ALBUM
+                      ? [{ ...file, id: PHOTO }]
+                      : [];
+            for (const { id } of nodes)
+                if ([id, ...inside(id).map((child) => child.id)].includes(world.untold!))
+                    throw new Error(RECORD_UNSURE);
+            return { wait, children: async ({ id }: DriveNode) => inside(id) };
         },
         photoOf: async ({ id }: DriveNode) => ({ of: id, from: workspaceId }),
         chooseCover: async (_album: DriveNode, photo: string, how?: { unlessChosen?: boolean }) => {
@@ -64,11 +84,9 @@ vi.mock('@/lib/drive/drive', () => ({
         },
         listFolder: async (id: string) => ({
             children:
-                id === 'source-folder' && !world.left
-                    ? [file]
-                    : id === ALBUM
-                      ? [{ ...file, id: PHOTO }]
-                      : [],
+                id === ALBUM
+                    ? [{ ...file, id: PHOTO }]
+                    : [...(id === 'source-folder' && !world.left ? [file] : []), ...sinceIn(id)],
         }),
         createFolderPath: async (
             _parent: DriveNode,
@@ -179,6 +197,26 @@ describe('a move across spaces', () => {
         world.checks = { metadata: 'verified', version: 'verified' };
     });
 
+    test('nothing is made while the last of them can’t be told; else they all wait by one wait', async () => {
+        world.made.length = world.queued.length = 0;
+        world.untold = file.id;
+        const empty = { ...folder, id: 'empty-folder', name: 'Empty' } as DriveNode;
+        await expect(moveAcross(queryClient, [empty, folder], destination)).rejects.toThrow(
+            RECORD_UNSURE,
+        );
+        expect([world.made, world.queued]).toEqual([[], []]);
+        world.untold = null;
+        world.waits.length = 0;
+        world.since = [{ ...file, id: 'unchecked' }];
+        await moveAcross(queryClient, [empty, folder], destination);
+        world.since = [];
+        // What was checked, and nothing else.
+        expect(world.queued).toMatchObject([{ move: { of: { nodeId: file.id } } }]);
+        expect(world.waits.length).toBeGreaterThan(3);
+        expect(new Set(world.waits).size).toBe(1);
+        expect(world.waits[0]).toMatchObject({ left: 10_000 });
+    });
+
     test('never takes anything out of someone else’s drive, nor into it, whatever was picked', async () => {
         world.made.length = 0;
         world.queued.length = 0;
@@ -281,6 +319,28 @@ describe('a move across spaces', () => {
                 expect(onMoved).not.toHaveBeenCalled();
             },
         );
+
+        test('never when a folder came into the old one since, though all that was in it has moved', async () => {
+            // Added by another device between the look at what is there and the move of it.
+            world.since = [{ ...folder, id: 'came-since', name: 'New' }];
+            for (const what of [folder, { ...folder, id: 'empty-folder', name: 'Empty' }]) {
+                world.trash.mockReset().mockResolvedValue(undefined);
+                await moveAcross(queryClient, [what as DriveNode], destination, { onMoved });
+                world.left = true;
+                say('done', `upload-${world.queued.length}`);
+                await settled();
+                expect(world.made.map(({ name }) => name)).not.toContain('New');
+                expect(world.trash).not.toHaveBeenCalled();
+                expect(onMoved).not.toHaveBeenCalled();
+                world.left = false;
+            }
+            world.since = [];
+            // Without it the empty one goes at once.
+            const empty = { ...folder, id: 'empty-folder', name: 'Empty' } as DriveNode;
+            await moveAcross(queryClient, [empty], destination, { onMoved });
+            await vi.waitFor(() => expect(onMoved).toHaveBeenCalledTimes(1));
+            expect(world.trash.mock.calls).toEqual([['mine', 'empty-folder']]);
+        });
 
         test('never when a photo arrived in the old one meanwhile, or it can’t go to the Trash', async () => {
             await started();

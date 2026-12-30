@@ -2,7 +2,8 @@ import { contentSize, type DriveNode } from '@hushos/drive/client';
 import type { QueryClient } from '@tanstack/react-query';
 import { driveApi } from '@/lib/drive/drive-api';
 import { attributesFor, coverOnceUp } from '@/lib/drive/album-cover';
-import { signedAs } from '@/lib/drive/checked';
+import { checkedAhead, signedAs } from '@/lib/drive/checked';
+import { halfway } from '@/lib/drive/halfway';
 import {
     clientFor,
     driveOpenQueryOptions,
@@ -109,7 +110,10 @@ export async function moveAcross(
     );
     const free = freeNames(listing.children.map((child) => child.name));
     let done = 0;
-    const tick = () => options.onProgress?.(++done);
+    const tick = () => {
+        done += 1;
+        options.onProgress?.(done);
+    };
 
     async function moveFile(node: DriveNode, parent: DriveNode, name: string) {
         const id = await queueFileCopy(start, node, async () => {
@@ -124,7 +128,7 @@ export async function moveAcross(
                 name,
                 // Signed as the person moving it, as a copy is: a family folder's writer
                 // becomes the mover (docs/families-shared-pool.md 3.8).
-                signAs: await signedAs(node),
+                signAs: await signedAs(node, ahead.wait),
                 move: {
                     of: {
                         workspaceId: node.workspaceId,
@@ -151,14 +155,13 @@ export async function moveAcross(
         const refused = moveRefusal(node, parent);
         if (refused) throw new Error(refused);
         const [made] = await into.createFolderPath(parent, [name], {
-            signAs: (await signedAs(node)).metadata,
+            signAs: (await signedAs(node, ahead.wait)).metadata,
             attributes: attributesFor(node),
         });
         folders.push({ from: node, to: made! });
         tick();
         const queued: string[] = [];
-        const children = await clientFor(node.workspaceId).listFolder(node.id);
-        for (const child of children.children) {
+        for (const child of await ahead.children(node)) {
             const moved = await moveTree(child, made!, child.name, folders);
             if (child.kind === 'file') coverOnceUp(node, made!, child, moved[0]!);
             queued.push(...moved);
@@ -166,8 +169,9 @@ export async function moveAcross(
         return queued;
     }
 
-    // Every file's size first: a move that stops halfway for one large file leaves a mess.
-    for (const node of nodes) await refuseLarge(node);
+    // Who wrote it and every file's size first: a move that stops halfway for one of them leaves a mess.
+    const ahead = await checkedAhead(nodes);
+    for (const node of nodes) await refuseLarge(node, ahead.children);
     try {
         for (const node of nodes) {
             const name = free.next(node.name);
@@ -180,20 +184,25 @@ export async function moveAcross(
             try {
                 const queued = await moveTree(node, destination, name, folders);
                 landing.allOf(queued, () =>
-                    removeEmptied(queryClient, node, () => options.onMoved?.(folders)),
+                    removeEmptied(queryClient, node, folders, () => options.onMoved?.(folders)),
                 );
             } catch (error) {
                 landing.stop();
                 throw error;
             }
         }
+    } catch (error) {
+        throw halfway(error, done, ahead.items);
     } finally {
         await invalidateFolders(queryClient, destination.id);
     }
     return done;
 }
 
-async function refuseLarge(node: DriveNode): Promise<void> {
+async function refuseLarge(
+    node: DriveNode,
+    childrenOf: (folder: DriveNode) => Promise<DriveNode[]>,
+): Promise<void> {
     if (node.kind === 'file') {
         if (!node.currentVersion)
             throw new Error(`“${node.name}” has no content yet, so it can’t move.`);
@@ -207,25 +216,32 @@ async function refuseLarge(node: DriveNode): Promise<void> {
             );
         return;
     }
-    const listing = await clientFor(node.workspaceId).listFolder(node.id);
-    for (const child of listing.children) await refuseLarge(child);
+    for (const child of await childrenOf(node)) await refuseLarge(child, childrenOf);
 }
 
 /*
  * A source folder goes to the Trash once every file queued from it has moved
- * and nothing is listed in it but folders. Only to the Trash: the listing
- * leaves out what was trashed from inside it, and someone may add a file
- * between the look and the trash, so deleting it for good could take files
- * nobody moved. One whose move failed or was cancelled stays, with whatever
- * didn't move. Kept in this tab only: after a reload an emptied folder stays.
+ * and nothing is listed in it but folders that were made again (`moved`): one
+ * that came in since was never moved, empty as it may be. Only to the Trash:
+ * the listing leaves out what was trashed from inside it, and someone may add
+ * a file between the look and the trash, so deleting it for good could take
+ * files nobody moved. One whose move failed or was cancelled stays, with
+ * whatever didn't move. Kept in this tab only: after a reload an emptied
+ * folder stays.
  */
-async function removeEmptied(queryClient: QueryClient, folder: DriveNode, onMoved: () => void) {
+async function removeEmptied(
+    queryClient: QueryClient,
+    folder: DriveNode,
+    moved: readonly { from: DriveNode }[],
+    onMoved: () => void,
+) {
+    const again = new Set(moved.map(({ from }) => from.id));
     const client = clientFor(folder.workspaceId);
     const stack = [folder.id];
     while (stack.length) {
         const listing = await client.listFolder(stack.pop()!);
         for (const child of listing.children) {
-            if (child.kind === 'file') return;
+            if (!again.has(child.id)) return;
             stack.push(child.id);
         }
     }

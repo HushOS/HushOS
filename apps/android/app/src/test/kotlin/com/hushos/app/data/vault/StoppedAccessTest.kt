@@ -286,7 +286,7 @@ class StoppedAccessTest {
         val tries = ArrayList<Int>()
         vault.owedClock = { now * 1000L }
         server.extraRoutes = { method, segments, _, _ ->
-            if (method == "POST" && segments == listOf("drive", "nodes", file, "rotation")) { tries.add(now); status to JSONObject().put("message", "No") } else null
+            if (method == "POST" && segments == listOf("drive", "nodes", file, "rotation")) { tries.add(now); status to JSONObject().put("message", "No").apply { if (status == 400) put("code", "invalid") } } else null
         }
         try {
             while (now < seconds) {

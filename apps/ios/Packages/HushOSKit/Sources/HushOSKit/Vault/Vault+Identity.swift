@@ -7,7 +7,7 @@ extension Auth {
      * Wi-Fi sign-in page's) isn't the server's, and never means there are none.
      */
     static func identityHistory(as owner: SharedKeychain.Session? = nil) async throws -> [IdentityEnvelope] {
-        let reply = try await read("/api/auth/identity/history", as: owner)
+        let reply = try await onTheWay("/api/auth/identity/history", as: owner)
         guard let identities = reply["identities"] as? [[String: Any]] else { throw noAnswer }
         return identities.map { identityEnvelope(from: $0) }
     }
@@ -18,7 +18,7 @@ extension Auth {
      * another device upgraded first.
      */
     static func upgradeIdentity(_ identity: IdentityEnvelope, as owner: SharedKeychain.Session? = nil) async throws -> IdentityEnvelope {
-        let reply = try await call("/api/auth/identity/upgrade", method: "POST", body: ["identity": json(identity)], as: owner)
+        let reply = try await onTheWay("/api/auth/identity/upgrade", method: "POST", body: ["identity": json(identity)], as: owner)
         guard let stored = reply["identity"] as? [String: Any] else { throw AuthError.message("HushOS returned no identity.") }
         return identityEnvelope(from: stored)
     }
@@ -37,7 +37,7 @@ extension Auth {
      * isn't the server's, and never means there are none.
      */
     static func succession(of userId: String, as owner: SharedKeychain.Session? = nil) async throws -> [IdentityLink] {
-        let reply = try await read("/api/auth/contacts/\(userId.lowercased())/succession?from=1", as: owner)
+        let reply = try await onTheWay("/api/auth/contacts/\(userId.lowercased())/succession?from=1", as: owner)
         guard let links = reply["links"] as? [Any] else { throw noAnswer }
         return try identityLinksRead(json: String(decoding: JSONSerialization.data(withJSONObject: links), as: UTF8.self))
     }
