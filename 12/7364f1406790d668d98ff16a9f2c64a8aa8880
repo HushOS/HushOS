@@ -1,0 +1,45 @@
+docs/self-hosting.md
+  s_01f69efdba56ca::t_b7585b8abe90f4 834,849-851,858,1444,3161-3168
+packages/billing/src/server.test.ts
+  s_01f69efdba56ca::t_513f408e544e74 3445-3569
+packages/billing/src/server.ts
+  s_01f69efdba56ca::t_faa4b0705a5ed4 724-725,727,731-732,750-754,765,769-771,773-777,805-811
+packages/db/src/growth.ts
+  s_01f69efdba56ca::t_cb9ead88eff3b7 13,29,1020-1024,1030,1322-1386,1860
+packages/db/src/readiness.ts
+  s_01f69efdba56ca::t_289cc1bc59f236 14
+packages/db/src/schema/growth.ts
+  s_01f69efdba56ca::t_cd263e035620a0 275-280,314-336
+packages/db/drizzle/20261230065854_affiliate_customers/migration.sql
+  s_27d077d9bd020c::t_5873227fa06921 1-49
+packages/db/drizzle/20261230065854_affiliate_customers/snapshot.json
+  s_27d077d9bd020c::t_cfe1dad4e7fded 1-247
+packages/db/src/affiliate-customers.migration.test.ts
+  s_27d077d9bd020c::t_c61ee72e54a542 1-118
+packages/db/src/affiliate-customers.test.ts
+  s_27d077d9bd020c::t_0de5f51511dc6d 1-133
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "127364f1406790d668d98ff16a9f2c64a8aa8880",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_27d077d9bd020c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-adb582107f033d01d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
