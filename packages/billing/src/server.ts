@@ -707,35 +707,32 @@ async function recordAffiliateEarning(
             ? await growthRepository.findAffiliateByDiscount(order.discount_id)
             : null) ?? (userId ? await growthRepository.findAffiliateForCustomer(userId) : null);
     if (!affiliate || typeof order.net_amount !== 'number' || !order.currency) return;
-    try {
-        await growthRepository.recordEarning({
+    await growthRepository.recordEarning(
+        {
             affiliateId: affiliate.id,
             orderId: order.id,
             userId,
             currency: order.currency,
             netAmount: order.net_amount,
             paidAt,
-        });
-    } catch (error) {
+        },
         // The affiliate was removed while this order was on its way: its earning has nowhere
-        // to go, and no retry could rebuild it, since the removal takes the affiliate's terms
-        // and attributions with it. What was owed is logged for the operator to pay by hand.
-        if (!(error instanceof growthRepository.AffiliateGoneError)) throw error;
-        log.error({
-            message: error.above.length
-                ? 'Commission not recorded: its affiliate was removed while the order was paid, and nobody above them got theirs either. Pay it by hand if it is owed'
-                : 'Commission not recorded: its affiliate was removed while the order was paid. Pay it by hand if it is owed',
-            billing: {
-                order: order.id,
-                discount: order.discount_id ?? null,
-                affiliate: affiliate.id,
-                code: affiliate.code,
-                amount: growthRepository.commissionFor(order.net_amount, affiliate.commissionBps),
-                currency: order.currency,
-                ...(error.above.length ? { above: error.above } : {}),
-            },
-        });
-    }
+        // to go, and no retry could rebuild it, since the removal takes the affiliate's
+        // attributions with it. Everybody's part as of the payment, for the operator to pay.
+        (owed) =>
+            log.error({
+                message:
+                    'Commission not recorded: its affiliate was removed while the order was paid. Pay it by hand if it is owed',
+                billing: {
+                    order: order.id,
+                    discount: order.discount_id ?? null,
+                    affiliate: affiliate.id,
+                    code: affiliate.code,
+                    currency: order.currency,
+                    owed,
+                },
+            }),
+    );
 }
 
 function rejectsEmail(error: unknown) {

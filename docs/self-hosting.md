@@ -839,9 +839,9 @@ A creator whose HushOS account is linked sees their code and earnings on their o
 If an affiliate is removed while one of their orders is being paid, that order's commission can't be recorded:
 
 - The web server logs an error, `Commission not recorded: its affiliate was removed while the order was paid`.
-- The log names the order, discount, affiliate, code, amount and currency, under `billing` in its console output (JSON in production).
-- Where the affiliate had others above them, `above` names each of those with their part: they got nothing for the order either.
-- Pay that commission by hand.
+- The log names the order, discount, affiliate, code and currency, under `billing` in its console output (JSON in production).
+- `owed` lists each affiliate the order owes something, with the amount: the removed one, and any above them, by their commission when it was paid. It is empty if the order was paid after the removal.
+- Pay those by hand. HushOS keeps the order as settled this way and records no commission for it later.
 
 ### Codes made at Polar
 

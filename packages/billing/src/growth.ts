@@ -365,33 +365,36 @@ function validate(input: AffiliateInput) {
  */
 export async function createAffiliate(input: AffiliateInput, by?: growthRepository.ChangedBy) {
     const { name, slug, code, durationMonths } = validate(input);
-    // Before the provider: a refused handle must not leave a discount behind at Polar.
-    await assertHandleFree(slug, undefined, 'slug');
-    await assertHandleFree(code, undefined, 'code');
-    const account = await accountForEmail(input.userEmail);
-    const providerDiscountId = await createProviderDiscount({
-        name: `${name} (${code})`,
-        code,
-        percentOff: input.percentOff,
-        duration: input.duration,
-        durationMonths,
-    });
-    const added = growthRepository.createAffiliate(
-        {
-            name,
-            slug,
+    const adding = growthRepository.withHandlesHeld(async (tx) => {
+        // Before the provider: a refused handle must not leave a discount behind at Polar.
+        await assertHandleFree(slug, undefined, 'slug', tx);
+        await assertHandleFree(code, undefined, 'code', tx);
+        const account = await accountForEmail(input.userEmail, tx);
+        const providerDiscountId = await createProviderDiscount({
+            name: `${name} (${code})`,
             code,
             percentOff: input.percentOff,
             duration: input.duration,
             durationMonths,
-            commissionBps: input.commissionBps,
-            ...account,
-            notes: input.notes?.trim() || null,
-            providerDiscountId,
-        },
-        by,
-    );
-    return view(await explained(added));
+        });
+        return growthRepository.createAffiliate(
+            {
+                name,
+                slug,
+                code,
+                percentOff: input.percentOff,
+                duration: input.duration,
+                durationMonths,
+                commissionBps: input.commissionBps,
+                ...account,
+                notes: input.notes?.trim() || null,
+                providerDiscountId,
+            },
+            by,
+            tx,
+        );
+    });
+    return view(await explained(adding));
 }
 
 /*
@@ -472,6 +475,7 @@ export async function updateAffiliate(
             commissionBps: patch.commissionBps ?? row.commissionBps,
         };
         const { name, slug, code, durationMonths } = validate(merged);
+        if (slug !== row.slug || code !== row.code) await growthRepository.holdHandles(tx);
         if (slug !== row.slug) await assertHandleFree(slug, id, 'slug', tx);
         if (code !== row.code) await assertHandleFree(code, id, 'code', tx);
         const termsChanged =
@@ -548,9 +552,13 @@ async function explained<T>(change: Promise<T>) {
         return await change;
     } catch (error) {
         if (error instanceof growthRepository.AffiliateBusyError)
-            throw new BillingError('This affiliate is being changed. Try again in a moment.', 409, {
-                cause: error,
-            });
+            throw new BillingError(
+                error.handles
+                    ? 'Another affiliate is being saved. Try again in a moment.'
+                    : 'This affiliate is being changed. Try again in a moment.',
+                409,
+                { cause: error },
+            );
         if (error instanceof growthRepository.AffiliateRuleError)
             throw new BillingError(ruleWords(error), 409, { cause: error });
         throw error;

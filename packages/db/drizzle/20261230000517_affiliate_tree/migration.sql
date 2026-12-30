@@ -74,7 +74,7 @@ ALTER TABLE "affiliate_changes" ADD CONSTRAINT "affiliate_changes_actor_user_id_
 ALTER TABLE "affiliate_past_discounts" ADD CONSTRAINT "affiliate_past_discounts_affiliate_id_affiliates_id_fkey" FOREIGN KEY ("affiliate_id") REFERENCES "affiliates"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "affiliates" ADD CONSTRAINT "affiliates_parent_fk" FOREIGN KEY ("parent_id","parent_level","tree_id") REFERENCES "affiliates"("id","level","tree_id");--> statement-breakpoint
 ALTER TABLE "affiliate_earnings" ADD CONSTRAINT "affiliate_earnings_part" CHECK ("depth" between 0 and 2 and "commission_amount" >= 0);--> statement-breakpoint
-ALTER TABLE "affiliate_withdrawn_orders" ADD CONSTRAINT "affiliate_withdrawn_orders_reason" CHECK ("reason" in ('refunded', 'own'));--> statement-breakpoint
+ALTER TABLE "affiliate_withdrawn_orders" ADD CONSTRAINT "affiliate_withdrawn_orders_reason" CHECK ("reason" in ('refunded', 'own', 'by-hand'));--> statement-breakpoint
 ALTER TABLE "affiliates" ADD CONSTRAINT "affiliates_origin" CHECK ("origin" in ('enrolled', 'invited'));--> statement-breakpoint
 ALTER TABLE "affiliates" ADD CONSTRAINT "affiliates_place_valid" CHECK ("level" between 1 and 3 and ("level" = 1) = ("parent_id" is null) and ("level" = 1) = ("top_id" is null) and ("level" < 3 or not "may_bring_in") and ("earning_ended_at" is null or "ended_at" is not null));--> statement-breakpoint
 UPDATE "affiliate_earnings" SET "order_paid_at" = "created_at";

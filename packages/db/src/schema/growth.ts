@@ -287,18 +287,22 @@ export const affiliateEarnings = pgTable(
 
 /*
  * Orders that earn nobody anything, whatever is delivered later: `refunded`, one HushOS refunds
- * whole (withdrawEarning), and `own`, one paid by somebody in the seller's own chain, who may be
- * linked to no affiliate any more when it is delivered again. recordEarning checks and writes it
+ * whole (withdrawEarning); `own`, one paid by somebody in the seller's own chain, who may be
+ * linked to no affiliate any more when it is delivered again; and `by-hand`, one whose seller was
+ * removed while it was paid, which an operator was told to pay. recordEarning checks and writes it
  * under the order's lock. Ids only: no amount, account or affiliate.
  */
 export const affiliateWithdrawnOrders = pgTable(
     'affiliate_withdrawn_orders',
     {
         orderId: text('order_id').primaryKey(),
-        reason: text().notNull().default('refunded').$type<'refunded' | 'own'>(),
+        reason: text().notNull().default('refunded').$type<'refunded' | 'own' | 'by-hand'>(),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     },
     (table) => [
-        check('affiliate_withdrawn_orders_reason', sql`${table.reason} in ('refunded', 'own')`),
+        check(
+            'affiliate_withdrawn_orders_reason',
+            sql`${table.reason} in ('refunded', 'own', 'by-hand')`,
+        ),
     ],
 );

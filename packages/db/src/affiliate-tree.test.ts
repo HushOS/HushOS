@@ -1,8 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import { registered, signedIn } from '../test/accounts';
-import { closeDatabase, createTestAccount, lockObserver, resetDatabase } from '../test/helpers';
+import {
+    behindRow,
+    closeDatabase,
+    createTestAccount,
+    lockObserver,
+    resetDatabase,
+} from '../test/helpers';
 import { deleteAccount } from './auth';
 import { db } from './client';
 import * as growth from './growth';
@@ -59,15 +65,19 @@ const order = (
     affiliateId: string,
     orderId: string,
     more: { netAmount?: number; userId?: string; paidAt?: Date } = {},
+    byHand?: Parameters<typeof growth.recordEarning>[1],
 ) =>
-    growth.recordEarning({
-        affiliateId,
-        orderId,
-        userId: null,
-        currency: 'usd',
-        netAmount: 10_000,
-        ...more,
-    });
+    growth.recordEarning(
+        {
+            affiliateId,
+            orderId,
+            userId: null,
+            currency: 'usd',
+            netAmount: 10_000,
+            ...more,
+        },
+        byHand,
+    );
 /* Who got what of an order: affiliate id to amount. */
 async function shares(orderId: string) {
     const rows = await db
@@ -350,6 +360,85 @@ describe('rates', () => {
             await growth.updateAffiliate(ben.id, { commissionBps: 1000 });
             await growth.updateAffiliate(nia.id, { commissionBps: 3000 });
         }
+    });
+});
+
+test('a new rate is of the moment Polar had it, however long saving the code waits after that', async () => {
+    const nia = await affiliate('nia', 3000);
+    let paidAt = new Date();
+    // An order being recorded for them holds the row as this does.
+    await behindRow(
+        { text: 'select 1 from affiliates where id = $1 for key share', values: [nia.id] },
+        () => growth.updateAffiliate(nia.id, { commissionBps: 1000, code: 'nia10' }, db, operator),
+        async () => {
+            paidAt = await between();
+        },
+    );
+    await order(nia.id, 'o1', { paidAt });
+    expect(await shares('o1')).toEqual({ [nia.id]: 1000 });
+}, 30_000);
+
+test('what follows the wait for a slug or code waits as long as it has to, as before it', async () => {
+    const { rows } = await growth.withHandlesHeld((tx) =>
+        tx.execute<{ wait: string }>(sql`select current_setting('lock_timeout') as wait`),
+    );
+    expect(rows).toEqual([{ wait: '0' }]);
+});
+
+describe('an order whose seller was removed', () => {
+    const owedFor = async (sellerId: string, orderId: string, paidAt: Date) => {
+        const said: growth.OwedByHand[] = [];
+        expect(await order(sellerId, orderId, { paidAt }, (owed) => said.push(owed))).toEqual([]);
+        return said;
+    };
+
+    test('owes everybody what they had when it was paid, and is settled by hand once said', async () => {
+        const { nia, ben, cleo } = await three();
+        const before = await between();
+        await growth.updateAffiliate(cleo.id, { commissionBps: 500 }, db, operator);
+        await growth.endAffiliate(cleo.id, operator, { stopEarning: true });
+        const stopped = await between();
+        await growth.deleteAffiliate(cleo.id, db, operator);
+        const removed = await between();
+        expect(await owedFor(cleo.id, 'o1', before)).toEqual([
+            [
+                { affiliate: cleo.id, amount: 1200 },
+                { affiliate: ben.id, amount: 800 },
+                { affiliate: nia.id, amount: 1000 },
+            ],
+        ]);
+        // Once an operator had stopped their earning, nothing is theirs.
+        expect(await owedFor(cleo.id, 'o2', stopped)).toEqual([
+            [
+                { affiliate: ben.id, amount: 1500 },
+                { affiliate: nia.id, amount: 1000 },
+            ],
+        ]);
+        expect(await owedFor(cleo.id, 'o3', removed)).toEqual([[]]);
+        // Told already: not said again, and nobody else is paid for it.
+        expect(await owedFor(cleo.id, 'o1', before)).toEqual([]);
+        expect(await order(ben.id, 'o1')).toEqual([]);
+        expect(await shares('o1')).toEqual({});
+        expect(
+            await db
+                .select({ reason: affiliateWithdrawnOrders.reason })
+                .from(affiliateWithdrawnOrders),
+        ).toEqual([{ reason: 'by-hand' }, { reason: 'by-hand' }, { reason: 'by-hand' }]);
+    });
+
+    test('isn’t settled until it could be said', async () => {
+        const { cleo } = await three();
+        const paidAt = await between();
+        await growth.deleteAffiliate(cleo.id, db, operator);
+        await expect(
+            order(cleo.id, 'o1', { paidAt }, () => {
+                throw new Error('no log');
+            }),
+        ).rejects.toThrow('no log');
+        await expect(order(cleo.id, 'o1', { paidAt })).rejects.toBeInstanceOf(
+            growth.AffiliateGoneError,
+        );
+        expect(await owedFor(cleo.id, 'o1', paidAt)).toHaveLength(1);
     });
 });
 
