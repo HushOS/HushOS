@@ -76,6 +76,7 @@ import {
     type TwoStepRefusal,
 } from './two-step.core';
 import {
+    affiliateInvitations,
     accountDevices,
     accountEnrollments,
     accountIntents,
@@ -1022,6 +1023,11 @@ export async function cleanupExpired(options: { batchSize?: number; signal?: Abo
         ),
         // A stand-in's asking that ended, once the next may begin (docs/groups-design.md 3.7).
         takeovers: await repeat(() => dropEndedTakeovers(batch)),
+        affiliateInvitations: await sweep(
+            affiliateInvitations,
+            affiliateInvitations.id,
+            affiliateInvitations.expiresAt,
+        ),
         // Revoked rows, with the names they carried, go 90 days after.
         revokedDevices: await repeat(() =>
             db.execute(

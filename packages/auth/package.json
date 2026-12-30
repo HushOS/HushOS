@@ -6,6 +6,7 @@
     "type": "module",
     "exports": {
         "./server": "./src/server.ts",
+        "./email": "./src/email.ts",
         "./after-reply": "./src/after-reply.ts",
         "./protocol": "./src/protocol.ts",
         "./worker": "./src/worker.ts",
