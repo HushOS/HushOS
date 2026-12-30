@@ -1,0 +1,21 @@
+.github/undo.py
+  s_01f69efdba56ca::t_ffc43d3e514871 1-23
+.github/workflows/family-pause-trial.yml
+  s_01f69efdba56ca::t_438811888f179d 1-71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "40fb178ac41d4ad04bc276cfffa7cf480f84c450",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
