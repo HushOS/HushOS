@@ -1,0 +1,57 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/TakingIn.kt
+  s_4677cab5ae2f49::t_9fb820909472ec 51-52,71,208
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultTakingIn.kt
+  s_4677cab5ae2f49::t_ac5a22874171eb 67-68,149
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/ArrivalsUi.kt
+  s_4677cab5ae2f49::t_9efe0465921652 136
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/TakingInTest.kt
+  s_4677cab5ae2f49::t_0922bfba7a0008 132,138
+apps/ios/App/Sharing/Arrivals.swift
+  s_4677cab5ae2f49::t_c8b9555193f729 154
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/TakingIn.swift
+  s_4677cab5ae2f49::t_d483ad247618c6 23-24,53,209
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+TakingIn.swift
+  s_4677cab5ae2f49::t_0ce84b52685751 24-25,127
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/TakingInTests.swift
+  s_4677cab5ae2f49::t_7429fd27b75c12 123,127
+apps/web/src/components/drive/arrivals.tsx
+  s_4677cab5ae2f49::t_8676423e23fa62 165
+apps/web/src/lib/drive/taking-in.test.ts
+  s_4677cab5ae2f49::t_ab20f2338a9f19 143,152,155-159
+apps/web/src/lib/drive/taking-in.ts
+  s_4677cab5ae2f49::t_365b72ed97b9cb 27-28,30,77-79,200
+crates/hushos-core/AGENTS.md
+  s_01f69efdba56ca::t_e923564bbe5a24 57-72,76-79,82,85-91,489
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_072d23eb9d5b51 103,809,816-833
+packages/crypto/src/drive/session-add-links.ts
+  s_4677cab5ae2f49::t_807d75cda00c59 226-227,729
+packages/crypto/src/session.add-links.test.ts
+  s_4677cab5ae2f49::t_c3979574a29a84 7,353,359,361-385,403-411,421-422
+packages/drive/src/add-links-client.ts
+  s_4677cab5ae2f49::t_878acec2d0bb53 42-46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5fc3825d07cbb0abd584275b0c648fdbdf60b97b",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
