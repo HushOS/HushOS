@@ -29,7 +29,9 @@
 //! and bound to `["hushos/copies-card",1,userId,workspaceId,nodeId,versionId]`, so
 //! one moved to another item or version doesn't open. Plaintext: the content key
 //! (32), the content nonce (16), then the rest as JSON, padded with spaces to
-//! 512-byte steps so the card's length says nothing of the name's.
+//! 512-byte steps so the card's length says nothing of the name's. A file in
+//! content suite 4 has two values more in it, `root` and, with a thumbnail,
+//! `thumbnailHash`, both base64url.
 //!
 //! List: what is kept, as the app writes it down. The same envelope as a card's,
 //! under HKDF of the kept key with the info `["hushos/copies-list/v1",userId]` and
@@ -37,7 +39,9 @@
 //! bytes (8, big-endian), the bytes, then zeros to a 512-byte step. It has no
 //! limit: a list that couldn't be written would lose what was kept last.
 
-use crate::drive::drive::{sealing_layout, Content};
+use crate::drive::content_reading::content_suite_known;
+use crate::drive::content_v4::SIGNED_CONTENT_SUITE;
+use crate::drive::drive::{content_layout, Content};
 use crate::primitives::bytes::{
     decode, encode, expect_len, random, Redacted, SecretBytes, KEY_BYTES, NONCE_BYTES, TAG_BYTES,
 };
@@ -296,6 +300,12 @@ pub struct CopyCard {
     /// The object was sealed on this phone, from a copy kept readable before, so it is not the
     /// store's own bytes and a check of those can't be made on it.
     pub sealed_here: bool,
+    /// Of a file in content suite 4, always: the root its version's signature was checked with when it was kept. The
+    /// list of its chunks lies beside the object, and `content` opens with the two of them
+    /// ([`crate::content_checked`]); where that list is gone or damaged, [`crate::HashReader`] makes it from the
+    /// object. `content` itself comes back without one.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub root: Option<String>,
 }
 
 /// What a card gave.
@@ -307,7 +317,8 @@ pub enum CopyCardOpening {
     Opened {
         card: CopyCard,
     },
-    /// A later app wrote it: neither the card nor its object may be deleted or written over.
+    /// A later app wrote it, or its file is stored in a way only a later one reads: neither the card nor its object
+    /// may be deleted or written over.
     Newer,
 }
 
@@ -334,6 +345,11 @@ struct CardText {
     mime: Option<String>,
     modified: Option<String>,
     sealed_here: bool,
+    /* Of content suite 4 alone, and left out otherwise. */
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thumbnail_hash: Option<String>,
 }
 
 struct Place {
@@ -365,8 +381,19 @@ fn check_content(content: &Content) -> CoreResult<()> {
     uuid(&content.object_id, "object id")?;
     expect_len("key", &content.key, KEY_BYTES)?;
     expect_len("nonce", &content.nonce, CONTENT_NONCE_BYTES)?;
-    sealing_layout(content)?;
+    content_layout(content.suite, content.plaintext_size, content.thumbnail_bytes)?;
     Ok(())
+}
+
+/* What a file in suite 4 is checked with, there for one of those and for no other. */
+fn check_signed(content: &Content, root: Option<&str>) -> CoreResult<()> {
+    let signed = content.suite == SIGNED_CONTENT_SUITE;
+    let hashed = signed && content.thumbnail_bytes > 0;
+    if root.is_some() != signed || content.thumbnail_hash.is_some() != hashed {
+        return Err(input("Invalid kept file."));
+    }
+    root.map_or(Ok(()), |root| decode("root", root, Some(32)).map(drop))?;
+    content.thumbnail_hash.as_ref().map_or(Ok(()), |hash| expect_len("thumbnail hash", hash, 32))
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -381,7 +408,7 @@ impl KeptFileKey {
     /// let key = kept_file_key_create(user, account_key, settings)?.key;
     /// let place = CopyPlace { workspace_id: "11111111-1111-4111-8111-111111111111".into(), node_id: "22222222-2222-4222-8222-222222222222".into(), version_id: "44444444-4444-4444-8444-444444444444".into() };
     /// let content = content_new(place.workspace_id.clone(), 1000, 0)?;
-    /// let card = CopyCard { content, name: "Passport.pdf".into(), mime: None, modified: None, sealed_here: true };
+    /// let card = CopyCard { content, name: "Passport.pdf".into(), mime: None, modified: None, sealed_here: true, root: None };
     /// let sealed = key.seal_card(place.clone(), card)?;
     /// let CopyCardOpening::Opened { card } = key.open_card(place.clone(), sealed.clone())? else { panic!() };
     /// assert_eq!(card.name, "Passport.pdf");
@@ -392,6 +419,7 @@ impl KeptFileKey {
     pub fn seal_card(&self, place: CopyPlace, card: CopyCard) -> CoreResult<Vec<u8>> {
         let at = self.place(&place)?;
         check_content(&card.content)?;
+        check_signed(&card.content, card.root.as_deref())?;
         if card.content.workspace_id != at.workspace {
             return Err(input("Invalid workspace id."));
         }
@@ -405,6 +433,8 @@ impl KeptFileKey {
                 mime: card.mime,
                 modified: card.modified,
                 sealed_here: card.sealed_here,
+                root: card.root,
+                thumbnail_hash: card.content.thumbnail_hash.as_deref().map(encode),
             })
             .map_err(|_| input("Invalid kept file."))?,
         );
@@ -439,6 +469,10 @@ impl KeptFileKey {
         let (key, rest) = plaintext.split_at(KEY_BYTES);
         let (nonce, text) = rest.split_at(CONTENT_NONCE_BYTES);
         let text: CardText = serde_json::from_slice(text).map_err(|_| refused())?;
+        if !content_suite_known(text.suite) {
+            return Ok(CopyCardOpening::Newer);
+        }
+        let thumbnail_hash = text.thumbnail_hash.map(|hash| decode("thumbnail hash", &hash, Some(32)));
         let content = Content {
             workspace_id: at.workspace,
             object_id: text.object_id,
@@ -447,10 +481,11 @@ impl KeptFileKey {
             nonce: nonce.to_vec(),
             plaintext_size: text.size,
             thumbnail_bytes: text.thumbnail_bytes,
-            thumbnail_hash: None,
+            thumbnail_hash: thumbnail_hash.transpose().map_err(|_| refused())?,
             hashes: None,
         };
         check_content(&content).map_err(|_| refused())?;
+        check_signed(&content, text.root.as_deref()).map_err(|_| refused())?;
         Ok(CopyCardOpening::Opened {
             card: CopyCard {
                 content,
@@ -458,6 +493,7 @@ impl KeptFileKey {
                 mime: text.mime,
                 modified: text.modified,
                 sealed_here: text.sealed_here,
+                root: text.root,
             },
         })
     }
@@ -645,6 +681,7 @@ mod tests {
             mime: Some("application/pdf".into()),
             modified: Some("2026-12-22T10:00:00.000Z".into()),
             sealed_here: false,
+            root: None,
         }
     }
 
@@ -882,7 +919,7 @@ mod tests {
     fn sealed(plain: &[u8], thumbnail: &[u8]) -> (Content, Vec<u8>) {
         let bytes = thumbnail.len() as u32;
         let content = content_new(place().workspace_id, plain.len() as u64, bytes).unwrap();
-        let layout = crate::content_layout(content.suite, content.plaintext_size, bytes).unwrap();
+        let layout = content_layout(content.suite, content.plaintext_size, bytes).unwrap();
         let mut object = Vec::new();
         for index in 0..layout.chunk_count {
             let start = ((index * layout.chunk_bytes) as usize).min(plain.len());
@@ -948,5 +985,38 @@ mod tests {
         control.cancel();
         let reader = VersionReader::over_file(Arc::new(File(object)), content, None).unwrap();
         assert!(copy_matches(reader, Arc::new(File(b"minutes".to_vec())), control).is_err());
+    }
+
+    /* What a file in suite 4 is checked with is kept with it: a phone without a connection has nowhere else to ask. */
+    #[test]
+    fn a_kept_file_in_suite_4_keeps_what_it_is_checked_with() {
+        use crate::drive::content_reading::tests::signed;
+        let file = signed(1000, 300);
+        let content = Content { workspace_id: place().workspace_id, ..file.content.clone() };
+        let card =
+            CopyCard { content: content.clone(), root: Some(file.root.clone()), ..a_card("Passport.pdf") };
+        let key = a_key();
+        let opened = card_of(key.open_card(place(), key.seal_card(place(), card.clone()).unwrap()).unwrap());
+        assert_eq!(opened.content.thumbnail_hash, content.thumbnail_hash);
+        let checked =
+            crate::content_checked(opened.content, file.list.clone(), opened.root.unwrap()).unwrap();
+        assert_eq!(crate::chunk_decrypt(checked, 0, file.parts[0].clone()).unwrap(), file.plain);
+
+        let unhashed = Content { thumbnail_hash: None, ..content };
+        for lacking in [
+            CopyCard { root: None, ..card.clone() },
+            CopyCard { root: Some("a".into()), ..card.clone() },
+            CopyCard { content: unhashed, ..card },
+            CopyCard { root: Some(file.root), ..a_card("Passport.pdf") },
+        ] {
+            assert!(key.seal_card(place(), lacking).is_err());
+        }
+
+        // A file of a suite only a later release reads: the card opens, and is no damaged one.
+        let at = key.place(&place()).unwrap();
+        let text = br#"{"objectId":"","suite":5,"size":1,"thumbnailBytes":0,"name":"a","mime":null,"modified":null,"sealedHere":false}"#;
+        let later = seal(at.key.as_slice(), &[&[0; 48][..], text].concat(), &at.context).unwrap();
+        let opening = key.open_card(place(), [&[VERSION][..], &later].concat()).unwrap();
+        assert!(matches!(opening, CopyCardOpening::Newer));
     }
 }
