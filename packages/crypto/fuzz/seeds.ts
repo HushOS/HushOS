@@ -27,6 +27,7 @@ import {
     ledgerScenarios,
     addLinksCases,
     dropDetailsCases,
+    sentBoxCases,
     storedPiecesCases,
     photoCases,
     photoIndexCases,
@@ -1114,6 +1115,21 @@ function documentsOf(target: Target): Uint8Array[] {
             return addLinksCases().map(({ text }: Json) => new TextEncoder().encode(text));
         case 'drop_details':
             return dropDetailsCases().map(({ json }: Json) => new TextEncoder().encode(json));
+        case 'sent_box': {
+            const { boxes, read } = sentBoxCases();
+            const box = (served: number, exact: number, plain: Uint8Array) =>
+                new Uint8Array([served, exact, ...plain]);
+            // Short of its spaces, an edit changes something that is read.
+            const said = (plain: Uint8Array) =>
+                Buffer.from(Buffer.from(plain).toString('latin1').replace(/ +$/, ''), 'latin1');
+            return [
+                ...boxes.flatMap(({ suite, plain }) => [
+                    box(suite, 1, bytes(plain)),
+                    box(suite, 0, said(bytes(plain))),
+                ]),
+                ...read.map(({ served, plain }) => box(served, 1, bytes(plain))),
+            ];
+        }
         case 'photo_index': {
             const entries = photoIndexCases().entries.map(({ hex }: Json) => hex) as string[];
             /* A head that says how many photos follow, them, and as many zeros as asked for. */

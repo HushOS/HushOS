@@ -624,7 +624,7 @@ Rules that hold wherever you are:
 
 - `fuzz/` is a cargo-fuzz crate with its own workspace and `Cargo.lock`.
 - It is built with the nightly in `fuzz/rust-toolchain.toml`.
-- Targets: `canonical`, `roster`, `group_succession`, `group_takeover`, `roster_build`, `statements`, `identity`, `succession`, `share_open`, `key_seal_open`, `area_grant_open`, `key_seal_context`, `pins`, `accept`, `record_integrity`, `origin_open`, `area_ledger`, `kept`, `recovery_phrase`, `photo`, `photo_index`, `add_links_document`, `drop_details`, `signed_v2`, `stored_v4`, `stored_pieces`, and the web readers' `archive`, `tar` and `heif_exif`.
+- Targets: `canonical`, `roster`, `group_succession`, `group_takeover`, `roster_build`, `statements`, `identity`, `succession`, `share_open`, `key_seal_open`, `area_grant_open`, `key_seal_context`, `pins`, `accept`, `record_integrity`, `origin_open`, `area_ledger`, `kept`, `recovery_phrase`, `photo`, `photo_index`, `add_links_document`, `drop_details`, `sent_box`, `signed_v2`, `stored_v4`, `stored_pieces`, and the web readers' `archive`, `tar` and `heif_exif`.
 
 | File                                   | Holds                                            |
 | -------------------------------------- | ------------------------------------------------ |
@@ -652,6 +652,7 @@ Rules that hold wherever you are:
 - `photo_index` reads any bytes as a photo index's before they are sealed, filled up to its whole step or as they are, and gives every photo read.
 - `add_links_document` reads any text as what a family folder keeps of its links and gives it as it is written again. Its seeds are `fixtures/add-links-document-cases.json`.
 - `drop_details` reads any bytes as what a sender's device says of a file. Its seeds are `fixtures/add-files-cases.json`.
+- `sent_box` seals any bytes as a sent file's box, under any suite the server may say, and opens it as the link's maker does: every field, or whether it is damaged or a later version's. Its seeds are `fixtures/sent-box-cases.json`.
 - `area_ledger`: see [Area ledger fixtures](docs/families.md#area-ledger-fixtures).
 - `recovery_phrase` reads any text as a recovery phrase and opens the fixtures' account with it.
     - The core's side holds the reader to it: each word's place is a whole piece of the text, in order, and what the reader calls valid is exactly what opening takes.

@@ -723,6 +723,25 @@ fn read_box(body: &[u8], content_suite: u32) -> CoreResult<OpenedDrop> {
     Ok(OpenedDrop { file, details: read_details(said).ok_or_else(refused)? })
 }
 
+/// What [`drop_open`] makes of a box that holds these bytes, whatever they say, sealed to a link of ours as any
+/// page with its address can. One key for all of them: only what is inside is of interest.
+#[cfg(feature = "fuzzing")]
+pub(crate) fn open_for_fuzzing(plain: &[u8], content_suite: u32) -> CoreResult<OpenedDrop> {
+    static LINK: std::sync::OnceLock<(AddFilesKeys, Vec<u8>)> = std::sync::OnceLock::new();
+    let id = |at: u8| format!("{at}{at}111111-1111-4111-8111-111111111111");
+    let ctx = DropContext { workspace_id: id(1), link_id: id(2), drop_id: id(3), object_id: id(4) };
+    let (keys, key_envelope) = LINK.get_or_init(|| {
+        let keys = add_files_keys(vec![7; 32], ctx.link_id.clone()).expect("a seed");
+        let (public_key, kem) = keys.public_keys.split_at(KEY_BYTES);
+        let kind = drop_kind(&ctx).expect("ids");
+        let sealed = seal_anonymous_v3(&[7; 32], public_key, kem, &kind).expect("keys of ours");
+        (keys, sealed)
+    });
+    let body_envelope = seal(&[7; 32], plain, &body_statement(&ctx)?)?;
+    let sealed = SealedDrop { key_envelope: key_envelope.clone(), body_envelope };
+    drop_open(ctx, keys.clone(), sealed, content_suite)
+}
+
 pub(crate) fn read_details(bytes: &[u8]) -> Option<DropDetails> {
     let text = std::str::from_utf8(bytes).ok()?;
     // What the web would read differently is refused alike.
