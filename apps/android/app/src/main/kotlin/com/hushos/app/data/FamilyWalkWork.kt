@@ -143,7 +143,7 @@ object FamilyWalkWork {
                     is FamilyState.Accepted -> state.view
                     // No answer, a timeout, throttling or a server error: the family is checked again with backoff.
                     // A removal whose wipe didn't finish is asked about again too, until it does.
-                    is FamilyState.Failed -> { if (state.transient || state.removal) again = true; null }
+                    is FamilyState.Failed -> { if (state.again || state.removal) again = true; null }
                     else -> null
                 }
                 // A manager's device: every item whose share or link ended and still needs new keys, after the walks.
@@ -219,7 +219,7 @@ object FamilyWalkWork {
         } catch (error: Exception) {
             // Cut off by the session's end, which reads as an answer that didn't come: nothing is left to try again under it.
             // A list refused while a family is kept here ends no check of it: it is asked for again.
-            if (!current(context, session)) Outcome.SIGNED_OUT else if (FamilySync.transient(error) || runCatching { families.unsettled(emptyList()).isNotEmpty() }.getOrDefault(true)) Outcome.RETRY else Outcome.DONE
+            if (!current(context, session)) Outcome.SIGNED_OUT else if (FamilySync.mayPass(error) || runCatching { families.unsettled(emptyList()).isNotEmpty() }.getOrDefault(true)) Outcome.RETRY else Outcome.DONE
         }
     }
 }

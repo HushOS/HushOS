@@ -11,19 +11,26 @@ import {
 import type { SignedGroupStatement } from '../src/groups/groups';
 import {
     LIST_VERSIONS_AHEAD,
+    endsFamilyEntry,
     granteeKeysDigest,
     markAfterRead,
     replaceFamilyShares,
     shareRecordDigest,
     signShareRecord,
     writeFamilyShares,
+    type FamilyEnd,
     type FamilyListEntry,
     type FamilySharesList,
     type FamilySharesMark,
     type VerifiedFamilyShares,
 } from '../src/groups/family-shares';
 import { decode, encode } from '../src/primitives/keys';
-import { judgeCase, type RepairCase } from '../src/groups/family-share-repair-testkit';
+import {
+    judgeCase,
+    listAfter,
+    type RepairCase,
+    type RepairFixtures,
+} from '../src/groups/family-share-repair-testkit';
 
 /*
  * A family folder's list of shares that doesn't follow the one a device saw, and its repair
@@ -31,7 +38,8 @@ import { judgeCase, type RepairCase } from '../src/groups/family-share-repair-te
  * phones' Rust core to match (crates/hushos-core/fixtures/family-share-repair.json). Each case is
  * a check of a served list against a device's mark (what familySharesCheck answers), a repair of
  * it by someone in the family (familySharesRepair), or a list put in place of one that didn't read
- * (replaceFamilyShares). Every case is judged here before anything is written. The repaired list's
+ * (replaceFamilyShares). With them, what an end takes off the list, and lists edited one after
+ * another by the web and the phones. Every case is judged here before anything is written. The repaired list's
  * statement is deterministic; its signature is not, and isn't compared. Regenerate with
  * `bun run fixtures:groups` at the repository root.
  */
@@ -214,6 +222,20 @@ const cases: RepairCase[] = [
         live,
         ended: [{ nodeId: OTHER_NODE, grantee: outsider.userId }],
         expected: { entries: [kept.digest], listVersion: 4, previous: 'served' },
+    },
+    {
+        name: 'less only what the list held when this device ended it: a share listed since stays',
+        kind: 'repair',
+        writer: 1,
+        document: rival.document,
+        documentVersion: 3,
+        mark: sawSecond,
+        live,
+        ended: [
+            { nodeId: OTHER_NODE, grantee: outsider.userId, addedAt: 2 },
+            { nodeId: NODE, grantee: outsider.userId, addedAt: 3 },
+        ],
+        expected: { entries: [stopped.digest], listVersion: 4, previous: 'served' },
     },
     {
         name: 'only a manager’s device repairs',
@@ -464,6 +486,100 @@ const cases: RepairCase[] = [
         expected: { entries: [], listVersion: 11, previous: 'served' },
     },
 ];
+/* Whether an end takes an entry off: of `kept`, listed at version 3 unless it says otherwise. */
+const pair = { nodeId: kept.nodeId, grantee: kept.grantee };
+const again = await entryOf(manager, NODE);
+const newRole = await entryOf(leaver, NODE);
+const ends: RepairFixtures['ends'] = (
+    [
+        ['one kept by an earlier release takes whatever its item and person have', {}, {}, true],
+        ['nothing of another item', { nodeId: OTHER_NODE }, {}, false],
+        ['nothing of another person', { grantee: member.userId }, {}, false],
+        ['an entry added at the version it goes back to', { addedAt: 3 }, {}, true],
+        ['an entry added before it', { addedAt: 4 }, {}, true],
+        ['none added after it', { addedAt: 2 }, {}, false],
+        ['none that has no version', { addedAt: 2 }, { addedAt: 0 }, false],
+        ['the record it names, with no version', { digest: kept.digest }, { addedAt: 9 }, true],
+        ['no other record', { digest: again.digest }, {}, false],
+        ['the record it names, up to its version', { digest: kept.digest, addedAt: 3 }, {}, true],
+        ['the record it names, listed again since', { digest: kept.digest, addedAt: 2 }, {}, false],
+        ['never the record shared in its place', { addedAt: 3, except: kept.digest }, {}, false],
+        ['what that record replaced', { addedAt: 3, except: again.digest }, {}, true],
+        ['never that record, with no version either', { except: kept.digest }, {}, false],
+    ] as const
+).map(([name, end, entry, taken]) => ({
+    name,
+    end: { ...pair, ...end },
+    entry: { ...kept, addedAt: 3, ...entry },
+    taken,
+}));
+
+/* Each step as [who, what comes off, what goes on, the entries after it with the version each was added at]. */
+type Step = [string, FamilyEnd[], FamilyListEntry | null, [FamilyListEntry, number][]];
+const lists: [string, Step[]][] = [
+    [
+        'ended on the web and shared again on a phone before the web’s removal is written: it stays',
+        [
+            ['phone', [], kept, [[kept, 1]]],
+            ['phone', [{ ...pair, addedAt: 1, except: kept.digest }], kept, [[kept, 2]]],
+            // Ended on the web at version 1, its write refused then and tried again now.
+            ['web', [{ ...pair, addedAt: 1 }], null, [[kept, 2]]],
+        ],
+    ],
+    [
+        'the same record shared again on two devices at once leaves one entry',
+        [
+            ['web', [], kept, [[kept, 1]]],
+            ['phone', [{ ...pair, addedAt: 1, except: kept.digest }], kept, [[kept, 2]]],
+            ['web', [{ ...pair, addedAt: 1, except: kept.digest }], kept, [[kept, 3]]],
+        ],
+    ],
+    [
+        'a new role takes the old one off, and nothing listed since or of another item',
+        [
+            ['web', [], stopped, [[stopped, 1]]],
+            [
+                'web',
+                [],
+                kept,
+                [
+                    [stopped, 1],
+                    [kept, 2],
+                ],
+            ],
+            [
+                'phone',
+                [],
+                again,
+                [
+                    [stopped, 1],
+                    [kept, 2],
+                    [again, 3],
+                ],
+            ],
+            [
+                'web',
+                [{ ...pair, addedAt: 2, except: newRole.digest }],
+                newRole,
+                [
+                    [stopped, 1],
+                    [again, 3],
+                    [newRole, 4],
+                ],
+            ],
+        ],
+    ],
+    [
+        'an end that names a record takes it off as it was read, and not once it is listed again',
+        [
+            ['phone', [], kept, [[kept, 1]]],
+            ['phone', [{ ...pair, addedAt: 1, except: kept.digest }], kept, [[kept, 2]]],
+            ['web', [{ ...pair, digest: kept.digest, addedAt: 1 }], null, [[kept, 2]]],
+            ['web', [{ ...pair, digest: kept.digest, addedAt: 2 }], null, []],
+        ],
+    ],
+];
+
 // Every case as declared, before anything is written.
 const chain = {
     groupId: h.groupId,
@@ -472,10 +588,29 @@ const chain = {
     successions: h.successions.map(wire),
     mlDsaKeys: mlDsaKeysOf(...people),
 };
-const out = { area: AREA, chain, head: 3, cases };
+const out: RepairFixtures = { area: AREA, chain, head: 3, cases, ends, sequences: [] };
 for (const each of cases) await judgeCase(out, each);
+for (const { name, end, entry, taken } of ends)
+    if (endsFamilyEntry(end, entry) !== taken) throw new Error(`${name}: not as declared`);
+for (const [name, declared] of lists) {
+    const steps = declared.map(([by, off, add]) => ({ by, ends: off, add }));
+    const after = await listAfter(out, steps);
+    for (const [at, [, , , listed]] of declared.entries()) {
+        const want = listed
+            .map(([entry, version]) => [entry.digest, version] as const)
+            .sort(([a], [b]) => (a < b ? -1 : 1));
+        if (JSON.stringify(after[at]!.entries) !== JSON.stringify(want))
+            throw new Error(`${name}: step ${at + 1} is not as declared`);
+    }
+    out.sequences.push({
+        name,
+        steps: steps.map((step, at) => ({ ...step, expected: after[at]! })),
+    });
+}
 await writeFile(
     new URL('../../../crates/hushos-core/fixtures/family-share-repair.json', import.meta.url),
     `${JSON.stringify(out, null, 4)}\n`,
 );
-console.log(`family-share-repair.json: ${cases.length} cases`);
+console.log(
+    `family-share-repair.json: ${cases.length} cases, ${ends.length} ends, ${lists.length} sequences`,
+);

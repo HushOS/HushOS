@@ -10,7 +10,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useIsMobile } from '@/hooks/use-mobile';
-import { money, NOTHING, waiting } from '@/lib/billing/earnings';
+import { comesOff, money, NOTHING, ready as readyLine, waiting } from '@/lib/billing/earnings';
 import { describeCommission, describeDiscount, referralsQueryOptions } from '@/lib/billing/growth';
 import {
     readInvitesSeen,
@@ -451,7 +451,8 @@ const CodeState = ({ of }: { of: OwnAffiliateView }) => (
  */
 function CreatorRows({ affiliate }: { affiliate: OwnAffiliateView }) {
     const { stats } = affiliate;
-    const ready = money(stats.earnings, 'ready');
+    const ready = readyLine(stats.earnings);
+    const off = comesOff(stats.earnings);
     return (
         <>
             <Setting
@@ -478,8 +479,13 @@ function CreatorRows({ affiliate }: { affiliate: OwnAffiliateView }) {
             <Fact label="Waiting">{waiting(stats.earnings)}</Fact>
             <Fact label="Ready">
                 {ready === NOTHING
-                    ? 'Nothing yet. HushOS pays it out.'
+                    ? off === NOTHING && 'Nothing yet. HushOS pays it out.'
                     : `${ready}, paid out by HushOS`}
+                {off !== NOTHING && (
+                    <span className="block">
+                        {off} for refunded orders comes off the next payout
+                    </span>
+                )}
             </Fact>
             <Fact label="Paid out">{money(stats.earnings, 'paid')}</Fact>
         </>

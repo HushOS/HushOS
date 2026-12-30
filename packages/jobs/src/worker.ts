@@ -41,6 +41,7 @@ import {
     reconcileBilling,
     reissueGroupCut,
 } from './jobs/reconcile-billing';
+import { readOrderRefunds } from './jobs/read-refunds';
 import { settleAffiliateCodes } from './jobs/settle-affiliates';
 
 /*
@@ -231,9 +232,20 @@ if (billingEnabled()) {
             if (job) await settleAffiliateCodes(job);
         },
     );
+    // Refunds and disputes no delivery told of, for the commissions on their orders.
+    await boss.schedule(queues.billingReadRefunds, '45 3 * * *', {}, { tz: 'UTC' });
+    await boss.send(queues.billingReadRefunds, {});
+    await boss.work<JobPayloads[typeof queues.billingReadRefunds]>(
+        queues.billingReadRefunds,
+        { batchSize: 1, pollingIntervalSeconds: 30 },
+        async ([job]) => {
+            if (job) await readOrderRefunds(job);
+        },
+    );
 } else {
     await boss.unschedule(queues.reconcileBilling);
     await boss.unschedule(queues.billingSettleAffiliates);
+    await boss.unschedule(queues.billingReadRefunds);
 }
 
 /*

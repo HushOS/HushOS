@@ -579,7 +579,7 @@ import Testing
             let kept = try phone.place()
             let older = try phone.place(kept.nodeId)
             try phone.keep(kept, "kept")
-            try phone.change(phone.file(kept, "card"), 0) { $0 = 2 }
+            try phone.change(phone.file(kept, "card"), 0) { $0 = 3 }
             try phone.put(older, "older")
             #expect(try phone.store().recover(try phone.key()) == KeptStore.Recovered(adopted: [], unopened: [kept: .newer]))
             #expect(try phone.named() == [kept])
@@ -645,7 +645,7 @@ import Testing
             let list = phone.root.appendingPathComponent("list")
             let file = phone.root.appendingPathComponent("kept-key")
             try phone.keep(old, "old")
-            try phone.change(phone.file(old, "card"), 0) { $0 = 2 }
+            try phone.change(phone.file(old, "card"), 0) { $0 = 3 }
             let card = try Data(contentsOf: phone.file(old, "card"))
             #expect(throws: KeptDoubt.newer) { try phone.keep(old, "again") }
             try phone.keep(new, "new")

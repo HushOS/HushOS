@@ -130,8 +130,7 @@ internal fun pushRequest(session: Shared.Session, path: String, method: String =
             connection.outputStream.use { it.write(body.toString().toByteArray()) }
         }
         status = connection.responseCode
-        val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-        text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        text = com.hushos.app.data.drive.StandingNoes.of(session).answer(status, com.hushos.app.data.drive.Asked(path, method)) { (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" }
     } catch (error: java.io.IOException) {
         throw AuthUnreachable()
     } finally {

@@ -480,6 +480,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private val thumbnailAddresses = ThumbnailAddresses(ask = api::thumbnailUrls)
     /* The family folders' part of the mirror. */
     internal val familyMirror = com.hushos.app.data.drive.FamilyMirror(mirror)
+    init { com.hushos.app.data.drive.StandingNoes.load(context) }
+    /* What the server said of single items since: noted also as this vault closes, for as long as the account is here. */
+    internal val said = com.hushos.app.data.drive.ItemsSaid(mirror.unbound, api.session) { com.hushos.app.data.drive.CopiesHere.any(context) }
     /* Family folders let go of whose sealed rows or small pictures couldn't be deleted yet (`rowsGone`). Under `familyCopiesLock`. */
     internal val rowsOwed = HashSet<String>()
     @Volatile internal var catalogueState: CatalogueState = CatalogueState.IDLE
@@ -515,6 +518,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal var syncInFull = 2_000
     /* The feed was read to its head once in this session. What came since may not be filed yet (`catalogueFiled`). */
     @Volatile internal var cataloguePulled = false
+    /* When the last pull that reached the feed's head began (`ItemsSaid.now`). */
+    @Volatile internal var pulledSince = 0L
     /* Batches of the Trash the server was asked to empty: what one took is in the catalogue until a pull begun after it is filed. */
     internal val emptyings = java.util.concurrent.atomic.AtomicInteger()
     /* Where this vault's catalogue stands in the feed: its own, since other vaults in this process share the mirror. */
@@ -771,6 +776,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     init {
         api.onBadSignature = { forgetIdentity() }
+        api.calls.ear = said
         // Every write's last word, right before it is sent, wherever it began (the app, the Files app, a worker).
         api.beforeWrite = { finalWriteGate(it) }
         // A job's process may start without the app's: the folders this account's device records kept as family folders
@@ -1706,7 +1712,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val keys = try {
             identityKeys()
         } catch (error: Exception) {
-            if (!com.hushos.app.data.families.FamilySync.transient(error)) throw error
+            if (!com.hushos.app.data.families.FamilySync.mayPass(error)) throw error
             return later
         }
         if (keys.signingPublicKey != succession.identity.signingPublicKey) return later
@@ -3199,8 +3205,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val unread = LinkedHashMap<String, NodeView>()
         val numbers = HashMap<String, Int?>()
         var folder: NodeView? = null
+        val known = said.newest(ws)
+        val shown = HashSet<String>()
         do {
             val page = api.children(folderId, ws, after)
+            page.children.mapTo(shown) { it.id }
             // Rows are opened only in the workspace asked about; one claiming another is not this folder's.
             if (page.folder.workspaceId != ws || page.folder.id != folderId) throw ApiError(502, "HushOS answered with a different folder.")
             if (strict && page.children.any { !it.workspaceId.equals(ws, ignoreCase = true) || !it.parentId.equals(folderId, ignoreCase = true) }) {
@@ -3246,6 +3255,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             onPage?.invoke(rows)
             after = page.nextCursor
         } while (after != null)
+        if (known != null) said.listed(ws, folderId, shown, known, com.hushos.app.data.drive.CopiesHere.of(context, ws, drive = ws.equals(ownWorkspaceId, ignoreCase = true)))
         saveIndex()
         return Listed(children.sortedWith(com.hushos.app.data.drive.NameOrder.rows), unread.values.toList(), folder, numbers, ws)
     }
@@ -3337,9 +3347,20 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* The shares opened again, for `id` of someone's `drive`. Throws the refusal of the one it is, or was last seen in, where none of those opens now. */
     private fun openShareOf(id: String, drive: String) {
-        val over = mountShares().filter { it.share.workspaceId.equals(drive, ignoreCase = true) && descends(id, it.share.node.id) }
-        if (over.none { it.root != null }) over.firstOrNull()?.let { throw it.refusal() }
+        openOver(mountShares(), id, drive)
     }
+
+    private fun openOver(mounts: List<ShareMount>, id: String, drive: String): Opened? {
+        val over = mounts.filter { it.share.workspaceId.equals(drive, ignoreCase = true) && descends(id, it.share.node.id) }
+        return over.firstNotNullOfOrNull { it.root } ?: over.firstOrNull()?.let { throw it.refusal() }
+    }
+
+    /*
+     * The top of the share a folder of somebody else's drive is in, by which a job finds it again; null in this account's own drive.
+     * `mounts`: the shares as the screen has them. Throws where none of them opens it: a job without it would look in this account's drive.
+     */
+    fun shareTop(folder: Opened, mounts: List<ShareMount>?): String? = if (folder.node.workspaceId.equals(workspaceId, ignoreCase = true)) null else
+        openOver(mounts ?: mountShares(), folder.id, folder.node.workspaceId)?.id ?: throw NotFound("This item no longer exists.")
 
     /*
      * The folder of this id in `drive`, whatever else here has it: the row held, else as the server gives the folder itself (the
@@ -3374,13 +3395,28 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /*
+     * The address of the version of `item` this phone listed, for a file that goes to another app, with what the server says of the file as
+     * it gives it: whether it still is that version, in that folder. Null where it is another by now, which is looked at anew; thrown where
+     * it is in the Trash.
+     */
+    internal fun asServed(item: Opened): String? {
+        val version = item.node.currentVersion?.id ?: return null
+        val served = api.versionServed(version, item.node.workspaceId)
+        val now = served.node
+        if (now.trashedAt != null) throw java.io.FileNotFoundException("This item no longer exists.")
+        val same = now.id.equals(item.id, ignoreCase = true) && now.currentVersion?.id.equals(version, ignoreCase = true) && now.parentId.equals(item.node.parentId, ignoreCase = true)
+        return if (same) served.url else null
+    }
+
+    /*
      * Downloads and decrypts a file's version into `destination`, chunk by chunk, resuming a `.part` an earlier try left.
      * Every chunk is fetched, the padding of a suite 3 object included, so the store never learns where the file ends;
      * the core returns only the file's own bytes. `sealed`: the object as the server has it instead, thumbnail and all, each
-     * piece opened before it is written, left at the `.part` this names for the kept store to look at.
+     * piece opened before it is written, left at the `.part` this names for the kept store to look at. `forApp`: the file as it was
+     * listed for another app that opens it, which every address of it is held against (`asServed`).
      */
     fun download(id: String, destination: File, version: VersionListView? = null, expectedVersionId: String? = null, workspaceId: String? = null,
-                 familyEpochAt: Long? = null, sweptToo: Boolean = true, sealed: ((Content) -> File)? = null, progress: (Float) -> Unit = {}): OpenedVersion {
+                 familyEpochAt: Long? = null, sweptToo: Boolean = true, sealed: ((Content) -> File)? = null, forApp: Opened? = null, progress: (Float) -> Unit = {}): OpenedVersion {
         // A family file's folder may be let go of while this runs (a removal): what it was before anything is opened. Its
         // read copies may be swept meanwhile too (a cache clean): nothing is written after that either.
         val began = HashMap(familyEpochs)
@@ -3398,7 +3434,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val v = openVersion(item, version)
             // The copy's path is keyed by the version the caller saw: another version never goes there.
             if (expectedVersionId != null && v.versionId != expectedVersionId) throw ReplacedSince()
-            var url = api.versionUrl(v.versionId, item.node.workspaceId)
+            fun address() = if (forApp == null) api.versionUrl(v.versionId, item.node.workspaceId) else asServed(forApp) ?: throw ReplacedSince()
+            var url = address()
             // Its folder made, each chunk written and the file kept only while this vault's session lasts and, for a family
             // file, while its folder stands, under the lock a forget and a session's end take: either they come after a
             // write (and the forget or the account's wipe deletes it), or nothing more is written.
@@ -3407,7 +3444,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             Resumable.download(part?.let { File(it.path.removeSuffix(KeptStore.PART)) } ?: destination, v.layout.chunkCount, if (part == null) chunk else chunk + v.layout.tagBytes.toLong(),
                 finish = part == null, held = { if (part == null) (it.length() / chunk).toULong() else KeptStore.pieces(it, v.content) },
                 online = { Resumable.online(context) }, progress = progress, fileSize = v.content.plaintextSize.toLong(),
-                onExpired = { url = api.versionUrl(v.versionId, item.node.workspaceId) },
+                onExpired = { url = address() },
                 lock = familyCopiesLock,
                 // And only while the account it opened for is still here (the wipe's lock, after the copies lock as
                 // everywhere): an account's wipe before this vault closes (deletion, the device removed) stops it too.

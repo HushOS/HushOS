@@ -2065,6 +2065,45 @@
                 "name": "rekeyed by the writer"
             },
             {
+                "carried": false,
+                "expected": {
+                    "bound": null,
+                    "origin": "unchecked",
+                    "rekeyer": "unchecked"
+                },
+                "input": {
+                    "envelope": "cn7IvKyy-J8PRiSMk_UxdJkp6T2oitW-eZc3QdeQVlxQZqe00terd67Polnp6BIhQdUrgeuMPLFWw54iUHzAzyxA3b_0NgtLAbP2oNI3azsljga8",
+                    "keyEpoch": 10,
+                    "nodeKey": "7jdPnWYx-s1N0pSlfdCkjreCY8bsdvvXNG_JwHkhjWw",
+                    "origin": {
+                        "envelope": "2N6YZB5CF2KCcLfSBl4YPtrCB1Z-ZGJx5k0oaoJ8g0lcdAxWpS5pksc6ERxvGDooA5DLKrzZcxnhy0-q07I0Pmm-L8iuzgTXaItRIk7XQxGwneB0",
+                        "keyEnvelope": "DzVO-X3nNmdnVkByJWfBIBcg52YBg6Cer4woK2HIzY-DsKW-NG0Pgmbd8h2-WoIRtLoEUvFHby9zuyqgigtbnENujLljbAZq",
+                        "signature": "I4OcZLTtnCOdMFHgdjfG8nshTxOD4_ApbleKcP1bjkAWaCSRP18Fr9ZmfrbCxLpFXSYA8HaqL4BbtGiOLie8Ag",
+                        "signerId": "7564849E-B009-4DFF-A641-4761558CE8DA"
+                    },
+                    "record": "version",
+                    "rekeySignature": "oUv064cHxQsCWrxlOHCYgoUvePkKfd22K99ekRe9WyHaCN2nA-XfpZp_nzbJd_4sE-11aC5MPm6v8q_iNbVcCg",
+                    "statement": {
+                        "contentSuite": 4,
+                        "nodeId": "18300867-6cff-46f1-87e4-1a71ed2acc53",
+                        "objectId": "b553dedc-e8c8-4e7f-89b2-226a26a1b9d0",
+                        "versionId": "ddfa68e6-6faf-4b74-8195-e297965201fa",
+                        "workspaceId": "79393097-1266-4ed8-bea8-64af7cc6b827"
+                    },
+                    "trust": {
+                        "origin": {
+                            "current": "bUJ2MHk6ad6W70qfb-BOcwtkcJ0IXKw5ksLF8pssHrE",
+                            "retired": []
+                        },
+                        "rekeyer": {
+                            "current": "Tg9zKojFyi6RA1PEq1QBcLHKR1mkTZ674xL-VYGyji4",
+                            "retired": []
+                        }
+                    }
+                },
+                "name": "version in suite 4"
+            },
+            {
                 "carried": true,
                 "expected": {
                     "bound": true,
@@ -2925,6 +2964,63 @@
                     }
                 },
                 "name": "family writer key conflict"
+            },
+            {
+                "carried": false,
+                "expected": {
+                    "bound": null,
+                    "origin": {
+                        "integrity": "unchecked",
+                        "via": null
+                    },
+                    "rekeyer": {
+                        "integrity": "unchecked",
+                        "via": null
+                    }
+                },
+                "input": {
+                    "envelope": "cn7IvKyy-J8PRiSMk_UxdJkp6T2oitW-eZc3QdeQVlxQZqe00terd67Polnp6BIhQdUrgeuMPLFWw54iUHzAzyxA3b_0NgtLAbP2oNI3azsljga8",
+                    "group": {
+                        "origin": {
+                            "linksLoaded": true,
+                            "signer": {
+                                "current": "bUJ2MHk6ad6W70qfb-BOcwtkcJ0IXKw5ksLF8pssHrE",
+                                "retired": []
+                            },
+                            "trust": "roster",
+                            "via": "0275b745-4aaa-45b6-8582-c9fbe3765042"
+                        },
+                        "originPersonal": null,
+                        "rekeyer": {
+                            "linksLoaded": true,
+                            "signer": {
+                                "current": "Tg9zKojFyi6RA1PEq1QBcLHKR1mkTZ674xL-VYGyji4",
+                                "retired": []
+                            },
+                            "trust": "roster",
+                            "via": "0275b745-4aaa-45b6-8582-c9fbe3765042"
+                        },
+                        "rekeyerPersonal": null
+                    },
+                    "keyEpoch": 10,
+                    "nodeKey": "7jdPnWYx-s1N0pSlfdCkjreCY8bsdvvXNG_JwHkhjWw",
+                    "origin": {
+                        "envelope": "2N6YZB5CF2KCcLfSBl4YPtrCB1Z-ZGJx5k0oaoJ8g0lcdAxWpS5pksc6ERxvGDooA5DLKrzZcxnhy0-q07I0Pmm-L8iuzgTXaItRIk7XQxGwneB0",
+                        "keyEnvelope": "DzVO-X3nNmdnVkByJWfBIBcg52YBg6Cer4woK2HIzY-DsKW-NG0Pgmbd8h2-WoIRtLoEUvFHby9zuyqgigtbnENujLljbAZq",
+                        "signature": "I4OcZLTtnCOdMFHgdjfG8nshTxOD4_ApbleKcP1bjkAWaCSRP18Fr9ZmfrbCxLpFXSYA8HaqL4BbtGiOLie8Ag",
+                        "signerId": "7564849E-B009-4DFF-A641-4761558CE8DA"
+                    },
+                    "record": "version",
+                    "rekeySignature": "oUv064cHxQsCWrxlOHCYgoUvePkKfd22K99ekRe9WyHaCN2nA-XfpZp_nzbJd_4sE-11aC5MPm6v8q_iNbVcCg",
+                    "statement": {
+                        "contentSuite": 4,
+                        "nodeId": "18300867-6cff-46f1-87e4-1a71ed2acc53",
+                        "objectId": "b553dedc-e8c8-4e7f-89b2-226a26a1b9d0",
+                        "versionId": "ddfa68e6-6faf-4b74-8195-e297965201fa",
+                        "workspaceId": "79393097-1266-4ed8-bea8-64af7cc6b827"
+                    }
+                },
+                "name": "family version in suite 4"
             },
             {
                 "carried": true,

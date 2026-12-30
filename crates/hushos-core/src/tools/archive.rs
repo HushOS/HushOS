@@ -2268,7 +2268,7 @@ impl ZipArchiveSession {
         control: Arc<RunControl>,
         open: fn(&dyn RangeRead) -> Result<Zip>,
     ) -> Result<Arc<Self>> {
-        let reader = VersionReader::open_session(stored, content)?;
+        let reader = VersionReader::open_session(stored, content).inspect_err(|error| control.note(error))?;
         reader.rearm(control.clone());
         let zip = open(&VersionSource(reader.clone())).inspect_err(|_| reader.wipe())?;
         control.check()?;
