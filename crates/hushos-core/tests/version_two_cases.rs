@@ -5,6 +5,7 @@
 
 use hushos_core::*;
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 fn cases() -> Value {
     serde_json::from_str(include_str!("../fixtures/version-two-cases.json")).unwrap()
@@ -167,8 +168,8 @@ fn word(verdict: &RecordVerdict) -> &'static str {
     }
 }
 
-/* What an app reads of a row, with the server's answer about its half given in. */
-fn judged(cases: &Value, row: &Value) -> (ServedRecord, RecordVerdict) {
+/* What an app has of a row: whom it knows, the row, and the server's answer about its half. */
+fn given(cases: &Value, row: &Value) -> (Vec<DrivePerson>, ServedRecord, Arc<SignatureHalves>) {
     let record = record_of(row);
     let halves = SignatureHalves::new();
     let ids = signature_half_ids(vec![record.clone()]);
@@ -179,17 +180,19 @@ fn judged(cases: &Value, row: &Value) -> (ServedRecord, RecordVerdict) {
         person.keys.seen = row["seen"] == true;
         person
     });
-    let people = person.into_iter().collect();
-    let mut found = drive_record_verdicts(reader(), people, vec![record.clone()], Some(halves));
-    (record, found.remove(0))
+    (person.into_iter().collect(), record, halves)
+}
+
+fn judged(cases: &Value, row: &Value) -> RecordVerdict {
+    let (people, record, halves) = given(cases, row);
+    drive_record_verdicts(reader(), people, vec![record], Some(halves)).remove(0)
 }
 
 #[test]
 fn a_row_is_judged_as_the_shared_answer() {
     let cases = cases();
     for row in cases["rows"].as_array().unwrap() {
-        let (_, found) = judged(&cases, row);
-        assert_eq!(word(&found), row["expected"].as_str().unwrap(), "{}", row["name"]);
+        assert_eq!(word(&judged(&cases, row)), row["expected"].as_str().unwrap(), "{}", row["name"]);
     }
 }
 
@@ -198,18 +201,18 @@ fn a_row_is_judged_as_the_shared_answer() {
 fn a_row_that_cant_be_told_is_not_signed_again_as_somebodys() {
     let cases = cases();
     for row in cases["rows"].as_array().unwrap() {
-        let (record, found) = judged(&cases, row);
-        let prior = match word(&found) {
+        let prior = match word(&judged(&cases, row)) {
             "verified" => Some(Integrity::Verified),
             "seen" => Some(Integrity::Seen),
             "saved-from-link" => Some(Integrity::SavedFromLink),
             "unchecked" | "newer-app" => None,
             _ => Some(Integrity::Resealed),
         };
-        let again = record_prior(record.clone(), found.clone());
+        let (people, record, halves) = given(&cases, row);
+        let again = record_prior(reader(), people.clone(), record.clone(), Some(Arc::clone(&halves)));
         assert_eq!(again.ok(), prior, "{}", row["name"]);
-        let change = key_change_prior(record, found);
-        assert_eq!(change, Ok(prior.unwrap_or(Integrity::Resealed)), "{}", row["name"]);
+        let change = key_change_priors(reader(), people, vec![record], Some(halves));
+        assert_eq!(change, [prior.unwrap_or(Integrity::Resealed)], "{}", row["name"]);
     }
 }
 

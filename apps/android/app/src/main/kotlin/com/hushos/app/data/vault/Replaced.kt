@@ -209,7 +209,7 @@ private fun Vault.replacedPage(ws: String, after: String? = null, items: List<St
 }
 
 private fun Vault.judge(page: ReplacedPage, ground: ReplacedGround, ws: String, changing: Boolean): List<ReplacedLook> =
-    areaLedger.judgeReplaced(ground.groupId, ws, ground.reader, ground.writers, ground.identities, page.text, changing, null)
+    areaLedger.judgeReplaced(ground.groupId, ws, ground.reader, ground.writers, ground.identities, page.text, changing, null, null)
 
 private class FilesAsked(val id: String, val changeSeq: ULong, val files: List<AskedFile>) {
     val weight = files.fold(0uL) { sum, file -> sum + minOf(file.size, REPLACED_CHUNK) }
@@ -264,6 +264,8 @@ private fun Vault.compare(whole: ReplacedPage, pass: Comparison, after: Boolean 
                 answer.reason == ReplacedWait.ALONE && page.items.size > 1 ->
                     if (++pass.alone <= REPLACED_ALONE) again = compare(page.only(listOf(id)), pass, after) || again
                     else { pass.leave(id, null); pass.more = true }
+                // Who wrote its name can't be told now, which nothing in the folder says once it can: at the next look, which nothing hurries.
+                answer.reason == ReplacedWait.UNCHECKED -> pass.leave(id, null)
                 else -> pass.leave(id, whole.stamp(id))
             }
         }

@@ -293,7 +293,8 @@ fn writer_of(
         let said = judge.signed(statement, envelope, signer, by.signature.as_deref());
         return (writer, said.verdict, is_in_version2 && is_untold(said.verdict));
     };
-    let said = judge.rekeyed(statement, key_epoch, envelope, rekey, signer, Some(key.to_vec()));
+    let said =
+        judge.rekeyed(statement, key_epoch, envelope, rekey, signer, Some(Zeroizing::new(key.to_vec())));
     let verdict = if said.bound == Some(true) { said.origin.verdict } else { GroupVerdict::BadSignature };
     (writer, verdict, is_in_version2 && is_untold(said.origin.verdict))
 }
@@ -653,7 +654,6 @@ impl AreaLedger {
     /// Refused unless the folder can be written now, as
     /// [`AreaLedger::judge_kept`] is, and for a page nothing may be decided
     /// from.
-    #[cfg_attr(feature = "uniffi", uniffi::method(default(halves = None)))]
     #[allow(clippy::too_many_arguments)]
     pub fn judge_replaced(
         &self,

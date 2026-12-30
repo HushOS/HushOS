@@ -2,7 +2,6 @@
 //! (replaced_look.rs). What is the same and what isn't is the shared cases' (tests/replaced_cases.rs).
 
 use super::*;
-use crate::drive::record_signature::{record_signature_pack, RecordSignature, SignatureForm, WriterKind};
 use crate::drive::replaced::{ReplacedAnswer, ReplacedFile, ReplacedWait};
 use crate::drive::stored_file::FileStep;
 use crate::groups::groups::{area_grant_seal, AreaGrantContext};
@@ -314,16 +313,7 @@ fn a_name_stays_only_while_its_writer_signed_it() {
 
 /* `n` with its name's signature in version 2, whose other half isn't here. */
 fn halved(n: RotatingNode) -> RotatingNode {
-    let signature = record_signature_pack(RecordSignature {
-        form: SignatureForm::Written,
-        writer: WriterKind::Account,
-        version: 2,
-        link_id: None,
-        origin_version: None,
-        held: false,
-        signature: vec![9; 64],
-    });
-    RotatingNode { metadata_signature: Some(signature.unwrap()), ..n }
+    RotatingNode { metadata_signature: Some(without_its_half()), ..n }
 }
 
 #[test]

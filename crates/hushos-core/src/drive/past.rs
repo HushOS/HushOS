@@ -17,8 +17,10 @@ use crate::drive::replaced::{By, ReplacedWait};
 use crate::drive::ring::{
     digest_of, line_of, list_of, own_list_signer, ById, FileAt, HeldKey, NamedKey, PastRepair, Secret, MOST,
 };
+use crate::drive::row_verdict::version_two_integrity;
+use crate::drive::signature_halves::is_longer;
 use crate::groups::group_trust::GroupIntegrity;
-use crate::groups::group_verdicts::{RecordReader, RecordVerdict};
+use crate::groups::group_verdicts::{Judge, RecordReader, RecordStatement, RecordVerdict};
 use crate::groups::rotation_records::{RotatingVersion, ServedRekey};
 use crate::primitives::bytes::{decode, expect_len, SecretBytes};
 use crate::primitives::error::{input, CoreResult};
@@ -26,6 +28,7 @@ use crate::primitives::signatures::{
     version_integrity, version_reseal_sign, Integrity, ServedOrigin, TrustedKeys, VersionStatement,
     MAX_SAFE_INTEGER,
 };
+use crate::trust::only_version2::SigningIdentity;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
@@ -641,18 +644,22 @@ const NOTHING_OPENS: &str = "This item could not be opened. It may be damaged.";
 
 /// Who closes the past keys of a drive that is no family's: its owner. Their
 /// keys as far as they are here, `whole` where none can be missing, which is
-/// so for this account's own.
+/// so for this account's own. `identities` are then those of [`RecordReader`].
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DriveOwner {
     pub user_id: String,
     pub keys: Option<TrustedKeys>,
     pub whole: bool,
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    pub identities: Vec<SigningIdentity>,
 }
 
 /// A version of a file in a drive that is no family's, opened under
 /// `node_key`, the file's present key (or the past one that key opens), and
 /// checked. `signer` is what this account trusts of whoever signed the record.
+/// One signed in version 2 is unchecked here, and `restore_as` none:
+/// [`crate::drive_record_verdicts`] says who wrote it.
 /// In a family folder, [`crate::AreaLedger::version_read`].
 ///
 /// ```
@@ -678,7 +685,7 @@ pub struct DriveOwner {
 ///     workspace_id: workspace_id.into(), node_id: node_id.into(), version, plaintext_size: None, past_key: None,
 /// };
 /// let keys = TrustedKeys { current: signing_public_key(seed)?, retired: vec![], seen: false, only_version2: vec![] };
-/// let owner = DriveOwner { user_id: me.into(), keys: Some(keys.clone()), whole: true };
+/// let owner = DriveOwner { user_id: me.into(), keys: Some(keys.clone()), whole: true, identities: vec![] };
 /// let read = version_read(file, node_key.into(), Some(keys), owner);
 /// assert_eq!(read.content.unwrap().plaintext_size, 5);
 /// // Under the file's present key: no list has to name it.
@@ -695,25 +702,32 @@ pub fn version_read(
 ) -> VersionRead {
     let node_key = Zeroizing::new(node_key.to_vec());
     let signer_of = |user_id: &str| {
-        let DriveOwner { user_id: owner_id, keys, whole } = &owner;
-        let Some(keys) = keys.clone() else {
+        let DriveOwner { user_id: owner_id, keys, whole, identities } = owner.clone();
+        let Some(keys) = keys else {
             let theirs = owner_id.eq_ignore_ascii_case(user_id);
             return if theirs { ListSigner::Unchecked } else { ListSigner::Nobody };
         };
-        match own_list_signer(&RecordReader { user_id: owner_id.clone(), keys, identities: vec![] }, user_id)
-        {
-            ListSigner::Known { keys, .. } => ListSigner::Known { keys, links_loaded: *whole },
+        match own_list_signer(&RecordReader { user_id: owner_id, keys, identities }, user_id) {
+            ListSigner::Known { keys, .. } => ListSigner::Known { keys, links_loaded: whole },
             other => other,
         }
     };
     let of = &version.version;
+    let signed = |verdict| RecordVerdict::Signed { verdict: GroupIntegrity { verdict, via: None } };
+    // Neither the pair of keys nor the half that one in version 2 needs is given here, so nothing goes back as its writer's.
+    if let Some(signature) = of.signature.as_deref().filter(|signature| is_longer(signature)) {
+        let statement = RecordStatement::Version { statement: version.statement() };
+        let known = signer.map(|_| None);
+        let found =
+            version_two_integrity(&statement, &of.envelope, of.signer.as_deref(), signature, None, known);
+        return version.read(Some(&node_key), &signer_of, |_, _| signed(found.into()), Judge::prior_of);
+    }
     // By its legacy signature, as a personal drive's records are read everywhere.
     let integrity = version_integrity(signer, version.statement(), of.envelope.clone(), of.signature.clone());
-    let verdict = GroupIntegrity { verdict: integrity.into(), via: None };
     version.read(
         Some(&node_key),
         &signer_of,
-        |_, _| RecordVerdict::Signed { verdict },
+        |_, _| signed(integrity.into()),
         |_| Some(integrity).filter(|integrity| *integrity != Integrity::Unchecked),
     )
 }

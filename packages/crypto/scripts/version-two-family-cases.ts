@@ -193,6 +193,8 @@ type RowCase = {
     expected: string;
     byFamily: boolean;
     copy?: Copy;
+    /* What it reads as to whatever is signed by it (a copy, a rename, a name put back), where that isn't `expected`. */
+    toSign?: string;
 };
 const cases: RowCase[] = [];
 const FAMILY = ' by the family';
@@ -202,7 +204,7 @@ function row(
     chain: string | null,
     kimHere: Writer,
     expected: string,
-    over: Partial<Pick<RowCase, 'me' | 'half' | 'signer' | 'copy'>> = {},
+    over: Partial<Pick<RowCase, 'me' | 'half' | 'signer' | 'copy' | 'toSign'>> = {},
 ) {
     cases.push({
         name,
@@ -458,6 +460,7 @@ row(
     'verified by the family',
     {
         half: null,
+        toSign: 'unknown-signer',
         copy: 'resealed',
     },
 );

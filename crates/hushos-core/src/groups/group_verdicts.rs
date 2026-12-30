@@ -103,6 +103,18 @@ pub struct RecordReader {
     pub identities: Vec<SigningIdentity>,
 }
 
+impl RecordReader {
+    /*
+     * This account's keys as everything of its own is judged by, a list of past keys included: with every one noted
+     * that its identities show never signed version 1. `keys` alone may not say it.
+     */
+    pub(crate) fn trusted(&self) -> TrustedKeys {
+        let mut keys = self.keys.clone();
+        keys.only_version2.extend(only_version2_noted(vec![only_version2_keys(&self.identities)]));
+        keys
+    }
+}
+
 /// Which record of a node: its metadata or one version, as its signature names it.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -178,9 +190,7 @@ impl Judge {
         }
         // This account's own keys, whatever a writer entry says for it.
         let own = PersonKeys::own(&reader.identities);
-        let mut keys = reader.keys;
-        keys.only_version2.extend(only_version2_noted(vec![only_version2_keys(&reader.identities)]));
-        trusted.insert(me.clone(), keys);
+        trusted.insert(me.clone(), reader.trusted());
         let writers = writers.into_iter().map(|writer| (writer.user_id.to_lowercase(), writer)).collect();
         Judge {
             group_id,
@@ -434,7 +444,7 @@ impl Judge {
                     &record.envelope,
                     rekey,
                     record.signer.as_deref(),
-                    node_key.as_ref().map(|key| key.to_vec()),
+                    node_key,
                 ),
             },
             RecordWord::Own(signature) => RecordVerdict::Signed {
@@ -460,7 +470,7 @@ impl Judge {
         envelope: &[u8],
         rekey: &ServedRekey,
         rekeyer: Option<&str>,
-        node_key: Option<Vec<u8>>,
+        node_key: Option<Zeroizing<Vec<u8>>>,
     ) -> GroupRekeyedVerdict {
         if is_kept_in_version2(rekey) {
             let rekeyer_id = rekeyer.map(str::to_lowercase).filter(|id| !id.is_empty());
@@ -474,6 +484,8 @@ impl Judge {
         let (origin, origin_personal) = self.rekeyed_trust_of(rekey.origin.signer_id.as_deref(), false);
         let (by, rekeyer_personal) = self.rekeyed_trust_of(rekeyer, true);
         let trust = GroupRekeyedTrust { origin, origin_personal, rekeyer: by, rekeyer_personal };
+        // Moved, not copied: whoever takes it wipes it.
+        let node_key = node_key.map(|mut key| std::mem::take(&mut *key));
         match statement {
             RecordStatement::Metadata { statement } => group_metadata_rekeyed_integrity(
                 node_key,

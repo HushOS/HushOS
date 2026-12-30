@@ -225,6 +225,9 @@ fn word(verdict: GroupVerdict) -> &'static str {
 fn check_copy(case: &Value, judge: Judge, record: ServedRecord, node_key: Option<Zeroizing<Vec<u8>>>) {
     let Some(copy) = case.get("copy") else { return };
     let verdict = judge.signing().record(&record, node_key);
+    if let Some(to_sign) = case["toSign"].as_str() {
+        assert_eq!(word(verdict.writer()), to_sign, "what is signed by {}", case["name"]);
+    }
     let form = family_copy_prior(&record, &verdict).ok().map(|prior| match prior {
         Integrity::Verified | Integrity::Seen => "ordinary",
         Integrity::SavedFromLink => "saved",
@@ -284,7 +287,7 @@ fn a_record_locked_again_is_judged_and_copied_as_the_shared_answer() {
             &record.envelope,
             &rekey,
             record.signer.as_deref(),
-            Some(node_key.clone()),
+            Some(Zeroizing::new(node_key.clone())),
         );
         let said = json!([word(found.origin.verdict), word(found.rekeyer.verdict), found.bound]);
         assert_eq!(said, case["expected"], "{}", case["name"]);

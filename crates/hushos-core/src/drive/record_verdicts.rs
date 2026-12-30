@@ -10,7 +10,7 @@ use crate::groups::group_trust::{GroupIntegrity, GroupVerdict};
 use crate::groups::group_verdicts::{copy_prior, RecordReader, RecordStatement, RecordVerdict, ServedRecord};
 use crate::primitives::error::{input, CoreResult};
 use crate::primitives::signatures::{metadata_integrity, version_integrity, Integrity, TrustedKeys};
-use crate::trust::only_version2::{only_version2_keys, only_version2_noted};
+use crate::trust::only_version2::only_version2_noted;
 use crate::trust::writer_keys::{pairs_of, PersonKeys, SignerPin};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -61,9 +61,14 @@ impl Known {
             .collect();
         // Over whatever is said of this account.
         let own = PersonKeys::own(&reader.identities);
-        let never = only_version2_keys(&reader.identities);
-        known.insert(reader.user_id.to_lowercase(), (noted(reader.keys, vec![never]), own));
+        known.insert(reader.user_id.to_lowercase(), (reader.trusted(), own));
         Known { people: known, halves }
+    }
+
+    fn record(&self, record: &ServedRecord) -> RecordVerdict {
+        let [signature, _] = word_on(record, false).signatures();
+        let found = self.verdict(&record.statement, &record.envelope, record.signer.as_deref(), signature);
+        RecordVerdict::Signed { verdict: GroupIntegrity { verdict: found.into(), via: None } }
     }
 
     /* A record's own signature, in whichever version it is. A change of keys beside it is not read here. */
@@ -117,10 +122,12 @@ impl Known {
 /// };
 /// let keys = TrustedKeys { current: signing_public_key(seed)?, retired: vec![], seen: false, only_version2: vec![] };
 /// let reader = RecordReader { user_id: me, keys, identities: vec![] };
-/// let found = drive_record_verdicts(reader, vec![], vec![record.clone()], None);
+/// let found = drive_record_verdicts(reader.clone(), vec![], vec![record.clone()], None);
 /// let verified = GroupIntegrity { verdict: GroupVerdict::Verified, via: None };
 /// assert_eq!(found, [RecordVerdict::Signed { verdict: verified }]);
-/// assert_eq!(record_prior(record, found[0].clone())?, Integrity::Verified);
+/// // What signs it again judges it itself.
+/// assert_eq!(record_prior(reader.clone(), vec![], record.clone(), None)?, Integrity::Verified);
+/// assert_eq!(key_change_priors(reader, vec![], vec![record], None), [Integrity::Verified]);
 /// # Ok::<(), hushos_core::CoreError>(())
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -131,12 +138,7 @@ pub fn drive_record_verdicts(
     halves: Option<Arc<SignatureHalves>>,
 ) -> Vec<RecordVerdict> {
     let known = Known::new(reader, people, halves);
-    let verdict = |record: &ServedRecord| {
-        let [signature, _] = word_on(record, false).signatures();
-        let found = known.verdict(&record.statement, &record.envelope, record.signer.as_deref(), signature);
-        RecordVerdict::Signed { verdict: GroupIntegrity { verdict: found.into(), via: None } }
-    };
-    records.iter().map(verdict).collect()
+    records.iter().map(|record| known.record(record)).collect()
 }
 
 /// Whom each of `records` names in version 2, in their order, whose keys the
@@ -182,39 +184,59 @@ fn is_in_version2(record: &ServedRecord, verdict: &RecordVerdict) -> bool {
     word_on(record, is_family).signatures().into_iter().flatten().any(is_longer)
 }
 
-/// How something a person asks for (a rename, a copy, an earlier version put
-/// back) signs a record again that read as `verdict`: the prior for a
-/// `*_copy_sign` or `*_reseal_sign` call. A record nobody can be vouched for
-/// is `Resealed`.
+/*
+ * The acts. Each takes the record and what it is judged with, never a verdict: one made for a screen may rest on keys
+ * that nothing is signed by (`Judge::signing`), and an app holds both.
+ */
+
+/// How something a person asks for (a rename, an earlier version put back)
+/// signs a record of a drive that is no family's again: the prior for a
+/// `*_reseal_sign` or `*_copy_sign` call. It is judged here, with what
+/// [`drive_record_verdicts`] takes. A record nobody can be vouched for is
+/// `Resealed`.
 ///
 /// Refused ([`RECORD_UNSURE`]) where the record is signed in version 2, or
 /// after it, and can't be told now: re-sealed, it would keep the mark for good.
-/// Opening and downloading never ask this. A copy out of a family folder is
-/// [`crate::AreaLedger::copy_form`]'s to say, and a key change
-/// [`key_change_prior`]'s.
+/// Opening and downloading never ask this. Nothing in a record says that its
+/// folder is a family's, so there it is the caller who has to ask
+/// [`crate::AreaLedger::record_prior`]; in a key change, [`key_change_priors`].
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn record_prior(record: ServedRecord, verdict: RecordVerdict) -> CoreResult<Integrity> {
-    let said = verdict.writer();
-    if is_in_version2(&record, &verdict) && is_untold(said) {
-        return Err(input(RECORD_UNSURE));
-    }
-    Ok(match said {
-        GroupVerdict::Verified => Integrity::Verified,
-        GroupVerdict::Seen => Integrity::Seen,
-        GroupVerdict::SavedFromLink => Integrity::SavedFromLink,
-        _ => Integrity::Resealed,
-    })
+pub fn record_prior(
+    reader: RecordReader,
+    people: Vec<DrivePerson>,
+    record: ServedRecord,
+    halves: Option<Arc<SignatureHalves>>,
+) -> CoreResult<Integrity> {
+    let verdict = Known::new(reader, people, halves).record(&record);
+    asked_prior(&record, &verdict)
 }
 
-/// The same in a key change. One in version 2 that can't be told is `Resealed`
-/// there, as where nobody can be vouched for. One in version 1 is as in a copy.
+/// How a key change of a drive that is no family's signs each of `records`
+/// again, in their order. It ends somebody's access, so no record holds it up:
+/// one that can't be told is `Resealed`, as where nobody can be vouched for.
+/// So have whom to trust, and ask for the halves, before this.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn key_change_prior(record: ServedRecord, verdict: RecordVerdict) -> CoreResult<Integrity> {
-    let said = verdict.writer();
-    if is_in_version2(&record, &verdict) && is_untold(said) {
-        return Ok(Integrity::Resealed);
+pub fn key_change_priors(
+    reader: RecordReader,
+    people: Vec<DrivePerson>,
+    records: Vec<ServedRecord>,
+    halves: Option<Arc<SignatureHalves>>,
+) -> Vec<Integrity> {
+    let known = Known::new(reader, people, halves);
+    records.iter().map(|record| key_change_prior(&known.record(record))).collect()
+}
+
+/* What a person asks for, by a verdict that something may be signed by. */
+pub(crate) fn asked_prior(record: &ServedRecord, verdict: &RecordVerdict) -> CoreResult<Integrity> {
+    if is_in_version2(record, verdict) && is_untold(verdict.writer()) {
+        return Err(input(RECORD_UNSURE));
     }
-    copy_prior(said)
+    Ok(key_change_prior(verdict))
+}
+
+/* The same in a key change, which nothing holds up. */
+pub(crate) fn key_change_prior(verdict: &RecordVerdict) -> Integrity {
+    copy_prior(verdict.writer()).unwrap_or(Integrity::Resealed)
 }
 
 /*

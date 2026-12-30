@@ -164,6 +164,19 @@ class ReplacedFamilyTest {
     }
 
     /*
+     * A name signed in version 2, with nothing here to check it with: neither is chosen, and it is looked at again, as nothing in the
+     * folder changes once it can be told. Fails if it is left as what nothing could be done about is.
+     */
+    @Test
+    fun aNameNobodyCanCheckNowIsLookedAtAgain() {
+        server.node(deep).signature = base64urlEncode(byteArrayOf(2, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0) + ByteArray(64) { 9 })
+        server.batchedBy(family.member, deep, name = "Theirs.txt")
+        repeat(2) { assertEquals(emptyList<RestoredItem>(), look()) }
+        assertEquals(2 to 0, asked("page") to server.repairs.size)
+        assertFalse(shelf.isEmpty)
+    }
+
+    /*
      * An item replaced again after every change here is left as it is after three; times nobody answered, or that found another key
      * change running, are none of them. Fails if an outage uses them up, or if the phone goes on for good.
      */

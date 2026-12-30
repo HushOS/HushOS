@@ -1864,6 +1864,7 @@
             "signer": "kim",
             "expected": "verified",
             "byFamily": true,
+            "toSign": "unknown-signer",
             "copy": "resealed"
         },
         {

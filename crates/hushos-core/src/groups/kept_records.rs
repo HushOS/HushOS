@@ -19,6 +19,7 @@ use crate::groups::group_verdicts::RecordStatement;
 use crate::groups::rotation_records::ServedRekey;
 use crate::primitives::signature_batch::{BatchProof, RecordWriter};
 use crate::primitives::signatures::Integrity;
+use zeroize::Zeroizing;
 
 /* A re-keyed record of a row, with the key epoch it is under. */
 pub(crate) struct KeptRow<'a> {
@@ -41,7 +42,7 @@ pub(crate) fn is_kept_in_version2(rekey: &ServedRekey) -> bool {
 
 pub(crate) fn group_kept_integrity(
     row: KeptRow<'_>,
-    node_key: Option<Vec<u8>>,
+    node_key: Option<Zeroizing<Vec<u8>>>,
     Named { origin, rekeyer }: Named,
     halves: Option<&SignatureHalves>,
 ) -> GroupRekeyedVerdict {
@@ -119,7 +120,7 @@ fn held(
 
 fn joined(
     row: &KeptRow<'_>,
-    node_key: Option<Vec<u8>>,
+    node_key: Option<Zeroizing<Vec<u8>>>,
     people: &Named,
     proof: &dyn Fn(&[u8]) -> Option<BatchProof>,
 ) -> OriginVerdicts {
@@ -127,6 +128,8 @@ fn joined(
         return nothing(SignedVerdict::NewerApp);
     }
     let ServedRekey { origin, signature: rekey_signature } = row.rekey;
+    // Moved, not copied: whoever takes it wipes it.
+    let given = |key: Option<Zeroizing<Vec<u8>>>| key.map(|mut key| std::mem::take(&mut *key));
     let Some(signature) = origin.signature.clone() else { return nothing(UNCHECKED) };
     let signer_id = origin.signer_id.as_deref();
     let record = signed_record(row.statement, row.envelope);
@@ -150,7 +153,7 @@ fn joined(
                 origin_key_envelope: origin.key_envelope.clone(),
             },
             Asked::Proof(half.as_ref()),
-            node_key,
+            given(node_key),
             Some(MixedTrust {
                 rekeyer: people.rekeyer.known().map(|(signer, _)| signer.clone()),
                 origin: pairs_of(signer_id, &people.origin),
@@ -223,5 +226,10 @@ fn joined(
         signature: Some(by.signature),
     };
     let trust = KeptTrust { rekeyer: pairs_of(row.rekeyer_id, &people.rekeyer), origin: origin_trust };
-    held(kept_integrity(kept, node_key, Some(trust)), people, Some(version.into()), Some(by.version.into()))
+    held(
+        kept_integrity(kept, given(node_key), Some(trust)),
+        people,
+        Some(version.into()),
+        Some(by.version.into()),
+    )
 }

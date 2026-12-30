@@ -56,7 +56,7 @@ use crate::drive::drive::{
 use crate::drive::kept::{judge_kept_in, KeptFamily, KeptKeys, KeptWorkspaceKey};
 use crate::drive::look::{judge_look_in, KeptLook, LookPaths};
 use crate::drive::past::{VersionRead, VersionToRead};
-use crate::drive::record_verdicts::family_copy_prior;
+use crate::drive::record_verdicts::{asked_prior, family_copy_prior, key_change_prior};
 use crate::drive::signature_halves::SignatureHalves;
 use crate::drive::walk_looks::{LookStep, WalkLooks};
 use crate::groups::area_batch::{AheadKeys, Unwrapped};
@@ -2257,7 +2257,6 @@ impl AreaLedger {
     /// assert_eq!(refused.to_string(), NOT_THIS_FAMILYS);
     /// # Ok::<(), hushos_core::CoreError>(())
     /// ```
-    #[cfg_attr(feature = "uniffi", uniffi::method(default(halves = None)))]
     pub fn record_verdict(
         &self,
         group_id: String,
@@ -2348,7 +2347,6 @@ impl AreaLedger {
     /// one too. In a drive that is no family's, [`crate::version_read`].
     /// `restore_as` is as [`AreaLedger::copy_form`] has it: by the keys the
     /// server kept of somebody who is gone nothing is signed otherwise.
-    #[cfg_attr(feature = "uniffi", uniffi::method(default(halves = None)))]
     #[allow(clippy::too_many_arguments)]
     pub fn version_read(
         &self,
@@ -2433,7 +2431,6 @@ impl AreaLedger {
     /// assert_eq!(refused.to_string(), NOT_THIS_FAMILYS);
     /// # Ok::<(), hushos_core::CoreError>(())
     /// ```
-    #[cfg_attr(feature = "uniffi", uniffi::method(default(halves = None)))]
     pub fn copy_form(
         &self,
         group_id: String,
@@ -2443,26 +2440,50 @@ impl AreaLedger {
         cache: Option<Arc<SuccessionCache>>,
         halves: Option<Arc<SignatureHalves>>,
     ) -> CoreResult<Integrity> {
-        let (judge, node_key) = {
-            let state = self.lock();
-            state.check_reader(&reader)?;
-            let (workspace_id, node_id) = record_node(&record.statement);
-            let listed =
-                state.chains.get(&group_id).is_some_and(|chain| chain.area_keys.contains_key(workspace_id));
-            if !listed {
-                return Err(refused(NOT_THIS_FAMILYS));
-            }
-            state.check_family(&group_id, workspace_id)?;
-            let node_key =
-                record.key_epoch.and_then(|epoch| state.key_at_epoch(workspace_id, node_id, epoch));
-            (state.judge(&group_id, workspace_id, reader, writers, halves, cache).signing(), node_key)
-        };
+        let verdict = self.verdict_to_sign(&group_id, reader, writers, &record, cache, halves)?;
         // A re-keyed record without its epoch: its signature columns are the walker's, so nothing about its writer can
         // be judged.
         if record.rekey.is_some() && record.key_epoch.is_none() {
             return copy_prior(GroupVerdict::Unchecked);
         }
-        family_copy_prior(&record, &judge.record(&record, node_key.map(Zeroizing::new)))
+        family_copy_prior(&record, &verdict)
+    }
+
+    /// How something a person asks for in a family folder (a rename, a new
+    /// version's name) signs a record again: [`crate::record_prior`] there,
+    /// refused as that one is. It is judged here and never by a verdict made
+    /// for a screen, which may rest on the keys the server kept of somebody who
+    /// is gone. For the folder and the reader as [`AreaLedger::copy_form`].
+    pub fn record_prior(
+        &self,
+        group_id: String,
+        reader: RecordReader,
+        writers: Vec<GroupWriter>,
+        record: ServedRecord,
+        cache: Option<Arc<SuccessionCache>>,
+        halves: Option<Arc<SignatureHalves>>,
+    ) -> CoreResult<Integrity> {
+        let verdict = self.verdict_to_sign(&group_id, reader, writers, &record, cache, halves)?;
+        asked_prior(&record, &verdict)
+    }
+
+    /// The same of a name that goes back within a key change
+    /// ([`crate::WalkLooks::checked`]) or after one. Only the folder and the
+    /// reader are refused as there: one that can't be told, in either version,
+    /// is `Resealed`, as in [`crate::key_change_priors`]. Every other record a
+    /// family's key change locks again keeps its writer's signature whoever
+    /// they are, so nobody asks this of one ([`AreaLedger::rotate_node`]).
+    pub fn key_change_prior(
+        &self,
+        group_id: String,
+        reader: RecordReader,
+        writers: Vec<GroupWriter>,
+        record: ServedRecord,
+        cache: Option<Arc<SuccessionCache>>,
+        halves: Option<Arc<SignatureHalves>>,
+    ) -> CoreResult<Integrity> {
+        let verdict = self.verdict_to_sign(&group_id, reader, writers, &record, cache, halves)?;
+        Ok(key_change_prior(&verdict))
     }
 
     /// The server took the batch: each node's fresh key is its own, the key it replaced its previous one.
@@ -2673,6 +2694,37 @@ impl AreaLedger {
             settings_version,
         });
         Ok(())
+    }
+
+    /*
+     * What something in a family folder is signed by: the record judged as `Judge::signing` has it, never as a screen
+     * shows it. Only in a folder the family's committed chain lists.
+     */
+    fn verdict_to_sign(
+        &self,
+        group_id: &str,
+        reader: RecordReader,
+        writers: Vec<GroupWriter>,
+        record: &ServedRecord,
+        cache: Option<Arc<SuccessionCache>>,
+        halves: Option<Arc<SignatureHalves>>,
+    ) -> CoreResult<RecordVerdict> {
+        let (judge, node_key) = {
+            let state = self.lock();
+            state.check_reader(&reader)?;
+            let (workspace_id, node_id) = record_node(&record.statement);
+            let listed =
+                state.chains.get(group_id).is_some_and(|chain| chain.area_keys.contains_key(workspace_id));
+            if !listed {
+                return Err(refused(NOT_THIS_FAMILYS));
+            }
+            state.check_family(group_id, workspace_id)?;
+            let node_key =
+                record.key_epoch.and_then(|epoch| state.key_at_epoch(workspace_id, node_id, epoch));
+            let judge = state.judge(group_id, workspace_id, reader, writers, halves, cache);
+            (judge.signing(), node_key.map(Zeroizing::new))
+        };
+        Ok(judge.record(record, node_key))
     }
 
     /* One node of a walk with its records, its carried grants sealed again by `granter`: none is judged here. */
@@ -3744,6 +3796,8 @@ impl AreaLedger {
 pub(crate) mod tests {
     use super::*;
     use crate::drive::drive::{node_open, node_wrap, previous_root_key_wrap};
+    use crate::drive::record_signature::{record_signature_pack, RecordSignature, SignatureForm, WriterKind};
+    use crate::drive::record_verdicts::RECORD_UNSURE;
     use crate::groups::group_trust::{accept_rosters, GroupAnchor, RosterChain};
     use crate::groups::groups::tests::{
         area_key_at, group_seed_at, ml_dsa_keys, reader, Person, AREA, AREA_SEED, GROUP, OTHER_AREA_SEED,
@@ -4975,6 +5029,20 @@ pub(crate) mod tests {
         RecordVerdict::Signed { verdict: side(verdict, false) }
     }
 
+    /* A signature in version 2 by its form, whose other half isn't here. */
+    pub(super) fn without_its_half() -> Vec<u8> {
+        record_signature_pack(RecordSignature {
+            form: SignatureForm::Written,
+            writer: WriterKind::Account,
+            version: 2,
+            link_id: None,
+            origin_version: None,
+            held: false,
+            signature: vec![9; 64],
+        })
+        .unwrap()
+    }
+
     /* A plain record of version `n` as a listing serves it, signer and signature as given. */
     fn plain(f: &Family, n: u32, signer: Option<usize>, signed_by: Option<usize>) -> ServedRecord {
         let version = version_by(f, n, &key(1), signed_by);
@@ -5839,6 +5907,31 @@ pub(crate) mod tests {
             reading.record_verdict(GROUP.into(), f.reader(4), kept.clone(), replaced.clone(), None, None);
         assert_eq!(read, Ok(RecordVerdict::Signed { verdict: side(GroupVerdict::Verified, true) }));
         assert_eq!(form(&replaced, kept.clone()), Ok(Integrity::Resealed));
+        // A rename, and a name that goes back in a key change, judge it themselves: neither takes the screen's word.
+        type Act = fn(
+            &AreaLedger,
+            String,
+            RecordReader,
+            Vec<GroupWriter>,
+            ServedRecord,
+            Option<Arc<SuccessionCache>>,
+            Option<Arc<SignatureHalves>>,
+        ) -> CoreResult<Integrity>;
+        let act = |act: Act, record: &ServedRecord, writers: Vec<GroupWriter>| {
+            act(&reading, GROUP.into(), f.reader(4), writers, record.clone(), None, None)
+        };
+        let acts: [Act; 2] = [AreaLedger::record_prior, AreaLedger::key_change_prior];
+        for again in acts {
+            assert_eq!(act(again, &replaced, kept.clone()), Ok(Integrity::Resealed));
+            assert_eq!(act(again, &records[1], f.writers()), Ok(Integrity::Verified));
+            // One in version 1 that can't be told now holds up neither.
+            assert_eq!(act(again, &replaced, writers(false)), Ok(Integrity::Resealed));
+            assert_eq!(act(again, &no_epoch, f.writers()), Ok(Integrity::Resealed));
+        }
+        // In version 2 it stops what a person asks for, and never a key change.
+        let halved = ServedRecord { signature: Some(without_its_half()), ..replaced.clone() };
+        assert_eq!(message(act(AreaLedger::record_prior, &halved, f.writers())), RECORD_UNSURE);
+        assert_eq!(act(AreaLedger::key_change_prior, &halved, f.writers()), Ok(Integrity::Resealed));
         // Nor of what goes back of what a key change replaced.
         let ground = reading.replaced_ground(GROUP, AREA, f.reader(4), kept, None, None).unwrap();
         let ServedRecord { statement, envelope, signer, signature, .. } = &replaced;
@@ -5858,6 +5951,9 @@ pub(crate) mod tests {
         );
         reading.uncommit(GROUP.into(), false);
         assert_eq!(message(form(&records[1], f.writers())), NOT_THIS_FAMILYS);
+        for again in acts {
+            assert_eq!(message(act(again, &records[1], f.writers())), NOT_THIS_FAMILYS);
+        }
     }
 
     /* ---------------------------------------------------------------- */

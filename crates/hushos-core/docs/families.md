@@ -470,7 +470,9 @@ The model: every device verifies the roster chain from version 1, or continues f
     - A former member's or key conflict's record, and an unbound origin: `Resealed`.
     - Unchecked is refused, a re-keyed record without its epoch included, in both twins. So are `NewerApp` and `Untold`.
     - A record in version 1 goes as if no keys had been kept of somebody who is gone. `restore_as` of `version_read` does too.
-- A rename in a family folder goes by `record_prior`, which refuses a record in version 2 that can't be told now.
+- `AreaLedger::record_prior(...)` is the same for a rename. It refuses only a record in version 2 that can't be told now.
+- `AreaLedger::key_change_prior(...)` is for a name that goes back in a key change, or in the pass after one. It refuses no record, in either version: what can't be told is `Resealed`. Everything else a family's key change locks again is judged by nobody and keeps its writer's signature.
+- The three judge the record themselves. No call takes a verdict: one made for a screen may rest on the keys kept of somebody who is gone.
 - Personal keys come from `GroupWriter::personal`. The web's copy uses its Drive trust set instead.
 
 ## Device record, floor and guard (`device_record.rs`)

@@ -480,7 +480,9 @@ Design: docs/identity-pq-design.md.
 - The statement names its writer and the version of their keys. No other pair of keys is tried.
 - A row brings its Ed25519 half alone. The app asks for the others by `signature_half_ids`, which goes by the records and nothing else: never leave one out by who wrote it or what is known of them. One `SignatureHalves` belongs to one act and is dropped with it.
 - How many to ask for at once, and how long to wait, is `evidence_limits`. The waiting and the network are the app's.
-- What a person does with a record (a rename, a copy, an earlier version put back) goes by `record_prior`, and by `AreaLedger::copy_form` out of a family folder. Both refuse one that can't be told now. Opening and downloading never ask them.
+- What a person does with a record (a rename, a copy, an earlier version put back) goes by `record_prior`, in a family folder by `AreaLedger::record_prior` and, for a copy, `copy_form`. They refuse one in version 2 that can't be told now. Opening and downloading never ask them.
+- A key change goes by `key_change_priors`, in a family by `AreaLedger::key_change_prior` for a name that goes back. No record stops it.
+- Each of these takes the record and judges it. Never export one that takes a verdict: an app holds the ones made for its screens too.
 - What can't be told is `Unchecked` and accuses nobody: a half that isn't here, a key version this device hasn't heard of, a pair the server didn't bring. A half the server left out (`LeftOut`) is not a record without one.
 - Suite 4 isn't in `check_suite`: `version_open` and `chunk_decrypt` go on refusing it, so nobody opens one without `CheckedHashes`.
 - `chunk_hash` uses `sha2` 0.11, which finds the processor's SHA-256 by itself. Everything else stays on 0.10.

@@ -77,7 +77,7 @@ fun Vault.read(versions: List<VersionListView>, item: Opened): List<VersionRead>
     val ws = item.node.workspaceId
     if (isFamilyWorkspace(ws)) {
         val ground = familyJudge?.replacedGround(ws) ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
-        return versions.map { areaLedger.versionRead(ground.groupId, ground.reader, ground.writers, it.toRead(item.node), item.node.keyEpoch, null) }
+        return versions.map { areaLedger.versionRead(ground.groupId, ground.reader, ground.writers, it.toRead(item.node), item.node.keyEpoch, null, null) }
     }
     val key = nodes.key(item) ?: throw ApiError(500, "Node not opened")
     val closed = versions.any { it.pastKey != null }

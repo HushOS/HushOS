@@ -86,6 +86,7 @@ const cases = JSON.parse(
         signer: string | null;
         expected: string;
         byFamily: boolean;
+        toSign?: string;
     })[];
     keptCases: (Case & {
         record: string;
@@ -201,7 +202,10 @@ test.each(named(cases.cases))('a record, %s', async (_, at) => {
     const { integrity, via } = await verdict(statements, record.signer, signature, record.signed);
     expect([integrity, via !== null]).toEqual([at.expected, at.byFamily]);
     if (at.copy === undefined) return;
-    const copied = judgeWith(await verdictsOf(at, halves, true))(record);
+    const signs = await verdictsOf(at, halves, true);
+    const toSign = await signs(statements, record.signer, signature, record.signed);
+    if (at.toSign) expect(toSign.integrity).toBe(at.toSign);
+    const copied = judgeWith(signs)(record);
     if (at.copy === null) await expect(copied).rejects.toThrow('couldn’t check who wrote this');
     else expect(await copied).toBe(at.copy);
 });
