@@ -1113,6 +1113,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // Whatever lists a folder (a refresh, a family's listing, a sync's redraw, an answer that it is gone) settles the rows
             // it accounts for. By the maps themselves, never by comparing every folder's rows. Ends with the watch.
             launch { state.distinctUntilChanged { a, b -> a.folders === b.folders && a.listedSince === b.listedSince }.collect { settleLanded() } }
+            // A new file's row learns its node here, before the file can be drawn: each change of the queue starts the watch below over.
+            launch { com.hushos.app.data.BegunUploads.nodes.collect { (job, node) -> if (pendingUploads.began(job, node)) publishUploadRows() } }
             kotlinx.coroutines.flow.combine(work.getWorkInfosByTagFlow(com.hushos.app.data.TransferQueue.TAG), hiddenWork, failedChanged,
                 com.hushos.app.data.transfers.FailedTransfers.changes) { infos, hidden, _, _ -> infos to hidden }.collectLatest { (infos, hidden) ->
                 lastInfos = infos
