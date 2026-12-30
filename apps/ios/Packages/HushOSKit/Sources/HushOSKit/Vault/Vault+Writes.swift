@@ -987,8 +987,10 @@ extension Vault {
      * path, SaveRuns.swift), or an extracted file too large to hold, streamed as it is inflated
      * (EntryStream). The last two never touch the disk as plaintext.
      */
-    enum PlainSource {
+    enum PlainSource: Sendable {
         case file(URL)
+        /* A copy the caller made, which nobody else can open any more. */
+        case nameless(NamelessFile)
         case memory(Data, modified: Date)
         case stream(EntryStream, modified: Date)
 
@@ -997,6 +999,8 @@ extension Vault {
             case .file(let url):
                 let onDisk = try FileManager.default.attributesOfItem(atPath: url.path)
                 return ((onDisk[.size] as? NSNumber)?.uint64Value ?? 0, (onDisk[.modificationDate] as? Date) ?? Date())
+            case .nameless(let file):
+                return (file.size(), file.modified)
             case .memory(let data, let modified):
                 return (UInt64(data.count), modified)
             case .stream(let stream, let modified):
@@ -1011,6 +1015,7 @@ extension Vault {
      */
     final class PlainReader: @unchecked Sendable {
         private let handle: FileHandle?
+        private var nameless: NamelessFile?
         private let data: Data?
         private let stream: EntryStream?
         private var hash = SHA256()
@@ -1018,6 +1023,7 @@ extension Vault {
         init(_ source: PlainSource) throws {
             switch source {
             case .file(let url): handle = try FileHandle(forReadingFrom: url); data = nil; stream = nil
+            case .nameless(let file): handle = nil; data = nil; stream = nil; nameless = file
             case .memory(let bytes, _): handle = nil; data = bytes; stream = nil
             case .stream(let entry, _): handle = nil; data = nil; stream = entry
             }
@@ -1054,6 +1060,7 @@ extension Vault {
                 let end = Int(min(offset + length, UInt64(data.count)))
                 return data.subdata(in: data.startIndex + start ..< data.startIndex + end)
             }
+            if let nameless { return try nameless.readAt(offset: offset, length: length) }
             guard let handle else { return Data() }
             try handle.seek(toOffset: offset)
             // In its own pool: FileHandle hands back autoreleased data, which would otherwise pile up until the async
@@ -1282,13 +1289,13 @@ extension Vault {
     }
 
     /*
-     * Seals the file at `url` into `directory`, a `part-N` each, and answers the address of every one. `fingerprint`: the hash of
+     * Seals the file `source` is into `directory`, a `part-N` each, and answers the address of every one. `fingerprint`: the hash of
      * the bytes its record speaks of; others are SourceChanged. Outside the write's turn, for it is long.
      */
-    func sealParts(of url: URL, fingerprint: String?, as content: Content, chunks: (count: UInt64, bytes: UInt64), thumbnail: Data?, into directory: URL,
+    func sealParts(of source: PlainSource, fingerprint: String?, as content: Content, chunks: (count: UInt64, bytes: UInt64), thumbnail: Data?, into directory: URL,
                    uploadId: String, urls begun: [Int: String], asking: @Sendable () throws -> Void) async throws -> [Int: String] {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let handle = try PlainReader(.file(url))
+        let handle = try PlainReader(source)
         defer { handle.close() }
         var urls = begun
         try await outsideWriteTurn {
@@ -1849,7 +1856,7 @@ extension Vault {
             // Sealed to disk under the upload's own content key, with the parts' addresses.
             // It has all it needs by now, so the app locking meanwhile doesn't stop it.
             let urls = try await SessionCalls.$outlasts.withValue(true) {
-                try await sealParts(of: fileURL, fingerprint: photo.fingerprint, as: begun.content, chunks: (begun.chunkCount, begun.chunkBytes),
+                try await sealParts(of: .file(fileURL), fingerprint: photo.fingerprint, as: begun.content, chunks: (begun.chunkCount, begun.chunkBytes),
                                     thumbnail: thumbnail, into: directory, uploadId: begun.uploadId, urls: begun.urls.mapValues(\.url), asking: {})
             }
             return SealedUpload(

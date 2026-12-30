@@ -561,6 +561,35 @@ class BackupRunTest {
         assertEquals(setOf("1"), ran.standing(BackupStands.COMPARES))
     }
 
+    /* Photos whose begin got no answer are let go of at the server by the next run, and go up under new ids. */
+    @Test
+    fun photosBegunUnheardHoldNoRoom() {
+        for (day in 1..3) gallery.take("$day", "photo $day", day)
+        server.dropReply = { _, path -> path.endsWith("begin-batch") }
+        assertEquals(setOf("1", "2", "3"), run().standing(BackupStands.WAITS))
+        val held = server.uploadsHeld
+        assertEquals(3, held.size)
+        server.dropReply = null
+        assertEquals(setOf("1", "2", "3"), run().standing(BackupStands.IN_HUSHOS))
+        assertEquals(emptySet<String>(), server.uploadsHeld)
+        assertTrue("$puts", puts.none { put -> held.any { it in put } })
+        assertTrue(!PhotoList.anyWaiting(app))
+    }
+
+    /* The copy a photo is sent from has no name on the disk once its small picture is made. */
+    @Test
+    fun aCopyHasNoNameOnceItWasLookedAt() {
+        for (day in 1..3) gallery.take("$day", "photo $day", day)
+        val left = CopyOnWriteArrayList<String>()
+        fun look() { left += app.cacheDir.listFiles().orEmpty().filter { it.name.startsWith("copy-") }.flatMap { it.list().orEmpty().toList() } }
+        var begun = 0
+        val inner = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body -> if (path.last() == "begin-batch") { begun++; look() }; inner(method, path, query, body) }
+        onStore = { look(); null }
+        assertEquals(setOf("1", "2", "3"), run().standing(BackupStands.IN_HUSHOS))
+        assertEquals(1 to emptyList<String>(), begun to left.toList())
+    }
+
     /*
      * The bytes couldn't be hashed as the photos were begun, and the server keeps one for later. Fails if the phone doesn't know
      * that photo in what waits, and sends it a second time beside itself.
@@ -1228,8 +1257,6 @@ class BackupRunTest {
             phone.mobileData = false
             vault = launched()
             assertEquals(how, setOf(how), take()!!.standing(BackupStands.IN_HUSHOS))
-            // One that nobody heard of holds its room until the server lets go of it by itself.
-            if (how == "begun, signed out") server.uploadsHeld.forEach { vault.api.abortUpload(it, server.workspace) }
             assertEquals(how, emptySet<String>(), server.uploadsHeld)
             gallery.photos.clear()
             server.forgetBytes()
@@ -2049,21 +2076,5 @@ class BackupRunTest {
         val ran = run(newer = { if (came || asked.size < 2) false else { gallery.take("new", "just taken", 300); came = true; true } })
         assertEquals(listOf(200, 200), asked.take(2))
         assertEquals(setOf("1", "new"), ran.standing(BackupStands.IN_HUSHOS))
-    }
-
-    /* The copy is changed after it was compared and before it is begun. Fails if those bytes go up, and the photo counts as backed up. */
-    @Test
-    fun aCopyThatChangedIsNotSent() {
-        gallery.take("1", "a photo", 1)
-        val inner = server.extraRoutes!!
-        server.extraRoutes = { method, path, query, body ->
-            if (path.takeLast(2) == listOf("documents", "backup"))
-                app.cacheDir.listFiles().orEmpty().filter { it.name.startsWith("copy-") }.forEach { copies -> copies.listFiles().orEmpty().forEach { it.writeText("b photo") } }
-            inner(method, path, query, body)
-        }
-        assertEquals(setOf("1"), run().standing(BackupStands.WAITS))
-        assertEquals(0, server.begins.size)
-        server.extraRoutes = inner
-        assertEquals(setOf("1"), run().standing(BackupStands.IN_HUSHOS))
     }
 }

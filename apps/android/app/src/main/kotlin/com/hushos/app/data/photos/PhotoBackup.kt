@@ -39,6 +39,7 @@ import com.hushos.app.data.vault.BackupSaved
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.dropBackup
+import com.hushos.app.data.vault.dropUnheard
 import com.hushos.app.data.vault.familyOf
 import com.hushos.app.data.vault.leftBackups
 import com.hushos.core.BackupNow
@@ -381,8 +382,9 @@ object PhotoBackup {
                 val list = PhotoList(vault.context, vault.mirror, vault.api.session.userId)
                 list.onlyFrom(emptySet())
                 vault.dropLeft(checkStop)
+                val heard = vault.dropUnheard(checkStop)
                 // The record still names this phone where it couldn't be reached as backup was turned off.
-                if (!list.owes() || leaveRecord(vault, list, off)) Outcome.DONE else Outcome.RETRY
+                if ((!list.owes() || leaveRecord(vault, list, off)) && heard) Outcome.DONE else Outcome.RETRY
             } ?: Outcome.RETRY
         } catch (error: Exception) {
             error.rethrowIfCancelled()

@@ -6,6 +6,8 @@ import com.hushos.app.data.PastShelf
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.freshMirror
+import com.hushos.app.data.photos.Copy
+import com.hushos.app.data.photos.PhotoList
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.Resumable
 import com.hushos.core.BackupPlace
@@ -112,6 +114,41 @@ class BackupUploadsTest {
     fun oneBatchAtATime() {
         assertEquals(50, vault.beginBackup(place, emptyList(), (1..51).map { photo("photo $it") }) {}.size)
         assertEquals(1, posts("begin-batch"))
+    }
+
+    /*
+     * What the server began of a request without an answer is let go of by asking again, but for what is on the phone's
+     * list; nothing else is begun by that. The request is written down first, or it isn't made.
+     */
+    @Test
+    fun whatWasBegunUnheardIsLetGoOf() {
+        val full = CopyOnWriteArrayList<String>()
+        server.refusesInBatch = { id -> if (full.isEmpty() || id in full) "over-quota".also { full += id } else null }
+        server.dropReply = { _, path -> path.endsWith("begin-batch") }
+        assertEquals(List(3) { BackupBegun.Stopped(BackupStop.LATER) }, begin(photo("full"), photo("one"), photo("two")))
+        assertEquals(3, posts("begin-batch"))
+        val list = PhotoList(app, vault.mirror, server.userId)
+        val note = list.asks().single()
+        val (one, two) = server.uploadsHeld.toList()
+        list.wait(BackupSent(one, note.space, note.folder, Copy("node", "version"), listOf("etag"), null, "sealed"))
+        // Nobody answers: it stays on the list.
+        assertEquals(false, vault.dropUnheard {})
+        assertEquals(note.id, list.asks().single().id)
+        server.dropReply = null
+        server.refusesInBatch = { null }
+        assertTrue(vault.dropUnheard {})
+        assertEquals("$two goes", setOf(one), server.uploadsHeld)
+        assertEquals("the third is begun", 2, server.begins.size)
+        assertEquals(emptyList<String>(), list.asks().map { it.id })
+        val asked = posts("begin-batch")
+        // As old as the server keeps any: there is nothing left to ask about.
+        list.ask(UnheardBegin("old", note.space, note.folder, note.files, note.at - UnheardBegin.KEPT_MS))
+        assertTrue(vault.dropUnheard {})
+        assertEquals(emptyList<String>() to asked, list.asks().map { it.id } to posts("begin-batch"))
+
+        vault.mirror.photoRows { it.execSQL("DROP TABLE photos_state") }
+        assertEquals(listOf(BackupBegun.Stopped(BackupStop.LATER)), vault.beginBackup(place, emptyList(), listOf(photo("three")), choice = 0) {})
+        assertEquals("asked for room unnoted", asked, posts("begin-batch"))
     }
 
     /* Fails if photos go the old way to a server that can't hold them to who may open the folder. */
@@ -463,6 +500,14 @@ class BackupUploadsTest {
             }
         }
         assertEquals(listOf(BackupBegun.Stopped(BackupStop.AGAIN)), begin(photo("one")))
+    }
+
+    /* The bytes are others than those that were compared. Fails if they go up, or if room is asked for them. */
+    @Test
+    fun onlyTheBytesThatWereComparedGoUp() {
+        val file = photo("others").let { BackupFile(it.plain, it.name, it.mime, fingerprint = base64urlEncode(ByteArray(32))) }
+        assertEquals(listOf(BackupBegun.Stopped(BackupStop.AGAIN)), begin(file))
+        assertEquals(0, server.begins.size)
     }
 
     /* The photo is edited as it goes up. Fails if what the record says isn't what is sent, or if room is held for it. */

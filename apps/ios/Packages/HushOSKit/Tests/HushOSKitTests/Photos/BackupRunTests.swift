@@ -131,6 +131,8 @@ extension OnFakeDrive {
         var loses = false
         /* The first sent is 1. */
         var losesOnly: Set<Int> = []
+        /* The parts that are at the store all the same of one it loses, by their numbers. */
+        var keeps: Set<Int> = []
         /* Those it can't send now. */
         var stuck: Set<String> = []
         private(set) var sessions: Set<String> = []
@@ -147,7 +149,7 @@ extension OnFakeDrive {
             whileAsked()
             return root.appendingPathComponent(uploadId)
         }
-        func carry(_ uploadId: String, in space: String, urls: [Int: String], mobileData: Bool, for session: String, asking: () throws -> Void) async throws {
+        func carry(_ uploadId: String, in space: String, family: Bool, urls: [Int: String], mobileData: Bool, for session: String, asking: () throws -> Void) async throws {
             try whileWaited()
             try asking()
             try whileGiven()
@@ -200,7 +202,7 @@ extension OnFakeDrive {
                 }
                 lock.withLock {
                     sent += 1
-                    states[next.id] = loses || losesOnly.contains(sent) ? .lost : .sent(etags)
+                    states[next.id] = loses || losesOnly.contains(sent) ? .lost(Dictionary(uniqueKeysWithValues: zip(next.urls.keys.sorted(), etags)).filter { keeps.contains($0.key) }) : .sent(etags)
                 }
             }
         }
@@ -2612,18 +2614,14 @@ extension OnFakeDrive {
         #expect(try await here.there() == ["1"])
     }
 
-    /* The copy isn't what it was by the time it is sealed. Fails if what was begun for it holds room for days, or if the photo is given up. */
+    /* The photo turns out to be another once it was begun. Fails if what was begun for it holds room for days, or if the photo is given up. */
     @Test func aCopyThatChangedIsBegunAnew() async throws {
         let here = try await Here()
         defer { here.done() }
         here.gallery.take("1", "a photo", 1)
-        here.system.whileAsked = {
-            here.system.whileAsked = {}
-            let root = AppGroup.temporary
-            for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] {
-                let copy = root.appendingPathComponent("\(name)/1")
-                if (try? Data(contentsOf: copy)) == Data("a photo".utf8) { try? Data("b photo".utf8).write(to: copy) }
-            }
+        here.system.whileWaited = {
+            here.system.whileWaited = {}
+            throw SourceChanged()
         }
         #expect(try await here.run().standing(.inHushOS) == ["1"])
         #expect(here.server.begins.count == 2 && here.routes.held.isEmpty)
@@ -4488,6 +4486,90 @@ extension OnFakeDrive {
         #expect(try await here.landed("1.MOV", video))
     }
 
+    /*
+     * Of a wave the system loses, only the parts that aren't at the store are read, sealed and sent again, before what comes
+     * after them.
+     */
+    @Test(arguments: [true, false]) func ofALostWaveOnlyWhatIsMissingGoesAgain(opens: Bool) async throws {
+        let here = try await Here()
+        defer { here.done() }
+        let video = Self.film(8)
+        here.gallery.names["1"] = "1.MOV"
+        here.gallery.take("1", video, 1)
+        here.gallery.opens = { $0 == 1 || opens }
+        (here.system.losesOnly, here.system.keeps) = ([2], [4, 6])
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        #expect(here.system.puts.map { String($0.drop { $0 != "/" }) } == ["/1", "/2", "/3", "/4", "/5", "/6", "/5", "/7", "/8", "/9"])
+        #expect(here.server.begins.count == 1 && here.system.mostParts == 3)
+        #expect(try await here.landed("1.MOV", video))
+    }
+
+    /* A video Photos leaves out of one listing goes on where it was, and so does a yes to "Back up anyway". */
+    @Test func whatCantBeListedForAMomentKeepsWhatIsThere() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        let video = Self.film(9), asked = AskedPhoto(photo: PhotoRef(id: "2"), print: "its bytes"), at = PhotoTarget(space: here.place.space, folder: here.place.folder, open: false)
+        here.gallery.names["1"] = "1.MOV"
+        here.gallery.take("1", video, 1)
+        await #expect(throws: CancellationError.self) { try await here.run(rest: { throw CancellationError() }) }
+        try await here.system.goesOn()
+        let list = try await PhotoList.open(for: here.vault, key: here.key)
+        _ = try list.mayBeThere([asked], clear: [], at: at, of: "the phone")
+        let its = here.gallery.photos.removeValue(forKey: "1")
+        here.gallery.unnamed = ["1", "2"]
+        #expect(try await here.run().ends == .through)
+        #expect(try list.asked(at: at, of: ["the phone"]) == [asked])
+        (here.gallery.photos["1"], here.gallery.unnamed) = (its, [])
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        #expect(try list.asked(at: at, of: ["the phone"]).isEmpty, "gone from the phone")
+        #expect(here.server.begins.count == 1 && Set(here.system.puts).count == here.system.puts.count)
+        #expect(try await here.landed("1.MOV", video))
+    }
+
+    /*
+     * Photos whose begin got no answer are let go of at the server by the next run, and go up under new ids; `off`: the
+     * person turned backup off before it.
+     */
+    @Test(arguments: [false, true]) func photosBegunUnheardHoldNoRoom(off: Bool) async throws {
+        let here = try await Here()
+        defer { here.done() }
+        for day in 1 ... 3 { here.gallery.take("\(day)", "photo \(day)", day) }
+        #expect(try await here.desk.choose(BackupChoice(), at: here.place, answering: nil, fromToday: false) == .saved)
+        here.routes.loses = { $0 == "begin-batch" }
+        #expect(try await here.run().ends == .stopped(.later))
+        let held = Set(here.routes.held.keys)
+        #expect(held.count == 3)
+        here.routes.loses = { _ in false }
+        if off {
+            try await here.desk.turnOff {}
+            #expect(try await !here.desk.pass())
+        } else {
+            #expect(try await here.run().standing(.inHushOS).count == 3)
+            #expect(here.system.puts.allSatisfy { put in !held.contains(String(put.prefix { $0 != "/" })) })
+        }
+        #expect(here.routes.held.isEmpty)
+        let count = here.routes.count("begin-batch")
+        _ = try await here.desk.pass()
+        #expect(here.routes.count("begin-batch") == count, "nothing is left to ask about")
+    }
+
+    /* The copy a photo is sent from has no name on the disk once its small picture is made. */
+    @Test func aCopyHasNoNameOnceItWasLookedAt() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        for day in 1 ... 3 { here.gallery.take("\(day)", "photo \(day)", day) }
+        here.gallery.videos["3"] = try Self.video("3")
+        func named() -> [String] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: AppGroup.temporary.path)) ?? []).filter { $0.hasPrefix("copy-") }
+                .flatMap { (try? FileManager.default.contentsOfDirectory(atPath: AppGroup.temporary.appendingPathComponent($0).path)) ?? [] }
+        }
+        nonisolated(unsafe) var left: [String] = [], asked = 0
+        here.routes.instead = { _, _ in (asked, left) = (asked + 1, left + named()); return nil }
+        here.system.whileWaited = { left += named() }
+        #expect(try await here.run().standing(.inHushOS).count == 3)
+        #expect(asked > 0 && left.isEmpty)
+    }
+
     /* The disk won't say what the system has. Fails if a photo on its way is taken for lost, and given up at the server. */
     @Test func aCarrierThatCantSayLosesNothing() async throws {
         let here = try await Here()
@@ -4502,7 +4584,7 @@ extension OnFakeDrive {
         #expect(try await here.run().ends == .stopped(.later))
         #expect(try list.waiting().map(\.upload.id) == before && before.count == 1)
         here.system.silent = false
-        for id in before { here.system.says(id, .lost) }
+        for id in before { here.system.says(id, .lost([:])) }
         #expect(try await here.run().standing(.inHushOS) == ["1"])
     }
 

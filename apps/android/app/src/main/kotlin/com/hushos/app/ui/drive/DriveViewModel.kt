@@ -1044,6 +1044,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // Then what no push showed while the app was closed.
             runCatching { com.hushos.app.data.PushTokens.catchUp(context) }
         }
+        // Photo backup goes by its session: under this one nothing is asked of Android yet.
+        viewModelScope.launch(Dispatchers.IO) { runCatching { com.hushos.app.data.photos.PhotoBackup.goOn(context) } }
         loadSearches()
         resumeEditing()
         if (lockEnded) notify("App lock is off now. Turn it on again in Settings.")

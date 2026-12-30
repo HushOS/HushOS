@@ -17,6 +17,7 @@ import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.backupNames
 import com.hushos.app.data.vault.beginBackup
 import com.hushos.app.data.vault.dropBackup
+import com.hushos.app.data.vault.dropUnheard
 import com.hushos.app.data.vault.finishBackup
 import com.hushos.app.data.vault.LargeSent
 import com.hushos.app.data.vault.UploadOver
@@ -210,6 +211,7 @@ class BackupRun internal constructor(
         lookedTo = list.looked(target, library.source)
         may(Step.Takes(null))
         vault.leftBackups().forEach(::letGo)
+        if (!silent) silent = !vault.dropUnheard(check)
         agreed()
         // Those of an earlier run first: their bytes are there, and they hold room.
         finish()
@@ -477,6 +479,7 @@ class BackupRun internal constructor(
     private fun send(goes: List<PhotoFound.Goes>, its: Map<PhotoRef, PickedPhoto>): Int {
         // Swept with every copy left by a process that was stopped (DecryptedCopies).
         val directory = File(vault.context.cacheDir, "copy-backup-${UUID.randomUUID()}").apply { mkdirs() }
+        val copies = ArrayList<Plain.Nameless>()
         try {
             val files = ArrayList<Pair<PhotoFound.Goes, BackupFile>>()
             var taken = 0
@@ -496,7 +499,11 @@ class BackupRun internal constructor(
                 val name = named(one, photo)
                 copied(photo, File(directory, "$taken"))?.let { file ->
                     bytes += one.size
-                    files += one to BackupFile(Plain.OnDisk(file), name, photo.mime, vault.makeThumbnail(file, name, photo.mime), one.fingerprint, source = library.picking)
+                    // It has a name for as long as Android's own readers need one, and no longer.
+                    val small = vault.makeThumbnail(file, name, photo.mime)
+                    val copy = try { Plain.Nameless(file) } catch (_: IOException) { file.delete(); return@let }
+                    copies += copy
+                    files += one to BackupFile(copy, name, photo.mime, small, one.fingerprint, source = library.picking)
                 }
             }
             // Videos may be off since they were copied.
@@ -506,6 +513,7 @@ class BackupRun internal constructor(
             batch(files)
             return taken
         } finally {
+            copies.forEach { it.close() }
             directory.deleteRecursively()
         }
     }

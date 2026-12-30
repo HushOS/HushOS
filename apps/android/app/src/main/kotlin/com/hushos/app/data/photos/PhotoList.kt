@@ -8,6 +8,7 @@ import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.vault.BackupSent
+import com.hushos.app.data.vault.UnheardBegin
 import com.hushos.core.BackupPlace
 import com.hushos.core.PhotoLoss
 import com.hushos.core.PhotoOwed
@@ -242,6 +243,14 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         db.insertWithOnConflict("photos_waiting", null, ContentValues().apply { put("upload_id", photo.uploadId); put("record", photo.copy(left = left).record().toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
         Unit
     }
+    /* The requests that begin photos whose uploads nobody here knows, or may not know (`UnheardBegin`), oldest first. One that can't be read is over: the server lets go of those by itself. */
+    fun asks(): List<UnheardBegin> = mirror.photosRead { db ->
+        db.rawQuery("SELECT name, value FROM photos_state WHERE name LIKE '$ASKED %' ORDER BY rowid", null).use { rows -> generateSequence { if (rows.moveToNext()) rows.getString(0) to rows.getString(1) else null }.toList() }
+    }.mapNotNull { (name, record) ->
+        try { UnheardBegin.from(JSONObject(record)) } catch (_: JSONException) { null.also { settled(name.substringAfter(' ')) } }
+    }
+    fun ask(asked: UnheardBegin) = mirror.photoRows { say(it, "$ASKED ${asked.id}", asked.record().toString()) }
+    fun settled(id: String) = mirror.photoRows { put(it, "$ASKED $id", null) }
     /*
      * The photos that were on the phone as backup to a folder was turned on (docs/photos-design.md 3.2), where the person has to
      * say first whether those HushOS hasn't got are to go up: false. True: she said no, or wanted only what comes from then on.
@@ -487,8 +496,9 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         }
 
         /* Whether anything is on its way or still to be let go of, or the backup record has to hear that this phone is out. */
-        fun anyWaiting(context: Context): Boolean = Mirror.shared(context).photosRead { db -> db.rawQuery("SELECT 1 FROM photos_waiting UNION ALL SELECT 1 FROM photos_state WHERE name = '$OWES' LIMIT 1", null).use { it.moveToFirst() } }
+        fun anyWaiting(context: Context): Boolean = Mirror.shared(context).photosRead { db -> db.rawQuery("SELECT 1 FROM photos_waiting UNION ALL SELECT 1 FROM photos_state WHERE name = '$OWES' OR name LIKE '$ASKED %' LIMIT 1", null).use { it.moveToFirst() } }
         private const val OWES = "owes the record"
+        private const val ASKED = "asked"
         /* The place the last pass went to, or the last choice; and the one the person chose, until the record is known to say so. */
         private const val GOES_TO = "goes to"
         private const val NEXT = "goes to next"

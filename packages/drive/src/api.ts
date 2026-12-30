@@ -894,6 +894,8 @@ export type UploadRefusedView = {
         keptUntil?: string;
         conflicted?: boolean;
         currentVersionId?: string | null;
+        /* Of the upload, which takes no new keys now: one that is `completing` still may, and is kept. */
+        status?: string;
         freeBytes?: string;
         /* `unavailable`, and when to ask again: earlier versions are making room. */
         retryInSeconds?: number;

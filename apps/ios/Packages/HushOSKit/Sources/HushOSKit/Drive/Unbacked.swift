@@ -289,6 +289,8 @@ public enum TemporaryCopies {
      */
     static func dropCached(in temporary: URL = AppGroup.temporary) {
         for name in cachedFolders { try? FileManager.default.removeItem(at: temporary.appendingPathComponent(name, isDirectory: true)) }
+        let under = (try? FileManager.default.contentsOfDirectory(atPath: temporary.path)) ?? []
+        for name in under where name.hasPrefix("copy-") { try? FileManager.default.removeItem(at: temporary.appendingPathComponent(name, isDirectory: true)) }
     }
 
     public static func sweep(in temporary: URL = AppGroup.temporary, launched: Bool = false, now: Date = Date()) {

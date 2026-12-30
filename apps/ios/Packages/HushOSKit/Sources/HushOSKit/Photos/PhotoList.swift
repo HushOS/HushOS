@@ -66,7 +66,8 @@ struct WaitingBackup: Codable, Sendable {
  * What the phone keeps of a large video on its way (docs/photos-design.md 3.8). `parts`: the hash of each and the small picture,
  * sealed (`LargeBackup`). The photo as it was read, so that it isn't read whole again to go on with it (`PhotoFinder.remember`).
  * `source`: of its library (`PhotoLibrary.source`), since another one can't say that it is gone. `etags`: of the parts that are at
- * the server, from the first on. `wave`: how many after those were given to the system.
+ * the server, from the first on; `apart`: of those that are there behind a gap, by their numbers, for the system lost one before
+ * them. `wave`: how many of the others were given to the system (`next`).
  */
 struct LargeWaiting: Codable, Equatable, Sendable {
     let parts: Data
@@ -76,9 +77,26 @@ struct LargeWaiting: Codable, Equatable, Sendable {
     let blanked: Bool
     let source: String
     var etags: [String] = []
+    var apart: [Int: String]? = nil
     var wave = 0
 
     var photo: PhotoRef { PhotoRef(id: id) }
+    /* How many parts are at the server. */
+    var there: Int { etags.count + (apart?.count ?? 0) }
+    /* The numbers of the first `count` parts that aren't. */
+    func next(_ count: Int) -> [Int] {
+        var some: [Int] = [], part = etags.count + 1
+        while some.count < count {
+            if apart?[part] == nil { some.append(part) }
+            part += 1
+        }
+        return some
+    }
+    mutating func take(_ parts: [Int: String]) {
+        var all = (apart ?? [:]).merging(parts) { $1 }
+        while let next = all.removeValue(forKey: etags.count + 1) { etags.append(next) }
+        apart = all.isEmpty ? nil : all
+    }
 }
 
 /*
@@ -168,6 +186,20 @@ struct PhotoList {
     func waited(_ uploadId: String, alone place: PhotoTarget? = nil) throws { try mirror.photoWaited(uploadId, alone: place, gate: gate) }
     /* How many went so. */
     func alone(at place: PhotoTarget) throws -> Int { try mirror.photosAlone(at: place) }
+
+    /* The requests that begin photos whose uploads aren't all on this list, or may not be (`UnheardBegin`). One that can't be read is over: the server lets go of those by itself. */
+    func asks() throws -> [UnheardBegin] {
+        try mirror.photosAsks().compactMap { id, record in
+            if let one = try? JSONDecoder().decode(UnheardBegin.self, from: Data(record.utf8)) { return one }
+            try settled(id)
+            return nil
+        }
+    }
+    func ask(_ asked: UnheardBegin) throws { try mirror.putPhotosAsk(asked.id, String(decoding: JSONEncoder().encode(asked), as: UTF8.self), gate: gate) }
+    /* The answer named everything it began. Until that is on the list too (`answeredListed`), it may be needed all the same. */
+    func answered(_ id: String) throws { try mirror.photosAskAnswered(id, gate: gate) }
+    func answeredListed() throws { try mirror.photosAsksListed(gate: gate) }
+    func settled(_ id: String) throws { try mirror.photosAskOver(id, gate: gate) }
 
     func choice(of place: PhotoTarget) throws -> Int { try mirror.photosChoice(of: place) }
 
@@ -298,7 +330,7 @@ struct PhotoList {
     /* The large videos of these libraries on their way there, by the parts the server has. */
     func large(at place: PhotoTarget, of sources: [String]) throws -> BackupLarge? {
         let all = try waiting().filter { $0.left != true && $0.large.map { sources.contains($0.source) } == true && $0.upload.space.lowercased() == place.space && $0.upload.folder.lowercased() == place.folder }
-        return all.isEmpty ? nil : BackupLarge(videos: all.count, sent: all.reduce(0) { $0 + min(UInt64($1.large?.etags.count ?? 0) * PhotoParts.bytes, $1.size) }, size: all.reduce(0) { $0 + $1.size })
+        return all.isEmpty ? nil : BackupLarge(videos: all.count, sent: all.reduce(0) { $0 + min(UInt64($1.large?.there ?? 0) * PhotoParts.bytes, $1.size) }, size: all.reduce(0) { $0 + $1.size })
     }
     /* The Live Photos held back that nobody said yes to yet: by which of the two doubts there is. */
     func heldBack(at place: PhotoTarget, of sources: [String], unread: Bool) throws -> [PhotoRef: HeldBackup] {
@@ -326,6 +358,9 @@ final class KeptChoice: @unchecked Sendable {
     func choice(of place: PhotoTarget) throws -> Int { try lock.withLock { try list.choice(of: place) } }
     /* From now on, and not from the first pass: another device may move the folder before one can begin. */
     func choose(_ choice: BackupChoice, at place: PhotoTarget) throws { try lock.withLock { try list.choose(choice, at: place) } }
+    var notes: BackupNotes {
+        BackupNotes(asked: { [self] one in try lock.withLock { try list.ask(one) } }, answered: { [self] id in try lock.withLock { try list.answered(id) } })
+    }
     /* The record is written. Chosen again meanwhile, it owes nothing either. */
     func told() throws { try lock.withLock { try list.owes(false) } }
 }

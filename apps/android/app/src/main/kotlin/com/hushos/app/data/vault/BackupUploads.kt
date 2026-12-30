@@ -8,6 +8,7 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.UploadBegun
 import com.hushos.app.data.drive.UploadToFinish
+import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.drive.ScopedId
 import com.hushos.app.data.drive.attachUploads
 import com.hushos.app.data.drive.beginUploads
@@ -56,6 +57,7 @@ import com.hushos.core.waitingPhotoOpen
 import com.hushos.core.waitingPhotoSeal
 import java.io.IOException
 import java.time.Instant
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -131,6 +133,20 @@ internal sealed interface BackupEnd {
     data class Stopped(val refused: BackupRefused) : BackupEnd
 }
 
+/*
+ * A request that begins photos, as it goes out, for the case that no answer comes (`dropUnheard`). `files`: as they were asked for.
+ */
+internal class UnheardBegin(val id: String, val space: String, val folder: String, val files: List<JSONObject>, val at: Long) {
+    fun record(): JSONObject = JSONObject().put("id", id).put("space", space).put("folder", folder).put("files", JSONArray(files)).put("at", at)
+
+    companion object {
+        /* As long as the server keeps room for one that gets no bytes (packages/drive/src/server.ts, QUEUED_UPLOAD_TTL_HOURS). */
+        const val KEPT_MS = 60 * 60 * 60 * 1000L
+        fun from(record: JSONObject) = UnheardBegin(record.getString("id"), record.getString("space"), record.getString("folder"),
+            record.getJSONArray("files").let { all -> List(all.length(), all::getJSONObject) }, record.getLong("at"))
+    }
+}
+
 private class Sealing(val parentId: String, val nodeId: String, val versionId: String, val body: JSONObject, val content: Content, val layout: ContentLayout, val fingerprint: String?, val kept: String)
 
 /*
@@ -191,18 +207,33 @@ private fun Vault.beginSome(some: List<BackupFile>, parent: Opened, family: Bool
         // None can: that is no photo's doing.
         failure?.let { if (asked.isEmpty()) throw it }
         failure?.let { for (at in some.indices) if (sealed[at] == null && begun[at] == null) begun[at] = BackupBegun.Stopped(BackupStop.LATER) }
+        // On the list before it goes out, or it doesn't, for `dropUnheard` where no answer comes.
+        val list = waitingPhotos()
+        val note = UnheardBegin(UUID.randomUUID().toString(), ws, parent.id, asked.map { sealed[it]!!.body }, Reservations.now())
+        var noted = false
+        var unsure = false
         var tries = 0
         while (asked.isNotEmpty()) {
-            // Without an answer to the end, the server may hold room for them that nobody here knows of, until it expires there.
             val began = Reservations.now()
-            val answers = untilAnswered { asking(); api.beginUploads(ws, parent.id, digest, asked.map { sealed[it]!!.body }) }
+            val answers = untilAnswered { asking(); if (!noted) list.ask(note); noted = true; api.beginUploads(ws, parent.id, digest, asked.map { sealed[it]!!.body }) }
             tries++
             // The store failed for some. They go as they were sealed: under new ids the server might hold room for both.
             val again = asked.zip(answers).filter { (_, answer) -> tries < 3 && answer is UploadSaid.Refused && answer.code == "unavailable" }.map { it.first }
-            asked.zip(answers) { at, answer -> if (at !in again) begun[at] = began(answer, some[at], sealed[at]!!, ws, began, choice) }
+            asked.zip(answers) { at, answer ->
+                if (at !in again) begun[at] = began(answer, some[at], sealed[at]!!, ws, began, choice).also {
+                    // What the server holds of it isn't known, or is and isn't on record here.
+                    if (when (answer) {
+                            is UploadSaid.Refused -> answer.code == "unavailable"
+                            is UploadSaid.Begun -> answer.open && it !is BackupBegun.Ready
+                            is UploadSaid.Landed, UploadSaid.Unclear -> true
+                        }) unsure = true
+                }
+            }
             asked = again
             if (asked.isNotEmpty()) Resumable.pause(Resumable.delayMs(tries))
         }
+        // Each that was begun is on the record of uploads by now.
+        if (!unsure) try { list.settled(note.id) } catch (_: SQLiteException) {}
     } finally {
         // A family key made for one the server never took goes from the ledger again.
         if (family) some.indices.forEach { at -> sealed[at]?.let { if (begun[at] !is BackupBegun.Ready) areaLedger.forgetNodeKey(ws, it.nodeId) } }
@@ -227,6 +258,42 @@ private fun Vault.backupTarget(ws: String): Boolean {
     if (familyTarget(ws)) return true
     if (ws != this.workspaceId.lowercase()) throw FamilyFailure(FamilyWords.OPEN_AGAIN)
     return false
+}
+
+/*
+ * Lets go of what the server began of requests whose answers nobody has. The very same request goes out again, but for an
+ * audience the folder can't have: the server then names those it holds, and begins none of the others
+ * (packages/drive/src/server.ts, beginUploads). None of them is ever sent a byte: that takes the key it was sealed under, which
+ * was in memory alone. `check` throws to stop. False once nobody answered: then no other is asked about either.
+ */
+internal fun Vault.dropUnheard(check: () -> Unit): Boolean {
+    val list = waitingPhotos()
+    for (one in list.asks()) {
+        val over = dropAsked(one, (keptBackups() + largeBackups()).mapTo(HashSet()) { it.uploadId }, check) ?: return false
+        if (over) list.settled(one.id)
+    }
+    return true
+}
+
+/* Whether nothing of it is held any more, `known` being the uploads that are on the phone's list. Null: nobody answered. */
+private fun Vault.dropAsked(asked: UnheardBegin, known: Set<String>, check: () -> Unit): Boolean? {
+    if (asked.files.isEmpty() || Reservations.now() - asked.at >= UnheardBegin.KEPT_MS) return true
+    val nobody = uploadAudienceDigest(listOf(UUID.randomUUID().toString()))
+    val answers = try { untilAnswered { check(); api.beginUploads(asked.space, asked.folder, nobody, asked.files) } } catch (refused: BatchRefused) {
+        // Its folder is in the Trash, which it may come back from; and a server that takes no batches holds none.
+        return refused.why == BackupStop.SERVER
+    } catch (_: FamilyFailure) {
+        // Not open here just now, which says nothing of the others.
+        return false
+    } catch (_: Unreachable) { return null } catch (_: ApiError) { return null } catch (_: NotFound) { return null }
+    return answers.map { answer ->
+        when (answer) {
+            is UploadSaid.Begun -> !answer.open || answer.upload.uploadId in known || abortReserved(answer.upload.uploadId, asked.space)
+            is UploadSaid.Refused -> answer.code != "unavailable"
+            is UploadSaid.Landed -> true
+            UploadSaid.Unclear -> false
+        }
+    }.all { it }
 }
 
 /* None that is known: more than there could be. */

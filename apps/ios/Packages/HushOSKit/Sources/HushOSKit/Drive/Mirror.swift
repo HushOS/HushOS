@@ -299,6 +299,18 @@ final class Mirror: AccountDatabase {
                 && run("DELETE FROM photos_waiting WHERE upload_id = ?", bind: [uploadId])
         }
     }
+    /* The requests that begin photos (`PhotoList.asks`), oldest first. */
+    func photosAsks() throws -> [(id: String, record: String)] {
+        try photos("SELECT name, value FROM photos_state WHERE name LIKE 'asked %' OR name LIKE 'answered %' ORDER BY rowid", bind: []) { (String(text($0, 0).drop { $0 != " " }.dropFirst()), text($0, 1)) }
+    }
+    func putPhotosAsk(_ id: String, _ record: String, gate: FamilyCopyGate) throws { try keepingPhotos(gate) { says("asked \(id)", record) } }
+    func photosAskAnswered(_ id: String, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { run("UPDATE photos_state SET name = 'answered ' || ?1 WHERE name = 'asked ' || ?1", bind: [id]) }
+    }
+    func photosAsksListed(gate: FamilyCopyGate) throws { try keepingPhotos(gate) { exec("DELETE FROM photos_state WHERE name LIKE 'answered %'") } }
+    func photosAskOver(_ id: String, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { run("DELETE FROM photos_state WHERE name IN ('asked ' || ?1, 'answered ' || ?1)", bind: [id]) }
+    }
     /* How many of a place's went so. */
     func photosAlone(at place: PhotoTarget) throws -> Int { try photoState(Self.alone(place)).flatMap(Int.init) ?? 0 }
     private static func alone(_ place: PhotoTarget) -> String { "without video \(place.space) \(place.folder)" }

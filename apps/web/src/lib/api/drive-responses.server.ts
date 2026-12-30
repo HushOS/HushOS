@@ -1041,6 +1041,7 @@ const uploadRefused = t.Object({
             keptUntil: t.Optional(t.String()),
             conflicted: t.Optional(t.Boolean()),
             currentVersionId: t.Optional(t.Nullable(t.String())),
+            status: t.Optional(t.String()),
             freeBytes: t.Optional(t.String()),
             retryInSeconds: t.Optional(t.Integer()),
             identity: t.Optional(t.Literal('upgraded')),

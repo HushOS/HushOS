@@ -402,6 +402,13 @@ public struct BackupDesk: Sendable {
             }
             try list.waited(one.upload.id)
         }
+        for one in try list.asks() {
+            guard let over = await vault.dropAsked(one, but: []) else {
+                try turn.mayWork()
+                return true
+            }
+            if over { try list.settled(one.id) }
+        }
         // What `turnOff` couldn't tell the record.
         return try list.owes() ? try await !tellRecord() : false
     }

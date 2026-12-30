@@ -450,6 +450,32 @@ class PhotoBackupTest {
         assertEquals("nobody tells the server", 1, jobs().size)
     }
 
+    /* A start of the app asks Android for the hourly run of a backup that is on. */
+    @Test
+    @Config(application = com.hushos.app.HushOSApplication::class)
+    fun aStartOfTheAppHasItRunEveryHour() {
+        assertEquals(0, jobs().size)
+        (app as com.hushos.app.HushOSApplication).onCreate()
+        val until = System.currentTimeMillis() + 20_000
+        while (jobs().isEmpty() && System.currentTimeMillis() < until) Thread.sleep(20)
+        assertEquals(1, jobs().size)
+    }
+
+    /* With backup turned off, a photo whose begin got no answer is let go of at the server, once. */
+    @Test
+    fun whatWasBegunUnheardIsLetGoOfOnceTurnedOff() {
+        take("one", 1)
+        server.dropReply = { _, path -> path.endsWith("begin-batch") }
+        pass()
+        assertEquals(1, server.uploadsHeld.size)
+        server.dropReply = null
+        assertTrue(Shared.writePhotoBackup(app, server.userId, null))
+        assertTrue(PhotoList.anyWaiting(app))
+        pass()
+        assertEquals(emptySet<String>(), server.uploadsHeld)
+        assertFalse(PhotoList.anyWaiting(app))
+    }
+
     /*
      * A photo whose bytes are all there, but that couldn't be finished, and then its folder is taken off the list. Fails if it still
      * becomes a file, if the server keeps its room, or if one of a folder that is still picked is sent again.

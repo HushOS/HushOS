@@ -13,6 +13,11 @@ extension Vault {
     fileprivate func use(backupPause: @escaping @Sendable (Double) async throws -> Void) { self.backupPause = backupPause }
 }
 
+private extension BackupFile {
+    /* Where the photos of these tests lie. */
+    var url: URL { if case .file(let url) = source { url } else { preconditionFailure("not on the disk") } }
+}
+
 extension OnFakeDrive {
 @Suite struct BackupUploadsTests {
     private final class Here: @unchecked Sendable {
@@ -50,7 +55,7 @@ extension OnFakeDrive {
         func photo(_ text: String, _ name: String = "IMG_1.HEIC") throws -> BackupFile {
             let url = folder.appendingPathComponent(UUID().uuidString)
             try Data(text.utf8).write(to: url)
-            return BackupFile(url: url, name: name, mime: "image/heic")
+            return BackupFile(source: .file(url), name: name, mime: "image/heic")
         }
         /* As many batches as it takes. */
         func begin(_ photos: [BackupFile], _ audience: [String] = []) async throws -> [BackupBegun] {
@@ -120,7 +125,7 @@ extension OnFakeDrive {
         let handle = try FileHandle(forWritingTo: url)
         try handle.truncate(atOffset: size)
         try handle.close()
-        let file = BackupFile(url: url, name: "1.MOV", mime: "video/quicktime", fingerprint: base64urlEncode(bytes: Data(count: 32)), large: true)
+        let file = BackupFile(source: .file(url), name: "1.MOV", mime: "video/quicktime", fingerprint: base64urlEncode(bytes: Data(count: 32)), large: true)
         guard case .ready(let ready) = try await here.begin([file])[0] else { Issue.record("it isn't begun"); return }
         #expect(ready.upload.partCount == 66)
         let its = LargeWaiting(parts: try await here.vault.largeParts(of: ready, Data(count: 65 * 32)), id: "1", era: "", mark: nil, blanked: false, source: "", etags: Array(repeating: "etag", count: 65))
@@ -153,6 +158,38 @@ extension OnFakeDrive {
         #expect(try await here.vault.beginBackup(in: here.place, audience: [], (1 ... 51).map { try here.photo("photo \($0)") }, asking: {}).count == 50)
         #expect(here.routes.count("begin-batch") == 1)
         #expect(try await here.vault.beginBackup(in: here.place, audience: [], [], asking: {}).isEmpty)
+    }
+
+    /*
+     * What the server began of a request without an answer is let go of by asking again, but for what is on the list;
+     * nothing else is begun by that.
+     */
+    @Test func whatWasBegunUnheardIsLetGoOf() async throws {
+        let here = try await Here()
+        let asked = Mutex<[UnheardBegin]>([]), answered = Mutex<[String]>([])
+        let notes = BackupNotes(asked: { one in asked.withLock { $0.append(one) } }, answered: { id in answered.withLock { $0.append(id) } })
+        var full: String?
+        here.routes.refuses = { id in if full == nil { full = id }; return id == full ? "over-quota" : nil }
+        let photos = try ["full", "one", "two"].map { try here.photo($0) }
+        let begun = try await here.vault.beginBackup(in: here.place, audience: [], photos, notes: notes, asking: {})
+        guard case .ready(let one) = begun[1], case .ready = begun[2] else { Issue.record("\(begun)"); return }
+        let note = try #require(asked.withLock { $0 }.first)
+        #expect(asked.withLock { $0.count } == 1 && answered.withLock { $0 } == [note.id] && here.routes.held.count == 2)
+        here.routes.refuses = { _ in nil }
+        #expect(await here.vault.dropAsked(note, but: [one.upload.id]) == true)
+        #expect(Array(here.routes.held.keys) == [one.upload.id] && here.server.begins.count == 2)
+        // Nobody answers, and then it is too old for the server to hold anything.
+        here.routes.instead = { _, _ in (503, ["message": "Down."]) }
+        #expect(await here.vault.dropAsked(note, but: []) == nil)
+        let count = here.routes.asked.count
+        #expect(await here.vault.dropAsked(note, but: [], now: note.at.addingTimeInterval(61 * 3600)) == true)
+        #expect(here.routes.asked.count == count)
+
+        // It can't be noted: then the server isn't asked for room either.
+        here.routes.instead = { _, _ in nil }
+        let full2 = BackupNotes(asked: { _ in throw CocoaError(.fileWriteOutOfSpace) }, answered: { _ in })
+        #expect(try await here.vault.beginBackup(in: here.place, audience: [], [here.photo("three")], notes: full2, asking: {}).map(Self.why) == [.later])
+        #expect(here.routes.asked.count == count)
     }
 
     /*
@@ -490,7 +527,7 @@ extension OnFakeDrive {
         let here = try await Here()
         let url = here.folder.appendingPathComponent("video"), parts = here.folder.appendingPathComponent("parts")
         try Data(count: 64 << 20).write(to: url)
-        guard case .ready(let begun) = try await here.begin([BackupFile(url: url, name: "MOV_1.MOV", mime: "video/quicktime")])[0] else { Issue.record("not begun"); return }
+        guard case .ready(let begun) = try await here.begin([BackupFile(source: .file(url), name: "MOV_1.MOV", mime: "video/quicktime")])[0] else { Issue.record("not begun"); return }
         #expect(begun.upload.partCount >= 8)
         // Once the first part is there, with all the others still to come.
         let vault = here.vault, first = parts.appendingPathComponent("part-1").path
@@ -743,7 +780,7 @@ extension OnFakeDrive {
         func photo(_ text: String) throws -> BackupFile {
             let url = files.appendingPathComponent(UUID().uuidString)
             try Data(text.utf8).write(to: url)
-            return BackupFile(url: url, name: "IMG_1.HEIC", mime: "image/heic")
+            return BackupFile(source: .file(url), name: "IMG_1.HEIC", mime: "image/heic")
         }
         let place = BackupPlace(space: family.workspaceId, folder: family.rootId)
         _ = try await phone.vault.listChildren(of: family.rootId, in: family.workspaceId)

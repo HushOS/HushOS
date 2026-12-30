@@ -48,6 +48,9 @@ private final class Store: @unchecked Sendable {
     /* The server serves this version no more. */
     var outdated: Bool { get { old.value } set { old.value = newValue } }
     private let old = Kept(false)
+    /* HushOS is locked on this phone. */
+    var locked: Bool { get { shut.value } set { shut.value = newValue } }
+    private let shut = Kept(false)
 
     static let all = Mutexed()
     final class Mutexed: @unchecked Sendable {
@@ -81,7 +84,7 @@ private final class Store: @unchecked Sendable {
     func carrier(_ wake: PhotoCarrier.Wake = PhotoCarrier.Wake(), quiet: TimeInterval = 0) -> PhotoCarrier {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [Wire.self]
-        return PhotoCarrier(root: root, configuration: configuration, signedIn: { [unowned self] in who }, wake: wake, quiet: quiet, outdated: { [unowned self] in outdated }) { [unowned self] _, _, parts, _ in
+        return PhotoCarrier(root: root, configuration: configuration, signedIn: { [unowned self] in who }, wake: wake, quiet: quiet, outdated: { [unowned self] in outdated }, locked: { [unowned self] in locked }) { [unowned self] _, _, parts, _ in
             while slow { try await Task.sleep(for: .milliseconds(10)) }
             guard let fresh = try await renews(parts) else { throw URLError(.notConnectedToInternet) }
             return fresh
@@ -294,7 +297,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try await carrier.carry("a", in: "s", urls: store.urls(1 ... 40), mobileData: false, for: "me", asking: {})
         switch answer {
         case "fresh": try await until("sent") { if case .sent(let etags) = await carrier.carried()?["a"] { etags.count == 40 } else { false } }
-        case "gone": try await until("lost") { await carrier.carried()?["a"] == .lost }
+        case "gone": try await until("lost") { await carrier.carried()?["a"] == .lost([:]) }
         default:
             try await until("asked") { !questions.value.isEmpty && store.requests.count == 40 }
             try await Task.sleep(for: .milliseconds(200))
@@ -316,15 +319,15 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         if answer != "no answer" { #expect(questions.value.count == 1) }
     }
 
-    /* An address that never works. Fails if it is asked for anew without end. */
+    /* An address that is refused for good ends the upload, and what is there of it is said. */
     @Test func anAddressThatIsRefusedForGoodEnds() async throws {
         let store = Store(), carrier = store.carrier()
-        store.answers = { _ in 403 }
+        store.answers = { $0.lastPathComponent == "2" ? 200 : 403 }
         store.renews = { parts in Dictionary(uniqueKeysWithValues: parts.map { ($0, store.url($0)) }) }
-        try store.seal("a", 1 ... 1, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
-        try await until("lost") { await carrier.carried()?["a"] == .lost }
-        #expect(store.requests.count <= QueuePause.limit + 1)
+        try store.seal("a", 1 ... 2, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me", asking: {})
+        try await until("lost") { await carrier.carried()?["a"] == .lost([2: "etag 2"]) }
+        #expect(store.parts.count { $0 == "1" } <= QueuePause.limit + 2)
     }
 
     /*
@@ -461,6 +464,52 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try await until("answered") { asked.value == 1 }
         try await Task.sleep(for: .milliseconds(100))
         #expect(await carrier.carried()?["a"] == .sent(["etag 1"]))
+    }
+
+    /*
+     * With mobile data allowed, a part that is on its way goes on as it is, and one that waited for Wi-Fi goes at once.
+     */
+    @Test func mobileDataAllowedStopsNothingThatIsOnItsWay() async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { _ in nil }
+        carrier.underWay = { $0.originalRequest?.url?.lastPathComponent == "1" }
+        try store.seal("a", 1 ... 2, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me", asking: {})
+        try await until("on its way") { store.requests.count == 2 }
+        await carrier.use(mobileData: true)
+        try await until("given anew") { store.requests.count == 3 && store.stopped == 1 }
+        #expect(store.requests[2].url?.lastPathComponent == "2" && store.requests[2].allowsCellularAccess)
+        // The one that was stopped says so by then: nothing goes a third time for it.
+        #expect(await carrier.carried() == ["a": .going])
+        try await Task.sleep(for: .milliseconds(100))
+        store.release()
+        try await until("sent") { await carrier.carried()?["a"] == .sent(["etag 1", "etag 2"]) }
+        #expect(store.requests.count == 3)
+    }
+
+    /*
+     * Behind the app's lock a part into a family's folder waits for the unlock before it is sent again or asked an address
+     * for; one into the own drive goes on.
+     */
+    @Test(arguments: [500, 403], [true, false]) func aFamilysPartsAreNotSentAgainBehindTheLock(status: Int, family: Bool) async throws {
+        let store = Store(), carrier = store.carrier()
+        let questions = Kept(0)
+        store.answers = { $0.path.contains("new") ? 200 : status }
+        store.renews = { parts in
+            questions.change { $0 += 1 }
+            return Dictionary(uniqueKeysWithValues: parts.map { ($0, store.url($0, "new/")) })
+        }
+        store.locked = true
+        try store.seal("a", 1 ... 1, carrier)
+        try await carrier.carry("a", in: "s", family: family, urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
+        try await until("sent once") { store.requests.count >= 1 }
+        try await Task.sleep(for: .milliseconds(200))
+        let waits = await carrier.named().isEmpty && store.requests.count == 1 && questions.value == 0
+        #expect(waits == family)
+        store.locked = false
+        if status == 500 { store.answers = { _ in 200 } }
+        guard family else { return }
+        try await until("sent") { await carrier.carried()?["a"] == .sent(["etag 1"]) }
     }
 
     /* The person turns mobile data off as the next photo is being handed over. Fails if that one still goes over it. */
@@ -652,7 +701,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me", asking: {})
         #expect(await carrier.named().isEmpty || store.stopped == 1)
         try await until("stopped") { await carrier.named().isEmpty }
-        #expect(await carrier.carried() == ["a": .lost])
+        #expect(await carrier.carried() == ["a": .lost([:])])
     }
 
     /* Two uploads need new addresses, and one is let go of while the other is asked about. Fails if the server is asked for it all the same, which would hold its room there. */
@@ -790,7 +839,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store()
         try store.seal("a", 1 ... 1, store.carrier())
         let next = store.carrier()
-        #expect(await next.carried() == ["a": .lost])
+        #expect(await next.carried() == ["a": .lost([:])])
     }
 
     /* iOS woke the app. Fails if it is told that the app is through before what it had to say was dealt with. */

@@ -14,9 +14,11 @@ import HushOSCore
  * One photo to send. `fingerprint`: what the caller found its bytes to be. With others it isn't sent (`BackupStop.again`).
  * `half`: which one of a Live Photo it is; its sealed value says so. `large`: it is sent by `sealLarge`, which compares every part,
  * so it isn't read whole as it is begun. `modified`: what it is dated, where its file lies in the phone's library.
+ *
+ * `source`: of a copy only that is `nameless`.
  */
 struct BackupFile: Sendable {
-    let url: URL
+    let source: Vault.PlainSource
     let name: String
     let mime: String?
     var thumbnail: Data? = nil
@@ -61,6 +63,40 @@ enum BackupBegun: Sendable {
     case stopped(BackupStop)
 }
 
+/*
+ * A request that begins photos, as it goes out, for the case that no answer comes (`Vault.dropAsked`). `files`: as they were
+ * asked for, as JSON.
+ */
+struct UnheardBegin: Codable, Sendable {
+    let id: String
+    let space: String
+    let folder: String
+    let files: Data
+    let at: Date
+
+    /* As long as the server keeps room for one that gets no bytes (packages/drive/src/server.ts, QUEUED_UPLOAD_TTL_HOURS). */
+    static let kept: TimeInterval = 60 * 3600
+
+    fileprivate init(_ files: [[String: Any]], in folder: String, of space: String) throws {
+        (id, self.space, self.folder, at) = (UUID().uuidString, space, folder, Date())
+        self.files = try JSONSerialization.data(withJSONObject: files)
+    }
+    fileprivate var each: [(file: [String: Any], asked: UploadAsked)]? {
+        guard let all = try? JSONSerialization.jsonObject(with: files) as? [[String: Any]] else { return nil }
+        let each = all.compactMap { file -> (file: [String: Any], asked: UploadAsked)? in
+            guard let version = file["versionId"] as? String, let node = (file["node"] as? [String: Any])?["id"] as? String, let chunks = file["chunkCount"] as? Int else { return nil }
+            return (file, UploadAsked(versionId: version, nodeId: node, chunkCount: UInt64(chunks)))
+        }
+        return each.count == all.count ? each : nil
+    }
+}
+
+/* Where such a request is noted (`PhotoList.asks`): `asked` before it goes out, or it doesn't, and `answered` once every one of its files was. */
+struct BackupNotes: Sendable {
+    let asked: @Sendable (UnheardBegin) throws -> Void
+    let answered: @Sendable (String) throws -> Void
+}
+
 /* One whose parts are all at the server, and how the store called each, in order. */
 struct BackupSent: Codable, Sendable, Equatable {
     var upload: BackupUpload
@@ -92,21 +128,22 @@ extension Vault {
      * begins is in the caller's hands before anything more is asked for. `audience`: who may open the folder as the person agreed
      * to it (`BackupDecision.go`). What is `ready` goes on the caller's list before its bytes are sealed: nothing else knows of it.
      * So where some were begun they are answered whatever stopped the others, also a cancelled task or a lock, and it is the
-     * caller's next step that is stopped. `asking`: the word on them (`BackupMay`), right before each request.
+     * caller's next step that is stopped. `asking`: the word on them (`BackupMay`), right before each request. `notes`: the request
+     * is on it before it goes out, or it doesn't.
      */
-    func beginBackup(in place: BackupPlace, audience: [String], _ files: [BackupFile], asking: @Sendable () throws -> Void) async throws -> [BackupBegun] {
+    func beginBackup(in place: BackupPlace, audience: [String], _ files: [BackupFile], notes: BackupNotes, asking: @Sendable () throws -> Void) async throws -> [BackupBegun] {
         let some = Array(files.prefix(Int(backupBatch(parts: files.map { _ in 1 }))))
         if some.isEmpty { return [] }
         // Read whole for their hashes, before the write's turn is taken. Not one that can't go up: that is hours of reading.
         var read: [PhotoSaid?] = []
         for file in some {
             try BackupTurn.current?.mayWork()
-            read.append(Self.goesUp(file) ? try await photoRead(of: .file(file.url), name: file.name, mime: file.mime, hash: file.large ? file.fingerprint : nil) : nil)
+            read.append(Self.goesUp(file) ? try await photoRead(of: file.source, name: file.name, mime: file.mime, hash: file.large ? file.fingerprint : nil) : nil)
         }
         var begun: [BackupBegun?] = read.map { $0 == nil ? .stopped(.tooLarge) : nil }
         if !begun.contains(where: { $0 == nil }) { return begun.compactMap(\.self) }
         do {
-            try await writing { try await beginSome(some, read, in: place, digest: uploadAudienceDigest(audience: audience), asking, &begun) }
+            try await writing { try await beginSome(some, read, in: place, digest: uploadAudienceDigest(audience: audience), notes, asking, &begun) }
         } catch {
             let some = begun.contains { if case .ready? = $0 { true } else { false } }
             if !some, let stop = error as? NotAgreed { throw stop.why }
@@ -118,12 +155,12 @@ extension Vault {
 
     private static func goesUp(_ file: BackupFile) -> Bool {
         // One that can't be looked at says why as it is sealed.
-        guard let size = try? PlainSource.file(file.url).facts().size else { return true }
+        guard let size = try? file.source.facts().size else { return true }
         return (try? contentLayout(suite: contentSuite(), plaintextSize: size, thumbnailBytes: UInt32(file.thumbnail?.count ?? 0))).map { backupTakes(parts: $0.chunkCount) } ?? false
     }
 
     /* Each answer goes into `begun` as it comes, so none that holds room is lost to what fails after it. */
-    private func beginSome(_ files: [BackupFile], _ read: [PhotoSaid?], in place: BackupPlace, digest: String, _ asking: @Sendable () throws -> Void, _ begun: inout [BackupBegun?]) async throws {
+    private func beginSome(_ files: [BackupFile], _ read: [PhotoSaid?], in place: BackupPlace, digest: String, _ notes: BackupNotes, _ asking: @Sendable () throws -> Void, _ begun: inout [BackupBegun?]) async throws {
         let space = place.space.lowercased()
         let family = try await backupTarget(space)
         guard let parent = opened[NodeRef(workspaceId: space, nodeId: place.folder)] else {
@@ -152,15 +189,18 @@ extension Vault {
         // None can: that is no photo's doing.
         if let failure, asked.isEmpty { throw failure }
         if failure != nil { for at in files.indices where sealed[at] == nil && begun[at] == nil { begun[at] = .stopped(.later) } }
-        var tries = 0
+        // For `dropAsked`, where no answer comes.
+        let note = try UnheardBegin(asked.compactMap { sealed[$0]?.input }, in: parent.id, of: space)
+        var tries = 0, noted = false, unsure = false
         while !asked.isEmpty {
             let now = asked.compactMap { sealed[$0] }
             let request = try api.beginBatchRequest(workspaceId: space, folderId: parent.id, audience: digest, files: now.map(\.input))
             let these = now.map { UploadAsked(versionId: $0.versionId, nodeId: $0.nodeId, chunkCount: $0.chunks.count) }
-            // Without an answer to the end, the server may hold room for them that nobody here knows of, until it expires there.
             let answers = try await untilAnswered {
                 try await sendingIntoFamily(space)
                 do { try asking() } catch { throw NotAgreed(why: error) }
+                if !noted { try notes.asked(note) }
+                noted = true
                 return try await api.beginUploads(request, these)
             }
             tries += 1
@@ -169,8 +209,8 @@ extension Vault {
                 switch answer {
                 // The store failed for it. It goes as it was sealed: under new ids the server might hold room for both.
                 case .refused("unavailable", _, _) where tries < 3: again.append(at)
-                case .refused(let code, _, _): begun[at] = .stopped(backupNotBegun(code: code))
-                case .landed, .unclear: begun[at] = .stopped(.later)
+                case .refused(let code, _, _): (begun[at], unsure) = (.stopped(backupNotBegun(code: code)), unsure || code == "unavailable")
+                case .landed, .unclear: (begun[at], unsure) = (.stopped(.later), true)
                 case .begun(_, _, _, open: false): begun[at] = .stopped(.again)
                 case .begun(let id, let urls, let expiresAt, open: true):
                     taken.insert(one.nodeId)
@@ -182,6 +222,40 @@ extension Vault {
             asked = again
             if !asked.isEmpty { try await backupPause(Resumable.delay(attempt: tries)) }
         }
+        if !unsure { try? notes.answered(note.id) }
+    }
+
+    /*
+     * Lets go of what the server began of a request whose answer nobody has, `known` being the uploads the caller has on its list.
+     * The very same request goes out again, but for an audience the folder can't have: the server then names those it holds, and
+     * begins none of the others (packages/drive/src/server.ts, beginUploads). None of them is ever sent a byte: that takes the key
+     * it was sealed under, which was in memory alone. True: nothing of it is held any more. False: some may be. Nil: nobody
+     * answered, or nobody may ask now.
+     */
+    func dropAsked(_ asked: UnheardBegin, but known: Set<String>, now: Date = Date()) async -> Bool? {
+        guard now.timeIntervalSince(asked.at) < UnheardBegin.kept, let each = asked.each, !each.isEmpty else { return true }
+        let answers: [UploadSaid]
+        do {
+            let nobody = uploadAudienceDigest(audience: [UUID().uuidString.lowercased()])
+            let request = try api.beginBatchRequest(workspaceId: asked.space, folderId: asked.folder, audience: nobody, files: each.map(\.file))
+            answers = try await untilAnswered {
+                try BackupTurn.current?.mayWork()
+                return try await api.beginUploads(request, each.map(\.asked))
+            }
+        } catch let refused as BatchRefused {
+            // Its folder is in the Trash, which it may come back from; and a server that takes no batches holds none.
+            return refused.why == .server
+        } catch { return nil }
+        var over = true
+        for answer in answers {
+            switch answer {
+            case .begun(let id, _, _, open: true):
+                if !known.contains(id), await api.abortUploadFate(uploadId: id, workspaceId: asked.space).unsettled { over = false }
+            case .unclear, .refused("unavailable", _, _): over = false
+            case .begun, .landed, .refused: break
+            }
+        }
+        return over
     }
 
     /*
@@ -199,7 +273,7 @@ extension Vault {
         if let its = file.fingerprint, let read = photo.fingerprint, its != read { throw SourceChanged() }
         let space = parent.node.workspaceId
         let (node, version, object) = (try mint(.node, in: space), try mint(.version, in: space), try mint(.object, in: space))
-        let facts = try PlainSource.file(file.url).facts()
+        let facts = try file.source.facts()
         let thumbnailBytes = UInt32(file.thumbnail?.count ?? 0)
         let content = Content(workspaceId: space, objectId: object.id, suite: contentSuite(), key: try randomBytes(length: 32), nonce: try randomBytes(length: 16),
                               plaintextSize: facts.size, thumbnailBytes: thumbnailBytes)
@@ -249,7 +323,7 @@ extension Vault {
     func sealBackup(_ photo: BackupBegun.Ready, into directory: URL, asking: @Sendable () throws -> Void) async throws -> BackupUpload {
         try standing()
         var upload = photo.upload
-        upload.urls = try await sealParts(of: photo.file.url, fingerprint: photo.fingerprint, as: photo.content, chunks: photo.chunks, thumbnail: photo.file.thumbnail,
+        upload.urls = try await sealParts(of: photo.file.source, fingerprint: photo.fingerprint, as: photo.content, chunks: photo.chunks, thumbnail: photo.file.thumbnail,
                                           into: directory, uploadId: upload.id, urls: upload.urls, asking: asking)
         // A long video takes its time, and the server isn't asked for a thing: the session may have ended meanwhile.
         try standing()
@@ -272,20 +346,21 @@ extension Vault {
     }
 
     /*
-     * Seals the `count` parts of a large video after the first `sent` into `directory`, a `part-N` each, and answers their addresses.
+     * Seals the next `count` parts of a large video that aren't at the server (`LargeWaiting.next`) into `directory`, a `part-N` each, and answers their addresses.
      * None but the very bytes it was found to have: others are SourceChanged, and nothing of them is sealed. `read`: hands over
      * those of them that aren't behind its last byte. The server is asked first: that gives the upload more time. Only its own word
      * that it has it no longer is UploadOver. `asking`: the word on it (`BackupMay`), before each part is sealed.
      */
     func sealLarge(_ upload: BackupUpload, _ its: LargeWaiting, _ count: Int, of size: UInt64, into directory: URL, asking: @escaping @Sendable () throws -> Void,
-                   read: (Range<Int>, @escaping @Sendable (Int, Data) throws -> Void) async throws -> Void) async throws -> [Int: String] {
+                   read: ([Int], @escaping @Sendable (Int, Data) throws -> Void) async throws -> Void) async throws -> [Int: String] {
         try standing()
         let key = try unlockAccount()
         guard let video = try? LargeBackup.open(accountKey: key, at: waitingPlace(upload.space, upload.versionId), photo: upload.sealed, parts: its.parts) else { throw UploadOver() }
-        let parts = its.etags.count ..< its.etags.count + count
+        let parts = its.next(count), asked = Set(parts)
         var urls: [Int: String] = [:]
-        while urls.count < count {
-            let from = parts.lowerBound + urls.count + 1, most = min(count - urls.count, 64)
+        while let from = parts.first(where: { urls[$0] == nil }) {
+            // Those that follow without a gap, as many as one answer names.
+            let most = (1 ..< 64).first { !asked.contains(from + $0) } ?? 64
             let more: PartUrls
             do { more = try await api.partUrls(uploadId: upload.id, workspaceId: upload.space, from: from, count: most, certain: true) } catch DriveAPIError.notFound { throw UploadOver() }
             // Just those that were asked for, or it is no answer.
@@ -300,8 +375,8 @@ extension Vault {
         }
         // What is behind its last byte only hides how long it is.
         let own = Int((size + PhotoParts.bytes - 1) / PhotoParts.bytes)
-        try await read(parts.clamped(to: 0 ..< own), seal)
-        for index in parts where index >= own { try seal(index, Data()) }
+        try await read(parts.map { $0 - 1 }.filter { $0 < own }, seal)
+        for index in parts.map({ $0 - 1 }) where index >= own { try seal(index, Data()) }
         try standing()
         return urls
     }

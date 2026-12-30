@@ -5051,6 +5051,26 @@ internal sealed interface Plain {
         override fun open() = reader()
     }
 
+    /*
+     * A copy whose name is gone from the disk (docs/photos-design.md 3.8), taken from `file`, which nobody writes to any more: only
+     * who holds this can read it, and its bytes are gone as it is closed, also where Android stops the app. Readers don't close it.
+     */
+    class Nameless(file: File) : Plain, java.io.Closeable {
+        private val raf = RandomAccessFile(file, "r")
+        override val size = raf.length()
+        override val modified = file.lastModified()
+        init { if (!file.delete()) { raf.close(); throw java.io.IOException("A copy couldn’t be taken from the disk.") } }
+        override fun open(): Reader = object : Reader {
+            override fun read(offset: Long, into: ByteArray) {
+                val piece = java.nio.ByteBuffer.wrap(into)
+                // By its place, so that no reader moves another's.
+                while (piece.hasRemaining()) if (raf.channel.read(piece, offset + piece.position()) < 0) throw java.io.EOFException("Past the end of the copy.")
+            }
+            override fun close() {}
+        }
+        override fun close() = raf.close()
+    }
+
     class InMemory(val bytes: ByteArray, override val modified: Long) : Plain {
         override val size get() = bytes.size.toLong()
         override fun open(): Reader = object : Reader {
