@@ -9,6 +9,7 @@ import {
     type DriveNode,
     type NodeKind,
 } from '@hushos/drive/client';
+import type { RoomWait } from '@hushos/drive/making-room';
 import { ROOT_LABEL } from '@hushos/drive/protocol';
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useSyncExternalStore } from 'react';
@@ -605,6 +606,8 @@ export async function copyInto(
     onProgress?: (done: number) => void,
     rowOf: (node: DriveNode) => Promise<DriveNode> = fileNow,
     checked?: Awaited<ReturnType<DriveClient['checkAhead']>>,
+    /* Whoever waits where the drive has no room yet (making-room.ts). */
+    room?: RoomWait,
 ) {
     // A family folder this device may not write, or one a key change has not reached yet.
     const refused = refuseWrite(destination);
@@ -635,6 +638,7 @@ export async function copyInto(
                     onProgress?.(done);
                 },
                 ahead,
+                room,
             );
         }
     } catch (error) {

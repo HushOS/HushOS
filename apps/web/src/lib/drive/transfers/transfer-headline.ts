@@ -1,11 +1,12 @@
 import type { DownloadItem } from '@hushos/drive/downloads';
+import { MAKING_ROOM } from '@hushos/drive/making-room';
 import type { UploadItem } from '@hushos/drive/transfers';
 
 /*
  * The transfers panel's one headline (DESIGN.md, Transfers), from what is in
  * the list. An upload waiting out a family folder's key change moves nothing:
  * it is never counted as uploading, so the panel shows no progress, bytes or
- * Pause for it, and says what it waits for.
+ * Pause for it, and says what it waits for. Nor does one whose drive is making room.
  */
 
 export const WAITING_FOR_CONNECTION = 'Waiting for a connection';
@@ -14,9 +15,13 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 /* An upload held until a family folder's key change reaches its folder; it goes on by itself. */
 export function waitsForKeyChange(item: Pick<UploadItem, 'status' | 'waitingFor'>) {
-    return (
-        (item.status === 'preparing' || item.status === 'completing') && Boolean(item.waitingFor)
-    );
+    return waits(item) && item.waitingFor !== MAKING_ROOM;
+}
+const waits = (item: Pick<UploadItem, 'status' | 'waitingFor'>) =>
+    (item.status === 'preparing' || item.status === 'completing') && Boolean(item.waitingFor);
+/* One whose drive has no room until earlier versions are cleared; it goes on by itself too. */
+export function waitsForRoom(item: Pick<UploadItem, 'status' | 'waitingFor'>) {
+    return waits(item) && item.waitingFor === MAKING_ROOM;
 }
 
 /* A paused one whose bytes are being opened or checked: it goes on by itself, so it waits. */
@@ -58,7 +63,7 @@ export function transferHeadline({
     const waiting = uploads.filter(waitsForKeyChange).length;
     const uploading = uploads.filter(
         (item) =>
-            !waitsForKeyChange(item) &&
+            !waits(item) &&
             (item.status === 'preparing' ||
                 item.status === 'uploading' ||
                 item.status === 'completing'),
@@ -85,6 +90,7 @@ export function transferHeadline({
     if (uploading) return out(`Uploading ${plural(uploading, 'file')}`, 'moving');
     if (downloadsActive) return out(`Downloading ${plural(downloadsActive, 'file')}`, 'moving');
     if (waiting) return out(`${plural(waiting, 'file')} waiting for a folder update`, 'waiting');
+    if (uploads.some(waitsForRoom)) return out(MAKING_ROOM, 'waiting');
     if (paused) return out(`${paused} paused`, 'paused');
     if (failed) return out(`${plural(failed, 'transfer')} didn’t finish`, 'failed');
     // Copies taken up again: being opened, or with others before them.

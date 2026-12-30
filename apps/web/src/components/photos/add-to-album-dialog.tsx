@@ -29,7 +29,9 @@ import { toast } from '@/components/ui/toast';
 import { sessionNow } from '@/lib/account/device-session';
 import { seen, seersOf, type Seer } from '@/lib/drive/backup-here';
 import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
+import { MAKING_ROOM, RoomWaitEnded } from '@hushos/drive/making-room';
 import { driveError, folderQueryOptions, formatBytes } from '@/lib/drive/drive';
+import { useRoomWait } from '@/lib/drive/room-wait';
 import { filesFromInput } from '@/lib/drive/transfers/dropped-files';
 import { enqueueDropped } from '@/lib/drive/transfers/uploads';
 import {
@@ -374,6 +376,7 @@ function Confirm({
     const uses = files ? aboutStored(files.files) : adding.data?.bytes;
     const failed = unread !== undefined || seers.isError || adding.isError;
     const pending = progress !== null;
+    const room = useRoomWait();
     const what = adding.data;
     const read = seers.data !== undefined && (picked === null || uses !== undefined);
 
@@ -425,6 +428,7 @@ function Confirm({
                     gone.current,
                     stands,
                     setProgress,
+                    room.begin(),
                 ));
             if (files)
                 await enqueueDropped(queryClient, into, filesFromInput(files.files), [], stands);
@@ -448,8 +452,9 @@ function Confirm({
             });
         } catch (error) {
             if (!here()) return;
-            cue('error');
-            stopped(driveError(error));
+            const cancelled = error instanceof RoomWaitEnded;
+            if (!cancelled) cue('error');
+            stopped(cancelled ? '' : driveError(error));
             // What went in already is no part of the next try, nor is what was said of a photo that changed.
             void queryClient.invalidateQueries({ queryKey: addingKey.slice(0, 3) });
         }
@@ -529,10 +534,12 @@ function Confirm({
                 <Button
                     type="button"
                     variant="outline"
-                    disabled={pending}
-                    onClick={() => (onBack ? onBack() : onOpenChange(false))}
+                    disabled={pending && !room.making}
+                    onClick={() =>
+                        room.making ? room.cancel() : onBack ? onBack() : onOpenChange(false)
+                    }
                 >
-                    {onBack ? 'Back' : 'Cancel'}
+                    {onBack && !room.making ? 'Back' : 'Cancel'}
                 </Button>
                 <Button
                     type="submit"
@@ -541,7 +548,15 @@ function Confirm({
                     <PendingLabel
                         pending={pending}
                         idle={label}
-                        busy={picked ? (progress ? `Adding… ${progress}` : 'Adding…') : 'Creating…'}
+                        busy={
+                            room.making
+                                ? MAKING_ROOM
+                                : picked
+                                  ? progress
+                                      ? `Adding… ${progress}`
+                                      : 'Adding…'
+                                  : 'Creating…'
+                        }
                     />
                 </Button>
             </DialogFooter>

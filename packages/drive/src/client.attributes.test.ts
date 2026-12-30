@@ -1095,3 +1095,27 @@ describe('a rename when the worker holds another key for the item', () => {
         expect(sent).toEqual([]);
     });
 });
+
+test('a folder’s copy that waits for room ends at Cancel, and sends nothing after it', async () => {
+    const h = await opened();
+    let asked = 0;
+    h.api.copy = async () => {
+        asked++;
+        throw new DriveApiError('Making room.', 'unavailable', 503, { retryInSeconds: 1 });
+    };
+    const [said, cancelled] = [[] as boolean[], new AbortController()];
+    const wait = { making: (now: boolean) => void said.push(now), signal: cancelled.signal };
+    const ended = h.client
+        .copyTree(h.folder, h.dest, 'Plans copy', undefined, undefined, wait)
+        .then(
+            () => 'copied',
+            (error: Error) => error.name,
+        );
+    // Asked again after its second, so it does wait.
+    await vi.waitFor(() => expect(asked).toBe(2), 5_000);
+    cancelled.abort();
+    expect(await ended).toBe('RoomWaitEnded');
+    expect(said).toEqual([true, false]);
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(asked).toBe(2);
+});

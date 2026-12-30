@@ -14,6 +14,7 @@ import {
     trashedNow,
 } from '@/lib/drive/drive';
 import { copyNames } from '@/lib/drive/free-name';
+import type { RoomWait } from '@hushos/drive/making-room';
 import { copyStart, queueFileCopy, SAVE_COPY_MAX_BYTES } from '@/lib/drive/save-copy';
 
 /*
@@ -250,6 +251,7 @@ export async function addToAlbum(
     gone: Map<string, DriveNode>,
     stands: () => Promise<void>,
     onProgress: (done: number) => void,
+    room?: RoomWait,
 ) {
     // A sign-out while this reads and encrypts means none of it is kept afterwards.
     const start = copyStart();
@@ -272,7 +274,15 @@ export async function addToAlbum(
         return asSaid(said);
     };
     if (near.length)
-        await copyInto(queryClient, near, album, (done) => went(near[done - 1]!), rowOf, ahead);
+        await copyInto(
+            queryClient,
+            near,
+            album,
+            (done) => went(near[done - 1]!),
+            rowOf,
+            ahead,
+            room,
+        );
     if (!far.length) return nodes.some((node) => !isNear(node, album));
     const children = await inIt(queryClient, album);
     const names = copyNames(

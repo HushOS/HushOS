@@ -1,5 +1,6 @@
 import type { BackupPlace } from '@hushos/crypto/backup-record';
 import type { DriveNode } from '@hushos/drive/client';
+import { MAKING_ROOM, RoomWaitEnded } from '@hushos/drive/making-room';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRightIcon } from 'lucide-react';
 import { useState } from 'react';
@@ -41,6 +42,7 @@ import {
 import { folderCapabilities } from '@/lib/drive/folder-capabilities';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { sharedRoles } from '@/lib/drive/shared-folder';
+import { useRoomWait } from '@/lib/drive/room-wait';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -236,6 +238,7 @@ function MovePicker({
     });
     const reading = backup.isLoading || seers.isLoading;
 
+    const room = useRoomWait();
     async function submit() {
         if (!destination) return;
         setPending(true);
@@ -255,7 +258,15 @@ function MovePicker({
                 // Out of someone else's drive a copy is encrypted again under this account's keys.
                 await (fromShare && destination.workspaceId !== sourceWorkspace
                     ? saveCopy(queryClient, nodes, destination, 'drive', setProgress)
-                    : copyInto(queryClient, nodes, destination, setProgress));
+                    : copyInto(
+                          queryClient,
+                          nodes,
+                          destination,
+                          setProgress,
+                          undefined,
+                          undefined,
+                          room.begin(),
+                      ));
             else {
                 const refused =
                     refuseWrite(destination) ??
@@ -293,6 +304,7 @@ function MovePicker({
             cue('success');
             onOpenChange(false);
         } catch (error) {
+            if (error instanceof RoomWaitEnded) return onOpenChange(false);
             cue('error');
             setError(driveError(error));
             await invalidateFolders(queryClient, currentParent, destination.id);
@@ -490,7 +502,11 @@ function MovePicker({
                 </p>
             )}
             <DialogFooter>
-                <Button variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>
+                <Button
+                    variant="outline"
+                    onClick={() => (room.making ? room.cancel() : onOpenChange(false))}
+                    disabled={pending && !room.making}
+                >
                     Cancel
                 </Button>
                 <Button onClick={() => void submit()} disabled={pending || disabled || reading}>
@@ -498,13 +514,15 @@ function MovePicker({
                         pending={pending}
                         idle={already && !pick ? 'Already here' : `${verb} here`}
                         busy={
-                            mode === 'copy' || across
-                                ? progress > 0
-                                    ? `${mode === 'copy' ? 'Copying' : 'Moving'}… ${progress}`
-                                    : `${mode === 'copy' ? 'Copying' : 'Moving'}…`
-                                : pick
-                                  ? 'Adding…'
-                                  : 'Moving…'
+                            room.making
+                                ? MAKING_ROOM
+                                : mode === 'copy' || across
+                                  ? progress > 0
+                                      ? `${mode === 'copy' ? 'Copying' : 'Moving'}… ${progress}`
+                                      : `${mode === 'copy' ? 'Copying' : 'Moving'}…`
+                                  : pick
+                                    ? 'Adding…'
+                                    : 'Moving…'
                         }
                     />
                 </Button>
