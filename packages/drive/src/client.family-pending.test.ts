@@ -93,7 +93,7 @@ function harness(start: Entry[]) {
     let read: 'served' | 'fails' | 'hangs' = 'served';
     const seen: string[] = [];
     let loseWrite: 'dropped' | 'open' | null = null;
-    let beaten: (() => void) | null = null;
+    let beaten: (() => unknown) | null = null;
     let reading: (() => void) | null = null;
     // What happens elsewhere as this device asks for the member lists, the live shares or an end.
     const during: { rosters?: () => void; live?: () => void; end?: () => void } = {};
@@ -221,8 +221,9 @@ function harness(start: Entry[]) {
             body: { version: number; envelope: string },
         ) => {
             seen.push(`write, ${(pending.get(WS) ?? []).filter((at) => !at.look).length} owed`);
-            beaten?.();
+            const first = beaten;
             beaten = null;
+            await first?.();
             if (failWrites > 0) {
                 failWrites--;
                 throw new Error('Network error');
@@ -371,8 +372,8 @@ function harness(start: Entry[]) {
             news = new Promise((resolve) => (come = resolve));
             return come;
         },
-        /* Another device writes just before this one's next write lands. */
-        beatNextWrite: (write: () => void) => void (beaten = write),
+        /* Something else is done just before this device's next write lands. */
+        beatNextWrite: (what: () => unknown) => void (beaten = what),
         /* Something else happens on this device while its next read is on its way. */
         duringNextRead: (what: () => void) => void (reading = what),
         /* Something happens elsewhere while the next one of those is on its way. */
@@ -635,12 +636,14 @@ describe('a share listed after the end it follows', () => {
         await h.share(a);
         h.failNextWrites(1);
         expect(await h.share(a)).toMatchObject({ listed: false });
-        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        await h.client.retryFamilyRemovals(WS);
+        expect(h.pending()).toEqual([]);
         expect(h.stored()).toEqual([a.digest]);
         h.failNextWrites(2);
         await h.end();
         expect(await h.share(a)).toMatchObject({ listed: false });
-        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        await h.client.retryFamilyRemovals(WS);
+        expect(h.pending()).toEqual([]);
         expect(h.stored()).toEqual([a.digest]);
     });
 
@@ -1273,23 +1276,7 @@ describe('a share and an end that cross', () => {
         expect(h.stored()).toEqual([]);
     });
 
-    test('nor is it forgotten where another tab paid what this one owed before its write', async () => {
-        const a = await recordOf('viewer');
-        const h = harness([]);
-        await h.client.open(USER);
-        let before: FamilyEnd[] = [];
-        h.beatNextWrite(() => (before = h.looks()));
-        h.loseNextWriteAnswer();
-        await h.share(a);
-        h.gone(a);
-        expect(before).toHaveLength(1);
-        // That tab compared a list from before this write.
-        h.owes(h.looks().filter((at) => !before.some(({ look }) => look === at.look)));
-        await h.client.retryFamilyRemovals(WS);
-        expect(h.stored()).toEqual([]);
-    });
-
-    test('each list sent has a look of its own', async () => {
+    test('a look owed before a list is sent doesn’t stand for the one owed for it', async () => {
         const a = await recordOf('viewer');
         const h = harness([]);
         await h.client.open(USER);
@@ -1300,10 +1287,30 @@ describe('a share and an end that cross', () => {
         await vi.waitFor(() => expect(h.stored()).toEqual([a.digest]));
         expect(before).toHaveLength(1);
         h.gone(a);
-        h.owes(h.looks().filter((at) => !before.some(({ look }) => look === at.look)));
+        const paid = before.map((at) => JSON.stringify(at));
+        h.owes(h.looks().filter((at) => !paid.includes(JSON.stringify(at))));
         expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
         expect(h.stored()).toEqual([]);
     });
+
+    test.each([
+        ['lost', 'loseNextWriteAnswer'],
+        ['still to come', 'leaveNextWriteOpen'],
+    ] as const)(
+        'a look owed for a list is paid by that list or a later one, its answer %s',
+        async (_, how) => {
+            const a = await recordOf('viewer');
+            const h = harness([]);
+            await h.client.open(USER);
+            h.beatNextWrite(() => h.client.retryFamilyRemovals(WS));
+            h[how]();
+            void h.share(a);
+            await vi.waitFor(() => expect(h.stored()).toEqual([a.digest]));
+            h.gone(a);
+            expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+            expect(h.stored()).toEqual([]);
+        },
+    );
 
     test.each([
         ['a timeout', 408, 'unavailable'],

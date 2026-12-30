@@ -808,11 +808,14 @@ type ListChange = {
     closed: Map<string, FamilyEnd>;
     looks: FamilyEnd[];
 };
+/* A list as this device read or stored it, and the version of its document. */
+type ListNow = { version: number; entries: FamilyListEntry[] };
 /*
  * An end at no version takes nothing off. It is owed beside what an end or a share takes off: a look
  * at its item and recipient, paid once the list was compared with what the server serves for them
- * (`compared`). Each has a name of its own. A share listed since owes another one, which a comparison
- * with an older list doesn't pay; any other tried again stays the same one, in however many tabs.
+ * (`compared`). Each has a name of its own, and stays the same one in however many tabs it is tried
+ * again. A share's, once its list is sent, says which version of the document that is (`from`): only
+ * a list read or stored at that version or later pays it.
  */
 const lookAt = (end: FamilyEnd): FamilyEnd => ({
     ...end,
@@ -987,7 +990,7 @@ export type WalkOptions = { endUnvouched?: boolean };
 const samePair = (a: FamilyPair, b: FamilyPair) => a.nodeId === b.nodeId && a.grantee === b.grantee;
 /* All an end says, so two of them are the same one when these are. */
 const endKey = (at: FamilyEnd) =>
-    JSON.stringify([at.nodeId, at.grantee, at.digest, at.addedAt, at.except, at.look]);
+    JSON.stringify([at.nodeId, at.grantee, at.digest, at.addedAt, at.except, at.look, at.from]);
 const endKeys = (ends: FamilyEnd[]) => new Set(ends.map(endKey));
 /* Two lists of ends as one, each once. */
 const allEnds = (some: FamilyEnd[], more: FamilyEnd[] = []) => [
@@ -6374,26 +6377,21 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // What a repair on the way left off, told once the edit is through: a share this edit lists
         // is live and not on the list yet, and doesn't end.
         const leftOff: LeftOff[] = [];
-        let entries: FamilyListEntry[] = [];
+        let list: ListNow = { version: 0, entries: [] };
         try {
-            entries = await listedAgain(ws, change, leftOff);
-        } catch (error) {
-            // It may be listed all the same, and another tab have paid its look by a list from before.
-            if (change.add) owing(ws, change.looks.map(lookAt), change.looks);
-            throw error;
+            list = await listedAgain(ws, change, leftOff);
         } finally {
-            const on = new Set(entries.map((at) => at.digest));
+            const on = new Set(list.entries.map((at) => at.digest));
             tellEnding(
                 ws,
                 leftOff.filter(({ digest }) => digest === null || !on.has(digest)),
             );
         }
         const before = endKeys(owedTo(ws));
-        const { found, unpaid } = await compared(ws, entries, change.looks);
+        const { found, unpaid } = await compared(ws, list, change.looks);
         const again = sharedSince(ws, before);
         const gone = found.filter((at) => !again(at));
-        const looks = change.add ? unpaid.map(lookAt) : unpaid;
-        const next = owing(ws, [...looks, ...gone], change.looks);
+        const next = owing(ws, [...unpaid, ...gone], change.looks);
         if (unpaid.length === 0) return;
         try {
             // No answer, or listed again behind every edit: owed to the family's next check from here.
@@ -6412,10 +6410,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * read a list that didn't have it yet, or had it listed again since. The one who listed looks as
      * the one who ended does, so whichever comes last finds the entry. It is owed from here, up to
      * the version it was listed at: one listed since stays. A look is paid once it finds nothing;
-     * `unpaid` are the others, and those the server gave no whole answer to. The server's word only ever takes off more:
-     * what this device ended itself comes off without it.
+     * `unpaid` are the others, those the server gave no whole answer to, and those owed for a later
+     * list than this (`from`). The server's word only ever takes off more: what this device ended
+     * itself comes off without it.
      */
-    async function compared(ws: string, entries: FamilyListEntry[], looks: FamilyEnd[]) {
+    async function compared(ws: string, { version, entries }: ListNow, looks: FamilyEnd[]) {
         const found: FamilyEnd[] = [];
         const unpaid: FamilyEnd[] = [];
         for (const nodeId of new Set(looks.map((at) => at.nodeId))) {
@@ -6424,7 +6423,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const left = entries.filter((at) => pairs.has(pairOf(at)));
             const serves = left.length > 0 ? await servedOn(ws, nodeId, left) : () => true;
             const off = serves ? left.filter((at) => !serves(at)) : [];
-            if (!serves || off.length > 0) unpaid.push(...owed);
+            unpaid.push(
+                ...owed.filter(({ from = 0 }) => !serves || off.length > 0 || from > version),
+            );
             for (const { grantee, digest, addedAt } of off)
                 found.push({ nodeId, grantee, digest, addedAt });
         }
@@ -6476,7 +6477,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         ws: string,
         change: ListChange,
         leftOff: LeftOff[],
-    ): Promise<FamilyListEntry[]> {
+    ): Promise<ListNow> {
         const family = options.familyShares!;
         // Listed now, at the version written, also where the list holds the very same record.
         const add = change.add && { ...change.add, addedAt: 0 };
@@ -6507,7 +6508,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             let entries = current.entries.filter(
                 (at) => at.digest !== add?.digest && !off.has(at.digest),
             );
-            if (!add && off.size === 0) return entries;
+            if (!add && off.size === 0) return { version: current.version, entries };
             if (add && entries.length >= MAX_FAMILY_SHARES) {
                 // No room for what it replaces beside it: looked at before, not after.
                 const same = entries.filter((at) => samePair(at, add));
@@ -6528,14 +6529,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             });
             const { document } = signed;
             const version = signed.mark.seen.at(-1)![1];
+            const from = current.version + 1;
             const { envelope, workspaceKeyVersion } = await rpc('driveSealDocument', {
                 workspaceId: ws,
                 kind: FAMILY_SHARES_DOCUMENT,
-                version: current.version + 1,
+                version: from,
                 document,
             });
-            // Its look anew, for the list sent now: one owed for an earlier list doesn't stand for it.
-            if (add) change.looks = owing(ws, change.looks.map(lookAt), change.looks).looks;
+            // From here on the look is owed for the list sent now.
+            if (add) {
+                const looks = change.looks.map((at) => ({ ...at, from }));
+                change.looks = owing(ws, looks, change.looks).looks;
+            }
             try {
                 // The key version it is sealed under: a family folder takes it only under its current key.
                 await api.putDocument(ws, FAMILY_SHARES_DOCUMENT, {
@@ -6548,7 +6553,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 family.writeMark(ws, signed.mark);
                 pend(ws, (now) => now.filter((at) => !given.has(endKey(at))));
                 // `add` is listed at the version written, any other stays as it was.
-                return entries.map((at) => ({ ...at, addedAt: at.addedAt || version }));
+                return {
+                    version: from,
+                    entries: entries.map((at) => ({ ...at, addedAt: at.addedAt || version })),
+                };
             } catch (error) {
                 if (!(error instanceof DriveApiError) || error.code !== 'stale') throw error;
                 // Another member wrote first: this change over theirs, tried again.
