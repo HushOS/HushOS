@@ -1,0 +1,1221 @@
+//! What an upload in content suite 4 does next: which parts are sent, when the signature goes along, and what each answer
+//! of the server means. Both phones go by this one table; the calls, the clock and the words on the screen are theirs.
+//!
+//! The server knows the hash of a part before it gives the address, and takes a part only with that hash. The request
+//! that brings the last hash brings the version's signature too, and **from then on the file can be published without the
+//! app**. So [`UploadProgress::next`] keeps one hash back until the app says that nothing speaks against it any more, and
+//! an upload that is given up is over only once the server said so.
+//!
+//! One request at a time for each upload, and the parts beside it. Every answer goes through [`UploadProgress::answered`],
+//! also one that came too late to matter, and so does none at all.
+
+use crate::drive::content_root::hash;
+use crate::drive::signed_records::RecordForm;
+use crate::drive::upload_sealing::{UploadRecord, UploadSealer};
+use crate::primitives::bytes::{decode, encode};
+use crate::primitives::error::{input, CoreResult};
+use crate::primitives::signature_batch::{batch_sign, RecordWriter};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// The most parts one request names (`MAX_PART_URLS_PER_REQUEST`).
+pub const PARTS_AT_ONCE: usize = 64;
+/* As many answers in a row that bring an upload no further: then it has failed for now. */
+const MOST_TRIES: u32 = 10;
+/* The longest wait between two of them, in seconds, where the server names none. */
+const LONGEST_WAIT: u32 = 300;
+
+/// A header that the PUT of a part has to carry, exactly as it is here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PartHeader {
+    pub name: String,
+    pub value: String,
+}
+
+/// An address for a part, as the server answers it and, checked, as the part is sent to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct AddressedPart {
+    /// From 1, as a file store counts: the part's index and one.
+    pub part_number: u64,
+    /// The bytes the PUT has, no more and no fewer.
+    pub length: u64,
+    pub url: String,
+    /// When the address stops working, as the server says it (`urlExpiresAt`).
+    pub expires_at: String,
+    /// All of them, and none besides. None at all is right too, for a server whose store checks nothing.
+    pub headers: Vec<PartHeader>,
+}
+
+/// Hashes the server has, of parts that follow one another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct HashRun {
+    /// The first part's number, from 1.
+    pub from: u64,
+    /// Base64url, 32 bytes for each part.
+    pub hashes: String,
+}
+
+/// Which request was answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum UploadRequest {
+    Begin,
+    Addresses,
+    State,
+    Complete,
+    Cancel,
+}
+
+/// A refusal, with what it says beside its code. In a batch each file has its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct UploadRefusal {
+    pub code: String,
+    /// The HTTP status. 409 for a file of a batch, whose own refusal has none.
+    pub status: u16,
+    pub retry_in_seconds: Option<u32>,
+    /// `data.status` or `data.upload` of a conflict: how the upload stands.
+    pub upload: Option<String>,
+    /// `data.conflicted`.
+    pub conflicted: bool,
+    /// Whether it came with `data.keptUntil`.
+    pub kept: bool,
+    /// `data.contentRoot` of a refused signature.
+    pub root: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum UploadAnswer {
+    /// None came, or one that says nothing: no network, a time-out, a server in trouble without a word of its own.
+    Missing,
+    /// To a begin or to a request for addresses.
+    Addresses {
+        parts: Vec<AddressedPart>,
+    },
+    State {
+        /// `upload.status`.
+        status: String,
+        /// `signed`; false where it is left out.
+        is_signed: bool,
+        hashes: Vec<HashRun>,
+        /// The numbers of the parts the store has.
+        stored: Vec<u64>,
+    },
+    Completed,
+    Cancelled,
+    Refused {
+        refusal: UploadRefusal,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum UploadStep {
+    /// Ask [`UploadProgress::next`].
+    Go,
+    /// Send these parts, each to its address with its headers, and say of each what came of it
+    /// ([`UploadProgress::stored`], [`UploadProgress::not_stored`]).
+    Put {
+        parts: Vec<AddressedPart>,
+    },
+    /// Seal the first of these parts. As each has its hash, ask again.
+    Seal {
+        indexes: Vec<u64>,
+    },
+    /// Ask for the addresses of these, after so many seconds: save their hashes ([`UploadSealer::keep_hashes`]), then send
+    /// [`UploadSealer::asks`]. `sign`: the version's signature goes along ([`UploadSealer::record_to_publish`]), and
+    /// **before it does, the app's own note that the file may be there from now on.** An upload that isn't begun yet asks
+    /// with its begin.
+    Ask {
+        indexes: Vec<u64>,
+        sign: bool,
+        after: u32,
+    },
+    /// All that is left needs the signature: whatever can still say no is asked now, and the keys are needed. Then
+    /// `next(true)`.
+    ReadyToSign,
+    /// Parts are on their way, and there is nothing else to do.
+    Wait,
+    /// The same request again, word for word, after so many seconds.
+    Repeat {
+        after: u32,
+    },
+    /// Ask how the upload stands, after so many seconds.
+    AskState {
+        after: u32,
+    },
+    /// Sign with the account's keys as they are now: get those first, then `next(true)`.
+    SignAgain,
+    /// Finish it, after so many seconds. Also for one that finished: the answer has its file. `name`: whether a name record
+    /// may go along; the server didn't take the one it had.
+    Complete {
+        after: u32,
+        name: bool,
+    },
+    /// It can't go on: let go of it at the server. What that is answered says what becomes of the file.
+    Cancel,
+    /// It is over at the server and is no file: anew, with new ids and a new sealer, and at most once by itself.
+    StartOver,
+    /// It is over, and may have become a file before: look for its version before anything is sent again.
+    LookForFile,
+    /// The file or its folder changed meanwhile. All of it is at the server: it needs new keys and a new signature, over
+    /// the same bytes, and nothing is sent twice.
+    Conflicted,
+    /// All of it is at the server and waits for what the refusal's code says: for a yes to those who can open the folder
+    /// now, for the folder to come back, for a pause to end. Then it is completed.
+    Kept,
+    Done,
+    /// The refusal's own words are for the person. Then `next`, which lets go of what is still there: **a signed upload
+    /// that is only forgotten can become a file.** Where it was the begin there is nothing yet, and what its code asks for
+    /// may be done (wait for a key change, say who can open the folder) and the same sealer begun with again.
+    Refused,
+    /// It was given up, and is no file. There is nothing left to do.
+    Ended,
+    /// It has failed for now, and nothing is lost: the same upload may go on later, with a new [`UploadProgress`] and
+    /// from its state. Also where the app has to sign in or be updated first, or changes to the folder are paused.
+    Later,
+}
+
+/// The version's signature as the last request for addresses, or the begin of a file of one part, carries it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct UploadSignature {
+    /// `versionSignature`, Base64url.
+    pub signature: String,
+    /// The one batch of `halves.batches`, of a single record: its `signature`, Base64url. `count` is 1.
+    pub batch: String,
+    /// The one of `halves.records`: its `id`, Base64url. `batch` and `index` are 0, and `path` is empty.
+    pub id: String,
+}
+
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+impl UploadRecord {
+    /// Both halves, for this version alone. Many versions signed together take [`UploadRecord::sign`] and
+    /// [`UploadRecord::statement`].
+    pub fn sign_alone(
+        &self,
+        signing_seed: Vec<u8>,
+        ml_dsa_seed: Vec<u8>,
+        form: RecordForm,
+        writer: RecordWriter,
+    ) -> CoreResult<UploadSignature> {
+        let ml_dsa_seed = zeroize::Zeroizing::new(ml_dsa_seed);
+        let signature = self.sign(signing_seed, form.clone(), writer.clone())?;
+        let statement = self.statement(form, writer.clone())?;
+        let batch = batch_sign(writer, ml_dsa_seed.to_vec(), vec![statement])?;
+        Ok(UploadSignature {
+            id: encode(&hash(&signature)),
+            signature: encode(&signature),
+            batch: encode(&batch.signature),
+        })
+    }
+}
+
+/// One upload on its way: what the server has of it, as far as its answers say.
+///
+/// ```
+/// use hushos_core::*;
+/// let upload = UploadSealer::new(UploadFile {
+///     workspace_id: "11111111-1111-4111-8111-111111111111".into(),
+///     object_id: "44444444-4444-4444-8444-444444444444".into(),
+///     plaintext_size: 5, thumbnail: None, part_hashes: None,
+/// })?;
+/// let progress = UploadProgress::new(upload.clone(), false, vec![]);
+/// assert_eq!(progress.next(false), UploadStep::Seal { indexes: vec![0] });
+/// let sealed = upload.part(0, b"hello".to_vec())?;
+/// // Its one hash is also its last.
+/// assert_eq!(progress.next(false), UploadStep::ReadyToSign);
+/// assert_eq!(progress.next(true), UploadStep::Ask { indexes: vec![0], sign: true, after: 0 });
+///
+/// let address = AddressedPart {
+///     part_number: 1, length: sealed.len() as u64, url: "https://store.example/part".into(),
+///     expires_at: "2027-01-01T00:00:00.000Z".into(), headers: vec![],
+/// };
+/// let step = progress.answered(UploadRequest::Begin, UploadAnswer::Addresses { parts: vec![address.clone()] })?;
+/// assert_eq!(step, UploadStep::Put { parts: vec![address] });
+/// assert_eq!(progress.next(true), UploadStep::Wait);
+/// progress.stored(0);
+/// assert_eq!(progress.next(true), UploadStep::Complete { after: 0, name: true });
+/// assert_eq!(progress.answered(UploadRequest::Complete, UploadAnswer::Completed)?, UploadStep::Done);
+/// # Ok::<(), CoreError>(())
+/// ```
+#[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
+pub struct UploadProgress {
+    upload: Arc<UploadSealer>,
+    state: Mutex<Progress>,
+}
+
+#[derive(Default)]
+struct Progress {
+    /* By index: the parts whose hash the server has, those the store has, and those on their way there. */
+    hashed: BTreeSet<u64>,
+    stored: BTreeSet<u64>,
+    under_way: BTreeSet<u64>,
+    /* Parts whose sealed bytes the device has no more. */
+    lost: BTreeSet<u64>,
+    signed: bool,
+    /* A signature went out, whatever was answered: the file may be there. */
+    may_be_there: bool,
+    /* No address is given any more. */
+    expired: bool,
+    /* The server took the upload and not the name record sent with its end. */
+    nameless: bool,
+    /* Given up, by the person or by a refusal: nothing is sent of it any more, and it never starts over. */
+    ending: bool,
+    /* And it is over, or never was there. */
+    over: bool,
+    /* Answers in a row that brought it no further. */
+    tries: u32,
+    /* The furthest it ever got. A store that loses a part again and again brings it no further. */
+    furthest: usize,
+}
+
+impl Progress {
+    /* As long as the server says, or twice as long as the last time. */
+    fn after(&self, said: Option<u32>) -> u32 {
+        said.unwrap_or_else(|| (1 << self.tries.min(9)).min(LONGEST_WAIT))
+    }
+
+    /* One more answer that brought nothing, or that is enough of them. */
+    fn again(&mut self, step: impl FnOnce(&Self) -> UploadStep) -> UploadStep {
+        self.tries += 1;
+        if self.tries > MOST_TRIES {
+            return UploadStep::Later;
+        }
+        step(self)
+    }
+
+    fn complete(&self, after: u32) -> UploadStep {
+        UploadStep::Complete { after, name: !self.nameless }
+    }
+
+    /* Whether it is further than it ever was. */
+    fn moved(&mut self) -> bool {
+        let now = self.hashed.len() + self.stored.len() + usize::from(self.signed);
+        let further = now > self.furthest;
+        if further {
+            (self.furthest, self.tries) = (now, 0);
+        }
+        further
+    }
+
+    /* What an answer comes to, once it is known whether the upload is still wanted. */
+    fn settled(&mut self, request: UploadRequest, step: UploadStep) -> UploadStep {
+        use UploadRequest::*;
+        use UploadStep as Step;
+        let step = match (request, step) {
+            // A begin that wasn't answered yet has no id to ask about or to let go of, and nothing of it was sent.
+            (Begin, Step::Cancel | Step::AskState { .. }) => Step::StartOver,
+            (_, step) => step,
+        };
+        if !self.ending {
+            if step == Step::Refused {
+                (self.ending, self.over) = (true, matches!(request, Begin | Cancel));
+            }
+            return step;
+        }
+        match (request, step) {
+            (_, Step::StartOver)
+            | (Begin, Step::Refused | Step::Repeat { .. } | Step::Later)
+            | (Cancel, Step::Refused) => {
+                self.over = true;
+                Step::Ended
+            }
+            (Addresses | State, Step::Repeat { .. })
+            | (Addresses | State | Complete, Step::Later)
+            | (
+                _,
+                Step::Go | Step::Put { .. } | Step::SignAgain | Step::Conflicted | Step::Kept | Step::Refused,
+            ) => Step::Cancel,
+            (_, step) => step,
+        }
+    }
+}
+
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+impl UploadProgress {
+    /// Of an upload that wasn't begun yet, or that goes on after the app ended: then its state is asked for first.
+    /// `may_be_there`: whether a signature was ever sent for it, from the app's own note. `under_way`: the indexes of parts
+    /// the system goes on sending without the app.
+    #[cfg_attr(feature = "uniffi", uniffi::constructor)]
+    pub fn new(upload: Arc<UploadSealer>, may_be_there: bool, under_way: Vec<u64>) -> Arc<Self> {
+        let under_way = under_way.into_iter().collect();
+        let state = Mutex::new(Progress { may_be_there, under_way, ..Progress::default() });
+        Arc::new(UploadProgress { upload, state })
+    }
+
+    /// What to do with what is known now. `may_sign`: whether everything that can still say no was asked and said yes, and
+    /// the keys are there. Without it the upload goes on as far as it can: every hash but one.
+    pub fn next(&self, may_sign: bool) -> UploadStep {
+        let count = self.upload.layout().chunk_count;
+        let unhashed = self.upload.unhashed();
+        let mut state = self.lock();
+        if state.over {
+            return UploadStep::Ended;
+        }
+        if state.tries > MOST_TRIES {
+            return UploadStep::Later;
+        }
+        if state.ending {
+            return UploadStep::Cancel;
+        }
+        if state.signed && state.stored.len() as u64 == count {
+            return state.complete(0);
+        }
+        // What has to be sealed yet: once it is signed, only for what the store lacks.
+        let due: Vec<u64> =
+            unhashed.iter().copied().filter(|index| !state.signed || !state.stored.contains(index)).collect();
+        let sent = |index: &u64| state.stored.contains(index) || state.under_way.contains(index);
+        let lost = !self.upload.seals_again() && !state.lost.iter().all(sent);
+        if lost || (!due.is_empty() && !self.upload.seals()) {
+            return UploadStep::Cancel;
+        }
+        let mut ready: Vec<u64> = (0..count)
+            .filter(|index| !sent(index) && unhashed.binary_search(index).is_err())
+            .take(PARTS_AT_ONCE)
+            .collect();
+        let known = state.hashed.len() + ready.iter().filter(|index| !state.hashed.contains(index)).count();
+        let sign = !state.signed && known as u64 == count && unhashed.is_empty();
+        if sign && !may_sign {
+            // One hash is kept back. With every hash there already, a request without the signature is refused.
+            match ready.iter().rposition(|index| !state.hashed.contains(index)) {
+                Some(at) => drop(ready.remove(at)),
+                None => ready.clear(),
+            }
+        } else if sign && ready.is_empty() {
+            // A signature comes with a hash: one that is there already does.
+            ready.push(count - 1);
+        }
+        if !ready.is_empty() {
+            let after = if state.tries == 0 { 0 } else { state.after(None) };
+            state.may_be_there |= sign && may_sign;
+            return UploadStep::Ask { indexes: ready, sign: sign && may_sign, after };
+        }
+        if !due.is_empty() {
+            return UploadStep::Seal { indexes: due.into_iter().take(PARTS_AT_ONCE).collect() };
+        }
+        if sign {
+            return UploadStep::ReadyToSign;
+        }
+        UploadStep::Wait
+    }
+
+    /// The store took part `index`.
+    pub fn stored(&self, index: u64) {
+        if index >= self.upload.layout().chunk_count {
+            return;
+        }
+        let mut state = self.lock();
+        state.under_way.remove(&index);
+        state.stored.insert(index);
+        state.moved();
+    }
+
+    /// The store didn't take it, or nobody knows: it needs an address again. That is the way for one that ran out (403),
+    /// for bytes that arrived damaged (400), and for a line that broke.
+    pub fn not_stored(&self, index: u64) {
+        self.lock().under_way.remove(&index);
+    }
+
+    /// The sealed bytes of part `index` aren't on this device any more. A *recorded* upload seals the part again, to the
+    /// same bytes. One that seals each part once can't, and is let go of unless the store has them.
+    pub fn bytes_lost(&self, index: u64) {
+        self.lock().lost.insert(index);
+    }
+
+    /// It is given up: somebody pressed Cancel, or the file to send changed or is gone. Nothing of it is asked for or sent
+    /// from here on, and `next` says what is left to do. With a begin still out, its answer says so: only that one names
+    /// the upload. The app keeps its own note of this until [`UploadStep::Ended`] or [`UploadStep::Done`]: it may have
+    /// become the file before it could be stopped.
+    pub fn give_up(&self) {
+        self.lock().ending = true;
+    }
+
+    /// What an answer means. An error is for an answer that no server of ours gives to this app, and `next` lets go of the
+    /// upload then: [`crate::CoreError::UnknownSuite`] where a part needs a header this app doesn't know.
+    pub fn answered(&self, request: UploadRequest, answer: UploadAnswer) -> CoreResult<UploadStep> {
+        let meant = match answer {
+            UploadAnswer::Missing => {
+                Ok(self.lock().again(|state| UploadStep::Repeat { after: state.after(None) }))
+            }
+            UploadAnswer::Addresses { parts } => self.addressed(parts),
+            UploadAnswer::State { status, is_signed, hashes, stored } => {
+                self.stands(&status, is_signed, &hashes, &stored)
+            }
+            UploadAnswer::Completed => Ok(UploadStep::Done),
+            UploadAnswer::Cancelled => Ok(UploadStep::StartOver),
+            UploadAnswer::Refused { refusal } => Ok(self.refused(request, &refusal)),
+        };
+        let mut state = self.lock();
+        state.ending |= meant.is_err();
+        Ok(state.settled(request, meant?))
+    }
+}
+
+impl UploadProgress {
+    fn lock(&self) -> MutexGuard<'_, Progress> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn refused(&self, request: UploadRequest, refusal: &UploadRefusal) -> UploadStep {
+        use UploadRequest::*;
+        let UploadRefusal { code, status, retry_in_seconds, upload, conflicted, kept, root } = refusal;
+        let own_root = root.as_ref().is_some_and(|root| self.upload.root().as_ref() == Some(root));
+        let mut state = self.lock();
+        let ask = |state: &Progress| UploadStep::AskState { after: state.after(None) };
+        match code.as_str() {
+            // The session's, or the app's own version: of the upload it says nothing.
+            _ if matches!(status, 401 | 426) => UploadStep::Later,
+            _ if *status >= 500 || *status == 429 || code == "unavailable" => {
+                state.again(|state| UploadStep::Repeat { after: state.after(*retry_in_seconds) })
+            }
+            "conflict" if *conflicted => UploadStep::Conflicted,
+            // A family manager's pause: it lifts, and nothing ended.
+            "held" if request != Begin && !kept => UploadStep::Later,
+            _ if *kept => UploadStep::Kept,
+            "conflict" if request != Begin => match upload.as_deref() {
+                Some("completed") => state.again(|state| state.complete(0)),
+                Some("completing") => state.again(|state| state.complete(state.after(None))),
+                Some("aborted") => UploadStep::StartOver,
+                _ => state.again(ask),
+            },
+            "start-over" => UploadStep::StartOver,
+            "hash-changed" => UploadStep::Cancel,
+            "parts-due" | "signature-due" if state.expired => UploadStep::Cancel,
+            "parts-due" | "signature-due" => state.again(ask),
+            // Over the same parts: the keys changed since. Over others: the state says which.
+            "bad-signature" if own_root => state.again(|_| UploadStep::SignAgain),
+            "bad-signature" if root.is_some() => state.again(ask),
+            // The name record sent with its end, and not the upload, which goes on without it.
+            "bad-signature" | "invalid" if request == Complete && !state.nameless => {
+                state.nameless = true;
+                state.complete(0)
+            }
+            // Nothing of it was sent: the answer with its addresses never came.
+            "expired" if request == Begin => UploadStep::StartOver,
+            // The time of a signed one ends nothing but its addresses.
+            "expired" if state.may_be_there && !state.expired => {
+                state.expired = true;
+                state.again(|_| UploadStep::AskState { after: 0 })
+            }
+            "expired" => UploadStep::Cancel,
+            // Gone, or theirs to see no more. One they began can still be let go of, and that answer says which.
+            "not-found" if matches!(request, Addresses | State | Complete) => UploadStep::Cancel,
+            "not-found" if request == Cancel && state.may_be_there => UploadStep::LookForFile,
+            "not-found" if request == Cancel => UploadStep::StartOver,
+            _ => UploadStep::Refused,
+        }
+    }
+
+    fn addressed(&self, mut parts: Vec<AddressedPart>) -> CoreResult<UploadStep> {
+        for part in &parts {
+            self.upload.check_address(part)?;
+        }
+        let count = self.upload.layout().chunk_count;
+        let mut state = self.lock();
+        // One that got there meanwhile, or is on its way, isn't sent beside itself.
+        parts.retain(|part| {
+            let index = part.part_number - 1;
+            state.hashed.insert(index);
+            !state.stored.contains(&index) && state.under_way.insert(index)
+        });
+        // The server takes the last hash with the signature alone.
+        state.signed |= state.hashed.len() as u64 == count;
+        state.may_be_there |= state.signed;
+        if !state.moved() {
+            // Addresses again for parts that had some: as often as any answer that brings nothing.
+            state.tries += 1;
+        }
+        Ok(if parts.is_empty() { UploadStep::Go } else { UploadStep::Put { parts } })
+    }
+
+    fn stands(&self, status: &str, signed: bool, runs: &[HashRun], stored: &[u64]) -> CoreResult<UploadStep> {
+        match status {
+            "open" => {}
+            "completed" => return Ok(self.lock().again(|state| state.complete(0))),
+            "completing" => return Ok(self.lock().again(|state| state.complete(state.after(None)))),
+            "conflicted" => return Ok(UploadStep::Conflicted),
+            "aborted" => return Ok(UploadStep::StartOver),
+            _ => return Ok(UploadStep::Refused),
+        }
+        let count = self.upload.layout().chunk_count;
+        let index = |number: u64| {
+            number.checked_sub(1).filter(|index| *index < count).ok_or_else(|| input("Invalid part number."))
+        };
+        let mut hashed = BTreeSet::new();
+        for HashRun { from, hashes } in runs {
+            let hashes = decode("hashes", hashes, None)?;
+            let (hashes, rest) = hashes.as_chunks::<32>();
+            if !rest.is_empty() {
+                return Err(input("Invalid hashes."));
+            }
+            for (number, hash) in (*from..).zip(hashes) {
+                let index = index(number)?;
+                // Another content than this device sealed: it can never be signed.
+                if self.upload.hash_of(index).is_some_and(|own| own != *hash) {
+                    return Ok(UploadStep::Cancel);
+                }
+                hashed.insert(index);
+            }
+        }
+        let stored = stored.iter().map(|number| index(*number)).collect::<CoreResult<BTreeSet<_>>>()?;
+        let mut state = self.lock();
+        state.under_way.retain(|index| !stored.contains(index));
+        // What is missing gets no address any more, but one that is under way may still arrive.
+        if state.expired && !(signed && (stored.len() + state.under_way.len()) as u64 == count) {
+            return Ok(UploadStep::Cancel);
+        }
+        state.may_be_there |= signed;
+        (state.hashed, state.stored, state.signed) = (hashed, stored, signed);
+        state.moved();
+        Ok(UploadStep::Go)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drive::upload_sealing::tests::hashed_upload;
+    use crate::primitives::error::CoreError;
+    use std::collections::BTreeMap;
+    use std::hash::{BuildHasher as _, Hasher as _};
+    use UploadStep::*;
+
+    fn no(code: &str) -> UploadRefusal {
+        UploadRefusal { code: code.into(), status: 409, ..Default::default() }
+    }
+    fn refused(code: &str) -> UploadAnswer {
+        UploadAnswer::Refused { refusal: no(code) }
+    }
+    fn stands(upload: &str) -> UploadAnswer {
+        UploadAnswer::Refused { refusal: UploadRefusal { upload: Some(upload.into()), ..no("conflict") } }
+    }
+    fn state(is_signed: bool, hashes: Vec<HashRun>, stored: Vec<u64>) -> UploadAnswer {
+        UploadAnswer::State { status: "open".into(), is_signed, hashes, stored }
+    }
+    /* The hashes of all of an upload's parts, in one run. */
+    fn every_hash(upload: &UploadSealer) -> Vec<HashRun> {
+        let hashes = (0..upload.layout().chunk_count).flat_map(|index| upload.hash_of(index).unwrap());
+        vec![HashRun { from: 1, hashes: encode(&hashes.collect::<Vec<_>>()) }]
+    }
+    fn fresh(upload: &Arc<UploadSealer>) -> Arc<UploadProgress> {
+        UploadProgress::new(upload.clone(), false, vec![])
+    }
+    /* An address as a server gives it for a part of this upload. */
+    fn address(upload: &UploadSealer, index: u64) -> AddressedPart {
+        let layout = upload.layout();
+        let behind = (layout.chunk_count - 1) * ((8 << 20) + 16);
+        let length =
+            if index + 1 == layout.chunk_count { layout.ciphertext_size - behind } else { (8 << 20) + 16 };
+        AddressedPart {
+            part_number: index + 1,
+            length,
+            url: format!("https://store.example/{index}"),
+            expires_at: "2027-01-01T00:00:00.000Z".into(),
+            headers: vec![],
+        }
+    }
+    fn addresses(upload: &UploadSealer, indexes: &[u64]) -> UploadAnswer {
+        UploadAnswer::Addresses { parts: indexes.iter().map(|index| address(upload, *index)).collect() }
+    }
+
+    /* What the server does with an upload, as far as it answers (upload-parts.ts, server.ts, finish-uploads.ts). */
+    struct Server {
+        count: u64,
+        hashes: BTreeMap<u64, [u8; 32]>,
+        stored: BTreeSet<u64>,
+        signed: bool,
+        expired: bool,
+        /* The person may not write there any more. */
+        shut_out: bool,
+        /* It refuses the name record that comes with the end. */
+        bad_name: bool,
+        status: &'static str,
+    }
+    impl Server {
+        fn hold(&mut self, upload: &UploadSealer, indexes: &[u64], sign: bool) -> UploadAnswer {
+            if self.shut_out {
+                return refused("forbidden");
+            }
+            match self.status {
+                "open" => {}
+                ended => return stands(ended),
+            }
+            if self.expired {
+                return refused("expired");
+            }
+            let mut hashes = self.hashes.clone();
+            for index in indexes {
+                let own = upload.hash_of(*index).unwrap();
+                if *hashes.entry(*index).or_insert(own) != own {
+                    return refused("hash-changed");
+                }
+            }
+            let all = hashes.len() as u64 == self.count;
+            match (all, self.signed, sign) {
+                (false, _, true) => return refused("parts-due"),
+                (true, false, false) => return refused("signature-due"),
+                _ => {}
+            }
+            (self.hashes, self.signed) = (hashes, all);
+            addresses(upload, indexes)
+        }
+        fn state(&self) -> UploadAnswer {
+            if self.shut_out {
+                return refused("not-found");
+            }
+            if self.status != "open" {
+                return UploadAnswer::State {
+                    status: self.status.into(),
+                    is_signed: false,
+                    hashes: vec![],
+                    stored: vec![],
+                };
+            }
+            let run = |(index, hash): (&u64, &[u8; 32])| HashRun { from: index + 1, hashes: encode(hash) };
+            let stored = self.stored.iter().map(|index| index + 1).collect();
+            state(self.signed, self.hashes.iter().map(run).collect(), stored)
+        }
+        fn complete(&mut self, name: bool) -> UploadAnswer {
+            if self.shut_out {
+                return refused("forbidden");
+            }
+            match self.status {
+                "completed" => return UploadAnswer::Completed,
+                "aborted" => return refused("conflict"),
+                _ => {}
+            }
+            if !self.signed {
+                return refused(if self.expired { "expired" } else { "signature-due" });
+            }
+            if (self.stored.len() as u64) < self.count {
+                return refused("parts-due");
+            }
+            if self.bad_name && name {
+                return UploadAnswer::Refused {
+                    refusal: UploadRefusal { status: 400, ..no("bad-signature") },
+                };
+            }
+            self.status = "completed";
+            UploadAnswer::Completed
+        }
+        fn cancel(&mut self) -> UploadAnswer {
+            if self.status == "completed" {
+                return if self.shut_out { refused("not-found") } else { stands("completed") };
+            }
+            self.status = "aborted";
+            UploadAnswer::Cancelled
+        }
+        /* The worker, once its time is over: what is signed and whole is finished, the rest let go of. */
+        fn at_the_end(&mut self) {
+            if self.expired && self.status == "open" {
+                let whole = self.signed && self.stored.len() as u64 == self.count;
+                self.status = if whole && !self.shut_out { "completed" } else { "aborted" };
+            }
+        }
+    }
+
+    /* One upload to its end against that server. `luck(n)`: true once in n times. Also whether it was given up, by the
+     * person or by a refusal. */
+    fn uploaded(
+        upload: &Arc<UploadSealer>,
+        resumed: bool,
+        mut luck: impl FnMut(u64) -> bool,
+    ) -> (UploadStep, Server, usize, bool) {
+        let count = upload.layout().chunk_count;
+        let mut server = Server {
+            count,
+            hashes: BTreeMap::new(),
+            stored: BTreeSet::new(),
+            signed: false,
+            expired: false,
+            shut_out: false,
+            bad_name: luck(20),
+            status: "open",
+        };
+        if resumed {
+            for index in (0..count).filter(|index| index % 3 != 1) {
+                server.hashes.insert(index, upload.hash_of(index).unwrap());
+            }
+            server.stored = server.hashes.keys().copied().filter(|index| index % 2 == 0).collect();
+            server.signed = server.hashes.len() as u64 == count;
+        }
+        let mut progress = UploadProgress::new(upload.clone(), server.signed, vec![]);
+        // The app's own notes: that it may be there, and that it is given up.
+        let (mut noted, mut given_up) = (server.signed, false);
+        let mut may_sign = false;
+        let mut step = if resumed { AskState { after: 0 } } else { Go };
+        let mut last = (UploadRequest::State, vec![], false);
+        for steps in 1.. {
+            assert!(steps < 60 * count as usize + 600, "it never ends: {step:?}");
+            server.expired |= luck(300);
+            server.shut_out |= luck(1000);
+            if luck(40) {
+                server.at_the_end();
+            }
+            // The app ended, and has its own notes alone.
+            if luck(200) {
+                progress = UploadProgress::new(upload.clone(), noted, vec![]);
+                if given_up {
+                    progress.give_up();
+                }
+                step = if given_up { Go } else { AskState { after: 0 } };
+                may_sign = false;
+            }
+            let again = matches!(step, Repeat { .. });
+            let request = match step {
+                Go => {
+                    step = progress.next(may_sign);
+                    continue;
+                }
+                Refused => {
+                    given_up = true;
+                    step = Go;
+                    continue;
+                }
+                ReadyToSign => {
+                    assert!(!may_sign);
+                    // All but one hash went ahead.
+                    assert_eq!(server.hashes.len() as u64, count - 1);
+                    may_sign = true;
+                    step = Go;
+                    continue;
+                }
+                Wait | Seal { .. } | SignAgain | Conflicted | Kept => panic!("nothing asks for {step:?}"),
+                Put { parts } => {
+                    for part in parts {
+                        let index = part.part_number - 1;
+                        assert!(server.hashes.contains_key(&index));
+                        let (arrives, heard) = (!luck(9), !luck(9));
+                        if arrives && server.status == "open" {
+                            server.stored.insert(index);
+                        }
+                        if arrives && heard {
+                            progress.stored(index);
+                        } else {
+                            progress.not_stored(index);
+                        }
+                    }
+                    if luck(50) {
+                        server.stored.pop_last();
+                    }
+                    step = Go;
+                    continue;
+                }
+                Ask { ref indexes, sign, .. } => {
+                    assert!(!sign || may_sign, "signed before the app said yes");
+                    assert!(!indexes.is_empty() && indexes.len() <= PARTS_AT_ONCE);
+                    noted |= sign;
+                    (UploadRequest::Addresses, indexes.clone(), sign)
+                }
+                Repeat { .. } => last.clone(),
+                AskState { .. } => (UploadRequest::State, vec![], false),
+                Complete { name, .. } => (UploadRequest::Complete, vec![], name),
+                Cancel => (UploadRequest::Cancel, vec![], false),
+                Done | StartOver | LookForFile | Ended | Later => return (step, server, steps, given_up),
+            };
+            assert!(!again || request == last);
+            last = request.clone();
+            let arrives = !luck(9);
+            let answer = match request {
+                _ if !arrives => UploadAnswer::Missing,
+                (UploadRequest::Addresses, indexes, sign) => server.hold(upload, &indexes, sign),
+                (UploadRequest::State, ..) => server.state(),
+                (UploadRequest::Complete, _, name) => server.complete(name),
+                (UploadRequest::Cancel, ..) => server.cancel(),
+                (UploadRequest::Begin, ..) => unreachable!(),
+            };
+            let answer = if luck(9) { UploadAnswer::Missing } else { answer };
+            if luck(200) {
+                progress.give_up();
+                given_up = true;
+            }
+            step = progress.answered(last.0, answer).unwrap();
+            assert!(!given_up || !matches!(step, Put { .. }), "sent though it was given up");
+        }
+        unreachable!()
+    }
+
+    #[test]
+    fn an_undisturbed_upload_asks_no_more_than_it_has_to() {
+        for (least, resumed) in
+            [1, 2, 3, 63, 64, 65, 66, 129, 300].into_iter().flat_map(|n| [(n, false), (n, true)])
+        {
+            let upload = hashed_upload(least);
+            let count = upload.layout().chunk_count;
+            let (step, server, steps, _) = uploaded(&upload, resumed, |_| false);
+            assert_eq!((step, server.status, server.signed), (Done, "completed", true), "{count} parts");
+            // Two steps and one for the answer for each 64 parts, and a few at the end.
+            assert!(steps <= 3 * count.div_ceil(64) as usize + 12, "{steps} steps for {count} parts");
+        }
+    }
+
+    /* Answers that never come, parts that don't arrive or get lost, an app that ends, time that runs out, somebody who
+     * presses Cancel or loses the folder: it comes to an end, never leaves a file behind that it sends again or calls given
+     * up, and never says there is one where there is none. */
+    #[test]
+    fn a_disturbed_upload_ends_and_what_it_says_is_so() {
+        let seed = std::collections::hash_map::RandomState::new().build_hasher().finish() | 1;
+        let uploads: Vec<_> = (1..=9).chain([120]).map(hashed_upload).collect();
+        let mut ends = BTreeMap::new();
+        let mut x = seed;
+        for round in 0..20_000usize {
+            let mut luck = |of: u64| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 20).is_multiple_of(of)
+            };
+            let upload = &uploads[if round % 50 == 0 { 9 } else { round % 9 }];
+            let (step, server, _, given_up) = uploaded(upload, round % 2 == 0, &mut luck);
+            let whole = server.stored.len() as u64 == server.count;
+            let so = match step {
+                Done => server.status == "completed" && server.signed,
+                StartOver => server.status == "aborted" && !given_up,
+                Ended => given_up && server.status == "aborted",
+                LookForFile => server.status == "completed" && server.shut_out,
+                Later => server.status != "completed" || (server.signed && whole),
+                _ => false,
+            };
+            assert!(so, "{step:?}, {}, given up: {given_up}: seed {seed}, round {round}", server.status);
+            *ends.entry(format!("{step:?}")).or_insert(0) += 1;
+        }
+        let often = |step: &str, least| ends.get(step).is_some_and(|times| *times > least);
+        assert!(often("Done", 10_000) && often("StartOver", 100) && often("Ended", 100), "{ends:?}, {seed}");
+    }
+
+    /* A signature that went out counts from there, whether its answer came or not. */
+    #[test]
+    fn what_was_signed_is_looked_for_before_it_is_sent_anew() {
+        let upload = hashed_upload(1);
+        for (may_sign, step) in [(true, LookForFile), (false, StartOver)] {
+            let progress = fresh(&upload);
+            assert_eq!(matches!(progress.next(may_sign), Ask { sign: true, .. }), may_sign);
+            progress.answered(UploadRequest::Addresses, UploadAnswer::Missing).unwrap();
+            assert_eq!(progress.answered(UploadRequest::Cancel, refused("not-found")).unwrap(), step);
+        }
+    }
+
+    #[test]
+    fn each_refusal_leads_to_what_mends_it() {
+        use UploadRequest::*;
+        let with = |refusal| UploadAnswer::Refused { refusal };
+        let root = |root: Option<String>| with(UploadRefusal { root, status: 400, ..no("bad-signature") });
+        let trouble =
+            |status, retry_in_seconds| with(UploadRefusal { status, retry_in_seconds, ..no("unavailable") });
+        let conflicted = UploadRefusal { conflicted: true, kept: true, ..no("conflict") };
+        let upload = hashed_upload(3);
+        let own = upload.root();
+        let ask = AskState { after: 2 };
+        let complete = |after| UploadStep::Complete { after, name: true };
+        for (request, answer, before, since) in [
+            // Whether a signature was ever sent: `before` it was not, `since` it was.
+            (Addresses, UploadAnswer::Missing, Repeat { after: 2 }, Repeat { after: 2 }),
+            (Complete, trouble(503, Some(900)), Repeat { after: 900 }, Repeat { after: 900 }),
+            (Addresses, trouble(429, None), Repeat { after: 2 }, Repeat { after: 2 }),
+            // A file of a batch: its own refusal has no status.
+            (Begin, trouble(409, Some(60)), Repeat { after: 60 }, Repeat { after: 60 }),
+            (State, with(UploadRefusal { status: 401, ..no("signed-out") }), Later, Later),
+            (Addresses, with(UploadRefusal { status: 426, ..no("unsupported") }), Later, Later),
+            (Addresses, refused("held"), Later, Later),
+            (Begin, refused("held"), Refused, Refused),
+            (Addresses, refused("parts-due"), ask.clone(), ask.clone()),
+            (Complete, refused("parts-due"), ask.clone(), ask.clone()),
+            (Addresses, refused("signature-due"), ask.clone(), ask.clone()),
+            (Addresses, refused("hash-changed"), UploadStep::Cancel, UploadStep::Cancel),
+            (Addresses, root(own), SignAgain, SignAgain),
+            (Addresses, root(Some("another".into())), ask.clone(), ask.clone()),
+            // Over a name record, not the upload, which goes on without it.
+            (
+                Complete,
+                root(None),
+                UploadStep::Complete { after: 0, name: false },
+                UploadStep::Complete { after: 0, name: false },
+            ),
+            (Begin, root(None), Refused, Refused),
+            (Begin, refused("expired"), StartOver, StartOver),
+            // No answer to the begin yet: nothing to ask about or to let go of.
+            (Begin, refused("hash-changed"), StartOver, StartOver),
+            (Begin, root(Some("another".into())), StartOver, StartOver),
+            (Addresses, refused("expired"), UploadStep::Cancel, AskState { after: 0 }),
+            (Complete, refused("start-over"), StartOver, StartOver),
+            (Complete, with(conflicted), Conflicted, Conflicted),
+            (Complete, with(UploadRefusal { kept: true, ..no("audience-changed") }), Kept, Kept),
+            (Complete, refused("audience-changed"), Refused, Refused),
+            (Complete, refused("conflict"), ask.clone(), ask),
+            (Begin, refused("conflict"), Refused, Refused),
+            (Addresses, stands("aborted"), StartOver, StartOver),
+            (Addresses, stands("completed"), complete(0), complete(0)),
+            (Cancel, stands("completing"), complete(2), complete(2)),
+            (Cancel, UploadAnswer::Cancelled, StartOver, StartOver),
+            (State, refused("not-found"), UploadStep::Cancel, UploadStep::Cancel),
+            (Complete, refused("not-found"), UploadStep::Cancel, UploadStep::Cancel),
+            (Cancel, refused("not-found"), StartOver, LookForFile),
+            // Its folder is gone.
+            (Begin, refused("not-found"), Refused, Refused),
+            (Addresses, refused("forbidden"), Refused, Refused),
+            (Addresses, refused("a code of a later server"), Refused, Refused),
+        ] {
+            for (may_be_there, step) in [(false, before), (true, since)] {
+                let progress = UploadProgress::new(upload.clone(), may_be_there, vec![]);
+                let got = progress.answered(request, answer.clone()).unwrap();
+                assert_eq!(got, step, "{request:?} {answer:?}, may be there: {may_be_there}");
+            }
+        }
+    }
+
+    /* What is given up or refused is let go of at the server, whatever still comes in, and doesn't begin anew. */
+    #[test]
+    fn an_upload_that_is_given_up_sends_nothing_more() {
+        use UploadRequest::*;
+        let upload = hashed_upload(3);
+        for (request, late, step) in [
+            (Addresses, addresses(&upload, &[0]), UploadStep::Cancel),
+            (Addresses, UploadAnswer::Missing, UploadStep::Cancel),
+            (Addresses, refused("forbidden"), UploadStep::Cancel),
+            (Addresses, refused("held"), UploadStep::Cancel),
+            (State, state(false, vec![], vec![]), UploadStep::Cancel),
+            (Begin, addresses(&upload, &[0]), UploadStep::Cancel),
+            (Complete, refused("conflict"), AskState { after: 2 }),
+            (Complete, UploadAnswer::Completed, Done),
+            (Cancel, UploadAnswer::Missing, Repeat { after: 2 }),
+            (Cancel, stands("completed"), UploadStep::Complete { after: 0, name: true }),
+        ] {
+            let progress = fresh(&upload);
+            progress.give_up();
+            assert_eq!(progress.next(true), UploadStep::Cancel);
+            assert_eq!(progress.answered(request, late.clone()).unwrap(), step, "{request:?} {late:?}");
+            assert!(step == Done || progress.next(true) == UploadStep::Cancel);
+        }
+        for (request, answer) in [
+            (Cancel, UploadAnswer::Cancelled),
+            (Cancel, refused("forbidden")),
+            (Complete, refused("start-over")),
+            (Begin, UploadAnswer::Missing),
+            (Begin, refused("over-quota")),
+        ] {
+            let progress = fresh(&upload);
+            progress.give_up();
+            assert_eq!(progress.answered(request, answer).unwrap(), Ended);
+            assert_eq!(progress.next(true), Ended);
+        }
+        // Refused on its way, and refused before there was anything.
+        for (request, next) in [(Addresses, UploadStep::Cancel), (Begin, Ended)] {
+            let progress = fresh(&upload);
+            assert_eq!(progress.answered(request, refused("forbidden")).unwrap(), Refused);
+            assert_eq!(progress.next(true), next);
+        }
+    }
+
+    #[test]
+    fn what_brings_it_no_further_is_not_repeated_for_ever() {
+        use UploadRequest::*;
+        let upload = hashed_upload(2);
+        for answer in [UploadAnswer::Missing, refused("signature-due"), stands("completing")] {
+            let progress = fresh(&upload);
+            let mut steps = std::iter::from_fn(|| {
+                let step = progress.answered(Addresses, answer.clone()).unwrap();
+                Some(step).filter(|step| *step != Later)
+            });
+            assert_eq!(steps.by_ref().take(100).count(), MOST_TRIES as usize);
+            assert_eq!(progress.next(true), Later);
+        }
+
+        // A store that takes a part and has lost it when it is asked; one that takes none; a server without addresses.
+        type Round<'a> = &'a dyn Fn(&UploadProgress) -> bool;
+        let gives = |progress: &UploadProgress, indexes: &[u64]| {
+            progress.answered(Addresses, addresses(&upload, indexes)).unwrap()
+        };
+        let loses: Round = &|progress| {
+            progress.answered(State, state(true, every_hash(&upload), vec![1])).unwrap();
+            if progress.next(true) == Later {
+                return false;
+            }
+            gives(progress, &[1]);
+            progress.stored(1);
+            assert!(matches!(progress.next(true), UploadStep::Complete { .. }));
+            progress.answered(Complete, refused("parts-due")).unwrap() != Later
+        };
+        let takes_none: Round = &|progress| {
+            gives(progress, &[0, 1]);
+            (0..2).for_each(|index| progress.not_stored(index));
+            progress.next(true) != Later
+        };
+        let gives_none: Round = &|progress| {
+            gives(progress, &[]);
+            progress.next(true) != Later
+        };
+        for round in [loses, takes_none, gives_none] {
+            let progress = fresh(&upload);
+            let rounds = (0..100).take_while(|_| round(&progress)).count();
+            assert!((3..=MOST_TRIES as usize + 1).contains(&rounds), "{rounds}");
+        }
+    }
+
+    /* A line that breaks fails every part that was under way: that is one try, and the next waits a little longer. */
+    #[test]
+    fn parts_that_fail_together_are_one_try() {
+        let upload = hashed_upload(64);
+        let progress = fresh(&upload);
+        let all: Vec<_> = (0..64).collect();
+        for after in [0, 2, 4] {
+            progress.answered(UploadRequest::Addresses, addresses(&upload, &all)).unwrap();
+            assert_eq!(progress.next(true), Wait);
+            all.iter().for_each(|index| progress.not_stored(*index));
+            assert_eq!(progress.next(true), Ask { indexes: all.clone(), sign: false, after });
+        }
+    }
+
+    /* After the app ended, the system may go on sending: those aren't sent twice, nor given up when the time is over. */
+    #[test]
+    fn a_part_that_is_still_under_way_is_waited_for() {
+        use UploadRequest::*;
+        let upload = hashed_upload(3);
+        let signed = |stored| state(true, every_hash(&upload), stored);
+        let resumed = || {
+            let progress = UploadProgress::new(upload.clone(), true, vec![1]);
+            assert_eq!(progress.answered(State, signed(vec![1, 3])).unwrap(), Go);
+            assert_eq!(progress.next(false), Wait);
+            progress
+        };
+        let progress = resumed();
+        assert_eq!(
+            progress.answered(Addresses, addresses(&upload, &[0, 1, 2])).unwrap(),
+            Go,
+            "sent beside itself"
+        );
+        progress.not_stored(1);
+        assert_eq!(progress.next(false), Ask { indexes: vec![1], sign: false, after: 2 });
+        assert_eq!(progress.answered(Addresses, refused("expired")).unwrap(), AskState { after: 0 });
+        assert_eq!(progress.answered(State, signed(vec![1, 3])).unwrap(), UploadStep::Cancel);
+
+        let progress = resumed();
+        assert_eq!(progress.answered(Addresses, refused("expired")).unwrap(), AskState { after: 0 });
+        assert_eq!(progress.answered(State, signed(vec![1, 3])).unwrap(), Go);
+        assert_eq!(progress.next(false), Wait);
+        progress.stored(1);
+        assert_eq!(progress.next(false), UploadStep::Complete { after: 0, name: true });
+    }
+
+    /* A hash of other bytes can never be signed. */
+    #[test]
+    fn a_state_is_held_to_what_this_device_sealed() {
+        let upload = hashed_upload(3);
+        let own = |index| upload.hash_of(index).unwrap();
+        let from = |from, hashes: Vec<u8>, stored| {
+            state(false, vec![HashRun { from, hashes: encode(&hashes) }], stored)
+        };
+        let said = |answer| fresh(&upload).answered(UploadRequest::State, answer);
+        assert_eq!(said(from(2, [own(1), own(2)].concat(), vec![2])).unwrap(), Go);
+        assert_eq!(said(from(1, [own(1), own(2)].concat(), vec![])).unwrap(), Cancel);
+        assert_eq!(said(from(2, [own(1), [0; 32]].concat(), vec![])).unwrap(), Cancel);
+        for broken in [
+            from(0, own(0).to_vec(), vec![]),
+            from(3, [own(2), own(2)].concat(), vec![]),
+            from(1, own(0)[..31].to_vec(), vec![]),
+            from(1, vec![], vec![4]),
+            from(1, vec![], vec![0]),
+        ] {
+            let progress = fresh(&upload);
+            assert!(progress.answered(UploadRequest::State, broken).is_err());
+            assert_eq!(progress.next(true), Cancel, "there is no going on from it");
+        }
+    }
+
+    #[test]
+    fn an_address_is_taken_for_its_own_part_and_with_headers_that_are_known() {
+        use base64::prelude::{Engine as _, BASE64_STANDARD};
+        let upload = hashed_upload(3);
+        let own = upload.hash_of(2).unwrap();
+        let hex = own.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let md5 = decode("md5", &upload.asks(vec![2]).unwrap()[0].md5, None).unwrap();
+        let with = |name: &str, value: String| {
+            let headers = vec![PartHeader { name: name.into(), value }];
+            AddressedPart { headers, ..address(&upload, 2) }
+        };
+        let said = |part: AddressedPart| {
+            let answer = UploadAnswer::Addresses { parts: vec![part.clone()] };
+            let step = fresh(&upload).answered(UploadRequest::Addresses, answer)?;
+            assert_eq!(step, Put { parts: vec![part] });
+            Ok::<_, CoreError>(())
+        };
+        for good in [
+            address(&upload, 2),
+            with("x-amz-checksum-sha256", BASE64_STANDARD.encode(own)),
+            with("X-Amz-Content-Sha256", hex.clone()),
+            with("content-md5", BASE64_STANDARD.encode(md5)),
+        ] {
+            said(good).unwrap();
+        }
+        let first = address(&upload, 0);
+        for wrong in [
+            with("x-amz-checksum-sha256", hex),
+            with("x-amz-content-sha256", "0".repeat(64)),
+            with("content-md5", String::new()),
+            AddressedPart { part_number: 1, ..address(&upload, 2) },
+            AddressedPart { part_number: 0, ..first.clone() },
+            AddressedPart { part_number: 4, ..first.clone() },
+            AddressedPart { length: first.length - 1, ..first },
+        ] {
+            assert!(matches!(said(wrong), Err(CoreError::Input(_))));
+        }
+        assert!(matches!(said(with("authorization", String::new())), Err(CoreError::UnknownSuite(_))));
+    }
+
+    /* After the app ended, an upload that seals once has nothing to put in the place of a hash or of bytes that are gone. */
+    #[test]
+    fn an_upload_that_lacks_a_hash_or_bytes_seals_or_lets_go() {
+        use crate::drive::upload_sealing::tests::resumed_without;
+        for (recorded, unhashed, unsent) in [
+            (true, Seal { indexes: vec![1] }, Ask { indexes: vec![1], sign: false, after: 0 }),
+            (false, Cancel, Cancel),
+        ] {
+            let (whole, upload) = resumed_without(3, 1, recorded);
+            let after = |upload: &Arc<UploadSealer>, lost: Option<u64>, answer| {
+                let progress = UploadProgress::new(upload.clone(), true, vec![]);
+                lost.into_iter().for_each(|index| progress.bytes_lost(index));
+                assert_eq!(progress.answered(UploadRequest::State, answer).unwrap(), Go);
+                progress.next(true)
+            };
+            let hashes = || every_hash(&whole);
+            assert_eq!(after(&upload, None, state(true, hashes(), vec![1, 3])), unhashed);
+            assert_eq!(after(&upload, None, state(false, hashes(), vec![1, 2, 3])), unhashed);
+            assert_eq!(after(&whole, Some(1), state(true, hashes(), vec![1, 3])), unsent);
+            // Signed and whole, nothing of it is needed any more.
+            let done = Complete { after: 0, name: true };
+            assert_eq!(after(&upload, Some(1), state(true, hashes(), vec![1, 2, 3])), done);
+        }
+    }
+
+    #[test]
+    fn a_version_signed_alone_holds_as_a_batch_of_one() {
+        use crate::drive::signed_records::*;
+        use crate::*;
+        let upload = hashed_upload(2);
+        let at = VersionContext {
+            workspace_id: "11111111-1111-4111-8111-111111111111".into(),
+            node_id: "22222222-2222-4222-8222-222222222222".into(),
+            version_id: "33333333-3333-4333-8333-333333333333".into(),
+            object_id: "44444444-4444-4444-8444-444444444444".into(),
+        };
+        let record = upload.record_to_publish(&upload.version(at, vec![4; 32]).unwrap()).unwrap();
+        let writer =
+            RecordWriter::Account { user_id: "00000001-abcd-4abc-8abc-abcdefabcdef".into(), key_version: 1 };
+        let (seed, ml_dsa_seed) = (vec![1; 32], vec![2; 32]);
+        let signed = record
+            .sign_alone(seed.clone(), ml_dsa_seed.clone(), RecordForm::Written, writer.clone())
+            .unwrap();
+        let statement = record.statement(RecordForm::Written, writer.clone()).unwrap();
+        let place = BatchPlace { count: 1, index: 0, path: vec![] };
+        let proof = BatchProof { signature: decode("batch", &signed.batch, None).unwrap(), place };
+        let public = crate::primitives::pq_v3::ml_dsa_87_public_key(&ml_dsa_seed).unwrap();
+        assert!(crate::primitives::signature_batch::batch_verify(&writer, &public, &statement, &proof));
+        let signature = decode("signature", &signed.signature, None).unwrap();
+        assert_eq!(signature, record.sign(seed, RecordForm::Written, writer).unwrap());
+        assert_eq!(signed.id, encode(&hash(&signature)));
+    }
+}

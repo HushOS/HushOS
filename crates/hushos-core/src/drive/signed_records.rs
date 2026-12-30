@@ -47,6 +47,7 @@ pub enum SignedRecord {
 
 /// The writer's record a key change kept, as the device that made the change names it.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct KeptOrigin {
     pub writer: RecordWriter,
     pub envelope: Vec<u8>,
@@ -60,6 +61,7 @@ pub struct KeptOrigin {
 
 /// How a record is signed.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RecordForm {
     /// It is mine.
     Written,

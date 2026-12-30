@@ -80,6 +80,7 @@ pub use drive::signed_records::*;
 pub use drive::stored_file::*;
 pub use drive::stored_pieces::*;
 pub use drive::upload_sealing::*;
+pub use drive::upload_steps::*;
 pub use drive::upload_times::*;
 pub use drive::walk_looks::*;
 pub use groups::area_batch::*;

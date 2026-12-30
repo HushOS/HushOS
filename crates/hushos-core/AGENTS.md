@@ -141,6 +141,7 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 | `drive/content_root.rs`          | `packages/crypto/src/drive/content-root.ts`                                                                                    | One hash for each stored chunk, and the root the version's signature covers                                                                               |
 | `drive/content_v4.rs`            | `packages/crypto/src/drive/content-v4.ts`                                                                                      | Content suite 4: the version envelope, chunks and thumbnail of a file whose stored bytes are signed                                                       |
 | `drive/upload_sealing.rs`        |                                                                                                                                | `upload_suite`, `UploadSealer`: a file sealed in content suite 4 for upload, a hash for each part, and its version signed over them                       |
+| `drive/upload_steps.rs`          |                                                                                                                                | `UploadProgress`: what an upload in suite 4 does next, after every answer of the server; `sign_alone`: both halves of its version                         |
 | `drive/upload_times.rs`          |                                                                                                                                | `part_times`: how long this device takes to seal a part, to measure on a phone                                                                            |
 | `drive/content_reading.rs`       | None yet                                                                                                                       | Reading a file in content suite 4: its list of hashes held to the signed root, before any chunk opens                                                     |
 | `drive/hash_reader.rs`           | None yet                                                                                                                       | The list of a file's hashes, made from the file where the server has none                                                                                 |
@@ -496,7 +497,7 @@ Design: docs/identity-pq-design.md.
 
 ### Sealing an upload in suite 4 (`upload_sealing.rs`)
 
-- No app calls it yet, and it has no UniFFI export.
+- No app calls it yet.
 - **Two contents never meet under one key and nonce.** `UploadSealer` makes both itself and seals each part once, whichever way it is asked and whatever became of it. Only an upload that knows the hash of every part beforehand (`part_hashes`) may seal one again, and holds the bytes to that hash first. Nothing takes a part's claim back.
 - After the app ended an upload goes on from what the app saved: `keep`, once, before it is begun (the key, the nonce, the thumbnail as stored, and the list of hashes if there is one), and `keep_hashes`, up to 64 parts at a time, before their addresses are asked for. Each piece is bound to its account, drive, version, upload and number, so none can stand in another's place; `resume` reads as far as they hold. Nothing is written twice.
 - Resumed, an upload with the list seals what it has no hash of again. One that seals each part once **seals nothing more**: with a part in `unhashed`, the file begins anew.
@@ -504,6 +505,14 @@ Design: docs/identity-pq-design.md.
 - A part has a hash only once it was opened again and compared, and the hash is of the bytes that are sent. Written in pieces, the file is read back and has to be what the writer gave out.
 - `record_to_publish` is an upload's last call: whatever can still say no comes before it. The root is over what this sealer sealed, never one a server names.
 - `upload_suite` has no way back from suite 4 to suite 3 for an account with version 3 keys.
+
+### What an upload does next (`upload_steps.rs`)
+
+- Both phones go by `UploadProgress` for an upload in suite 4: `next` from what is known, `answered` for each answer of the server and for none. No app reads a refusal's code for itself where the table has a step for it.
+- One hash is kept back until the app says `next(true)`. The request that brings the last one brings the signature, and from then on the server's worker can publish the file without the app.
+- So an upload that is given up or refused is over only once its cancel was answered. A file that is there after all is said to be there.
+- An upload that was signed is never begun again because of an answer that could also mean that it became a file (`LookForFile`).
+- Ten answers in a row that bring it no further are `Later`: nothing is lost, and it goes on from its state.
 
 ### Links (`links.rs`)
 
