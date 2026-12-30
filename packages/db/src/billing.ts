@@ -1856,7 +1856,8 @@ export async function applyGroupState(input: {
         // plan this is (no row to lock yet).
         await takePoolLock(tx, input.groupId);
         // Until when it gave something: now, or as its time ran out if that was before. Not `served_until`,
-        // which is about refunds: a plan that is `past_due` gives storage and never moves that.
+        // which is about refunds: a plan that is `past_due` gives storage and never moves that. One
+        // whose time was over as it was written here gave nothing.
         const was = groupStorage.expiresAt;
         await tx
             .insert(groupStorage)
@@ -1865,7 +1866,7 @@ export async function applyGroupState(input: {
                 target: groupStorage.groupId,
                 set: {
                     ...pool,
-                    gaveUntil: sql`case when ${was} is null then ${groupStorage.gaveUntil}
+                    gaveUntil: sql`case when ${was} is null or ${was} <= ${groupStorage.updatedAt} then ${groupStorage.gaveUntil}
                         else greatest(${groupStorage.gaveUntil}, least(${was}, clock_timestamp())) end`,
                     updatedAt: now,
                 },

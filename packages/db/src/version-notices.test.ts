@@ -754,6 +754,22 @@ describe('a subscription at billing', () => {
         },
     );
 
+    test('a card charged again, first heard of when its days are over: it gave nothing, so no second mail', async () => {
+        const { file, pays, email } = await whose('family');
+        for (const [day, until, status] of [
+            ['2025-05-20', '2025-12-01', 'active'],
+            ['2025-05-25', '2025-12-01', 'unpaid'],
+            ['2025-06-10', '2025-06-08', 'past_due'],
+            ['2025-06-12', '2025-06-08', 'unpaid'],
+        ] as const) {
+            await setClock(at(day));
+            await pays({ ...plan(until), id: 'sub_family', status });
+            if (day === '2025-05-25') expect(await job()).toEqual([email]);
+        }
+        expect(await job()).toEqual([]);
+        expect(await leaves('2025-06-26', file)).toBe(0);
+    });
+
     test('a family’s plan whose time ran out ended then, whenever billing hears', async () => {
         const { folder, groupId } = await familyWith(10n * GIB);
         const theirs = { ...plan('2025-06-01'), id: 'sub_theirs' };
