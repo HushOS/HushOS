@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { linksOf } from '../test/family-links';
 import { behindRow, closeDatabase, resetDatabase } from '../test/helpers';
@@ -116,11 +116,15 @@ describe('a family', () => {
         const link = await to.made(f.member);
         const first = await to.sent(link);
         await to.sent(link);
+        // By a server whose clock was ahead.
+        await db
+            .update(driveSentFiles)
+            .set({ receivedAt: sql`${driveSentFiles.receivedAt} + interval '1 hour'` });
         const before = await told();
         await to.takenIn(f.member, first);
         // Fewer than they were told of: nothing to ask again about.
         expect((await told()).until).toBe(before.until);
-        await to.sent(link);
+        await to.sent(await to.made(f.creator));
         expect((await told()).files).toBe(before.files);
         expect(await refusal(deletes(before))).toMatchObject([{ files: 2 }]);
         expect(await live()).toBe(true);

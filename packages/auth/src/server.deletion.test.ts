@@ -24,9 +24,11 @@ process.env.OPAQUE_SERVER_SETUP = server.createSetup();
 process.env.EMAIL_ADAPTER = 'log';
 process.env.EMAIL_FROM = 'HushOS <hushos@hushos.test>';
 
-const { closeDatabase, resetDatabase } = await import('../../db/test/helpers');
+const { closeDatabase, createTestAccount, createTestIdentity, resetDatabase } =
+    await import('../../db/test/helpers');
 const { registration } = await import('../../db/test/accounts');
 const { inboxOf } = await import('../../db/test/taking');
+const { familyOf } = await import('../../db/test/sharing-family');
 const { authRepository, db, twoStepRepository, waitingRepository } = await import('@hushos/db');
 const { accountDevices, accountIdentities, users } = await import('@hushos/db/schema');
 const auth = await import('./server');
@@ -287,6 +289,23 @@ describe('deleting an account', () => {
         expect(await remove({ waiting: await told(), endLinks: true })).toEqual({ success: true });
         expect(billing).toHaveBeenCalledOnce();
         expect(await db.select().from(users)).toHaveLength(0);
+    }, 60_000);
+
+    test('refused for another reason, it turns no link off', async () => {
+        const sam = await account();
+        const { workspaceId, inbox } = await inboxFor(sam.userId);
+        const link = await inbox.link();
+        // The organizer of a family others are in can't go.
+        const others = [await createTestAccount(), await createTestAccount()];
+        for (const { userId } of others) await createTestIdentity(userId);
+        await familyOf('everyone', { people: [{ ...others[0]!, ...sam, workspaceId }, ...others] });
+        await expect(
+            deleteWithPassword(sam.sessionToken, async () => undefined, undefined, {
+                waiting: [],
+                endLinks: true,
+            }),
+        ).rejects.toMatchObject({ status: 409 });
+        await inbox.waiting(link);
     }, 60_000);
 
     test('more files that come once the plan was stopped are said with that, and the account stays', async () => {
