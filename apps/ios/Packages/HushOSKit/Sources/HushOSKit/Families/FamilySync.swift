@@ -507,7 +507,7 @@ public actor FamilySync: FamilyJudge {
     }
 
     var ledger: AreaLedger { vault.areaLedger }
-    var userId: String { vault.session.userId }
+    nonisolated var userId: String { vault.session.userId }
 
     /* Route 2: the families whose ids are ids (a server's other strings never reach a path or a file name). */
     public func list() async throws -> [GroupSummary] {
