@@ -715,7 +715,7 @@ class KeptTest {
         server.shareWithMe(t)
         server.pinGrace()
         val held = vault.mountShares().single().root!!
-        listening { _, path, _ -> if (path.takeLast(2) == listOf(server.graceRoot, "children")) 404 to JSONObject().put("message", "Not found") else null }
+        listening { _, path, _ -> if (path.takeLast(2) == listOf(server.graceRoot, "children")) 404 to JSONObject().put("code", "not-found").put("message", "Not found") else null }
         val file = java.io.File.createTempFile("saved", ".txt").apply { writeBytes(ByteArray(10)); deleteOnExit() }
         var lost = false
         server.dropReply = { _, path -> (!lost && path.endsWith("/complete")).also { if (it) { lost = true; server.renamedBy(carol, t, "theirs.txt") } } }

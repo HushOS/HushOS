@@ -146,8 +146,9 @@ class FamiliesModelRacesTest {
     }
 
     /*
-     * Someone outside the family wrote a file into the folder: its row is marked. The family's next check gets no answer;
-     * the rows stay on screen, and so must the mark. Fails if an unanswered check drops the verdicts without judging again.
+     * Someone outside the family wrote a file into the folder: its row is marked. The family's next checks get no answer, or a
+     * busy server's; the rows stay on screen, and so must the mark. A refusal takes both. Fails if an unanswered check drops the
+     * verdicts without judging again, or if a busy server is taken for a refusal.
      */
     @Test
     fun aWarningSurvivesAnUnansweredRefresh() {
@@ -168,6 +169,169 @@ class FamiliesModelRacesTest {
         assertEquals(FamilyState.Failed(FamilyWords.NO_ANSWER, transient = true), model.states[family.groupId])
         assertTrue("the rows left the screen", host.state.value.folders.containsKey(family.rootId))
         assertEquals("the mark vanished on no answer", warned, model.verdict(row))
+        server.beforeAnswer = null
+        fun rosters(status: Int, code: String) { server.falseReply = { _, path -> if (path.endsWith("/rosters")) status to org.json.JSONObject().put("code", code).put("message", "Not now.") else null } }
+        rosters(503, "unavailable")
+        runBlocking { model.refreshFamily(family.summary) }
+        assertTrue("${model.states[family.groupId]}", (model.states[family.groupId] as FamilyState.Failed).let { it.transient && it.words != FamilyWords.NO_ANSWER })
+        assertTrue("a busy server closed the folder", host.state.value.folders.containsKey(family.rootId))
+        assertEquals("the mark vanished on a busy server", warned, model.verdict(row))
+        assertNotNull("a busy server took it out of search", model.indexable()[family.workspaceId.lowercase()] ?: model.indexable()[family.workspaceId])
+        // A version no longer served closes the folder, and says so in its place.
+        rosters(426, "unsupported")
+        runBlocking { model.refreshFamily(family.summary) }
+        assertFalse(host.state.value.folders.containsKey(family.rootId))
+        assertEquals(FamilyProblem.Words(com.hushos.app.data.platform.Problems.UPDATE), model.problems[family.rootId])
+        assertTrue(model.indexable().isEmpty())
+        // No answer after it opens nothing.
+        rosters(503, "unavailable")
+        runBlocking { model.refreshFamily(family.summary); model.refreshFolder(family.rootId) }
+        assertTrue("${model.states[family.groupId]}", (model.states[family.groupId] as FamilyState.Failed).outdated)
+        assertFalse("a busy server opened a closed folder", host.state.value.folders.containsKey(family.rootId))
+    }
+
+    /*
+     * The families' list refused, in HushOS's words or as something this app can't place, closes the family on screen and lets go of
+     * nothing; no answer, a page in front of the server's included, leaves it. The next good list opens it again by itself. Fails if
+     * a refused list leaves a family open, if a page closes it, if either costs the phone its record of the family, or if a server
+     * that had families is never asked again.
+     */
+    @Test
+    fun aRefusedListClosesWhatIsShownAndAGoodOneOpensIt() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val host = Host(vault())
+        var at = 0L
+        val model = FamiliesModel(host, now = { at })
+        runBlocking { model.refreshFamilies(); model.refreshFolder(family.rootId) }
+        fun open() = host.state.value.folders.containsKey(family.rootId) && model.states[family.groupId] is FamilyState.Accepted
+        assertTrue(open())
+        val sync = host.vault!!.families
+        fun json(status: Int, code: String?) = status to org.json.JSONObject().apply { if (code != null) put("code", code) }.put("message", "Not now.")
+        fun listed(answer: Pair<Int, org.json.JSONObject>?, page: Int? = null) {
+            server.falseReply = answer?.let { { _, path -> if (path == "groups") it else null } }
+            server.pageReply = page?.let { { _, path -> if (path == "groups") it else null } }
+            runBlocking { model.refreshFamilies(force = true) }
+            server.falseReply = null
+            server.pageReply = null
+        }
+        for (answer in listOf(json(429, "rate-limited"), json(503, "unavailable"), json(404, null))) { listed(answer); assertTrue("$answer closed it", open()) }
+        for (page in listOf(200, 403, 404, 426)) { listed(null, page); assertTrue("a page with $page closed it", open()) }
+        assertTrue(model.served == true && sync.saves(family.groupId))
+        for ((answer, words) in listOf(json(501, "unsupported") to "Families aren’t available on this server.", json(426, "unsupported") to com.hushos.app.data.platform.Problems.UPDATE,
+            json(403, "not-today") to "Something went wrong. Try again in a moment.", (200 to org.json.JSONObject().put("groups", 1)) to "Something went wrong. Try again.")) {
+            listed(answer)
+            assertEquals("$answer", words, (model.states[family.groupId] as? FamilyState.Failed)?.words)
+            assertFalse("$answer left the folder open", host.state.value.folders.containsKey(family.rootId))
+            assertEquals(FamilyProblem.Words(words), model.problems[family.rootId])
+            assertEquals(answer.first != 501, model.served)
+            // Nothing of it goes from the phone for that.
+            assertTrue("$answer", sync.stands(family.groupId))
+            assertFalse("$answer: an editor saves on", sync.saves(family.groupId))
+            assertNotNull("$answer", sync.records.read(family.member.id, family.groupId))
+            // By itself: the live sync asks on, though the server said it has no families, and shows it again.
+            at += 2 * FAMILY_TICK_AGE_MS
+            runBlocking { repeat(6) { model.tick() } }
+            assertTrue("$answer: not opened again, ${model.states[family.groupId]}", open() && sync.saves(family.groupId))
+        }
+        // And at once by the folder's own Try again, which asks for the list too.
+        listed(json(501, "unsupported"))
+        runBlocking { model.reopen(family.rootId).join() }
+        assertTrue("Try again didn't open it: ${model.states[family.groupId]}", open())
+        // A server from before families answers for a route it doesn't have; nothing of a family was seen, so it isn't asked for good.
+        val fresh = FamiliesModel(Host(vault()))
+        server.falseReply = { _, path -> if (path == "groups") json(404, null) else null }
+        runBlocking { fresh.refreshFamilies() }
+        assertEquals(false, fresh.served)
+        val asked = server.requests.count { it == "GET /api/groups" }
+        runBlocking { repeat(12) { fresh.tick() } }
+        assertEquals(asked, server.requests.count { it == "GET /api/groups" })
+    }
+
+    /*
+     * While the families' list is refused, every way to ask about one family asks for the list: the folder's Try again, an open
+     * editor's, the family's page, a join that just finished. So does a check that was out as it was refused. Fails if any opens the
+     * family while the list is still refused, if one asks nothing, or if the list that comes then doesn't open it.
+     */
+    @Test
+    fun onlyAListThatComesOpensAFamilyAfterARefusedOne() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val host = Host(vault())
+        val model = FamiliesModel(host)
+        runBlocking { model.refreshFamilies(); model.refreshFolder(family.rootId) }
+        val file = host.state.value.folders[family.rootId]!!.single { it.id == family.fileId }
+        fun open() = host.state.value.folders.containsKey(family.rootId) && model.states[family.groupId] is FamilyState.Accepted
+        fun lists() = server.requests.count { it == "GET /api/groups" }
+        // The turn a check that ends now would have taken.
+        fun now() = host.vault!!.families.revise()
+        fun json(code: String?) = org.json.JSONObject().put("message", "Not now.").apply { if (code != null) put("code", code) }
+        for (refusal in listOf(501 to json("unsupported"), 404 to json("not-found"), 426 to json("unsupported"), 403 to json("not-today"), 200 to org.json.JSONObject().put("groups", 1))) {
+            val before = model.states[family.groupId] as FamilyState.Accepted
+            server.falseReply = { _, path -> if (path == "groups") refusal else null }
+            val session = model.begin()!!
+            // Heard first by a pass, or by a join that just finished.
+            runBlocking { if (refusal.first == 403) model.joined(family.groupId, before, session, now()) else model.refreshFamilies(force = true) }
+            assertFalse("$refusal", open())
+            for ((what, ask) in listOf<Pair<String, suspend () -> Unit>>("the page" to { model.refreshFamily(family.summary) }, "the folder" to { model.reopen(family.rootId).join() },
+                "the editor" to { model.checkAgain(file) }, "the join screen" to { model.refreshFamily(family.summary, fromJoin = true) },
+                "a join" to { model.joined(family.groupId, before, session, now()) }, "Home" to { model.refreshFamilies() })) {
+                val asked = lists()
+                runBlocking { ask() }
+                eventually("$refusal: $what asked nothing") { lists() > asked }
+                assertFalse("$refusal: $what opened it", open())
+            }
+            // A check that was out, and what it found.
+            assertFalse("$refusal", runBlocking { model.adopt(before, family.summary, session, now()) } || open())
+            // No answer after it is no list that came.
+            server.falseReply = { _, path -> if (path == "groups") 503 to json("unavailable") else null }
+            runBlocking { model.refreshFamily(family.summary) }
+            assertFalse("$refusal, then a busy server", open())
+            server.falseReply = null
+            model.checkAgain(file)
+            eventually("$refusal: the list that came didn't open it") { open() }
+            assertTrue(host.vault!!.families.saves(family.groupId))
+        }
+    }
+
+    /*
+     * A family folder's own listing gets no answer, a busy server's or a page's: its rows stay. A refusal of the folder in HushOS's
+     * words takes them. Fails if a busy server empties an open folder, or if a refusal leaves it.
+     */
+    @Test
+    fun aFoldersListingWithoutAnAnswerKeepsItsRows() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val host = Host(vault())
+        val model = FamiliesModel(host)
+        runBlocking { model.refreshFamilies(); model.refreshFolder(family.rootId) }
+        fun shown() = host.state.value.folders.containsKey(family.rootId)
+        assertTrue(shown())
+        val listing = { path: String -> path == "drive/nodes/${family.rootId}/children" }
+        fun coded(status: Int, code: String) { server.falseReply = { _, path -> if (listing(path)) status to org.json.JSONObject().put("code", code).put("message", "Not now.") else null } }
+        for (status in listOf(429, 503)) {
+            coded(status, "unavailable")
+            runBlocking { model.refreshFolder(family.rootId) }
+            assertTrue("$status emptied the folder", shown() && model.problems[family.rootId] == null)
+        }
+        server.falseReply = null
+        for (status in listOf(200, 403, 404)) {
+            server.pageReply = { _, path -> if (listing(path)) status else null }
+            runBlocking { model.refreshFolder(family.rootId) }
+            assertTrue("a page with $status emptied the folder", shown() && model.problems[family.rootId] == null)
+        }
+        server.pageReply = null
+        // A code or words alone are somebody else's.
+        for ((status, body) in listOf(403 to org.json.JSONObject().put("message", "Access denied"), 404 to org.json.JSONObject().put("code", "blocked"))) {
+            server.falseReply = { _, path -> if (listing(path)) status to body else null }
+            runBlocking { model.refreshFolder(family.rootId) }
+            assertTrue("$body emptied the folder", shown() && model.problems[family.rootId] == null)
+        }
+        for ((status, code) in listOf(403 to "forbidden", 403 to "not-today", 404 to "not-found", 501 to "unsupported")) {
+            coded(status, code)
+            runBlocking { model.refreshFolder(family.rootId) }
+            assertTrue("$status left the folder open", !shown() && model.problems[family.rootId] != null)
+            server.falseReply = null
+            runBlocking { model.refreshFolder(family.rootId) }
+            assertTrue(shown())
+        }
     }
 
     /*
@@ -255,7 +419,7 @@ class FamiliesModelRacesTest {
         while (model.syncing[family.groupId] == true) Thread.sleep(10)
         runBlocking { model.refreshFamily(family.summary) }
         val refused = model.states[family.groupId]
-        assertTrue("$refused", refused is FamilyState.Failed && refused.words != FamilyWords.NO_ANSWER)
+        assertTrue("$refused", refused is FamilyState.Failed && !refused.transient)
         val words = model.problems[family.rootId]
         assertNotNull(words)
         runBlocking { model.refreshFolder(family.rootId) }

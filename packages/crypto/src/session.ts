@@ -228,6 +228,7 @@ import {
     openDocumentText,
 } from './drive/drive';
 import { historyKeyId, listSignerOf, type ListSigner } from './drive/history';
+import { createHeldHalves } from './drive/held-halves';
 import { underPastKey, type Listed, type PastKey } from './drive/past-versions';
 import {
     edHalf,
@@ -1647,6 +1648,8 @@ export function createCryptoSession() {
               keysSignature: string | null;
           }
         | undefined;
+    /* The lattice halves that held in this session: a check still out as it ends adds to the one it began with. */
+    let heldHalves = createHeldHalves();
     /*
      * Earlier identities of the account, oldest first: what shares sealed
      * before a succession open with. `served` is a version 2 or 3 identity's
@@ -1973,6 +1976,7 @@ export function createCryptoSession() {
         halves?: ServedHalves,
     ) {
         const proofOf = proofsIn(halves);
+        const held = heldHalves;
         return async ({
             statements,
             signed,
@@ -2001,6 +2005,7 @@ export function createCryptoSession() {
                 id !== undefined && trusted.has(id)
                     ? { writer: theirs ? writerOf(id, theirs.pairs, theirs.seen) : null }
                     : null,
+                held,
             );
         };
     }
@@ -2524,6 +2529,7 @@ export function createCryptoSession() {
     }
     function forgetDriveKeys() {
         forgetIdentity();
+        heldHalves = createHeldHalves();
         forgetSettingsKey();
         stashKey = undefined;
         keptRights.clear();

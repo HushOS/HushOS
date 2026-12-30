@@ -71,6 +71,25 @@ test('members see a family’s time, managers choose it, and nobody else learns 
     expect(await server.versionTime(ben.userId, ws)).toEqual({ ...chosen, mayChoose: false });
 });
 
+test('only who may choose is told what a shorter time deletes, and how long versions stay goes out as dates', async () => {
+    const { ana, ben, folder } = await familyWith(10n * GIB);
+    const cleo = await person(GIB);
+    const ws = folder.workspaceId;
+    const { item } = await fileOf(folder, [2n * MIB, MIB], [100]);
+    const shorter = (userId: string) => server.shorterVersionTime(userId, ws, '30 days');
+    expect(await refusal(shorter(cleo.userId))).toEqual(NOWHERE);
+    expect((await refusal(shorter(ben.userId)))[0]).toBe(403);
+    expect(await shorter(ana.userId)).toEqual({ goes: { versions: 1, bytes: String(2n * MIB) } });
+
+    const page = await server.listHistory(ben.userId, ws, item.id, undefined, true);
+    expect(page.earlier).toEqual({ versions: 1, mayDelete: false });
+    const [now, before] = page.versions;
+    expect(now).toMatchObject({ current: true, stays: null, restoredFromAt: null });
+    const inDays = (Date.parse(before!.stays!.until) - Date.now()) / DAY;
+    expect(inDays).toBeGreaterThan(260);
+    expect(inDays).toBeLessThan(270);
+});
+
 test('no plan and one that can’t be read are told apart', async () => {
     const { ana, folder, groupId } = await familyWith(10n * GIB);
     const own = server.chooseVersionTime(ana.userId, ana.workspaceId, '10 years');

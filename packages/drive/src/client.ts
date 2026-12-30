@@ -93,7 +93,15 @@ import {
 } from './api';
 import { MAX_FOLDER_BATCH, MAX_KEPT_CONFIRM, ROOT_NAME } from './protocol';
 import { createKeptPass } from './kept';
-import { namedInNodes, namedInReplaced, type NamedRecord } from './named-records';
+import { moreWait, newWait, stillIn, type ActWait } from './act-wait';
+import { createEvidence, type Evidence } from './evidence';
+import {
+    namedInNodes,
+    namedInReplaced,
+    signaturesInReplaced,
+    signsLonger,
+    type NamedRecord,
+} from './named-records';
 import { createReplacedPass, passesByItself } from './replaced';
 import { rotationParts } from './rotation-parts';
 import { checkedAsShown, fromRowNow } from './row-now';
@@ -116,8 +124,11 @@ import {
     GranteeRefusedError,
     PENDING,
     RECORD_UNSURE,
+    RecordShort,
     formToSignAgain,
     nameRow,
+    refusals,
+    refuseUntold,
     signatureFormFor,
     type NodeIntegrity,
     type Pending,
@@ -540,12 +551,15 @@ export type DriveClientOptions = {
      * personal trust set: a family folder's records are judged by the
      * family's member list (groupVerify). It must fail closed, as driveVerify
      * does: a check that throws reads `unchecked`. `sure`: a record is signed again by the answer,
-     * so it must throw as well where what it judges by isn't loaded.
+     * so it must throw as well where what it judges by isn't loaded. `halves`: of records in version 2.
+     * `wait`: something a person asked for waits for this, and no longer than that lasts. `whole`: it throws where
+     * no answer came about somebody these name in version 2, whatever is known of them (Evidence's `short`).
      */
     verify?: (
         workspaceId: string,
         nodes: DriveSignedNode[],
         sure?: boolean,
+        given?: Pick<Evidence, 'halves'> & { wait?: ActWait; whole?: NamedRecord[] },
     ) => Promise<VerifiedRecords>;
     /*
      * The workspace `open` loads is this account's personal drive: there the server hands out 1
@@ -626,9 +640,14 @@ export type DriveClientOptions = {
      * folder without it. It must throw rather than answer with less.
      * `judging`: for a copy, and for what a member's batch replaced, whose records are judged by the
      * members' keys, so it throws without those too. A key change by itself keeps every record as
-     * its writer signed it and judges none. `records`: those that are judged, for whose writers' keys to ask.
+     * its writer signed it and judges none. `records`: those that are judged, for whose writers' keys to ask,
+     * and `wait` how long for. Whoever of them no answer came about is `unanswered`.
      */
-    rotationTrust?: (judging?: boolean, records?: NamedRecord[]) => Promise<GroupRotationTrust>;
+    rotationTrust?: (
+        judging?: boolean,
+        records?: NamedRecord[],
+        wait?: ActWait,
+    ) => Promise<GroupRotationTrust>;
     /* The most a rotation request's body weighs (`rotationParts`); tests lower it to send each node alone. */
     rotationPartBytes?: number;
     /*
@@ -1252,12 +1271,14 @@ const READS: ReadonlySet<string> = new Set([
     'shareChanges',
     'sharedByMe',
     'sharedWithMe',
+    'signatureHalves',
     'storageBreakdown',
     'trashListing',
     'versions',
     'waitingFiles',
     'workspace',
     'workspaceGrants',
+    'writers',
 ]);
 
 export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveClientOptions = {}) {
@@ -1281,6 +1302,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     let ownDrive = false;
     /* Bumped by close(): an answer that lands after a lock is nobody's. */
     let session = 0;
+    /* The same for what a person began with several clients (act-wait.ts). */
+    let sitting = {};
     /* Throws once the client was closed since: nothing more is sent for whoever asked then. */
     const whileOpen = () => {
         const startedIn = session;
@@ -1342,6 +1365,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             };
         },
     });
+    const gathered = createEvidence(api);
     /*
      * Nodes whose keys the worker holds since the workspace was last opened, at the epoch each was
      * opened at and, mid-rotation, the previous one: a key from the device's copy may be older
@@ -1429,11 +1453,16 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * Opens node keys and metadata in the worker. Callers pass parents before children. `defer`:
      * the rows come back as soon as they open, their checks PENDING, for the caller to settle once
      * filed (`settleVerdicts`). `linked`: they were asked for through a link, as the caller knows
-     * from when it asked; the link may have been left by the time they open.
+     * from when it asked; the link may have been left by the time they open. `wait`: they are listed for something a
+     * person does (CheckOptions `listing`).
      */
     async function decorate(
         nodes: NodeView[],
-        { defer = false, linked = false } = {},
+        {
+            defer = false,
+            linked = false,
+            wait,
+        }: { defer?: boolean; linked?: boolean; wait?: ActWait } = {},
     ): Promise<DriveNode[]> {
         if (!nodes.length) return [];
         const startedIn = generation;
@@ -1498,7 +1527,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const open = nodes.filter((node) => !results.get(node)?.error);
         // A link's rows are never checked: nothing is pending there.
         const pending = defer && open.length > 0 && !linked;
-        const checked = pending || linked ? new Map<string, NodeIntegrity>() : await verify(open);
+        const checked =
+            pending || linked
+                ? new Map<string, NodeIntegrity>()
+                : await verify(open, wait ? { wait, listing: true } : {});
         return nodes.map((node) => {
             const result = results.get(node) ?? {
                 error: stale.has(node)
@@ -1555,9 +1587,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * loading them or the check fails, every record is `unchecked`, never left
      * unmarked. `sure`: throws instead where the check couldn't run or left a
      * record out, for one signed again by what it says. `unchecked` is then
-     * what the check itself found, and would find again.
+     * what the check itself found, and would find again. `wait`, `whole`: as checkRecords.
      */
-    async function verify(nodes: NodeView[], { sure = false, build = false } = {}) {
+    async function verify(
+        nodes: NodeView[],
+        { sure = false, build = false, wait, whole, listing }: Omit<CheckOptions, 'of'> = {},
+    ) {
         const out = new Map<string, NodeIntegrity>();
         if (!nodes.length) return out;
         try {
@@ -1566,7 +1601,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 nodes.map((node) =>
                     signedNodeOf(node, node.currentVersion ? [node.currentVersion] : []),
                 ),
-                { sure, build },
+                { sure, build, ...(wait ? { wait, whole, listing } : {}) },
             );
             for (const [index, node] of nodes.entries()) {
                 // Matched by id as well as place: a verifier that answers out of order checks nothing.
@@ -1657,13 +1692,95 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             else places.held--;
         }
     }
-    /* Records checked by the client's verifier: the family's member list, or the personal trust set. */
+    /* Whose records need no keys of anybody asked for: this account's. In a family folder nobody's do. */
+    const meHere = () => (options.verify ? null : (currentUserId ?? null));
+    type CheckOptions = {
+        sure?: boolean;
+        build?: boolean;
+        /* For something a person asked for: how long it waits for what a record in version 2 is checked with. */
+        wait?: ActWait;
+        /*
+         * It goes on by what the check says, so it ends where anything to check with is missing, before a check is
+         * made: what goes on or not by a verdict tells the server whom this person knows.
+         */
+        whole?: boolean;
+        /* The one version it is about, of all that are checked. */
+        of?: string;
+        /* Rows listed for that: the people they name are waited for no longer, and nothing more is asked for yet. */
+        listing?: boolean;
+    };
+    /*
+     * Records checked by the client's verifier: the family's member list, or the personal trust set. A listing asks
+     * for nothing more and waits for nothing. With `wait`, the records in version 2 are checked with what the server
+     * brings of them (evidence.ts), and by whom this person trusts by then.
+     */
     async function checkRecords(
         workspaceId: string,
         nodes: DriveSignedNode[],
-        { sure = false, build = false } = {},
-    ) {
-        if (options.verify) return options.verify(workspaceId, nodes, sure);
+        { wait, of, listing, whole, ...how }: CheckOptions = {},
+    ): Promise<VerifiedRecords> {
+        if (!wait) return checkWith(workspaceId, nodes, how);
+        if (listing)
+            return inAct(wait, workspaceId, () => checkWith(workspaceId, nodes, { ...how, wait }));
+        const about =
+            of === undefined
+                ? nodes
+                : nodes.map((node) => ({
+                      ...node,
+                      metadataSigner: null,
+                      metadataSignature: null,
+                      metadataRekey: null,
+                      versions: node.versions?.filter(({ id }) => id === of) ?? [],
+                  }));
+        return inAct(wait, workspaceId, async () => {
+            const evidence = await evidenceOf(workspaceId, about, wait);
+            if (whole && evidence.short) throw new RecordShort();
+            return checkWith(workspaceId, nodes, {
+                ...how,
+                wait,
+                evidence,
+                ...(whole ? { whole: namedInNodes(about) } : {}),
+            });
+        });
+    }
+    /*
+     * What `work` finds for an act, and the lock where the session it began in is over, before or by the end of it:
+     * what comes of it then, a failure included, would read as if nothing could be checked, and be signed so.
+     */
+    async function inAct<T>(wait: ActWait, workspaceId: string, work: () => Promise<T>) {
+        stillIn(wait, workspaceId, sitting);
+        try {
+            return await work();
+        } finally {
+            stillIn(wait, workspaceId, sitting);
+        }
+    }
+    /* What `nodes` are checked with, for as long as `wait` lasts. Nothing for records in version 1. */
+    const evidenceOf = (workspaceId: string, nodes: DriveSignedNode[], wait: ActWait) =>
+        inAct(wait, workspaceId, () => gathered.gather(workspaceId, nodes, meHere(), wait));
+    async function checkWith(
+        workspaceId: string,
+        nodes: DriveSignedNode[],
+        {
+            sure = false,
+            build = false,
+            wait,
+            evidence,
+            whole,
+        }: Omit<CheckOptions, 'of' | 'listing' | 'whole'> & {
+            evidence?: Evidence;
+            whole?: NamedRecord[];
+        } = {},
+    ): Promise<VerifiedRecords> {
+        const halves = evidence?.halves ? { halves: evidence.halves } : {};
+        if (options.verify)
+            return wait
+                ? options.verify(workspaceId, nodes, sure, {
+                      ...halves,
+                      wait,
+                      ...(whole ? { whole } : {}),
+                  })
+                : options.verify(workspaceId, nodes, sure);
         const startedIn = generation;
         // Whom this person trusts: a failure is said at once, whatever the drive waits for, and they
         // are asked for again once nothing is left to wait for. Someone removed while the drive was
@@ -1676,9 +1793,19 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const signers = await trustedSigners();
             // Locked while they were asked for: it would go ahead of the next session's own.
             if (build && generation !== startedIn) throw new Error('Your account was locked.');
+            const writers = currentUserId
+                ? gathered.known(workspaceId, nodes, currentUserId)
+                : undefined;
             return rpc(
                 'driveVerify',
-                { workspaceId, signers, nodes, ...(owner ? { owner } : {}) },
+                {
+                    workspaceId,
+                    signers,
+                    nodes,
+                    ...(owner ? { owner } : {}),
+                    ...writers,
+                    ...halves,
+                },
                 { build },
             );
         };
@@ -3848,8 +3975,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return saveTags(assign(current, node.id, tagIds));
     }
 
-    /* A page of a folder, with every ancestor opened so the chain of keys is complete. */
-    async function listFolder(folderId: string): Promise<FolderListing> {
+    /* A page of a folder, with every ancestor opened so the chain of keys is complete. `wait`: as decorate. */
+    async function listFolder(folderId: string, wait?: ActWait): Promise<FolderListing> {
         let ws = workspaceFor(folderId);
         let link = viaLink(ws);
         const children: NodeView[] = [];
@@ -3894,16 +4021,16 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             }
         }
         const linked = link !== null;
-        let chain = await decorate([...first!.ancestors, first!.folder], { linked });
+        let chain = await decorate([...first!.ancestors, first!.folder], { linked, wait });
         // Someone else's folder whose owner changed its key since the share was mounted: its top opens
         // only by the share's own envelope, which the owner sealed again to this account with it.
         const own = ownWorkspaceId();
         if (chain[0]!.openError && own !== undefined && !options.view && ws !== own && !linked) {
             await mountShares(true);
-            chain = await decorate([...first!.ancestors, first!.folder]);
+            chain = await decorate([...first!.ancestors, first!.folder], { wait });
         }
         const folder = chain.at(-1)!;
-        const opened = await decorate(children, { linked });
+        const opened = await decorate(children, { linked, wait });
         return { folder, ancestors: chain.slice(0, -1), children: opened };
     }
 
@@ -4206,16 +4333,25 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * What a record verifies as, before it is signed again by that. Refused where the check couldn't run
      * just now (whom this person trusts, or the family's member list, didn't load): signed as re-sealed
      * for that, it would keep the mark for good. One the check itself can't settle is signed so.
+     * `wait`: of everything one act is about. Null where nothing may be waited for: a folder is held.
+     * `whole`: as checkRecords. What is written whatever this says goes without.
      */
-    const checkToSign = async (node: NodeView): Promise<NodeIntegrity | null> =>
-        (await checkAllToSign([node])).get(node.id) ?? null;
-    const checkAllToSign = (nodes: NodeView[]) => surely(() => verify(nodes, { sure: true }));
+    const checkToSign = async (
+        node: NodeView,
+        wait?: ActWait | null,
+    ): Promise<NodeIntegrity | null> => (await checkAllToSign([node], wait)).get(node.id) ?? null;
+    const checkAllToSign = (nodes: NodeView[], wait: ActWait | null = newWait(), whole = true) =>
+        surely(() => verify(nodes, { sure: true, ...(wait ? { wait, whole } : {}) }));
+    /* The same of one that is signed as re-sealed where it can't be told, and never refused. */
+    const verdictNow = async (node: NodeView, wait: ActWait) =>
+        (await checkAllToSign([node], wait, false)).get(node.id)?.metadata;
     async function surely<T>(check: () => Promise<T>) {
         try {
             return await check();
         } catch (error) {
             // A lock and a refusal worded already are said as they are.
             const plain =
+                error instanceof RecordShort ||
                 error instanceof DriveApiError ||
                 (error instanceof Error && /locked/i.test(error.message)) ||
                 (error instanceof Object && notReady.has(error));
@@ -4410,7 +4546,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * honest moves confirmed, a lost key or name put back, and new keys for the item after that. Only
      * for the owner, or a manager in a family folder; the server refuses anyone else.
      */
-    const settleKept = createKeptPass({
+    let keptWait = newWait();
+    const keptPass = createKeptPass({
         api,
         judge: (workspaceId, page) => rpc('driveJudgeKept', { workspaceId, page }),
         open: (folders) => decorate(folders),
@@ -4445,7 +4582,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             await admitQueued(ws);
             // Signed by what the record it comes from verifies as. Not refused as a person's rename is: nobody asked
             // for it, and the item has no name that opens until then.
-            const checked = await checkToSign({ ...node, ...was, currentVersion: null });
+            const verdict = await verdictNow({ ...node, ...was, currentVersion: null }, keptWait);
             const { metadataEnvelope, metadataSignature } = await rpc('driveSealMetadata', {
                 workspaceId: ws,
                 nodeId: node.id,
@@ -4453,7 +4590,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 keyEpoch: node.keyEpoch,
                 metadataVersion: node.metadataVersion + 1,
                 metadata,
-                signAs: signatureFormFor(checked?.metadata),
+                signAs: signatureFormFor(verdict),
                 kept: true,
             });
             const result = await api.rename(ws, node.id, {
@@ -4466,32 +4603,50 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             return result.node;
         },
     });
+    // One for a whole pass: once the server didn't answer in time, no other item of it waits.
+    const settleKept: typeof keptPass = (...asked) => {
+        keptWait = newWait();
+        return keptPass(...asked);
+    };
     /*
      * What a member's batch of a key change replaced in this family folder (replaced.ts), one bounded
      * pass: what is the same confirmed, and the rest put back in a key change. For a manager.
      */
-    const replacedTrust = (judging = false, records?: NamedRecord[]) => {
+    const replacedTrust = (judging = false, records?: NamedRecord[], wait?: ActWait) => {
         if (!options.rotationTrust) throw new Error('Only a family folder has any of this.');
-        return options.rotationTrust(judging, records);
+        return options.rotationTrust(judging, records, wait);
     };
-    const judgeReplaced = async (workspaceId: string, page: ReplacedPage, changing = false) =>
-        rpc('driveJudgeReplaced', {
-            workspaceId,
-            page: replacedInput(page),
-            grants: page.grants,
-            // What goes back, and how it is signed, is judged by who wrote it.
-            group: await replacedTrust(true, namedInReplaced(page)),
-            changing,
+    const judgeReplaced = (
+        workspaceId: string,
+        page: ReplacedPage,
+        wait: ActWait,
+        changing = false,
+    ) =>
+        inAct(wait, workspaceId, async () => {
+            const halves = await gathered.halvesFor(workspaceId, signaturesInReplaced(page), wait);
+            return rpc('driveJudgeReplaced', {
+                workspaceId,
+                page: replacedInput(page),
+                grants: page.grants,
+                // What goes back, and how it is signed, is judged by who wrote it.
+                group: { ...(await replacedTrust(true, namedInReplaced(page), wait)), ...halves },
+                changing,
+            });
         });
     /* What this device can open there (ReplacedPass `reach`). */
     const replacedReach = async (workspaceId: string) =>
         (await rpc('driveReplacedReach', { workspaceId, group: await replacedTrust() })).reach;
-    const settleReplaced = createReplacedPass({
+    let replacedWait = newWait();
+    const replacedPass = createReplacedPass({
         api,
         reach: replacedReach,
-        judge: (workspaceId, page) => judgeReplaced(workspaceId, page),
+        judge: (workspaceId, page) => judgeReplaced(workspaceId, page, replacedWait),
         settle: (workspaceId, item) => rpc('driveSettleReplaced', { workspaceId, ...item }),
     });
+    const settleReplaced: typeof replacedPass = (...asked) => {
+        replacedWait = newWait();
+        return replacedPass(...asked);
+    };
     /*
      * New keys for an item a pass put right (`settleKept`): `rotate`, after finishing the key change
      * this drive already had running, which the very item may have held up. `busy` when that one
@@ -4638,9 +4793,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * How a kept name that goes back is signed: by what it verifies as, as the rename that puts one back is. Never
      * refused as a person's own rename is (formToSignAgain): this is within a key change, which no record may hold up.
      */
-    async function putBackForm(item: LookPage['items'][number], version: number) {
+    async function putBackForm(item: LookPage['items'][number], version: number, wait: ActWait) {
         const name = item.names.find((each) => each.metadataVersion === version)!;
-        const checked = await checkToSign({
+        const row = {
             ...item.node,
             metadataVersion: name.metadataVersion,
             metadataEnvelope: name.metadataEnvelope,
@@ -4648,8 +4803,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             metadataSignature: name.metadataSignature,
             metadataRekey: name.metadataRekey,
             currentVersion: null,
-        });
-        return signatureFormFor(checked?.metadata);
+        };
+        return signatureFormFor(await verdictNow(row, wait));
     }
     /*
      * Try again, for a frozen item: a look first, and new keys only if it opens now. `opened`, `shut`
@@ -4808,9 +4963,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * worker rewraps the content key under a fresh node key, and the server
      * shares the object. Nothing is downloaded or re-uploaded.
      */
-    async function copyFile(node: DriveNode, destination: DriveNode, name: string) {
+    async function copyFile(
+        node: DriveNode,
+        destination: DriveNode,
+        name: string,
+        wait: ActWait = newWait(),
+    ) {
         const startedIn = session;
         const ws = destination.workspaceId;
+        stillIn(wait, ws, sitting);
         const version = node.currentVersion;
         if (node.kind !== 'file' || !version) throw new Error(`“${node.name}” has no content yet.`);
         const { from } = await api.allocateEpochs(ws, 1);
@@ -4818,14 +4979,21 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const { id: versionId, seed: versionIdSeed } = await newId('version', ws);
         // A failure to load them is said here, before anything waits; who they are is asked again below.
         await trustedSigners();
-        const source = signedNodeOf(node, node.currentVersion ? [node.currentVersion] : []);
-        const group = options.rotationTrust
-            ? await options.rotationTrust(true, namedInNodes([source]))
-            : null;
         // Never under a key a walk's batch holds pending in `destination` (walk-holds.ts).
         // Confirmed before the hold is taken: nothing waits on the server holding a walk up.
         await ready(ws);
-        const sealFrom = async (row: DriveNode) => {
+        /* As checkRecords has `whole`: the worker would go on by whom this person knows. */
+        const checkedBy = (row: DriveNode) =>
+            inAct(wait, ws, async () => {
+                const of = [signedToCopy(row)];
+                const evidence = await evidenceOf(ws, of, wait);
+                if (evidence.short) throw new RecordShort();
+                const group = await options.rotationTrust?.(true, namedInNodes(of), wait);
+                if (group?.unanswered?.length) throw new RecordShort();
+                return { ...evidence, group };
+            });
+        type Checked = Awaited<ReturnType<typeof checkedBy>>;
+        const sealFrom = async (row: DriveNode, { halves, writers, group }: Checked) => {
             const signed = signedNodeOf(row, [row.currentVersion!]);
             return rpc('driveCopyFile', {
                 workspaceId: ws,
@@ -4856,14 +5024,21 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     },
                 },
                 versionId,
-                ...(group ? { group } : {}),
+                ...(group
+                    ? { group: { ...group, ...(halves ? { halves } : {}) } }
+                    : { ...(halves ? { halves } : {}), ...(writers ? { writers } : {}) }),
             });
         };
         // The source's row is read again with no hold taken: a walk may be waiting for it.
         const sealed = await fromRowNow(
             node,
             (row) => versionNow(row),
-            (row) => holdFolder(worker, ws, destination, () => sealFrom(row)),
+            async (row) => {
+                // Before the hold: what the server may never bring keeps no walk waiting. Of this row, which may
+                // name others than the one that was asked for.
+                const checked = await checkedBy(row);
+                return holdFolder(worker, ws, destination, () => sealFrom(row, checked));
+            },
         );
         const result = await api.copy(ws, node.id, {
             sourceVersionId: version.id,
@@ -4886,6 +5061,73 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return (await decorate([result.node]))[0]!;
     }
 
+    /* What a copy of it is checked by: its name, and a file's present version. */
+    const signedToCopy = (node: DriveNode) =>
+        signedNodeOf(node, node.currentVersion ? [node.currentVersion] : []);
+    /* As many as mostly takes the server one round of requests (evidence.ts), so whether it answers is soon known. */
+    const AHEAD_BATCH = 128;
+    /*
+     * Every record in version 2 of `nodes` and of all that is in them, checked before the first of them is made again:
+     * a copy that stopped at one halfway would leave a part of itself. Each batch has a wait of its own, and notes what
+     * it asked for together, for what is made to ask by the same batches (act-wait.ts): they are in the order copyTree
+     * goes. Throws RECORD_UNSURE where something is missing, and looks no further; where one can't be told with
+     * everything here, only once the rest were asked about too (`refusals`).
+     *
+     * The server is asked for nothing but halves and keys that the copy itself wouldn't ask for: a folder this device
+     * has is looked through here, and one it hasn't is listed once, for this and for the copy (`children`).
+     */
+    async function checkAhead(nodes: readonly DriveNode[], wait: ActWait = newWait()) {
+        // Also of records in version 1, of which nothing is asked.
+        for (const { workspaceId } of nodes) stillIn(wait, workspaceId, sitting);
+        const inside = new Map<string, DriveNode[]>();
+        const childrenOf = async (folder: DriveNode) => {
+            const here =
+                catalogueState.phase === 'ready' ? settledListing(folder.id)?.children : undefined;
+            if (here) return here;
+            moreWait(wait);
+            return (await listFolder(folder.id, wait)).children;
+        };
+        const byDrive = new Map<string, DriveNode[]>();
+        const note = (node: DriveNode) => {
+            if (!signsLonger(signedToCopy(node))) return;
+            const rows = byDrive.get(node.workspaceId);
+            if (rows) rows.push(node);
+            else byDrive.set(node.workspaceId, [node]);
+        };
+        for (const node of nodes) {
+            note(node);
+            const stack = node.kind === 'folder' ? [node] : [];
+            while (stack.length) {
+                const folder = stack.pop()!;
+                const children = await childrenOf(folder);
+                inside.set(folder.id, children);
+                for (const child of children) {
+                    note(child);
+                    if (child.kind === 'folder') stack.push(child);
+                }
+            }
+        }
+        const untold = refusals();
+        for (const rows of byDrive.values())
+            for (let at = 0; at < rows.length; at += AHEAD_BATCH) {
+                const some = rows.slice(at, at + AHEAD_BATCH);
+                gathered.together(some.map(signedToCopy), wait);
+                const checked = await checkAllToSign(some, wait);
+                for (const node of some)
+                    await untold.of(() => refuseUntold(node, checked.get(node.id) ?? null));
+            }
+        untold.over();
+        return {
+            wait,
+            /* How many there are of them, all that is in them included. */
+            items: nodes.length + [...inside.values()].flat().length,
+            /* What was checked, and nothing that came into the folder since. */
+            children: async (folder: DriveNode) =>
+                inside.get(folder.id) ?? (await listFolder(folder.id)).children,
+        };
+    }
+
+    type CheckedAhead = Awaited<ReturnType<typeof checkAhead>>;
     /*
      * Copies a file or a whole folder into `destination`, node by node: the
      * server has no key to rewrap a subtree with, so a folder copy is the
@@ -4898,11 +5140,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         destination: DriveNode,
         name: string,
         onProgress?: (done: number) => void,
+        /* Checked with others of the same act. */
+        checked?: CheckedAhead,
     ) {
         let done = 0;
         const tick = () => onProgress?.(++done);
+        const ahead = checked ?? (await checkAhead([node]));
         if (node.kind === 'file') {
-            await copyFile(node, destination, name);
+            await copyFile(node, destination, name, ahead.wait);
             tick();
             return done;
         }
@@ -4910,9 +5155,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // (and stays saved only when it verified as saved from a link), checked now: never the
         // verdict its row was listed with.
         const signAs = (folder: DriveNode) => async () =>
-            formToSignAgain((await checkToSign(folder))?.metadata, nameRow(folder));
+            formToSignAgain((await checkToSign(folder, null))?.metadata, nameRow(folder));
         // An album's cover names a photo of this one: its copy's is chosen once that is there.
         const copyFolder = async (source: DriveNode, into: DriveNode, called: string) => {
+            stillIn(ahead.wait, into.workspaceId, sitting);
+            // Waited for here, since `signAs` runs with the folder held. The worker remembers what held.
+            if (signsLonger(signedNodeOf(source, []))) await checkToSign(source, ahead.wait);
             const [target] = await createFolderPath(into, [called], {
                 signAs: signAs(source),
                 attributes:
@@ -4925,12 +5173,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const stack = [top];
         while (stack.length) {
             const { source, target } = stack.pop()!;
-            const listing = await listFolder(source.id);
-            for (const child of listing.children) {
+            for (const child of await ahead.children(source)) {
                 if (child.kind === 'folder')
                     stack.push(await copyFolder(child, target, child.name));
                 else if (child.currentVersion) {
-                    const copy = await copyFile(child, target, child.name);
+                    const copy = await copyFile(child, target, child.name, ahead.wait);
                     // The album is whole without it: the newest is on its front.
                     if (child.id === chosenCover(source))
                         await chooseCover(target, copy.id, { unlessChosen: true }).catch(
@@ -4952,6 +5199,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         asked: DriveNode,
         /* For what is signed by it: a check that can't run is thrown, and never read as one that settled nothing. */
         sure = false,
+        /* For something done with version `of`: how long it waits (checkRecords). */
+        act: Pick<CheckOptions, 'wait' | 'of'> = {},
     ) {
         let node = asked;
         const link = viaLink(node.workspaceId);
@@ -4985,9 +5234,24 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // Under the key that opened them, which may be a later one than the row's: a record a key change sealed
             // again names the epoch it is under, and with another key a past one would pass for the present one.
             const at = signedNodeOf({ ...node, keyEpoch }, listed);
-            const check = () => checkRecords(node.workspaceId, [at], { sure });
+            const check = (whole = false) =>
+                checkRecords(node.workspaceId, [at], { sure, whole, ...act });
+            const forSure = async () => {
+                try {
+                    return await surely(() => check(true));
+                } catch (error) {
+                    // One that isn't on the list its key was closed with goes back whoever wrote it, so what is
+                    // missing of that is no matter.
+                    const past = listed.some(({ id, pastKey }) => id === act.of && pastKey);
+                    if (!past || !(error instanceof RecordShort)) throw error;
+                    const nodes = await surely(check);
+                    const its = nodes[0]?.versions.find(({ id }) => id === act.of);
+                    if (its?.listed !== 'unlisted') throw error;
+                    return nodes;
+                }
+            };
             // Not known now: every version below says so.
-            const nodes = await (sure ? surely(check) : check().catch(() => []));
+            const nodes = await (sure ? forSure() : check().catch(() => []));
             for (const version of nodes[0]?.id === node.id ? nodes[0].versions : [])
                 checked.set(version.id, version);
         }
@@ -5025,10 +5289,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function restoreVersion(node: DriveNode, versionId: string) {
         const startedIn = session;
         const { id, seed } = await newId('version', node.workspaceId);
+        const wait = newWait();
         for (let again = true; ; again = false) {
             await pastKeyChange(node.workspaceId, startedIn);
             try {
-                return await restoreOnce(node, versionId, { id, seed }, startedIn);
+                return await restoreOnce(node, versionId, { id, seed }, startedIn, wait);
             } catch (error) {
                 if (!again || !keyMoved(error)) throw error;
             }
@@ -5039,6 +5304,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         versionId: string,
         made: { id: string; seed: string },
         startedIn: number,
+        wait: ActWait,
     ) {
         const ws = node.workspaceId;
         await ready(ws);
@@ -5049,7 +5315,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // One shared by itself opens by its share: no folder's key here opens the row's.
         const alone = inOthersDrive(ws) && (await sharedAlone(now.id));
         const from = await lastBeforeSeal(ws, startedIn, async () =>
-            (await versions(now, true)).find((version) => version.id === versionId),
+            (await versions(now, true, { wait, of: versionId })).find(
+                (version) => version.id === versionId,
+            ),
         );
         if (!from) {
             // Somebody who may only read by now isn't told of it, which doesn't mean that it is gone.
@@ -6276,6 +6544,25 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 });
         }
     }
+    /*
+     * What a page of a walk is checked with, its kept names included. Nothing where that can't be had, which is never
+     * said of a session that is over: the rest would be signed as re-sealed for good.
+     */
+    async function evidenceOfWork(ws: string, work: RotationWorkNode[], wait: ActWait) {
+        const nodes = work.flatMap((n) => {
+            const { versions } = versionsOfWork(n);
+            const own = { ...signedNodeOf(n, []), versions };
+            return n.nameBefore
+                ? [own, { ...signedNodeOf({ ...n, ...n.nameBefore }, []), versions: [] }]
+                : [own];
+        });
+        try {
+            return await evidenceOf(ws, nodes, wait);
+        } catch {
+            stillIn(wait, ws, sitting);
+            return {};
+        }
+    }
     async function walkItems(
         ws: string,
         rootId: string,
@@ -6286,6 +6573,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         onProgress?: (done: number) => void,
         walk: WalkOptions = {},
     ) {
+        // How long this walk waits for what its records in version 2 are checked with. No record holds a key change up,
+        // so one nothing came of is signed as before; and since that lasts, a server that answers has the time for each
+        // batch, where one that once didn't isn't waited for again. It is of this session from here on.
+        const wait = newWait();
+        stillIn(wait, ws, sitting);
         // The root's own chain must be open: its parent key is what the new root key wraps under.
         const from = kind === 'folder' ? rootId : rootParentId;
         const there = from !== null && (await listFolder(from).then(() => true, unlisted));
@@ -6539,7 +6831,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     moved = true;
                     if (!judged.cut.includes(verdict.id)) linksTried.add(looked);
                     if (typeof verdict.name === 'number')
-                        putBackAs.set(verdict.id, await putBackForm(item, verdict.name));
+                        putBackAs.set(verdict.id, await putBackForm(item, verdict.name, wait));
                     if (verdict.again || kept)
                         again.set(verdict.id, {
                             before: verdict.again,
@@ -6610,8 +6902,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 from = [...from, ...more].sort();
                 let looks: Awaited<ReturnType<typeof judgeReplaced>>;
                 try {
-                    looks = await judgeReplaced(ws, page, true);
+                    looks = await judgeReplaced(ws, page, wait, true);
                 } catch (error) {
+                    // Not after a lock: with nothing to put back, the look would give the item up.
+                    stillIn(wait, ws, sitting);
                     if (
                         error instanceof DriveApiError ||
                         error instanceof TypeError ||
@@ -7037,6 +7331,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 ),
             };
             let applied = 0;
+            // A family's walk keeps every record as its writer signed it, and judges none.
+            const evidence = group ? {} : await evidenceOfWork(ws, sending, wait);
             await trustedSigners();
             // The keys the worker made become the nodes' own only for what the server applied:
             // whatever stops this batch, every other key it made is dropped, so a retry in this
@@ -7068,6 +7364,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             try {
                 const sealed = await rpc('driveRotateNodes', {
                     ...input,
+                    ...evidence,
                     signers: await trustedSigners(),
                     // Only once the server has served this account a look, which it does for a holder
                     // alone: see CryptoRequests.
@@ -8166,6 +8463,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         confirming = undefined;
         identity = undefined;
         session++;
+        sitting = {};
+        gathered.clear();
         rekeyedHere.clear();
         openedNodes.clear();
         newestEpoch.clear();
@@ -8266,7 +8565,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         },
         openNode,
         exportKeys,
-        listFolder,
+        listFolder: (folderId: string) => listFolder(folderId),
         folderPages,
         /*
          * Who wrote these rows' records, checked now against the trust (or the family's members) as
@@ -8276,6 +8575,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
          */
         checkNow: checkAllToSign,
         checkToSign,
+        checkAhead,
         /* Rows the server answered a write with, opened and checked as a listing's are. */
         openRows: (nodes: NodeView[]) => decorate(nodes),
         nodeNow: lookAgain,

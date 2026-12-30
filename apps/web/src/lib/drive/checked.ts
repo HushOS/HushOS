@@ -1,12 +1,12 @@
+import { newWait, type ActWait } from '@hushos/drive/act-wait';
 import {
     copySignatureForms,
-    formToSignAgain,
-    nameRow,
     RECORD_UNSURE,
-    type NodeIntegrity,
+    refusals,
+    refuseUntold,
     type ResultSource,
 } from '@hushos/drive/trust';
-import type { DriveNode } from '@hushos/drive/client';
+import type { DriveClient, DriveNode } from '@hushos/drive/client';
 import { clientFor } from '@/lib/drive/drive';
 
 /*
@@ -16,37 +16,62 @@ import { clientFor } from '@/lib/drive/drive';
  * cheap, and a re-sealed copy would keep the mark for good. The same goes for one of its records in
  * version 2 that can't be told (formToSignAgain). The editors' Save as a copy is the one that goes on
  * without (lib/editor/text-save.ts), since what was typed there would be lost.
+ *
+ * What the server brings of records in version 2 is asked for and waited for as ActWait has it, one for everything an
+ * act is about, and all of it is asked for before a verdict refuses anything (`refusals`).
  */
-function refuseUntold(node: DriveNode, integrity: NodeIntegrity | null) {
-    formToSignAgain(integrity?.metadata, nameRow(node));
-    if (node.currentVersion) formToSignAgain(integrity?.version, node.currentVersion);
-}
 
 /* How a copy of this one item is signed. */
-export async function signedAs(node: DriveNode) {
-    const integrity = await clientFor(node.workspaceId).checkToSign(node);
+export async function signedAs(node: DriveNode, wait?: ActWait) {
+    const integrity = await clientFor(node.workspaceId).checkToSign(node, wait);
     refuseUntold(node, integrity);
     return copySignatureForms({ kind: node.kind, integrity }, 'drive');
+}
+
+/*
+ * Everything in version 2 of these and of all that is in them, checked before the first of them is made again
+ * (checkAhead in packages/drive), each by the drive it is in. `wait`: for what is made of them then.
+ */
+export async function checkedAhead(nodes: readonly DriveNode[]) {
+    const wait = newWait();
+    const drives = new Map<string, Awaited<ReturnType<DriveClient['checkAhead']>>>();
+    const untold = refusals();
+    for (const id of new Set(nodes.map((node) => node.workspaceId))) {
+        const own = nodes.filter((node) => node.workspaceId === id);
+        await untold.of(async () => {
+            drives.set(id, await clientFor(id).checkAhead(own, wait));
+        });
+    }
+    untold.over();
+    return {
+        wait,
+        items: [...drives.values()].reduce((sum, { items }) => sum + items, 0),
+        /* What is in a folder of theirs: as it was listed for this, or listed now. */
+        children: (folder: DriveNode) => drives.get(folder.workspaceId)!.children(folder),
+    };
 }
 
 const CHECKED_AT_ONCE = 500;
 
 /* The same items, in the same order, each as it checks now. */
 export async function checkedNodes(nodes: readonly DriveNode[]): Promise<DriveNode[]> {
+    const wait = newWait();
     const checked = new Map<string, DriveNode['integrity']>();
+    const untold = refusals();
     for (const workspaceId of new Set(nodes.map((node) => node.workspaceId))) {
         const own = nodes.filter((node) => node.workspaceId === workspaceId);
         for (let at = 0; at < own.length; at += CHECKED_AT_ONCE) {
             const some = own.slice(at, at + CHECKED_AT_ONCE);
-            const now = await clientFor(workspaceId).checkNow(some);
+            const now = await clientFor(workspaceId).checkNow(some, wait);
             for (const node of some) {
                 const integrity = now.get(node.id);
                 if (!integrity) throw new Error(RECORD_UNSURE);
-                refuseUntold(node, integrity);
+                await untold.of(() => refuseUntold(node, integrity));
                 checked.set(node.id, integrity);
             }
         }
     }
+    untold.over();
     return nodes.map((node) => ({ ...node, integrity: checked.get(node.id)! }));
 }
 

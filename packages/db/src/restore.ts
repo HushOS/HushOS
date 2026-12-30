@@ -132,6 +132,7 @@ async function restoreAsNewOnce(input: RestoreInput) {
                 writerLink: fileVersions.writerLink,
                 objectId: driveObjects.id,
                 contentSuite: driveObjects.contentSuite,
+                contentRoot: driveObjects.contentRoot,
                 objectStatus: driveObjects.status,
             })
             .from(fileVersions)
@@ -151,6 +152,7 @@ async function restoreAsNewOnce(input: RestoreInput) {
             versionId: version.id,
             objectId: from.objectId,
             contentSuite: from.contentSuite,
+            contentRoot: from.contentRoot,
             contentKeyEnvelope: version.contentKeyEnvelope,
             signature: version.signature,
         });

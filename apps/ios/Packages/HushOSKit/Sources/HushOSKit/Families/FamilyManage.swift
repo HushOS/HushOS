@@ -339,7 +339,7 @@ extension FamilySync {
                 switch state {
                 case .accepted?: continue
                 case .wiped?: throw FamilyFailure.notInFamily
-                case .failed(let words)?: throw FamilyFailure(message: words)
+                case .failed(let words, _)?: throw FamilyFailure(message: words)
                 default: throw FamilyFailure(message: ManageWords.couldntCheck(summary.name))
                 }
             }
@@ -879,7 +879,7 @@ extension FamilySync {
         case .accepted(let view)?:
             return view.members.contains { $0.userId.lowercased() == person.userId.lowercased() } ? .landed : .refused(ManageWords.notWaiting(first))
         case .wiped?: return .wiped
-        case .failed(let words)?: return .refused(words)
+        case .failed(let words, _)?: return .refused(words)
         default: return .refused(ManageWords.couldntCheck(summary.name))
         }
     }
@@ -1035,7 +1035,7 @@ extension FamilySync {
             guard case .accepted(let view)? = state else {
                 switch state {
                 case .wiped?: return .wiped
-                case .failed(let words)?: return notYet(words)
+                case .failed(let words, _)?: return notYet(words)
                 default: return notYet(ManageWords.couldntCheck(summary.name))
                 }
             }

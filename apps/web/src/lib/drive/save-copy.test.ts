@@ -24,6 +24,11 @@ const world = vi.hoisted(() => ({
     reachedSeal: false,
     /* What a source checks as now, or null while that can't be told. */
     checks: { metadata: 'verified', version: 'verified' } as Record<string, string> | null,
+    /* What the client's look ahead can't tell, and how many of those there were. */
+    untold: null as string | null,
+    ahead: 0,
+    looked: [] as unknown[],
+    waits: [] as unknown[],
     /* How many files were read, each this large; and the bytes of those in the queue. */
     reads: 0,
     size: null as number | null,
@@ -74,9 +79,23 @@ vi.mock('@/lib/drive/drive', () => ({
     driveClient: {},
     clientFor: () => ({
         photoOf: async ({ id }: DriveNode) => ({ of: id }),
-        checkToSign: async () => {
+        checkToSign: async (_node: DriveNode, wait: unknown) => {
+            world.waits.push(wait);
             if (!world.checks) throw new Error(RECORD_UNSURE);
             return world.checks;
+        },
+        checkAhead: async (nodes: DriveNode[], wait: unknown) => {
+            world.ahead++;
+            world.waits.push(wait);
+            world.looked = nodes;
+            if (nodes.some(({ id }) => id === world.untold)) throw new Error(RECORD_UNSURE);
+            const { driveClient } = (await import('@/lib/drive/drive')) as never as {
+                driveClient: { listFolder: (id: string) => Promise<{ children: DriveNode[] }> };
+            };
+            return {
+                wait,
+                children: async ({ id }: DriveNode) => (await driveClient.listFolder(id)).children,
+            };
         },
     }),
     fileNow: async (node: DriveNode) => world.now ?? node,
@@ -374,8 +393,20 @@ describe('what a copy keeps of its source', () => {
         );
         expect(made).toEqual([]);
         expect(enqueue).not.toHaveBeenCalled();
+        // Nor while the last of several can't be told, before the first is made.
+        world.checks = { metadata: 'verified', version: 'verified' };
+        world.untold = payroll.id;
+        await expect(saveCopy(queryClient, [plans, payroll], destination, 'drive')).rejects.toThrow(
+            RECORD_UNSURE,
+        );
+        expect(made).toEqual([]);
+        expect(enqueue).not.toHaveBeenCalled();
+        world.untold = null;
         // What is saved from a link says so, and asks nobody.
+        world.ahead = 0;
         await saveCopy(queryClient, [payroll], destination, 'link');
+        expect(world.ahead).toBe(0);
+        world.waits.length = 0;
         world.checks = { metadata: 'verified', version: 'retired-key' };
         await saveCopy(queryClient, [plans, payroll], destination, 'drive');
         expect(made).toEqual(['ordinary']);
@@ -383,6 +414,13 @@ describe('what a copy keeps of its source', () => {
             { signAs: { metadata: 'saved', version: 'saved' } },
             { signAs: { metadata: 'ordinary', version: 'resealed' } },
         ]);
+        expect(world.waits).toHaveLength(3);
+        expect(new Set(world.waits).size).toBe(1);
+        // As the file is now, where a save made here changed it since it was listed.
+        world.now = { ...payroll, name: 'payroll 2' };
+        await saveCopy(queryClient, [payroll], destination, 'drive');
+        expect(world.looked).toEqual([world.now]);
+        world.now = null;
     });
 
     test('every folder made and every file queued carries its own source’s attributes', async () => {

@@ -185,7 +185,8 @@ extension DriveStore {
         if familyListing.map({ $0.asked < since || $0.unsettled }) ?? true { _ = await listFamilies(session) }
         // One this phone knows that the server neither lists nor says is over may hold it.
         guard current(session), let listing = familyListing, listing.asked >= since, !listing.unsettled else { return FamilyWords.noAnswer }
-        if familiesServed == false { return nil }
+        // Not served any more: one that was open may hold it all the same.
+        if familiesServed == false { return familyStates.values.filter { $0 != .wiped }.lazy.compactMap(FamilySync.checkProblem).first }
         for summary in familyList ?? [] where summary.state == "active" {
             while familySyncing.contains(summary.id), current(session) { await familySyncTurn.wait() }
             var checked: Bool { familyAsked[summary.id].map { $0 >= since } ?? false }
