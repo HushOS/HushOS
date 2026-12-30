@@ -1,8 +1,8 @@
-import { sql } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import type { ReadingStamp } from './billing';
 import { db } from './client';
 import type { Executor } from './growth';
-import { affiliateEarnings, affiliateOrderRefunds } from './schema';
+import { affiliateEarnings, affiliateOrderRefunds, affiliateWithdrawnOrders } from './schema';
 
 /*
  * Keeps what went back of orders, as the provider says it, for the commissions on them
@@ -80,3 +80,36 @@ export const noteRefundedWhole = (orderId: string, executor: Executor = db) =>
         .insert(affiliateOrderRefunds)
         .values({ orderId, whole: true })
         .onConflictDoUpdate({ target: affiliateOrderRefunds.orderId, set: { whole: true } });
+
+/*
+ * HushOS doesn't refund the order any more, since its payment is disputed: the dispute decides, and
+ * what the provider lists. An order that had no commission yet stays without (withdrawEarning).
+ */
+export const noteNotRefundedWhole = (orderId: string) =>
+    db
+        .update(affiliateOrderRefunds)
+        .set({ whole: false })
+        .where(eq(affiliateOrderRefunds.orderId, orderId));
+
+/*
+ * The orders an operator was told to pay by hand and of which something went back: how much by
+ * currency, and whether that is all of it whatever the order came to. Only the provider knows its amount.
+ */
+export async function refundedByHand() {
+    const { orderId, refunded, whole, dispute } = affiliateOrderRefunds;
+    return db
+        .select({
+            orderId,
+            refunded,
+            gone: sql<boolean>`(${whole} or coalesce(${dispute} = 'lost', false))`,
+        })
+        .from(affiliateOrderRefunds)
+        .innerJoin(affiliateWithdrawnOrders, eq(affiliateWithdrawnOrders.orderId, orderId))
+        .where(
+            and(
+                eq(affiliateWithdrawnOrders.reason, 'by-hand'),
+                sql`(${whole} or ${dispute} = 'lost' or ${refunded} <> '{}')`,
+            ),
+        )
+        .orderBy(asc(orderId));
+}

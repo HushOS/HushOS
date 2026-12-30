@@ -10,6 +10,8 @@ import {
     resetDatabase,
 } from '../test/helpers';
 import { deleteAccount } from './auth';
+import { noteRefunds, refundedByHand } from './affiliate-refunds';
+import { readingStamp } from './billing';
 import { db } from './client';
 import * as growth from './growth';
 import {
@@ -297,24 +299,20 @@ describe('what an order pays', () => {
 });
 
 describe('a whole refund', () => {
-    test('takes back every part not paid out, and marks each one that was', async () => {
+    test('takes every part: one paid out comes off that one’s next payout, and a late delivery brings nothing back', async () => {
         const { nia, ben, cleo } = await three();
         await order(cleo.id, 'o1');
         await db.$client.query(
             `update affiliate_earnings set paid_at = now() where affiliate_id = $1`,
             [ben.id],
         );
-        expect(await growth.withdrawEarning('o1')).toBe('paid');
-        const rows = await db.select().from(affiliateEarnings);
-        expect(rows).toHaveLength(1);
-        expect(rows[0]).toMatchObject({ affiliateId: ben.id, orderRefundedAt: expect.any(Date) });
-        expect((await growth.affiliateStats(nia.id)).earnings).toEqual({});
-        // Said once, and a late delivery brings nothing back.
-        expect(await growth.withdrawEarning('o1')).toBe('none');
+        for (let pass = 0; pass < 2; pass++) await growth.withdrawEarning('o1');
         expect(await order(cleo.id, 'o1')).toEqual([]);
-        await order(cleo.id, 'o2');
-        expect(await growth.withdrawEarning('o2')).toBe('withdrawn');
-        expect(await shares('o2')).toEqual({});
+        expect((await growth.affiliateStats(ben.id)).earnings).toMatchObject({
+            usd: { waiting: 0, ready: -800, paid: 800 },
+        });
+        for (const { id } of [nia, cleo])
+            expect(await growth.affiliateStats(id)).toMatchObject({ orders: 0, earnings: {} });
     });
 });
 
@@ -495,6 +493,34 @@ describe('an order whose seller was removed', () => {
             ],
         ]);
     }, 30_000);
+
+    test('is told of once more when it is refunded whole, and only then', async () => {
+        const { ben, cleo } = await three();
+        const paidAt = await between();
+        await growth.deleteAffiliate(cleo.id, db, operator);
+        const refund = async (orderId: string, amount: number) =>
+            noteRefunds(new Map([[orderId, { usd: amount }]]), await readingStamp());
+        // Refunded before it was delivered: in part, the rest is owed; whole, nobody is told anything.
+        await refund('half', 5000);
+        expect(await owedFor(cleo.id, 'half', paidAt)).toMatchObject([
+            [{ amount: 600 }, { affiliate: ben.id, amount: 400 }, { amount: 500 }],
+        ]);
+        await refund('gone', 10_000);
+        expect(await owedFor(cleo.id, 'gone', paidAt)).toEqual([]);
+        expect(await owedFor(cleo.id, 'later', paidAt)).toHaveLength(1);
+        expect(await refundedByHand()).toEqual([
+            { orderId: 'half', refunded: { usd: 5000 }, gone: false },
+        ]);
+        const said: string[] = [];
+        const say = () => said.push('later');
+        await Promise.all([
+            growth.withdrawEarning('later', say),
+            growth.byHandRefunded('later', say),
+            growth.withdrawEarning('later', say),
+        ]);
+        expect(said).toEqual(['later']);
+        expect(await owedFor(cleo.id, 'later', paidAt)).toEqual([]);
+    });
 
     test('isn’t settled until it could be said', async () => {
         const { cleo } = await three();
@@ -837,7 +863,7 @@ describe('an account deleted', () => {
         });
         // Owed still: the job leaves it. The order refunded, nothing is, and the name goes.
         expect(await growth.forgetPaidNames()).toBe(0);
-        expect(await growth.withdrawEarning('owed')).toBe('withdrawn');
+        await growth.withdrawEarning('owed');
         expect(await growth.forgetPaidNames()).toBe(1);
         expect(await read()).toMatchObject({ name: growth.GONE_AFFILIATE, notes: null });
         expect(await names()).toEqual([growth.GONE_AFFILIATE]);
@@ -917,30 +943,28 @@ test('an order whose upper affiliate is removed while it is recorded goes to tho
     expect(await shares('o1')).toEqual({ [cleo.id]: 1200, [ben.id]: 800 });
 }, 30_000);
 
-test('an order the database goes on refusing is given up after a few tries, whichever key it names', async () => {
+test('an order the database goes on refusing is given up after a few tries', async () => {
     const seller = await affiliate('ada', 2000);
-    const customer = await createTestAccount();
-    // The affiliate's key four times, then the account's, then the affiliate's again: the
-    // sequence goes on counting though each try is undone.
+    // The sequence goes on counting though each try is undone.
     await db.execute(sql`create sequence refusals`);
     await db.execute(sql`create function refuse() returns trigger language plpgsql as $$
         declare tries bigint := nextval('refusals');
         begin
             -- Far past the limit, so that a loop without one ends here and fails.
             if tries > 20 then return new; end if;
-            raise foreign_key_violation using constraint = case when tries = 5
-                then 'affiliate_earnings_user_id_users_id_fkey'
-                else 'affiliate_earnings_affiliate_id_affiliates_id_fkey' end;
+            raise foreign_key_violation using
+                constraint = 'affiliate_earnings_affiliate_id_affiliates_id_fkey';
         end $$`);
     await db.execute(
         sql`create trigger refuse before insert on affiliate_earnings for each row execute function refuse()`,
     );
     try {
-        await expect(order(seller.id, 'o1', { userId: customer.userId })).rejects.toThrow();
+        await expect(order(seller.id, 'o1')).rejects.toThrow();
         const { rows } = await db.execute<{ tries: number }>(
             sql`select last_value::int as tries from refusals`,
         );
-        expect(rows[0]!.tries).toBe(5);
+        // Each of three can go once; the fourth refusal is something else.
+        expect(rows[0]!.tries).toBe(4);
     } finally {
         await db.execute(sql`drop function refuse() cascade`);
         await db.execute(sql`drop sequence refusals`);

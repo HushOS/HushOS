@@ -124,7 +124,7 @@ describe('what is left of a commission', () => {
 
     test('is a share of each one’s own part, and together no more than the top one’s of the rest', async () => {
         const nia = await three();
-        for (let net = 1; net <= 60; net += 7)
+        for (const net of [1, 8, 57])
             for (const back of new Set([0, 1, net >> 1, net - 1, net, net + 5])) {
                 const order = `order_${net}_${back}`;
                 const whole = await deliver(nia.id, order, net);

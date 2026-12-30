@@ -3786,7 +3786,7 @@ describe('affiliates', () => {
             });
             const delivered = billing.handleWebhook(paid).catch((failure: unknown) => failure);
             const until = Date.now() + DEADLINE;
-            while (!(await observer.waitingOn('affiliate_earnings'))) {
+            while (!(await observer.waitingOn('users'))) {
                 if (Date.now() > until) throw new Error('The earning never waited on the account.');
                 await new Promise((resolve) => setTimeout(resolve, 20));
             }
@@ -10237,7 +10237,7 @@ describe('one plan per family', () => {
         expect(callsTo('checkouts.create')).toHaveLength(2);
     });
 
-    test('a commission already paid out on an order refunded whole is said once, however often the cure runs', async () => {
+    test('a commission already paid out on an order refunded whole comes off the next payout once, however often the cure runs', async () => {
         await growth.createAffiliate({
             name: 'Creator',
             slug: 'creator',
@@ -10264,23 +10264,26 @@ describe('one plan per family', () => {
         try {
             await billing.reconcileGroup(groupId);
             await billing.reconcileGroup(groupId);
-            const said = error.mock.calls.filter(
-                ([entry]) =>
-                    (entry as { message?: string }).message ===
-                    'An affiliate was paid commission on an order HushOS refunds whole',
-            );
-            expect(said).toHaveLength(1);
         } finally {
             error.mockRestore();
             warn.mockRestore();
         }
-        expect(
-            (
-                await rawSql(
-                    `select order_refunded_at from affiliate_earnings where order_id = 'order_newer'`,
-                )
-            ).rows[0]?.order_refunded_at,
-        ).toBeTruthy();
+        expect((await affiliatesNow())[0]!.stats).toMatchObject({
+            orders: 0,
+            earnings: { usd: { waiting: 0, ready: -199, paid: 199 } },
+        });
+        // Its payment is disputed: HushOS refunds nothing after all, and the dispute decides.
+        polar.revokeRefusals.clear();
+        polar.refusedOrders.set('order_newer', 'RefundDisputedPayment');
+        await quietly(async () => {
+            await billing.reconcileGroup(groupId);
+            await billing.endPersonalPlans(endingJobs.at(-1)!);
+        });
+        expect(callsTo('refunds.create:order_newer')).toHaveLength(1);
+        expect((await affiliatesNow())[0]!.stats).toMatchObject({
+            orders: 1,
+            earnings: { usd: { ready: 0, paid: 199 } },
+        });
     });
 });
 

@@ -64,6 +64,10 @@ test('of what was paid out before nothing is due, also where operators settled i
         [id],
     );
     await upTo((name) => name <= own);
+    // The first reading finds what an operator has settled long ago.
+    await scratch.$client.query(
+        `insert into affiliate_order_refunds (order_id, refunded) values ('b_settled', '{"usd": 400}')`,
+    );
     const rows = await scratch
         .select({ order: affiliateEarnings.orderId, paidOut, due })
         .from(affiliateEarnings)

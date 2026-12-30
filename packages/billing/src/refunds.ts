@@ -1,4 +1,4 @@
-import { billingRepository, orderRefundsRepository } from '@hushos/db';
+import { billingRepository, growthRepository, orderRefundsRepository } from '@hushos/db';
 import { log, sanitizeFailure } from '@hushos/logging';
 import type { models } from '@polar-sh/sdk/2026-10';
 import { billingEnabled, polar, statusOf, withPolarDeadline } from './provider';
@@ -147,6 +147,31 @@ export async function noteRefundEvent(
     );
 }
 
+/* To whoever was told to pay an order's commission by hand: nothing of it is owed any more. */
+export const sayByHandRefunded = (order: string) =>
+    log.error({
+        message:
+            'An order whose commission was to be paid by hand was refunded whole: nothing of it is owed',
+        billing: { order },
+    });
+
+/*
+ * Orders without a record of their commission, since an operator was told to pay it by hand: they are
+ * told once more when nothing is left of one. Only Polar knows what such an order came to.
+ */
+async function sayRefundedByHand(failures: unknown[], signal?: AbortSignal) {
+    for (const { orderId, refunded, gone } of await orderRefundsRepository.refundedByHand())
+        try {
+            signal?.throwIfAborted();
+            const order = gone ? null : await polar().orders.get(orderId);
+            if (!order || (refunded[order.currency] ?? 0) >= order.net_amount)
+                await growthRepository.byHandRefunded(orderId, () => sayByHandRefunded(orderId));
+        } catch (error) {
+            // One that can't be read keeps no other from being told of.
+            failures.push(error);
+        }
+}
+
 const OPEN = new Set(['needs_response', 'under_review']);
 /* Prevented is a refund, and an early warning is no dispute yet. */
 const TAKES_NOTHING = new Set(['won', 'prevented', 'early_warning']);
@@ -225,6 +250,7 @@ export async function readRefunds(
         (page) => polar().disputes.list(query(page)),
         keepDisputes,
     );
+    await sayRefundedByHand(failures, signal);
     if (failures.length) throw failures[0];
     return { refunds, disputes };
 }

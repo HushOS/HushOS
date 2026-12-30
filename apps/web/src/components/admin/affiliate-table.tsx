@@ -23,7 +23,7 @@ import {
     treeRows,
 } from '@/lib/admin/affiliate-tree';
 import { describeCommission } from '@/lib/billing/growth';
-import { amountsOf, NOTHING, sumEarnings, waitingAmounts } from '@/lib/billing/earnings';
+import { amountsOf, COMES_OFF, NOTHING, sumEarnings, waitingAmounts } from '@/lib/billing/earnings';
 
 /*
  * Affiliates as the tree they are: one table on a wide screen. On a narrower one the same cells lie
@@ -360,12 +360,17 @@ function Amounts({
             <span className={said}>{label} </span>
             {amounts.length === 0 && NOTHING}
             <span>
-                {amounts.map(({ currency, amount }) => (
+                {amounts.map(({ currency, amount, totals }) => (
                     <span
                         key={currency}
                         className="max-xl:not-first:before:content-['_·_'] xl:block"
                     >
                         {amount}
+                        {totals[side] < 0 && (
+                            <span className="text-xs font-normal text-muted-foreground max-xl:before:content-['_'] xl:block">
+                                {COMES_OFF}
+                            </span>
+                        )}
                     </span>
                 ))}
             </span>

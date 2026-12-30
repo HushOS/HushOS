@@ -8,15 +8,20 @@ export const NOTHING = '–';
 
 export const amountsOf = (earnings: EarningTotals, side: 'waiting' | 'ready' | 'paid') =>
     Object.entries(earnings)
-        .filter(([, totals]) => totals[side] > 0)
+        .filter(([, totals]) => totals[side] !== 0)
         .map(([currency, totals]) => ({
             currency,
             amount: formatMoney(totals[side], currency),
             totals,
         }));
 
+const line = (amounts: Record<string, number>) =>
+    Object.entries(amounts)
+        .map(([currency, amount]) => formatMoney(amount, currency))
+        .join(' · ') || NOTHING;
+
 /* Totals per currency on one line: "$12.00 · ₹900.00", or a dash when nothing. */
-export const money = (earnings: EarningTotals, side: 'waiting' | 'ready' | 'paid') =>
+export const money = (earnings: EarningTotals, side: 'waiting' | 'paid') =>
     amountsOf(earnings, side)
         .map(({ amount }) => amount)
         .join(' · ') || NOTHING;
@@ -42,6 +47,26 @@ export const readyAmounts = (earnings: EarningTotals) =>
             .filter(([, totals]) => totals.ready > 0)
             .map(([currency, totals]) => [currency, totals.ready]),
     );
+/* The same on one line, or a dash when there is nothing to pay. */
+export const ready = (earnings: EarningTotals) => line(readyAmounts(earnings));
+
+/*
+ * What more was paid out than is left of refunded orders, where that is more than there is to pay:
+ * "$2" that comes off the next payout, or a dash.
+ */
+export const comesOff = (earnings: EarningTotals) =>
+    line(
+        Object.fromEntries(
+            Object.entries(earnings)
+                .filter(([, totals]) => totals.ready < 0)
+                .map(([currency, totals]) => [currency, -totals.ready]),
+        ),
+    );
+export const COMES_OFF = 'Comes off the next payout';
+
+/* Nothing waits, is ready, or has yet to come off: their books are closed. */
+export const isSettled = (earnings: EarningTotals) =>
+    Object.values(earnings).every(({ waiting, ready }) => waiting === 0 && ready === 0);
 
 /* What is owed in all, waiting or ready: "$4 · €6", or a dash when nothing. */
 export const owed = (earnings: EarningTotals) =>

@@ -27,6 +27,8 @@ const polar = {
     /* What Polar answers instead of this page of that list. */
     breaks: null as null | { list: 'refunds' | 'disputes'; page: number; error: Error },
     asked: [] as unknown[],
+    /* What an order came to, by its id. */
+    orders: {} as Record<string, { currency: string; net_amount: number }>,
 };
 vi.mock('@polar-sh/sdk/2026-10', async (importOriginal) => {
     const real = await importOriginal<typeof PolarSdk>();
@@ -46,7 +48,16 @@ vi.mock('@polar-sh/sdk/2026-10', async (importOriginal) => {
     });
     return {
         ...real,
-        createPolar: () => ({ refunds: listOf('refunds'), disputes: listOf('disputes') }),
+        createPolar: () => ({
+            refunds: listOf('refunds'),
+            disputes: listOf('disputes'),
+            orders: {
+                async get(id: string) {
+                    if (!polar.orders[id]) throw new Error('No answer.');
+                    return polar.orders[id];
+                },
+            },
+        }),
     };
 });
 
@@ -59,7 +70,7 @@ const { handleWebhook } = await import('./server');
 const said = vi.spyOn(log, 'error').mockImplementation(() => undefined);
 beforeEach(async () => {
     await resetDatabase();
-    Object.assign(polar, { refunds: [], disputes: [], breaks: null, asked: [] });
+    Object.assign(polar, { refunds: [], disputes: [], breaks: null, asked: [], orders: {} });
     said.mockClear();
 });
 afterAll(closeDatabase);
@@ -180,6 +191,26 @@ describe('the daily reading', () => {
             'new-status': 'open',
         });
     });
+});
+
+test('an order paid by hand is told of once when it is refunded whole, by what Polar says it came to', async () => {
+    await db.$client.query(
+        `insert into affiliate_withdrawn_orders (order_id, reason)
+         select unnest($1::text[]), 'by-hand'`,
+        [['a_unread', 'half', 'lost', 'whole', 'untouched']],
+    );
+    refund('a_unread', 1000);
+    refund('half', 500);
+    refund('whole', 1000);
+    refund('of-nobody', 1000);
+    polar.disputes = [{ order_id: 'lost', status: 'lost' }];
+    for (const order of ['half', 'whole'])
+        polar.orders[order] = { currency: 'usd', net_amount: 1000 };
+    for (let day = 0; day < 2; day++) await expect(readRefunds()).rejects.toThrow('No answer');
+    const told = said.mock.calls.map(
+        ([line]) => (line as unknown as { billing: { order: string } }).billing.order,
+    );
+    expect(told).toEqual(['lost', 'whole']);
 });
 
 async function delivered(type: string, data: object) {

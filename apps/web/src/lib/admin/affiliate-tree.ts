@@ -1,5 +1,5 @@
 import type { AffiliateView } from '@hushos/billing/api';
-import { NOTHING, owed } from '@/lib/billing/earnings';
+import { isSettled } from '@/lib/billing/earnings';
 import { describeCommission } from '@/lib/billing/growth';
 
 /*
@@ -101,11 +101,13 @@ export function treeRows(
     return rows;
 }
 
-/* Everybody but those removed with whom all is done: nothing owed, and their code ended at Polar. */
+/*
+ * Everybody but those removed with whom all is done: nothing is owed or has yet to come off, and their
+ * code ended at Polar.
+ */
 export const inSight = (some: AffiliateView[]) =>
     some.filter(
-        ({ endedAt, codeSettled, stats }) =>
-            !endedAt || !codeSettled || owed(stats.earnings) !== NOTHING,
+        ({ endedAt, codeSettled, stats }) => !endedAt || !codeSettled || !isSettled(stats.earnings),
     );
 
 /* Those who were removed, one after the other. */

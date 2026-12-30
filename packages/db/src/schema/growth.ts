@@ -167,6 +167,8 @@ export type AffiliateChangeValue = {
     on?: boolean;
     /* What was paid out, by currency, in its smallest unit. */
     paid?: Record<string, number>;
+    /* What came off in it for orders refunded since they were paid out. */
+    off?: Record<string, number>;
 };
 
 /*
@@ -301,9 +303,9 @@ export const affiliateEarnings = pgTable(
         // That last payout, where it was a later one than `paid_at`.
         settledAt: timestamp('settled_at', { withTimezone: true }),
         /*
-         * Its order was refunded whole after this commission was paid out (a second family plan,
-         * a deleted family's): for an operator to settle with the affiliate. Set once, so it is
-         * logged once.
+         * Written by versions before refunds came off commissions by themselves: its order was
+         * refunded whole after this was paid out, and an operator was told to settle it with the
+         * affiliate. Such a one counts as settled (affiliate-due.ts).
          */
         orderRefundedAt: timestamp('order_refunded_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
