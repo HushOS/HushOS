@@ -247,6 +247,19 @@ export class UpgradedIdentityError extends Error {
     }
 }
 
+/*
+ * A version of bytes that have a root, about to be signed as one's own writing, taken in or restored, by an account
+ * still on version 2 keys. Version 1 of a statement has no words for the bytes, so nothing is written: the app moves
+ * the account to version 3 keys and asks again. A key change isn't refused (rotations.ts), or a family with such a
+ * member couldn't remove anybody.
+ */
+export class NeedsIdentityV3Error extends Error {
+    override name = 'NeedsIdentityV3Error';
+    constructor() {
+        super('Update HushOS to do this with this file.');
+    }
+}
+
 /* What the account signs with now, or null without an identity. */
 export async function signingIdentity(tx: Tx, userId: string) {
     const [identity] = await tx
@@ -431,6 +444,8 @@ export async function checkRecords(
     const signatures = records.map(({ signature }) => signature);
     const by = await signingAccount(tx, userId, signatures, halves, listKey);
     if (!by) return null;
+    if (!by.whole && records.some(({ record }) => 'bytes' in record && record.bytes !== 'unread'))
+        throw new NeedsIdentityV3Error();
     const checked: CheckedRecord[] = [];
     for (const record of records) {
         const found = await checkedRecord(by, record);

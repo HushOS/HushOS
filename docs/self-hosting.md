@@ -2813,6 +2813,12 @@ To roll back to the previous release:
 - `groups` and `drive_version_settings` are locked, reads included, and writes of `workspace_storage` wait, until the migration commits: milliseconds. It takes the three locks together or not at all and tries again for 30 seconds. Where something still reads or writes `groups`, requests that need that table wait behind each try, up to five seconds. Not had in time, the migration fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 
+#### Room for a new form of stored files (`20261230034905_content_suite_4`)
+
+- Lets the database hold files in a form whose writer signs the stored bytes as well. It adds the table `drive_object_hashes` and a column `content_root` to `drive_objects`, `drive_origin_drops` and `drive_report_items`. No app writes that form yet and the server takes no upload of it, so all of it stays empty.
+- No row is rewritten. `drive_objects`, `file_versions`, `drive_origin_drops` and `drive_report_items` are locked together, reads included, until the migration commits: 0.3 s with a million stored files and a million versions, measured on a laptop. It tries for the locks for 30 seconds. Where something still reads or writes `drive_objects`, requests that need that table wait behind each try, up to five seconds. An autovacuum of one of the four is ended and starts again later. Not had by then, it fails with nothing applied. Run it again.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+
 #### The email before older versions go (`20261230005249_versions_notices`)
 
 - Adds the table `drive_version_notices`, who is owed an email about a plan that ended, the column `told_at` to `drive_version_settings`, and `gave_until` to `group_storage`: until when a family's plan is known to have given storage. It is empty until billing writes the family's storage next. No row is rewritten.

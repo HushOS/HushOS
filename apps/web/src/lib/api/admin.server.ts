@@ -27,6 +27,7 @@ import {
 } from '@/lib/api/admin-responses.server';
 import {
     MAX_REPORT_OPERATORS,
+    askedForHashes,
     guards,
     reportEnvelopeSchema,
     uuidSchema,
@@ -98,21 +99,25 @@ export const adminApi = new Elysia().use(guards).guard({ mutation: true, admin: 
             '/admin/reports/:id/versions/urls',
             {
                 params: t.Object({ id: uuidSchema }),
-                body: t.Object({ versionIds: t.Array(uuidSchema, { minItems: 1, maxItems: 100 }) }),
+                body: t.Object({
+                    versionIds: t.Array(uuidSchema, { minItems: 1, maxItems: 100 }),
+                    hashes: t.Optional(t.Boolean()),
+                }),
                 response: { 200: reportUrlsResponse },
             },
             async ({ params, body }) => {
-                return drive.reportDownloadUrls(params.id, body.versionIds);
+                return drive.reportDownloadUrls(params.id, body.versionIds, body.hashes);
             },
         )
         .get(
             '/admin/reports/:id/versions/:versionId/url',
             {
                 params: t.Object({ id: uuidSchema, versionId: uuidSchema }),
+                query: t.Object({ hashes: askedForHashes }),
                 response: { 200: reportDownloadUrlResponse },
             },
-            async ({ params }) => {
-                return drive.reportDownloadUrl(params.id, params.versionId);
+            async ({ params, query }) => {
+                return drive.reportDownloadUrl(params.id, params.versionId, query.hashes === '1');
             },
         )
         .get(
