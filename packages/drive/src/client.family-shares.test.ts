@@ -11,7 +11,6 @@ import {
     FAMILY_SHARES_DOCUMENT,
     RotationWaitsError,
     createDriveClient,
-    mergeFamilyEntries,
     type FamilyLive,
     type FamilyKeyChange,
     type FamilySharing,
@@ -22,9 +21,9 @@ import {
  * A family folder's list of shares as the client keeps it
  * (docs/family-sharing-design.md 3, 4): a manager ending a share from the
  * managers' list ends it on the server first, then takes its record's digest
- * off the folder's list, signed and sealed again, merged three ways when
- * another member wrote the list meanwhile, never dropping their entry.
- * The worker here keeps the list as plain digests: the crypto is the worker's
+ * off the folder's list, signed and sealed again, and made again over theirs
+ * when another member wrote the list meanwhile, never dropping their entry.
+ * The worker here keeps the list as plain entries: the crypto is the worker's
  * own tests'.
  */
 
@@ -58,7 +57,7 @@ async function recordOf(grantee: string) {
         entry: { digest, nodeId: N1, grantee },
     };
 }
-type Entry = { digest: string; nodeId: string; grantee: string };
+type Entry = { digest: string; nodeId: string; grantee: string; addedAt?: number };
 const SHARE = await recordOf(GRANTEE);
 const LINK = await recordOf(`link:${L1}`);
 const MINE = SHARE.entry;
@@ -84,7 +83,10 @@ function harness(
     } = {},
 ) {
     // The server's document: version and the entries sealed in it (the "envelope" is the list).
-    let stored = { version: 1, entries: [options.mine ?? MINE, OTHER] };
+    let stored: { version: number; entries: Entry[] } = {
+        version: 1,
+        entries: [options.mine ?? MINE, OTHER].map((at) => ({ ...at, addedAt: 1 })),
+    };
     let conflict = options.conflictOnce ?? false;
     // A key change this device has not taken yet: the server refuses the list until it syncs.
     let keyVersion = options.keyChangedOnce ? 2 : 1;
@@ -142,7 +144,12 @@ function harness(
                 signedOver.push(input.mark);
                 signings++;
                 return {
-                    document: { entries: input.entries },
+                    document: {
+                        entries: (input.entries as Entry[]).map((at) => ({
+                            ...at,
+                            addedAt: at.addedAt || (input.documentVersion as number) + 1,
+                        })),
+                    },
                     mark: { seen: [[1, 1 + signings, `signed-${signings}`, []]] },
                 };
             case 'driveSealDocument':
@@ -366,7 +373,12 @@ describe('ending a family share from the managers’ list', () => {
             granteeUserId: GRANTEE,
             record: SHARE.record,
         });
-        expect(h.calls[0]).toBe('revokeShare');
+        // The list is only looked at before.
+        expect(h.calls.slice(0, 3)).toEqual([
+            'driveOpenDocument',
+            'familySharesCheck',
+            'revokeShare',
+        ]);
         expect(h.stored().digests).toEqual([OTHER.digest]);
         // Then the item's own key change, as Stop sharing does in My files.
         expect(h.calls.at(-1)).toBe(`startRotation:${N1}`);
@@ -390,7 +402,7 @@ describe('ending a family share from the managers’ list', () => {
             nodeId: N1,
             record: LINK.record,
         });
-        expect(h.calls[0]).toBe('revokeLink');
+        expect(h.calls.indexOf('revokeLink')).toBeLessThan(h.calls.indexOf('familySharesSign'));
         expect(h.stored().digests).toEqual(digests([OTHER, THEIRS]));
         // The refused write's version was never stored, so its mark is never kept; the one stored is.
         expect(h.marks).not.toContainEqual({ seen: [[1, 2, 'signed-1', []]] });
@@ -469,16 +481,6 @@ describe('an answer for the list with nothing in it', () => {
                 })
             ).listed,
         ).toBe(true);
-    });
-});
-
-describe('the three-way merge', () => {
-    test('keeps both sides’ additions and either side’s removals', () => {
-        const at = (digest: string) => ({ digest, nodeId: N1, grantee: GRANTEE });
-        const merged = (base: string[], mine: string[], theirs: string[]) =>
-            mergeFamilyEntries(base.map(at), mine.map(at), theirs.map(at)).map((e) => e.digest);
-        expect(merged(['a', 'b'], ['a', 'b', 'c'], ['b', 'd'])).toEqual(['b', 'c', 'd']);
-        expect(merged(['a', 'b'], ['a'], ['a', 'b', 'd'])).toEqual(['a', 'd']);
     });
 });
 

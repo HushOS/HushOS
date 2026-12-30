@@ -1,5 +1,5 @@
-import type { FamilySharesMark } from '@hushos/crypto';
-import { MAX_FAMILY_SHARES, rowsInReach } from '@hushos/crypto/family-shares';
+import type { FamilyEnd, FamilySharesMark } from '@hushos/crypto';
+import { MAX_FAMILY_SHARES, isListVersion, rowsInReach } from '@hushos/crypto/family-shares';
 import type {
     FamilyCarried,
     FamilyKeyChange,
@@ -226,44 +226,50 @@ export function mergeMarks(
 }
 
 /*
- * Shares and links this account ended in a family folder that its list still holds, by item and
- * recipient, because the write that takes them off failed: kept here, per account and folder,
- * until a later write or the family's next check takes them off (packages/drive client `unlist`).
+ * What this account ended in a family folder and its list may still hold (FamilyEnd: the item and
+ * recipient, the list version it goes back to, and the record's digest where one is needed): kept
+ * here, per account and folder, until a later write or the family's next check finds or leaves the
+ * list without it (packages/drive client `listedOnce`). One an earlier release kept names only the
+ * item and recipient. A field that doesn't read names nothing, and never makes a newer one of those.
  */
-export function readPending(userId: string, workspaceId: string): FamilyPair[] {
+export function readPending(userId: string, workspaceId: string): FamilyEnd[] {
     try {
         const stored = localStorage.getItem(
             `hushos.family-shares-pending:${userId}:${workspaceId}`,
         );
         const parsed: unknown = stored ? JSON.parse(stored) : [];
-        return Array.isArray(parsed)
-            ? parsed.flatMap((at: unknown) =>
-                  typeof at === 'object' &&
-                  at !== null &&
-                  typeof (at as FamilyPair).nodeId === 'string' &&
-                  typeof (at as FamilyPair).grantee === 'string'
-                      ? [{ nodeId: (at as FamilyPair).nodeId, grantee: (at as FamilyPair).grantee }]
-                      : [],
-              )
-            : [];
+        return Array.isArray(parsed) ? parsed.flatMap(endOf) : [];
     } catch {
         return [];
     }
 }
+function endOf(kept: unknown): FamilyEnd[] {
+    if (typeof kept !== 'object' || kept === null) return [];
+    const { nodeId, grantee, digest, addedAt } = kept as Record<string, unknown>;
+    if (typeof nodeId !== 'string' || typeof grantee !== 'string') return [];
+    const end = {
+        nodeId,
+        grantee,
+        digest: typeof digest === 'string' ? digest : '',
+        addedAt: isListVersion(addedAt) ? addedAt : 0,
+    };
+    const earlier = digest === undefined && addedAt === undefined;
+    return earlier || end.digest || end.addedAt ? [end] : [];
+}
 export function writePending(
     userId: string,
     workspaceId: string,
-    pairs: FamilyPair[],
+    ends: FamilyEnd[],
     session: SharesSession = sessionNow(),
 ) {
     if (!stillOn(session)) return;
     try {
-        if (pairs.length === 0)
+        if (ends.length === 0)
             localStorage.removeItem(`hushos.family-shares-pending:${userId}:${workspaceId}`);
         else
             localStorage.setItem(
                 `hushos.family-shares-pending:${userId}:${workspaceId}`,
-                JSON.stringify(pairs),
+                JSON.stringify(ends),
             );
     } catch {
         // Storage refused: the removal is tried at once only, and the ending says it didn't finish.
@@ -393,7 +399,7 @@ export function familySharing(
         readMark: (workspaceId) => readMark(userId, workspaceId),
         writeMark: (workspaceId, mark, seen) => writeMark(userId, workspaceId, mark, seen, session),
         readPending: (workspaceId) => readPending(userId, workspaceId),
-        writePending: (workspaceId, pairs) => writePending(userId, workspaceId, pairs, session),
+        writePending: (workspaceId, ends) => writePending(userId, workspaceId, ends, session),
         onCarried: (change) => {
             if (stillOn(session)) keepCarried(groupId, session, change);
         },

@@ -108,6 +108,7 @@ export type {
     FamilySharesMark,
     SignedShareRecord,
     CarryReason,
+    FamilyEnd,
     FamilyListEntry,
 } from './groups/family-shares';
 export type { RosterPolicy, SharingPolicy } from './groups/policies';

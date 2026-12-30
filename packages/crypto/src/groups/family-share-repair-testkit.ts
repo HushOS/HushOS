@@ -155,7 +155,7 @@ async function outcome(fixtures: RepairFixtures, each: RepairCase): Promise<unkn
             served: served!,
             mark,
             live: new Set(each.live),
-            ended: each.ended,
+            ended: each.ended.map((end) => ({ digest: '', ...end })),
             writerUserId: who.userId,
             signer: who.signer,
             signerMlDsaPublicKey: who.mlDsaPublicKey,

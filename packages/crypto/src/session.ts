@@ -161,6 +161,7 @@ import {
     writeFamilyShares,
     type CarryReason,
     type FamilySharesDocument,
+    type FamilyEnd,
     type FamilyListEntry,
     type FamilySharesMark,
     type SignedShareRecord,
@@ -546,7 +547,10 @@ type BaseRequests = {
         current: unknown;
         documentVersion: number | null;
         rosters: string[];
-        /* The live shares and links: each record's digest, and the item and recipient it is for. */
+        /*
+         * The live shares and links: each record's digest, the item and recipient it is for, and
+         * the version it was added at, as read (left out for one listed now).
+         */
         entries: FamilyListEntry[];
         /* This device's mark of the folder's list, which `current` must not be older than. */
         mark: FamilySharesMark | null;
@@ -564,7 +568,7 @@ type BaseRequests = {
         rosters: string[];
         mark: FamilySharesMark | null;
         live: string[];
-        ended: { nodeId: string; grantee: string }[];
+        ended: FamilyEnd[];
     };
     driveOpenLink: {
         workspaceId: string;
@@ -4141,11 +4145,7 @@ export function createCryptoSession() {
                     list: verified
                         ? {
                               listVersion: verified.list.listVersion,
-                              entries: verified.list.entries.map((entry) => ({
-                                  digest: entry.digest,
-                                  nodeId: entry.nodeId,
-                                  grantee: entry.grantee,
-                              })),
+                              entries: verified.list.entries.map((entry) => ({ ...entry })),
                               digest: verified.digest,
                           }
                         : null,

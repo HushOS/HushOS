@@ -237,22 +237,59 @@ describe('after a sign-out', () => {
         const sharing = familySharing(USER, 'g1');
         deviceSession.signedOut();
         sharing.writeMark!(WS, { seen: [row(2, 5)] }, true);
-        sharing.writePending!(WS, [{ nodeId: 'n1', grantee: 'grace' }]);
+        sharing.writePending!(WS, [{ nodeId: 'n1', grantee: 'grace', digest: 'd', addedAt: 2 }]);
         signedInAgain();
         sharing.writeMark!(WS, { seen: [row(2, 5)] }, true);
-        sharing.writePending!(WS, [{ nodeId: 'n1', grantee: 'grace' }]);
+        sharing.writePending!(WS, [{ nodeId: 'n1', grantee: 'grace', digest: 'd', addedAt: 2 }]);
         expect(localStorage.length).toBe(0);
     });
 
     test('in another tab, what this one wrote since the storage was cleared goes too', () => {
         // The other tab cleared the storage, and this one wrote before it heard.
         writeMark(USER, WS, { seen: [row(2, 5)] }, true);
-        writePending(USER, WS, [{ nodeId: 'n1', grantee: 'grace' }]);
+        writePending(USER, WS, [{ nodeId: 'n1', grantee: 'grace', digest: 'd', addedAt: 2 }]);
         localStorage.setItem('theme', 'dark');
         signedOutElsewhere();
         expect(stored()).toBeNull();
         expect(readPending(USER, WS)).toEqual([]);
         expect(localStorage.getItem('theme')).toBe('dark');
+    });
+});
+
+describe('what this browser still owes a folder’s list', () => {
+    const keep = (rows: unknown) =>
+        localStorage.setItem(`hushos.family-shares-pending:${USER}:${WS}`, JSON.stringify(rows));
+    const at = { nodeId: 'n1', grantee: 'grace' };
+
+    test('is read back as it was kept', () => {
+        const end = { ...at, digest: 'd', addedAt: 7 };
+        writePending(USER, WS, [end]);
+        expect(readPending(USER, WS)).toEqual([end]);
+    });
+
+    test('is by item and person where an earlier release kept it', () => {
+        keep([at]);
+        expect(readPending(USER, WS)).toEqual([{ ...at, digest: '', addedAt: 0 }]);
+    });
+
+    test('is never by item and person because a field doesn’t read', () => {
+        for (const [damaged, read] of [
+            [
+                { digest: 'd', addedAt: 'x' },
+                { digest: 'd', addedAt: 0 },
+            ],
+            [
+                { digest: 5, addedAt: 3 },
+                { digest: '', addedAt: 3 },
+            ],
+            // Neither reads: it names nothing.
+            [{ digest: '', addedAt: 1.5 }, null],
+            [{ digest: null }, null],
+            [{ addedAt: 0 }, null],
+        ] as const) {
+            keep([{ ...at, ...damaged }]);
+            expect(readPending(USER, WS)).toEqual(read ? [{ ...at, ...read }] : []);
+        }
     });
 });
 

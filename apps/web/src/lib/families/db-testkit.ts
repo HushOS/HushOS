@@ -1,6 +1,6 @@
 import { noDrafts } from '@/lib/groups/test-harness';
 import { randomBytes, createHash } from 'node:crypto';
-import type { GroupRole } from '@hushos/crypto';
+import type { FamilyEnd, GroupRole } from '@hushos/crypto';
 import type { FamilySharesMark } from '@hushos/crypto/family-shares';
 import { publicIdentityOf } from '@hushos/crypto/identity-v3';
 import { groupsRepository } from '@hushos/db';
@@ -188,7 +188,7 @@ export async function deviceOf(who: Person, pins: Person[]) {
     } as unknown as DriveApi;
     const guard = createMemoryFamilyGuard();
     const marks = new Map<string, FamilySharesMark>();
-    const pending = new Map<string, FamilyPair[]>();
+    const pending = new Map<string, FamilyEnd[]>();
     const carried: FamilyCarried[] = [];
     const changes: FamilyKeyChange[] = [];
     const ending: FamilyPair[][] = [];

@@ -50,8 +50,8 @@ export const ACCOUNT_DATA = {
             // The highest document number of each folder's list those marks were taken at, apart,
             // so a tab of an earlier release can't drop it (lib/families/family-sharing.ts).
             'hushos.family-shares-number:',
-            // Record digests of family shares and links this account ended whose removal from
-            // the folder's list is still to be written (lib/families/family-sharing.ts): digests only.
+            // The family shares and links this account ended whose removal from the folder's list is
+            // still to be written (lib/families/family-sharing.ts): random ids, a list version, a digest.
             'hushos.family-shares-pending:',
             // Which items that don't open this account was told of (lib/drive/unopened-items.ts): a
             // digest of random ids. In the clear while locked.

@@ -27,7 +27,6 @@ import {
     granteeKeysDigest,
     linkGrantee,
     markAfterRead,
-    mergeFamilyShares,
     repairFamilyShares,
     replaceFamilyShares,
     parseShareRecord,
@@ -39,6 +38,7 @@ import {
     verifyShareRecord,
     writeFamilyShares,
     type CarryItem,
+    type FamilyEnd,
     type FamilyListEntry,
     type FamilySharesList,
     type FamilySharesMark,
@@ -463,17 +463,6 @@ describe('the folder’s list', () => {
                 document,
             }),
         ).rejects.toThrow('could not be checked');
-    });
-
-    it('merges three ways, keeping both writers’ additions and either’s removals', () => {
-        const at = (digest: string) => ({ digest, nodeId: NODE, grantee: outsider.userId });
-        const merged = (base: string[], mine: string[], theirs: string[]) =>
-            mergeFamilyShares(base.map(at), mine.map(at), theirs.map(at)).map((e) => e.digest);
-        expect(merged(['a', 'b'], ['a', 'b', 'c'], ['b', 'd'])).toEqual(['b', 'c', 'd']);
-        expect(merged(['a', 'b'], ['a'], ['a', 'b', 'd'])).toEqual(['a', 'd']);
-        // Their entry for a digest stands; one this writer added comes with its own item.
-        const linked = { digest: 'e', nodeId: OTHER_NODE, grantee: linkGrantee(LINK) };
-        expect(mergeFamilyShares([], [linked], [at('b')])).toEqual([at('b'), linked]);
     });
 });
 
@@ -996,7 +985,7 @@ describe('a list written out of turn', () => {
         served: VerifiedFamilyShares,
         mark: FamilySharesMark | null,
         live: string[],
-        options: { by?: Person; ended?: { nodeId: string; grantee: string }[] } = {},
+        options: { by?: Person; ended?: FamilyEnd[] } = {},
     ) =>
         repairFamilyShares({
             chain: head,
@@ -1026,7 +1015,7 @@ describe('a list written out of turn', () => {
         await expect(repair(rival, mark, [], { by: member })).rejects.toThrow(ONLY_MANAGERS_REPAIR);
         // `stopped` the server has ended since; `owed` this device ended and still owes the list.
         const repaired = (await repair(rival, mark, [kept.digest, owed.digest, added.digest], {
-            ended: [{ nodeId: owed.nodeId, grantee: owed.grantee }],
+            ended: [{ nodeId: owed.nodeId, grantee: owed.grantee, digest: '' }],
         }))!;
         expect(digests(repaired.verified)).toEqual([kept.digest]);
         // Past the refused one and named after it, so every device goes on from it.
