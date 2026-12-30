@@ -1,5 +1,5 @@
 //! Sealing a part for upload, measured. `cargo run --release -p hushos-core --example upload_times`: times. With
-//! `pieces <file>` or `whole <file>`, one part through that file, for a look at the process's memory (`/usr/bin/time -l`):
+//! `pieces <file>` or `whole <file>`, one part through that new file, for a look at the process's memory (`/usr/bin/time -l`):
 //! iOS ends a Files extension at 20 MB.
 
 use hushos_core::*;
@@ -18,6 +18,13 @@ fn main() {
         println!("suite 4 in pieces: {in_pieces} us, {:.2} times", ratio(in_pieces));
         return;
     };
+    let in_pieces = match way.as_str() {
+        "pieces" => true,
+        "whole" => false,
+        _ => panic!("either `pieces` or `whole`, not `{way}`"),
+    };
+    // One that is there already is somebody's.
+    let mut file = std::fs::File::create_new(path).unwrap();
     let upload = UploadSealer::new(UploadFile {
         workspace_id: "11111111-1111-4111-8111-111111111111".into(),
         object_id: "44444444-4444-4444-8444-444444444444".into(),
@@ -26,8 +33,7 @@ fn main() {
         part_hashes: None,
     })
     .unwrap();
-    let mut file = std::fs::File::create(path).unwrap();
-    if way == "whole" {
+    if !in_pieces {
         return file.write_all(&upload.part(0, vec![7; CHUNK]).unwrap()).unwrap();
     }
     let writer = upload.part_writer(0).unwrap();

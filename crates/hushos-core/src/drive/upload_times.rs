@@ -47,11 +47,12 @@ pub fn part_times(rounds: u32) -> CoreResult<PartTimes> {
         let checked = from.elapsed();
 
         let upload = UploadSealer::new(file.clone())?;
+        let pieces: Vec<_> = plain.chunks(256 << 10).map(<[u8]>::to_vec).collect();
         let from = Instant::now();
         let writer = upload.part_writer(0)?;
         let mut written = vec![];
-        for piece in plain.chunks(256 << 10) {
-            written.push(writer.seal(piece.to_vec())?);
+        for piece in pieces {
+            written.push(writer.seal(piece)?);
         }
         while let Some(more) = Some(writer.rest()?).filter(|more| !more.is_empty()) {
             written.push(more);

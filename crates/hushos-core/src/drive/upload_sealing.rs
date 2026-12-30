@@ -19,8 +19,8 @@ use crate::drive::chunk_opening::{key_stream, ChunkTag};
 use crate::drive::chunk_sealing::Sealing;
 use crate::drive::content_root::{content_root, hash, StoredObject, CHUNK_HASH_BYTES};
 use crate::drive::content_v4::{
-    signed_chunk_context, signed_content_layout, signed_thumbnail_encrypt, signed_version_open,
-    signed_version_seal, SignedVersionRecord, SIGNED_CONTENT_SUITE,
+    signed_chunk_context, signed_content_layout, signed_thumbnail_decrypt, signed_thumbnail_encrypt,
+    signed_version_open, signed_version_seal, SignedVersionRecord, SIGNED_CONTENT_SUITE,
 };
 use crate::drive::drive::{
     chunk_length, chunk_nonce, chunk_plaintext_len, Content, ContentLayout, VersionContext, CHUNK_BYTES,
@@ -28,7 +28,7 @@ use crate::drive::drive::{
 };
 use crate::drive::photo::{photo_seal, PhotoContext, PhotoDetails, PhotoOwner};
 use crate::drive::signed_records::{record_sign, record_statement, RecordForm, SignedRecord, StoredBytes};
-use crate::primitives::bytes::{decode, encode, expect_len, random, KEY_BYTES, TAG_BYTES};
+use crate::primitives::bytes::{decode, encode, random, KEY_BYTES, TAG_BYTES};
 use crate::primitives::error::{input, upgrade_first, CoreError, CoreResult};
 use crate::primitives::signature_batch::RecordWriter;
 use crate::primitives::signatures::VersionStatement;
@@ -244,11 +244,34 @@ impl UploadSealer {
         let layout = Self::layout_of(&content, part_hashes.as_deref())?;
         let mut stored = vec![];
         if let Some(thumbnail) = thumbnail {
-            let sealed = signed_thumbnail_encrypt(content.clone(), thumbnail.to_vec())?;
-            (stored, content.thumbnail_hash) = (sealed.sealed, Some(sealed.hash));
+            stored = signed_thumbnail_encrypt(content.clone(), thumbnail.to_vec())?.sealed;
+            Self::hold_thumbnail(&mut content, &stored, Some(&thumbnail))?;
         }
         let parts = Mutex::default();
         Ok(Arc::new(UploadSealer { content, layout, thumbnail: stored, part_hashes, parts }))
+    }
+
+    /* The thumbnail as it is stored gets its hash once it opened, to `plain` where that is still known. */
+    fn hold_thumbnail(content: &mut Content, stored: &[u8], plain: Option<&[u8]>) -> CoreResult<()> {
+        let length = match content.thumbnail_bytes as usize {
+            0 => 0,
+            bytes => bytes + TAG_BYTES,
+        };
+        if stored.len() != length {
+            return Err(not_whole());
+        }
+        if stored.is_empty() {
+            return Ok(());
+        }
+        let hash = hash(stored).to_vec();
+        let opened = signed_thumbnail_decrypt(content.clone(), hash.clone(), stored.to_vec())
+            .map(Zeroizing::new)
+            .map_err(|_| not_whole())?;
+        if plain.is_some_and(|plain| *plain != opened[..]) {
+            return Err(not_whole());
+        }
+        content.thumbnail_hash = Some(hash);
+        Ok(())
     }
 
     /* Of a file that can be uploaded, with as many hashes as it has parts if it has any: asked before anything is sealed. */
@@ -334,10 +357,7 @@ impl UploadSealer {
         let nonce = decode("nonce", &kept.nonce, Some(CONTENT_NONCE_BYTES))?;
         let thumbnail = decode("thumbnail", &kept.thumbnail, None)?;
         let part_hashes = decode("part hashes", &kept.part_hashes, None)?;
-        if kept.thumbnail_bytes > 0 {
-            expect_len("thumbnail", &thumbnail, kept.thumbnail_bytes as usize + TAG_BYTES)?;
-        }
-        let content = Content {
+        let mut content = Content {
             workspace_id,
             object_id: kept.object_id,
             suite: SIGNED_CONTENT_SUITE,
@@ -345,10 +365,11 @@ impl UploadSealer {
             nonce,
             plaintext_size: kept.size,
             thumbnail_bytes: kept.thumbnail_bytes,
-            thumbnail_hash: (kept.thumbnail_bytes > 0).then(|| hash(&thumbnail).to_vec()),
+            thumbnail_hash: None,
             hashes: None,
         };
         let layout = Self::layout_of(&content, Some(&part_hashes))?;
+        Self::hold_thumbnail(&mut content, &thumbnail, None)?;
         let (part_hashes, parts) = (Some(part_hashes), Mutex::default());
         Ok(Arc::new(UploadSealer { content, layout, thumbnail, part_hashes, parts }))
     }
@@ -971,6 +992,59 @@ mod tests {
         }
         // One that seals each part once is never brought back: nobody could say what was sealed of it.
         assert!(UploadSealer::new(file(5, 0)).unwrap().keep(account_key, place()).is_err());
+    }
+
+    /* A picture that never opens would be behind the file for good: nothing compares it again before it is signed. */
+    #[test]
+    fn a_thumbnail_is_behind_a_file_only_once_it_opened_to_the_picture() {
+        let picture = random(700);
+        let upload = |thumbnail: Vec<u8>| {
+            let part_hashes = Some(chunk_hash(b"hello".to_vec()));
+            let file = UploadFile { thumbnail: Some(thumbnail), part_hashes, ..file(5, 0) };
+            UploadSealer::new(file).unwrap()
+        };
+        let one = upload(picture.clone());
+        let stored = &one.thumbnail;
+        let mut content = Content { thumbnail_hash: None, ..one.content.clone() };
+        let mut hold = |stored: &[u8], plain: Option<&[u8]>| {
+            content.thumbnail_hash = None;
+            let held = UploadSealer::hold_thumbnail(&mut content, stored, plain).is_ok();
+            assert_eq!(content.thumbnail_hash.is_some(), held);
+            held
+        };
+        assert!(hold(stored, Some(&picture)) && hold(stored, None));
+        assert!(!hold(stored, Some(&random(700))), "it opens, and to something else");
+
+        let account_key = vec![9; 32];
+        let place = || WaitingPlace {
+            user_id: "00000001-abcd-4abc-8abc-abcdefabcdef".into(),
+            workspace_id: at().workspace_id,
+            version_id: at().version_id,
+        };
+        // Kept with this for its picture, the key and all else in order.
+        let resumed = |upload: &UploadSealer, thumbnail: &[u8]| {
+            let key = WaitingKey::upload(&account_key, &place()).unwrap();
+            let kept = key.open(&upload.keep(account_key.clone(), place()).unwrap()).unwrap();
+            let mut text: serde_json::Value = serde_json::from_slice(&kept[KEY_BYTES..]).unwrap();
+            text["thumbnail"] = encode(thumbnail).into();
+            let changed = [&kept[..KEY_BYTES], &serde_json::to_vec(&text).unwrap()].concat();
+            UploadSealer::resume(account_key.clone(), place(), key.seal(&changed).unwrap())
+        };
+        assert!(resumed(&one, stored).is_ok());
+        let flipped = |at: usize| {
+            let mut other = stored.clone();
+            other[at] ^= 1;
+            other
+        };
+        let another = upload(random(700)).thumbnail.clone();
+        let longer = [&[0], &stored[..]].concat();
+        for other in [flipped(0), flipped(715), another, stored[..715].to_vec(), longer, vec![]] {
+            assert!(!hold(&other, Some(&picture)) && !hold(&other, None));
+            assert!(matches!(resumed(&one, &other), Err(CoreError::Sealed(_))));
+        }
+        // A file without a picture has nothing behind it.
+        let none = recorded(b"hello", 0);
+        assert!(resumed(&none, &[]).is_ok() && resumed(&none, stored).is_err());
     }
 
     /* A file that isn't what was written would upload whole and never open, or be somebody else's. */
