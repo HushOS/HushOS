@@ -1821,6 +1821,9 @@ extension OnFakeDrive {
             try await end()
             #expect(try await Self.listed(m).isEmpty)
             #expect(m.server.lock.withLock { m.server.manage.rotationStarts } == [file.id])
+            // The first press's look is the next family check's to pay.
+            #expect(FamilySharesPending.shared(for: m.me).of(m.family.workspaceId).ends.isEmpty)
+            #expect(try await m.phone.vault.retryPendingRemovals(try await Self.view(m)) == false)
             #expect(FamilySharesPending.shared(for: m.me).of(m.family.workspaceId).isEmpty)
         }
 
@@ -2577,8 +2580,9 @@ extension OnFakeDrive {
             defer { m.phone.done() }
             let (file, link, _, _) = try await Self.sharedFile(m)
             let end = FamilyEnd(FamilyGrant(nodeId: file.id, grantee: try linkGrantee(linkId: link.id)))
-            let (read, _) = try await Self.atARival(m, link)
+            _ = try await Self.atARival(m, link)
             let (pending, workspace) = (m.phone.vault.sharesPending, m.family.workspaceId)
+            let read = try await m.phone.vault.readList(workspace)
             pending.owe([end], in: workspace)
             m.server.beforeDocumentPut = { pending.owe([end], in: workspace) }
             #expect(try await m.phone.vault.repairList(workspace, read: read) == [])
@@ -2593,11 +2597,13 @@ extension OnFakeDrive {
         @Test func anEndIsNeverHeldUpByTheList() async throws {
             let m = try await FamilyManageTests.managed()
             defer { m.phone.done() }
-            let (_, _, row) = try await Self.sharedWithGrace(m)
+            let (_, share, shown) = try await Self.sharedWithGrace(m)
+            var row = shown
+            row.record = try #require(share.record)
             let grant = FamilyGrant(nodeId: row.nodeId, grantee: try #require(row.grantee?.id))
             let ends = await m.phone.vault.endsOf(grant, row, within: .zero)
             #expect(ends.ends == [FamilyEnd(grant, addedAt: 1)])
-        #expect(ends.looks.map(\.grant) == [grant])
+            #expect(ends.looks.map(\.grant) == [grant])
             #expect(await answered(within: .milliseconds(20)) { try await Task.sleep(for: .seconds(600)); return true } == nil)
         }
 
