@@ -501,10 +501,16 @@ data class PushShown(val notice: PushNotice, val opening: PushOpening, val over:
     data class Over(val session: Shared.Session, val locked: Boolean)
 
     /* As it may be shown now: null once that session or its notifications are gone, the fallback where App lock was switched meanwhile. */
-    fun now(context: Context): PushShown? {
-        if (over == null) return this
-        if (Shared.session(context) != over.session || PushNotifications.registration(context)?.belongsTo(over.session) != true) return null
-        return if (com.hushos.app.data.account.AppLock.isOn(context) == over.locked) this else fallback
+    fun now(context: Context): PushShown? =
+        if (over == null) this else now(Shared.session(context), PushNotifications.registration(context), com.hushos.app.data.account.AppLock.isOn(context))
+
+    /* The same session with no wipe in between; its address may have been learnt meanwhile. */
+    internal fun now(session: Shared.Session?, registration: PushRegistration?, locked: Boolean): PushShown? = when {
+        over == null -> this
+        !com.hushos.app.data.account.Auth.stillSignedIn(session, over.session) || session?.generation != over.session.generation -> null
+        registration?.belongsTo(over.session) != true -> null
+        locked != over.locked -> fallback
+        else -> this
     }
 
     companion object {

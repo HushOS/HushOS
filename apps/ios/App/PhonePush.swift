@@ -131,7 +131,7 @@ final class PhonePush {
         guard await Self.authorized else { return }
         let center = UNUserNotificationCenter.current()
         for pending in await PushNotifications.catchUp() {
-            await PushNotifications.makeRoom(for: pending.shown.notice)
+            await PushNotifications.makeRoom(for: pending.shown)
             // They waited for each other: none is posted once the account they are about is gone.
             guard let shown = pending.shown.now() else { return }
             let content = UNMutableNotificationContent()

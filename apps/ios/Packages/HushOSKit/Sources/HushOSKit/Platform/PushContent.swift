@@ -91,15 +91,17 @@ extension PushNotifications {
 
     /*
      * Before a notice about something is shown, the ones before it about the same thing go: what they say is over. By what is
-     * in them, since iOS names a push's notice itself. Nothing goes for one that stands alone.
+     * in them, since iOS names a push's notice itself. Nothing goes for one that stands alone, nor for one that may no longer be
+     * shown (`Shown.now`), looked at again after the wait.
      */
-    public static func makeRoom(for notice: PushNotice) async {
-        guard let about = notice.about else { return }
+    public static func makeRoom(for next: Shown) async {
+        guard let about = next.now()?.notice.about else { return }
         let earlier: [String] = await withCheckedContinuation { done in
             UNUserNotificationCenter.current().getDeliveredNotifications { shown in
                 done.resume(returning: shown.map(\.request).filter { $0.content.userInfo[aboutKey] as? String == about }.map(\.identifier))
             }
         }
+        guard next.now()?.notice.about == about else { return }
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: earlier)
     }
 

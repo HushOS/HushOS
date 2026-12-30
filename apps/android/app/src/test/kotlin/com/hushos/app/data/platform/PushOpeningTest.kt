@@ -1,6 +1,7 @@
 package com.hushos.app.data.platform
 
 import android.content.Intent
+import com.hushos.app.data.drive.Shared
 import com.hushos.core.pushEventRead
 import com.hushos.core.pushNotice
 import com.hushos.core.pushNoticeFallback
@@ -49,6 +50,19 @@ class PushOpeningTest {
         assertEquals(opening, back)
         assertEquals("letin:$group:$grace", back?.request)
         assertEquals(opening, PushOpening.fromRequest(back!!.request!!))
+    }
+
+    /* Words read for one account, shown only while it is signed in here with notifications on, and App lock as it was. */
+    @Test
+    fun aNoticesNamesGoWithTheAccountTheyWereReadFor() {
+        val maya = Shared.Session("https://drive.test", "maya-token", "u-maya", generation = 3)
+        val here = PushRegistration(maya.origin, maya.userId, "https://relay.test", "fcm", "t", "h", "d")
+        val shown = PushShown(pushNoticeFallback().copy(body = "Sam asked"), PushOpening.Family(group), PushShown.Over(maya, locked = false))
+        assertEquals(shown, shown.now(maya, here, locked = false))
+        assertEquals("its address was learnt meanwhile", shown, shown.now(maya.copy(email = "maya@example.com"), here, locked = false))
+        for (now in listOf(null, maya.copy(token = "again"), maya.copy(userId = "u-ana"), maya.copy(generation = 4))) assertNull(shown.now(now, here, locked = false))
+        assertNull(shown.now(maya, null, locked = false))
+        assertEquals(PushShown.fallback, shown.now(maya, here, locked = true))
     }
 
     /* News of a stand-in opens its family's page and nobody's Let them in. Fails if the family is lost on the way to the tap. */
