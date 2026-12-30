@@ -386,14 +386,13 @@ describe('as the store checks the parts', () => {
         expect((await post(`/uploads/${body.upload.id}/parts`, last)).body.signed).toBe(true);
     });
 
-    test('not known yet: nothing begins, and it is said when to ask again; what has begun goes on', async () => {
+    test('not known yet: nothing begins, which no app takes for “Making room”; what has begun goes on', async () => {
         const file = await send(2);
         const { body } = await post('/uploads', await file.body([1]));
         check.form = null;
-        expect(await post('/uploads', await (await send(1)).body([1]))).toMatchObject({
-            status: 503,
-            body: { code: 'unavailable', data: { retryInSeconds: 60 } },
-        });
+        const refused = await post('/uploads', await (await send(1)).body([1]));
+        expect(refused).toMatchObject({ status: 503, body: { code: 'unavailable' } });
+        expect(refused.body).not.toHaveProperty('data.retryInSeconds');
         expect(await uploadsBegun()).toBe(1);
         expect((await post('/uploads', await file.body([1]))).body.upload.id).toBe(body.upload.id);
         const last = uploads.asBody(await file.signed([2]));
@@ -571,13 +570,13 @@ describe('in a batch', () => {
         expect(over).not.toHaveProperty('parts');
     });
 
-    test('the store hasn’t said yet how it checks parts: when to ask again, and MD5 where it is by that', async () => {
+    test('the store hasn’t said yet how it checks parts: refused for now, and MD5 where it is by that', async () => {
         const { begin } = await batch();
         const file = await send(2);
         check.form = null;
-        expect((await begin(await file.body([1]))).body.results).toMatchObject([
-            { status: 'refused', code: 'unavailable', data: { retryInSeconds: 60 } },
-        ]);
+        const [refused] = (await begin(await file.body([1]))).body.results;
+        expect(refused).toMatchObject({ status: 'refused', code: 'unavailable' });
+        expect(refused).not.toHaveProperty('data.retryInSeconds');
         check.form = 'md5';
         expect((await begin(await file.body([1]))).body.results).toMatchObject([
             { status: 'refused', code: 'needs-md5' },

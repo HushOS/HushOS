@@ -24,6 +24,7 @@ import {
     driveAuditUsage,
     driveDeleteObjects,
     driveExpireUploads,
+    driveFinishUploads,
     driveOrphanSweep,
     driveMakeRoom,
     drivePurge,
@@ -249,12 +250,12 @@ if (billingEnabled()) {
 }
 
 /*
- * Drive: uploads past their expiry hourly, the deletion outbox and replication
- * every five minutes (large objects beside the small, every minute), room for
- * uploads every minute, the purge sweep every fifteen, the accounting and object
- * audits and tiering nightly, the replica audit weekly, and the orphan sweep a
- * bounded page of the bucket every night. Each also runs once at start so a
- * backlog after downtime clears.
+ * Drive: uploads past their expiry hourly, those left unfinished every ten
+ * minutes, the deletion outbox and replication every five (large objects beside
+ * the small, every minute), room for uploads every minute, the purge sweep every
+ * fifteen, the accounting and object audits and tiering nightly, the replica
+ * audit weekly, and the orphan sweep a bounded page of the bucket every night.
+ * Each also runs once at start so a backlog after downtime clears.
  */
 const replica = replicaConfigured();
 log.info({
@@ -267,6 +268,7 @@ log.info({
 const stop = new AbortController();
 const driveJobs: [string, string, (job: Job<unknown>, stop: AbortSignal) => Promise<unknown>][] = [
     [queues.driveExpireUploads, '7 * * * *', driveExpireUploads],
+    [queues.driveFinishUploads, '*/10 * * * *', driveFinishUploads],
     [queues.driveDeleteObjects, '*/5 * * * *', driveDeleteObjects],
     [queues.drivePurge, '*/15 * * * *', drivePurge],
     // An upload may be waiting for it.
