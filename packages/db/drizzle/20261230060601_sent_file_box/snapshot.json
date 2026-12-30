@@ -1,0 +1,69 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "d90365c4-8e74-46fd-aa7f-0d7edced1b2e",
+    "prevIds": ["d7236cd6-05ce-4dfb-a659-7bf6c18c4eaa"],
+    "footprints": [
+        {
+            "statementType": "alter_column",
+            "statementTarget": ["column", "public", "drive_sent_files", "key_envelope"],
+            "writes": ["s|colprop|public.drive_sent_files.key_envelope.notNull"],
+            "reads": [
+                "n|tbl|public.drive_sent_files",
+                "n|sch|public",
+                "n|col|public.drive_sent_files.key_envelope"
+            ],
+            "sqlHash": "0d2c696bc30094ca"
+        },
+        {
+            "statementType": "alter_column",
+            "statementTarget": ["column", "public", "drive_sent_files", "body"],
+            "writes": ["s|colprop|public.drive_sent_files.body.notNull"],
+            "reads": [
+                "n|tbl|public.drive_sent_files",
+                "n|sch|public",
+                "n|col|public.drive_sent_files.body"
+            ],
+            "sqlHash": "56b4b0f7a796cf00"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_sent_files"],
+            "writes": ["s|ck|public.drive_sent_files.drive_sent_files_sealed"],
+            "reads": [
+                "n|tbl|public.drive_sent_files",
+                "n|sch|public",
+                "n|col|public.drive_sent_files.status",
+                "n|col|public.drive_sent_files.key_envelope",
+                "n|col|public.drive_sent_files.body",
+                "e|col|public.drive_sent_files.key_envelope",
+                "e|col|public.drive_sent_files.body"
+            ],
+            "sqlHash": "2d314cb58d0d26e3"
+        }
+    ],
+    "deltas": [
+        {
+            "op": "alter",
+            "key": "columns\u0000[\"public\",\"drive_sent_files\",\"key_envelope\"]",
+            "set": {
+                "notNull": false
+            }
+        },
+        {
+            "op": "alter",
+            "key": "columns\u0000[\"public\",\"drive_sent_files\",\"body\"]",
+            "set": {
+                "notNull": false
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_sent_files\",\"drive_sent_files_sealed\"]",
+            "set": {
+                "value": "case when \"status\" = 'open' then num_nonnulls(\"key_envelope\", \"body\") = 0 else num_nulls(\"key_envelope\", \"body\") = 0 and octet_length(\"key_envelope\") = 1704 and octet_length(\"body\") between 296 and 4392 end"
+            }
+        }
+    ]
+}
