@@ -13,6 +13,7 @@ import {
 import * as signed from '../../db/test/signed';
 import { onSigningVersion3 } from '../../db/test/writing';
 import { file, folder, member, root, share, uploadInput, type Account } from '../test/fixtures';
+import { finishUploads } from './finish-uploads';
 import { expireUploads } from './jobs';
 import * as server from './server';
 import type { ObjectStore } from './storage';
@@ -20,8 +21,8 @@ import type { ObjectStore } from './storage';
 /*
  * An upload into someone else's folder whose uploader's access ends, or drops to viewer, after it
  * began. What it stores is charged to the folder's owner: it must not be published, by the route
- * (which waits for the object store between its own check and the publishing) nor by the expiry
- * job that finishes what a route left, and its uploader must still be able to cancel it.
+ * (which waits for the object store between its own check and the publishing) nor by the job
+ * that finishes what a route left, and its uploader must still be able to cancel it.
  */
 
 const MiB = 1024n * 1024n;
@@ -312,8 +313,8 @@ describe('completing', () => {
     });
 });
 
-/* The job finishes, an hour on, an upload whose object the store has and whose route went away. */
-describe('the expiry job', () => {
+/* The job finishes, an hour on, an upload that a route began to finish and never did. */
+describe('the finishing job', () => {
     async function stranded(named = false) {
         const uploadId = await begun();
         const name = named ? await nameOf(uploadId) : undefined;
@@ -329,12 +330,11 @@ describe('the expiry job', () => {
     }
     const whole = async (): Promise<{ size: number } | null> => ({ size: Number(MiB) });
     const run = (head: (key: string) => ReturnType<typeof whole> = whole) =>
-        expireUploads({
+        finishUploads({
             primary: {
                 head,
                 abortMultipart: async () => {},
             } as unknown as ObjectStore,
-            replica: null,
         });
 
     test.each(changes)(
@@ -343,7 +343,7 @@ describe('the expiry job', () => {
             await stranded();
             await change();
             // Counted once, as let go of: an operator reads these.
-            expect(await run()).toMatchObject({ examined: 1, aborted: 1, finalised: 0 });
+            expect(await run()).toMatchObject({ examined: 1, letGo: 1, finished: 0 });
             expect(await files()).toBe(0);
             expect(await storage()).toEqual(NOTHING);
         },
@@ -351,7 +351,7 @@ describe('the expiry job', () => {
 
     test('nothing changed: it publishes the file', async () => {
         await stranded();
-        expect(await run()).toMatchObject({ examined: 1, finalised: 1 });
+        expect(await run()).toMatchObject({ examined: 1, finished: 1 });
         expect(await files()).toBe(1);
         expect(await storage()).toEqual({ used: MiB, reserved: 0n });
     });
@@ -360,17 +360,16 @@ describe('the expiry job', () => {
         const left = await stranded();
         const { objectKey } = (await driveRepository.getUpload(owner.workspaceId, left.uploadId))!;
         await stranded();
-        await db.$client.query(
-            `update drive_uploads set expires_at = now() - interval '1 hour' where id = $1`,
-            [await begun()],
-        );
         const answers = await run(async (key) => {
             if (key === objectKey) throw new Error('503');
             return whole();
         });
-        expect(answers).toMatchObject({ finalised: 1, aborted: 1, failed: 1 });
+        expect(answers).toMatchObject({ finished: 1, letGo: 0, failed: 1 });
         expect(await storage()).toEqual({ used: MiB, reserved: MiB });
-        expect(await run()).toMatchObject({ examined: 1, finalised: 1, failed: 0 });
+        await db.$client.query(
+            `update drive_uploads set completing_at = now() - interval '2 hours' where status = 'completing'`,
+        );
+        expect(await run()).toMatchObject({ examined: 1, finished: 1, failed: 0 });
         expect(await files()).toBe(2);
     });
 
@@ -384,7 +383,7 @@ describe('the expiry job', () => {
             await driveRepository.startCompleting(owner.workspaceId, uploadId, guest.userId);
             return null;
         });
-        expect(counts).toMatchObject({ examined: 1, aborted: 0 });
+        expect(counts).toMatchObject({ examined: 1, letGo: 0, overtaken: 1 });
         store.meanwhile = async () => {};
         expect(await complete(uploadId)).toMatchObject({ status: 'completed', published: true });
         expect(await storage()).toEqual({ used: MiB, reserved: 0n });
@@ -392,7 +391,7 @@ describe('the expiry job', () => {
 
     test('the name record the route was sent lands with the file', async () => {
         const { name } = await stranded(true);
-        expect(await run()).toMatchObject({ finalised: 1 });
+        expect(await run()).toMatchObject({ finished: 1 });
         const listed = await server.listChildren(owner.userId, owner.workspaceId, project.id);
         expect(listed.children[0]).toMatchObject({
             metadataVersion: 2,
@@ -408,7 +407,7 @@ describe('the expiry job', () => {
         await stranded(true);
         // Finishing, and not yet the job's to settle: the name is still to be published.
         await db.$client.query('update drive_uploads set completing_at = now()');
-        await run();
+        await expireUploads({ primary: {} as ObjectStore, replica: null });
         expect(await names()).toEqual([{ status: 'completing', name_version: 1 }]);
         // What a server from before the columns does: it settles the upload and leaves them.
         for (const status of ['completed', 'aborted']) {
@@ -417,7 +416,7 @@ describe('the expiry job', () => {
                 'update drive_uploads set status = $1, reserved_bytes = 0, completing_at = null',
                 [status],
             );
-            await run();
+            await expireUploads({ primary: {} as ObjectStore, replica: null });
             expect(await names()).toEqual([{ status, name_version: null }]);
             const values = Object.values(held.rows[0]);
             await db.$client.query(
@@ -504,6 +503,50 @@ describe('cancelling', () => {
         expect(await files()).toBe(1);
         expect(await storage()).toEqual({ used: MiB, reserved: 0n });
     });
+});
+
+test('a move the store refused to finish, a part of it replaced: the worker doesn’t finish it either, and the original stays', async () => {
+    const { areaIds } = await createTestFamily({ organizerId: owner.userId });
+    const area = { ...owner, workspaceId: areaIds[0]! };
+    await holdOwnWorkspace(area);
+    const top = await root(area);
+    const source = await file(owner, project);
+    const { upload } = await server.beginUpload(owner.userId, area.workspaceId, {
+        ...(await uploadInput(owner, area, top)),
+        moveOf: {
+            workspaceId: owner.workspaceId,
+            nodeId: source.id,
+            versionId: source.currentVersionId!,
+            changeSeq: source.changeSeq!,
+        },
+    });
+    store.meanwhile = async () => {
+        throw new Error('InvalidPart');
+    };
+    const parts = [{ partNumber: 1, etag: 'its own' }];
+    await expect(
+        server.completeUpload(owner.userId, area.workspaceId, upload.id, parts),
+    ).rejects.toThrow('InvalidPart');
+    await db.$client.query(
+        `update drive_uploads set completing_at = now() - interval '61 minutes' where id = $1`,
+        [upload.id],
+    );
+    // As long as the part that was sent, so only the device's list would tell.
+    const primary = {
+        listParts: async () => [{ partNumber: 1, etag: 'another', size: Number(MiB) }],
+        completeMultipart: async () => ({ size: Number(MiB) }),
+        head: async () => null,
+        abortMultipart: async () => {},
+    } as unknown as ObjectStore;
+    expect(await finishUploads({ primary })).toMatchObject({
+        finished: 0,
+        letGo: 1,
+        incomplete: 1,
+    });
+    const { children } = await server.listChildren(owner.userId, area.workspaceId, top.id);
+    expect(children).toEqual([]);
+    expect(await files()).toBe(1);
+    expect((await driveRepository.getStorage(area.workspaceId))!.reserved).toBe(0n);
 });
 
 /*

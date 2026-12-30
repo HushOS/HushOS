@@ -26,6 +26,7 @@ import {
     type Account,
 } from '../test/fixtures';
 import type { UploadBegunView, UploadLandedView, UploadRefusedView } from './api';
+import { finishUploads } from './finish-uploads';
 import { deleteObjects, expireUploads } from './jobs';
 import * as server from './server';
 import type { ObjectStore } from './storage';
@@ -546,7 +547,7 @@ describe('beginning', () => {
                         expect(await held.waitingOn('drive_uploads')).toBe(true);
                     });
                     await held.query('commit');
-                    expect(await swept).toMatchObject({ examined: 1, aborted: 0 });
+                    expect(await swept).toMatchObject({ expired: { examined: 1, aborted: 0 } });
                 } finally {
                     await held.end();
                 }
@@ -897,10 +898,10 @@ describe('a refused upload', () => {
         const id = await sent();
         await share(owner, year, sam, 'viewer');
         await complete(id);
-        expect(await run()).toMatchObject({ examined: 0, aborted: 0, finalised: 0 });
+        expect(await run()).toMatchObject({ examined: 0, expired: { examined: 0 } });
         await db.$client.query(`update drive_uploads set expires_at = now() where id = $1`, [id]);
         expect(await complete(id, yes(samToo()))).toMatchObject({ code: 'expired' });
-        expect(await run()).toMatchObject({ aborted: 1 });
+        expect(await run()).toMatchObject({ expired: { aborted: 1 } });
         expect(await storage()).toEqual(NOTHING);
         // Nothing of the empty file it would have become is left.
         expect((await db.$client.query(`select 1 from drive_uploads`)).rowCount).toBe(0);
@@ -918,7 +919,7 @@ describe('a refused upload', () => {
             `update drive_uploads set completing_at = now() - interval '2 hours', expires_at = now() + interval '1 minute' where id = $1`,
             [id],
         );
-        expect(await run()).toMatchObject({ examined: 1, aborted: 0, finalised: 0 });
+        expect(await run()).toMatchObject({ kept: 1, expired: { examined: 0 } });
         expect((await row(id)).refusedFor).toBe('audience');
         expect((await row(id)).expiresAt.getTime()).toBeGreaterThan(Date.now() + 71 * HOUR);
         expect(await storage()).toEqual(RESERVED);
@@ -926,27 +927,30 @@ describe('a refused upload', () => {
     });
 
     describe('its end asked for, and never put together at the store', () => {
+        const hoursLater = (id: string) =>
+            db.$client.query(
+                `update drive_uploads set completing_at = now() - interval '2 hours' where id = $1`,
+                [id],
+            );
         const cutOff = async (id: string) => {
             store.broken.add(store.opened.at(-1)!);
             await complete(id);
             store.broken.clear();
-            await db.$client.query(
-                `update drive_uploads set completing_at = now() - interval '2 hours' where id = $1`,
-                [id],
-            );
+            await hoursLater(id);
         };
 
         test('its phone can end it for as long as it has time, and then it goes', async () => {
             const id = await sent();
             await cutOff(id);
-            expect(await run(null)).toMatchObject({ examined: 1, aborted: 0, finalised: 0 });
+            expect(await run(null)).toMatchObject({ examined: 1, waiting: 1, letGo: 0 });
             expect(await storage()).toEqual(RESERVED);
             expect(await complete(id)).toMatchObject({ status: 'completed', published: true });
             // Put together after the job had asked: the next run finds it.
             const late = await sent();
             await cutOff(late);
             await run(null);
-            expect(await run()).toMatchObject({ finalised: 1 });
+            await hoursLater(late);
+            expect(await run()).toMatchObject({ finished: 1 });
 
             const over = await sent();
             const key = store.opened.at(-1);
@@ -954,7 +958,7 @@ describe('a refused upload', () => {
             await db.$client.query(`update drive_uploads set expires_at = now() where id = $1`, [
                 over,
             ]);
-            expect(await run(null)).toMatchObject({ examined: 1, aborted: 1 });
+            expect(await run(null)).toMatchObject({ examined: 1, letGo: 1 });
             expect(await storage()).toEqual({ used: 2n * MiB, reserved: 0n });
             // The store may put it together after all: whatever is under its key goes as well.
             const deleted: string[] = [];
@@ -963,21 +967,18 @@ describe('a refused upload', () => {
             expect(deleted).toEqual([key]);
         });
 
-        test('any other goes, as its app can only start over then; and however many wait, they take no turn of its', async () => {
-            for (let count = 0; count < 3; count++) await sent();
+        test('any other goes, as its app can only start over once it is gone', async () => {
             const { upload } = await server.beginUpload(
                 owner.userId,
                 owner.workspaceId,
                 await uploadInput(owner, owner, year),
             );
             await db.$client.query(
-                `update drive_uploads set status = 'completing', completing_at = now() - interval '2 hours'`,
+                `update drive_uploads set status = 'completing', completing_at = now()`,
             );
-            const listed = (await driveRepository.listExpiredUploads(1)).map(({ id }) => id);
-            expect(listed).toHaveLength(2);
-            expect(listed[0]).toBe(upload.id);
-            expect(await run(null)).toMatchObject({ examined: 4, aborted: 1 });
-            expect(await driveRepository.getUpload(owner.workspaceId, upload.id)).toBeNull();
+            await hoursLater(upload.id);
+            expect(await run(null)).toMatchObject({ examined: 1, waiting: 0, letGo: 1 });
+            expect(await storage()).toEqual(NOTHING);
         });
     });
 
@@ -989,7 +990,7 @@ describe('a refused upload', () => {
             `update drive_uploads set status = 'completing', completing_at = now() - interval '2 hours' where id = $1`,
             [id],
         );
-        expect(await run(null)).toMatchObject({ examined: 1, aborted: 1 });
+        expect(await run(null)).toMatchObject({ examined: 1, letGo: 1 });
         expect(await storage()).toEqual(NOTHING);
     });
 
@@ -1076,14 +1077,18 @@ describe('a refused upload', () => {
     });
 });
 
-const run = (stored: { size: number } | null = { size: Number(MiB) }) =>
-    expireUploads({
-        primary: {
-            head: async () => stored,
-            abortMultipart: async () => {},
-        } as unknown as ObjectStore,
-        replica: null,
-    });
+/* Both jobs an upload that was left may meet: the one that finishes it, and the one that ends it. */
+const run = async (stored: { size: number } | null = { size: Number(MiB) }) => {
+    const primary = {
+        listParts: async () => null,
+        head: async () => stored,
+        abortMultipart: async () => {},
+    } as unknown as ObjectStore;
+    return {
+        ...(await finishUploads({ primary })),
+        expired: await expireUploads({ primary, replica: null }),
+    };
+};
 
 /* A family's folder of the owner's, and Sam beside them in it. */
 async function summerFolder() {
@@ -1188,7 +1193,7 @@ describe('in a family’s folder', () => {
             `update drive_uploads set status = 'completing', completing_at = now() - interval '2 hours' where id = $1`,
             [other],
         );
-        expect(await run()).toMatchObject({ aborted: 1 });
+        expect(await run()).toMatchObject({ letGo: 1 });
         expect((await storage(area)).reserved).toBe(0n);
     });
 });
@@ -1279,7 +1284,7 @@ describe('someone who left the family and only has a share of the folder now', (
             [id],
         );
         await leaves();
-        expect(await run(null)).toMatchObject({ examined: 1, aborted: 1 });
+        expect(await run(null)).toMatchObject({ examined: 1, letGo: 1 });
         expect(await storage(area)).toEqual(NOTHING);
     });
 

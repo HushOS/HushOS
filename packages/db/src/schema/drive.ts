@@ -260,6 +260,11 @@ export const driveObjects = pgTable(
         copyBegun: boolean('copy_begun').notNull().default(false),
         // When the last try at the copy failed: those that never did go first. Null once there is one.
         copyFailedAt: timestamp('copy_failed_at', { withTimezone: true }),
+        // Suite 4 only: when the primary copy was found not to be what its writer signed. No job copies it from then on,
+        // or writes over it, and an operator is told.
+        damagedAt: timestamp('damaged_at', { withTimezone: true }),
+        // Suite 4 only: what a copy that compared every part found the replica's to be. Null: never compared.
+        copyFits: boolean('copy_fits'),
         lastReadAt: timestamp('last_read_at', { withTimezone: true }),
         // When the audit last confirmed the object at the store; least recent goes first.
         auditedAt: timestamp('audited_at', { withTimezone: true }),
@@ -271,6 +276,9 @@ export const driveObjects = pgTable(
         index('drive_objects_audit_idx')
             .on(table.auditedAt)
             .where(sql`status in ('ready', 'missing')`),
+        index('drive_objects_damaged_idx')
+            .on(table.damagedAt)
+            .where(sql`damaged_at is not null`),
         index('drive_objects_tier_idx')
             .on(table.storageClass, table.lastReadAt)
             .where(sql`status = 'ready'`),
@@ -770,6 +778,8 @@ export const driveObjectDeletions = pgTable(
         copyBegun: boolean('copy_begun'),
         // Null on a row from before the column.
         ciphertextSize: bigint('ciphertext_size', { mode: 'bigint' }),
+        // Null on a row from before the column, which is of no suite after 3. In suite 4 nothing is copied without its list.
+        contentSuite: smallint('content_suite'),
         // How long the replica keeps it, where that is less than REPLICA_UNDO_DAYS: an earlier version that a limit took.
         replicaDays: smallint('replica_days'),
         primaryDeletedAt: timestamp('primary_deleted_at', { withTimezone: true }),

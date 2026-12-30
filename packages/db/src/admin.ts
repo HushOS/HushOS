@@ -1,9 +1,23 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, count, desc, eq, ilike, isNull, or, sql, sum, type SQL } from 'drizzle-orm';
+import {
+    and,
+    asc,
+    count,
+    desc,
+    eq,
+    ilike,
+    isNotNull,
+    isNull,
+    or,
+    sql,
+    sum,
+    type SQL,
+} from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from './client';
 import {
     driveObjectDeletions,
+    driveObjectHashes,
     driveObjects,
     driveReports,
     personalWorkspaces,
@@ -13,6 +27,9 @@ import {
     workspaceStorage,
     workspaces,
 } from './schema';
+
+/* Suite 4: a stored file with no list of hashes to hold its bytes to, or one of the wrong length. */
+const listLost = sql`${driveObjects.contentRoot} is not null and octet_length(${driveObjectHashes.hashes}) is distinct from 32 * ${driveObjects.chunkCount}`;
 
 /*
  * What an operator sees: counts and bytes, never names or content. The store
@@ -44,17 +61,24 @@ export async function getOverview() {
                 sql<number>`count(*) filter (where ${driveObjects.status} = 'pending')`.mapWith(
                     Number,
                 ),
+            // Not a damaged one, nor one without its list: those are counted below, and never copied as they are.
             unreplicated:
-                sql<number>`count(*) filter (where ${driveObjects.status} = 'ready' and ${driveObjects.replicatedAt} is null)`.mapWith(
+                sql<number>`count(*) filter (where ${driveObjects.status} = 'ready' and ${driveObjects.replicatedAt} is null and ${driveObjects.damagedAt} is null and not (${listLost}))`.mapWith(
                     Number,
                 ),
+            damaged:
+                sql<number>`count(*) filter (where ${driveObjects.damagedAt} is not null)`.mapWith(
+                    Number,
+                ),
+            listsLost: sql<number>`count(*) filter (where ${listLost})`.mapWith(Number),
             cold: sql<number>`count(*) filter (where ${driveObjects.storageClass} = 'cold')`.mapWith(
                 Number,
             ),
             bytes: sql<string>`coalesce(sum(${driveObjects.ciphertextSize}) filter (where ${driveObjects.status} = 'ready'), 0)::text`,
             lastAuditedAt: sql<Date | null>`max(${driveObjects.auditedAt})`,
         })
-        .from(driveObjects);
+        .from(driveObjects)
+        .leftJoin(driveObjectHashes, eq(driveObjectHashes.objectId, driveObjects.id));
     const [outbox] = await db
         .select({
             pending: count(),
@@ -90,11 +114,26 @@ export async function getOverview() {
             workspaceId: driveObjects.workspaceId,
             ciphertextSize: driveObjects.ciphertextSize,
             replicatedAt: driveObjects.replicatedAt,
+            copyFits: driveObjects.copyFits,
             auditedAt: driveObjects.auditedAt,
         })
         .from(driveObjects)
         .where(eq(driveObjects.status, 'missing'))
         .orderBy(desc(driveObjects.auditedAt))
+        .limit(100);
+    // Every job leaves these alone: they are the operator's.
+    const damaged = await db
+        .select({
+            objectId: driveObjects.id,
+            workspaceId: driveObjects.workspaceId,
+            ciphertextSize: driveObjects.ciphertextSize,
+            replicatedAt: driveObjects.replicatedAt,
+            copyFits: driveObjects.copyFits,
+            damagedAt: driveObjects.damagedAt,
+        })
+        .from(driveObjects)
+        .where(isNotNull(driveObjects.damagedAt))
+        .orderBy(desc(driveObjects.damagedAt))
         .limit(100);
     return {
         people: { total: people?.total ?? 0, admins: people?.admins ?? 0 },
@@ -105,6 +144,8 @@ export async function getOverview() {
             missing: objects?.missing ?? 0,
             pending: objects?.pending ?? 0,
             unreplicated: objects?.unreplicated ?? 0,
+            damaged: objects?.damaged ?? 0,
+            listsLost: objects?.listsLost ?? 0,
             cold: objects?.cold ?? 0,
             bytes: objects?.bytes ?? '0',
             lastAuditedAt: objects?.lastAuditedAt ?? null,
@@ -112,6 +153,7 @@ export async function getOverview() {
         outbox: { pending: outbox?.pending ?? 0, failed: outbox?.failed ?? 0 },
         reports: { open: reports?.open ?? 0, held: reports?.held ?? 0 },
         missing,
+        damaged,
     };
 }
 
