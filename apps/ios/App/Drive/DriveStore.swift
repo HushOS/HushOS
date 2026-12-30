@@ -3638,10 +3638,12 @@ final class DriveStore {
         }
     }
 
+    private func mayDiscard(from item: Opened, _ run: DeleteRun) -> Bool { mayDelete(run) && mayEdit(item) }
+
     /* Deletes an earlier version now; the current one is never touched. */
     func discardVersion(_ version: VersionListView, of item: Opened) async -> Bool {
         guard let run = beginDelete(in: item.node.workspaceId) else { return false }
-        let allowed: @Sendable () async -> Bool = { [weak self] in await self.map { $0.mayDelete(run) && $0.mayEdit(item) } ?? false }
+        let allowed: @Sendable () async -> Bool = { [weak self] in await self?.mayDiscard(from: item, run) ?? false }
         return await perform(in: nil) {
             do { try await vault.discardVersion(version, of: item, allowed: allowed) } catch where !stands(run) { throw CancellationError() }
         }
@@ -3796,6 +3798,19 @@ final class DriveStore {
         await followInfo()
     }
 
+    /* My files' Trash as it is now, for a question asked where it isn't on screen. Nil when it couldn't be read (said), or has nothing. */
+    func trashToEmpty() async -> EmptyTrashPlan? {
+        guard let session = beginSession() else { return nil }
+        await refreshTrash()
+        guard current(session), let trash = trashes[.mine] else { return nil }
+        guard trash.loaded else {
+            if let problem = trash.problem { notify("The Trash couldn’t be opened. \(problem)") }
+            return nil
+        }
+        let plan = EmptyTrashPlan(trash.list, refused: trashRefused)
+        return TrashWords.empties(plan, in: .mine) ? plan : nil
+    }
+
     /*
      * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
      * bar can say "4 of 12" and only the row going spins. In My files the server's batches then take whatever the list
@@ -3873,6 +3888,7 @@ final class DriveStore {
         case .left(let bytes?, _): notify("\(EarlierVersions.notRemoved) \(formatSpace(bytes)) left. Try again.")
         case .left(nil, let why?): report(why)
         case .left(nil, nil): notify("\(EarlierVersions.notRemoved) Try again.")
+        case .unknown: notify(EarlierVersions.unknown)
         }
         return false
     }

@@ -41,6 +41,12 @@ extension StorageBreakdown {
         let upTo: String? = if case .time(let time) = removableUpTo { time } else { nil }
         return EarlierVersions.Asked(words: EarlierVersions.asks(removable, shown: shown), upTo: upTo)
     }
+
+    /* The same where room is short: nil too where they made room already, or are known to give none back. */
+    public func asked(toFreeRoomOf account: StorageAllowance) -> EarlierVersions.Asked? {
+        guard !account.versionsMakeRoom, removable.bytes > 0 || !removable.all else { return nil }
+        return asked(shown: parts(of: account.own, makeRoom: false).versions)
+    }
 }
 
 public struct StorageParts: Sendable, Equatable {
@@ -53,6 +59,7 @@ public enum EarlierVersions {
     public static let asks = "Remove earlier versions?"
     public static func removed(_ count: Int) -> String { count == 1 ? "Earlier version removed" : "Earlier versions removed" }
     public static let notRemoved = "Couldn’t remove the earlier versions."
+    public static let unknown = "Couldn’t check whether the earlier versions were removed."
 
     /*
      * What was on the screen when Remove was pressed: its question's words, and how far its requests go. Only figures make one
@@ -63,6 +70,12 @@ public enum EarlierVersions {
         let upTo: String?
 
         fileprivate init(words: String, upTo: String?) { (self.words, self.upTo) = (words, upTo) }
+
+        /* Whether every one there is by now was asked about. The times are the server's, all written alike to the microsecond. */
+        fileprivate func covers(_ now: StorageBreakdown) -> Bool {
+            guard let upTo, case .time(let last) = now.removableUpTo else { return false }
+            return last <= upTo
+        }
     }
 
     /*
@@ -80,6 +93,8 @@ public enum EarlierVersions {
         case all(count: Int)
         /* Some are still there. `bytes`: how much, once part of it went; nil where that isn't known. `why`: nil where the server just took no more. */
         case left(bytes: Int64?, why: (any Error)?)
+        /* The last answer was lost, and what is there now doesn't tell whether those asked about are gone. */
+        case unknown
         /* The session it began in is over: nothing more was sent, and nobody is told. */
         case over
     }
@@ -87,26 +102,32 @@ public enum EarlierVersions {
     /*
      * Every earlier version there was as `asked` was read, a batch at a time until none is left or none moves. Each batch goes only up
      * to then, so what somebody saves over after the question stays. `batch` is nil once the session ended. After a failure the
-     * figures say what is left: the last batch may have landed and lost its answer. It isn't sent again.
+     * figures say what is left: the last batch may have landed and lost its answer. It isn't sent again. Where one there now was
+     * replaced after `asked` was read, or no time is told, it may be all that is left.
      */
     @MainActor public static func remove(_ asked: Asked, stands: () -> Bool, batch: (_ upTo: String?) async throws -> EmptyTrashResult?,
                                          figures: () async throws -> StorageBreakdown?) async -> Removed {
         var gone = 0
         var why: (any Error)?
+        var lost = false
         do {
             while true {
                 guard stands(), let step = try await batch(asked.upTo) else { return .over }
                 gone += step.purged
-                if step.left == 0 { return stands() ? .all(count: gone) : .over }
+                // A server that doesn't say `removable` leaves those of files in the Trash out of what remains: none is left once it takes none.
+                if step.removable == 0 || (step.purged == 0 && step.left == 0) { return stands() ? .all(count: gone) : .over }
                 if step.purged == 0 { break }
             }
         } catch {
             why = error
+            lost = SaveRuns.noAnswer(error)
         }
         guard stands() else { return .over }
-        let left = (try? await figures())?.removable
+        let now = try? await figures()
+        let left = now?.removable
         guard stands() else { return .over }
         if left?.any == false { return .all(count: gone) }
+        if lost, now.map({ asked.covers($0) }) != true { return .unknown }
         return .left(bytes: gone > 0 ? left.flatMap { $0.bytes > 0 ? $0.bytes : nil } : nil, why: why)
     }
 }

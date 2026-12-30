@@ -1,4 +1,5 @@
 import Foundation
+import HushOSCore
 import Testing
 @testable import HushOSKit
 
@@ -81,7 +82,66 @@ import Testing
         switch removed {
         case .all: #expect(there.count == 3)
         case .left(let bytes, let why): #expect(there.count == 5 && bytes == 1000 && why is Lost)
-        case .over: Issue.record("over")
+        case .over, .unknown: Issue.record("\(removed)")
+        }
+    }
+
+    /*
+     * The last answer is lost, and another device saved over a file meanwhile. Fails if that one, which wasn't asked about, reads as
+     * one that couldn't be removed, or if a batch the server refused is said to be unknown.
+     */
+    @Test func whatCameSinceIsNotWhatCouldNotBeRemoved() async throws {
+        let lost = Shelf([1, 2])
+        lost.after = { shelf, _ in shelf.replaced.append(9); throw Lost() }
+        guard case .unknown = try await lost.remove() else { Issue.record("not unknown"); return }
+        #expect(lost.asked.count == 1)
+        let refused = Shelf([1, 2, 3])
+        refused.after = { shelf, batch in if batch == 2 { shelf.replaced = [3, 9]; throw DriveAPIError.forbidden("No.") } }
+        guard case .left(bytes: 2000, why: _?) = try await refused.remove() else { Issue.record("not left"); return }
+    }
+
+    /* Nothing answers any more after the batch. Fails if they are said to be still there. */
+    @Test func noFiguresAfterALostAnswerSayNothing() async throws {
+        let asked = try #require(try Shelf([1]).now().asked(shown: 0))
+        let removed = await EarlierVersions.remove(asked, stands: { true }, batch: { _ in throw Lost() }, figures: { throw Lost() })
+        guard case .unknown = removed else { Issue.record("\(removed)"); return }
+    }
+
+    /*
+     * A server that doesn't say `removable` takes 200 at a time, and leaves the one of a file in the Trash out of what remains. Fails
+     * if that one stays and is said to be gone.
+     */
+    @Test func anOlderServersLastOneInTheTrashGoesToo() async throws {
+        var there = 201
+        let removed = await EarlierVersions.remove(try #require(try Self.figures().asked(shown: 0)), stands: { true }, batch: { _ in
+            let going = min(there, 200)
+            there -= going
+            return EmptyTrashResult(purged: going, remaining: 0)
+        }, figures: { nil })
+        guard case .all(count: 201) = removed else { Issue.record("\(removed)"); return }
+        #expect(there == 0)
+    }
+
+    /* Where room is short. Fails if they are offered though they give none back, or not though they may. */
+    @Test func whereRoomIsShortOnlyWhatGivesSomeBackIsOffered() throws {
+        func account(_ makeRoom: Bool) throws -> StorageAllowance {
+            try JSONDecoder().decode(StorageAllowance.self, from: Data(#"{"workspaceId":"w","quotaBytes":"9000","usedBytes":"9000","reservedBytes":"0","availableBytes":"0","versionsMakeRoom":\#(makeRoom)}"#.utf8))
+        }
+        let time = #""removableUpTo":"2026-12-30T20:00:00.000Z""#
+        let some = try Self.figures(#","removableBytes":"600",\#(time)"#), none = try Self.figures(#","removableBytes":"0",\#(time)"#)
+        #expect(some.asked(toFreeRoomOf: try account(false))?.words.contains(formatSpace(600)) == true)
+        #expect(some.asked(toFreeRoomOf: try account(true)) == nil)
+        #expect(none.asked(toFreeRoomOf: try account(false)) == nil && none.asked(shown: 0) != nil)
+        let older = try JSONDecoder().decode(StorageBreakdown.self, from: Data(#"{"trashBytes":"9","trashItems":1,"supersededBytes":"0","supersededVersions":0}"#.utf8))
+        #expect(older.asked(toFreeRoomOf: try account(false)) != nil)
+    }
+
+    /* What a waiting file needs, against what its upload asks the server for. Fails if it is the plain file's length, or less than is asked for. */
+    @Test func aWaitingFileNeedsItsSealedSize() throws {
+        for size in [0, 1000, 8_388_609, 3_000_000_000] as [UInt64] {
+            let text = Thumbnails.room(for: Int64(size), name: "a.txt", mime: nil), photo = Thumbnails.room(for: Int64(size), name: "a.jpg", mime: nil)
+            #expect(text == Int64(try contentLayout(suite: HushOSCore.contentSuite(), plaintextSize: size, thumbnailBytes: 0).ciphertextSize))
+            #expect(photo >= Int64(try contentLayout(suite: HushOSCore.contentSuite(), plaintextSize: size, thumbnailBytes: UInt32(Thumbnails.maxBytes)).ciphertextSize))
         }
     }
 
