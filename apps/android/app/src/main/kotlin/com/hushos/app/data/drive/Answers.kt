@@ -15,6 +15,15 @@ import java.util.concurrent.TimeoutException
 /* A server that is there and can't answer for now: busy, or something of its own failed. A 501 is its answer. */
 fun busy(status: Int): Boolean = status == 408 || status == 429 || (status >= 500 && status != 501)
 
+/* What needs no words to be a no, whoever says it: a session that isn't taken (401), and what a server doesn't do (501). */
+internal fun decides(status: Int): Boolean = status == 401 || status == 501
+
+/* The body of an answer with `status`, by `read`: nothing where it doesn't come and the status alone decides. */
+internal inline fun bodyOf(status: Int, read: () -> String): String = try { read() } catch (error: java.io.IOException) {
+    if (!decides(status) || error is com.hushos.app.data.vault.SessionEnded) throw error
+    ""
+}
+
 /* The server was asked for a file another app opens, and didn't answer. As one that isn't there to the app: it has no other word for it. */
 class NobodyAnswered : java.io.FileNotFoundException(GroupsApiError.NO_ANSWER)
 

@@ -832,7 +832,7 @@ internal fun removalWaits(code: String?): Boolean = removalGoesOn(code) || code 
     "grants-due", "rotating", "not-rotating", "epoch-stale", "root-moved", "document-stale", "area-moved")
 
 /* A settings read that may pass next time: no answer, or the server's for now (a timeout, throttling, a server error). */
-private fun settingsUnavailable(error: Exception): Boolean = FamilySync.transient(error) ||
+private fun settingsUnavailable(error: Exception): Boolean = FamilySync.mayPass(error) ||
     (error is AuthFailure && (error.status == 408 || error.status == 429 || error.status >= 500))
 
 /* Whom a call is about: the person let in, whose roles change, or who is removed. */
@@ -1205,7 +1205,7 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
             is FamilyState.Accepted -> state.view
             FamilyState.Wiped -> return Staged.Wiped
             // No answer is not a refusal: nothing was signed, and whatever waits on this (a handover) waits on.
-            is FamilyState.Failed -> if (state.transient) throw FamilyFailure(state.words, unanswered = true) else return Staged.Refused(state.words, retry = true)
+            is FamilyState.Failed -> if (state.again) throw FamilyFailure(state.words, unanswered = true) else return Staged.Refused(state.words, retry = true)
             else -> return Staged.Refused("Couldn’t check ${summary.name}. Try again.", retry = true)
         }
         // The members' keys, asked for beside the head: a read of the server alone, on a thread of its own, since each

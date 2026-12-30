@@ -88,7 +88,7 @@ object FamilyUploads {
             FamilyState.Wiped -> throw FamilyFailure.notInFamily
             // No answer, a timeout, throttling or a server error anywhere in the sync (route 2, 5, 6, 25): the network's.
             is FamilyState.Failed -> throw when {
-                state.transient || state.words == FamilyWords.NO_ANSWER -> Unreachable()
+                state.again || state.words == FamilyWords.NO_ANSWER -> Unreachable()
                 // This version is no longer served: the drive's refusal, so the upload waits for the update as any other does.
                 state.words == com.hushos.app.data.platform.Problems.UPDATE -> com.hushos.app.data.drive.ApiError(426, state.words, "unsupported")
                 else -> FamilyFailure(state.words)

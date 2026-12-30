@@ -508,7 +508,7 @@ class ProviderFamilies internal constructor(
      * address of that version. Any answer that isn't a yes is thrown, and no answer too, which alone lets what is here open without
      * one (WithoutAnswer).
      */
-    fun asked(doc: FamilyDoc.Node): Allowed {
+    fun asked(doc: FamilyDoc.Node, again: Boolean = true): Allowed {
         // The folder's invalidation count before its access is checked: the download keeps nothing once it moved.
         val epoch = vault.familyEpoch(doc.workspaceId)
         folderOf(doc)
@@ -521,8 +521,9 @@ class ProviderFamilies internal constructor(
         afterAccessChecked?.invoke()
         val version = item.node.currentVersion?.id ?: throw FileNotFoundException("This file has no content yet.")
         val kept = vault.keptCopy(item)
-        // A copy here saves the download alone.
-        if (kept != null || copyAt(item.node.workspaceId, item.id, version).isFile) vault.api.versionUrl(version, item.node.workspaceId)
+        // A copy here saves the download alone. Another file by now than the one just listed: once more from the listing, then no further.
+        if ((kept != null || copyAt(item.node.workspaceId, item.id, version).isFile) && !vault.asServed(item))
+            return if (again) asked(doc, again = false) else throw com.hushos.app.data.drive.ReplacedSince()
         return Allowed(item, version, epoch, kept)
     }
 

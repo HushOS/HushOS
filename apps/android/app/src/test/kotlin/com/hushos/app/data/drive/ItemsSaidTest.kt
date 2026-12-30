@@ -157,8 +157,10 @@ class ItemsSaidTest {
     fun whatWasHeardOutlivesTheProcess() {
         fun restart() {
             Mirror::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+            StandingNoes.clear()
             phone = Vault(app, DriveApi(Shared.session(app)!!))
         }
+        fun session() = StandingNoes.of(phone.api.session)
         restart()
         stands("nothing was said")
         refused("/nodes/$trips/children?workspaceId=$ws", 404, words("not-found"))
@@ -166,16 +168,16 @@ class ItemsSaidTest {
         shut("a refusal of a folder above it")
         phone.buildCatalogue()
         stands("the feed was read since")
-        phone.said.session(accepted = false)
+        session().ended()
         restart()
         shut("the session was ended")
-        phone.said.session(accepted = true)
+        session().accepted(ItemsSaid.now())
         stands("the session was taken again")
         // A disk that takes nothing: known all the same, as long as this process runs.
         phone.mirror.write { it.execSQL("CREATE TRIGGER full BEFORE INSERT ON documents BEGIN SELECT RAISE(ABORT, 'full'); END") }
-        phone.said.session(accepted = false)
+        session().ended()
         shut("the session was ended, and the disk is full")
-        phone.said.session(accepted = true)
+        session().accepted(ItemsSaid.now())
         stands("the session was taken again, and the disk is full")
         phone.mirror.write { it.execSQL("DROP TRIGGER full") }
         server.trash(notes)
@@ -258,6 +260,42 @@ class ItemsSaidTest {
         val batch = Asked("/workspaces/$ws/nodes/trash", "POST", JSONObject())
         phone.said.heard(batch, gone = listOf(notes))
         shut("it was put in the Trash")
+        readFeed()
+        stands("the feed was read since")
+    }
+
+    /* What a look at the copies on the server finds goes for a copy kept here too: one replaced is there, as another version than the one asked about. */
+    @Test
+    fun aLookAtCopiesIsHeardItemByItem() {
+        fun look(state: String, of: String = version) {
+            server.extraRoutes = { _, path, _, _ -> if (path.takeLast(2) == listOf("copies", "check"))
+                200 to JSONObject().put("results", JSONArray().put(JSONObject().put("id", notes).put("state", state).put("placed", true))) else null }
+            assertEquals(state, phone.api.checkCopies(ws, null, listOf(notes to of)).single().state)
+        }
+        for (state in listOf("gone", "trashed", "replaced")) {
+            look(state)
+            shut(state)
+            readFeed()
+            stands("the feed was read since")
+        }
+        look("replaced", of = UUID.randomUUID().toString())
+        stands("another version of it was replaced")
+        for (state in listOf("there", "missing", "set-aside")) { look(state); stands(state) }
+    }
+
+    /* A page of the feed that this phone couldn't take in: something changed, and what isn't known until the feed is read again to its end. */
+    @Test
+    fun aPageThatIsntWrittenShuts() {
+        server.trash(notes)
+        phone.mirror.write { it.execSQL("CREATE TRIGGER full BEFORE INSERT ON nodes BEGIN SELECT RAISE(ABORT, 'full'); END") }
+        assertThrows(Exception::class.java) { readFeed() }
+        phone.mirror.write { it.execSQL("DROP TRIGGER full") }
+        shut("a page came and isn't here")
+        server.putBack(notes)
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) throw java.io.IOException("offline") }
+        runCatching { readFeed() }
+        shut("nor did the next pull come to an end")
+        server.beforeAnswer = null
         readFeed()
         stands("the feed was read since")
     }

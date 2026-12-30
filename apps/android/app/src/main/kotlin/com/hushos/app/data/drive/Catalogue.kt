@@ -64,7 +64,7 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
         // the server's dropped tombstones by nature, and heeding it there would start the refill over for ever.
         if (first && page.resync && cursor > 0) {
             // The cursor predates what the server still remembers: start over from nothing, in a new generation.
-            mirror.clear(workspaceId)
+            written(workspaceId) { mirror.clear(workspaceId) }
             arrived.clear()
             cursor = 0
             refilling = true
@@ -72,7 +72,7 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
             continue
         }
         // Not once the drive was refused since the page was asked for: it would put back what has just gone.
-        mirror.apply(workspaceId, page.changes, page.nextCursor, since)
+        written(workspaceId) { mirror.apply(workspaceId, page.changes, page.nextCursor, since) }
         // What came is not in the catalogue yet.
         if (page.changes.isNotEmpty()) catalogueFiled = null
         // In the mirror by now. What an ordinary sync brings stays in full until it is filed; the rest of a long one is read back
@@ -89,6 +89,12 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
     cataloguePulled = true
     pulledSince = began
     Pulled(arrived, reset)
+}
+
+/* What a page of the feed brought goes into the mirror (`write`): where that fails, no copy of `workspaceId` opens without the server until a pull got to the end. */
+private fun Vault.written(workspaceId: String, write: () -> Unit) = try { write() } catch (error: Exception) {
+    said.unwritten(workspaceId)
+    throw error
 }
 
 /* What single answers said since is in the mirror by now, or was taken back. A disk that refuses it leaves it to the next pull. */

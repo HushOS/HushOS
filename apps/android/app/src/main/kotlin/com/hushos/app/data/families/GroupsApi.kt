@@ -371,17 +371,17 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
         if (!yes) com.hushos.app.data.drive.Asking.refused()
     }
 
-    private fun signedOut(): NotAuthenticated {
-        said(false)
-        calls.ear?.session(accepted = false)
-        return NotAuthenticated()
+    private val standing get() = com.hushos.app.data.drive.StandingNoes.of(session)
+
+    /* What `reader` makes of the answer to a question all files of a family wait for: a refusal of it is over once it made something of it. */
+    private fun <T> read(path: String, reader: (JSONObject) -> T): T {
+        val asked = com.hushos.app.data.drive.Asked(path)
+        return reader(call(path, asked = asked)).also { standing.took(asked) }
     }
 
-    private fun call(path: String, method: String = "GET", body: JSONObject? = null): JSONObject {
+    private fun call(path: String, method: String = "GET", body: JSONObject? = null, asked: com.hushos.app.data.drive.Asked = com.hushos.app.data.drive.Asked(path, method)): JSONObject {
         val status: Int
         val text: String
-        val asked = com.hushos.app.data.drive.Asked(path, method)
-        val standing = com.hushos.app.data.drive.StandingNoes.of(session)
         try {
             val connection = calls.begun(URL(session.origin + "/api" + path).openConnection() as HttpURLConnection)
             connection.requestMethod = method
@@ -397,13 +397,13 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
                 calls.sent { connection.outputStream.use { it.write(body.toString().toByteArray()) } }
             }
             status = calls.sent { connection.responseCode }
-            text = calls.sent { (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" }
+            text = bodyOf(connection, status, asked)
         } catch (ended: com.hushos.app.data.vault.SessionEnded) {
             throw ended
         } catch (error: java.io.IOException) {
             throw GroupsApiError(0, null, GroupsApiError.NO_ANSWER)
         }
-        if (status == 401) throw signedOut()
+        if (status == 401) throw NotAuthenticated()
         val answer = if (text.isEmpty() && status in 200..299) JSONObject() else runCatching { JSONObject(text) }.getOrNull()
         // A page in the server's place (a Wi-Fi sign-in) says nothing.
         if (answer == null && status in 200..299) throw GroupsApiError(0, null, GroupsApiError.NO_ANSWER)
@@ -415,8 +415,14 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
                 if (it.outdated && com.hushos.app.data.platform.AppUpdate.heard(session.origin, it.code, calls) == true) standing.served(since)
             }
         said(true)
-        standing.answered(asked) { answer }
         return answer!!
+    }
+
+    /* The status is heard first: the body may never come, and that of a refused session isn't waited for. */
+    private fun bodyOf(connection: HttpURLConnection, status: Int, asked: com.hushos.app.data.drive.Asked): String {
+        standing.heard(status, asked)
+        if (status == 401) return "".also { connection.disconnect() }
+        return com.hushos.app.data.drive.bodyOf(status) { calls.sent { (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" } }
     }
 
     /*
@@ -436,11 +442,11 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
     }
 
     /* 2 */
-    fun listGroups(): List<GroupSummary> = call("/groups").getJSONArray("groups").objects().map(GroupSummary::from)
+    fun listGroups(): List<GroupSummary> = read("/groups") { it.getJSONArray("groups").objects().map(GroupSummary::from) }
 
     /* 3. An answer that doesn't read as one (a Wi-Fi sign-in page's) isn't the server's: none at all. */
     fun group(groupId: String): GroupDetail = try {
-        GroupDetail.from(call("/groups/${id(groupId)}"))
+        read("/groups/${id(groupId)}", GroupDetail::from)
     } catch (_: org.json.JSONException) {
         throw GroupsApiError(0, null, GroupsApiError.NO_ANSWER)
     }
@@ -455,24 +461,23 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
     fun familyShares(groupId: String): JSONObject = call("/groups/${id(groupId)}/shares")
 
     /* 5: the rosters after `after` (none: from version 1). */
-    fun rosters(groupId: String, after: Int): RosterPage = RosterPage.from(call("/groups/${id(groupId)}/rosters" + if (after > 0) "?after=$after" else ""))
+    fun rosters(groupId: String, after: Int): RosterPage = read("/groups/${id(groupId)}/rosters" + if (after > 0) "?after=$after" else "", RosterPage::from)
 
     /* 6, one page. */
-    fun identities(groupId: String, after: String?): Pair<List<MemberIdentity>, String?> {
-        val page = call("/groups/${id(groupId)}/identities" + (after?.let { "?after=" + URLEncoder.encode(it, "UTF-8") } ?: ""))
-        return page.getJSONArray("identities").objects().mapNotNull(MemberIdentity::from) to (if (page.isNull("next")) null else page.optString("next").ifEmpty { null })
+    fun identities(groupId: String, after: String?): Pair<List<MemberIdentity>, String?> = read("/groups/${id(groupId)}/identities" + (after?.let { "?after=" + URLEncoder.encode(it, "UTF-8") } ?: "")) { page ->
+        page.getJSONArray("identities").objects().mapNotNull(MemberIdentity::from) to (if (page.isNull("next")) null else page.optString("next").ifEmpty { null })
     }
 
     /* 25: the areas of every family this account can open, by lowercase family id. */
-    fun spaces(): Map<String, List<SpaceArea>> {
+    fun spaces(): Map<String, List<SpaceArea>> = read("/drive/spaces") { said ->
         val out = HashMap<String, List<SpaceArea>>()
-        for (entry in call("/drive/spaces").getJSONArray("spaces").objects()) {
+        for (entry in said.getJSONArray("spaces").objects()) {
             val space = entry.getJSONObject("space")
             if (space.optString("kind") != "group") continue
             val groupId = space.optString("groupId").lowercase().ifEmpty { continue }
             out[groupId] = entry.getJSONArray("areas").objects().map(SpaceArea::from)
         }
-        return out
+        out
     }
 
     /*
@@ -580,6 +585,7 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
     fun postSuccession(groupId: String, body: String): CallAnswer = raw("/groups/${id(groupId)}/key-successions", "POST", body)
 
     private fun raw(path: String, method: String, body: String): CallAnswer {
+        val asked = com.hushos.app.data.drive.Asked(path, method)
         val status: Int
         val text: String
         try {
@@ -596,16 +602,16 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
             connection.setRequestProperty("Content-Type", "application/json")
             calls.sent { connection.outputStream.use { it.write(body.toByteArray()) } }
             status = calls.sent { connection.responseCode }
-            text = calls.sent { (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" }
+            text = bodyOf(connection, status, asked)
         } catch (ended: com.hushos.app.data.vault.SessionEnded) {
             // Never sent. One cut off on its way may have landed: no answer, below.
             throw ended
         } catch (_: java.io.IOException) {
             return CallAnswer(0, null, null, GroupsApiError.NO_ANSWER)
         }
-        if (status == 401) throw signedOut()
+        if (status == 401) throw NotAuthenticated()
         val json = runCatching { JSONObject(text) }.getOrNull()
-        if (status !in 200..299) com.hushos.app.data.drive.StandingNoes.of(session).refused(com.hushos.app.data.drive.Asked(path, method), status, json)
+        if (status !in 200..299) standing.refused(asked, status, json)
         // A page in the server's place (a Wi-Fi sign-in) says nothing landed: the same call goes again.
         if (json == null && status in 200..299) return CallAnswer(0, null, null, GroupsApiError.NO_ANSWER)
         return CallAnswer(status, json?.optString("code")?.ifEmpty { null }, json?.optJSONObject("data"), json?.optString("message")?.ifEmpty { null })

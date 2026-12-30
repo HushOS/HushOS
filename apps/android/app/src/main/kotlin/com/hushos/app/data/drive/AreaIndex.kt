@@ -179,6 +179,7 @@ private fun Vault.readArea(index: AreaIndex, letGoes: Long): AreaReading {
     val handed = LinkedHashMap<String, ULong>()
     // The deletions the page just handed over names. They count once the feed went on from it: a page it refused says nothing.
     var named: Set<String> = emptySet()
+    var took: (() -> Unit)? = null
     var at = familyMirror.state(index.workspaceId)
     try {
         var step = index.feed.begin()
@@ -187,19 +188,22 @@ private fun Vault.readArea(index: AreaIndex, letGoes: Long): AreaReading {
             if (step is FeedStep.Commit || step is FeedStep.Ask || (step is FeedStep.Finished && step.report.reachedHead)) {
                 index.deleted.addAll(named)
                 named = emptySet()
+                took?.invoke()
+                took = null
             }
             val answer: FeedAnswer = when (val now = step) {
                 is FeedStep.ReadState -> FeedAnswer.State(familyMirror.state(index.workspaceId).also { at = it })
                 is FeedStep.Ask -> {
-                    val body = api.changesBody(index.workspaceId, now.since.toLong(), now.limit.toInt())
+                    val answer = api.changesBody(index.workspaceId, now.since.toLong(), now.limit.toInt())
                     // Read as this app reads it before any of it is kept: a row it can't read would stand at the cursor and never come again.
-                    val page = ChangeFeed.from(JSONObject(body))
+                    val page = ChangeFeed.from(JSONObject(answer.body))
                     heardKept(index.workspaceId, page.kept, page.head, page.replaced)
                     named = page.changes.mapNotNullTo(HashSet()) { change -> change.nodeId?.takeIf { change.kind == "tombstone" } }
-                    FeedAnswer.Page(body)
+                    took = answer.took
+                    FeedAnswer.Page(answer.body)
                 }
                 // A disk that takes no page ends the session as the feed ends it, which may have reached the head already.
-                is FeedStep.Commit -> when (try { familyMirror.commit(index.workspaceId, now.batch, letGoes) } catch (_: SQLiteException) { null }) {
+                is FeedStep.Commit -> when (try { familyMirror.commit(index.workspaceId, now.batch, letGoes) } catch (_: SQLiteException) { said.unwritten(index.workspaceId); null }) {
                     FamilyMirror.Committed.COMMITTED -> { at = now.batch.next; FeedAnswer.Committed }
                     FamilyMirror.Committed.MOVED -> FeedAnswer.Moved
                     FamilyMirror.Committed.LET_GO -> throw FamilyIndexStale()

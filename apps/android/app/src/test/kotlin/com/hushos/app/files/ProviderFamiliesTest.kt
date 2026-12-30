@@ -661,6 +661,90 @@ class ProviderFamiliesTest {
         }
     }
 
+    /* The file changed right after its folder was listed: the answer that gives the address says so. */
+    @Test
+    fun theAddressSaysWhatAFamilyFileIsByNow() {
+        for (kept in both) {
+            val provider = fileHere(kept)
+            fun meanwhile(change: () -> Unit) {
+                val once = java.util.concurrent.atomic.AtomicBoolean()
+                server.beforeAnswer = { _, path -> if (path.endsWith("/url") && once.compareAndSet(false, true)) change() }
+            }
+            meanwhile { server.trash(family.fileId) }
+            shut("put in the Trash", provider)
+            online()
+            server.putBack(family.fileId)
+            assertEquals("put back, kept $kept", "marker-family", read(provider, file))
+            meanwhile { server.newVersion(family.fileId, "newer".toByteArray()) }
+            assertEquals("a newer version, kept $kept", "newer", read(provider, file))
+            online()
+            server.newVersion(family.fileId, "marker-family".toByteArray())
+            assertEquals("marker-family", read(provider, file))
+            val later = server.folder(family.rootId, "Later $kept")
+            meanwhile { server.moveAs(family.fileId, later) }
+            assertEquals("moved, kept $kept", "marker-family", read(provider, file))
+            val times = java.util.concurrent.atomic.AtomicInteger()
+            server.beforeAnswer = { _, path -> if (path.endsWith("/url")) server.moveAs(family.fileId, if (times.getAndIncrement() % 2 == 0) family.rootId else later) }
+            shut("moved each time it is asked about", provider)
+            online()
+            server.moveAs(family.fileId, family.rootId)
+        }
+    }
+
+    /* The app was refused the changes of the family's folder: a copy doesn't open where nobody answers since, until they are read. */
+    @Test
+    fun aNoToAFamilysFeedStandsUntilItIsRead() {
+        for (kept in both) {
+            val provider = fileHere(kept)
+            fun says(status: Int, reply: org.json.JSONObject) {
+                server.falseReply = { _, path -> if (path.endsWith("/${family.workspaceId}/changes", ignoreCase = true)) status to reply else null }
+                runCatching { appLooks() }
+                online()
+                offline()
+            }
+            fun opens(what: String) {
+                online()
+                appLooks()
+                // The app's first check of a family clears what Files read of it before.
+                if (!kept) assertEquals("marker-family", read(provider, file))
+                offline()
+                assertEquals("$what, kept $kept", "marker-family", read(provider, file))
+                online()
+            }
+            says(423, words("locked"))
+            shut("refused", provider)
+            opens("read after the refusal")
+            says(423, words("locked"))
+            says(200, org.json.JSONObject())
+            shut("refused, and an answer nothing can be made of", provider)
+            opens("read after both")
+        }
+    }
+
+    /* A page of the folder's feed that this phone couldn't take in: what it said isn't known here, until the feed is read again. */
+    @Test
+    fun aPageOfAFamilysFeedThatIsntWrittenShutsItsCopies() {
+        for (kept in both) {
+            val provider = fileHere(kept)
+            offline()
+            assertEquals("kept $kept", "marker-family", read(provider, file))
+            online()
+            server.touch(family.fileId)
+            val mirror = com.hushos.app.data.drive.Mirror.shared(app)
+            mirror.write { it.execSQL("CREATE TRIGGER full BEFORE INSERT ON feed_rows BEGIN SELECT RAISE(ABORT, 'full'); END") }
+            runCatching { appLooks() }
+            mirror.write { it.execSQL("DROP TRIGGER full") }
+            offline()
+            shut("a page came and isn't here", provider)
+            online()
+            appLooks()
+            if (!kept) assertEquals("marker-family", read(provider, file))
+            offline()
+            assertEquals("the feed was read since, kept $kept", "marker-family", read(provider, file))
+            online()
+        }
+    }
+
     /* App lock on: nothing of a family is read or asked. */
     @Test
     fun withAppLockOnNoFamilyCopyOpens() {

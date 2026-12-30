@@ -15,34 +15,20 @@ class StandingNoesTest {
     private val noes = StandingNoes.of(Shared.Session("https://one.test", java.util.UUID.randomUUID().toString(), "u"))
     private val no = JSONObject().put("message", "No.").put("code", "new-to-this-app")
     private fun stands(whose: String) = noes.stands(setOf(whose))
-    /* A 2xx with these fields, all there. */
-    private fun body(has: List<String>) = JSONObject().apply { for (name in has) put(name, "x") }
-    private fun answered(path: String, has: List<String>) = noes.answered(Asked(path)) { body(has) }
-
     @Test
     fun itStandsUntilTheSameQuestionHasAnAnswer() {
-        val questions = listOf(Triple("/workspace", StandingNoes.OWN, listOf("workspaceId", "grant")),
-            Triple("/workspaces/D/changes?since=4&limit=500", "d", listOf("changes", "resync", "nextCursor", "hasMore")),
-            Triple("/groups", StandingNoes.FAMILIES, listOf("groups")), Triple("/drive/spaces", StandingNoes.FAMILIES, listOf("spaces")), Triple("/groups/F", "f", listOf("members")),
-            Triple("/groups/F/rosters?after=2", "f", listOf("rosters", "successions", "firstKeys", "signerKeys")), Triple("/groups/F/identities", "f", listOf("identities")))
+        val questions = listOf("/workspace" to StandingNoes.OWN, "/workspaces/D/changes?since=4&limit=500" to "d", "/groups" to StandingNoes.FAMILIES, "/drive/spaces" to StandingNoes.FAMILIES,
+            "/groups/F" to "f", "/groups/F/rosters?after=2" to "f", "/groups/F/identities" to "f")
         val whose = questions.map { it.second }.toSet() + "another"
-        for ((path, of, has) in questions) {
+        for ((path, of) in questions) {
             val before = Asked(path)
             noes.refused(Asked(path), 423, no)
             for (one in whose) assertTrue("$path: $one", stands(one) == (one == of))
-            for ((other, _, holds) in questions) if (other != path) answered(other, holds)
+            for ((other, _) in questions) if (other != path) noes.took(Asked(other))
             assertTrue("$path: another question", stands(of))
-            // A page in its place, or an answer its own reader couldn't use.
-            answered(path, listOf("something else"))
-            noes.answered(Asked(path)) { null }
-            for (missing in has) {
-                answered(path, has - missing)
-                noes.answered(Asked(path)) { body(has).put(missing, JSONObject.NULL) }
-                assertTrue("$path without $missing", stands(of))
-            }
-            noes.answered(before) { body(has) }
+            noes.took(before)
             assertTrue("$path: an answer to what was asked before", stands(of))
-            answered(path, has)
+            noes.took(Asked(path))
             assertFalse(path, stands(of))
         }
     }
@@ -79,13 +65,33 @@ class StandingNoesTest {
         assertTrue(stands("d"))
         // And any good answer to what all files wait for says the version is served.
         noes.refused(one, 426, no)
-        answered("/workspace", listOf("workspaceId", "grant"))
+        noes.took(Asked("/workspace"))
         assertFalse(stands("any"))
     }
 
     @Test
     fun aSessionsNoesAreItsOwn() {
         noes.refused(Asked("/workspace"), 423, no)
-        assertFalse(StandingNoes.of(Shared.Session("https://one.test", java.util.UUID.randomUUID().toString(), "u")).stands(setOf(StandingNoes.OWN)))
+        noes.heard(401)
+        val other = StandingNoes.of(Shared.Session("https://one.test", java.util.UUID.randomUUID().toString(), "u"))
+        assertFalse(other.stands(setOf(StandingNoes.OWN)))
+        assertFalse(other.sessionOut())
+    }
+
+    /* A session that isn't taken is over until a request made with it since is answered: one on its way since before says nothing of it. */
+    @Test
+    fun aSessionRefusedIsTakenBackOnlyByWhatWasAskedSince() {
+        val before = Asked("/workspaces/d/changes")
+        noes.heard(401)
+        assertTrue(noes.sessionOut())
+        noes.took(before)
+        assertTrue("asked before", noes.sessionOut())
+        noes.took(Asked("/versions/v/url"))
+        assertTrue("no question all files wait for", noes.sessionOut())
+        noes.took(Asked("/workspaces/d/changes"))
+        assertFalse(noes.sessionOut())
+        // Nor does any other status end one.
+        for (status in listOf(200, 403, 426, 500, 501, 503)) noes.heard(status, before)
+        assertFalse(noes.sessionOut())
     }
 }

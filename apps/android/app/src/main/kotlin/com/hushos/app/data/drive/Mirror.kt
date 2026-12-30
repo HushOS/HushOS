@@ -40,9 +40,8 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         @Volatile var refusedHere = false
         /* Mirror.forgets. */
         val forgets = java.util.concurrent.atomic.AtomicInteger()
-        /* Mirror.unsaid and Mirror.sessionsOut. */
+        /* Mirror.unsaid. */
         val unsaid = java.util.concurrent.ConcurrentHashMap<String, Long>()
-        val sessionsOut: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE nodes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, json TEXT NOT NULL)")
@@ -176,11 +175,10 @@ class Mirror private constructor(private val store: Store, val accountGeneration
     fun refusalSince(count: Int): Exception? = if (store.refusals.get() == count) null else store.refused
 
     /*
-     * The drives and family folders of which something the server said isn't on disk (`ItemsSaid`), and when it was heard; and the
-     * sessions it ended whose end isn't. One for every handle of the process.
+     * The drives and family folders of which something the server said isn't on disk (`ItemsSaid`), and when it was heard. One for
+     * every handle of the process.
      */
     internal val unsaid: java.util.concurrent.ConcurrentHashMap<String, Long> get() = store.unsaid
-    internal val sessionsOut: MutableSet<String> get() = store.sessionsOut
 
     /* How many times the copy of a refused drive left the disk in this process, whichever handle took it: one the disk held on to isn't counted. */
     val forgets: Int get() = store.forgets.get()
@@ -423,7 +421,6 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             }
             store.refusedHere = false
             store.unsaid.clear()
-            store.sessionsOut.clear()
             StandingNoes.clear()
             store.writableDatabase.leaveNothing()
             return

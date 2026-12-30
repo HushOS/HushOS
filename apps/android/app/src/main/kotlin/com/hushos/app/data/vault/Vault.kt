@@ -480,8 +480,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private val thumbnailAddresses = ThumbnailAddresses(ask = api::thumbnailUrls)
     /* The family folders' part of the mirror. */
     internal val familyMirror = com.hushos.app.data.drive.FamilyMirror(mirror)
+    init { com.hushos.app.data.drive.StandingNoes.load(context) }
     /* What the server said of single items since: noted also as this vault closes, for as long as the account is here. */
-    internal val said = com.hushos.app.data.drive.ItemsSaid(mirror.unbound, api.session.token) { com.hushos.app.data.drive.CopiesHere.any(context) }
+    internal val said = com.hushos.app.data.drive.ItemsSaid(mirror.unbound, api.session) { com.hushos.app.data.drive.CopiesHere.any(context) }
     /* Family folders let go of whose sealed rows or small pictures couldn't be deleted yet (`rowsGone`). Under `familyCopiesLock`. */
     internal val rowsOwed = HashSet<String>()
     @Volatile internal var catalogueState: CatalogueState = CatalogueState.IDLE
@@ -1711,7 +1712,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val keys = try {
             identityKeys()
         } catch (error: Exception) {
-            if (!com.hushos.app.data.families.FamilySync.transient(error)) throw error
+            if (!com.hushos.app.data.families.FamilySync.mayPass(error)) throw error
             return later
         }
         if (keys.signingPublicKey != succession.identity.signingPublicKey) return later

@@ -26,6 +26,8 @@ import com.hushos.app.data.drive.inPlace
 import com.hushos.app.data.drive.KeptFile
 import com.hushos.app.data.drive.FilesRoots
 import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.ReplacedSince
+import com.hushos.app.data.drive.StandingNoes
 import com.hushos.app.data.LiveVaults
 import com.hushos.app.data.drive.keptCopy
 import com.hushos.app.data.vault.Opened
@@ -75,6 +77,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
 
     override fun onCreate(): Boolean {
         current = this
+        StandingNoes.load(context!!)
         LiveVaults.opened = { leaving.execute(::leaveToTheApp) }
         LiveVaults.readAfterAll = { if (it === LiveVaults.app || it === vault) leaving.execute(::askForAll) }
         return true
@@ -755,12 +758,10 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             val ask = { if (doc != null) familyToRead(families, doc) else driveToRead(documentId) }
             if (held) Asking().within(answerWaitMs, asks) { try { ask() } finally { served.remove() } } else ask()
         } catch (error: Exception) {
-            // Whichever request heard that the session is over, the sign-in's own routes too, which note nothing themselves.
-            if (error is NotAuthenticated) vault.said.session(accepted = false)
             if (!noAnswer(error)) throw error.also { if (doc != null) refusedFamilyFile(families, doc) }
             Silence.begins(context!!)
             // Another request heard it meanwhile, or one before: the person signs in again, whatever this one came to.
-            return withoutAnswer() ?: throw if (vault.said.sessionOut()) NotAuthenticated() else error
+            return withoutAnswer() ?: throw if (StandingNoes.of(vault.api.session).sessionOut()) NotAuthenticated() else error
         }
         served.set(vault)
         return when (found) {
@@ -789,8 +790,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         runCatching { context!!.contentResolver.notifyChange(DocumentsContract.buildChildDocumentsUri(authority, folder), null) }
     }
 
-    /* A file of the drive, as the server gives it now. */
-    private fun driveToRead(documentId: String): ToRead {
+    /* A file of the drive, as the server gives it now. `again`: whether one that changed under the read is read once more. */
+    private fun driveToRead(documentId: String, again: Boolean = true): ToRead {
         val vault = requireVault()
         val id = FilesRoots.nodeId(documentId, vault.rootId)
         val slot = WriteBacks.slotOf(vault.workspaceId, id)
@@ -820,22 +821,19 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         }
         // A kept file opens from the phone; anything else comes down once per version.
         val kept = vault.keptCopy(item)
-        mayRead(vault, item, kept)
+        if (!mayRead(vault, item, kept)) return if (again) driveToRead(documentId, again = false) else throw ReplacedSince()
         return ToRead.Version { cached(vault, id, item.node.currentVersion?.id, kept, item.node.workspaceId) }
     }
 
     /*
-     * Not of a file in the Trash, or in a folder there. And one whose bytes are here is asked about as a download of it would be: the
-     * address of that very version, the server's last word on whether this account may have it.
+     * Not of a file in the Trash, or in a folder there, one this phone can't open or doesn't hold included. And one whose bytes are
+     * here is asked about as a download of it would be: the address of that very version, the server's last word on whether this
+     * account may have it. False where the file is another by now (Vault.asServed).
      */
-    private fun mayRead(vault: Vault, item: Opened, kept: KeptFile?) {
-        var at: Opened? = item
-        repeat(MAX_TREE_DEPTH) {
-            if (at?.node?.trashedAt != null) throw FileNotFoundException("This item no longer exists.")
-            at = at?.node?.parentId?.let { vault.nodes.row(item.node.workspaceId, it) }
-        }
-        val version = item.node.currentVersion?.id ?: return
-        if (kept != null || cacheFile(item.id, version).isFile) vault.api.versionUrl(version, item.node.workspaceId)
+    private fun mayRead(vault: Vault, item: Opened, kept: KeptFile?): Boolean {
+        if (vault.liveItem(item.id, item.node.workspaceId) == null) throw FileNotFoundException("This item no longer exists.")
+        val here = kept != null || item.node.currentVersion?.id?.let { cacheFile(item.id, it).isFile } == true
+        return !here || vault.asServed(item)
     }
 
     /* A file another app writes: into an edit of its own, which becomes the file's pending save as it closes. */
@@ -938,8 +936,11 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             afterEditMade?.invoke()
             if (WriteModes.keepsContents(mode)) {
                 if (forItsAccount { WriteBacks.copyNewestTo(ctx, WriteBacks.slotOf(opened.node.workspaceId, id), edit) }) return edit
-                val item = currentVersion(vault, id)
-                mayRead(vault, item, null)
+                var item = currentVersion(vault, id)
+                if (!mayRead(vault, item, null)) {
+                    item = currentVersion(vault, id)
+                    if (!mayRead(vault, item, null)) throw ReplacedSince()
+                }
                 val file = cached(vault, id, item.node.currentVersion?.id, workspaceId = item.node.workspaceId)
                 forItsAccount { file.copyTo(edit, overwrite = true) }
             }

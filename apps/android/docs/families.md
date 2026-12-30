@@ -111,7 +111,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
     - It lists the folder through its ledger, then uploads through the same write path.
 - A family route 2 no longer lists, with no not-member come back, is asked about directly (`FamilySync.notMember`, route 5).
     - So a process that died between the family's wipe and the end of its uploads, leaving no record, still ends them as a removal.
-- Group routes that don't answer, and a 408, 429 or 5xx inside the family's sync (`FamilySync.Failed.transient`), make the run the network's.
+- Group routes that don't answer, and a 408, 429 or 5xx inside the family's sync (`FamilyState.Failed.again`), make the run the network's.
 - A completion refused because a key change reached the file or its folder while the parts went up is `KeyChangeConflict` in a family upload.
     - The server answers 409 `conflict` with `data.conflicted` (`packages/db/src/drive.ts` `finishCompleting`); `ApiError.data` keeps it.
     - It is waited out like `rotating`: aborted, the family opened again and the file sealed afresh.
@@ -279,7 +279,7 @@ Keep on this phone as My files has it (the same sheet rows, mark, panel and On t
     - So the pass takes `checkStop` (JobStopped, as the transfer workers' `stoppable`).
     - It checks it between families, walks, batches and feed pages, never with a batch's keys pending.
     - A stopped pass sends nothing more, leaves no folder locked, and answers STOPPED (retried).
-- A pass answers RETRY for no answer, 408, 429 and 5xx, from route 2 or a family's sync (`FamilySync.transient`, `FamilyState.Failed.transient`).
+- A pass answers RETRY for no answer, 408, 429 and 5xx, from route 2 or a family's sync, and an answer the app can't use (`FamilySync.mayPass`, `FamilyState.Failed.again`).
 - Jobs are per session: a tag, unique names, and input carrying `FamilyWalkWork.sessionKey` (a digest of account and token).
     - A pass works and stops only while its vault is open and still the session signed in (`current`).
     - Stops cancel only its own session's jobs; a job of an ended session does nothing.
@@ -609,7 +609,7 @@ Ordered so a crash between them is safe:
     - a sync or hold with no answer, or the server's "for now";
     - `Staged.Refused(retry)`, a demotion's `RoleEnd.Refused(retry)` or `RoleEnd.Waiting`;
     - a stale mark-left;
-    - a thrown failure that is `FamilySync.transient`, or any while a call of the removal is still in the outbox (`unresolved`).
+    - a thrown failure that is `FamilySync.mayPass`, or any while a call of the removal is still in the outbox (`unresolved`).
 - Every pending end says "This isn’t finished. HushOS carries on the next time you open {family}."
 - Any other failure is said as it is and drops the intent: after "Try again" only a new press removes anyone.
     - A fork, a family that couldn't be checked, or one that kept changing (`RemovalTurn.unsure`), and a lost session, do so only for a press (`pressed`). One going on by itself was said to be kept, and stays.

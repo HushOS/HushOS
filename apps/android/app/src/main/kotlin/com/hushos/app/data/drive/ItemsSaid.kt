@@ -61,7 +61,7 @@ private fun JSONArray?.objectsIn(): List<JSONObject> = if (this == null) emptyLi
  * a row says nothing of the folders above it, and a version's address is given of a file in the Trash too. `keeps`: whether
  * anything on this phone could be opened by it.
  */
-internal class ItemsSaid(private val mirror: Mirror, private val session: String = "", private val keeps: () -> Boolean = { true }) {
+internal class ItemsSaid(private val mirror: Mirror, private val session: Shared.Session, private val keeps: () -> Boolean = { true }) {
     companion object {
         internal const val TABLE = "said"
         internal fun create(db: SQLiteDatabase) = db.execSQL(
@@ -90,7 +90,6 @@ internal class ItemsSaid(private val mirror: Mirror, private val session: String
 
     /* An answer: the items in it as they are now. */
     fun heard(asked: Asked, said: JSONObject) {
-        session(accepted = true)
         if (asked.begins) said.optJSONObject("upload")?.text("id")?.let { synchronized(uploads) { uploads[it] = asked } }
         if (asked.past) return
         val rows = ArrayList<Row>().also { find(said, it, 0) }
@@ -108,7 +107,6 @@ internal class ItemsSaid(private val mirror: Mirror, private val session: String
 
     /* A refusal: what it is about is not there for this person. The rows it carries are heard too. */
     fun refused(asked: Asked, status: Int, said: JSONObject?) {
-        if (status == 401) return session(accepted = false)
         val about = asked.upload?.let { synchronized(uploads) { uploads[it] } } ?: asked
         val workspace = asked.workspace ?: about.workspace ?: return
         val rows = ArrayList<Row>().also { found -> said?.let { find(it, found, 0) } }.filter { it.workspace == workspace }
@@ -117,7 +115,6 @@ internal class ItemsSaid(private val mirror: Mirror, private val session: String
 
     /* An answer that says it item by item: these are not there. */
     fun heard(asked: Asked, gone: Collection<String>) {
-        session(accepted = true)
         asked.workspace?.let { note(it, emptyList(), gone) }
     }
 
@@ -222,6 +219,9 @@ internal class ItemsSaid(private val mirror: Mirror, private val session: String
         mirror.unsaid.computeIfPresent(workspace) { _, at -> at.takeIf { it >= since } }
     }
 
+    /* A page of the feed of `workspaceId` came and the mirror didn't take it: what it said isn't known here, until the feed is read again to its end. */
+    fun unwritten(workspaceId: String) { mirror.unsaid[workspaceId.lowercase()] = now() }
+
     /* How far the feed of a drive or a family folder was read; null where the mirror holds nothing of it. */
     fun cursor(workspaceId: String): Long? {
         val workspace = workspaceId.lowercase()
@@ -230,24 +230,6 @@ internal class ItemsSaid(private val mirror: Mirror, private val session: String
         }
         return null
     }
-
-    // The session
-
-    private val outKey = "session-out:" + tag(session)
-
-    /* The server ended this session, or took it again. Kept, so the next process without a network opens nothing by it either. */
-    fun session(accepted: Boolean) {
-        if (session.isEmpty()) return
-        try {
-            if (accepted) { if (sessionOut()) mirror.write { it.delete("documents", "key = ?", arrayOf(outKey)) } } else mirror.putDocument(outKey, "true")
-            mirror.sessionsOut.remove(outKey)
-        } catch (_: NotAuthenticated) {
-        } catch (error: Exception) {
-            if (!accepted) mirror.sessionsOut.add(outKey)
-        }
-    }
-
-    fun sessionOut(): Boolean = outKey in mirror.sessionsOut || mirror.document(outKey) != null
 
     // What a copy is judged by
 
@@ -263,7 +245,7 @@ internal class ItemsSaid(private val mirror: Mirror, private val session: String
      */
     fun standing(workspaceId: String, id: String): Standing? {
         val workspace = workspaceId.lowercase()
-        if (mirror.unsaid.containsKey(workspace) || sessionOut()) return null
+        if (mirror.unsaid.containsKey(workspace) || StandingNoes.of(session).sessionOut()) return null
         return mirror.write {
             if (!whole(workspace)) return@write null
             fun place(of: String) = places(workspace, listOf(of.lowercase())).values.singleOrNull()?.takeIf { !it.refused && !it.trashed && it.whole }

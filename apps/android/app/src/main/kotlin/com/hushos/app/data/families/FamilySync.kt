@@ -12,6 +12,7 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.drive.busy
 import com.hushos.app.data.drive.noAnswer
 import com.hushos.app.data.editor.DraftStore
 import com.hushos.app.data.editor.removeDrafts
@@ -201,13 +202,13 @@ sealed interface FamilyState {
     /* The server said this account is not in the family: what the phone kept of it is gone. */
     data object Wiped : FamilyState
     /*
-     * Couldn't check, in FamilyWords' words. `transient`: the failure was the network's or the server's for now (no answer,
-     * 408, 429, 5xx), so a retry may pass. `removal`: the server said this account is not in the family, but this phone
-     * couldn't let go of it yet (its guard not stored or read); the family is refused meanwhile.
+     * Couldn't check, in FamilyWords' words. `transient`: there was no answer (`FamilySync.transient`), so what is open stays.
+     * `removal`: the server said this account is not in the family, but this phone couldn't let go of it yet (its guard not
+     * stored or read); the family is refused meanwhile. `again`: what waits for the check asks again later (`FamilySync.mayPass`).
      */
-    data class Failed(val words: String, val transient: Boolean = false, val removal: Boolean = false) : FamilyState {
+    data class Failed(val words: String, val transient: Boolean = false, val removal: Boolean = false, val again: Boolean = transient) : FamilyState {
         companion object {
-            fun of(error: Throwable) = Failed(FamilyWords.error(error), transient = FamilySync.transient(error))
+            fun of(error: Throwable) = Failed(FamilyWords.error(error), transient = FamilySync.transient(error), again = FamilySync.mayPass(error))
         }
     }
 }
@@ -1270,6 +1271,12 @@ class FamilySync(
          * said is its answer, one this app doesn't know included.
          */
         fun transient(error: Throwable): Boolean = unanswered(error) || noAnswer(error)
+
+        /*
+         * Whether work that waits is tried again: after no answer, and where the app itself could make nothing of one (its own
+         * errors of 500 and up) or the file store failed. Of what may stay open that says nothing: `transient` does.
+         */
+        fun mayPass(error: Throwable): Boolean = transient(error) || (error is ApiError && busy(error.status))
 
         /* A request that got no answer: nothing was refused, so nothing is taken away. */
         fun unanswered(error: Throwable): Boolean = when (error) {

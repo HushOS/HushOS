@@ -6,6 +6,7 @@ import com.hushos.app.data.drive.CLIENT_HEADER
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.drive.busy
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.trust.CHAIN_FROM
 import com.hushos.app.data.trust.Contact
@@ -1012,6 +1013,7 @@ object Auth {
         session?.let { sessionCheckAt(it) } ?: SessionCheck.Ended
 
     internal fun sessionCheckAt(session: Shared.Session): SessionCheck {
+        val asked = com.hushos.app.data.drive.ItemsSaid.now()
         val connection = URL(session.origin + "/api/auth/session").openConnection() as HttpURLConnection
         val cookieName = if (session.origin.startsWith("https:")) "__Host-hushos-session" else "hushos-session"
         connection.setRequestProperty("Cookie", "$cookieName=${session.token}")
@@ -1021,7 +1023,10 @@ object Auth {
         connection.readTimeout = 20_000
         val status = connection.responseCode
         if (status != 200) throw SessionUnavailable(status)
-        return SessionCheck.from(JSONObject(connection.inputStream.bufferedReader().use { it.readText() }))
+        // This route answers a session that is over as well, in words of its own.
+        return SessionCheck.from(JSONObject(connection.inputStream.bufferedReader().use { it.readText() })).also { said ->
+            com.hushos.app.data.drive.StandingNoes.of(session).let { if (said is SessionCheck.SignedIn) it.accepted(asked) else it.ended() }
+        }
     }
 
     /* Who the stored session belongs to, null when it is gone; throws when HushOS is unreachable. */
@@ -1060,11 +1065,16 @@ object Auth {
                 connection.outputStream.use { it.write(body.toByteArray()) }
             }
             val status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            return ApprovalWire.Reply(status, stream?.bufferedReader()?.use { it.readText() } ?: "")
+            session?.let { com.hushos.app.data.drive.StandingNoes.of(it).heard(status) }
+            return ApprovalWire.Reply(status, bodyOf(connection, status))
         } catch (error: java.io.IOException) {
             throw AuthUnreachable()
         }
+    }
+
+    /* What came with `status`, heard by then: nothing where it never comes and the status says enough. */
+    private fun bodyOf(connection: HttpURLConnection, status: Int): String = com.hushos.app.data.drive.bodyOf(status) {
+        (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
     }
 
     /* Sends under `session` and returns whatever came back, any status; throws only when nothing did. */
@@ -1085,8 +1095,8 @@ object Auth {
                 connection.outputStream.use { it.write(body.toString().toByteArray()) }
             }
             status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            com.hushos.app.data.drive.StandingNoes.of(session).heard(status)
+            text = bodyOf(connection, status)
         } catch (error: java.io.IOException) {
             throw AuthUnreachable()
         }
@@ -1141,7 +1151,7 @@ object Auth {
     } catch (_: AuthUnreachable) {
         throw Unreachable()
     } catch (error: AuthFailure) {
-        throw if (error.status == 408 || error.status == 429 || error.status >= 500) ApiError(error.status, error.message.orEmpty()) else error
+        throw if (error.status == 408 || error.status == 429 || error.status >= 500) ApiError(error.status, error.message.orEmpty()).also { it.silent = busy(error.status) } else error
     }
 
     /* The identity envelope the server keeps for this account. A 200 without it (a Wi-Fi sign-in page's) isn't the server's answer. */

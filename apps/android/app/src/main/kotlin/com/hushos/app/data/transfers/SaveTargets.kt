@@ -97,7 +97,7 @@ class SaveTargets(private val vault: Vault, private val families: FamilySync,
         if (summary == null) throw if (families.notMember(family.groupId)) FamilyFailure.notInFamily else FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
         val view = when (val state = families.sync(summary)) {
             is FamilyState.Accepted -> state.view
-            is FamilyState.Failed -> throw if (state.transient) Unreachable() else FamilyFailure(state.words)
+            is FamilyState.Failed -> throw if (state.again) Unreachable() else FamilyFailure(state.words)
             else -> throw FamilyFailure(FamilySync.checkWordsOf(state))
         }
         val area = view.areas.firstOrNull { it.workspaceId.equals(family.workspaceId, ignoreCase = true) }

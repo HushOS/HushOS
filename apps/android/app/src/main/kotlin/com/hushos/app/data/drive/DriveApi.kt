@@ -491,11 +491,10 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     private fun heard(asked: Asked, said: JSONObject) {
         Silence.over()
-        standing.answered(asked) { said }
         calls.ear?.heard(asked, said)
     }
 
-    /* The server refused `asked` in its own words, or with a status that needs none. */
+    /* The server refused `asked`: in its own words, or with a status that needs none and was heard before them. */
     private fun refused(asked: Asked, status: Int, said: JSONObject?) {
         Silence.over()
         Asking.refused()
@@ -509,6 +508,12 @@ class DriveApi(val session: Shared.Session) : RootApi {
         if (com.hushos.app.data.platform.AppUpdate.heard(origin, code, calls, guard) == true) standing.served(since)
     }
 
+    /* The server doesn't take this session. Nothing more is read of it, and nobody else's end is said for it: a call cut off by then ends as that. */
+    private fun signedOut(connection: HttpURLConnection, call: RangeCall? = null): Nothing {
+        connection.disconnect()
+        throw if (call?.isCut == true || calls.over) calls.noAnswer() else NotAuthenticated()
+    }
+
     /* The body as it came, once the status said it is an answer. A refusal is heard here, whoever reads the answers. */
     private fun answer(sent: Sent, call: RangeCall? = null): String {
         val connection = sent.connection
@@ -517,14 +522,16 @@ class DriveApi(val session: Shared.Session) : RootApi {
         try {
             if (call?.isCut == true || calls.over) throw calls.noAnswer()
             status = calls.sent(call) { connection.responseCode }
-            text = calls.sent(call) {
+            // Before the body, which may never come.
+            standing.heard(status, sent.asked)
+            text = if (status == 401) "" else bodyOf(status) { calls.sent(call) {
                 val stream = if (status in 200..299) connection.inputStream else connection.errorStream
                 stream?.use { it.text(status, if (call == null) null else CUT_BODY_MAX) { if (call?.isCut == true || calls.over) calls.noAnswer() else null } } ?: ""
-            }
+            } }
         } catch (error: java.io.IOException) {
             throw calls.noAnswer()
         }
-        if (status == 401) { refused(sent.asked, status, null); throw NotAuthenticated() }
+        if (status == 401) signedOut(connection, call)
         if (status !in 200..299) {
             val body = runCatching { JSONObject(text) }.getOrNull()
             // A 501 is an answer, whoever words it: this server doesn't do what was asked.
@@ -587,7 +594,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
     // Reads
 
     /* The workspace as the server serves it, so the caller can keep the bytes for a start without network. */
-    fun workspaceJson(): JSONObject = get("/workspace")
+    fun workspaceJson(): JSONObject {
+        val sent = open("/workspace", "GET")
+        // One without a key for this account isn't this account's (Vault.askingWorkspace).
+        return finish(sent).also { if (runCatching { workspace(it).grant?.grant }.getOrNull() != null) standing.took(sent.asked) }
+    }
 
     /*
      * The key change running in this account's own drive: the node it is of, and its target epoch. Null only when the server
@@ -619,15 +630,21 @@ class DriveApi(val session: Shared.Session) : RootApi {
      * A version's presigned address. `guard` gets the request as a `RangeCall`, as `range`'s does, so
      * a tool run, the drain deadline or a sign-out can cut off an answer that never finishes.
      */
-    fun versionUrl(
-        versionId: String,
-        workspaceId: String,
-        guard: com.hushos.app.data.platform.Guard = { _, request -> request() },
-    ): String {
+    fun versionUrl(versionId: String, workspaceId: String, guard: com.hushos.app.data.platform.Guard = { _, request -> request() }): String =
+        address(versionId, workspaceId, guard).getString("url")
+
+    /*
+     * The file a version is of, as it is now: its address is given of an earlier version too, and of a file in the Trash. An answer
+     * that doesn't say it is none.
+     */
+    fun fileOfVersion(versionId: String, workspaceId: String): NodeView =
+        address(versionId, workspaceId) { _, request -> request() }.let { said -> try { NodeView.from(said.getJSONObject("node")) } catch (_: JSONException) { throw Unreachable() } }
+
+    private fun address(versionId: String, workspaceId: String, guard: com.hushos.app.data.platform.Guard): JSONObject {
         val sent = open("/versions/$versionId/url" + q("workspaceId" to workspaceId), "GET")
         val call = RangeCall(sent.connection)
         return try {
-            guard(call) { finish(sent, call) }.getString("url")
+            guard(call) { finish(sent, call) }
         } catch (error: ApiError) {
             if (error.status == 426) lookedInto(error.code, guard)
             throw error
@@ -691,17 +708,21 @@ class DriveApi(val session: Shared.Session) : RootApi {
     /* `mirrored`: the page goes into the mirror, which says all that is in it. */
     fun changes(workspaceId: String, since: Int, limit: Int = 500, mirrored: Boolean = false): ChangeFeed {
         val sent = page(workspaceId, since.toLong(), limit)
-        return ChangeFeed.from(JSONObject(changesBody(sent))).also { if (!mirrored) calls.ear?.heardPage(sent.asked, it) }
+        return ChangeFeed.from(JSONObject(changesBody(sent))).also { standing.took(sent.asked); if (!mirrored) calls.ear?.heardPage(sent.asked, it) }
     }
 
-    /* A page of the change feed as the server sent it: what the shared crate reads and the mirror keeps. */
-    fun changesBody(workspaceId: String, since: Long, limit: Int): String = changesBody(page(workspaceId, since, limit))
+    /* A page of the change feed as the server sent it: what the shared crate reads and the mirror keeps. `took`: called once the crate went on from it. */
+    class FeedPage(val body: String, val took: () -> Unit)
+    fun changesBody(workspaceId: String, since: Long, limit: Int): FeedPage {
+        val sent = page(workspaceId, since, limit)
+        return FeedPage(changesBody(sent)) { standing.took(sent.asked) }
+    }
 
     private fun page(workspaceId: String, since: Long, limit: Int) =
         open("/workspaces/$workspaceId/changes" + q("since" to since.toString(), "limit" to limit.toString()), "GET")
 
     // A page in its place (a Wi-Fi sign-in) is no answer.
-    private fun changesBody(sent: Sent): String = answer(sent).also { if (!it.trimStart().startsWith("{")) throw Unreachable(); Silence.over(); standing.answered(sent.asked) { runCatching { JSONObject(it) }.getOrNull() } }
+    private fun changesBody(sent: Sent): String = answer(sent).also { if (!it.trimStart().startsWith("{")) throw Unreachable(); Silence.over() }
 
     /*
      * A page whose refusal ends what it was asked for (`notServed`): only the server's own is one, with its code, and any other
@@ -771,10 +792,16 @@ class DriveApi(val session: Shared.Session) : RootApi {
      */
     fun checkCopies(workspaceId: String, within: String?, copies: List<Pair<String, String>>): List<CopySaid> {
         val items = JSONArray(copies.map { (id, version) -> JSONObject().put("id", id).put("versionId", version) })
-        val answers = send("/workspaces/$workspaceId/copies/check", JSONObject().put("items", items).also { if (within != null) it.put("within", within) }).getJSONArray("results").objects()
+        val path = "/workspaces/$workspaceId/copies/check"
+        val body = JSONObject().put("items", items).also { if (within != null) it.put("within", within) }
+        val asked = Asked(path, "POST")
+        val answers = send(path, body).getJSONArray("results").objects()
         // Each in its place, or one file's answer would be taken for another's.
         if (answers.map { it.getString("id").lowercase() } != copies.map { it.first.lowercase() }) throw JSONException("answers for other files")
-        return answers.map { CopySaid(it.getString("state"), it.getBoolean("placed")) }
+        return answers.map { CopySaid(it.getString("state"), it.getBoolean("placed")) }.also { said ->
+            // One that was replaced is there, and not as the version asked about.
+            calls.ear?.heard(asked, gone = copies.zip(said).mapNotNull { (copy, now) -> when (now.state) { "gone", "trashed" -> copy.first; "replaced" -> copy.second; else -> null } })
+        }
     }
 
     /* Who a workspace's items are open to beyond its members: each live share (item, person) and each link's item and end. */
@@ -1172,12 +1199,14 @@ class DriveApi(val session: Shared.Session) : RootApi {
         val text: String
         try {
             status = calls.sent { connection.responseCode }
-            text = calls.sent { (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" }
+            standing.heard(status, opened.asked)
+            text = if (status == 401) "" else bodyOf(status) { calls.sent { (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" } }
         } catch (error: java.io.IOException) {
             // Sent and no answer: what moved isn't known, as for any lost response.
             throw calls.noAnswer()
         }
-        if (status !in 200..299 && !busy(status)) runCatching { JSONObject(text) }.getOrNull().let { said -> if (status == 401 || said?.opt("message") is String) refused(opened.asked, status, said) }
+        if (status == 401) signedOut(connection)
+        if (status !in 200..299 && !busy(status)) runCatching { JSONObject(text) }.getOrNull().let { said -> if (said?.opt("message") is String) refused(opened.asked, status, said) }
         return batchAnswers(status, text).also { answers ->
             Silence.over()
             calls.ear?.heard(opened.asked, gone = answers.filter { it is Trashed || it is Covered || it is Purged || (it is BatchRefusal && it.reason in listOf("not-found", "trashed")) }.map { it.id })

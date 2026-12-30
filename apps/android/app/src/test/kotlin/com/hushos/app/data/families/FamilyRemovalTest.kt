@@ -2388,6 +2388,32 @@ class FamilyRemovalTest {
     }
 
     /*
+     * A key change still runs in the family folder, and what the server gives of it, as the removal finishes it first, is busy or
+     * of no use to the app: nothing is sent, the removal is kept, and it lands at the next open. Fails if an answer that says
+     * nothing of Grace gives up her removal.
+     */
+    @Test
+    fun aRunThatCantBeReadForNowKeepsTheRemoval() {
+        val phone = phone()
+        val root = server.node(family.rootId)
+        server.startRun(root.id, root.keyEpoch)
+        family.run = Triple(java.util.UUID.randomUUID().toString(), root.id, root.keyEpoch)
+        val elsewhere = JSONObject().put("rotation", JSONObject().put("targetEpoch", root.keyEpoch)).put("nextCursor", JSONObject.NULL).put("done", false)
+            .put("nodes", JSONArray().put(root.json().put("workspaceId", java.util.UUID.randomUUID().toString())))
+        for ((what, answer) in listOf("busy" to (503 to JSONObject().put("message", "Unavailable.")), "another drive's" to (200 to elsewhere))) {
+            var asked = 0
+            server.falseReply = { _, path -> if (path.endsWith("/rotation/work")) answer.also { asked++ } else null }
+            val end = remove(phone)
+            assertTrue("$what: $end", end is RemovalEnd.Pending && asked > 0)
+            assertTrue(family.rotatingCalls.isEmpty())
+            assertEquals(listOf(graceId), intents(phone).map { it.userId })
+        }
+        server.falseReply = null
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), reopened(phone).second)
+        assertFalse(view(phone).members.any { it.userId.equals(graceId, ignoreCase = true) })
+    }
+
+    /*
      * Maya's keys were replaced on another device, and Sam took them into the member list before this phone, open with the
      * earlier ones, looked again: the page never says her account is wrong there, now or after the app is started again. With
      * no answer about her keys nothing is accepted. Fails if the list is judged, for good, by the keys the phone happened to

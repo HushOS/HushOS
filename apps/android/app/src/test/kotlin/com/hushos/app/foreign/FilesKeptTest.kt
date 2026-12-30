@@ -216,7 +216,7 @@ class FilesKeptTest {
     @Test
     fun aNoToAllFilesStandsUntilItsAnswer() {
         val phone = vault()
-        val feed: () -> Unit = { phone.api.changesBody(server.workspace, 0, 500) }
+        val feed: () -> Unit = { phone.api.changes(server.workspace, 0, 500) }
         val drive: () -> Unit = { phone.api.workspaceJson() }
         for ((route, ask) in listOf("/changes" to feed, "drive/workspace" to drive)) for ((status, code) in listOf(423 to "locked", 501 to "unsupported", 426 to "unsupported")) {
             fun refuse() {
@@ -231,6 +231,13 @@ class FilesKeptTest {
             phone.api.versionUrl(version(kept), server.workspace)
             offline()
             for ((id, _) in both) shut("$route $status, and another question answered", id)
+            online()
+            // An answer that isn't what was asked for, whatever fields it has.
+            server.falseReply = { _, path -> if (path.endsWith(route)) 200 to JSONObject().put("workspaceId", server.workspace).put("grant", JSONObject()).put("changes", org.json.JSONArray().put(JSONObject()))
+                .put("nextCursor", 1).put("hasMore", false).put("resync", false) else null }
+            runCatching(ask)
+            offline()
+            for ((id, _) in both) shut("$route $status, and an answer nothing can be made of", id)
             online()
             ask()
             offline()
@@ -351,6 +358,57 @@ class FilesKeptTest {
         assertEquals("other", open(other))
         assertEquals("one that is here opens by what the phone was told", "kept", open(kept))
         online()
+    }
+
+    /*
+     * The file changed right after this phone read what changed: the server still gives the address of the version that is here, and
+     * says with it what the file is by now. Then it is read anew, or not at all.
+     */
+    @Test
+    fun theAddressSaysWhatTheFileIsByNow() {
+        fun meanwhile(change: () -> Unit) {
+            val once = java.util.concurrent.atomic.AtomicBoolean()
+            server.beforeAnswer = { _, path -> if (path.endsWith("/url") && once.compareAndSet(false, true)) change() }
+        }
+        val old = server.folder(server.root, "Old")
+        server.trash(old)
+        for ((id, text) in both) {
+            assertEquals(text, open(id))
+            meanwhile { server.trash(id) }
+            shut("put in the Trash", id)
+            server.putBack(id)
+            meanwhile { server.moveAs(id, old) }
+            shut("moved into a folder in the Trash", id)
+            server.moveAs(id, folder)
+            meanwhile { server.moveAs(id, server.root) }
+            assertEquals("moved elsewhere", text, open(id))
+            val times = java.util.concurrent.atomic.AtomicInteger()
+            server.beforeAnswer = { _, path -> if (path.endsWith("/url")) server.moveAs(id, if (times.getAndIncrement() % 2 == 0) folder else server.root) }
+            shut("moved each time it is asked about", id)
+            assertEquals("asked for ever", 2, times.get())
+            server.moveAs(id, folder)
+            meanwhile { server.newVersion(id, "newer".toByteArray()) }
+            assertEquals("a newer version", "newer", open(id))
+            online()
+        }
+        // An app that goes on writing starts from what the file is by now as well.
+        meanwhile { server.newVersion(kept, "newest".toByteArray()) }
+        assertEquals("newest", provider.personalEdit(vault(), kept, "rw").readText())
+        online()
+    }
+
+    /* A folder above it is in the Trash, and this phone can't open that folder's row any more: the file is in the Trash all the same. */
+    @Test
+    fun aFolderAboveThatDoesntOpenStillSaysItIsInTheTrash() {
+        val above = server.folder(server.root, "Above")
+        server.moveAs(folder, above)
+        for ((id, text) in both) assertEquals(text, open(id))
+        server.damage(folder)
+        server.trash(above)
+        for ((id, _) in both) shut("above a folder that doesn't open", id)
+        server.putBack(above)
+        server.trash(folder)
+        for ((id, _) in both) shut("in a folder that doesn't open", id)
     }
 
     /* App lock on: nothing is read and nothing asked, whether there is an answer or not. */
