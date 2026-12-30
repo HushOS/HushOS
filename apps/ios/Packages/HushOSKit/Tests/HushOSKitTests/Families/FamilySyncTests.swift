@@ -670,7 +670,7 @@ extension OnFakeDrive {
             let clock = OnFakeDrive.SettingsReuseTests.Clock()
             await phone.vault.useSettingsClock { clock.instant }
             for (answer, cause) in [((503, ["message": "Unavailable."]), .noAnswer), ((429, ["message": "Wait."]), .noAnswer), ((403, Data("<html>".utf8)), .noAnswer),
-                                    ((403, ["message": "Not now."]), .refusal)] as [((Int, Any), FamilySync.FailureCause)] {
+                                    ((200, Data("<html>".utf8)), .noAnswer), ((403, ["message": "Not now."]), .refusal)] as [((Int, Any), FamilySync.FailureCause)] {
                 server.settingsAnswer = nil
                 clock.pass(Vault.settingsReuse)
                 guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
