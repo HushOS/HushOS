@@ -1,0 +1,59 @@
+bun.lock
+  s_01f69efdba56ca::t_b494a1dcf56a2a 173
+packages/auth/package.json
+  s_01f69efdba56ca::t_4c726c3dba6b53 9
+packages/auth/src/email.ts
+  s_01f69efdba56ca::t_d6fbf8aeddb15a 1-12
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_2e994f719c946f 47,88,98-99
+packages/billing/package.json
+  s_01f69efdba56ca::t_f4b1dc87e6f9a2 21
+packages/billing/src/affiliate-invitations.ts
+  s_01f69efdba56ca::t_e19e4f646c3d3a 2,88-89,93,203,240-250
+packages/billing/src/affiliate-own.test.ts
+  s_4677cab5ae2f49::t_d0fa48a72544b1 1,34-44,46,62,343-355,408,431-435,443-452,543,550-551
+packages/billing/src/affiliate-own.ts
+  s_4677cab5ae2f49::t_71d9395710a345 13,119-120,130-133,135-136,140-151
+packages/billing/src/api.ts
+  s_01f69efdba56ca::t_e44ffc20bc006c 398-399
+packages/billing/src/growth.ts
+  s_01f69efdba56ca::t_185bd2dd9f2b8c 1,562,572-581,784,786-795,798,801-807
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_e9c7ae0fb9f386 819,823-824,826-840,2970-2982,2993
+packages/billing/src/server.ts
+  s_4677cab5ae2f49::t_6e2789b4afe15c 498,500,518-548,553-569,577
+packages/db/src/affiliate-invitations.test.ts
+  s_4677cab5ae2f49::t_f336fb7bdad4d1 3,11,105-107,114,117,123-141,316-320
+packages/db/src/affiliate-invitations.ts
+  s_01f69efdba56ca::t_c3fbf2995c97a0 8,116,257
+packages/db/src/affiliate-own.test.ts
+  s_4677cab5ae2f49::t_8378e51ae4cfa8 193-203
+packages/db/src/affiliate-own.ts
+  s_01f69efdba56ca::t_2b34b72b74cd50 309-317
+packages/db/src/growth.ts
+  s_01f69efdba56ca::t_fd9d7dde892991 73-77,85-86,89,1369-1397
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ce2ba0122b5db93a3a022609e96d065f28836483",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
