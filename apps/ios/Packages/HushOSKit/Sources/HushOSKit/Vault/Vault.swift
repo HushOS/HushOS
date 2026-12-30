@@ -1041,7 +1041,7 @@ public actor Vault {
             if let openingIdentity {
                 task = openingIdentity
             } else {
-                task = Task { try await self.openIdentity(generation: generation) }
+                task = BackupTurn.apart { Task { try await self.openIdentity(generation: generation) } }
                 openingIdentity = task
             }
             let result = await task.result
