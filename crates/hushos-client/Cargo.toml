@@ -19,6 +19,6 @@ unicode-normalization = "0.1"
 # And by case, as Unicode folds it.
 caseless = "0.2"
 # macro-scaffolding: from 0.33 a default feature; without it the bindings come out empty (as in hushos-core).
-uniffi = { version = "0.33", optional = true, default-features = false, features = [
+uniffi = { version = "=0.33.0", optional = true, default-features = false, features = [
     "macro-scaffolding",
 ] }
