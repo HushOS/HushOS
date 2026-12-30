@@ -43,7 +43,7 @@ vi.stubGlobal('PushManager', class {});
 vi.stubGlobal('Notification', { permission: 'denied' });
 Object.defineProperty(navigator, 'serviceWorker', { value: worker, configurable: true });
 const { authClient } = await import('@/lib/auth/auth-client');
-const { answerPushes } = await import('./web-push');
+const { answerPushes, TAKEOVER_NEWS } = await import('./web-push');
 answerPushes(ME, () => {});
 
 /* The worker asks this tab for the words of a push. */
@@ -173,6 +173,23 @@ test('“you can take over now”, a day late, is not said of somebody else’s,
     // Stopped, and asked again: thirty days from then.
     runs(ME, new Date(Date.now() + 30 * 86_400_000).toISOString());
     expect(await ask('takeover-ready')).toBeNull();
+});
+
+test('“you can take over now” is said though the clock that recorded it is behind the family’s', async () => {
+    // Recorded as it was due, by a clock twenty minutes behind.
+    runs(ME, new Date(Date.now() + 20 * 60_000).toISOString());
+    expect(await body('takeover-ready')).toBe('You can take over Walker now.');
+});
+
+test('another account by the time the notice was read: no words, and no news for that one', async () => {
+    const heard = vi.fn();
+    window.addEventListener(TAKEOVER_NEWS, heard);
+    runs(SAM);
+    const said = ask('takeover-asked', { standInUserId: SAM, readyAt: READY });
+    authClient.store.setState({ unlockedUserId: SAM });
+    expect(await said).toBeNull();
+    expect(heard).not.toHaveBeenCalled();
+    window.removeEventListener(TAKEOVER_NEWS, heard);
 });
 
 test('“now manages” is said only of somebody who still does', async () => {

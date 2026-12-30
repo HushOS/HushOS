@@ -71,7 +71,7 @@ const { appQueryClient } = await import('@/lib/platform/query-client');
 const { NOTICE_TAPPED, TAKEOVER_NEWS } = await import('@/lib/account/web-push');
 const { familySynced } = await import('./families-keys');
 const { familiesQueryOptions } = await import('./families-shell');
-const { OPENING_HOLDS_MS, watchHere } = await import('./here');
+const { OPENING_HOLDS_MS, readTakeoverAgain, watchHere } = await import('./here');
 const { listFamilies } = await import('@/lib/groups/sync');
 const { groupsApi } = await import('@/lib/groups/api');
 const { forgetList, newestList } = await import('@/lib/groups/families-list');
@@ -143,6 +143,8 @@ const checked = (wrongAt: number[] = []) => {
     } as never);
     return settled();
 };
+/* A notice of the take-over reached this tab. */
+const news = () => window.dispatchEvent(new CustomEvent(TAKEOVER_NEWS, { detail: FAMILY }));
 const asks = () => {
     server.takeover = { userId: SAM, readyAt: '2027-01-27T10:14:00.000Z' };
 };
@@ -407,7 +409,7 @@ test('news of a take-over takes nobody else’s read away, and asks anew once th
             );
         await settled();
         asks();
-        window.dispatchEvent(new CustomEvent(TAKEOVER_NEWS, { detail: FAMILY }));
+        news();
         await settled();
         expect(server.lists).toBe(1);
         Object.assign(server, { slow: null, listFails: false });
@@ -436,7 +438,7 @@ test('a list asked for before the news of a take-over settles nothing, whenever 
         // Asked for as HushOS was opened, before Sam asked; the news of that is here first.
         asks();
         server.slow = newer.promise;
-        window.dispatchEvent(new CustomEvent(TAKEOVER_NEWS, { detail: FAMILY }));
+        news();
         const pass = passes();
         await settled();
         const [one, other] = first === 'the older' ? [older, newer] : [newer, older];
@@ -457,11 +459,117 @@ test('news whose list never came: the next click asks for it, however new the la
     await checked();
     asks();
     server.listFails = true;
-    window.dispatchEvent(new CustomEvent(TAKEOVER_NEWS, { detail: FAMILY }));
+    news();
     await pass(10_000);
     server.listFails = false;
     expect(server.stops).toEqual([]);
     await click();
+    expect(server.stops).toEqual(['ended']);
+});
+
+test('another account here before the list was asked anew: nothing is asked for the one before', async () => {
+    await narrow();
+    await passes();
+    const older = Promise.withResolvers<void>();
+    server.slow = older.promise;
+    const waits = client
+        .fetchQuery({ ...familiesQueryOptions(ME), staleTime: 0 })
+        .catch(() => undefined);
+    await settled();
+    news();
+    server.lists = 0;
+    // As the app does it (routes/_authenticated/app/route.tsx).
+    authClient.store.setState({ unlockedUserId: SAM });
+    client.clear();
+    server.slow = null;
+    older.resolve();
+    await waits;
+    await settled();
+    expect(server.lists).toBe(0);
+    expect(newestList(ME)).toBeNull();
+    // Nor by a stop that is answered only now.
+    readTakeoverAgain(client, ME, FAMILY);
+    await settled();
+    expect(server.lists).toBe(0);
+});
+
+test('news before the app is left for a public page still counts on the way back', async () => {
+    const leave = watchHere(client, ME);
+    await passes();
+    await checked();
+    asks();
+    const newer = Promise.withResolvers<void>();
+    server.slow = newer.promise;
+    news();
+    await settled();
+    leave();
+    await narrow();
+    // The list from before the news is seconds old, and settles nothing here either.
+    expect(server.stops).toEqual([]);
+    newer.resolve();
+    await settled();
+    expect(server.stops).toEqual(['ended']);
+});
+
+test('stopped from the menu: a list asked for before that brings no second stop', async () => {
+    await narrow();
+    await checked();
+    asks();
+    const older = Promise.withResolvers<void>();
+    server.slow = older.promise;
+    void client.fetchQuery({ ...familiesQueryOptions(ME), staleTime: 0 });
+    await settled();
+    // As the family's page does it (components/families/members.tsx).
+    await groupsApi.stopTakeover(FAMILY);
+    readTakeoverAgain(client, ME, FAMILY);
+    server.slow = null;
+    older.resolve();
+    await settled();
+    expect(server.stops).toEqual(['ended']);
+    expect(newestList(ME)?.groups[0]?.takeover).toBeUndefined();
+});
+
+test('back in the tab after news whose list never came: asked for then, once in five minutes', async () => {
+    await narrow();
+    await passes();
+    await checked();
+    asks();
+    server.listFails = true;
+    news();
+    await pass(10_000);
+    const back = async () => {
+        server.lists = 0;
+        await show(false);
+        await show(true);
+        await pass(10_000);
+        return server.lists;
+    };
+    // The one ask, with the one retry any list gets.
+    expect(await back()).toBe(2);
+    expect(await back()).toBe(0);
+    await pass(5 * 60_000);
+    server.listFails = false;
+    expect(await back()).toBe(2);
+    expect(server.stops).toEqual(['ended']);
+});
+
+test('back in the tab while the app already reads the list after such news: no second read', async () => {
+    await narrow();
+    await passes();
+    await checked();
+    asks();
+    server.listFails = true;
+    news();
+    await pass(10_000);
+    const answer = Promise.withResolvers<void>();
+    Object.assign(server, { listFails: false, slow: answer.promise, lists: 0 });
+    const pass1 = passes();
+    await show(false);
+    await show(true);
+    expect(server.lists).toBe(1);
+    server.slow = null;
+    answer.resolve();
+    await pass1;
     expect(server.stops).toEqual(['ended']);
 });
 
@@ -599,7 +707,7 @@ test('a tapped notice is somebody, one that only arrives isn’t, and the next c
     await checked();
     asks();
     await pass(60_000);
-    window.dispatchEvent(new CustomEvent(TAKEOVER_NEWS, { detail: FAMILY }));
+    news();
     await settled();
     expect(server.stops).toEqual([]);
     window.dispatchEvent(new Event(NOTICE_TAPPED));
@@ -608,7 +716,7 @@ test('a tapped notice is somebody, one that only arrives isn’t, and the next c
 
     asks();
     await pass(60_000);
-    window.dispatchEvent(new CustomEvent(TAKEOVER_NEWS, { detail: FAMILY }));
+    news();
     await settled();
     expect(server.stops).toEqual(['ended']);
     await click();

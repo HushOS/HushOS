@@ -51,7 +51,7 @@ export class DeviceNotCleared extends Error {
  * DeviceNotCleared when anything stayed.
  */
 export async function clearDevice() {
-    // From the locked screen no lock comes before it, which would forget it (families-keys.ts).
+    // From the locked screen no lock comes before it, which would forget it (lib/families/families-keys.ts).
     forgetList();
     const results: PromiseSettledResult<unknown>[] = [];
     // Nothing is queued to upload from here until a sign-in (a removed browser's own path here).

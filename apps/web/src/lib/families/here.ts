@@ -6,7 +6,14 @@ import { onFamilySynced } from '@/lib/families/families-keys';
 import { canManage, familiesQueryOptions, familyKeys } from '@/lib/families/families-shell';
 import { ownKeys } from '@/lib/families/own-keys';
 import { groupsApi, type GroupSummary } from '@/lib/groups/api';
-import { askedSoFar, newestList, onListed } from '@/lib/groups/families-list';
+import {
+    lastList,
+    listComing,
+    listSession,
+    newestList,
+    onListed,
+    outdateLists,
+} from '@/lib/groups/families-list';
 import { openedByItself } from '@/lib/platform/own-reload';
 
 /*
@@ -58,13 +65,24 @@ const readList = (queryClient: QueryClient, userId: string) =>
     queryClient
         .fetchQuery({ ...familiesQueryOptions(userId), staleTime: 0 })
         .catch(() => undefined);
-/* After a stop, or news of one: the list and the family are read again, and say themselves what is so. */
+const listOf = (userId: string) => ({ queryKey: familyKeys.list(userId), exact: true });
+/*
+ * After a stop, whoever sent it, or news of a take-over: no list asked for before says anything any more
+ * (families-list.ts), and the list and the family are read again and say themselves what is so.
+ */
 export function readTakeoverAgain(queryClient: QueryClient, userId: string, groupId: string) {
-    // On screen or not: the next opening goes by it. A read already on its way may be from before, and somebody
-    // may wait for it (moving a file, say): it ends first, whatever it brings, and then the list is asked anew.
-    const list = { queryKey: familyKeys.list(userId), exact: true };
-    const before = queryClient.isFetching(list) > 0 ? readList(queryClient, userId) : undefined;
-    void Promise.resolve(before).then(() => readList(queryClient, userId));
+    // The stop was sent for an account that is no longer the one here.
+    if (unlockedNow() !== userId) return;
+    outdateLists();
+    // On screen or not: the next opening goes by it. Somebody may wait for a read already on its way (moving a
+    // file, say): that ends first, whatever it brings, and then the list is asked anew, unless HushOS was locked
+    // or changed accounts meanwhile. Whoever unlocks reads it anyway, and the session it would use is another's.
+    const session = listSession();
+    const before =
+        queryClient.isFetching(listOf(userId)) > 0 ? readList(queryClient, userId) : undefined;
+    void Promise.resolve(before).then(() =>
+        session === listSession() ? readList(queryClient, userId) : undefined,
+    );
     const queryKey = familyKeys.family(userId, groupId);
     void queryClient.invalidateQueries({ queryKey, exact: true });
 }
@@ -80,12 +98,7 @@ export function watchHere(queryClient: QueryClient, userId: string) {
     let opening: Opening | null = null;
     let looking = false;
     let again = false;
-    /*
-     * How many lists had been asked for when a stop was last answered, or news of a take-over came: one of
-     * those may still name what was ended, or not name yet what began, and says nothing any more.
-     */
-    let outdated = 0;
-    /* When a focus last asked for the list, with an answer or without. */
+    /* When this last asked for the list by itself, with an answer or without. */
     let askedAt = 0;
     let shownAt = 0;
 
@@ -98,7 +111,7 @@ export function watchHere(queryClient: QueryClient, userId: string) {
     /* What the newest list says for an opening at `at`: the families with a take-over running, or nothing yet. */
     const running = (at: number) => {
         const list = newestList(userId);
-        if (!list || list.nth <= outdated) return null;
+        if (!list) return null;
         const families = takenOver(list.groups, userId).map((family) => family.id);
         const age = at - list.askedAt;
         return age <= (families.length > 0 ? FRESH_MS : JUST_READ_MS) ? new Set(families) : null;
@@ -121,7 +134,6 @@ export function watchHere(queryClient: QueryClient, userId: string) {
                     } catch {
                         continue;
                     }
-                    outdated = askedSoFar();
                     readTakeoverAgain(queryClient, userId, groupId);
                 }
             }
@@ -140,10 +152,23 @@ export function watchHere(queryClient: QueryClient, userId: string) {
         looking = false;
     }
 
+    /* Asked for by this alone, once in five minutes at most, and only for whoever managed a family by the last list. */
+    function ask() {
+        const manages = lastList(userId)?.groups.some(
+            ({ state, roles }) => state === 'active' && canManage(roles),
+        );
+        const now = Date.now();
+        if (!present() || !manages || now - askedAt <= FRESH_MS) return;
+        askedAt = now;
+        void readList(queryClient, userId);
+    }
     function opened() {
         if (!visible()) return;
         opening = { at: Date.now(), about: null };
         void look();
+        // The last list is outdated, and what was to follow it never came: nobody else may ask for it soon.
+        const coming = listComing() || queryClient.isFetching(listOf(userId)) > 0;
+        if (!newestList(userId) && !coming) ask();
     }
     function shown() {
         shownAt = Date.now();
@@ -154,22 +179,13 @@ export function watchHere(queryClient: QueryClient, userId: string) {
         if (now - shownAt < SAME_RETURN_MS) return;
         opened();
         const list = newestList(userId);
-        const manages = list?.groups.some(
-            ({ state, roles }) => state === 'active' && canManage(roles),
-        );
-        if (!present() || !list || !manages) return;
-        // An outdated one is as good as old: it was to be read again, and that may have failed.
-        if (now - Math.max(list.nth > outdated ? list.askedAt : 0, askedAt) <= FRESH_MS) return;
-        askedAt = now;
-        void readList(queryClient, userId);
+        if (list && now - list.askedAt > FRESH_MS) ask();
     }
 
     // A notice reached this tab: what it shows, and what the next click into it goes by, is read again.
     // That is no opening, so nothing is said for it.
-    const told = (event: Event) => {
-        outdated = askedSoFar();
+    const told = (event: Event) =>
         readTakeoverAgain(queryClient, userId, (event as CustomEvent<string>).detail);
-    };
 
     document.addEventListener('visibilitychange', shown);
     window.addEventListener('focus', focused);

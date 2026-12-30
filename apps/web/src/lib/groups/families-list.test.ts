@@ -41,8 +41,8 @@ test('an answer from before a lock or a change of account goes to whoever asked,
         const slow = Promise.withResolvers<GroupSummary[]>();
         const mine = listed(ME, () => slow.promise);
         authClient.store.setState({ unlockedUserId: next });
-        // The same account unlocks again before it comes: it is still from before.
-        if (!next) authClient.store.setState({ unlockedUserId: ME });
+        // The same account is back before it comes: it is still from before.
+        authClient.store.setState({ unlockedUserId: ME });
         slow.resolve(list('mine'));
         expect(await mine).toEqual(list('mine'));
         expect(names()).toBeUndefined();
@@ -57,4 +57,13 @@ test('one read while HushOS was locked is known once it is unlocked', async () =
     slow.resolve(list('mine'));
     await mine;
     expect(names()).toEqual(['mine']);
+});
+
+test('one asked for the account before, once another is unlocked, is not kept and displaces nothing', async () => {
+    authClient.store.setState({ unlockedUserId: SAM });
+    await listed(SAM, async () => list('theirs'));
+    // Work that goes on after a wait (families.ts syncFamilies), with the next account's session by now.
+    await listed(ME, async () => list('theirs'));
+    expect(names()).toBeUndefined();
+    expect(names(SAM)).toEqual(['theirs']);
 });

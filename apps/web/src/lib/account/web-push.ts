@@ -412,6 +412,8 @@ const readNotice = async (id: string) =>
  */
 async function takeoverNotice(userId: string, notification: TakeoverNotice) {
     const { groupId } = notification.data;
+    // Another account by now: it is no news for that one.
+    if (unlockedNow() !== userId) return null;
     window.dispatchEvent(new CustomEvent(TAKEOVER_NEWS, { detail: groupId }));
     const { group, members, takeover } = await groupsApi.group(groupId);
     const family = shownName(group.name);
@@ -427,9 +429,10 @@ async function takeoverNotice(userId: string, notification: TakeoverNotice) {
         case 'stand-in-named':
             return says(`You’re the stand-in for ${family}.`);
         case 'takeover-ready':
-            // Due by the time this was recorded, both by the server's clock. One asked for again since isn't.
+            // Due as this was recorded: one asked for again since is due 30 days later. A day either way is no
+            // matter, as the two times come from two of the server's clocks.
             return takeover?.userId === userId &&
-                Date.parse(takeover.readyAt) <= Date.parse(notification.createdAt)
+                Date.parse(takeover.readyAt) - Date.parse(notification.createdAt) < 24 * 3_600_000
                 ? says(`You can take over ${family} now.`)
                 : null;
     }

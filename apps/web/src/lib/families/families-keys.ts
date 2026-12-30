@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import { familyChecked } from '@/lib/families/family-index-state';
-import { forgetList } from '@/lib/groups/families-list';
+import { listsOf } from '@/lib/groups/families-list';
 import { closesFamily, type FailedSync } from '@/lib/groups/refused';
 import type { SyncResult } from '@/lib/groups/sync';
 
@@ -117,10 +117,10 @@ export function forgetWords() {
     words.clear();
     for (const watcher of watchers) watcher();
 }
+listsOf(authClient.store.getState().unlockedUserId);
 authClient.store.subscribe((state, previous) => {
     if (state.unlockedUserId === previous.unlockedUserId) return;
     session++;
     forgetWords();
-    // An unlock ends nothing: a list read while it was locked is this account's too.
-    if (previous.unlockedUserId) forgetList();
+    listsOf(state.unlockedUserId);
 });
