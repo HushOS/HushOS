@@ -303,7 +303,7 @@ Anyone who can write in a shared folder can leave a row in it that no phone open
     - Unpaid, incomplete or paused reads Free with the lapsed plan's words (`LapsedPlan`), said and never linked. Anything ended reads Free.
 - "Not enough room" reads `StorageAllowance.free` (`availableBytes`), never quota less used.
 - What is used is `StorageAllowance.used`, and this account's own part of it `own`: files and the Trash alone where the server says that earlier versions make room (`versionsMakeRoom`). Never `usedBytes` by itself. The storage page's rows are `StorageBreakdown.parts`, held with the question's words to `e2e/fixtures/versions/cases.json` (`VersionCasesTests`), as the web's and Android's are.
-- Remove earlier versions deletes what its question was asked about: the figures it opened with go along, and every batch sends their `removableUpTo` (`EarlierVersions.remove`).
+- Remove earlier versions deletes what its question was asked about: the press makes an `EarlierVersions.Asked` of the figures on the screen (their words and `removableUpTo`), and nothing else can make one. It goes as it is to every batch. The store finishes it and says how it went, whatever becomes of the screen; only the session's end stops it.
 - Whatever deletes for good asks the screens once more as the request leaves (`SendPermit`; `Vault.deletingForGood` for versions and single items). `allowed` has no default, so each caller says what leave it has. Only `removeFile`, which takes back a copy just made, runs to its end without.
 - An upload refused for room in someone else's shared folder says the file tools' words for it (`SaveRuns.sharedFull`) and offers Retry, never Make room: that is about this person's own storage.
 

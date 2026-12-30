@@ -34,6 +34,15 @@ extension StorageBreakdown {
     }
 }
 
+extension StorageBreakdown {
+    /* A Remove pressed beside these figures; nil where they have nothing to remove. `shown`: the figure on its row. */
+    public func asked(shown: Int64) -> EarlierVersions.Asked? {
+        guard removable.any else { return nil }
+        let upTo: String? = if case .time(let time) = removableUpTo { time } else { nil }
+        return EarlierVersions.Asked(words: EarlierVersions.asks(removable, shown: shown), upTo: upTo)
+    }
+}
+
 public struct StorageParts: Sendable, Equatable {
     public let files: Int64
     public let versions: Int64
@@ -42,21 +51,33 @@ public struct StorageParts: Sendable, Equatable {
 
 public enum EarlierVersions {
     public static let asks = "Remove earlier versions?"
-    public static let removed = "Earlier versions removed"
+    public static func removed(_ count: Int) -> String { count == 1 ? "Earlier version removed" : "Earlier versions removed" }
     public static let notRemoved = "Couldn’t remove the earlier versions."
+
+    /*
+     * What was on the screen when Remove was pressed: its question's words, and how far its requests go. Only figures make one
+     * (`StorageBreakdown.asked`), and it goes from the press to the request as it is, so a refresh meanwhile changes neither.
+     */
+    public struct Asked: Sendable, Equatable {
+        public let words: String
+        let upTo: String?
+
+        fileprivate init(words: String, upTo: String?) { (self.words, self.upTo) = (words, upTo) }
+    }
 
     /*
      * The question's words. A server that can't tell all of it has only the least it is. `shown` is the figure beside it, which leaves
      * out those of files in the Trash where the server counts them with the Trash.
      */
-    public static func asks(_ removable: StorageBreakdown.Removable, shown: Int64) -> String {
+    static func asks(_ removable: StorageBreakdown.Removable, shown: Int64) -> String {
         let what = removable.bytes == 0 ? "every earlier version" : "\(removable.all ? "" : "at least ")\(formatSpace(removable.bytes))"
         let binned = !removable.all || removable.bytes > shown
         return "This deletes \(what)\(binned ? ", including from files in the Trash," : "") and can’t be undone."
     }
 
     public enum Removed: Sendable {
-        case all
+        /* `count`: as many as were answered for. */
+        case all(count: Int)
         /* Some are still there. `bytes`: how much, once part of it went; nil where that isn't known. `why`: nil where the server just took no more. */
         case left(bytes: Int64?, why: (any Error)?)
         /* The session it began in is over: nothing more was sent, and nobody is told. */
@@ -64,22 +85,19 @@ public enum EarlierVersions {
     }
 
     /*
-     * Every earlier version there was as `shown` was read, a batch at a time until none is left or none moves. Each batch goes only up
+     * Every earlier version there was as `asked` was read, a batch at a time until none is left or none moves. Each batch goes only up
      * to then, so what somebody saves over after the question stays. `batch` is nil once the session ended. After a failure the
      * figures say what is left: the last batch may have landed and lost its answer. It isn't sent again.
      */
-    @MainActor public static func remove(_ shown: StorageBreakdown, stands: () -> Bool, batch: (_ upTo: String?) async throws -> EmptyTrashResult?,
+    @MainActor public static func remove(_ asked: Asked, stands: () -> Bool, batch: (_ upTo: String?) async throws -> EmptyTrashResult?,
                                          figures: () async throws -> StorageBreakdown?) async -> Removed {
-        guard shown.removable.any else { return .all }
-        var upTo: String?
-        if case .time(let time) = shown.removableUpTo { upTo = time }
         var gone = 0
         var why: (any Error)?
         do {
             while true {
-                guard stands(), let step = try await batch(upTo) else { return .over }
+                guard stands(), let step = try await batch(asked.upTo) else { return .over }
                 gone += step.purged
-                if step.left == 0 { return stands() ? .all : .over }
+                if step.left == 0 { return stands() ? .all(count: gone) : .over }
                 if step.purged == 0 { break }
             }
         } catch {
@@ -88,7 +106,7 @@ public enum EarlierVersions {
         guard stands() else { return .over }
         let left = (try? await figures())?.removable
         guard stands() else { return .over }
-        if left?.any == false { return .all }
+        if left?.any == false { return .all(count: gone) }
         return .left(bytes: gone > 0 ? left.flatMap { $0.bytes > 0 ? $0.bytes : nil } : nil, why: why)
     }
 }

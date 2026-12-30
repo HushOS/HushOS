@@ -23,9 +23,13 @@ public struct HistoryTop: Sendable, Equatable {
 }
 
 extension HistoryPage {
-    /* Of the first page. Nil where this account isn't told of every version: what isn't listed says nothing then. */
-    var top: HistoryTop? {
-        guard whole, let versionChanges else { return nil }
+    /*
+     * Of the first page. Nil where this account isn't told of every version: what isn't listed says nothing then. Whoever is told of all
+     * is told how often the file changed too, but by a server from before, which can't be held to it.
+     */
+    func top() throws -> HistoryTop? {
+        guard whole else { return nil }
+        guard let versionChanges else { throw HeldDeleteUnsupported() }
         return HistoryTop(currentVersionId: earlier?.currentVersionId ?? versions.first(where: \.current)?.id, versionChanges: versionChanges,
                           alone: versions.count == 1 && nextCursor == nil, earlier: earlier?.versions)
     }
@@ -110,7 +114,7 @@ extension DriveAPI {
     func historyTop(of nodeId: String, workspaceId: String) async throws -> HistoryTop? {
         let query = [URLQueryItem(name: "workspaceId", value: workspaceId), URLQueryItem(name: "lists", value: "once")]
         do {
-            return try await performPublic(try requestPublic("/nodes/\(nodeId)/history", query: query), as: HistoryPage.self, certain: true).top
+            return try await performPublic(try requestPublic("/nodes/\(nodeId)/history", query: query), as: HistoryPage.self, certain: true).top()
         } catch DriveAPIError.server(501, _) {
             // From before a file's history was asked for so: it has no delete of all of it either.
             throw HeldDeleteUnsupported()

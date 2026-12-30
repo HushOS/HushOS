@@ -65,13 +65,14 @@ import Testing
     @Test func theFirstPageSaysWhatStandsAtTheTop() throws {
         func page(_ more: String) throws -> HistoryTop? {
             let version = #"{"id":"v3","objectId":"o","contentKeyEnvelope":"","status":"ready","contentSuite":3,"contentNonce":"","current":true,"createdAt":""}"#
-            return try JSONDecoder().decode(HistoryPage.self, from: Data(#"{"versions":[\#(version)],"pastKeys":[],\#(more)}"#.utf8)).top
+            return try JSONDecoder().decode(HistoryPage.self, from: Data(#"{"versions":[\#(version)],"pastKeys":[],\#(more)}"#.utf8)).top()
         }
         #expect(try page(#""nextCursor":null,"whole":true,"versionChanges":7"#) == HistoryTop(currentVersionId: "v3", versionChanges: 7, alone: true))
         #expect(try page(#""nextCursor":"n","whole":true,"versionChanges":7,"earlier":{"versions":60,"mayDelete":true,"currentVersionId":"v3"}"#)
             == HistoryTop(currentVersionId: "v3", versionChanges: 7, alone: false, earlier: 60))
         #expect(try page(#""nextCursor":null,"whole":false,"versionChanges":7"#) == nil)
-        #expect(try page(#""nextCursor":null,"whole":true,"versionChanges":null"#) == nil)
-        #expect(try page(#""nextCursor":null,"whole":true"#) == nil)
+        // A server from before it counted a file's changes. Fails if whoever may delete them all is told that they may not.
+        #expect(throws: HeldDeleteUnsupported.self) { try page(#""nextCursor":null,"whole":true,"versionChanges":null"#) }
+        #expect(throws: HeldDeleteUnsupported.self) { try page(#""nextCursor":null,"whole":true"#) }
     }
 }

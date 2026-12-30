@@ -3852,18 +3852,23 @@ final class DriveStore {
         return !left
     }
 
-    /* Every earlier version in this drive as `shown` counted them (`EarlierVersions.remove`). Whether none is left; what is, and why, is said. */
+    /*
+     * Every earlier version in this drive that `asked` was about (`EarlierVersions.remove`), whatever becomes of the screen it was
+     * asked on: only the session's end stops it. Whether none is left, and how it went is said: `also` after it went well.
+     */
     @discardableResult
-    func discardEarlierVersions(_ shown: StorageBreakdown) async -> Bool {
+    func discardEarlierVersions(_ asked: EarlierVersions.Asked, also: String = "") async -> Bool {
         guard let session = beginSession() else { return false }
         busy = true
         defer { busy = false }
         let allowed: @Sendable () async -> Bool = { [weak self] in await self?.current(session) ?? false }
-        let removed = await EarlierVersions.remove(shown, stands: { current(session) }, batch: { upTo in
+        let removed = await EarlierVersions.remove(asked, stands: { current(session) }, batch: { upTo in
             try await inSession(session) { try await $0.discardEarlierVersions(upTo: upTo, allowed: allowed) }
         }, figures: { try await inSession(session) { try await $0.storageBreakdown() } })
         switch removed {
-        case .all: return true
+        case .all(let count):
+            notify(EarlierVersions.removed(count) + also)
+            return true
         case .over: return false
         case .left(let bytes?, _): notify("\(EarlierVersions.notRemoved) \(formatSpace(bytes)) left. Try again.")
         case .left(nil, let why?): report(why)

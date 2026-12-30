@@ -29,7 +29,9 @@ import Testing
             #expect((row["upTo"] as? String).map(StorageBreakdown.UpTo.time) == { if case .time = figures.removableUpTo { figures.removableUpTo } else { nil } }(), "\(name)")
             if let says = row["says"] as? String {
                 let words = says.replacingOccurrences(of: "{size}", with: number("size").map(formatSpace) ?? "")
-                #expect(EarlierVersions.asks(figures.removable, shown: parts.versions) == words, "\(name)")
+                #expect(figures.asked(shown: parts.versions)?.words == words, "\(name)")
+            } else {
+                #expect(figures.asked(shown: parts.versions) == nil, "\(name)")
             }
         }
     }

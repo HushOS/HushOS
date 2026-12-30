@@ -31,7 +31,7 @@ import Testing
             try EarlierVersionsTests.figures(#","removableBytes":"\#(replaced.count * 1000)","removableUpTo":\#(replaced.max().map { "\"\($0)\"" } ?? "null")"#)
         }
         func remove(_ shown: StorageBreakdown? = nil) async throws -> EarlierVersions.Removed {
-            await EarlierVersions.remove(try shown ?? now(), stands: { signedIn }, batch: batch, figures: now)
+            await EarlierVersions.remove(try #require((try shown ?? now()).asked(shown: 0)), stands: { signedIn }, batch: batch, figures: now)
         }
     }
 
@@ -39,9 +39,29 @@ import Testing
     @Test func whatIsReplacedAfterTheQuestionStays() async throws {
         let shelf = Shelf([1, 2, 3, 4, 5])
         shelf.after = { shelf, _ in shelf.replaced.append(9) }
-        guard case .all = try await shelf.remove() else { Issue.record("not all"); return }
+        guard case .all(count: 5) = try await shelf.remove() else { Issue.record("not all"); return }
         #expect(shelf.asked == ["5", "5", "5"])
         #expect(shelf.replaced == [9, 9, 9])
+    }
+
+    /* The figures are read again while the question is up. Fails if what was pressed takes on the later ones. */
+    @Test func whatWasPressedIsWhatIsAskedFor() async throws {
+        let shelf = Shelf([1, 2])
+        let asked = try #require(try shelf.now().asked(shown: 2000))
+        shelf.replaced += [3]
+        #expect(try shelf.now().asked(shown: 3000) != asked)
+        _ = await EarlierVersions.remove(asked, stands: { true }, batch: shelf.batch, figures: shelf.now)
+        #expect(shelf.asked == ["2"] && shelf.replaced == [3])
+    }
+
+    /* Only files in the Trash have any. Fails if there is nothing to press then, or the question leaves out where they are. */
+    @Test func thoseOfFilesInTheTrashAloneCanGo() throws {
+        let only = try JSONDecoder().decode(StorageBreakdown.self, from: Data(#"""
+        {"trashBytes":"900","trashItems":1,"supersededBytes":"0","supersededVersions":0,"removableBytes":"600","removableUpTo":"2026-12-30T20:00:00.000Z"}
+        """#.utf8))
+        let shown = only.parts(of: 5000, makeRoom: false).versions
+        #expect(shown == 0)
+        #expect(only.asked(shown: shown)?.words == "This deletes \(formatSpace(600)), including from files in the Trash, and can’t be undone.")
     }
 
     /* Signed out after the first batch. Fails if another is sent, or anything is said. */
@@ -69,7 +89,7 @@ import Testing
     @Test func noneTakenIsNotAllRemoved() async throws {
         let shelf = Shelf([1])
         let shown = try shelf.now()
-        let removed = await EarlierVersions.remove(shown, stands: { true }, batch: { _ in EmptyTrashResult(purged: 0, remaining: 1) }, figures: shelf.now)
+        let removed = await EarlierVersions.remove(try #require(shown.asked(shown: 0)), stands: { true }, batch: { _ in EmptyTrashResult(purged: 0, remaining: 1) }, figures: shelf.now)
         guard case .left(nil, nil) = removed else { Issue.record("\(removed)"); return }
     }
 

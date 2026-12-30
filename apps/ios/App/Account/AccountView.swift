@@ -348,8 +348,8 @@ extension PlanDisplay {
 /* What fills the space, not just a bar: earlier versions and Trash are rows of their own, each with its way to clear it. */
 struct PlansView: View {
     @Environment(DriveStore.self) private var store
-    /* The figures the question is asked with: what goes is held to them. */
-    @State private var removing: StorageBreakdown?
+    /* What the question is about, as it was pressed: what goes is held to that. */
+    @State private var removing: EarlierVersions.Asked?
     @State private var working = false
 
     private var allowance: StorageAllowance? { store.accountAllowance }
@@ -385,8 +385,8 @@ struct PlansView: View {
                 if working {
                     HStack { part(versionsColour, SettingsRow(title: "Earlier versions")); ProgressView() }
                         .accessibilityElement(children: .combine).accessibilityValue("Removing").alpineRow()
-                } else if let figures = store.accountBreakdown, figures.removable.any {
-                    Button { removing = figures } label: { part(versionsColour, SettingsRow(title: "Earlier versions", value: formatSpace(versions), end: .opens)) }
+                } else if let asked = store.accountBreakdown?.asked(shown: versions) {
+                    Button { removing = asked } label: { part(versionsColour, SettingsRow(title: "Earlier versions", value: formatSpace(versions), end: .opens)) }
                         .accessibilityHint("Remove earlier versions").alpineRow()
                 } else {
                     part(versionsColour, SettingsRow(title: "Earlier versions", value: "None")).alpineRow()
@@ -406,11 +406,11 @@ struct PlansView: View {
         .alpineGrouped()
         .navigationTitle("Plan and storage")
         .screenChrome(title: "Plan and storage")
-        .alert(EarlierVersions.asks, isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { figures in
+        .alert(EarlierVersions.asks, isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { asked in
             Button("Cancel", role: .cancel) {}
-            Button("Remove", role: .destructive) { removeVersions(figures) }
-        } message: { figures in
-            Text(EarlierVersions.asks(figures.removable, shown: listed(figures).versions))
+            Button("Remove", role: .destructive) { removeVersions(asked) }
+        } message: { asked in
+            Text(asked.words)
         }
         .refreshable { await store.loadAccount() }
         // Read again on the way back from Trash too, which may have been emptied.
@@ -428,10 +428,11 @@ struct PlansView: View {
         }
     }
 
-    private func removeVersions(_ figures: StorageBreakdown) {
+    /* The store's to finish and to tell of: it goes on when this screen goes. */
+    private func removeVersions(_ asked: EarlierVersions.Asked) {
         working = true
-        Task {
-            if await store.discardEarlierVersions(figures) { store.notify(EarlierVersions.removed) }
+        Task { [store] in
+            await store.discardEarlierVersions(asked)
             await store.loadAccount()
             working = false
         }
@@ -461,6 +462,13 @@ struct StorageFullSheet: View {
     private var trash: Int64 { breakdown?.parts(of: allowance?.own ?? 0, makeRoom: makeRoom).trash ?? 0 }
     /* Only once it is known whether they take any. */
     private var removable: StorageBreakdown.Removable? { allowance == nil || makeRoom ? nil : breakdown?.removable }
+    private var versions: Int64 { breakdown?.parts(of: allowance?.own ?? 0, makeRoom: makeRoom).versions ?? 0 }
+
+    /* What was pressed, with what it said then. */
+    private enum Way {
+        case trash
+        case versions(EarlierVersions.Asked)
+    }
 
     var body: some View {
         NavigationStack {
@@ -470,12 +478,12 @@ struct StorageFullSheet: View {
                 }
                 Section {
                     if trash > 0 {
-                        Button { free("trash") } label: { option("trash", "Empty trash", busy == "trash" ? "Emptying…" : "Frees \(formatSpace(trash))") }
+                        Button { free(.trash) } label: { option("trash", "Empty trash", busy == "trash" ? "Emptying…" : "Frees \(formatSpace(trash))") }
                             .disabled(busy != nil || loss == nil || loss == .failed).alpineRow()
                         if let loss, loss != .known(0) { WaitingLossLine(loss: loss, through: "links to what’s in the Trash") { tries += 1 }.alpineRow() }
                     }
-                    if let removable, removable.any {
-                        Button { free("versions") } label: { option("clock.arrow.circlepath", "Remove earlier versions", busy == "versions" ? "Removing…" : removable.bytes > 0 ? "Frees \(removable.all ? "" : "at least ")\(formatSpace(removable.bytes))" : "") }
+                    if let removable, let asked = breakdown?.asked(shown: versions) {
+                        Button { free(.versions(asked)) } label: { option("clock.arrow.circlepath", "Remove earlier versions", busy == "versions" ? "Removing…" : removable.bytes > 0 ? "Frees \(removable.all ? "" : "at least ")\(formatSpace(removable.bytes))" : "") }
                             .disabled(busy != nil).alpineRow()
                     }
                 } footer: {
@@ -524,12 +532,18 @@ struct StorageFullSheet: View {
         .contentShape(Rectangle())
     }
 
-    /* Frees the space, then sends what didn't fit again. */
-    private func free(_ what: String) {
-        busy = what
-        Task {
+    /* Frees the space, then sends what didn't fit again, with this sheet still there or not. */
+    private func free(_ way: Way) {
+        if case .trash = way { busy = "trash" } else { busy = "versions" }
+        let waiting = self.waiting
+        let names = waiting.count == 1 ? "“\(waiting[0].name)”" : "\(waiting.count) files"
+        let again = waiting.isEmpty ? "" : " · uploading \(names) again"
+        Task { [store] in
             // Not all of it went: that was said, and the sheet stays to try again.
-            let ok = if what == "trash" { await store.emptyTrash() } else if let breakdown { await store.discardEarlierVersions(breakdown) } else { false }
+            let ok = switch way {
+            case .trash: await store.emptyTrash()
+            case .versions(let asked): await store.discardEarlierVersions(asked, also: again)
+            }
             busy = nil
             guard ok else {
                 breakdown = (try? await store.vault.storageBreakdown()) ?? breakdown
@@ -538,8 +552,7 @@ struct StorageFullSheet: View {
             for row in waiting {
                 if let id = row.queuedId { BackgroundTransfers.shared.retry(id) } else if let id = row.foregroundId { store.retry(id) }
             }
-            let names = waiting.count == 1 ? "“\(waiting[0].name)”" : "\(waiting.count) files"
-            store.notify((what == "trash" ? "Trash emptied" : EarlierVersions.removed) + (waiting.isEmpty ? "" : " · uploading \(names) again"))
+            if case .trash = way { store.notify("Trash emptied" + again) }
             dismiss()
         }
     }
