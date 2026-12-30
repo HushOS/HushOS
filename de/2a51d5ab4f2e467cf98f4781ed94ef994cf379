@@ -1,0 +1,49 @@
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_caea9cff1403ed 2777,2779-2780
+docs/version-history-design.md
+  s_4677cab5ae2f49::t_18daa8440b0093 167
+packages/db/drizzle/20261229233401_versions_notices/migration.sql
+  s_4677cab5ae2f49::t_6cb947ac4e557b 1-6,8,10-28,45
+packages/db/drizzle/20261229233401_versions_notices/snapshot.json
+  s_4677cab5ae2f49::t_2b22bcdf33b774 5,32-41,268-283
+packages/db/src/billing.ts
+  s_e07ec5a012edaa::t_270346ba44f325 1858-1860,1866-1871
+packages/db/src/earlier-versions.ts
+  s_4677cab5ae2f49::t_0168cc15b9f8c1 417-421,425-426
+packages/db/src/keep-versions.random.test.ts
+  s_4677cab5ae2f49::t_2bf76284fcaaaa 25,49,633-654,804
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_a1a4205427c20e 14
+packages/db/src/schema/groups.ts
+  s_4677cab5ae2f49::t_c712ffd531fd45 582-585,595
+packages/db/src/version-notices.test.ts
+  s_4677cab5ae2f49::t_9b003a5b75ec9c 677-682,734-773
+packages/db/src/version-space.test.ts
+  s_4677cab5ae2f49::t_dbd9b0edda6c9d 490
+packages/db/test/keep-versions.ts
+  s_4677cab5ae2f49::t_974777d9724cad 210-248
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "de2a51d5ab4f2e467cf98f4781ed94ef994cf379",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_e07ec5a012edaa": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2d139e05-2285-4203-ac08-22eb88e207b3",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
