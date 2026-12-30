@@ -1,0 +1,63 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_2c4d889094dfc3 1192,1219,1242
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Replaced.kt
+  s_4677cab5ae2f49::t_01667f1d7736d5 212,267-268
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Versions.kt
+  s_4677cab5ae2f49::t_f8e7583fc6e2b4 80
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/ReplacedFamilyTest.kt
+  s_4677cab5ae2f49::t_6660a20a4555ef 166-178
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_2e75f72f6bdbd5 1643,1685,1746
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Replaced.swift
+  s_4677cab5ae2f49::t_cace3844dd3ed9 212,284-285
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Versions.swift
+  s_4677cab5ae2f49::t_9ea22fbd922055 290
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/ReplacedFamilyTests.swift
+  s_4677cab5ae2f49::t_4dc04210bce84a 250-263
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_b7ea58e54fb649 483-485
+crates/hushos-core/docs/families.md
+  s_4677cab5ae2f49::t_46ec5c45855469 473-475
+crates/hushos-core/fixtures/version-two-family-cases.json
+  s_4677cab5ae2f49::t_c0b8a02f7408c5 1867
+crates/hushos-core/src/drive/past.rs
+  s_4677cab5ae2f49::t_8523c2e2c0ea07 20-21,23,31,647,654-655,661-662,688,705-706,710-711,716-724,730
+crates/hushos-core/src/drive/record_verdicts.rs
+  s_4677cab5ae2f49::t_39186fc30c3442 13,64,68-73,125,128-130,141,187-196,200-202,204-211,214-217,219-232,234-239
+crates/hushos-core/src/drive/ring.rs
+  s_4677cab5ae2f49::t_d3a52b5bbe70d0 731,739-741,745-746,855-856,897,906-925
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_eba402cd435a13 59,2443,2449-2486,2699-2729,3799-3800,5032-5045,5910-5934,5954-5956
+crates/hushos-core/src/groups/area_ledger/tests/replaced.rs
+  s_4677cab5ae2f49::t_c9dc956faf68e2 316
+crates/hushos-core/src/groups/group_verdicts.rs
+  s_4677cab5ae2f49::t_28337cb89e34b8 106-117,193,447,473,487-488
+crates/hushos-core/src/groups/kept_records.rs
+  s_4677cab5ae2f49::t_c002925cbf1693 22,45,123,131-132,156,229-234
+crates/hushos-core/src/groups/replaced_look.rs
+  s_4677cab5ae2f49::t_0c87672e8d8fe4 296-297
+crates/hushos-core/src/groups/version_two_family_cases_tests.rs
+  s_4677cab5ae2f49::t_e35ed6909447bc 228-230,290
+crates/hushos-core/tests/version_two_cases.rs
+  s_4677cab5ae2f49::t_4d70fd6ef52daa 8,171-172,183-188,195,204,211-212,214-215
+packages/crypto/scripts/version-two-family-cases.ts
+  s_4677cab5ae2f49::t_8ba03308956d77 196-197,207,463
+packages/crypto/src/groups/version-two-family-cases.test.ts
+  s_4677cab5ae2f49::t_10ea277d886493 89,205-208
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1ec6800490b78521e7d308d0b8e96fefb96e0540",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
