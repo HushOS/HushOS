@@ -20,7 +20,6 @@ import {
 } from 'drizzle-orm';
 import { unionAll } from 'drizzle-orm/pg-core';
 import { db } from './client';
-import { keyedHash } from './hash-key';
 import {
     accountEnrollments,
     accountIntents,
@@ -628,9 +627,16 @@ async function lastBy(executor: Executor, id: string, what: AffiliateChangeKind)
     return last?.role ?? null;
 }
 
-/* Slugs and codes are one kind of handle, in one spelling. */
+/*
+ * Slugs and codes are one kind of handle, in one spelling. Kept for good, so by no key: every process
+ * and every restart has to find it again, and a server without OPAQUE_SERVER_SETUP has no key that
+ * stays. Whoever reads the table can tell of a code they guess that somebody used it once, and of
+ * nobody whose account was deleted that it was theirs.
+ */
 const handleHash = (handle: string) =>
-    keyedHash(`affiliate-handle:${normalizeAffiliateCode(handle)}`);
+    createHash('sha256')
+        .update(`affiliate-handle:${normalizeAffiliateCode(handle)}`)
+        .digest();
 
 /* Written with the change that gives them up, while every handle is held or its row is locked. */
 async function giveUpHandles(tx: Tx, affiliateId: string | null, handles: string[]) {
@@ -1060,8 +1066,14 @@ export async function endAffiliatesOf(tx: Tx, userId: string) {
                 updatedAt: new Date(),
             })
             .where(eq(affiliates.id, id));
-        // Nobody's any more, and nobody else's either: with no account left to have them back.
-        await giveUpHandles(tx, null, [row.code, row.slug]);
+        // Nobody's any more, and nobody else's either: with no account left to have them back. Also
+        // the codes before it, which are in the record of changes alone where a server from before
+        // they were kept changed them, and go from there below.
+        const { rows: codes } = await tx.execute<{ code: string }>(sql`
+            select distinct of.value ->> 'code' as code
+            from ${affiliateChanges} c, lateral (values (c.before), (c.after)) as of(value)
+            where c.affiliate_id = ${id} and of.value ? 'code'`);
+        await giveUpHandles(tx, null, [row.code, row.slug, ...codes.map((one) => one.code)]);
         await tx.update(referrals).set({ code }).where(eq(referrals.affiliateId, id));
         for (const side of ['before', 'after'] as const)
             await tx
@@ -1274,6 +1286,8 @@ export async function deleteAffiliate(id: string, executor: Executor = db, by: C
         const change = await changeNow(tx, by);
         await handUp(tx, row, change);
         await tx.delete(referrals).where(eq(referrals.affiliateId, id));
+        // Links with them may be out there, though nothing ever came of one.
+        await giveUpHandles(tx, id, [row.code, row.slug]);
         await tx.delete(affiliates).where(eq(affiliates.id, id));
         await record(
             tx,

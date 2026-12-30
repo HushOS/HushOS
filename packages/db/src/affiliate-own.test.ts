@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { registered, signedIn } from '../test/accounts';
 import { behindRow, closeDatabase, createTestAccount, resetDatabase } from '../test/helpers';
-import { ownPlaces } from './affiliate-own';
+import { hasPlace, ownPlaces } from './affiliate-own';
 import { deleteAccount } from './auth';
 import { db } from './client';
 import * as growth from './growth';
@@ -167,16 +168,28 @@ describe('what they see', () => {
         ] as const)
             await growth.rememberCustomer({ affiliateId: ben.id, userId, orderId });
         await growth.attributeSignup({ userId: await customer(31), code: 'ada' });
+        // Signed up through one of them and used the other's code: one person all the same.
+        const between = await customer(20);
+        await growth.attributeSignup({ userId: between, code: 'ada' });
+        await growth.rememberCustomer({ affiliateId: ben.id, userId: between, orderId: 'o4' });
         const place = await placeOf(ada.userId);
         const brought = ({ week, month, all }: typeof place.own) => [
             week.brought,
             month.brought,
             all.brought,
         ];
-        expect(brought(place.people[0]!.figures)).toEqual([1, 2, 2]);
-        expect(brought(place.own)).toEqual([0, 0, 1]);
-        expect(brought(place.total)).toEqual([1, 2, 3]);
+        expect(brought(place.people[0]!.figures)).toEqual([1, 3, 3]);
+        expect(brought(place.own)).toEqual([0, 1, 2]);
+        expect(brought(place.total)).toEqual([1, 3, 4]);
     });
+});
+
+test('somebody enrolled by email before they had an account has a page once they do', async () => {
+    const { userId, email } = await createTestAccount();
+    expect(await hasPlace(userId)).toBe(false);
+    await person('ada', 3000, null, { userId: null, pendingEmail: email });
+    expect(await hasPlace(userId)).toBe(true);
+    expect(await hasPlace((await createTestAccount()).userId)).toBe(false);
 });
 
 describe('what the one above may change', () => {
@@ -298,4 +311,31 @@ test('a code or address given up is known as somebody else’s, but not to whoev
     const kept = await db.$client.query('select * from affiliate_former_handles');
     expect(JSON.stringify(kept.rows)).not.toMatch(/gone/i);
     expect(await db.$count(affiliates, eq(affiliates.id, gone.id))).toBe(1);
+});
+
+test('nothing given up is forgotten: by a restart, with an affiliate nothing came of, or with an account', async () => {
+    const was = (handle: string) => growth.wasSomebodyElses(handle, null, db);
+    // As a process started later finds it, which has no key of this one's.
+    await db.execute(
+        sql`insert into affiliate_former_handles (handle_hash) values (${createHash('sha256').update('affiliate-handle:BEFORE').digest()})`,
+    );
+    expect(await was('before')).toBe(true);
+
+    const unused = await person('unused', 1000, null, { slug: 'un-used' });
+    expect(await growth.deleteAffiliate(unused.id)).toBe(true);
+    expect([await was('unused'), await was('un-used')]).toEqual([true, true]);
+
+    // A code changed by a server from before they were kept is in the record of changes alone.
+    const { user } = await registered();
+    const ada = await person('ada', 3000);
+    const gone = await person('first', 1000, ada.id, { userId: user.id, origin: 'invited' });
+    await growth.updateAffiliate(gone.id, { code: 'second', slug: 'second' });
+    await db.execute(sql`delete from affiliate_former_handles`);
+    const sessionTokenHash = await signedIn(user.id);
+    await deleteAccount({ userId: user.id, credentialVersion: 1, sessionTokenHash });
+    expect([await was('first'), await was('second')]).toEqual([true, true]);
+    const { rows } = await db.$client.query('select * from affiliate_changes');
+    expect(JSON.stringify(rows)).not.toMatch(/first|second/i);
+    // An operator may give any of them to somebody again.
+    expect((await person('second', 1000)).id).toEqual(expect.any(String));
 });

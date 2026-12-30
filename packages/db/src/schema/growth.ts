@@ -147,7 +147,7 @@ export const affiliatePastDiscounts = pgTable(
 );
 
 /*
- * A slug or code somebody has given up, as a keyed hash: links with it are still out there. Whoever
+ * A slug or code somebody has given up, as a hash: links with it are still out there. Whoever
  * had it may take it back and an operator may give it to anybody; an affiliate can't give it to
  * somebody else. Kept for good. Null: its account was deleted, or an affiliate nothing ever came of.
  */

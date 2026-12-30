@@ -1,7 +1,24 @@
-import { and, asc, count, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import {
+    and,
+    asc,
+    count,
+    countDistinct,
+    eq,
+    inArray,
+    isNotNull,
+    isNull,
+    or,
+    sql,
+} from 'drizzle-orm';
 import { alias, union } from 'drizzle-orm/pg-core';
 import { db } from './client';
-import { affiliatesStats, earningsAsOf, type Executor, live } from './growth';
+import {
+    affiliatesStats,
+    earningsAsOf,
+    type Executor,
+    linkPendingAffiliates,
+    live,
+} from './growth';
 import { affiliateCustomers, affiliateEarnings, affiliates, referrals, users } from './schema';
 
 /*
@@ -110,11 +127,11 @@ async function earnedBySeller(placeIds: string[], asOf: Date, tx: Executor) {
 }
 
 /*
- * How many people came through each of these: accounts that signed up through them, or whose owner
+ * Who came through these: accounts that signed up through them, or whose owner
  * used their code, each once, by when the account was made.
  */
-export async function broughtIn(ids: string[], asOf: Date, executor: Executor = db) {
-    const came = union(
+const cameThrough = (ids: string[], executor: Executor) =>
+    union(
         executor
             .select({ id: referrals.affiliateId, userId: referrals.referredUserId })
             .from(referrals)
@@ -124,6 +141,10 @@ export async function broughtIn(ids: string[], asOf: Date, executor: Executor = 
             .from(affiliateCustomers)
             .where(inArray(affiliateCustomers.affiliateId, ids)),
     ).as('came');
+
+/* How many came through each of these. */
+export async function broughtIn(ids: string[], asOf: Date, executor: Executor = db) {
+    const came = cameThrough(ids, executor);
     const made = within(users.createdAt, asOf);
     const rows = await executor
         .select({
@@ -136,6 +157,19 @@ export async function broughtIn(ids: string[], asOf: Date, executor: Executor = 
         .innerJoin(users, eq(users.id, came.userId))
         .groupBy(came.id);
     return new Map(rows.map((row) => [row.id!, row]));
+}
+
+/* And through all of them together: somebody who came through two is one person. */
+async function broughtTogether(ids: string[], asOf: Date, executor: Executor) {
+    const came = cameThrough(ids, executor);
+    const made = within(users.createdAt, asOf);
+    const people = (period: FigurePeriod) =>
+        sql<number>`(count(distinct ${came.userId}) filter (where ${made[period]}))::int`;
+    const [row] = await executor
+        .select({ week: people('week'), month: people('month'), all: countDistinct(came.userId) })
+        .from(came)
+        .innerJoin(users, eq(users.id, came.userId));
+    return row!;
 }
 
 const placeColumns = {
@@ -202,6 +236,11 @@ export async function ownPlaces(userId: string) {
             const statsOf = await affiliatesStats(placeIds, asOf, tx);
             const earned = await earnedBySeller(placeIds, asOf, tx);
             const brought = await broughtIn([...placeIds, ...everybody], asOf, tx);
+            const together = new Map<string, Record<FigurePeriod, number>>();
+            for (const id of placeIds) {
+                const all = [id, ...people.get(id)!.map((person) => person.id)];
+                together.set(id, await broughtTogether(all, asOf, tx));
+            }
             return {
                 asOf,
                 places: mine.map((place) => {
@@ -223,6 +262,11 @@ export async function ownPlaces(userId: string) {
                             id && known.has(id) ? [] : [figures],
                         ),
                     );
+                    const total = sum([own, elsewhere, ...mineBelow.map(({ figures }) => figures)]);
+                    // Can be less than the lines of the people have together: each has whoever came
+                    // through them, and here somebody who came through two of them counts once.
+                    for (const period of PERIODS)
+                        total[period].brought = together.get(place.id)![period];
                     const above = inTrees.find(({ id }) => id === place.parentId);
                     return {
                         ...place,
@@ -231,7 +275,7 @@ export async function ownPlaces(userId: string) {
                         own,
                         people: mineBelow,
                         elsewhere: isNothing(elsewhere) ? null : elsewhere,
-                        total: sum([own, elsewhere, ...mineBelow.map(({ figures }) => figures)]),
+                        total,
                     };
                 }),
             };
@@ -242,6 +286,8 @@ export async function ownPlaces(userId: string) {
 
 /* Whether an account is an affiliate, removed since or not: whether it has a page to go to. */
 export async function hasPlace(userId: string) {
+    // Enrolled under this account's email before it existed, and not linked to it yet.
+    await linkPendingAffiliates(userId);
     const rows = await db
         .select({ id: affiliates.id })
         .from(affiliates)

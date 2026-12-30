@@ -3169,7 +3169,7 @@ SQL
 
 #### Affiliates' own page release (`20261230084546_affiliate_own_page`)
 
-- Creates `affiliate_former_handles`: the slugs and codes affiliates have given up, as keyed hashes. It starts empty, and nothing is rewritten.
+- Creates `affiliate_former_handles`: the slugs and codes affiliates have given up, as hashes without a key: codes are public while they are in use, and no account is named. It starts empty, and nothing is rewritten.
 - It holds `affiliates` against writes, trying for up to 5 seconds, until drizzle's transaction commits: milliseconds.
 - With a split-role setup, the default privileges cover the new table.
 - A code changed through a container of the previous release isn't kept there, but it is in the record of changes, which is asked too.

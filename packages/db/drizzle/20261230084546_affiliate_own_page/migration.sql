@@ -1,4 +1,4 @@
--- Slugs and codes affiliates have given up, as keyed hashes: whoever is above somebody can't give one to anybody else.
+-- Slugs and codes affiliates have given up, as hashes: whoever is above somebody can't give one to anybody else.
 -- Codes given up before are found in "affiliate_changes".
 -- Hand-edited: this header and the lock, "affiliates" against writes for the foreign key to it. Nothing is rewritten.
 SET LOCAL lock_timeout = '5s';--> statement-breakpoint
