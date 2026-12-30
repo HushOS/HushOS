@@ -1,0 +1,21 @@
+packages/drive/src/server.upload-access.test.ts
+  s_24d2447763f85a::t_e32540c47bd7ca 359-364
+packages/drive/src/signed-uploads.store.test.ts
+  s_24d2447763f85a::t_5111355ab52c36 238-239
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "61157ef5212bb9f904ec6aaf74d28cca59896cab",
+  "prompts": {},
+  "sessions": {
+    "s_24d2447763f85a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c7ba-791a-71c1-b2e7-a4b5777a2bf2",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
