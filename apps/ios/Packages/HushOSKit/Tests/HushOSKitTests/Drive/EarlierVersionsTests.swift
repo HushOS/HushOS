@@ -11,12 +11,12 @@ import Testing
     }
 
     /* A drive's earlier versions by when each was replaced, taken two at a time. */
-    final class Shelf {
+    @MainActor final class Shelf {
         var replaced: [Int]
         var asked: [String?] = []
         var signedIn = true
         /* What happens as a batch has gone, by its number. */
-        var after: (Shelf, Int) throws -> Void = { _, _ in }
+        var after: @MainActor (Shelf, Int) throws -> Void = { _, _ in }
         init(_ replaced: [Int]) { self.replaced = replaced }
 
         func batch(_ upTo: String?) throws -> EmptyTrashResult? {
