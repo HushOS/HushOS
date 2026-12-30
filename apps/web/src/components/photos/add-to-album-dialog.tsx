@@ -31,7 +31,7 @@ import { seen, seersOf, type Seer } from '@/lib/drive/backup-here';
 import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import { MAKING_ROOM } from '@hushos/drive/making-room';
 import { driveError, folderQueryOptions, formatBytes } from '@/lib/drive/drive';
-import { endedWait, useRoomWait } from '@/lib/drive/room-wait';
+import { afterWait, useRoomWait } from '@/lib/drive/room-wait';
 import { filesFromInput } from '@/lib/drive/transfers/dropped-files';
 import { enqueueDropped } from '@/lib/drive/transfers/uploads';
 import {
@@ -453,17 +453,21 @@ function Confirm({
             });
         } catch (error) {
             if (!here()) return;
-            // Of those that were to go in this time, the photos that did, each with what stands behind it.
-            const went = (nodes ?? []).filter((photo) => {
-                const ids = whole([photo]).map(({ id }) => id);
-                const its = plan?.nodes.filter(({ id }) => ids.includes(id)) ?? [];
-                return its.length > 0 && its.every(({ id }) => gone.current.has(id));
-            }).length;
-            if (endedWait(error, { went, of: plan?.count ?? 0, done: 'added' })) {
+            const ended = afterWait(
+                error,
+                here,
+                () => ({
+                    went: plan!.photos.filter((ids) => ids.every((id) => gone.current.has(id)))
+                        .length,
+                    of: plan!.count,
+                }),
+                'added',
+            );
+            if (ended === '') {
                 setProgress(null);
             } else {
                 cue('error');
-                stopped(driveError(error));
+                stopped(ended ?? driveError(error));
             }
             // What went in already is no part of the next try, nor is what was said of a photo that changed.
             void queryClient.invalidateQueries({ queryKey: addingKey.slice(0, 3) });

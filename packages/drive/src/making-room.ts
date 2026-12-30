@@ -27,9 +27,9 @@ export type RoomWait = {
     /* Before it is sent again: throws where it may not go any more, since it may have waited for hours. */
     still?: () => Promise<void>;
 };
-/* It is over: cancelled by them, or with their session (`signedOut`), which nobody is told of. */
+/* It is over: cancelled by them, or with the client that asked (`closed`): their session's end, or its folder's here. */
 export class RoomWaitEnded extends Error {
-    constructor(readonly signedOut = false) {
+    constructor(readonly closed = false) {
         super('Cancelled.');
         this.name = 'RoomWaitEnded';
     }
@@ -39,18 +39,23 @@ export function notCancelled(room: RoomWait | undefined) {
     if (room?.signal.aborted) throw new RoomWaitEnded();
 }
 /*
- * What `send` answers, once there is room for it. Without anybody who waits, a refusal like any other. `session` ends
+ * What `send` answers, once there is room for it. Without anybody who waits, a refusal like any other. `client` ends
  * the wait as well, at once.
  */
 export async function onceRoom<T>(
     room: RoomWait | undefined,
-    session: AbortSignal,
+    client: AbortSignal,
     send: () => Promise<T>,
 ): Promise<T> {
     if (!room) return send();
+    const over = AbortSignal.any([room.signal, client]);
+    const ended = new Promise<void>((resolve) => {
+        if (over.aborted) resolve();
+        over.addEventListener('abort', () => resolve(), { once: true });
+    });
     let waiting = false;
     const goesOn = () => {
-        if (waiting && session.aborted) throw new RoomWaitEnded(true);
+        if (waiting && client.aborted) throw new RoomWaitEnded(true);
         notCancelled(room);
     };
     try {
@@ -62,29 +67,22 @@ export async function onceRoom<T>(
                 const pause = makingRoom(error);
                 if (pause === null) throw error;
                 if (!waiting) room.making((waiting = true));
-                await sleep(pause, AbortSignal.any([room.signal, session]));
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                const paused = new Promise<void>((resolve) => {
+                    timer = setTimeout(resolve, pause);
+                });
+                await Promise.race([ended, paused]);
+                clearTimeout(timer);
                 goesOn();
-                await room.still?.();
+                // It asks the server as well, which may be long in answering.
+                await Promise.race([ended, room.still?.()]);
             }
         }
     } catch (error) {
-        // What came of a request the session ended under is nobody's to read.
-        if (waiting && session.aborted) throw new RoomWaitEnded(true);
+        // What failed once the wait was over is nobody's to read.
+        if (waiting) goesOn();
         throw error;
     } finally {
         if (waiting) room.making(false);
     }
-}
-/* That long, or until `ended`. */
-function sleep(ms: number, ended: AbortSignal) {
-    if (ended.aborted) return;
-    return new Promise<void>((resolve) => {
-        const over = () => {
-            clearTimeout(timer);
-            ended.removeEventListener('abort', over);
-            resolve();
-        };
-        const timer = setTimeout(over, ms);
-        ended.addEventListener('abort', over);
-    });
 }

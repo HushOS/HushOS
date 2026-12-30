@@ -42,7 +42,9 @@ import {
 import { folderCapabilities } from '@/lib/drive/folder-capabilities';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { sharedRoles } from '@/lib/drive/shared-folder';
-import { copiesOf, endedWait, useRoomWait } from '@/lib/drive/room-wait';
+import { sessionNow } from '@/lib/account/device-session';
+import { toast } from '@/components/ui/toast';
+import { afterWait, copiesOf, useRoomWait } from '@/lib/drive/room-wait';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -249,6 +251,7 @@ function MovePicker({
         const open = seers.data ?? [];
         const record = backupRecord(userId);
         let copied = 0;
+        const here = sessionNow();
         try {
             if (pick) {
                 if (destination.workspaceId !== pick.workspaceId) return;
@@ -305,9 +308,13 @@ function MovePicker({
             cue('success');
             onOpenChange(false);
         } catch (error) {
-            if (endedWait(error, { went: copied, of: copiesOf(nodes) })) return onOpenChange(false);
+            const ended = afterWait(error, here, () => ({ went: copied, of: copiesOf(nodes) }));
+            if (ended === '') return onOpenChange(false);
             cue('error');
-            setError(driveError(error));
+            const message = ended ?? driveError(error);
+            setError(message);
+            if (mode === 'copy' && room.closed() && here())
+                toast.add({ type: 'error', title: 'Couldn’t copy', description: message });
             await invalidateFolders(queryClient, currentParent, destination.id);
         } finally {
             setPending(false);

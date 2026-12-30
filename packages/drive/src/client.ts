@@ -1305,8 +1305,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     let session = 0;
     /* The same for what a person began with several clients (act-wait.ts). */
     let sitting = {};
-    /* Ends with it: what a copy waits by (making-room.ts). */
-    let sessionOver = new AbortController();
+    /* Aborted as it closes: what a copy waits by (making-room.ts). */
+    let closed = new AbortController();
     /* Throws once the client was closed since: nothing more is sent for whoever asked then. */
     const whileOpen = () => {
         const startedIn = session;
@@ -5046,7 +5046,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             },
         );
         if (session !== startedIn) throw new Error('Unlock your account first.');
-        const { signal } = sessionOver;
+        const { signal } = closed;
         const copy: DriveApi['copy'] = (...it) => onceRoom(room, signal, () => api.copy(...it));
         const result = await copy(ws, node.id, {
             sourceVersionId: version.id,
@@ -8475,8 +8475,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         session++;
         sitting = {};
         gathered.clear();
-        sessionOver.abort();
-        sessionOver = new AbortController();
+        closed.abort();
+        closed = new AbortController();
         rekeyedHere.clear();
         openedNodes.clear();
         newestEpoch.clear();

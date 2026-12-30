@@ -29,6 +29,8 @@ import { copyStart, queueFileCopy, SAVE_COPY_MAX_BYTES } from '@/lib/drive/save-
 export type Adding = {
     /* What goes in: the photos, and what stands behind them (a Live Photo's video). */
     nodes: DriveNode[];
+    /* Each photo's own of them, by id. */
+    photos: string[][];
     /* How many photos those are. */
     count: number;
     /* What they will take of the family's space, as the server counts it. */
@@ -122,7 +124,7 @@ export async function whatToAdd(
     const looked = new Set([...known.keys(), ...versions.keys()]);
     const changed = [...looked].some((id) => !gone.has(id) && known.get(id) !== versions.get(id));
     const none = { count: 0, bytes: 0, there: 0, twice: 0, large: 0, closed: 0 };
-    const adding: Adding = { nodes: [], ...none, versions, changed };
+    const adding: Adding = { nodes: [], photos: [], ...none, versions, changed };
     const inside = into.album ? await inIt(queryClient, into.album) : [];
     const went = [...gone.values()];
     const those = await sameFiles(
@@ -148,6 +150,7 @@ export async function whatToAdd(
             adding.large++;
         else {
             adding.nodes.push(...files);
+            adding.photos.push(files.map(({ id }) => id));
             those.add('picked', files);
             adding.count++;
             for (const file of files) adding.bytes += chargedFor(file, into);

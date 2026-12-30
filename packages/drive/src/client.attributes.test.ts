@@ -1142,7 +1142,14 @@ test('Cancel pressed while a file is let in keeps the next one out', async () =>
     const wait = { making: () => {}, signal: cancelled.signal };
     const went: number[] = [];
     await expect(
-        h.client.copyTree(h.folder, h.dest, 'Plans copy', (done) => went.push(done), wait),
+        h.client.copyTree(
+            h.folder,
+            h.dest,
+            'Plans copy',
+            (done) => went.push(done),
+            undefined,
+            wait,
+        ),
     ).rejects.toThrow('Cancelled.');
     expect(asked).toEqual([FILE, FILE]);
     expect(went).toEqual([1, 2]);
@@ -1168,4 +1175,25 @@ test('what may no longer go after a wait is not sent again', async () => {
         h.client.copyTree(h.folder, h.dest, 'Plans copy', undefined, undefined, wait),
     ).rejects.toThrow('Who can see them has changed.');
     expect([asked, looks]).toEqual([2, 2]);
+});
+
+test('Cancel ends a wait whose look at whether it may go on gets no answer', async () => {
+    const h = await opened();
+    h.api.copy = async () => {
+        throw new DriveApiError('Making room.', 'unavailable', 503, { retryInSeconds: 1 });
+    };
+    const cancelled = new AbortController();
+    const { promise, reject: failsLate } = Promise.withResolvers<void>();
+    const wait = {
+        making: () => {},
+        signal: cancelled.signal,
+        still: () => {
+            setTimeout(() => cancelled.abort());
+            return promise;
+        },
+    };
+    await expect(
+        h.client.copyTree(h.folder, h.dest, 'Plans copy', undefined, undefined, wait),
+    ).rejects.toThrow('Cancelled.');
+    failsLate(new Error('No connection.'));
 });

@@ -2,6 +2,8 @@ import type { DriveNode } from '@hushos/drive/client';
 import { MAKING_ROOM, RoomWaitEnded, type RoomWait } from '@hushos/drive/making-room';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from '@/components/ui/toast';
+import { sessionNow } from '@/lib/account/device-session';
+import { FOLDER_GONE } from '@/lib/drive/space-registry';
 
 /*
  * A copy that waits until its drive has room (packages/drive's making-room.ts), as whoever made it is told: a wait
@@ -10,8 +12,11 @@ import { toast } from '@/components/ui/toast';
 
 /* Without a dialog: a notice for as long as it waits. Only Cancel takes it away. */
 export function roomNotice(cancelled = new AbortController()): RoomWait {
+    // A lock closes every notice (session-notices.ts), and this one stays closed.
+    const here = sessionNow();
     let shown: string | null = null;
     const show = () => {
+        if (!here()) return;
         shown = toast.add({
             type: 'loading',
             title: MAKING_ROOM,
@@ -34,17 +39,23 @@ export function roomNotice(cancelled = new AbortController()): RoomWait {
 }
 
 /*
- * Whether `error` says no more than that the wait ended. What went in before Cancel is said, `of` how many where that
- * is known.
+ * What to say of a copy that stopped with `error`: null where that isn't a wait's end, and nothing where Cancel ended it
+ * or the session that `here` stands for did. What went in before that (`count`, `of` how many where it is known) is said
+ * after Cancel in a notice. A folder that is no longer open here is a failure in the words any other copy has for it.
  */
-export function endedWait(
+export function afterWait(
     error: unknown,
-    { went, of, done = 'copied' }: { went: number; of: number | null; done?: string },
-): boolean {
-    if (!(error instanceof RoomWaitEnded)) return false;
-    if (went > 0 && !error.signedOut)
-        toast.add({ title: `${went}${of === null ? '' : ` of ${of}`} ${done}.` });
-    return true;
+    here: () => boolean,
+    count: () => { went: number; of: number | null },
+    done = 'copied',
+): string | null {
+    if (!(error instanceof RoomWaitEnded)) return null;
+    if (error.closed && !here()) return '';
+    const { went, of } = count();
+    const said = went > 0 ? `${went}${of === null ? '' : ` of ${of}`} ${done}.` : '';
+    if (error.closed) return `${FOLDER_GONE} ${said}`.trim();
+    if (said) toast.add({ title: said });
+    return '';
 }
 /* How many a copy of these makes: a folder's files are only counted as it is copied. */
 export const copiesOf = (nodes: readonly DriveNode[]) =>
@@ -65,6 +76,8 @@ export function useRoomWait() {
     return {
         making,
         cancel: () => last.current?.cancelled.abort(),
+        /* The dialog is closed: what becomes of its copy is said in a notice. */
+        closed: () => !open.current,
         /* For one copy, right before it begins. */
         begin(): RoomWait {
             const cancelled = new AbortController();
