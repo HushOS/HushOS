@@ -2457,6 +2457,10 @@ export async function listKeptPayments(userId: string) {
         .select({
             orderId: personalPlanRefunds.orderId,
             subscriptionId: personalPlanRefunds.subscriptionId,
+            // When it was paid; where no delivery said, when it was heard of.
+            paidAt: sql`coalesce(${personalPlanRefunds.orderPaidAt}, ${personalPlanRefunds.createdAt})`.mapWith(
+                personalPlanRefunds.createdAt,
+            ),
         })
         .from(personalPlanRefunds)
         .innerJoin(
@@ -2561,6 +2565,7 @@ export async function notePaidOnLapsed(
         subscriptionId: string;
         refundKey: string;
         currency: string;
+        orderPaidAt?: Date | null;
     },
     options: { unwanted?: boolean } = {},
 ): Promise<'noted' | 'worked' | 'paid-before' | 'none'> {
@@ -2569,7 +2574,7 @@ export async function notePaidOnLapsed(
 
 async function notePaidOnLapsedIn(
     tx: Tx,
-    input: { orderId: string; subscriptionId: string; refundKey: string; currency: string },
+    input: Parameters<typeof notePaidOnLapsed>[0],
     options: { unwanted?: boolean } = {},
 ): Promise<'noted' | 'worked' | 'paid-before' | 'none'> {
     const [ending] = await tx
@@ -2582,6 +2587,12 @@ async function notePaidOnLapsedIn(
         .select()
         .from(personalPlanRefunds)
         .where(eq(personalPlanRefunds.orderId, input.orderId));
+    // A delivery made again may say when it was paid where the first one didn't.
+    if (row && !row.orderPaidAt && input.orderPaidAt)
+        await tx
+            .update(personalPlanRefunds)
+            .set({ orderPaidAt: input.orderPaidAt })
+            .where(eq(personalPlanRefunds.orderId, input.orderId));
     const reclaim =
         options.unwanted &&
         row?.status === 'none' &&

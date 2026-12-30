@@ -504,6 +504,8 @@ export const personalPlanRefunds = pgTable(
          * (grantKeptRewards). Apart from `status`, which a later ending's refund may change.
          */
         rewardsPending: boolean('rewards_pending').notNull().default(false),
+        // When its customer paid, as the delivery that noted it said; null where none did.
+        orderPaidAt: timestamp('order_paid_at', { withTimezone: true }),
         owedSince: timestamp('owed_since', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
         updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
