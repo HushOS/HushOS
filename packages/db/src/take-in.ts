@@ -70,6 +70,7 @@ export async function listWaitingFiles(
             takenSeq: driveSentFiles.takenSeq,
             objectKey: driveObjects.objectKey,
             contentSuite: driveObjects.contentSuite,
+            contentRoot: driveObjects.contentRoot,
             chunkSize: driveObjects.chunkSize,
             chunkCount: driveObjects.chunkCount,
             contentNonce: driveObjects.contentNonce,
@@ -143,6 +144,7 @@ async function sentFileFor(tx: Tx, userId: string, at: SentFileAt) {
         .select({
             objectId: driveSentFiles.objectId,
             contentSuite: driveObjects.contentSuite,
+            contentRoot: driveObjects.contentRoot,
             objectStatus: driveObjects.status,
             status: driveSentFiles.status,
             receivedAt: driveSentFiles.receivedAt,
@@ -221,7 +223,7 @@ export async function takeInSentFile(input: TakeIn) {
         if (input.version.contentKeyEnvelope.length !== envelopeLengthFor(file.contentSuite))
             return { status: 'invalid' as const };
         // Never as the device's own writing: a stranger wrote it, and everyone in the folder reads who did.
-        const signed = await signedNewFile(tx, input, file.objectId, file.contentSuite);
+        const signed = await signedNewFile(tx, input, file);
         if (signed?.name.form !== 'saved' || signed.version.form !== 'saved')
             return { status: 'bad-signature' as const };
         const where = eq(driveSentFiles.objectId, file.objectId);

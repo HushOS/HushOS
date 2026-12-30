@@ -1,0 +1,458 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "c44c9332-3d7a-436e-97d2-3138a377c2a6",
+  "prevIds": [
+    "a07f8ae2-01bd-4fe2-8fc8-265e457943b1"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "drive_object_hashes"
+      ],
+      "writes": [
+        "s|tbl|public.drive_object_hashes",
+        "n|tbl|public.drive_object_hashes",
+        "e|tbl|public.drive_object_hashes",
+        "n|rel|public.drive_object_hashes",
+        "n|type|public.drive_object_hashes",
+        "n|rel|public.drive_object_hashes_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "drive_objects",
+        "content_root"
+      ],
+      "writes": [
+        "s|col|public.drive_objects.content_root",
+        "n|col|public.drive_objects.content_root",
+        "e|col|public.drive_objects.content_root"
+      ],
+      "reads": [
+        "n|tbl|public.drive_objects",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "drive_origin_drops",
+        "content_root"
+      ],
+      "writes": [
+        "s|col|public.drive_origin_drops.content_root",
+        "n|col|public.drive_origin_drops.content_root",
+        "e|col|public.drive_origin_drops.content_root"
+      ],
+      "reads": [
+        "n|tbl|public.drive_origin_drops",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "drive_report_items",
+        "content_root"
+      ],
+      "writes": [
+        "s|col|public.drive_report_items.content_root",
+        "n|col|public.drive_report_items.content_root",
+        "e|col|public.drive_report_items.content_root"
+      ],
+      "reads": [
+        "n|tbl|public.drive_report_items",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "drive_objects"
+      ],
+      "writes": [
+        "s|ck|public.drive_objects.drive_objects_root_valid",
+        "n|ck|public.drive_objects.drive_objects_root_valid",
+        "e|ck|public.drive_objects.drive_objects_root_valid",
+        "n|con|public.drive_objects.drive_objects_root_valid"
+      ],
+      "reads": [
+        "n|tbl|public.drive_objects",
+        "n|sch|public",
+        "n|col|public.drive_objects.content_root",
+        "n|col|public.drive_objects.content_suite",
+        "n|col|public.drive_objects.status"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "drive_objects"
+      ],
+      "writes": [
+        "s|ck|public.drive_objects.drive_objects_framing_valid"
+      ],
+      "reads": [
+        "n|tbl|public.drive_objects",
+        "n|sch|public",
+        "n|col|public.drive_objects.chunk_size",
+        "n|col|public.drive_objects.chunk_count",
+        "n|col|public.drive_objects.content_nonce",
+        "n|col|public.drive_objects.content_suite",
+        "n|col|public.drive_objects.plaintext_size",
+        "n|col|public.drive_objects.ciphertext_size",
+        "e|col|public.drive_objects.chunk_size",
+        "e|col|public.drive_objects.chunk_count",
+        "e|col|public.drive_objects.content_nonce",
+        "e|col|public.drive_objects.content_suite",
+        "e|col|public.drive_objects.plaintext_size",
+        "e|col|public.drive_objects.ciphertext_size"
+      ],
+      "sqlHash": "fee816d467ecf67e"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "file_versions"
+      ],
+      "writes": [
+        "s|ck|public.file_versions.file_versions_envelope_valid"
+      ],
+      "reads": [
+        "n|tbl|public.file_versions",
+        "n|sch|public",
+        "n|col|public.file_versions.status",
+        "n|col|public.file_versions.content_key_envelope",
+        "n|col|public.file_versions.purged_at",
+        "n|col|public.file_versions.object_id",
+        "e|col|public.file_versions.status",
+        "e|col|public.file_versions.content_key_envelope",
+        "e|col|public.file_versions.purged_at",
+        "e|col|public.file_versions.object_id"
+      ],
+      "sqlHash": "65975e20dddd443c"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "drive_report_items"
+      ],
+      "writes": [
+        "s|ck|public.drive_report_items.drive_report_items_sealed_valid"
+      ],
+      "reads": [
+        "n|tbl|public.drive_report_items",
+        "n|sch|public",
+        "n|col|public.drive_report_items.key_envelope",
+        "n|col|public.drive_report_items.metadata_envelope",
+        "n|col|public.drive_report_items.version_id",
+        "n|col|public.drive_report_items.content_key_envelope",
+        "n|col|public.drive_report_items.content_nonce",
+        "n|col|public.drive_report_items.chunk_size",
+        "n|col|public.drive_report_items.chunk_count",
+        "n|col|public.drive_report_items.plaintext_size",
+        "n|col|public.drive_report_items.ciphertext_size",
+        "n|col|public.drive_report_items.content_root",
+        "n|col|public.drive_report_items.content_suite",
+        "n|col|public.drive_report_items.metadata_signer",
+        "n|col|public.drive_report_items.metadata_signature",
+        "n|col|public.drive_report_items.version_signer",
+        "n|col|public.drive_report_items.version_signature",
+        "e|col|public.drive_report_items.key_envelope",
+        "e|col|public.drive_report_items.metadata_envelope",
+        "e|col|public.drive_report_items.version_id",
+        "e|col|public.drive_report_items.content_key_envelope",
+        "e|col|public.drive_report_items.content_nonce",
+        "e|col|public.drive_report_items.chunk_size",
+        "e|col|public.drive_report_items.chunk_count",
+        "e|col|public.drive_report_items.plaintext_size",
+        "e|col|public.drive_report_items.ciphertext_size",
+        "e|col|public.drive_report_items.metadata_signer",
+        "e|col|public.drive_report_items.metadata_signature",
+        "e|col|public.drive_report_items.version_signer",
+        "e|col|public.drive_report_items.version_signature"
+      ],
+      "sqlHash": "016cdf078f6cd1de"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "file_versions"
+      ],
+      "writes": [
+        "s|ck|public.file_versions.file_versions_origin_valid"
+      ],
+      "reads": [
+        "n|tbl|public.file_versions",
+        "n|sch|public",
+        "n|col|public.file_versions.origin_envelope",
+        "n|col|public.file_versions.origin_key_envelope",
+        "n|col|public.file_versions.origin_signer",
+        "n|col|public.file_versions.origin_signature",
+        "n|col|public.file_versions.rekey_signature",
+        "n|col|public.file_versions.content_key_envelope",
+        "e|col|public.file_versions.origin_envelope",
+        "e|col|public.file_versions.origin_key_envelope",
+        "e|col|public.file_versions.origin_signer",
+        "e|col|public.file_versions.origin_signature",
+        "e|col|public.file_versions.rekey_signature",
+        "e|col|public.file_versions.content_key_envelope"
+      ],
+      "sqlHash": "3c3a5e1dcb29e2b3"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "drive_origin_drops"
+      ],
+      "writes": [
+        "s|ck|public.drive_origin_drops.drive_origin_drops_previous_valid"
+      ],
+      "reads": [
+        "n|tbl|public.drive_origin_drops",
+        "n|sch|public",
+        "n|col|public.drive_origin_drops.previous_envelope",
+        "n|col|public.drive_origin_drops.previous_key_epoch",
+        "n|col|public.drive_origin_drops.node_kind",
+        "n|col|public.drive_origin_drops.object_id",
+        "n|col|public.drive_origin_drops.content_suite",
+        "n|col|public.drive_origin_drops.content_root",
+        "n|col|public.drive_origin_drops.target_epoch",
+        "n|col|public.drive_origin_drops.metadata_version",
+        "n|col|public.drive_origin_drops.version_id",
+        "n|col|public.drive_origin_drops.origin_envelope",
+        "e|col|public.drive_origin_drops.previous_envelope",
+        "e|col|public.drive_origin_drops.previous_key_epoch",
+        "e|col|public.drive_origin_drops.node_kind",
+        "e|col|public.drive_origin_drops.object_id",
+        "e|col|public.drive_origin_drops.content_suite",
+        "e|col|public.drive_origin_drops.target_epoch",
+        "e|col|public.drive_origin_drops.metadata_version",
+        "e|col|public.drive_origin_drops.version_id",
+        "e|col|public.drive_origin_drops.origin_envelope"
+      ],
+      "sqlHash": "de2dbe19dec2b6ff"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "drive_report_items"
+      ],
+      "writes": [
+        "s|ck|public.drive_report_items.drive_report_items_version_origin_valid"
+      ],
+      "reads": [
+        "n|tbl|public.drive_report_items",
+        "n|sch|public",
+        "n|col|public.drive_report_items.version_origin_envelope",
+        "n|col|public.drive_report_items.version_origin_key_envelope",
+        "n|col|public.drive_report_items.version_origin_signature",
+        "n|col|public.drive_report_items.version_rekey_signature",
+        "n|col|public.drive_report_items.content_key_envelope",
+        "n|col|public.drive_report_items.version_origin_signer",
+        "e|col|public.drive_report_items.version_origin_envelope",
+        "e|col|public.drive_report_items.version_origin_key_envelope",
+        "e|col|public.drive_report_items.version_origin_signature",
+        "e|col|public.drive_report_items.version_rekey_signature",
+        "e|col|public.drive_report_items.content_key_envelope",
+        "e|col|public.drive_report_items.version_origin_signer"
+      ],
+      "sqlHash": "8e285d7f06c74ea0"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "drive_object_hashes",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drive_object_hashes",
+        "name": "object_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drive_object_hashes",
+        "name": "hashes",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drive_objects",
+        "name": "content_root",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drive_origin_drops",
+        "name": "content_root",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drive_report_items",
+        "name": "content_root",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drive_object_hashes",
+        "name": "drive_object_hashes_pkey",
+        "columns": [
+          "object_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drive_object_hashes",
+        "name": "drive_object_hashes_valid",
+        "value": "octet_length(\"hashes\") > 0 and octet_length(\"hashes\") % 32 = 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drive_objects",
+        "name": "drive_objects_root_valid",
+        "value": "(\"content_root\" is null and (\"content_suite\" <> 4 or \"status\" = 'pending')) or (\"content_root\" is not null and \"content_suite\" = 4 and octet_length(\"content_root\") = 32)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"drive_objects\",\"drive_objects_framing_valid\"]",
+      "set": {
+        "value": "\"chunk_size\" > 0 and \"chunk_count\" >= 1 and octet_length(\"content_nonce\") = 16 and ((\"content_suite\" = 1 and \"plaintext_size\" >= 0 and \"ciphertext_size\" = \"plaintext_size\" + 16 * \"chunk_count\") or (\"content_suite\" in (2, 3, 4) and \"plaintext_size\" is null and \"ciphertext_size\" >= 16 * \"chunk_count\"))"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"file_versions\",\"file_versions_envelope_valid\"]",
+      "set": {
+        "value": "(\"status\" = 'purged' and \"content_key_envelope\" is null and \"purged_at\" is not null) or (\"status\" <> 'purged' and octet_length(\"content_key_envelope\") in (72, 84, 120) and \"object_id\" is not null)"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"drive_report_items\",\"drive_report_items_sealed_valid\"]",
+      "set": {
+        "value": "(\"key_envelope\" is not null and octet_length(\"key_envelope\") = 72 and \"metadata_envelope\" is not null and octet_length(\"metadata_envelope\") between 42 and 4136 and (\"version_id\" is null or (\"content_key_envelope\" is not null and octet_length(\"content_key_envelope\") in (72, 84, 120) and \"content_nonce\" is not null and octet_length(\"content_nonce\") = 16 and \"chunk_size\" > 0 and \"chunk_count\" >= 1 and (\"plaintext_size\" is null or \"plaintext_size\" >= 0) and \"ciphertext_size\" >= 0)) and (\"content_root\" is null) = (\"content_suite\" is distinct from 4) and (\"content_root\" is null or octet_length(\"content_root\") = 32)) or (\"key_envelope\" is null and \"metadata_envelope\" is null and \"content_key_envelope\" is null and \"content_nonce\" is null and \"content_root\" is null and \"metadata_signer\" is null and \"metadata_signature\" is null and \"version_signer\" is null and \"version_signature\" is null)"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"file_versions\",\"file_versions_origin_valid\"]",
+      "set": {
+        "value": "(\"origin_envelope\" is null and \"origin_key_envelope\" is null and \"origin_signer\" is null and \"origin_signature\" is null and \"rekey_signature\" is null) or (\"origin_envelope\" is not null and \"origin_key_envelope\" is not null and \"origin_signature\" is not null and \"rekey_signature\" is not null and \"content_key_envelope\" is not null and octet_length(\"origin_envelope\") in (72, 84, 120) and octet_length(\"origin_envelope\") = octet_length(\"content_key_envelope\") and octet_length(\"origin_key_envelope\") = 72 and (octet_length(\"origin_signature\") = 64 or octet_length(\"origin_signature\") = 76 and get_byte(\"origin_signature\", 0) = 2 and get_byte(\"origin_signature\", 1) in (1, 2, 3) and get_byte(\"origin_signature\", 2) = 1 or (octet_length(\"origin_signature\") = 92 and get_byte(\"origin_signature\", 0) = 2 and get_byte(\"origin_signature\", 1) in (1) and get_byte(\"origin_signature\", 2) = 2)) and (\"origin_signer\" is null) = (octet_length(\"origin_signature\") = 92 and get_byte(\"origin_signature\", 0) = 2 and get_byte(\"origin_signature\", 1) in (1) and get_byte(\"origin_signature\", 2) = 2) and (octet_length(\"rekey_signature\") = 64 or octet_length(\"rekey_signature\") = 76 and get_byte(\"rekey_signature\", 0) = 2 and get_byte(\"rekey_signature\", 1) in (4) and get_byte(\"rekey_signature\", 2) = 1))"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"drive_origin_drops\",\"drive_origin_drops_previous_valid\"]",
+      "set": {
+        "value": "(\"previous_envelope\" is null and \"previous_key_epoch\" is null and \"node_kind\" is null and \"object_id\" is null and \"content_suite\" is null and \"content_root\" is null) or (\"previous_envelope\" is not null and \"previous_key_epoch\" is not null and \"previous_key_epoch\" >= 1 and \"previous_key_epoch\" < \"target_epoch\" and ((\"metadata_version\" is not null and \"node_kind\" is not null and \"node_kind\" in ('folder', 'file') and \"object_id\" is null and \"content_suite\" is null and \"content_root\" is null and octet_length(\"previous_envelope\") between 42 and 4136) or (\"version_id\" is not null and \"node_kind\" is null and \"object_id\" is not null and \"content_suite\" is not null and ((\"content_root\" is null and ((\"content_suite\" = 1 and octet_length(\"previous_envelope\") = 72) or (\"content_suite\" in (2, 3) and octet_length(\"previous_envelope\") = 84))) or (\"content_root\" is not null and octet_length(\"content_root\") = 32 and \"content_suite\" = 4 and octet_length(\"previous_envelope\") = 120)) and octet_length(\"previous_envelope\") = octet_length(\"origin_envelope\"))))"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"drive_report_items\",\"drive_report_items_version_origin_valid\"]",
+      "set": {
+        "value": "(\"version_origin_envelope\" is null and \"version_origin_key_envelope\" is null and \"version_origin_signature\" is null and \"version_rekey_signature\" is null) or (\"content_key_envelope\" is not null and \"version_origin_envelope\" is not null and \"version_origin_key_envelope\" is not null and \"version_origin_signature\" is not null and \"version_rekey_signature\" is not null and octet_length(\"version_origin_envelope\") in (72, 84, 120) and octet_length(\"version_origin_key_envelope\") = 72 and (octet_length(\"version_origin_signature\") = 64 or octet_length(\"version_origin_signature\") = 76 and get_byte(\"version_origin_signature\", 0) = 2 and get_byte(\"version_origin_signature\", 1) in (1, 2, 3) and get_byte(\"version_origin_signature\", 2) = 1 or (octet_length(\"version_origin_signature\") = 92 and get_byte(\"version_origin_signature\", 0) = 2 and get_byte(\"version_origin_signature\", 1) in (1) and get_byte(\"version_origin_signature\", 2) = 2)) and (\"version_origin_signer\" is null) = (octet_length(\"version_origin_signature\") = 92 and get_byte(\"version_origin_signature\", 0) = 2 and get_byte(\"version_origin_signature\", 1) in (1) and get_byte(\"version_origin_signature\", 2) = 2) and (octet_length(\"version_rekey_signature\") = 64 or octet_length(\"version_rekey_signature\") = 76 and get_byte(\"version_rekey_signature\", 0) = 2 and get_byte(\"version_rekey_signature\", 1) in (4) and get_byte(\"version_rekey_signature\", 2) = 1))"
+      }
+    }
+  ]
+}

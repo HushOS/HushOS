@@ -280,6 +280,8 @@ export type RotationWorkNode = NodeRow & {
         objectId: string;
         contentKeyEnvelope: Buffer;
         contentSuite: number;
+        /* What the new signature says of a suite 4 version's bytes. */
+        contentRoot: Buffer | null;
         plaintextSize: bigint | null;
         /* Who signed the envelope being replaced, so the client knows what it re-signs. */
         signer: Signer | null;
@@ -392,6 +394,7 @@ async function workNodes(
                   objectId: fileVersions.objectId,
                   contentKeyEnvelope: fileVersions.contentKeyEnvelope,
                   contentSuite: driveObjects.contentSuite,
+                  contentRoot: driveObjects.contentRoot,
                   plaintextSize: driveObjects.plaintextSize,
                   signerId: fileVersions.signerId,
                   signature: fileVersions.signature,
@@ -515,6 +518,7 @@ async function workNodes(
                         objectId: v.objectId!,
                         contentKeyEnvelope: v.contentKeyEnvelope!,
                         contentSuite: v.contentSuite,
+                        contentRoot: v.contentRoot,
                         plaintextSize: v.plaintextSize,
                         signer: signerOf(v.signerId),
                         signature: v.signature,
@@ -1335,6 +1339,7 @@ export async function rotateNodeIn(
             supersededAt: fileVersions.supersededAt,
             objectId: fileVersions.objectId,
             contentSuite: driveObjects.contentSuite,
+            contentRoot: driveObjects.contentRoot,
             envelope: fileVersions.contentKeyEnvelope,
             signerId: fileVersions.signerId,
             signature: fileVersions.signature,
@@ -1596,7 +1601,12 @@ export async function rotateNodeIn(
             : null;
         if (back === undefined || back?.unopened) return 'stale';
         const record = (envelope: Buffer, signature: Buffer) =>
-            versionSigned({ ...fields, contentKeyEnvelope: envelope, signature });
+            versionSigned({
+                ...fields,
+                contentRoot: row.contentRoot,
+                contentKeyEnvelope: envelope,
+                signature,
+            });
         const signed = await checkRotatedRecord({
             stored: back ?? row,
             sent: version,
@@ -1782,6 +1792,7 @@ export async function rotateNodeIn(
                       versionId: null,
                       objectId: null,
                       contentSuite: null,
+                      contentRoot: null,
                   },
               ]
             : []),
@@ -1795,6 +1806,7 @@ export async function rotateNodeIn(
                           versionId: version.id,
                           objectId: version.row.objectId,
                           contentSuite: version.row.contentSuite,
+                          contentRoot: version.row.contentRoot,
                       },
                   ]
                 : [],
@@ -1818,6 +1830,7 @@ export async function rotateNodeIn(
                 nodeKind: drop.nodeKind,
                 objectId: drop.objectId,
                 contentSuite: drop.contentSuite,
+                contentRoot: drop.contentRoot,
                 droppedBy: input.userId,
                 targetEpoch: epoch,
             })),

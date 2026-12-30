@@ -22,6 +22,8 @@
         "./identity-links": "./src/account/identity-links.ts",
         "./consent-due": "./src/account/consent-due.ts",
         "./drive": "./src/drive/drive.ts",
+        "./content-root": "./src/drive/content-root.ts",
+        "./content-v4": "./src/drive/content-v4.ts",
         "./history": "./src/drive/history.ts",
         "./ring": "./src/drive/ring.ts",
         "./replaced-history": "./src/drive/replaced-history.ts",

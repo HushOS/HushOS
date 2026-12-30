@@ -26,7 +26,7 @@ const ascending = (sizes: number[]) => sizes.sort((a, b) => a - b);
 /* A family's seals: between two people on version 2, and with one or both on 3. */
 const pairs = (smaller: number, larger: Record<string, number>) =>
     ascending([smaller, ...Object.values(larger)]);
-const versions = [SIZES.versionEnvelope[1], SIZES.versionEnvelope[3]];
+const versions = [SIZES.versionEnvelope[1], SIZES.versionEnvelope[3], SIZES.versionEnvelopeV4];
 const shares = ascending([...Object.values(SIZES.share), ...Object.values(SIZES.shareV5)]);
 /* A signature over a record: an account's in version 1 or 2, and a link's, which only ever writes a record itself. */
 const signed = [SIZES.writerSignature[1], SIZES.writerSignature[2]];
