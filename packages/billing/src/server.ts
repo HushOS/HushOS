@@ -721,14 +721,15 @@ export async function grantFamilyOrderRewards(
     },
     paidAt: Date | null = null,
 ) {
-    const recorded = order.metadata?.hushos_payer;
+    const said = order.metadata?.hushos_payer;
+    const recorded = typeof said === 'string' && USER_ID_PATTERN.test(said) ? said : null;
     const payer =
-        typeof recorded === 'string' && USER_ID_PATTERN.test(recorded)
-            ? recorded
-            : ((await billingRepository.getGroupCustomer(groupId))?.payerUserId ?? null);
+        recorded ?? (await billingRepository.getGroupCustomer(groupId))?.payerUserId ?? null;
     await recordAffiliateEarning(
         { ...order, customer: payer ? { external_id: payer } : null },
         paidAt,
+        // Whose code somebody used counts only for one known to have been at that checkout.
+        { codes: recorded !== null },
     );
     if (payer) await rewardPaidReferral(payer);
 }
@@ -746,8 +747,12 @@ async function rewardPaidReferral(userId: string) {
 
 /*
  * Commission for a paid order: to the affiliate whose discount the order used,
- * else the one the customer signed up through, and to whoever is above them.
- * Recorded once per order, as it stood at `paidAt`: when Polar says it was paid.
+ * else the one the customer signed up through, else the one whose code they
+ * used last before it, since a discount that has run out is on no later order;
+ * and to whoever is above them. Recorded once per order, as it stood at
+ * `paidAt`: when Polar says it was paid. An order with an affiliate's discount
+ * is kept as a use of their code, also where there was nothing to pay. Without
+ * `codes` the uses are neither read nor kept.
  */
 async function recordAffiliateEarning(
     order: {
@@ -758,13 +763,19 @@ async function recordAffiliateEarning(
         customer?: { external_id?: string | null } | null;
     },
     paidAt: Date | null = null,
+    { codes = true }: { codes?: boolean } = {},
 ) {
     const externalId = order.customer?.external_id ?? null;
     const userId = externalId && USER_ID_PATTERN.test(externalId) ? externalId : null;
+    const byDiscount = order.discount_id
+        ? await growthRepository.findAffiliateByDiscount(order.discount_id)
+        : null;
     const affiliate =
-        (order.discount_id
-            ? await growthRepository.findAffiliateByDiscount(order.discount_id)
-            : null) ?? (userId ? await growthRepository.findAffiliateForCustomer(userId) : null);
+        byDiscount ??
+        (userId
+            ? ((await growthRepository.findAffiliateForCustomer(userId)) ??
+              (codes ? await growthRepository.findAffiliateByLastCode(userId, paidAt) : null))
+            : null);
     if (!affiliate || typeof order.net_amount !== 'number' || !order.currency) return;
     await growthRepository.recordEarning(
         {
@@ -792,6 +803,13 @@ async function recordAffiliateEarning(
                 },
             }),
     );
+    if (codes && byDiscount && userId)
+        await growthRepository.rememberCustomer({
+            affiliateId: byDiscount.id,
+            userId,
+            orderId: order.id,
+            paidAt,
+        });
 }
 
 function rejectsEmail(error: unknown) {
@@ -1097,7 +1115,7 @@ export async function handleWebhook(request: Request): Promise<Response> {
         return Response.json({ message: 'Invalid signature.' }, { status: 403 });
     }
     if (!id || id.length > 200) return Response.json({ message: 'Missing id.' }, { status: 400 });
-    const { pending } = await billingRepository.recordWebhookEvent({
+    const { pending, receivedAt } = await billingRepository.recordWebhookEvent({
         id,
         provider: PROVIDER,
         type: event.type,
@@ -1128,9 +1146,11 @@ export async function handleWebhook(request: Request): Promise<Response> {
             );
             if (!refunded) {
                 const order = event.data as Parameters<typeof recordAffiliateEarning>[0];
-                if (owner?.kind === 'group') await grantFamilyOrderRewards(owner.id, order, paidAt);
+                // Without a time of its own, when it first got here: the same on every try.
+                const at = paidAt ?? receivedAt;
+                if (owner?.kind === 'group') await grantFamilyOrderRewards(owner.id, order, at);
                 else {
-                    await recordAffiliateEarning(order, paidAt);
+                    await recordAffiliateEarning(order, at);
                     if (userId) await rewardPaidReferral(userId);
                 }
             }

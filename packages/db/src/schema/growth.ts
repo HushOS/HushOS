@@ -272,6 +272,12 @@ export const affiliateEarnings = pgTable(
             .references(() => affiliates.id, { onDelete: 'cascade' }),
         orderId: text('order_id').notNull(),
         depth: integer().notNull().default(0),
+        /*
+         * Who sold the order: whose customer it was. Said on every part, since the seller's own is
+         * not there where their earning had ended. Null on a row from before it was kept: the seller
+         * is whoever has the order's part of depth 0.
+         */
+        sellerId: uuid('seller_id'),
         userId: uuid('user_id').references(() => users.id, { onDelete: 'set null' }),
         currency: text().notNull(),
         // Minor units, as the provider reports them.
@@ -302,6 +308,33 @@ export const affiliateEarnings = pgTable(
             'affiliate_earnings_part',
             sql`${table.depth} between 0 and 2 and ${table.commissionAmount} >= 0`,
         ),
+    ],
+);
+
+/*
+ * Whose code a customer used, and when: a row for each order that carried an affiliate's discount,
+ * one of nothing to pay too, which records no earning. The provider takes a discount that has run
+ * out off the subscription, and the renewals after that say nothing of it: they are of whoever's
+ * code the customer used last before. Read only where neither the order's discount nor a sign-up
+ * names an affiliate. No attribution of a sign-up (`referrals`): it offers no discount at a later
+ * checkout. Written once and never changed; it goes with the account.
+ */
+export const affiliateCustomers = pgTable(
+    'affiliate_customers',
+    {
+        orderId: text('order_id').primaryKey(),
+        userId: uuid('user_id')
+            .notNull()
+            .references(() => users.id, { onDelete: 'cascade' }),
+        affiliateId: uuid('affiliate_id')
+            .notNull()
+            .references(() => affiliates.id, { onDelete: 'cascade' }),
+        // When the customer paid it, as the provider says; else when it was first delivered.
+        orderPaidAt: timestamp('order_paid_at', { withTimezone: true }).notNull(),
+    },
+    (table) => [
+        index('affiliate_customers_user_idx').on(table.userId, table.orderPaidAt),
+        index('affiliate_customers_affiliate_idx').on(table.affiliateId),
     ],
 );
 
