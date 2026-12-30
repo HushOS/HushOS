@@ -1,0 +1,33 @@
+apps/web/src/components/drive/dialogs/version-history.tsx
+  s_4677cab5ae2f49::t_a9cee3c6a8cb65 34,283,347-351,427,481-484,533-547,551-552,583,586-587,665
+apps/web/src/components/drive/viewers/image-editor.tsx
+  s_4677cab5ae2f49::t_12ba3c1c0c3e8a 1040-1042
+apps/web/src/lib/drive/version-words.ts
+  s_4677cab5ae2f49::t_b1f1640395dda8 23
+apps/web/src/lib/images/clean-copy.test.ts
+  s_4677cab5ae2f49::t_97a96e79b2945c 86-93,98-99,103-104,106-107,549,607,619,622-625,630-632,639,651,663
+apps/web/src/lib/images/clean-copy.ts
+  s_4677cab5ae2f49::t_5e28cd3b227437 317-319,332-333,344,346
+apps/web/src/lib/images/edit-save.test.ts
+  s_4677cab5ae2f49::t_2dd5d7ecefb0dc 432,434,513,515,518-519,522-523,529,531-536,539-542,544,546-549,551-555,632-633,637,651-652,656,684,688-690,693,695,698-702,706-707,709-711,713-716,739,752-753,757-760,763,765,774,777-778,781,783
+apps/web/src/lib/images/edit-save.ts
+  s_4677cab5ae2f49::t_42f88a0e18db41 12-13,128-140,146-149,154,156,160-168,178-191,195-198,202,204,212
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_6d4efc8800b128 8086-8101,8727
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6a40442fbc2c86495203eca36e58799e0ea27256",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
