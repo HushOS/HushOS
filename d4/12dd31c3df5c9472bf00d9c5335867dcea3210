@@ -1,0 +1,50 @@
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_6528e15f594e72 2954-2956,2969,2982-2989,2996-3004,3007-3011,3277,3525-3526,3528,3531-3532,3534-3536,3561,3576,3582,3598-3602,3907-3909,3953,4025-4026
+packages/db/drizzle/20261230070608_upload_hashes/snapshot.json
+  s_4677cab5ae2f49::t_410658f5fe70b5 134-149,215
+apps/web/src/lib/api/signed-uploads.db.test.ts
+  s_4677cab5ae2f49::t_3c37f2573febf2 361-365
+packages/db/drizzle/20261230070608_upload_hashes/migration.sql
+  s_4c59644fa26450::t_b4f7d785f74bbe 2-3,15,17
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_afdbe4860019ef 2553-2554,2556-2557,2583-2584,2596,2853-2854,2912-2913,2919-2920,2934-2935,2938,2984,2996-3007,3009-3011,3025
+packages/drive/src/part-check.test.ts
+  s_4677cab5ae2f49::t_013dbea10ec082 1,9-10,148-172
+packages/drive/src/signed-uploads.store.test.ts
+  s_4677cab5ae2f49::t_20e744c823e2ff 5,244-330
+packages/drive/src/stored-parts.ts
+  s_4677cab5ae2f49::t_fe343368d6c910 11-12
+packages/drive/src/part-check.ts
+  s_4677cab5ae2f49::t_5b5f48a779611b 167,193-204
+  s_4677cab5ae2f49::t_981b31102b965c 168
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_918499aaa41672 744-745,751
+packages/db/src/upload-parts.test.ts
+  s_4677cab5ae2f49::t_adf88028b21cca 185-206
+packages/db/src/upload-parts.ts
+  s_4677cab5ae2f49::t_abe63e554b9ccf 26,36,49-50,59-60,85-87,93,97,108-112,123-127
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d412dd31c3df5c9472bf00d9c5335867dcea3210",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4c59644fa26450": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c63c-ec15-7680-9fc4-d8c566cc0da7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
