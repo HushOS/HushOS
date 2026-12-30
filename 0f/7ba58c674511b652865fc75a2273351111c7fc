@@ -1,0 +1,61 @@
+apps/web/src/components/ui/toast.tsx
+  s_4677cab5ae2f49::t_6fb81c482f755d 172-173,177-182,190
+apps/web/src/lib/drive/drive.ts
+  s_71ca6a2bc8d140::t_67e81efb508672 12,619-626,631,640
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_350d8401924de4 100,1285-1286,4877-4879,4943,8183-8184
+apps/web/src/components/photos/add-to-album-dialog.tsx
+  s_4677cab5ae2f49::t_95a17c50053639 32,34,412,416,456-467
+apps/web/src/components/drive/folder-view.tsx
+  s_71ca6a2bc8d140::t_c422f3196a467e 124,1133,1137,1170
+apps/web/src/lib/drive/transfers/transfer-headline.ts
+  s_71ca6a2bc8d140::t_dbd7f727c5e8ec 27-32,70
+packages/drive/src/making-room.ts
+  s_71ca6a2bc8d140::t_c35671c38de401 24-30,32,37-44,46-47,50,52-55,58,63-67,70-73,75,78-82,84,86-88
+apps/web/src/lib/photos/add-to-album.test.ts
+  s_4677cab5ae2f49::t_4aca47c601dafe 1,79,82-85,443-453
+apps/web/src/components/drive/dialogs/move-dialog.tsx
+  s_71ca6a2bc8d140::t_f68dc1fe078edd 3,45,251,266,307
+apps/web/src/lib/drive/room-wait.ts
+  s_71ca6a2bc8d140::t_7d9b73793cf541 1-2,11,14-24,28-31,36-52
+apps/web/src/lib/photos/add-to-album.ts
+  s_71ca6a2bc8d140::t_e8c289d6f39cb6 17,267,272-274,278-285,293
+apps/web/src/components/drive/transfers-panel.tsx
+  s_71ca6a2bc8d140::t_e5e8d9ab5438e8 56,431
+packages/drive/src/client.attributes.test.ts
+  s_4677cab5ae2f49::t_f2b8e65563191f 1103-1104
+  s_01f69efdba56ca::t_69127dfc873fc9 20,1120-1167
+  s_4677cab5ae2f49::t_19c62084b8decb 1102
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0f7ba58c674511b652865fc75a2273351111c7fc",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_71ca6a2bc8d140": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c530-d4d8-7310-9b81-8059fd0da3dd",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
