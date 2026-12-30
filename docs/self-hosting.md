@@ -139,7 +139,8 @@ More on some jobs:
 - **Orphan sweep** also deletes what a store that keeps versions only hid. See [Buckets that keep versions](#buckets-that-keep-versions).
 - **Orphan sweep** also counts what the replica holds that no row names, older than a week, and deletes none of it. Its event says how many objects and bytes under `leftAtReplica`, of how many `listed`. `tooYoung` are those that no row names but that aren't a week old there yet. If `listed` is 0 though files were copied, check the bucket's name. A large replica takes several nights: add them up to the one that says `completed`.
 - **Replication** and the **Deletion outbox** end a run after five failures in a row, each on another object: the store is away or refuses everything. The queue tries again within minutes, and comes first to what hasn't failed yet, so a few bad objects never hold up the rest.
-- **Object audit** marks a lost object `missing`, so the app says the file is unavailable rather than failing to decrypt. With a replica, a primary copy the replica still holds is copied back instead.
+- **Object audit** marks a lost object `missing`, so the app says the file is unavailable rather than failing to decrypt. With a replica, a primary copy that is gone or has the wrong size is copied back from there instead. One of the wrong size that a report holds stays as it is until the report lets go.
+- **Replication**, the **Object audit** and evidence copies hold a file whose stored bytes are signed to that signature, wherever they read it anyway. See [Damaged objects](#damaged-objects).
 
 ### Settings
 
@@ -664,6 +665,7 @@ Operators see a Management entry in the sidebar and `/app/admin`, which shows:
 - counts of accounts, workspaces, stored bytes and objects;
 - the deletion and replication backlogs, without deletions that only wait out the replica's 30 days, and with those the replica is late with. Deletions that a store refused, or didn't answer, are counted on their own as well;
 - when the store audit last ran, and every object the audit could not find at the store;
+- objects whose primary copy turned out damaged, and how many files are without their list of hashes. See [Damaged objects](#damaged-objects);
 - how many reports are open.
 
 What operators never see there:
@@ -761,12 +763,13 @@ Optionally, the worker also copies every reported object to a separate evidence 
 
 - within five minutes of the report;
 - under `reports/<reportId>/<objectId>`;
-- and deletes the copies of every released report, however it closed.
+- and deletes the copies of every released report, however it closed, unfinished ones too.
 
 A report released before the worker reached it is never copied.
 
 - Give that bucket its own credentials and set them on the worker only, so a compromised web container cannot reach it.
 - Turn on object lock or a retention rule there where the provider offers one.
+- If its credentials may not list unfinished uploads, add a rule to the bucket that ends them after a day: a worker that is stopped in the middle of a copy leaves its parts.
 - Without these settings, every report shows "no evidence store configured" and the hold is the only preservation.
 
 The operator reads the evidence copy from the report page ("Fetch from the evidence store"):
@@ -844,7 +847,7 @@ Commissions:
 
 An affiliate can be placed below another one, three levels deep. An order then pays everyone from the seller up out of the top one's commission, never more than that. The menu of each affiliate at `/app/admin/affiliates` has **Add below** and **Move**, and their page shows their orders and every change made to them. The discount of somebody added below is that of the one at the top unless another is given.
 
-A creator whose HushOS account is linked sees their code and earnings on their own Invite friends page.
+An affiliate whose HushOS account is linked has a page of their own, **Affiliate** in the sidebar, with their link, their earnings and whoever is below them. There they change the commission and code of those directly below, pause and remove them, and say who may add people. What an operator turned off, only an operator turns on again.
 
 - The operator links the account by email.
 - An email with no account yet is kept, and linked once an account signs up with it.
@@ -1827,6 +1830,42 @@ Without the settings nothing is copied any more, and new deletions only reach th
 update drive_object_deletions set done_at = now()
 where done_at is null and primary_deleted_at is not null;
 ```
+
+#### Damaged objects
+
+The writer of a file in the new form signs its stored bytes. The worker compares them whenever it copies such a file: to the replica, back from it, or for a report. It never reads a file only to check it, so damage in a file that is already copied shows when somebody opens it, not here.
+
+A file whose primary copy doesn't fit is marked, and listed under **Damaged objects** on the admin page:
+
+- No job copies it, writes over it or changes its storage class, and deleting it waits for no copy.
+- **Replica** says what is known of the other copy: `good` was compared when it was made, `present` never was, `damaged` was compared and doesn't fit, `absent` is none that HushOS knows of.
+
+To put such a file right, stop the worker and copy a good object to the primary bucket: the replica's, or one from a backup. It has the same key everywhere:
+
+```sql
+select object_key, ciphertext_size from drive_objects where id = '<object id>';
+```
+
+Then take the mark off and start the worker. It compares the file as it copies it to the replica, and marks it again if it still doesn't fit:
+
+```sql
+update drive_objects set damaged_at = null, replicated_at = null, copy_fits = null where id = '<object id>';
+```
+
+A file whose primary copy is gone comes back from the replica in the nightly audit, compared in the same way. If the replica's doesn't fit, it stays under **Missing objects** with `damaged`. Put a good object in the replica bucket, and have the audit try it again:
+
+```sql
+update drive_objects set copy_fits = null where id = '<object id>';
+```
+
+**Without their list of hashes** counts files whose list is gone from the database, so nothing can be compared. They still open, but the apps fetch such a file whole first. The worker doesn't copy them to the replica, and doesn't bring one back from it. More than a few of them point to a database that lost rows. A list of the right length with other content isn't in that number: its file stays under **Awaiting replica**, and the events of `drive.replicate` and `drive.audit-objects` name the first few in `lostLists`. This names the others:
+
+```sql
+select o.id from drive_objects o left join drive_object_hashes h on h.object_id = o.id
+where o.content_root is not null and octet_length(h.hashes) is distinct from 32 * o.chunk_count;
+```
+
+Put their rows of `drive_object_hashes` back from a backup of the database. A list never changes, so any backup since the file was uploaded has the right one. The worker does the rest by itself: a file that wasn't copied yet is copied in its next run, and one that is missing comes back in the next audit.
 
 #### Checking uploads at the store
 
@@ -2858,6 +2897,12 @@ To roll back to the previous release:
 - Adds the table `drive_rounds`, where the worker notes which drive a clean-up got to, and drops the foreign key from `drive_version_settings` to `groups`. The worker deletes a family's row there when it deletes the family for good.
 - Rewrites the `workspace_storage` rows of people who left a family through a container of the previous release while [the last migration](#earlier-versions-make-room-20261229120624_versions_space) was rolled out, if there are any.
 - `groups` and `drive_version_settings` are locked, reads included, and writes of `workspace_storage` wait, until the migration commits: milliseconds. It takes the three locks together or not at all and tries again for 30 seconds. Where something still reads or writes `groups`, requests that need that table wait behind each try, up to five seconds. Not had in time, the migration fails with nothing applied. Run it again.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+
+#### Damaged stored files (`20261230175243_damaged_objects`)
+
+- Adds the columns `damaged_at` and `copy_fits` to `drive_objects`, with an index over the rows that have the first, and `content_suite` to `drive_object_deletions`. See [Damaged objects](#damaged-objects). They are for files in the new form only, so they stay empty for now.
+- No row is rewritten. Both tables are locked together, reads included, while `drive_objects` is read once for the index. The migration tries for the locks for 30 seconds without making requests wait behind it. An autovacuum of either is ended and starts again later. Not had by then, it fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 
 #### A file sent through a link says what form it is in (`20261230160605_sent_file_box`)

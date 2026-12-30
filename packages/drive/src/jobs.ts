@@ -1,4 +1,6 @@
+import { SIGNED_CONTENT_SUITE } from '@hushos/crypto/content-v4';
 import {
+    damagedObjectsRepository,
     driveRepository,
     endExpiredAddLinks,
     groupsRepository,
@@ -17,6 +19,8 @@ import {
     within,
     type CopyOptions,
 } from './copy-object';
+import { failing, said, type Failures } from './failures';
+import { hashing, isAsSigned, signedList, unfitParts } from './signed-bytes';
 import { EMPTIED_VERSION_DAYS, TOMBSTONE_DAYS, TRASH_RETENTION_DAYS } from './protocol';
 import type { ObjectStore } from './storage';
 
@@ -37,13 +41,6 @@ export function evidenceKey(reportId: string, objectId: string) {
 
 type Stores = { primary: ObjectStore; replica: ObjectStore | null };
 
-/*
- * Failures in a row, each of another object, after which a run ends: the store is away or refuses
- * everything, and the queue's own waiting serves it better than asking for every object there is. Those
- * that failed come last in the next run, so a few bad ones never keep it from the others.
- */
-export const GIVE_UP_AFTER = 5;
-
 /* A question a store answers at once or not at all: whether an object is there. */
 const ASKED_WITHIN_MS = 30_000;
 
@@ -54,95 +51,28 @@ const ASKED_WITHIN_MS = 30_000;
 const ask = (store: ObjectStore, key: string, signal?: AbortSignal) =>
     within(ASKED_WITHIN_MS, signal, (abort) => store.head(key, abort));
 
-type Failures = { failed: number; gaveUp: boolean; failures: { object: string; error: string }[] };
-
-/* What a run says of a failure. True when it is one too many. */
-function failing(counts: Failures) {
-    let inARow = 0;
-    return {
-        went: () => void (inARow = 0),
-        failed(object: string, error: unknown) {
-            counts.failed++;
-            if (counts.failures.length < 5) counts.failures.push({ object, error: said(error) });
-            if (++inARow >= GIVE_UP_AFTER) counts.gaveUp = true;
-            return inARow >= GIVE_UP_AFTER;
-        },
-    };
-}
-
 /*
- * Uploads past their expiry are aborted and their reservations released. One
- * stuck completing for an hour is resolved by asking the store: an object present
- * at the reserved size is published as complete's last step would have; anything else is aborted, but for one that is kept
- * for its uploader, and one whose phone will ask for its end again (settleCompletion): those wait their time. One the store
- * gives no answer about stays as it is for the next run and holds up no other, and so does one that somebody went on with
- * while the store was asked. A name record an older server left
- * on an ended upload goes with the next run.
+ * Uploads past their expiry are aborted and their reservations released. Not one that may be whole at the store, which
+ * is asked about it first (finishUploads): these wait for no answer. Their parts are dropped with them, for as long as
+ * the store answers; it ends what is left of them by itself. A name record an older server left on an ended upload goes
+ * with the next run.
  */
 export async function expireUploads({ primary }: Stores, limit = 200) {
     await driveRepository.clearSettledNames();
     const rows = await driveRepository.listExpiredUploads(limit);
-    const counts = {
-        examined: 0,
-        aborted: 0,
-        finalised: 0,
-        failed: 0,
-        // The store was given up on before their turn.
-        notAsked: 0,
-        gaveUp: false,
-        failures: [] as Failures['failures'],
-    };
-    const run = failing(counts);
-    const dropParts = ({ objectKey, multipartId }: (typeof rows)[number]) =>
-        within(ASKED_WITHIN_MS, undefined, (signal) =>
-            primary.abortMultipart(objectKey, multipartId, signal),
-        ).catch(() => {});
-    for (const row of rows) {
-        if (row.status === 'completing') {
-            // The store is away: asked again by the next run. The others don't wait for it.
-            if (counts.gaveUp) {
-                counts.notAsked++;
-                continue;
-            }
-            counts.examined++;
-            let stored: Head;
-            try {
-                stored = await ask(primary, row.objectKey);
-                run.went();
-            } catch (error) {
-                run.failed(row.objectId ?? row.id, error);
-                continue;
-            }
-            const result = await driveRepository.finishCompleting(
-                row.workspaceId,
-                row.id,
-                stored && BigInt(stored.size),
-                undefined,
-                row.completingAt,
-            );
-            if (result.status === 'published') {
-                counts.finalised++;
-                continue;
-            }
-            // No longer as it was listed, so what the store said is not about it. Or its phone will ask again.
-            if (result.status === 'not-completing') continue;
-            if ('keptUntil' in result && result.keptUntil.getTime() > Date.now()) continue;
-            // Let go of there (nothing at the store, its folder gone, its uploader's access ended, its move's file
-            // changed): a new file's upload row went with it, so there is nothing left to abort.
-            if ('released' in result) {
-                if (!stored) await dropParts(row);
-                counts.aborted++;
-                continue;
-            }
-        } else counts.examined++;
-        const result = await driveRepository.abortUpload(row.workspaceId, row.id, {
-            // One that was completing is due by its hour, which was settled above.
-            due: row.status !== 'completing',
-        });
-        if (result.status === 'ok') {
-            if (!result.alreadyAborted) await dropParts(row);
-            counts.aborted++;
-        }
+    const counts = { examined: rows.length, aborted: 0, partsLeft: 0 };
+    for (const { workspaceId, id, objectKey, multipartId } of rows) {
+        const result = await driveRepository.abortUpload(workspaceId, id, { due: true });
+        if (result.status !== 'ok') continue;
+        counts.aborted++;
+        if (result.alreadyAborted) continue;
+        if (counts.partsLeft) counts.partsLeft++;
+        else
+            await within(ASKED_WITHIN_MS, undefined, (signal) =>
+                primary.abortMultipart(objectKey, multipartId, signal),
+            ).catch(() => {
+                counts.partsLeft++;
+            });
     }
     return counts;
 }
@@ -219,6 +149,11 @@ export async function deleteObjects({ primary, replica }: Stores, limit = 200) {
 /* Over this an object is copied by the job for large ones, so that no smaller one waits for it. */
 export const LARGE_COPY_BYTES = 64n * 1024n * 1024n;
 
+/* The first few of a run, for its event. */
+function few(names: string[], name: string) {
+    if (names.length < 5) names.push(name);
+}
+
 /*
  * Copies the objects the replica does not hold yet, the oldest first, until none is left or the
  * signal comes: the small ones or the large ones, each a job of its own beside the other, and each
@@ -253,6 +188,12 @@ export async function replicateObjects(
         // Deleted objects whose primary was cut off or replaced: nothing to keep a copy of.
         wrongSize: 0,
         wrongSizes: [] as { object: string; bytes: number; expected: number }[],
+        // Not copied, as the primary's isn't what its writer signed.
+        damaged: 0,
+        damagedObjects: [] as string[],
+        // Nor these: the list to compare them with is lost.
+        listsLost: 0,
+        lostLists: [] as string[],
     };
     if (!replica) return counts;
     const locked = await withReplicaLock(which, async (lost) => {
@@ -285,11 +226,21 @@ export async function replicateObjects(
                             if (size > largeOver !== (which === 'large')) continue;
                         }
                     }
+                    const list = await signedList(row.objectId);
+                    if (list && !list.hashes) {
+                        // Never copied without it. If its file was deleted, that waits for no copy.
+                        passed.add(row.objectId);
+                        await driveRepository.stopWaitingForCopy(row.objectId);
+                        counts.listsLost++;
+                        few(counts.lostLists, row.objectId);
+                        continue;
+                    }
                     // Listed a while ago, by now. From here on its deletion covers the replica too.
                     if (!(await driveRepository.beginCopy(row.objectId))) continue;
                     const copy = await copyObject(primary, replica, row.objectKey, {
                         ...options.copy,
                         size,
+                        hashes: list?.hashes,
                         signal,
                         wanted: async () =>
                             (await driveRepository.copiesOwed([row.objectId])).has(row.objectId),
@@ -304,6 +255,15 @@ export async function replicateObjects(
                     if (copy.status === 'stopped') {
                         counts.stopped = true;
                         return;
+                    }
+                    if (copy.status === 'unfit') {
+                        // Not read twice in one run, whatever becomes of the mark.
+                        passed.add(row.objectId);
+                        await damagedObjectsRepository.markDamaged(row.objectId);
+                        counts.damaged++;
+                        few(counts.damagedObjects, row.objectId);
+                        run.went();
+                        continue;
                     }
                     if (copy.status === 'lost' || copy.status === 'wrong-size') {
                         const lost = copy.status === 'lost';
@@ -330,7 +290,9 @@ export async function replicateObjects(
                     // with the next run of the outbox.
                     if (
                         copy.status === 'copied' &&
-                        (await driveRepository.markObjectReplicated(row))
+                        (await driveRepository.markObjectReplicated(row, {
+                            compared: list !== null,
+                        }))
                     )
                         counts.copied++;
                     else counts.dropped++;
@@ -349,14 +311,6 @@ export async function replicateObjects(
         }
     });
     return locked.held ? counts : { ...counts, skipped: 'another worker is copying' as const };
-}
-
-/* What a store answered, for the event. Of a failed query only its class and code: its message holds the keys. */
-function said(error: unknown) {
-    if (!(error instanceof Error)) return String(error);
-    if (!('params' in error)) return `${error.name}: ${error.message}`;
-    const failure = sanitizeFailure(error);
-    return [failure?.kind, failure?.cause?.code].filter(Boolean).join(', ');
 }
 
 export const COPY_LEFT_DAYS = 1;
@@ -378,30 +332,41 @@ export async function sweepCopies(
     if (options.pausedUntil && options.pausedUntil.getTime() > now)
         return { skipped: 'paused' as const };
     const day = 24 * 3600 * 1000;
-    let listed = 0;
-    let ended = 0;
-    try {
-        let marker: Awaited<ReturnType<ObjectStore['listUploads']>>['next'];
-        for (let page = 0; page < (options.pages ?? 20); page++) {
-            const { uploads, next } = await replica.listUploads(ORPHAN_PREFIX, marker);
-            listed += uploads.length;
-            // Read after the listing: a copy begins only once its object is owed one.
-            const owed = await driveRepository.copiesOwedByKey(uploads.map(({ key }) => key));
-            for (const { key, uploadId, begunAt } of uploads) {
-                if (!begunAt) continue;
-                const days = (now - begunAt.getTime()) / day;
-                if (days <= (owed.has(key) ? COPY_AT_MOST_DAYS : COPY_LEFT_DAYS)) continue;
+    const counts = {
+        listed: 0,
+        ended: 0,
+        failed: 0,
+        gaveUp: false,
+        failures: [] as Failures['failures'],
+    };
+    const run = failing(counts);
+    let marker: Awaited<ReturnType<ObjectStore['listUploads']>>['next'];
+    for (let page = 0; page < (options.pages ?? 20); page++) {
+        const found = await replica.listUploads(ORPHAN_PREFIX, marker).catch((error: unknown) => {
+            if (isNotAllowed(error)) return null;
+            throw error;
+        });
+        if (!found) return { skipped: 'the store does not list uploads' as const };
+        const { uploads, next } = found;
+        counts.listed += uploads.length;
+        // Read after the listing: a copy begins only once its object is owed one.
+        const owed = await driveRepository.copiesOwedByKey(uploads.map(({ key }) => key));
+        for (const { key, uploadId, begunAt } of uploads) {
+            if (!begunAt) continue;
+            const days = (now - begunAt.getTime()) / day;
+            if (days <= (owed.has(key) ? COPY_AT_MOST_DAYS : COPY_LEFT_DAYS)) continue;
+            try {
                 await replica.abortMultipart(key, uploadId);
-                ended++;
+                counts.ended++;
+                run.went();
+            } catch (error) {
+                if (run.failed(key, error)) return counts;
             }
-            marker = next;
-            if (!marker) break;
         }
-    } catch (error) {
-        if (isNotAllowed(error)) return { skipped: 'the store does not list uploads' as const };
-        throw error;
+        marker = next;
+        if (!marker) break;
     }
-    return { listed, ended };
+    return counts;
 }
 
 /*
@@ -480,7 +445,6 @@ export const ORPHAN_PREFIX = 'ws/';
 
 type Head = { size: number } | null;
 type AuditRow = { ciphertextSize: bigint };
-
 /*
  * What one audited object turns out to be. The primary audit asks the primary,
  * and the replica when the primary is wrong, so a lost primary copy is
@@ -501,9 +465,14 @@ export function judgeObject(
 
 /*
  * Confirms a page of objects at one store. Every miss is recorded, so the UI
- * can say a file is unavailable instead of failing to decrypt, and a primary
- * copy the replica still holds is copied back before anyone notices. Nothing is
- * recorded where a store gave no answer: the next run asks about that object first.
+ * can say a file is unavailable instead of failing to decrypt. Where the primary
+ * has no copy, or one of another size, and the replica has a good one, that is
+ * copied back before anyone notices. Nothing is recorded where a store gave no
+ * answer: the next run asks about that object first. One of another size that a
+ * report holds stays as it is.
+ *
+ * In content suite 4 only where the primary has nothing, the list of its hashes is good, and each part that comes back
+ * fits it. One of another size, or marked as damaged, is left as it is.
  */
 export async function auditObjects(
     { primary, replica }: Stores,
@@ -518,6 +487,12 @@ export async function auditObjects(
         missing: 0,
         recovered: 0,
         replicaMissing: 0,
+        // The replica's isn't what its writer signed, and wasn't brought back.
+        damaged: 0,
+        damagedObjects: [] as string[],
+        // Not brought back, as the list to compare it with is lost.
+        listsLost: 0,
+        lostLists: [] as string[],
         failed: 0,
         gaveUp: false,
         failures: [] as Failures['failures'],
@@ -532,30 +507,58 @@ export async function auditObjects(
                 primary: target === 'primary' ? await ask(primary, row.objectKey, signal) : null,
                 replica: null as Head,
             };
-            if (replica && (target === 'replica' || heads.primary === null))
+            const verdictOf = () => judgeObject(target, row, heads);
+            const signed = row.contentSuite === SIGNED_CONTENT_SUITE;
+            const mayComeBack =
+                verdictOf() !== 'present' &&
+                (signed
+                    ? !heads.primary && !row.damagedAt && row.copyFits !== false
+                    : !heads.primary || !(await reportsRepository.isObjectHeld(row.objectId)));
+            if (replica && (target === 'replica' || mayComeBack))
                 heads.replica = await ask(replica, row.objectKey, signal);
-            const verdict = judgeObject(target, row, heads);
-            switch (verdict) {
+            switch (verdictOf()) {
                 case 'present':
                     counts.present++;
-                    await driveRepository.recordObjectAudit(row.objectId, 'present');
+                    await driveRepository.recordObjectAudit(
+                        row.objectId,
+                        target === 'replica' ? 'replica-present' : 'present',
+                    );
                     break;
                 case 'missing':
                     counts.missing++;
                     await driveRepository.recordObjectAudit(row.objectId, 'missing');
                     break;
-                case 'recoverable':
-                    switch (
-                        await bringBack({ primary, replica: replica! }, row, { signal, partSize })
-                    ) {
+                case 'recoverable': {
+                    const list = signed ? await signedList(row.objectId) : null;
+                    if (signed && !list?.hashes) {
+                        counts.listsLost++;
+                        few(counts.lostLists, row.objectId);
+                        counts.missing++;
+                        await driveRepository.recordObjectAudit(row.objectId, 'missing');
+                        break;
+                    }
+                    const back = {
+                        signal,
+                        partSize,
+                        hashes: list?.hashes,
+                        over: heads.primary !== null,
+                    };
+                    switch (await bringBack({ primary, replica: replica! }, row, back)) {
                         case 'copied':
                             counts.recovered++;
+                            break;
+                        case 'unfit':
+                            counts.damaged++;
+                            few(counts.damagedObjects, row.objectId);
+                            counts.missing++;
+                            await driveRepository.recordObjectAudit(row.objectId, 'missing', false);
                             break;
                         // Not recorded, so it is among the first in the next run, which goes on from there.
                         case 'stopped':
                             return { ...counts, stopped: true };
                     }
                     break;
+                }
                 case 'replica-missing':
                     counts.replicaMissing++;
                     await driveRepository.recordObjectAudit(row.objectId, 'replica-missing');
@@ -577,28 +580,43 @@ function inAnyOrder<T>(rows: readonly T[]) {
         .map(({ row }) => row);
 }
 
-/* A lost primary copy copied back from the replica, by one worker at a time. */
+/*
+ * A primary copy that is lost copied back from the replica, by one worker at a time. `over` one of the wrong size: not
+ * where a report holds that, asked again right before it would be replaced.
+ */
 async function bringBack(
     { primary, replica }: { primary: ObjectStore; replica: ObjectStore },
     row: { objectId: string; objectKey: string; ciphertextSize: bigint },
-    options: { signal?: AbortSignal; partSize?: number },
+    options: {
+        signal?: AbortSignal;
+        partSize?: number;
+        hashes?: Uint8Array | null;
+        over: boolean;
+    },
 ) {
-    const wanted = () => driveRepository.primaryIsWanted(row.objectId);
+    const isThere = () => driveRepository.primaryIsWanted(row.objectId);
     const locked = await withReplicaLock('primary', async (lost) => {
         const signal = options.signal ? AbortSignal.any([options.signal, lost]) : lost;
         const { status, size } = await copyObject(replica, primary, row.objectKey, {
             size: row.ciphertextSize,
             signal,
             partSize: options.partSize,
-            wanted,
+            hashes: options.hashes,
+            wanted: async () =>
+                (await isThere()) &&
+                !(options.over && (await reportsRepository.isObjectHeld(row.objectId))),
         });
         if (status === 'lost') throw new Error('The replica holds no such object.');
         if (status === 'wrong-size')
             throw new Error(`The replica holds ${size} bytes of ${row.ciphertextSize}.`);
         if (status !== 'copied') return status;
-        await driveRepository.recordObjectAudit(row.objectId, 'recovered');
+        await driveRepository.recordObjectAudit(
+            row.objectId,
+            'recovered',
+            options.hashes ? true : undefined,
+        );
         // Deleted meanwhile, and its deletion had been here already.
-        if (!(await wanted())) await primary.delete(row.objectKey);
+        if (!(await isThere())) await primary.delete(row.objectKey);
         await endUploads(primary, row.objectKey, signal);
         return status;
     });
@@ -810,7 +828,8 @@ export async function tierObjects(
  * Copies what each new report names into the evidence store, by report, and
  * deletes the copies of released reports, however they closed; a released
  * report is never copied, and one released mid-copy is purged on the same or
- * the next run. Without an evidence store every new report is marked skipped
+ * the next run, with whatever a run that was cut off had copied and not
+ * written down. Without an evidence store every new report is marked skipped
  * and the hold on the primary bucket is the only preservation. A copy that
  * fails leaves the report failed for the operator to see, with the reason in
  * the run's log; the next run tries the remaining objects again. The copy is
@@ -826,6 +845,10 @@ export async function copyEvidence(
         skipped: 0,
         failed: 0,
         purged: 0,
+        // Copied as they are, though they aren't what their writer signed.
+        damaged: 0,
+        // Copied without a comparison, as the list to compare it with is lost.
+        listsLost: 0,
         failures: [] as { report: string; object: string; error: string }[],
     };
     for (const report of await reportsRepository.listReportsAwaitingEvidence(limit)) {
@@ -838,12 +861,33 @@ export async function copyEvidence(
         let failed = false;
         for (const object of await reportsRepository.listReportObjectsToCopy(report.id)) {
             try {
+                const list = await signedList(object.objectId!);
+                const found = list?.hashes && new Uint8Array(list.hashes.length);
+                const passing = found && hashing(found, list.size);
                 await evidence.copyFrom(
                     primary,
                     object.objectKey!,
                     evidenceKey(report.id, object.objectId!),
-                    { verified: true },
+                    { verified: true, each: passing?.take },
                 );
+                if (list && !list.hashes) counts.listsLost++;
+                if (list?.hashes && found && passing) {
+                    const { hashes, size } = list;
+                    const whole = passing.length() === size;
+                    const [part, ...others] = unfitParts(hashes, found);
+                    if (
+                        whole &&
+                        part &&
+                        !others.length &&
+                        (await isAsSigned(primary, object.objectKey!, { hashes, size, part }))
+                    )
+                        throw new Error('A part was damaged on its way to the evidence store.');
+                    // Only marked: nothing is written over while the report holds it.
+                    if (part || !whole) {
+                        await damagedObjectsRepository.markDamaged(object.objectId!);
+                        counts.damaged++;
+                    }
+                }
                 await reportsRepository.markReportItemCopied(report.id, object.nodeId);
                 counts.copied++;
             } catch (error) {
@@ -861,13 +905,34 @@ export async function copyEvidence(
     }
     if (evidence)
         for (const report of await reportsRepository.listReportsForEvidencePurge(limit)) {
-            for (const object of await reportsRepository.listReportObjectsCopied(report.id))
-                await evidence.deleteLatest(evidenceKey(report.id, object.objectId!));
+            for (const objectId of await reportsRepository.listReportObjects(report.id))
+                await evidence.deleteLatest(evidenceKey(report.id, objectId));
+            await endEvidenceUploads(evidence, report.id);
             await reportsRepository.clearReportItemCopies(report.id);
             await reportsRepository.setEvidenceStatus(report.id, 'purged');
             counts.purged++;
         }
     return counts;
+}
+
+/*
+ * Copies of a report's objects that were begun and never finished: a worker that was stopped leaves its parts, which are
+ * the file's bytes as well. Where the store doesn't let these credentials list them, its own rule has to end them. One
+ * that is listed and can't be ended leaves the report to the next run.
+ */
+async function endEvidenceUploads(evidence: ObjectStore, reportId: string) {
+    let marker: Awaited<ReturnType<ObjectStore['listUploads']>>['next'];
+    do {
+        const page = await evidence
+            .listUploads(evidenceKey(reportId, ''), marker)
+            .catch((error: unknown) => {
+                if (isNotAllowed(error)) return null;
+                throw error;
+            });
+        if (!page) return;
+        for (const { key, uploadId } of page.uploads) await evidence.abortMultipart(key, uploadId);
+        marker = page.next;
+    } while (marker);
 }
 
 /*

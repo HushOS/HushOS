@@ -5,10 +5,10 @@ import {
     draftFrom,
     editPatch,
     emptyDraft,
-    percentText,
     readDraft,
     type AffiliateDraft,
 } from './affiliate-form';
+import { percentText } from '@/lib/billing/percent';
 
 /*
  * The dialog used to read each number field with Number(value) as it changed,

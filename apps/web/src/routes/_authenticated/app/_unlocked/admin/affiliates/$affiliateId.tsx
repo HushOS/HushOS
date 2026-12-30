@@ -8,13 +8,15 @@ import {
     MarkAsPaid,
     useAffiliateActions,
 } from '@/components/admin/affiliate-actions';
-import { AffiliateCode } from '@/components/admin/affiliate-code';
 import { AffiliateChanges, AffiliateOrders } from '@/components/admin/affiliate-books';
 import { AffiliateTree, codeTrouble, NotRead } from '@/components/admin/affiliate-table';
+import { AffiliateCode } from '@/components/affiliates/affiliate-code';
 import { OperatorHeader, OperatorTable, td, th } from '@/components/app/operator';
 import { CopyValue } from '@/components/shared/copy-value';
-import { allBelow, chainAbove, inSight, keeps, stateWords } from '@/lib/admin/affiliate-tree';
-import { describeCommission, describeDiscount } from '@/lib/billing/growth';
+import { inSight, keeps, stateWords } from '@/lib/admin/affiliate-tree';
+import { allBelow, chainAbove } from '@/lib/billing/affiliate-tree';
+import { describeDiscount } from '@/lib/billing/growth';
+import { describeCommission } from '@/lib/billing/percent';
 import { COMES_OFF, NOTHING } from '@/lib/billing/earnings';
 import { formatDay } from '@/lib/drive/drive';
 import { formatMoney } from '@/lib/platform/format';
@@ -24,13 +26,15 @@ import { formatMoney } from '@/lib/platform/format';
  * them, every order they earned from and every change made to them. Of one deleted since, the
  * changes are what is left.
  */
-export const Route = createFileRoute('/_authenticated/app/_drive/admin/affiliates/$affiliateId')({
-    beforeLoad: ({ context }) => {
-        if (context.user.role !== 'admin') throw redirect({ to: '/app/drive' });
+export const Route = createFileRoute('/_authenticated/app/_unlocked/admin/affiliates/$affiliateId')(
+    {
+        beforeLoad: ({ context }) => {
+            if (context.user.role !== 'admin') throw redirect({ to: '/app/drive' });
+        },
+        head: () => ({ meta: [{ title: 'Affiliate · HushOS' }] }),
+        component: AffiliatePage,
     },
-    head: () => ({ meta: [{ title: 'Affiliate · HushOS' }] }),
-    component: AffiliatePage,
-});
+);
 
 function AffiliatePage() {
     const { affiliateId } = Route.useParams();
@@ -133,7 +137,7 @@ function Facts({ affiliate, all }: { affiliate: AffiliateView; all: AffiliateVie
         [
             'Code',
             <>
-                <AffiliateCode affiliate={affiliate} />
+                <AffiliateCode affiliate={{ ...affiliate, whose: `${affiliate.name}’s` }} />
                 {trouble && <span className="block text-destructive">{trouble}</span>}
             </>,
         ],
@@ -177,7 +181,7 @@ function Facts({ affiliate, all }: { affiliate: AffiliateView; all: AffiliateVie
                       ? `Waiting for ${affiliate.pendingEmail} to sign up`
                       : 'None')),
         ],
-        ['Sign-ups', affiliate.stats.signups],
+        ['People brought in', affiliate.stats.signups],
         ['Paid orders', affiliate.stats.orders],
         ['Added', formatDay(affiliate.createdAt)],
         ...(affiliate.endedAt

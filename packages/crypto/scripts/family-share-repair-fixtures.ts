@@ -132,6 +132,13 @@ async function signed(
 const kept = await entryOf(member, NODE);
 const stopped = await entryOf(member, OTHER_NODE);
 const added = await entryOf(member, THIRD_NODE);
+/* An entry as a list holds it, written as it is read from one. */
+const heldAt = (addedAt: number, { digest, nodeId, grantee }: typeof kept) => ({
+    digest,
+    addedAt,
+    nodeId,
+    grantee,
+});
 const v1 = await signed(member, 1, 1, [kept, stopped]);
 const v2 = await signed(member, 2, 2, [kept, stopped], v1.verified);
 const sawSecond = markAfterRead(null, head.roster, v2.verified);
@@ -210,7 +217,7 @@ const cases: RepairCase[] = [
         mark: sawSecond,
         live: [kept.digest, added.digest],
         ended: [],
-        expected: { entries: [kept.digest], listVersion: 4, previous: 'served' },
+        expected: { entries: [kept.digest], listVersion: 4, previous: 'served', ended: [] },
     },
     {
         name: 'less what this device ended and still owes the list',
@@ -221,7 +228,12 @@ const cases: RepairCase[] = [
         mark: sawSecond,
         live,
         ended: [{ nodeId: OTHER_NODE, grantee: outsider.userId }],
-        expected: { entries: [kept.digest], listVersion: 4, previous: 'served' },
+        expected: {
+            entries: [kept.digest],
+            listVersion: 4,
+            previous: 'served',
+            ended: [heldAt(3, stopped)],
+        },
     },
     {
         name: 'less only what the list held when this device ended it: a share listed since stays',
@@ -235,7 +247,12 @@ const cases: RepairCase[] = [
             { nodeId: OTHER_NODE, grantee: outsider.userId, addedAt: 2 },
             { nodeId: NODE, grantee: outsider.userId, addedAt: 3 },
         ],
-        expected: { entries: [stopped.digest], listVersion: 4, previous: 'served' },
+        expected: {
+            entries: [stopped.digest],
+            listVersion: 4,
+            previous: 'served',
+            ended: [heldAt(3, kept)],
+        },
     },
     {
         name: 'only a manager’s device repairs',
@@ -280,6 +297,7 @@ const cases: RepairCase[] = [
             entries: [kept.digest, stopped.digest].sort(),
             listVersion: 5,
             previous: 'served',
+            ended: [],
         },
     },
     {
@@ -303,6 +321,7 @@ const cases: RepairCase[] = [
             entries: [kept.digest, stopped.digest].sort(),
             listVersion: 4,
             previous: 'served',
+            ended: [],
         },
     },
     {
@@ -405,7 +424,7 @@ const cases: RepairCase[] = [
         mark: sawSecond,
         live,
         ended: [],
-        expected: { entries: [kept.digest], listVersion: 4, previous: 'served' },
+        expected: { entries: [kept.digest], listVersion: 4, previous: 'served', ended: [] },
     },
     {
         name: 'a version of 2^52 - 1 the same way',
@@ -416,7 +435,7 @@ const cases: RepairCase[] = [
         mark: sawSecond,
         live,
         ended: [],
-        expected: { entries: [kept.digest], listVersion: 4, previous: 'served' },
+        expected: { entries: [kept.digest], listVersion: 4, previous: 'served', ended: [] },
     },
     {
         name: 'from a mark that took the planted list, too',
@@ -427,7 +446,7 @@ const cases: RepairCase[] = [
         mark: tookPlanted,
         live,
         ended: [],
-        expected: { entries: [kept.digest], listVersion: 4, previous: 'served' },
+        expected: { entries: [kept.digest], listVersion: 4, previous: 'served', ended: [] },
     },
     {
         name: 'by the records a second row holds for the very list the newest names',
@@ -442,6 +461,7 @@ const cases: RepairCase[] = [
             entries: [kept.digest, stopped.digest].sort(),
             listVersion: 4,
             previous: 'served',
+            ended: [],
         },
     },
     {
@@ -457,6 +477,7 @@ const cases: RepairCase[] = [
             entries: [kept.digest, stopped.digest].sort(),
             listVersion: 4,
             previous: 'served',
+            ended: [],
         },
     },
     {
@@ -483,7 +504,7 @@ const cases: RepairCase[] = [
         live,
         ended: [],
         // What the empty list in place held: nothing this device saw since stays on it.
-        expected: { entries: [], listVersion: 11, previous: 'served' },
+        expected: { entries: [], listVersion: 11, previous: 'served', ended: [] },
     },
 ];
 /* Whether an end takes an entry off: of `kept`, listed at version 3 unless it says otherwise. */
