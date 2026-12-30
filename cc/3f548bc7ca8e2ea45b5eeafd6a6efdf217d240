@@ -1,0 +1,135 @@
+apps/web/src/components/drive/dialogs/storage-full-dialog.tsx
+  s_4677cab5ae2f49::t_2404d9b628881e 134,137
+apps/web/src/components/drive/frozen-line.test.tsx
+  s_4677cab5ae2f49::t_6f63812e514a63 1,16-24,31-34,54-58,60-68,110-111,164-174
+apps/web/src/components/drive/frozen-line.tsx
+  s_4677cab5ae2f49::t_7b2d357d346fda 56-60,115
+apps/web/src/components/drive/trash-view.test.tsx
+  s_4677cab5ae2f49::t_a2767704d1186b 70-71,116,122-123,125,324-325,327-330,343-345
+apps/web/src/components/drive/trash-view.tsx
+  s_4677cab5ae2f49::t_ac0f5e43a63f3f 1,401,439,509
+apps/web/src/components/drive/waiting-loss.tsx
+  s_4677cab5ae2f49::t_2ee5dd84ffc0bd 1,19-25
+apps/web/src/components/families/delete-folder-dialog.tsx
+  s_4677cab5ae2f49::t_7d7130f1e6f51d 58
+apps/web/src/components/families/leave-dialog.tsx
+  s_4677cab5ae2f49::t_41979ae75b701a 69,71-75
+apps/web/src/lib/api.server.ts
+  s_4677cab5ae2f49::t_efcf25f2874659 145-146
+apps/web/src/lib/api/add-links.db.test.ts
+  s_4677cab5ae2f49::t_90b5343d3bcf87 1219,1224,1235,1245,1254,1260
+apps/web/src/lib/api/auth.server.ts
+  s_4677cab5ae2f49::t_df56c22a1f9329 36,368,375
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_908ba48b982d57 1348,1350,1352,1358
+apps/web/src/lib/api/groups.server.ts
+  s_4677cab5ae2f49::t_287433d9a0df1a 40,380
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_738fb76b35bcd2 25,292-293,417-427,429-431
+apps/web/src/lib/drive/trash-place.ts
+  s_4677cab5ae2f49::t_726df07af58a17 1,7,58,114,120,158,167,174,230
+apps/web/src/lib/drive/trash.ts
+  s_4677cab5ae2f49::t_9d40dedf3ada0d 1,28,32,34
+apps/web/src/lib/drive/waiting-loss.test.tsx
+  s_4677cab5ae2f49::t_f3ca3553e63b13 1,61-67,71-75,121-129
+apps/web/src/lib/drive/waiting-loss.ts
+  s_4677cab5ae2f49::t_38e22c9b3c8d82 1,3,21-22,26-27,50,74,76-77,91,116-128,130
+apps/web/src/lib/drive/waiting-told.ts
+  s_4677cab5ae2f49::t_f22cc1a0598e46 1,3-7
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_4a45d8f806edf7 954
+apps/web/src/lib/groups/api.ts
+  s_4677cab5ae2f49::t_3c1c585e0f4773 2,187
+apps/web/src/lib/groups/delete-folder.test.ts
+  s_4677cab5ae2f49::t_12c31c27af2cdc 67-69
+apps/web/src/lib/groups/group-requests.test.ts
+  s_4677cab5ae2f49::t_330d06f3183044 8,362,369,372
+apps/web/src/lib/groups/group-requests.ts
+  s_4677cab5ae2f49::t_b6c80f8688c6d6 5,67
+apps/web/src/lib/platform/server/body-caps.test.ts
+  s_4677cab5ae2f49::t_2aaaa261228875 1-6,40,45,75-90
+apps/web/src/lib/platform/server/body-caps.ts
+  s_4677cab5ae2f49::t_9c50e6b0ed5ad0 19-20,56
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_7ae1d6714d6bdb 705-706
+packages/auth/src/api.ts
+  s_57901e8d50308c::t_aee4280601a7ca 528-529
+packages/auth/src/server.deletion.test.ts
+  s_4677cab5ae2f49::t_568b9fe2ce87a9 156,162,189,219,230,258,260-261,267,290-310,350,373,391,397,417,470,494,512
+packages/auth/src/server.ts
+  s_01f69efdba56ca::t_fb65a218ac1003 2277,2281-2282,2330
+packages/billing/src/groups.ts
+  s_57901e8d50308c::t_f2963e7e6328b4 1968,1972
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_c4c8fc2033617b 1800,1828,7371,10543
+packages/billing/src/server.ts
+  s_57901e8d50308c::t_aa2fbce11d69fc 1030-1031,1033-1034,1042,1045,1069,1081,1097,1100,1110
+packages/crypto/src/groups/session-groups.ts
+  s_57901e8d50308c::t_5eaee8d3219410 353-354
+packages/db/src/auth.ts
+  s_57901e8d50308c::t_e4b4001fb1769f 40,1256
+packages/db/src/drive.ts
+  s_01f69efdba56ca::t_7890e13ee93ca4 28,5930-5931,5935-5936,5956,5962-5965,5969-5970,5972-5974,6142,6240-6241,6363
+packages/db/src/family-add-links.test.ts
+  s_4677cab5ae2f49::t_7de3fb7c71c36e 106-108
+packages/db/src/groups.ts
+  s_57901e8d50308c::t_1650ed80a2bbbd 21,304,964-969,982,2403,2436
+packages/db/src/sent-files.ts
+  s_57901e8d50308c::t_db133434957db3 325,331
+packages/db/src/waiting.test.ts
+  s_4677cab5ae2f49::t_cbeffe9bf96aa4 2,22,32-38,45,57,59,73,87-88,120,153,155-160,168,171,211-299,325-326,328-330,336,338,342-343,347,349,358-377
+packages/db/src/waiting.ts
+  s_4677cab5ae2f49::t_d568046b20c855 11-12,16-19,21-23,25,30-31,34,43,45,54-57,61,65-68,79-81,83-86,90,92-93,99-102,104,114,121,123-126
+packages/db/test/sharing-family.ts
+  s_4677cab5ae2f49::t_b64b2d9ed4151d 14,224
+packages/drive/src/add-links-client.ts
+  s_57901e8d50308c::t_8c3446dadb317d 224,227
+packages/drive/src/api.ts
+  s_57901e8d50308c::t_9e87d8f624e500 1353-1354,1356,1363-1365,1367,1369,1372,1374,1875,1881,1884-1888,1891,2155-2156
+packages/drive/src/client.rotation-unopened.test.ts
+  s_4677cab5ae2f49::t_5d501d5d16b8ac 812,816-819,823-824,826
+packages/drive/src/client.ts
+  s_57901e8d50308c::t_b3193a48ebea74 4799,4803-4804,4837-4843,8762,8791
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_b76c16ce471c3f 162-166
+packages/drive/src/server.ts
+  s_01f69efdba56ca::t_e0f640e54f9dd0 1256,1353,2274
+packages/drive/src/take-in.ts
+  s_57901e8d50308c::t_e5a3f5319f2e7c 9,114-116
+packages/groups/src/protocol.ts
+  s_4677cab5ae2f49::t_0049139f1751a5 84-85
+packages/groups/src/server.ts
+  s_57901e8d50308c::t_420c0372d8ec62 2788,2962
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cc3f548bc7ca8e2ea45b5eeafd6a6efdf217d240",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_57901e8d50308c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c868-2c72-7c30-ba82-83ff3436b674",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
