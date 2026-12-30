@@ -1,0 +1,53 @@
+apps/web/src/lib/api/signed-uploads.db.test.ts
+  s_1b158ec39ec006::t_62dbd1e54a935b 1-253
+packages/env/src/identity-v3.ts
+  s_1b158ec39ec006::t_1a5b99099d3317 11-19
+packages/db/src/upload-parts.ts
+  s_1b158ec39ec006::t_7090b447fd973f 1-263
+packages/db/test/uploads-v4.ts
+  s_1b158ec39ec006::t_01d7056b63fbaf 1-160
+packages/db/src/index.ts
+  s_1b158ec39ec006::t_b9721fb0be3c18 33
+packages/drive/src/signed-uploads.store.test.ts
+  s_1b158ec39ec006::t_9f93a618715ac9 1-149
+packages/db/drizzle/20261230052736_upload_hashes/snapshot.json
+  s_1b158ec39ec006::t_10687a316ef917 1-219
+packages/drive/src/server.ts
+  s_1b158ec39ec006::t_65b697ba7116ee 12,36,39,41,141,527-537,2295-2298,2439-2441,2443-2444,2471-2473,2476,2480,2514-2536,2538-2563,2640,2651-2652,2689-2691,2708-2760,2811-2812,2826,2842-2861,2874-2880,2904-2905,2918,2920,2924-2931,2965-2966,3051,3065,3121-3122,3234-3235,3320
+apps/web/src/lib/api/shared.server.ts
+  s_1b158ec39ec006::t_513d546052b02f 22,506-510,654-665,696,708
+packages/db/drizzle/20261230052736_upload_hashes/migration.sql
+  s_1b158ec39ec006::t_b3bbcac7229bf6 1-16
+packages/db/src/schema/drive.ts
+  s_1b158ec39ec006::t_dbe108c68ec9d9 568-570,660-665,714-717,727-749
+apps/web/src/lib/api/drive-responses.server.ts
+  s_1b158ec39ec006::t_4d915820ef58a7 1004-1014,1016-1017,1030-1037
+packages/drive/src/protocol.ts
+  s_1b158ec39ec006::t_99edae8af27a5c 246-254
+packages/db/src/readiness.ts
+  s_1b158ec39ec006::t_3cfeba14029b89 14
+packages/db/src/drive.ts
+  s_1b158ec39ec006::t_3f08a1239be79b 83-90,94-95,145,2606,2609-2614,2843,2863-2864,2867-2868,2888,2924,2952-2954,2956-2975,2996-2999,3065-3068,3087,3092-3113,3145-3147,3191,3225,3240-3246,3260,3289-3291,3299-3301,3325-3327,3342-3345,3358,3370,3485-3486,3553-3557,3559,3562,3613,3950-3951,4158-4172,4189-4191,4323-4328,4354,4361-4362,5697
+packages/db/src/upload-parts.test.ts
+  s_1b158ec39ec006::t_97502a5706d820 1-516
+packages/drive/src/api.ts
+  s_1b158ec39ec006::t_7a0486cd7800ba 1615-1628,1647-1653,1681-1682
+apps/web/src/lib/api/drive.server.ts
+  s_1b158ec39ec006::t_9cfb370fc2054d 11,47,51,104,600,707-725,732-733
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "345eee5159263206d38df6f719ec72fae4cfb24e",
+  "prompts": {},
+  "sessions": {
+    "s_1b158ec39ec006": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ab90818f7b7157d11",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
