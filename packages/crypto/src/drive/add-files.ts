@@ -626,8 +626,10 @@ export function readBox(body: Uint8Array, contentSuite: number) {
         if (suite !== SIGNED_CONTENT_SUITE) throw new UnopenedError(DROP_UNREADABLE);
         const record = readSignedRecord(next(SIGNED_RECORD_BYTES));
         // A thumbnail's hash that says there is none.
-        if (record.thumbnailHash?.every((byte) => byte === 0))
+        if (record.thumbnailHash?.every((byte) => byte === 0)) {
+            record.contentKey.fill(0);
             throw new UnopenedError(DROP_UNREADABLE);
+        }
         return { suite, record, root: next(ROOT_BYTES).slice() };
     };
     const file = fileOf();
