@@ -28,6 +28,7 @@ import {
     useBillingEnabled,
     roomTaken,
 } from '@/lib/billing/queries';
+import { useIsAffiliate } from '@/lib/billing/own-affiliate';
 import { lapsedPlan, livePlan, planStanding } from '@hushos/billing/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useRouter } from '@tanstack/react-router';
@@ -136,7 +137,7 @@ export function useWorkspacePlaces() {
         after: workspace.slice(FAMILY_SLOT),
     };
 }
-export const operator: NavItem[] = [
+const operator: NavItem[] = [
     {
         to: '/app/admin',
         label: 'Management',
@@ -157,6 +158,23 @@ export const operator: NavItem[] = [
         billing: true,
     },
 ];
+const affiliate: NavItem = {
+    to: '/app/affiliate',
+    label: 'Affiliate',
+    icon: PercentIcon,
+    active: under('/app/affiliate'),
+};
+/*
+ * The places under the line: an operator's, and an affiliate's own page. That one comes last, so
+ * nothing moves when the server has said who is one, and never reads like the operators' Affiliates.
+ */
+export function usePlacesBelow(isOperator: boolean): NavItem[] {
+    const billing = useBillingEnabled();
+    const isAffiliate = useIsAffiliate();
+    const theirs = isOperator ? operator.filter((entry) => !entry.billing || billing) : [];
+    if (!isAffiliate) return theirs;
+    return [...theirs, isOperator ? { ...affiliate, label: 'My affiliate page' } : affiliate];
+}
 
 /*
  * The catalogue build, while it runs: one plain line, no counts of what was pulled or
@@ -488,8 +506,9 @@ export function AppSidebar({
     const { state, isMobile, setOpenMobile } = useSidebar();
     const rail = state === 'collapsed' && !isMobile;
     const router = useRouter();
-    const billing = useBillingEnabled();
     const places = useWorkspacePlaces();
+    const isOperator = user.role === 'admin';
+    const below = usePlacesBelow(isOperator);
     useEffect(
         () => router.subscribe('onBeforeNavigate', () => setOpenMobile(false)),
         [router, setOpenMobile],
@@ -529,16 +548,15 @@ export function AppSidebar({
                         </SidebarMenu>
                     </SidebarGroupContent>
                 </SidebarGroup>
-                {user.role === 'admin' && (
-                    // The rule sets the operator's pages apart; the name is for assistive tech only.
+                {below.length > 0 && (
+                    // The rule sets these apart; the name is for assistive tech only.
                     <SidebarGroup className="border-t border-rule p-0 pt-4">
-                        <SidebarGroupLabel className="sr-only">Operator</SidebarGroupLabel>
+                        {isOperator && (
+                            <SidebarGroupLabel className="sr-only">Operator</SidebarGroupLabel>
+                        )}
                         <SidebarGroupContent>
                             <SidebarMenu className="gap-0.5">
-                                <NavItems
-                                    items={operator.filter((entry) => !entry.billing || billing)}
-                                    pathname={pathname}
-                                />
+                                <NavItems items={below} pathname={pathname} />
                             </SidebarMenu>
                         </SidebarGroupContent>
                     </SidebarGroup>

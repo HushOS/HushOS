@@ -7,7 +7,6 @@ import {
     LockKeyholeIcon,
     LockKeyholeOpenIcon,
     LogOutIcon,
-    PercentIcon,
     SettingsIcon,
 } from 'lucide-react';
 import { cn } from 'cn';
@@ -43,12 +42,11 @@ import {
 import { useAuthView } from '@/lib/auth/auth-view';
 import { helpContactQueryOptions } from '@/lib/site/social';
 import { cue } from '@/lib/platform/sounds';
-import { useIsAffiliate } from '@/lib/billing/own-affiliate';
 import { leaveApp } from '@/lib/auth/sign-out';
 
 /*
  * The account menu, opened from the sidebar's last row: who is signed in, Settings, Invite
- * friends, an affiliate's own page, Help, Lock and Sign out. Everything a person sets is in Settings.
+ * friends, Help, Lock and Sign out. Everything a person sets is in Settings.
  */
 export function UserMenu({
     user,
@@ -65,7 +63,6 @@ export function UserMenu({
     className?: string;
 }) {
     const { data: contact } = useQuery(helpContactQueryOptions);
-    const affiliate = useIsAffiliate();
     const unlocked = useAuthView((state) => state.unlockedUserId) === user.id;
     const restoring = useAuthView((state) => state.restoring);
     // On a phone this menu is inside the sidebar's sheet: a choice that opens a dialog closes the
@@ -121,11 +118,6 @@ export function UserMenu({
                         <DropdownMenuItem render={<Link to="/app/referrals" />}>
                             <GiftIcon aria-hidden="true" /> Invite friends
                         </DropdownMenuItem>
-                        {affiliate && (
-                            <DropdownMenuItem render={<Link to="/app/affiliate" />}>
-                                <PercentIcon aria-hidden="true" /> Affiliate
-                            </DropdownMenuItem>
-                        )}
                         {contact && (
                             <DropdownMenuItem
                                 render={<a href={`mailto:${contact}`} aria-label="Help" />}
