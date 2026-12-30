@@ -457,6 +457,26 @@ class WritesShownTest {
         }
     }
 
+    /*
+     * The queue changes faster than the app gets through one look at it, while a file lands and Trips is drawn with it. Fails if
+     * the file and its row show side by side until the queue comes to rest.
+     */
+    @Test
+    fun aFileShowsOnceWhileTheQueueKeepsChanging() {
+        LiveVaults.app = model.currentVault
+        model.refresh(trips)
+        eventually("Trips is listed") { model.state.value.folders.containsKey(trips) }
+        val job = queue("Notes.txt")
+        eventually("drawn pending in Trips") { pending(trips) == listOf("Notes.txt") }
+        land(job)
+        model.refresh(trips)
+        eventually("Trips shows the file") {
+            com.hushos.app.data.transfers.FailedTransfers.changed()
+            assertEquals(listOf("Notes.txt"), model.state.value.let { it.pending(trips) + it.names(trips) })
+            "Notes.txt" in names(trips)
+        }
+    }
+
     /* Another session of the same account opens in this model (a sign-in again), as DriveViewModelTest does it. */
     private fun signInAgain() {
         val first = com.hushos.app.data.drive.Shared.session(app)!!
