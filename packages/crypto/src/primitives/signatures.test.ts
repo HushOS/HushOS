@@ -399,6 +399,36 @@ describe('signatures', () => {
         ).toBe('bad-signature');
     });
 
+    // As the core's a_version_1_signature_does_not_cover_a_file_in_suite_4: never clean, and never called wrong.
+    test.each([4, 9])(
+        'over a file in suite %i a version 1 signature is unchecked, whoever made it',
+        async (contentSuite) => {
+            const writer = await keyPair();
+            const envelope = crypto.getRandomValues(new Uint8Array(120));
+            const version = {
+                workspaceId: WS,
+                nodeId: NODE,
+                versionId: VERSION,
+                objectId: OBJECT,
+                contentSuite,
+            };
+            const signature = await signStatement(
+                await versionStatement(version, envelope),
+                writer.privateKey,
+            );
+            const read = (stored: Uint8Array | null, known: Uint8Array | null) =>
+                integrityOf(
+                    () => versionStatements(version, envelope),
+                    stored,
+                    known && { current: known, retired: [] },
+                );
+            expect(await read(signature, writer.publicKey)).toBe('unchecked');
+            expect(await read(signature, (await keyPair()).publicKey)).toBe('unchecked');
+            expect(await read(signature, null)).toBe('unchecked');
+            expect(await read(null, writer.publicKey)).toBe('unsigned');
+        },
+    );
+
     test('a saved signature ends in "link", reads as saved-from-link, and no form passes for another', async () => {
         const writer = await keyPair();
         const earlier = await keyPair();

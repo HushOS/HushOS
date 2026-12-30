@@ -39,18 +39,15 @@ fn sent(
     };
     let key = random_bytes(32).unwrap();
     let signed = (suite == 4).then(|| (random_bytes(32).unwrap(), random_bytes(32).unwrap()));
-    let content_key = key.clone().into();
+    let content = ContentKey {
+        key: key.clone().into(),
+        plaintext_size: size,
+        thumbnail_bytes,
+        thumbnail_hash: signed.as_ref().map(|(hash, _)| hash.clone()),
+    };
     let file = match &signed {
-        None => DropFile::Padded(ContentKey { key: content_key, plaintext_size: size, thumbnail_bytes }),
-        Some((hash, root)) => DropFile::Signed {
-            record: SignedVersionRecord {
-                key: content_key,
-                plaintext_size: size,
-                thumbnail_bytes,
-                thumbnail_hash: Some(hash.clone()),
-            },
-            root: root.clone(),
-        },
+        None => DropFile::Padded(content),
+        Some((_, root)) => DropFile::Signed { content, root: root.clone() },
     };
     let link = AddFilesContext { workspace_id: WORKSPACE.into(), link_id: LINK.into() };
     let [node, version] = sent_file_ids(seed, &link, &object_id).unwrap();

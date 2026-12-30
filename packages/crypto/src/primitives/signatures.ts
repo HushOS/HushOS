@@ -8,6 +8,7 @@ import {
     openOriginKey,
     openWithOriginKey,
     originKeyContext,
+    SIGNED_CONTENT_SUITE,
     versionEnvelopeBytes,
     wrapOriginKey,
     type OriginKeyContext,
@@ -291,10 +292,22 @@ export async function metadataStatements(
         resealed: await metadataResealedStatement(ctx, metadataEnvelope),
     };
 }
+/*
+ * A file in suite 4 is signed for its stored bytes, which no statement of version 1 names: a signature over one says
+ * nothing of it, whoever's it is, and the record reads `unchecked`, as in the core. So does one in a later suite, which
+ * this app can't know.
+ */
+class NotCovered extends CryptoError {}
+function covered(statement: VersionStatement) {
+    if (statement.contentSuite >= SIGNED_CONTENT_SUITE)
+        throw new NotCovered('This signature doesn’t cover the file.');
+}
+
 export async function versionStatements(
     ctx: VersionStatement,
     contentKeyEnvelope: Uint8Array,
 ): Promise<StatementForms> {
+    covered(ctx);
     return {
         ordinary: await versionStatement(ctx, contentKeyEnvelope),
         saved: await versionSavedStatement(ctx, contentKeyEnvelope),
@@ -632,6 +645,7 @@ export async function verifyStatement(
 /*
  * What a reader shows for one record (see Integrity):
  * - no signature is `unsigned`;
+ * - one over a file in suite 4 or later, which version 1 doesn't cover, is `unchecked`;
  * - a signature by someone the reader holds no trusted key for is `unknown-signer`;
  * - otherwise the ordinary statement, then the saved one, then the re-sealed
  *   one, under the signer's current key: `verified`, `saved-from-link`,
@@ -647,18 +661,20 @@ export async function integrityOf(
     known: TrustedSigner | null | undefined,
 ): Promise<Integrity> {
     if (!stored) return 'unsigned';
-    if (!known) return 'unknown-signer';
     const signature = copyOf(stored);
-    const trusted = signerCopy(known);
+    const trusted = known ? signerCopy(known) : null;
     let forms: StatementForms;
     try {
         forms = await statements();
     } catch (error) {
+        if (error instanceof NotCovered) return 'unchecked';
+        if (!trusted) return 'unknown-signer';
         // A record no statement can be built over cannot carry a valid signature;
         // anything other than a refusal of its fields is the check failing to run.
         if (error instanceof CryptoError) return 'bad-signature';
         return 'unchecked';
     }
+    if (!trusted) return 'unknown-signer';
     try {
         const { current, retired } = inVersionOne(trusted);
         if (current) {
@@ -876,6 +892,7 @@ export async function rekeyedChecks(
 ): Promise<RekeyedChecks> {
     const record = copied(served);
     const { origin } = record;
+    if (record.record === 'version') covered(record.statement);
     const forms =
         record.record === 'metadata'
             ? () => metadataStatements(record.statement, origin.envelope)

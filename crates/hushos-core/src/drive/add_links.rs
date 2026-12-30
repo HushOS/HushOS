@@ -584,7 +584,6 @@ pub fn name_can_run(name: String) -> bool {
 mod tests {
     use super::*;
     use crate::drive::add_files::{add_files_box_open, drop_seal};
-    use crate::drive::content_v4::SignedVersionRecord;
 
     const USER: &str = "0190a8c0-3333-4333-8333-333333333333";
     const SPACE: &str = "0190a8c0-1111-4111-8111-111111111111";
@@ -727,7 +726,12 @@ mod tests {
             drop_id: USER.into(),
             object_id: FOLDER.into(),
         };
-        let content = ContentKey { key: random(32).into(), plaintext_size: size, thumbnail_bytes: 0 };
+        let content = ContentKey {
+            key: random(32).into(),
+            plaintext_size: size,
+            thumbnail_bytes: 0,
+            thumbnail_hash: None,
+        };
         let details = DropDetails { name: Some(name.into()), mime: None, modified: None, from: None };
         let sealed = drop_seal(at.clone(), public_keys.to_vec(), DropFile::Padded(content), details).unwrap();
         let layout = content_layout(CONTENT_SUITE, size, 0).unwrap();
@@ -765,7 +769,7 @@ mod tests {
         assert_eq!(whole, [true, false, false, false, false, false, false, true]);
         // Nor does one only a later version can open, and it isn't called damaged: a suite the server names, and
         // one that is known and not taken in yet.
-        let record = SignedVersionRecord {
+        let content = ContentKey {
             key: random(32).into(),
             plaintext_size: 5,
             thumbnail_bytes: 0,
@@ -779,7 +783,7 @@ mod tests {
                 object_id: good.object_id.clone(),
             },
             keys.clone(),
-            DropFile::Signed { record, root: random(32) },
+            DropFile::Signed { content, root: random(32) },
             DropDetails { name: Some("a".into()), mime: None, modified: None, from: None },
         )
         .unwrap();

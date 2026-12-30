@@ -94,6 +94,8 @@ class SessionCalls {
     val outlasting: Boolean get() = outlasts.get() == true
     @Volatile private var ended = false
     @Volatile private var locked = false
+    /* What the server says of single items and of the session, kept for a file that opens without it: every answer is heard there first. */
+    @Volatile internal var ear: ItemsSaid? = null
     /* Each to whether a lock leaves it be. */
     private val open = java.util.WeakHashMap<HttpURLConnection, Boolean>()
     private val outlasts = ThreadLocal<Boolean>()
@@ -315,7 +317,14 @@ data class Listing(val folder: NodeView, val ancestors: List<NodeView>, val chil
 data class TrashEntry(val node: NodeView, val ancestors: List<NodeView>, val parentTrashed: Boolean, val mayDelete: Boolean = true)
 data class EmptyTrashResult(val purged: Int, val remaining: Int)
 data class TrashListing(val items: List<TrashEntry>, val nextCursor: String?)
-data class NodeChange(val kind: String, val changeSeq: Int, val node: NodeView?, val nodeId: String?)
+data class NodeChange(val kind: String, val changeSeq: Int, val node: NodeView?, val nodeId: String?) {
+    /* Whether it says what changed: a kind from after this app says nothing to it. */
+    val told: Boolean get() = when (kind) {
+        "node" -> node != null
+        "tombstone", "entered", "left" -> nodeId != null
+        else -> false
+    }
+}
 /*
  * `kept`: something a move or a rename replaced waits for this account's device (vault/Kept.kt); from a server that keeps it, to a
  * drive's owner or a family's manager. `replaced`: something a member's batch of a key change replaced waits to be compared
@@ -463,7 +472,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
     @Volatile var beforeWrite: (workspaceId: String) -> Unit = {}
     private val cookie = (if (origin.startsWith("https:")) "__Host-hushos-session" else "hushos-session") + "=" + session.token
 
-    private fun open(path: String, method: String): HttpURLConnection {
+    /* A request as it goes out, with what it is about. */
+    private class Sent(val connection: HttpURLConnection, val asked: Asked)
+
+    private fun open(path: String, method: String, body: JSONObject? = null): Sent {
+        val asked = Asked(path, method, body)
         val connection = URL("$origin/api/drive$path").openConnection() as HttpURLConnection
         connection.requestMethod = method
         connection.setRequestProperty("Cookie", cookie)
@@ -471,46 +484,74 @@ class DriveApi(val session: Shared.Session) : RootApi {
         connection.setRequestProperty("Origin", origin)
         connection.connectTimeout = 30_000
         connection.readTimeout = 60_000
-        return calls.begun(connection)
+        return Sent(calls.begun(connection), asked)
     }
 
     /*
      * The body is read in pieces, stopping at the first read after a cut or the session's end, and with a `call` past
      * `CUT_BODY_MAX` bytes, so a server that trickles its answer can't hold the caller.
      */
-    private fun finish(connection: HttpURLConnection, call: RangeCall? = null): JSONObject =
+    private fun finish(sent: Sent, call: RangeCall? = null): JSONObject =
         // Every route answers with JSON. A page in its place, or nothing, is no answer.
-        answer(connection, call).let { text -> try { JSONObject(text) } catch (error: JSONException) { throw if (isJson(text)) error else Unreachable(page = true) } }
+        answer(sent, call).let { text -> try { JSONObject(text) } catch (error: JSONException) { throw if (isJson(text)) UnreadAnswer(error) else Unreachable(page = true) } }.also { heard(sent.asked, it) }
 
-    /* The body as it came, once the status said it is an answer. */
-    private fun answer(connection: HttpURLConnection, call: RangeCall? = null): String {
+    private val standing get() = StandingNoes.of(session)
+
+    private fun heard(asked: Asked, said: JSONObject) {
+        Silence.over()
+        calls.ear?.heard(asked, said)
+    }
+
+    /* The server refused `asked`: in its own words, or with a status that needs none and was heard before them. */
+    private fun refused(asked: Asked, status: Int, said: JSONObject?) {
+        Silence.over()
+        Asking.refused()
+        calls.ear?.refused(asked, status, said)
+    }
+
+    /* Its 426: whether the server serves this version at all (AppUpdate). Until it says so, the no is one to everything. */
+    private fun lookedInto(code: String?, guard: com.hushos.app.data.platform.Guard = { _, request -> request() }) {
+        val since = ItemsSaid.now()
+        if (com.hushos.app.data.platform.AppUpdate.heard(origin, code, calls, guard) == true) standing.served(since)
+    }
+
+    /* The server doesn't take this session. Nothing more is read of it, and nobody else's end is said for it: a call cut off by then ends as that. */
+    private fun signedOut(connection: HttpURLConnection, call: RangeCall? = null): Nothing {
+        connection.disconnect()
+        throw if (call?.isCut == true || calls.over) calls.noAnswer() else NotAuthenticated()
+    }
+
+    /* The body as it came, once the status said it is an answer. A refusal is heard here, whoever reads the answers. */
+    private fun answer(sent: Sent, call: RangeCall? = null): String {
+        val connection = sent.connection
         val status: Int
         val text: String
         try {
             if (call?.isCut == true || calls.over) throw calls.noAnswer()
             status = calls.sent(call) { connection.responseCode }
-            text = calls.sent(call) {
+            text = standing.answer(status, sent.asked) { if (status == 401) "" else calls.sent(call) {
                 val stream = if (status in 200..299) connection.inputStream else connection.errorStream
                 stream?.use { it.text(status, if (call == null) null else CUT_BODY_MAX) { if (call?.isCut == true || calls.over) calls.noAnswer() else null } } ?: ""
-            }
+            } }
         } catch (error: java.io.IOException) {
             throw calls.noAnswer()
         }
-        if (status == 401) throw NotAuthenticated()
+        if (status == 401) signedOut(connection, call)
         if (status !in 200..299) {
             val body = runCatching { JSONObject(text) }.getOrNull()
+            // A 501 is an answer, whoever words it: this server doesn't do what was asked.
+            val silent = busy(status) || (status != 501 && !ownRefusal(body))
+            if (!silent) refused(sent.asked, status, body)
             val message = body?.optString("message")
             val code = (body?.opt("code") as? String)?.ifEmpty { null }
             // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported` for a
             // Drive route it doesn't define, or an older one's 404 that isn't the route's own "no such version".
             if ((connection.url.path.contains("/beneath/") || connection.url.path.contains("/while-only/")) && (status == 501 || (status == 404 && code != "not-found"))) throw HeldDeleteUnsupported()
             if (status == 404 && code == "ended") throw AlreadyEnded(message.orEmpty())
-            // A 501 is an answer, whoever words it: this server doesn't do what was asked.
-            val silent = busy(status) || (status != 501 && !ownRefusal(body))
             if (status == 404) throw NotFound(if (message.isNullOrEmpty()) "This item no longer exists." else message, said = code == "not-found" && body?.opt("message") is String).also { it.silent = silent }
             if (code == "bad-signature") onBadSignature()
             // A guarded request's is asked about after it, under a guard of its own (versionUrl).
-            if (status == 426 && call == null) com.hushos.app.data.platform.AppUpdate.heard(origin, code, calls)
+            if (status == 426 && call == null) lookedInto(code)
             throw ApiError(status, if (message.isNullOrEmpty()) "Request failed" else message, code, body?.optJSONObject("data")).also { it.silent = silent }
         }
         return text
@@ -519,13 +560,14 @@ class DriveApi(val session: Shared.Session) : RootApi {
     internal fun get(path: String): JSONObject = finish(open(path, "GET"))
 
     private fun send(path: String, body: JSONObject, method: String = "POST"): JSONObject {
-        val connection = open(path, method)
+        val sent = open(path, method, body)
+        val connection = sent.connection
         val bytes = body.toString().toByteArray()
         sentOnce(connection, bytes.size)
         // Writing the body is the first thing to touch the network: no network there is Unreachable too, not
         // a raw "unable to resolve host" for the error dialog.
         try { calls.sent { connection.outputStream.use { it.write(bytes) } } } catch (error: java.io.IOException) { throw calls.noAnswer() }
-        return finish(connection)
+        return finish(sent)
     }
 
     /*
@@ -557,7 +599,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
     // Reads
 
     /* The workspace as the server serves it, so the caller can keep the bytes for a start without network. */
-    fun workspaceJson(): JSONObject = get("/workspace")
+    fun workspaceJson(): JSONObject {
+        val sent = open("/workspace", "GET")
+        // One without a key for this account isn't this account's (Vault.askingWorkspace).
+        return finish(sent).also { if (runCatching { workspace(it).grant?.grant }.getOrNull() != null) standing.took(sent.asked) }
+    }
 
     /*
      * The key change running in this account's own drive: the node it is of, and its target epoch. Null only when the server
@@ -580,26 +626,34 @@ class DriveApi(val session: Shared.Session) : RootApi {
             json.optJSONObject("root")?.let { r -> NodeView.from(r) })
 
     fun children(nodeId: String, workspaceId: String, after: String?): Listing =
-        get("/nodes/$nodeId/children" + q("workspaceId" to workspaceId, "after" to after)).let {
+        get("/nodes/$nodeId/children" + q("workspaceId" to workspaceId, "after" to after)).let { reading {
             Listing(NodeView.from(it.getJSONObject("folder")), it.getJSONArray("ancestors").objects().map(NodeView::from),
                 it.getJSONArray("children").objects().map(NodeView::from), if (it.isNull("nextCursor")) null else it.getString("nextCursor"))
-        }
+        } }
 
     /*
      * A version's presigned address. `guard` gets the request as a `RangeCall`, as `range`'s does, so
      * a tool run, the drain deadline or a sign-out can cut off an answer that never finishes.
      */
-    fun versionUrl(
-        versionId: String,
-        workspaceId: String,
-        guard: com.hushos.app.data.platform.Guard = { _, request -> request() },
-    ): String {
-        val connection = open("/versions/$versionId/url" + q("workspaceId" to workspaceId), "GET")
-        val call = RangeCall(connection)
+    fun versionUrl(versionId: String, workspaceId: String, guard: com.hushos.app.data.platform.Guard = { _, request -> request() }): String =
+        address(versionId, workspaceId, guard).getString("url")
+
+    /*
+     * The same with the file the version is of, as it is now: an address is given of an earlier version too, and of a file in the
+     * Trash. One that doesn't say it is an answer nobody can read.
+     */
+    fun versionServed(versionId: String, workspaceId: String): ServedVersion =
+        address(versionId, workspaceId) { _, request -> request() }.let { said -> ServedVersion(reading { NodeView.from(said.getJSONObject("node")) }, said) }
+    /* What the file is counts whether or not an address came with it. */
+    class ServedVersion(val node: NodeView, private val said: JSONObject) { val url: String get() = reading { said.getString("url") } }
+
+    private fun address(versionId: String, workspaceId: String, guard: com.hushos.app.data.platform.Guard): JSONObject {
+        val sent = open("/versions/$versionId/url" + q("workspaceId" to workspaceId), "GET")
+        val call = RangeCall(sent.connection)
         return try {
-            guard(call) { finish(connection, call) }.getString("url")
+            guard(call) { finish(sent, call) }
         } catch (error: ApiError) {
-            if (error.status == 426) com.hushos.app.data.platform.AppUpdate.heard(origin, error.code, calls, guard)
+            if (error.status == 426) lookedInto(error.code, guard)
             throw error
         }
     }
@@ -658,12 +712,30 @@ class DriveApi(val session: Shared.Session) : RootApi {
     /* Whether the server has Photos switched on. */
     internal fun photosOn(): Boolean = get("/capabilities").optBoolean("photos")
 
-    fun changes(workspaceId: String, since: Int, limit: Int = 500): ChangeFeed =
-        ChangeFeed.from(JSONObject(changesBody(workspaceId, since.toLong(), limit)))
+    /* `mirrored`: the page goes into the mirror, which says all that is in it. */
+    fun changes(workspaceId: String, since: Int, limit: Int = 500, mirrored: Boolean = false): ChangeFeed {
+        val sent = page(workspaceId, since.toLong(), limit)
+        val body = changesBody(sent)
+        return reading { JSONObject(body).let { page ->
+            ChangeFeed.from(page).also { read ->
+                // Not by a page with a change in it that nothing can be made of.
+                if (read.changes.all { it.told }) standing.took(sent.asked)
+            }
+        } }.also { if (!mirrored) calls.ear?.heardPage(sent.asked, it) }
+    }
 
-    /* A page of the change feed as the server sent it: what the shared crate reads and the mirror keeps. */
-    fun changesBody(workspaceId: String, since: Long, limit: Int): String =
-        answer(open("/workspaces/$workspaceId/changes" + q("since" to since.toString(), "limit" to limit.toString()), "GET"))
+    /* A page of the change feed as the server sent it: what the shared crate reads and the mirror keeps. `took`: called once the crate went on from it. */
+    class FeedPage(val body: String, val took: () -> Unit)
+    fun changesBody(workspaceId: String, since: Long, limit: Int): FeedPage {
+        val sent = page(workspaceId, since, limit)
+        return FeedPage(changesBody(sent)) { standing.took(sent.asked) }
+    }
+
+    private fun page(workspaceId: String, since: Long, limit: Int) =
+        open("/workspaces/$workspaceId/changes" + q("since" to since.toString(), "limit" to limit.toString()), "GET")
+
+    // A page in its place (a Wi-Fi sign-in) is no answer.
+    private fun changesBody(sent: Sent): String = answer(sent).also { if (!it.trimStart().startsWith("{")) throw Unreachable(); Silence.over() }
 
     /*
      * A page whose refusal ends what it was asked for (`notServed`): only the server's own is one, with its code, and any other
@@ -733,10 +805,16 @@ class DriveApi(val session: Shared.Session) : RootApi {
      */
     fun checkCopies(workspaceId: String, within: String?, copies: List<Pair<String, String>>): List<CopySaid> {
         val items = JSONArray(copies.map { (id, version) -> JSONObject().put("id", id).put("versionId", version) })
-        val answers = send("/workspaces/$workspaceId/copies/check", JSONObject().put("items", items).also { if (within != null) it.put("within", within) }).getJSONArray("results").objects()
+        val path = "/workspaces/$workspaceId/copies/check"
+        val body = JSONObject().put("items", items).also { if (within != null) it.put("within", within) }
+        val asked = Asked(path, "POST")
+        val answers = send(path, body).getJSONArray("results").objects()
         // Each in its place, or one file's answer would be taken for another's.
         if (answers.map { it.getString("id").lowercase() } != copies.map { it.first.lowercase() }) throw JSONException("answers for other files")
-        return answers.map { CopySaid(it.getString("state"), it.getBoolean("placed")) }
+        return answers.map { CopySaid(it.getString("state"), it.getBoolean("placed")) }.also { said ->
+            // One that was replaced is there, and not as the version asked about.
+            calls.ear?.heard(asked, gone = copies.zip(said).mapNotNull { (copy, now) -> when (now.state) { "gone", "trashed" -> copy.first; "replaced" -> copy.second; else -> null } })
+        }
     }
 
     /* Who a workspace's items are open to beyond its members: each live share (item, person) and each link's item and end. */
@@ -847,14 +925,14 @@ class DriveApi(val session: Shared.Session) : RootApi {
             .getJSONObject("rotation").getLong("targetEpoch").toULong()
 
     fun rotationWork(workspaceId: String, nodeId: String, after: String?): RotationWork =
-        get("/nodes/$nodeId/rotation/work" + q("workspaceId" to workspaceId, "after" to after) + "&$KNOWS_PAST_KEYS").let { json ->
+        get("/nodes/$nodeId/rotation/work" + q("workspaceId" to workspaceId, "after" to after) + "&$KNOWS_PAST_KEYS").let { json -> reading {
             RotationWork(
                 json.getJSONObject("rotation").getLong("targetEpoch").toULong(),
                 json.getJSONArray("nodes").objects().map(::workNode),
                 if (json.isNull("nextCursor")) null else json.getString("nextCursor"),
                 json.optBoolean("done"),
             )
-        }
+        } }
 
     private fun workNode(n: JSONObject): RotationWorkNode {
         val past = n.optJSONObject("history")
@@ -866,7 +944,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     /* Items of the running change as its work has them, whether or not they are work: two hundred to a request. */
     fun rotationItems(workspaceId: String, nodeId: String, items: List<String>): List<RotationWorkNode> = items.chunked(200).flatMap { some ->
-        write(workspaceId, "/nodes/$nodeId/rotation/items?$KNOWS_PAST_KEYS", JSONObject().put("workspaceId", workspaceId).put("items", JSONArray(some))).getJSONArray("nodes").objects().map(::workNode)
+        reading { write(workspaceId, "/nodes/$nodeId/rotation/items?$KNOWS_PAST_KEYS", JSONObject().put("workspaceId", workspaceId).put("items", JSONArray(some))).getJSONArray("nodes").objects().map(::workNode) }
     }
 
     /* Sets items of the running change aside, each as it was at the change number given. */
@@ -1125,7 +1203,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     private fun batch(workspaceId: String, path: String, sent: JSONObject): List<BatchAnswer> {
         beforeWrite(workspaceId)
-        val connection = open(path, "POST")
+        val opened = open(path, "POST", sent)
+        val connection = opened.connection
         val body = sent.toString().toByteArray()
         sentOnce(connection, body.size)
         try { calls.sent { connection.outputStream.use { it.write(body) } } } catch (error: java.io.IOException) { throw calls.noAnswer() }
@@ -1133,12 +1212,17 @@ class DriveApi(val session: Shared.Session) : RootApi {
         val text: String
         try {
             status = calls.sent { connection.responseCode }
-            text = calls.sent { (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" }
+            text = standing.answer(status, opened.asked) { if (status == 401) "" else calls.sent { (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" } }
         } catch (error: java.io.IOException) {
             // Sent and no answer: what moved isn't known, as for any lost response.
             throw calls.noAnswer()
         }
-        return batchAnswers(status, text)
+        if (status == 401) signedOut(connection)
+        if (status !in 200..299 && !busy(status)) runCatching { JSONObject(text) }.getOrNull().let { said -> if (status == 501 || ownRefusal(said)) refused(opened.asked, status, said) }
+        return batchAnswers(status, text).also { answers ->
+            Silence.over()
+            calls.ear?.heard(opened.asked, gone = answers.filter { it is Trashed || it is Covered || it is Purged || (it is BatchRefusal && it.reason in listOf("not-found", "trashed")) }.map { it.id })
+        }
     }
 
     /* The item as the server has it now, once it is there. */

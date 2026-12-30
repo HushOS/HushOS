@@ -40,7 +40,7 @@ public enum FamilyWords {
     /* The core's sentence, without the error type around it. */
     static func message(of error: CoreError) -> String {
         switch error {
-        case .Input(let message), .Opaque(let message), .Sealed(let message), .UnknownSuite(let message): message
+        case .Input(let message), .Opaque(let message), .Sealed(let message), .Changed(let message), .UnknownSuite(let message), .UpgradeFirst(let message): message
         }
     }
 

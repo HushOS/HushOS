@@ -14,6 +14,7 @@ import {
     KEY_BYTES,
     openEnvelopeBytes,
     seal,
+    SIGNED_CONTENT_SUITE,
     THUMBNAIL_MAX_BYTES,
     thumbnailKey,
     trailerLength,
@@ -31,7 +32,7 @@ import { CHUNK_HASH_BYTES, chunkHash, type CheckedHashes } from './content-root'
  * It isn't in READABLE_CONTENT_SUITES: a caller that opened it as suites 1 to
  * 3 are opened would leave out the check of the bytes.
  */
-export const SIGNED_CONTENT_SUITE = 4;
+export { SIGNED_CONTENT_SUITE };
 
 /* key || size (u64) || thumbnail length (u32) || sha256(sealed thumbnail) || chunk size (u32), big endian. */
 const THUMBNAIL_AT = KEY_BYTES + 8;

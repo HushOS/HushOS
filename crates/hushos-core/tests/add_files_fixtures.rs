@@ -76,10 +76,10 @@ fn both_languages_links_and_what_was_sent_open_here() {
             let opened = drop_open(at, keys.clone(), sealed, suite).unwrap();
             let (key, size, thumbnail) = match opened.file {
                 DropFile::Padded(content) => (content.key, content.plaintext_size, content.thumbnail_bytes),
-                DropFile::Signed { record, root } => {
+                DropFile::Signed { content, root } => {
                     assert_eq!((suite, root), (4, bytes(drop, "root")), "{made_by}");
-                    assert_eq!(record.thumbnail_hash, Some(bytes(drop, "thumbnailHash")), "{made_by}");
-                    (record.key, record.plaintext_size, record.thumbnail_bytes)
+                    assert_eq!(content.thumbnail_hash, Some(bytes(drop, "thumbnailHash")), "{made_by}");
+                    (content.key, content.plaintext_size, content.thumbnail_bytes)
                 }
             };
             assert_eq!(key, bytes(drop, "contentKey"), "{made_by}");

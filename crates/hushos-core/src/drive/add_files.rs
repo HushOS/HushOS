@@ -23,9 +23,7 @@
 //! it belongs to. One version, one length, but for a maker's record from before
 //! there were pins ([`records_seed`]).
 
-use crate::drive::content_v4::{
-    read_signed_record, signed_record_bytes, SignedVersionRecord, SIGNED_CONTENT_SUITE,
-};
+use crate::drive::content_v4::{read_signed_record, signed_record_bytes, SIGNED_CONTENT_SUITE};
 use crate::drive::drive::{
     ambiguous_json, check_name, read_version_record, version_record, ContentKey, CONTENT_SUITE,
 };
@@ -498,7 +496,7 @@ pub enum DropFile {
     Padded(ContentKey),
     /// Suite 4: `root` is the 32 bytes over its sealed chunks (`content_root.rs`), as the sender's device made it.
     /// Whoever takes the file in holds the stored object to it before signing.
-    Signed { record: SignedVersionRecord, root: Vec<u8> },
+    Signed { content: ContentKey, root: Vec<u8> },
 }
 
 /// One sent file opened: what opens its object, and what was said of it.
@@ -592,7 +590,7 @@ fn is_time(text: &str) -> bool {
 /// let link = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string();
 /// let keys = add_files_keys(random_bytes(32)?, link.clone())?;
 /// let ctx = DropContext { workspace_id: "22222222-2222-4222-8222-222222222222".into(), link_id: link, drop_id: "44444444-4444-4444-8444-444444444444".into(), object_id: "66666666-6666-4666-8666-666666666666".into() };
-/// let file = DropFile::Padded(ContentKey { key: random_bytes(32)?.into(), plaintext_size: 1000, thumbnail_bytes: 0 });
+/// let file = DropFile::Padded(ContentKey { key: random_bytes(32)?.into(), plaintext_size: 1000, thumbnail_bytes: 0, thumbnail_hash: None });
 /// let details = DropDetails { name: Some("tax.pdf".into()), mime: None, modified: None, from: Some("Erik".into()) };
 /// let sealed = drop_seal(ctx.clone(), keys.public_keys.clone(), file, details.clone())?;
 /// assert_eq!((sealed.key_envelope.len(), sealed.body_envelope.len()), (1704, 296));
@@ -635,9 +633,9 @@ fn box_bytes(file: &DropFile, details: DropDetails) -> CoreResult<Zeroizing<Vec<
             expect_len("contentKey", key, KEY_BYTES)?;
             (CONTENT_SUITE, version_record(key, *plaintext_size, *thumbnail_bytes), &[] as &[u8])
         }
-        DropFile::Signed { record, root } => {
+        DropFile::Signed { content, root } => {
             exactly(root, ROOT_BYTES, "file root")?;
-            (SIGNED_CONTENT_SUITE, signed_record_bytes(record)?, &root[..])
+            (SIGNED_CONTENT_SUITE, signed_record_bytes(&content.clone().into())?, &root[..])
         }
     };
     // Never past BOX_STEPS_MAX: each part has its own limit, and all of them together are shorter.
@@ -713,7 +711,7 @@ fn read_box(body: &[u8], content_suite: u32) -> CoreResult<OpenedDrop> {
             if record.thumbnail_hash.as_ref().is_some_and(|hash| hash.iter().all(|byte| *byte == 0)) {
                 return Err(refused());
             }
-            (DropFile::Signed { record, root: root.to_vec() }, said)
+            (DropFile::Signed { content: record.into(), root: root.to_vec() }, said)
         }
         _ => return Err(refused()),
     };
@@ -1043,7 +1041,12 @@ mod tests {
         }
     }
     fn content() -> ContentKey {
-        ContentKey { key: random(32).into(), plaintext_size: 5_000_000_000, thumbnail_bytes: 1234 }
+        ContentKey {
+            key: random(32).into(),
+            plaintext_size: 5_000_000_000,
+            thumbnail_bytes: 1234,
+            thumbnail_hash: None,
+        }
     }
     fn file() -> DropFile {
         DropFile::Padded(content())
@@ -1209,28 +1212,25 @@ mod tests {
             let plaintext_size = case["plaintextSize"].as_u64().unwrap();
             let thumbnail_bytes = case["thumbnailBytes"].as_u64().unwrap() as u32;
             let suite = case["suite"].as_u64().unwrap() as u32;
+            let thumbnail_hash = case["thumbnailHash"].as_str().map(|_| bytes(&case["thumbnailHash"]));
+            let content = ContentKey { key, plaintext_size, thumbnail_bytes, thumbnail_hash };
             let file = if suite == 4 {
-                let thumbnail_hash = case["thumbnailHash"].as_str().map(|_| bytes(&case["thumbnailHash"]));
-                let record = SignedVersionRecord { key, plaintext_size, thumbnail_bytes, thumbnail_hash };
-                DropFile::Signed { record, root: bytes(&case["root"]) }
+                DropFile::Signed { content, root: bytes(&case["root"]) }
             } else {
-                DropFile::Padded(ContentKey { key, plaintext_size, thumbnail_bytes })
+                DropFile::Padded(content)
             };
             let plain = box_bytes(&file, details.clone()).unwrap();
             assert_eq!(*plain, bytes(&case["plain"]), "{name}");
             let opened = read_box(&plain, suite).unwrap();
             assert!(opened.details == details, "{name}");
-            match (opened.file, file) {
-                (DropFile::Padded(one), DropFile::Padded(other)) => assert_eq!(
-                    (one.key, one.plaintext_size, one.thumbnail_bytes),
-                    (other.key, other.plaintext_size, other.thumbnail_bytes),
-                    "{name}"
-                ),
-                (DropFile::Signed { record, root }, DropFile::Signed { record: other, root: other_root }) => {
-                    assert!(record == other && root == other_root, "{name}")
-                }
-                _ => panic!("{name}"),
-            }
+            let parts = |file: DropFile| {
+                let (content, root) = match file {
+                    DropFile::Padded(content) => (content, None),
+                    DropFile::Signed { content, root } => (content, Some(root)),
+                };
+                (content.key, content.plaintext_size, content.thumbnail_bytes, content.thumbnail_hash, root)
+            };
+            assert_eq!(parts(opened.file), parts(file), "{name}");
         }
 
         let keys = link().keys;
@@ -1265,16 +1265,14 @@ mod tests {
         assert!(seal(&keys, ContentKey { plaintext_size: 1 << 53, ..content() }, details()).is_err());
         assert!(seal(&keys, ContentKey { key: random(31).into(), ..content() }, details()).is_err());
         // Nor in suite 4 a thumbnail nobody could check, or a file without its root.
-        let ContentKey { key, plaintext_size, thumbnail_bytes } = content();
-        let record = SignedVersionRecord { key, plaintext_size, thumbnail_bytes, thumbnail_hash: None };
-        let hashed = |hash: Option<Vec<u8>>| SignedVersionRecord { thumbnail_hash: hash, ..record.clone() };
-        for (record, root, sealed) in [
+        let hashed = |hash: Option<Vec<u8>>| ContentKey { thumbnail_hash: hash, ..content() };
+        for (content, root, sealed) in [
             (hashed(Some(vec![5; 32])), 32, true),
             (hashed(Some(vec![5; 32])), 31, false),
             (hashed(Some(vec![0; 32])), 32, false),
             (hashed(None), 32, false),
         ] {
-            let file = DropFile::Signed { record, root: vec![6; root] };
+            let file = DropFile::Signed { content, root: vec![6; root] };
             assert_eq!(drop_seal(at(), keys.clone(), file, details()).is_ok(), sealed);
         }
     }
