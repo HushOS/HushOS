@@ -551,6 +551,25 @@ class ProviderFamiliesTest {
         }
     }
 
+    /*
+     * The app let go of the family: Files asks about it at the next file, not once its list is old. Fails if a file kept of it opens
+     * while nobody answers or the list is refused, or stays shut once the server lists the family again.
+     */
+    @Test
+    fun aFamilyLetGoOfOpensByTheListsNextAnswerAlone() {
+        val provider = fileHere(kept = true)
+        assertEquals("marker-family", read(provider, file))
+        Vault.fromShared(app)!!.forgetFamilyCopies(listOf(family.workspaceId))
+        offline()
+        shut("nobody answers", provider)
+        shut("nobody answers, asked again", provider)
+        online()
+        server.falseReply = { _, path -> if (path == "groups") 403 to words("forbidden") else null }
+        shut("the list is refused", provider)
+        online()
+        assertEquals("marker-family", read(provider, file))
+    }
+
     /* The server won't take a family's change from this version of the app: no copy opens where nobody answers since, until it answers a question of all files. */
     @Test
     fun aFamilyChangeRefusedAsTooOldShutsItsCopies() {
@@ -2095,10 +2114,10 @@ class ProviderFamiliesTest {
         families.children(FamilyDoc.Node(family.groupId, family.workspaceId, family.rootId))
         writeBack(families, doc, families.editFor(doc, "w").apply { writeText("pending save") })
         Vault(app, DriveApi(Shared.session(app)!!)).forgetFamilyCopies(listOf(family.workspaceId))
-        // Before any load, from the roots held: refused at once.
-        assertFalse(families.due())
-        assertTrue("a root revoked since it was accepted was used", runCatching { families.pendingRead(doc) }.isFailure)
+        // Asked about at once, however new the roots are.
+        assertTrue(families.due())
         server.beforeAnswer = { _, path -> if (path.startsWith("groups")) throw java.io.IOException("dropped") }
+        assertTrue("a root revoked since it was accepted was used", runCatching { families.pendingRead(doc) }.isFailure)
         now += 6 * 60_000L
         assertEquals("a revoked root was kept", emptyList<FamilyRoot>(), families.load())
         assertTrue(runCatching { families.pendingRead(doc) }.isFailure)
