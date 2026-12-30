@@ -44,6 +44,16 @@ type Stores = { primary: ObjectStore; replica: ObjectStore | null };
  */
 export const GIVE_UP_AFTER = 5;
 
+/* A question a store answers at once or not at all: whether an object is there. */
+const ASKED_WITHIN_MS = 30_000;
+
+/*
+ * Whether a store has an object, and how large: null only where the store says that there is none. No
+ * answer, or a refusal, throws, and nobody may take it for a no.
+ */
+const ask = (store: ObjectStore, key: string, signal?: AbortSignal) =>
+    within(ASKED_WITHIN_MS, signal, (abort) => store.head(key, abort));
+
 type Failures = { failed: number; gaveUp: boolean; failures: { object: string; error: string }[] };
 
 /* What a run says of a failure. True when it is one too many. */
@@ -65,47 +75,76 @@ function failing(counts: Failures) {
  * stuck completing for an hour is resolved by asking the store: an object present
  * at the reserved size is published as complete's last step would have, anything
  * else is aborted, but for one that is kept for its uploader (settleCompletion): that waits its
- * time. A name record an older server left on an ended upload goes with the next run.
+ * time. One the store gives no answer about stays as it is for the next run and holds up no other, and
+ * so does one that somebody went on with while the store was asked. A name record an older server left
+ * on an ended upload goes with the next run.
  */
 export async function expireUploads({ primary }: Stores, limit = 200) {
     await driveRepository.clearSettledNames();
     const rows = await driveRepository.listExpiredUploads(limit);
-    let aborted = 0;
-    let finalised = 0;
+    const counts = {
+        examined: 0,
+        aborted: 0,
+        finalised: 0,
+        failed: 0,
+        // The store was given up on before their turn.
+        notAsked: 0,
+        gaveUp: false,
+        failures: [] as Failures['failures'],
+    };
+    const run = failing(counts);
+    const dropParts = ({ objectKey, multipartId }: (typeof rows)[number]) =>
+        within(ASKED_WITHIN_MS, undefined, (signal) =>
+            primary.abortMultipart(objectKey, multipartId, signal),
+        ).catch(() => {});
     for (const row of rows) {
-        if (row.status === 'completing' && row.objectId && row.ciphertextSize !== null) {
-            const stored = await primary.head(row.objectKey).catch(() => null);
-            if (stored && BigInt(stored.size) === row.ciphertextSize) {
-                const result = await driveRepository.finishCompleting(
-                    row.workspaceId,
-                    row.id,
-                    BigInt(stored.size),
-                );
-                if (result.status === 'published') {
-                    finalised++;
-                    continue;
-                }
-                if ('keptUntil' in result && result.keptUntil.getTime() > Date.now()) continue;
-                // Let go of there (its folder gone, its uploader's access ended, its move's file
-                // changed): a new file's upload row went with it, so there is nothing left to abort.
-                if ('released' in result) {
-                    aborted++;
-                    continue;
-                }
+        if (row.status === 'completing') {
+            // The store is away: asked again by the next run. The others don't wait for it.
+            if (counts.gaveUp) {
+                counts.notAsked++;
+                continue;
             }
-        }
+            counts.examined++;
+            let stored: Head;
+            try {
+                stored = await ask(primary, row.objectKey);
+                run.went();
+            } catch (error) {
+                run.failed(row.objectId ?? row.id, error);
+                continue;
+            }
+            const result = await driveRepository.finishCompleting(
+                row.workspaceId,
+                row.id,
+                stored && BigInt(stored.size),
+                undefined,
+                row.completingAt,
+            );
+            if (result.status === 'published') {
+                counts.finalised++;
+                continue;
+            }
+            // No longer as it was listed, so what the store said is not about it.
+            if (result.status === 'not-completing') continue;
+            if ('keptUntil' in result && result.keptUntil.getTime() > Date.now()) continue;
+            // Let go of there (nothing at the store, its folder gone, its uploader's access ended, its move's file
+            // changed): a new file's upload row went with it, so there is nothing left to abort.
+            if ('released' in result) {
+                if (!stored) await dropParts(row);
+                counts.aborted++;
+                continue;
+            }
+        } else counts.examined++;
         const result = await driveRepository.abortUpload(row.workspaceId, row.id, {
-            force: true,
             // One that was completing is due by its hour, which was settled above.
             due: row.status !== 'completing',
         });
         if (result.status === 'ok') {
-            if (!result.alreadyAborted)
-                await primary.abortMultipart(row.objectKey, row.multipartId).catch(() => {});
-            aborted++;
+            if (!result.alreadyAborted) await dropParts(row);
+            counts.aborted++;
         }
     }
-    return { examined: rows.length, aborted, finalised };
+    return counts;
 }
 
 /*
@@ -463,7 +502,8 @@ export function judgeObject(
 /*
  * Confirms a page of objects at one store. Every miss is recorded, so the UI
  * can say a file is unavailable instead of failing to decrypt, and a primary
- * copy the replica still holds is copied back before anyone notices.
+ * copy the replica still holds is copied back before anyone notices. Nothing is
+ * recorded where a store gave no answer: the next run asks about that object first.
  */
 export async function auditObjects(
     { primary, replica }: Stores,
@@ -472,44 +512,69 @@ export async function auditObjects(
 ) {
     const { limit = 200, signal, partSize } = options;
     if (target === 'replica' && !replica) return { examined: 0, skipped: 'no replica' as const };
-    const counts = { examined: 0, present: 0, missing: 0, recovered: 0, replicaMissing: 0 };
-    for (const row of await driveRepository.listObjectsForAudit(target, limit)) {
+    const counts = {
+        examined: 0,
+        present: 0,
+        missing: 0,
+        recovered: 0,
+        replicaMissing: 0,
+        failed: 0,
+        gaveUp: false,
+        failures: [] as Failures['failures'],
+    };
+    const run = failing(counts);
+    // Those looked at longest ago, in any order: a few that fail every time must not stand before the others.
+    const rows = inAnyOrder(await driveRepository.listObjectsForAudit(target, limit));
+    for (const row of rows) {
         counts.examined++;
-        const heads = {
-            primary: target === 'primary' ? await primary.head(row.objectKey) : null,
-            replica: null as Head,
-        };
-        if (replica && (target === 'replica' || heads.primary === null))
-            heads.replica = await replica.head(row.objectKey).catch(() => null);
-        const verdict = judgeObject(target, row, heads);
-        switch (verdict) {
-            case 'present':
-                counts.present++;
-                await driveRepository.recordObjectAudit(row.objectId, 'present');
-                break;
-            case 'missing':
-                counts.missing++;
-                await driveRepository.recordObjectAudit(row.objectId, 'missing');
-                break;
-            case 'recoverable':
-                switch (
-                    await bringBack({ primary, replica: replica! }, row, { signal, partSize })
-                ) {
-                    case 'copied':
-                        counts.recovered++;
-                        break;
-                    // Not recorded, so it comes first in the next run, which goes on from there.
-                    case 'stopped':
-                        return { ...counts, stopped: true };
-                }
-                break;
-            case 'replica-missing':
-                counts.replicaMissing++;
-                await driveRepository.recordObjectAudit(row.objectId, 'replica-missing');
-                break;
+        try {
+            const heads = {
+                primary: target === 'primary' ? await ask(primary, row.objectKey, signal) : null,
+                replica: null as Head,
+            };
+            if (replica && (target === 'replica' || heads.primary === null))
+                heads.replica = await ask(replica, row.objectKey, signal);
+            const verdict = judgeObject(target, row, heads);
+            switch (verdict) {
+                case 'present':
+                    counts.present++;
+                    await driveRepository.recordObjectAudit(row.objectId, 'present');
+                    break;
+                case 'missing':
+                    counts.missing++;
+                    await driveRepository.recordObjectAudit(row.objectId, 'missing');
+                    break;
+                case 'recoverable':
+                    switch (
+                        await bringBack({ primary, replica: replica! }, row, { signal, partSize })
+                    ) {
+                        case 'copied':
+                            counts.recovered++;
+                            break;
+                        // Not recorded, so it is among the first in the next run, which goes on from there.
+                        case 'stopped':
+                            return { ...counts, stopped: true };
+                    }
+                    break;
+                case 'replica-missing':
+                    counts.replicaMissing++;
+                    await driveRepository.recordObjectAudit(row.objectId, 'replica-missing');
+                    break;
+            }
+            run.went();
+        } catch (error) {
+            if (signal?.aborted) return { ...counts, stopped: true };
+            if (run.failed(row.objectId, error)) break;
         }
     }
     return counts;
+}
+
+function inAnyOrder<T>(rows: readonly T[]) {
+    return rows
+        .map((row) => ({ row, at: Math.random() }))
+        .sort((a, b) => a.at - b.at)
+        .map(({ row }) => row);
 }
 
 /* A lost primary copy copied back from the replica, by one worker at a time. */
