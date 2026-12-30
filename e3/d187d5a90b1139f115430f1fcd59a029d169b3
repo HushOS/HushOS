@@ -1,0 +1,45 @@
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_7ec7e965cfe912 842-844
+packages/billing/src/growth.ts
+  s_4677cab5ae2f49::t_2fb5b64e906542 368-374,379-397,478,555-561
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_38abdd9c4576f6 775-776,3198-3278,3467-3473,3476-3484,3486-3505,3511,3527-3532,3539-3542
+packages/billing/src/server.ts
+  s_e07ec5a012edaa::t_1219bcb8980066 710-711,718,720-735
+packages/db/drizzle/20261230000517_affiliate_tree/migration.sql
+  s_e07ec5a012edaa::t_409ab0d92622b3 77
+packages/db/drizzle/20261230000517_affiliate_tree/snapshot.json
+  s_4677cab5ae2f49::t_02f02806683d3a 1-1178
+packages/db/src/affiliate-tree.test.ts
+  s_4677cab5ae2f49::t_012e68e1196dcd 3,5-11,68,70-80,366-444
+packages/db/src/growth.ts
+  s_4677cab5ae2f49::t_d549bd94755d0a 411,413-418,438-467,494-501,504,506-509,665,668,758-759,1124-1126,1129,1138-1139,1142-1144,1149-1154,1168,1203,1214-1217,1258-1263,1265-1276,1278-1279,1294,1301-1312,1327
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_ab536950414583 14
+packages/db/src/schema/growth.ts
+  s_4677cab5ae2f49::t_4ac6ed474daac4 290-292,299,303-306
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e3d187d5a90b1139f115430f1fcd59a029d169b3",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_e07ec5a012edaa": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2d139e05-2285-4203-ac08-22eb88e207b3",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
