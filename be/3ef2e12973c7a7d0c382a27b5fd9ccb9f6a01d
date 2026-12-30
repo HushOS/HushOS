@@ -1,0 +1,35 @@
+apps/ios/App/Families/FamilyManaging.swift
+  s_4677cab5ae2f49::t_900752915077dc 777-787
+apps/ios/App/MainView.swift
+  s_4677cab5ae2f49::t_ac8b302f417842 221-223
+apps/ios/App/PhonePush.swift
+  s_4677cab5ae2f49::t_52dcd846b48f47 136,230
+apps/ios/App/Transfers/TransferNotices.swift
+  s_4677cab5ae2f49::t_0ecdb7cfd1ea60 204-208
+apps/ios/Notifications/NotificationService.swift
+  s_4677cab5ae2f49::t_e29be2a2e6a5e6 32
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/TakeoverTime.swift
+  s_4677cab5ae2f49::t_d948e51fb847ba 1-14
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/PushContent.swift
+  s_4677cab5ae2f49::t_34ba6a6bead9e7 20-21,34-35,44,51,68,90-105,123
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/PushNotifications.swift
+  s_4677cab5ae2f49::t_ec1249f42366cc 587-602,633,665-668,670
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Platform/PushOpeningTests.swift
+  s_4677cab5ae2f49::t_fd5f2cfa00cee9 59-71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "be3ef2e12973c7a7d0c382a27b5fd9ccb9f6a01d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
