@@ -137,20 +137,23 @@ test('a Replace and delete whose purge doesn’t finish keeps the editor open un
     await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
     await dialog(page).getByRole('button', { name: 'Redact' }).click();
     await drag(page, [0.1, 0.1], [0.5, 0.5]);
-    // Every delete of an earlier version (held to the saved one, on its own route) held, then refused.
+    // The delete of the earlier versions (all at once, held to the saved one) held, then refused.
     let release: () => void = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
     let asked = 0;
-    await page.route(/\/api\/drive\/versions\/[0-9a-f-]+\/beneath\/[0-9a-f-]+$/, async (route) => {
-        if (route.request().method() !== 'DELETE') return route.continue();
-        asked++;
-        await held;
-        await route.fulfill({
-            status: 500,
-            contentType: 'application/json',
-            body: JSON.stringify({ code: 'unavailable', message: 'Please try again.' }),
-        });
-    });
+    await page.route(
+        /\/api\/drive\/nodes\/[0-9a-f-]+\/history\/beneath\/[0-9a-f-]+$/,
+        async (route) => {
+            if (route.request().method() !== 'DELETE') return route.continue();
+            asked++;
+            await held;
+            await route.fulfill({
+                status: 500,
+                contentType: 'application/json',
+                body: JSON.stringify({ code: 'unavailable', message: 'Please try again.' }),
+            });
+        },
+    );
     await save(page).click();
     await page
         .getByRole('alertdialog')
