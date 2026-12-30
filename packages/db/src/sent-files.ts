@@ -242,14 +242,16 @@ export type SentFileBox = { keyEnvelope: Buffer; body: Buffer };
 /*
  * Step one of ending an upload: `completing`, while the store puts the parts together, and its box
  * stored in the same step. Asked again it answers as the first time, also for a file that waits already:
- * that answer may have been lost. `another`: with another box than the one that is here, which stays.
+ * that answer may have been lost. `another`: with another box than the one that is here, which stays, or
+ * for another object than the upload's, which its box would never open.
  */
-export async function startReceiving(visit: Visit, id: string, box: SentFileBox) {
+export async function startReceiving(visit: Visit, id: string, objectId: string, box: SentFileBox) {
     return db.transaction(async (tx) => {
         const found = await visitedLocked(tx, visit);
         if (found.status !== 'ok') return found;
         const [row] = await read(tx, ofVisit(visit, id)).for('update', { of: driveSentFiles });
         if (!row || row.shutAt) return { status: 'not-found' as const };
+        if (row.objectId !== objectId) return { status: 'another' as const };
         const at = eq(driveSentFiles.objectId, row.objectId);
         if (row.status === 'open') {
             if (row.expiresAt!.getTime() <= Date.now()) return { status: 'expired' as const };

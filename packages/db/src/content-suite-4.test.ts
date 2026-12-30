@@ -148,7 +148,7 @@ async function sentThroughLink() {
     expect((await links.createAddLink(made)).status).toBe('ok');
     const input = sentFileInput(made, { size: MB });
     expect(await sent.beginSentFile(input)).toEqual({ status: 'ok' });
-    const started = await sent.startReceiving(input.visit, input.id, input.box);
+    const started = await sent.startReceiving(input.visit, input.id, input.object.id, input.box);
     if (started.status !== 'ok') throw new Error(started.status);
     expect(await sent.finishReceiving(started.row, MB)).toEqual({ status: 'received' });
     const { root: over, hashes } = await objectV4(input.object.id);

@@ -330,7 +330,10 @@ const takenIn = async () => {
     ok(await links.createAddLink(link), 'ok');
     const input = sentFileInput(link, { size: MB });
     ok(await sent.beginSentFile(input), 'ok');
-    const { row } = ok(await sent.startReceiving(input.visit, input.id, input.box), 'ok');
+    const { row } = ok(
+        await sent.startReceiving(input.visit, input.id, input.object.id, input.box),
+        'ok',
+    );
     ok(await sent.finishReceiving(row, MB), 'received');
     const audience = drive.audienceDigest((await drive.audienceOf(owner.workspaceId, parent.id))!);
     return async (by: Pen) => {

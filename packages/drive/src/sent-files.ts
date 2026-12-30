@@ -266,7 +266,7 @@ export async function completeSentFile(
         keyEnvelope: decodeEnvelope(input.keyEnvelope, SIZES.addFiles.dropKey),
         body: dropBody(input.body),
     };
-    const started = await sentFilesRepository.startReceiving(visit, input.id, box);
+    const started = await sentFilesRepository.startReceiving(visit, input.id, input.objectId, box);
     requireOpen(started.status);
     if (started.status === 'another') throw idTaken();
     // Asked again, the answer lost, after a device took it in: received, or it is sent twice.

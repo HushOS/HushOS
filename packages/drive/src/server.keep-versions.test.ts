@@ -204,7 +204,12 @@ test('a file from a link is taken in without its key’s name, also while more a
     expect((await addLinksRepository.createAddLink(link)).status).toBe('ok');
     const sent = sentFileInput(link);
     await sentFilesRepository.beginSentFile(sent);
-    const started = await sentFilesRepository.startReceiving(sent.visit, sent.id, sent.box);
+    const started = await sentFilesRepository.startReceiving(
+        sent.visit,
+        sent.id,
+        sent.object.id,
+        sent.box,
+    );
     if (started.status !== 'ok') throw new Error(started.status);
     await sentFilesRepository.finishReceiving(started.row, started.row.ciphertextSize);
 

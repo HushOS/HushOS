@@ -194,7 +194,12 @@ describe('no room for a file', () => {
         const on = await quiet(GB);
         const input = sentFileInput(on, { size: 500n * MB });
         await sent.beginSentFile(input);
-        const started = await sent.startReceiving(input.visit, input.id, input.box);
+        const started = await sent.startReceiving(
+            input.visit,
+            input.id,
+            input.object.id,
+            input.box,
+        );
         if (started.status !== 'ok') throw new Error(started.status);
         await db
             .update(driveAddLinks)

@@ -289,7 +289,12 @@ async function waiting(lists: number[]) {
     for (const length of lists) {
         const input = helpers.sentFileInput(made);
         expect(await sent.beginSentFile(input)).toEqual({ status: 'ok' });
-        const started = await sent.startReceiving(input.visit, input.id, input.box);
+        const started = await sent.startReceiving(
+            input.visit,
+            input.id,
+            input.object.id,
+            input.box,
+        );
         if (started.status !== 'ok') throw new Error(started.status);
         await sent.finishReceiving(started.row, MB);
         const { root } = await files.objectV4(input.object.id);

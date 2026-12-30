@@ -89,7 +89,7 @@ async function link(over: Partial<links.CreateAddLink> = {}) {
 async function waiting(on: links.CreateAddLink, size = MB) {
     const input = sentFileInput(on, { size });
     expect(await sent.beginSentFile(input)).toEqual({ status: 'ok' });
-    const started = await sent.startReceiving(input.visit, input.id, input.box);
+    const started = await sent.startReceiving(input.visit, input.id, input.object.id, input.box);
     if (started.status !== 'ok') throw new Error(started.status);
     expect(await sent.finishReceiving(started.row, size)).toEqual({ status: 'received' });
     return input;

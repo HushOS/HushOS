@@ -192,7 +192,7 @@ test('while it waits to be taken in, in a key change, and in what is kept of it'
     expect((await links.createAddLink(made)).status).toBe('ok');
     const input = helpers.sentFileInput(made);
     await sent.beginSentFile(input);
-    const started = await sent.startReceiving(input.visit, input.id, input.box);
+    const started = await sent.startReceiving(input.visit, input.id, input.object.id, input.box);
     if (started.status !== 'ok') throw new Error(started.status);
     await sent.finishReceiving(started.row, input.object.ciphertextSize);
     expect(await get('/drive/add-links/waiting')).toMatchInlineSnapshot(

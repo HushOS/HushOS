@@ -82,10 +82,13 @@ function input(ticket: string, over: Partial<SendFileInput> = {}): SendFileInput
     };
 }
 const PARTS = [{ partNumber: 1, etag: 'e' }];
-/* Its object's id matters only once the file was taken in (add-links.db.test.ts in the web app). */
 const BOX = { keyEnvelope: b64(randomBytes(1704)), body: b64(randomBytes(296)) };
-const END = { parts: PARTS, objectId: randomUUID(), ...BOX };
 const rows = () => db.select().from(driveSentFiles);
+/* What its page sends at the end of the upload that has this id. */
+async function ending(id: string) {
+    const row = (await rows()).find((one) => one.id === id)!;
+    return { id, objectId: row.objectId, parts: PARTS, ...BOX };
+}
 async function storage() {
     const { used, reserved } = (await driveRepository.getStorage(owner.workspaceId))!;
     return { used, reserved };
@@ -105,11 +108,10 @@ describe('a ticket', () => {
                     from: 1,
                     count: 1,
                 }),
-            () =>
+            async () =>
                 sending.completeSentFile(token, ADDRESS, {
                     ticket: shown,
-                    id: begun.id,
-                    ...END,
+                    ...(await ending(begun.id)),
                 }),
             () => sending.cancelSentFile(token, ADDRESS, { ticket: shown, id: begun.id }),
         ];
@@ -131,8 +133,8 @@ describe('a ticket', () => {
         const { id } = await sending.beginSentFile(on.token, ADDRESS, input(first));
         vi.useFakeTimers({ now: Date.now() + 31 * 60_000, toFake: ['Date'] });
         try {
-            const end = (ticket: string) =>
-                sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END });
+            const end = async (ticket: string) =>
+                sending.completeSentFile(on.token, ADDRESS, { ticket, ...(await ending(id)) });
             await expect(end(first)).rejects.toMatchObject({ code: 'forbidden' });
             // One that doesn't show the last, or shows another link's, is a visit of its own.
             const elsewhere = await other.visit();
@@ -215,7 +217,7 @@ describe('beginning', () => {
                 sending.beginSentFile(on.token, ADDRESS, { ...last, ...over }),
                 Object.keys(over).join(),
             ).rejects.toMatchObject({ code: 'conflict' });
-        const whole = { ticket, id: last.id, ...END };
+        const whole = { ticket, ...(await ending(last.id)) };
         expect(await sending.completeSentFile(on.token, ADDRESS, whole)).toEqual({
             received: true,
         });
@@ -240,7 +242,9 @@ describe('beginning', () => {
         expect(parts).toHaveLength(1);
         expect(store.opened).toHaveLength(1);
         const { ticket } = asked;
-        expect(await sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END })).toEqual({
+        expect(
+            await sending.completeSentFile(on.token, ADDRESS, { ticket, ...(await ending(id)) }),
+        ).toEqual({
             received: true,
         });
     });
@@ -416,7 +420,11 @@ describe('ending', () => {
         expect(parts.map(({ length }) => length).reduce((a, b) => a + b)).toBe(12 * SIZE);
         for (const listed of [PARTS, [...PARTS, ...PARTS]])
             await expect(
-                sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END, parts: listed }),
+                sending.completeSentFile(on.token, ADDRESS, {
+                    ticket,
+                    ...(await ending(id)),
+                    parts: listed,
+                }),
             ).rejects.toMatchObject({ code: 'invalid' });
         expect(await storage()).toEqual({ used: 0n, reserved: BigInt(size) });
     });
@@ -425,8 +433,8 @@ describe('ending', () => {
         const on = await link();
         const ticket = await on.visit();
         const { id } = await sending.beginSentFile(on.token, ADDRESS, input(ticket));
-        const end = (over: object = {}) =>
-            sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END, ...over });
+        const end = async (over: object = {}) =>
+            sending.completeSentFile(on.token, ADDRESS, { ticket, ...(await ending(id)), ...over });
         for (const wrong of [
             { keyEnvelope: b64(randomBytes(1703)) },
             // A length between the steps would say how long the name is.
@@ -444,7 +452,12 @@ describe('ending', () => {
         });
 
         const again = await sending.beginSentFile(on.token, ADDRESS, input(ticket));
-        const last = (over: object = {}) => end({ id: again.id, ...over });
+        const its = await ending(again.id);
+        const last = (over: object = {}) =>
+            sending.completeSentFile(on.token, ADDRESS, { ticket, ...its, ...over });
+        // Said to be of another object: nothing of it stays, and the right one is taken after it.
+        await expect(last({ objectId: randomUUID() })).rejects.toMatchObject({ code: 'conflict' });
+        expect(await rows()).toMatchObject([{ status: 'open', keyEnvelope: null, body: null }]);
         const longest = { body: b64(randomBytes(4392)) };
         expect(await last(longest)).toEqual({ received: true });
         expect(await last(longest)).toEqual({ received: true });
@@ -461,7 +474,7 @@ describe('ending', () => {
             await addLinksRepository.stopAddLink(owner.workspaceId, on.id, owner.userId);
         };
         await expect(
-            sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END }),
+            sending.completeSentFile(on.token, ADDRESS, { ticket, ...(await ending(id)) }),
         ).rejects.toMatchObject({ code: 'not-found' });
         expect(await rows()).toEqual([]);
         expect(await storage()).toEqual({ used: 0n, reserved: 0n });
@@ -476,7 +489,7 @@ async function hung() {
     const { id } = await sending.beginSentFile(on.token, ADDRESS, input(ticket));
     store.meanwhile = () => Promise.reject(new Error('cut off'));
     await expect(
-        sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END }),
+        sending.completeSentFile(on.token, ADDRESS, { ticket, ...(await ending(id)) }),
     ).rejects.toThrow('cut off');
     await db.$client.query(
         "update drive_sent_files set completing_at = now() - interval '61 minutes' where id = $1",
@@ -508,7 +521,7 @@ describe('what was on its way when its link was shut', () => {
             sending.sentFilePartUrls(token, ADDRESS, { ticket, id, from: 1, count: 1 }),
         ).rejects.toMatchObject(over);
         await expect(
-            sending.completeSentFile(token, ADDRESS, { ticket, id, ...END }),
+            sending.completeSentFile(token, ADDRESS, { ticket, ...(await ending(id)) }),
         ).rejects.toMatchObject(over);
         await expect(sending.beginSentFile(token, ADDRESS, asked)).rejects.toMatchObject({
             code: 'conflict',
@@ -516,7 +529,7 @@ describe('what was on its way when its link was shut', () => {
         });
         expect(await rows()).toMatchObject([{ id, status: 'open' }]);
         const next = await sending.beginSentFile(token, ADDRESS, input(ticket));
-        await sending.completeSentFile(token, ADDRESS, { ticket, id: next.id, ...END });
+        await sending.completeSentFile(token, ADDRESS, { ticket, ...(await ending(next.id)) });
         expect(await sweep(async () => null)).toMatchObject({ received: 0, released: 1 });
         expect(store.dropped).toEqual([store.opened[0]]);
         expect(await rows()).toMatchObject([{ id: next.id, status: 'waiting' }]);
@@ -529,7 +542,7 @@ describe('what was on its way when its link was shut', () => {
         const { id } = await sending.beginSentFile(on.token, ADDRESS, input(ticket));
         store.meanwhile = () => shutMeanwhile(on.id);
         await expect(
-            sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END }),
+            sending.completeSentFile(on.token, ADDRESS, { ticket, ...(await ending(id)) }),
         ).rejects.toMatchObject({ code: 'not-found', message: 'This upload no longer exists.' });
         expect(await db.select().from(driveObjectDeletions)).toHaveLength(1);
         await shutMeanwhile((await hung()).id);

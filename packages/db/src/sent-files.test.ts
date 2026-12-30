@@ -92,12 +92,12 @@ async function begun(on: Link, over?: Over) {
     return input;
 }
 const starting =
-    ({ box }: ReturnType<typeof sentFileInput>) =>
+    ({ object, box }: ReturnType<typeof sentFileInput>) =>
     (visit: sent.Visit, id: string) =>
-        sent.startReceiving(visit, id, box);
+        sent.startReceiving(visit, id, object.id, box);
 async function completing(on: Link, over?: Over) {
     const input = await begun(on, over);
-    const started = await sent.startReceiving(input.visit, input.id, input.box);
+    const started = await sent.startReceiving(input.visit, input.id, input.object.id, input.box);
     if (started.status !== 'ok') throw new Error(started.status);
     return { input, row: started.row };
 }
@@ -146,13 +146,17 @@ describe('a file sent', () => {
 
     test('is received once, however often its end is asked for', async () => {
         const { input, row } = await completing(await link());
-        expect(await sent.startReceiving(input.visit, input.id, input.box)).toMatchObject({
+        expect(
+            await sent.startReceiving(input.visit, input.id, input.object.id, input.box),
+        ).toMatchObject({
             status: 'ok',
         });
         for (let i = 0; i < 2; i++)
             expect(await sent.finishReceiving(row, MB)).toEqual({ status: 'received' });
         // The page didn't hear the answer, and asks from the start.
-        expect(await sent.startReceiving(input.visit, input.id, input.box)).toMatchObject({
+        expect(
+            await sent.startReceiving(input.visit, input.id, input.object.id, input.box),
+        ).toMatchObject({
             status: 'ok',
             row: { status: 'waiting' },
         });
@@ -168,8 +172,8 @@ describe('a file sent', () => {
             ];
             return { keyEnvelope, body, status };
         };
-        const end = (over: object = {}, visit = input.visit) =>
-            sent.startReceiving(visit, input.id, { ...input.box, ...over });
+        const end = (over: object = {}, visit = input.visit, objectId = input.object.id) =>
+            sent.startReceiving(visit, input.id, objectId, { ...input.box, ...over });
         const none = { keyEnvelope: null, body: null, status: 'open' };
         expect(await box()).toEqual(none);
         // Refused, nothing of it is kept: under a password changed since, or for another visit.
@@ -178,6 +182,8 @@ describe('a file sent', () => {
         expect(await end({}, { ...input.visit, visitId: randomUUID() })).toEqual({
             status: 'not-found',
         });
+        // Or for another object, under which it would never open: the right one still gets in after it.
+        expect(await end({}, input.visit, randomUUID())).toEqual({ status: 'another' });
         expect(await box()).toEqual(none);
         // The upload isn't over without one, whatever writes it.
         await expect(
@@ -293,7 +299,9 @@ describe('who may go on with an upload', () => {
 
     test('an upload past its time can’t be ended', async () => {
         const input = await begun(await link(), { expiresAt: new Date(Date.now() - 1000) });
-        expect(await sent.startReceiving(input.visit, input.id, input.box)).toEqual({
+        expect(
+            await sent.startReceiving(input.visit, input.id, input.object.id, input.box),
+        ).toEqual({
             status: 'expired',
         });
     });

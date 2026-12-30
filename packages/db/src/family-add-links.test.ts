@@ -253,11 +253,16 @@ describe('a link whose maker goes', () => {
         await removed({ keep: [kept.id] });
         expect((await keep(f.creator, link.id)).status).toBe('ok');
 
-        expect(await startReceiving(second.input.visit, second.input.id, second.input.box)).toEqual(
-            {
-                status: 'not-found',
-            },
-        );
+        expect(
+            await startReceiving(
+                second.input.visit,
+                second.input.id,
+                second.input.object.id,
+                second.input.box,
+            ),
+        ).toEqual({
+            status: 'not-found',
+        });
         // It is the worker's to let go of, and to close at the store.
         const [open, ...more] = await listUnfinishedSentFiles(10);
         expect([open?.objectId, more]).toEqual([second.input.object.id, []]);
@@ -268,7 +273,9 @@ describe('a link whose maker goes', () => {
 
         // Kept in the removal itself, the other was never shut.
         for (const { input } of others)
-            expect((await startReceiving(input.visit, input.id, input.box)).status).toBe('ok');
+            expect(
+                (await startReceiving(input.visit, input.id, input.object.id, input.box)).status,
+            ).toBe('ok');
         for (const { finish } of others) expect(await finish()).toEqual({ status: 'received' });
     });
 
