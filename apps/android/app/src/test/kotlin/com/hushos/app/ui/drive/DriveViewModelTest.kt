@@ -1040,7 +1040,7 @@ class DriveViewModelTest {
         val answers = java.util.concurrent.CountDownLatch(1)
         val asked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         server.beforeAnswer = { _, path -> if (path.startsWith("billing") || path == "auth/devices") { asked.add(path); answers.await(60, java.util.concurrent.TimeUnit.SECONDS) } }
-        val room = model.viewModelScope.launch { model.makeRoom(versions = false) }
+        val room = model.viewModelScope.launch { model.makeRoom() }
         eventually("the invite is being read") { asked.any { it.endsWith("/referrals") } }
         eventually("there is room") { room.isCompleted }
         answers.countDown()

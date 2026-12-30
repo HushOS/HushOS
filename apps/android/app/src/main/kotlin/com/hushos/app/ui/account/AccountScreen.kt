@@ -90,6 +90,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.hushos.app.data.drive.EarlierVersions
+import com.hushos.app.data.drive.StorageBreakdown
+import com.hushos.app.data.drive.StorageParts
+import com.hushos.app.data.drive.parts
+import com.hushos.app.data.drive.removable
 import com.hushos.app.data.account.PhraseCheck
 import com.hushos.app.data.account.PlanDisplay
 import com.hushos.app.data.account.SignupRules
@@ -274,7 +279,7 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit
             SettingsGroup {
                 val plan = plan(state)
                 // The second line only for what somebody has to know without opening the page.
-                SettingsRow("Plan and storage", state.allowance?.let { "${formatSpace(it.usedBytes)} of ${formatQuota(it.quotaBytes)}" }, Icons.Outlined.Storage,
+                SettingsRow("Plan and storage", state.allowance?.let { "${formatSpace(it.used)} of ${formatQuota(it.quotaBytes)}" }, Icons.Outlined.Storage,
                     note = if (plan.overdue || plan.lapsed != null) planLine(state) else null, noteColour = planInk(state)) { page = Page.PLAN }
                 // Beside the family folders' Trash, which isn't read here, My files' size or "Empty" would speak for both; nor does
                 // it speak before this phone knows whether there is a family.
@@ -403,7 +408,8 @@ internal fun AccountPage(title: String, onBack: (() -> Unit)?, actions: @Composa
 private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) {
     val alpine = Alpine.colors
     val scope = rememberCoroutineScope()
-    var removing by retain { mutableStateOf(false) }
+    // The figures the question is asked with: what goes is held to them.
+    var removing by retain { mutableStateOf<StorageBreakdown?>(null) }
     var busy by remember { mutableStateOf(false) }
     var showingTrash by retain { mutableStateOf(false) }
     LaunchedEffect(Unit) { model.refreshStorage(); model.refreshAccount() }
@@ -418,28 +424,28 @@ private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> U
         val storage = state.storage
         val plan = plan(state)
         if (allowance != null) {
-            val trash = storage?.trashBytes ?: 0L
-            val versions = storage?.supersededBytes ?: 0L
-            val files = (allowance.usedBytes - trash - versions).coerceAtLeast(0L)
+            // Then the total is files and the Trash, without them.
+            val makeRoom = allowance.versionsMakeRoom
+            val (files, versions, trash) = storage?.parts(allowance.own, makeRoom) ?: StorageParts(allowance.used, 0L, 0L)
             FlowRow(Modifier.padding(horizontal = AlpineSpace.S4), horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                Text(formatSpace(allowance.usedBytes), style = MaterialTheme.typography.headlineMedium, color = alpine.ink, modifier = Modifier.alignByBaseline())
+                Text(formatSpace(allowance.used), style = MaterialTheme.typography.headlineMedium, color = alpine.ink, modifier = Modifier.alignByBaseline())
                 Text("of ${formatQuota(allowance.quotaBytes)} used", style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted, modifier = Modifier.alignByBaseline())
             }
             // In a pool the total is counted in whole GB, part by part, and the rest is everyone's
             // (the family folders and each member's own files): no Files row or segment, which
             // would take this person's exact bytes off a rounded total.
             val family = plan.family
-            SplitMeter(if (family == null) listOf(files to alpine.primary, versions to alpine.folderBack, trash to alpine.inkMuted) else listOf(allowance.usedBytes to alpine.primary),
+            SplitMeter(if (family == null) listOf(files to alpine.primary, (if (makeRoom) 0L else versions) to alpine.folderBack, trash to alpine.inkMuted) else listOf(allowance.used to alpine.primary),
                 allowance.quotaBytes, Modifier.padding(AlpineSpace.S4))
             SettingsGroup {
                 if (family == null) SettingsRow("Files", formatSpace(files), leading = { MeterDot(alpine.primary) })
                 // Pressed, it asks before anything goes; with none there is nothing to press.
-                SettingsRow("Earlier versions", if (busy) null else if (versions > 0) formatSpace(versions) else "None", leading = { MeterDot(alpine.folderBack) }, label = "Remove earlier versions",
+                SettingsRow("Earlier versions", if (busy) null else if (storage?.removable?.any == true) formatSpace(versions) else "None", leading = if (makeRoom) null else ({ MeterDot(alpine.folderBack) }), label = "Remove earlier versions",
                     trailing = if (busy) ({ CircularProgressIndicator(Modifier.size(18.dp).semantics { contentDescription = "Removing" }, strokeWidth = 2.dp) }) else null,
-                    onClick = if (versions > 0 && !busy) ({ removing = true }) else null)
+                    onClick = if (storage?.removable?.any == true && !busy) ({ removing = storage }) else null)
                 SettingsRow(if (family == null) "Trash" else "Your trash", if (trash > 0) formatSpace(trash) else "Empty", leading = { MeterDot(alpine.inkMuted) }) { showingTrash = true }
             }
-            if (family != null) SettingsNote("Shared with $family, in whole GB. Trash and earlier versions count too.")
+            if (family != null) SettingsNote("Shared with $family, in whole GB.${if (makeRoom) "" else " Trash and earlier versions count too."}")
         }
         // The plan's name and storage only: no way to the web's billing page (Google Play's payments policy; Apple's 3.1.3(f)).
         // The renewal date is account information.
@@ -447,22 +453,20 @@ private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> U
         // Said, never linked: the app holds no way to where plans are paid for.
         plan.lapsed?.let { SettingsNote("${it.room} Nothing is deleted, but uploads pause while you’re over it.") }
     }
-    if (removing) AlertDialog(
-        onDismissRequest = { removing = false },
+    removing?.let { shown -> AlertDialog(
+        onDismissRequest = { removing = null },
         title = { Text("Remove earlier versions?") },
-        text = { Text("The ${formatSpace(state.storage?.supersededBytes ?: 0)} of earlier versions is deleted and can’t be restored.") },
+        text = { Text(EarlierVersions.asks(shown.removable, state.allowance?.let { shown.parts(it.own, it.versionsMakeRoom).versions } ?: shown.supersededBytes)) },
         confirmButton = { TextButton(onClick = {
-            removing = false
-            val shown = state.storage
-            val count = shown?.supersededVersions
-            if (shown != null) scope.launch {
+            removing = null
+            scope.launch {
                 busy = true
-                if (model.discardEarlierVersions(shown)) model.notify("Removed ${if (count == 1) "1 earlier version" else "$count earlier versions"} · ${formatSpace(shown.supersededBytes)} freed")
+                if (model.discardEarlierVersions(shown)) model.notify(EarlierVersions.REMOVED)
                 busy = false
             }
         }) { Text("Remove", color = alpine.danger) } },
-        dismissButton = { TextButton(onClick = { removing = false }) { Text("Cancel") } },
-    )
+        dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+    ) }
 }
 
 /* The meter split by what fills it, no stop dot and no gaps. */

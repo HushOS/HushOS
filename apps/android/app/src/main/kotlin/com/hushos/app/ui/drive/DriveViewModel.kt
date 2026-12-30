@@ -214,6 +214,8 @@ data class TransferItem(
     val node: String? = null,
     /* An upload that failed only because the app needs an update, and goes on by itself after it (TransferQueue.goOn). */
     val waitsForUpdate: Boolean = false,
+    /* How much a failed upload would take, by the copy it kept; null where that can't be told. */
+    val size: Long? = null,
 ) {
     /* Refused for want of room: the sheet offers Make room, not Retry. */
     val noRoom: Boolean get() = failed && com.hushos.app.data.TransferQueue.isNoRoom(message)
@@ -1142,14 +1144,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 // Whether each row's file is still there, read off the main thread (a slot's look reads the disk).
                 // One whose job runs again (TransferQueue.underWay) is that job's row until it ends.
                 val going = infos.filter { !it.state.isFinished }.mapTo(HashSet()) { it.id.toString() }
-                val failedRows = withContext(Dispatchers.IO) { records.all().filter { it.id !in going }.map { it to it.sourceGone() } }.map { (failed, gone) ->
+                val failedRows = withContext(Dispatchers.IO) { records.all().filter { it.id !in going }.map { Triple(it, it.sourceGone(), it.size()) } }.map { (failed, gone, size) ->
                     TransferItem(
                         id = failed.id, kind = failed.kind, name = failed.name, fraction = 0f, done = true, failed = true,
                         // A family upload a removal ended says so (its copy went with it), never "pick it again".
                         message = if (gone && failed.reason != com.hushos.app.data.families.FamilyWords.NOT_IN_FAMILY) "The file isn’t there any more. Pick it again." else failed.reason,
                         dismiss = { viewModelScope.launch(Dispatchers.IO) { com.hushos.app.data.TransferQueue.dismiss(context, failed); failedChanged.value++ } },
                         retry = if (gone || failed.cancelled) null else ({ retryRecorded(failed) }),
-                        node = failed.node, folder = failed.isFolder, waitsForUpdate = (failed.waits || failed.intoShare) && !gone,
+                        node = failed.node, folder = failed.isFolder, waitsForUpdate = (failed.waits || failed.intoShare) && !gone, size = size,
                     )
                 }
                 val shown = infos.filter { it.state != androidx.work.WorkInfo.State.CANCELLED && it.state != androidx.work.WorkInfo.State.FAILED && it.id !in hidden }
@@ -4689,9 +4691,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val left = removed as? EarlierVersions.Removed.Left ?: return true
         when {
             left.why is NotAuthenticated -> sessionLost()
-            left.bytes != null -> notify("Couldn’t remove the earlier versions. ${formatSpace(left.bytes)} left. Try again.")
+            left.bytes != null -> notify("${EarlierVersions.NOT_REMOVED} ${formatSpace(left.bytes)} left. Try again.")
             left.why != null -> requestFailed(left.why, null)
-            else -> notify("Couldn’t remove the earlier versions. Try again.")
+            else -> notify("${EarlierVersions.NOT_REMOVED} Try again.")
         }
         return false
     }
@@ -4718,12 +4720,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /*
-     * Not enough room: empties the Trash or removes every earlier version. Over as soon as that is, and what didn't fit goes
-     * again then, as on the iPhone: the server says what fits, so no upload waits for Settings' figures or the invite,
+     * Not enough room: empties the Trash. Over as soon as that is, and what didn't fit goes again then, as on the iPhone: the server says what fits, so no upload waits for Settings' figures or the invite,
      * which are only read again.
      */
-    suspend fun makeRoom(versions: Boolean) {
-        if (versions) state.value.storage?.let { discardEarlierVersions(it) } else { emptyTrash().join(); refreshAccount() }
+    suspend fun makeRoom() {
+        emptyTrash().join()
+        refreshAccount()
     }
 
     fun refreshStorage() = viewModelScope.launch {

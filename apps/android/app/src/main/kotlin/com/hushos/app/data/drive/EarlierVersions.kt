@@ -1,5 +1,7 @@
 package com.hushos.app.data.drive
 
+import com.hushos.app.ui.drive.formatSpace
+
 /*
  * What Remove earlier versions deletes, by the storage page's figures (`removableVersions`, the web's lib/billing/storage.ts). A
  * server from before `removableBytes` deletes those of files in the Trash too and has no size of them: `bytes` is then the least it
@@ -18,7 +20,31 @@ val StorageBreakdown.removable: Removable get() {
     })
 }
 
+/* What the storage page lists, as the web's `storageParts`. */
+data class StorageParts(val files: Long, val versions: Long, val trash: Long)
+
+/* `own`: what this account's files take (`StorageAllowance.own`), with their earlier versions unless those `makeRoom`. */
+fun StorageBreakdown.parts(own: Long, makeRoom: Boolean): StorageParts {
+    if (!makeRoom) return StorageParts((own - trashBytes - supersededBytes).coerceAtLeast(0L), supersededBytes, trashBytes)
+    // Those of files in the Trash are with the others then, so that files and the Trash are what is used.
+    val all = removable.bytes
+    val binned = (trashBytes - (all - supersededBytes)).coerceAtLeast(0L)
+    return StorageParts((own - binned).coerceAtLeast(0L), all, binned)
+}
+
 object EarlierVersions {
+    const val REMOVED = "Earlier versions removed"
+    const val NOT_REMOVED = "Couldn’t remove the earlier versions."
+
+    /*
+     * What the question says. A server that can't tell all of it has only the least it is. `shown`: the figure beside it, which
+     * leaves out those of files in the Trash where the server counts them with the Trash.
+     */
+    fun asks(removable: Removable, shown: Long): String {
+        val what = if (removable.bytes == 0L) "every earlier version" else (if (removable.all) "" else "at least ") + formatSpace(removable.bytes)
+        return "This deletes $what${if (!removable.all || removable.bytes > shown) ", including from files in the Trash," else ""} and can’t be undone."
+    }
+
     sealed interface Removed {
         data object All : Removed
         /* Some are still there. `bytes`: how much, once part of it went; null where that isn't known. `why`: null where the server just took no more. */

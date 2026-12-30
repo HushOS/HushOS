@@ -66,6 +66,9 @@ data class FailedTransfer(
     fun sourceGone(): Boolean = kind == TransferQueue.UPLOAD && (file == null || if (stage != null) !File(file).isFile else
         // A file's failed save: gone once its slot holds no save (Retry sends whatever the slot holds, its own or newer).
         if (slot != null) !WriteBacks.hasPending(File(file).parentFile, slot) else !File(file).exists())
+
+    /* What an upload's copy holds, off the main thread. A slot's save isn't at `file`: null. */
+    fun size(): Long? = file?.takeIf { kind == TransferQueue.UPLOAD && slot == null }?.let { File(it).length() }?.takeIf { it > 0 }
 }
 
 /*

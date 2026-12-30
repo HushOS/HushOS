@@ -40,6 +40,8 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.fillMaxHeight
+import com.hushos.app.data.drive.parts
+import com.hushos.app.data.drive.removable
 import com.hushos.app.data.account.PlanDisplay
 import com.hushos.app.ui.account.AccountDeletedScreen
 import com.hushos.app.ui.account.SettingsScreen
@@ -959,8 +961,12 @@ private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: 
     LaunchedEffect(Unit) { model.refreshStorage(); model.refreshAccount() }
     // What emptying the Trash would take of what came through links to it.
     val loss = com.hushos.app.ui.sharing.rememberLoss(Unit) { model.addLinks.lossOfTrash(null) }
-    val trash = state.storage?.trashBytes ?: 0L
-    val versions = state.storage?.supersededBytes ?: 0L
+    // Then they made room already: only the Trash is left to empty, and gives back what it takes without its own.
+    val makeRoom = state.allowance?.versionsMakeRoom == true
+    val trash = state.storage?.let { it.parts(0L, makeRoom).trash } ?: 0L
+    // Only once it is known whether they take any.
+    val figures = state.storage
+    val removable = figures?.removable?.takeIf { it.any && state.allowance?.versionsMakeRoom == false }
     // What the server checks uploads against (StorageAllowance.free), never quota less used.
     val free = state.allowance?.let { formatSpace(it.free) + (if (it.pool != null) " in the family’s storage" else "") } ?: "little room"
     val what = when (waiting.size) { 0 -> "This upload doesn’t fit"; 1 -> "“${waiting[0].name}” doesn’t fit"; else -> "These ${waiting.size} files don’t fit" }
@@ -971,18 +977,26 @@ private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: 
             Text("Not enough room", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
             // A plan whose payment failed, or that is paused, is why the room is Free's: said first (never while pooled).
             val lapsed = state.allowance?.let { PlanDisplay.of(it, state.billing).lapsed }?.let { it.room + " " } ?: ""
-            Text("$lapsed$what, and $free is free. Trash and earlier versions count too.", style = MaterialTheme.typography.bodyMedium,
+            val sizes = waiting.mapNotNull { it.size }
+            val needs = when {
+                sizes.isEmpty() || sizes.size < waiting.size -> what
+                waiting.size == 1 -> "“${waiting[0].name}” needs ${formatSpace(sizes[0])}"
+                else -> "${waiting.size} files need ${formatSpace(sizes.sum())} together"
+            }
+            Text(lapsed + (if (makeRoom) "$needs, and ${formatSpace(state.allowance!!.free)} is free. Trash counts too." else "$what, and $free is free. Trash and earlier versions count too."), style = MaterialTheme.typography.bodyMedium,
                 color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = AlpineSpace.S3))
             if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null && loss.known) {
                 busy = "trash"
-                scope.launch { model.makeRoom(versions = false); busy = null; retry() }
+                scope.launch { model.makeRoom(); busy = null; retry() }
             }
             if (trash > 0) com.hushos.app.ui.sharing.LossLine(loss, "links to what’s in the Trash", Modifier.padding(horizontal = 24.dp))
-            if (versions > 0) RoomOption(Icons.Outlined.History, "Remove earlier versions", if (busy == "versions") "Removing…" else "Frees ${formatSpace(versions)}", enabled = busy == null) {
+            if (figures != null && removable != null) RoomOption(Icons.Outlined.History, "Remove earlier versions",
+                if (busy == "versions") "Removing…" else if (removable.bytes > 0) "Frees ${if (removable.all) "" else "at least "}${formatSpace(removable.bytes)}" else null, enabled = busy == null) {
                 busy = "versions"
-                scope.launch { model.makeRoom(versions = true); busy = null; retry() }
+                // Some left: the sheet stays, with what is said of it.
+                scope.launch { val gone = model.discardEarlierVersions(figures); busy = null; if (gone) retry() }
             }
-            if (trash == 0L && versions == 0L && state.storage != null) Text("Move files you don’t need to the Trash, empty it, then try again.",
+            if (trash == 0L && removable == null && figures != null && state.allowance != null) Text("Move files you don’t need to the Trash, empty it, then try again.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp, vertical = AlpineSpace.S2))
             TextButton(onClick = dismiss, modifier = Modifier.align(Alignment.End).padding(end = 16.dp)) { Text("Not now") }
         }
@@ -990,13 +1004,13 @@ private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: 
 }
 
 @Composable
-private fun RoomOption(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, detail: String, enabled: Boolean, onClick: () -> Unit) {
+private fun RoomOption(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, detail: String?, enabled: Boolean, onClick: () -> Unit) {
     val alpine = Alpine.colors
     Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = alpine.ink)
         Column(Modifier.padding(start = AlpineSpace.S4)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(detail, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+            if (detail != null) Text(detail, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
         }
     }
 }
