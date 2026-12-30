@@ -5,6 +5,7 @@ import {
     type IntegrityIssue,
     type NodeIntegrity,
     type Pending,
+    type RecordIntegrity,
     type RekeyNote,
 } from '@hushos/drive/trust';
 import { pinName } from '@/lib/families/family-pin';
@@ -757,6 +758,30 @@ export function changedSince(
               ? plainContact(named)
               : memberWords(named, '');
     return { name, signer, checked };
+}
+
+/*
+ * Who wrote one of a file's versions that its check found nothing against, as `changedSince` says it of the present
+ * one. Null while that is out, of one that came through a link, whose writer nobody knows, and where they can't be named.
+ */
+export function versionWriter(
+    version: { signer?: Signer | null; byLink?: true },
+    check: { integrity: RecordIntegrity | null; rekeyed: RekeyNote | null } | undefined,
+    names: SignerNames,
+): { name: string; checked: boolean } | null {
+    const integrity = check?.integrity;
+    if (version.byLink || (integrity !== 'verified' && integrity !== 'seen')) return null;
+    const named = nameSigner(verdictSigner(version.signer ?? null, check!.rekeyed), names);
+    if (named.kind === 'unknown') return null;
+    return {
+        name:
+            named.kind === 'you'
+                ? 'You'
+                : named.kind === 'contact'
+                  ? plainContact(named)
+                  : memberWords(named, ''),
+        checked: integrity === 'verified',
+    };
 }
 
 /*

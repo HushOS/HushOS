@@ -9,6 +9,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DownloadIcon, EyeIcon, RotateCcwIcon, Trash2Icon } from 'lucide-react';
 import { useState } from 'react';
+import { VersionHistory } from '@/components/drive/dialogs/version-history';
 import { FileMark } from '@/components/drive/file-mark';
 import { UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
 import { Preview } from '@/components/drive/viewers/preview';
@@ -45,6 +46,7 @@ import {
     invalidateFolders,
     writableClientFor,
 } from '@/lib/drive/drive';
+import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import { cue } from '@/lib/platform/sounds';
 
 /* "at 14:08" for today, "on 3 Sept" before. */
@@ -84,11 +86,17 @@ export function VersionsDialog({
     /* False in a family folder this device may not write: versions are seen, never restored or deleted. */
     writable?: boolean;
 }) {
+    // Undefined until the server has said: then the list waits, whichever it will be.
+    const { data: keeps, isError } = useQuery({
+        ...capabilitiesQueryOptions,
+        select: (capabilities) => capabilities.keepVersions === true,
+    });
+    const List = keeps ? VersionHistory : VersionList;
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="sm:max-w-[600px]">
-                {node && (
-                    <VersionList node={node} onOpenChange={onOpenChange} writable={writable} />
+                {node && (keeps !== undefined || isError) && (
+                    <List node={node} onOpenChange={onOpenChange} writable={writable} />
                 )}
             </DialogContent>
         </Dialog>

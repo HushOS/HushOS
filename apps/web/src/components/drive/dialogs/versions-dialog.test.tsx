@@ -44,6 +44,15 @@ vi.mock('@/components/drive/viewers/preview', () => ({
         current ? <p>{version?.banner}</p> : null,
 }));
 vi.mock('@/components/drive/file-mark', () => ({ FileMark: () => null }));
+/* A server that keeps one earlier version, which this dialog is for. */
+vi.mock('@/lib/families/families-shell', () => ({
+    capabilitiesQueryOptions: {
+        queryKey: ['capabilities'],
+        queryFn: async () => ({}),
+        initialData: {},
+    },
+}));
+vi.mock('@/components/drive/dialogs/version-history', () => ({ VersionHistory: () => null }));
 vi.mock('@/lib/drive/transfers/downloads', () => ({ downloadNodes: () => {} }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
 vi.mock('@/lib/drive/drive', () => {

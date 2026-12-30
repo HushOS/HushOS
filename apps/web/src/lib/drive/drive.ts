@@ -229,6 +229,7 @@ export const driveKeys = {
     folder: folderKey,
     trash: ['drive', 'trash'] as const,
     versions: (nodeId: string) => ['drive', 'versions', nodeId] as const,
+    versionTime: (workspaceId: string) => ['drive', 'version-time', workspaceId] as const,
 };
 
 /*
