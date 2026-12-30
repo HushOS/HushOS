@@ -2819,6 +2819,12 @@ To roll back to the previous release:
 - No row is rewritten. `drive_objects`, `file_versions`, `drive_origin_drops` and `drive_report_items` are locked together, reads included, until the migration commits: 0.3 s with a million stored files and a million versions, measured on a laptop. It tries for the locks for 30 seconds. Where something still reads or writes `drive_objects`, requests that need that table wait behind each try, up to five seconds. An autovacuum of one of the four is ended and starts again later. Not had by then, it fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 
+#### A file sent through a link says what form it is in (`20261230060601_sent_file_box`)
+
+- Lets the sealed details of a file on its way in come with the end of its upload: `key_envelope` and `body` of `drive_sent_files` may be empty while a file is still being sent, and are emptied for those. The table is locked, reads included, for milliseconds. Nothing reads or writes it unless `DRIVE_ADD_LINKS_ENABLED=true`.
+- With that setting on, files sent before this and still waiting can't be opened after it: open HushOS and let them be added first. Pages for adding files that are open need a reload, and a file under way starts over. No release had the setting.
+- Rolling back can leave the schema, with `DRIVE_ADD_LINKS_ENABLED` unset: the previous release and this one can't open each other's sent files.
+
 #### The email before older versions go (`20261230005249_versions_notices`)
 
 - Adds the table `drive_version_notices`, who is owed an email about a plan that ended, the column `told_at` to `drive_version_settings`, and `gave_until` to `group_storage`: until when a family's plan is known to have given storage. It is empty until billing writes the family's storage next. No row is rewritten.
