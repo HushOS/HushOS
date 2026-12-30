@@ -83,10 +83,12 @@ export async function expireUploads({ primary }: Stores, limit = 200) {
     await driveRepository.clearSettledNames();
     const rows = await driveRepository.listExpiredUploads(limit);
     const counts = {
-        examined: rows.length,
+        examined: 0,
         aborted: 0,
         finalised: 0,
         failed: 0,
+        // The store was given up on before their turn.
+        notAsked: 0,
         gaveUp: false,
         failures: [] as Failures['failures'],
     };
@@ -98,7 +100,11 @@ export async function expireUploads({ primary }: Stores, limit = 200) {
     for (const row of rows) {
         if (row.status === 'completing') {
             // The store is away: asked again by the next run. The others don't wait for it.
-            if (counts.gaveUp) continue;
+            if (counts.gaveUp) {
+                counts.notAsked++;
+                continue;
+            }
+            counts.examined++;
             let stored: Head;
             try {
                 stored = await ask(primary, row.objectKey);
@@ -128,7 +134,7 @@ export async function expireUploads({ primary }: Stores, limit = 200) {
                 counts.aborted++;
                 continue;
             }
-        }
+        } else counts.examined++;
         const result = await driveRepository.abortUpload(row.workspaceId, row.id, {
             // One that was completing is due by its hour, which was settled above.
             due: row.status !== 'completing',
@@ -517,7 +523,9 @@ export async function auditObjects(
         failures: [] as Failures['failures'],
     };
     const run = failing(counts);
-    for (const row of await driveRepository.listObjectsForAudit(target, limit)) {
+    // Those looked at longest ago, in any order: a few that fail every time must not stand before the others.
+    const rows = inAnyOrder(await driveRepository.listObjectsForAudit(target, limit));
+    for (const row of rows) {
         counts.examined++;
         try {
             const heads = {
@@ -543,7 +551,7 @@ export async function auditObjects(
                         case 'copied':
                             counts.recovered++;
                             break;
-                        // Not recorded, so it comes first in the next run, which goes on from there.
+                        // Not recorded, so it is among the first in the next run, which goes on from there.
                         case 'stopped':
                             return { ...counts, stopped: true };
                     }
@@ -560,6 +568,13 @@ export async function auditObjects(
         }
     }
     return counts;
+}
+
+function inAnyOrder<T>(rows: readonly T[]) {
+    return rows
+        .map((row) => ({ row, at: Math.random() }))
+        .sort((a, b) => a.at - b.at)
+        .map(({ row }) => row);
 }
 
 /* A lost primary copy copied back from the replica, by one worker at a time. */

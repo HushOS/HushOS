@@ -376,6 +376,10 @@ describe('the expiry job', () => {
 
     test('leaves alone an upload that is being finished again since the store was asked', async () => {
         const { uploadId } = await stranded();
+        // Without every part it finishes nothing, and is no attempt.
+        await expect(
+            server.completeUpload(guest.userId, owner.workspaceId, uploadId, []),
+        ).rejects.toThrow('Every part must be listed exactly once.');
         const counts = await run(async () => {
             await driveRepository.startCompleting(owner.workspaceId, uploadId, guest.userId);
             return null;

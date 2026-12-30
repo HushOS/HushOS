@@ -3367,6 +3367,9 @@ export type CompletedName = {
  * upload may name one, and only of an upload begun with one. It takes the place of begin's, and it is
  * what starts a refused upload again (kept, in settleCompletion): its object is whole at the store,
  * so nothing is sent twice. One whose keys changed is refused again: it needs new ones (attachUpload).
+ *
+ * `partCount`: how many parts the request lists. Asked before anything is changed: a request that
+ * finishes nothing is no attempt, and gives the upload no more time.
  */
 export async function startCompleting(
     workspaceId: string,
@@ -3375,6 +3378,7 @@ export async function startCompleting(
     name?: CompletedName,
     audience?: Buffer,
     halves?: RequestHalves,
+    partCount?: number,
 ) {
     return db.transaction(async (tx) => {
         if (writer) await requireStillWriter(tx, workspaceId, writer);
@@ -3410,6 +3414,8 @@ export async function startCompleting(
             return { status: 'conflicted' as const, upload };
         if (upload.status !== 'completing' && upload.expiresAt.getTime() <= Date.now())
             return { status: 'expired' as const };
+        if (partCount !== undefined && partCount !== upload.chunkCount)
+            return { status: 'parts-missing' as const };
         if (upload.status === 'open') {
             let checked: CheckedRecord | undefined;
             if (name) {
