@@ -8090,7 +8090,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function historyNow(node: Pick<DriveNode, 'id' | 'workspaceId'>) {
         const page = await api.history(node.workspaceId, node.id, undefined, true);
         const { whole, versionChanges, versions, earlier } = page;
-        if (!whole || versionChanges === null) return null;
+        if (!whole || typeof versionChanges !== 'number') return null;
         return {
             currentVersionId:
                 earlier?.currentVersionId ?? versions.find(({ current }) => current)?.id ?? null,
