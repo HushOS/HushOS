@@ -1,0 +1,31 @@
+docs/family-sharing-design.md
+  s_4677cab5ae2f49::t_4ebcd51aa877ca 195,201
+packages/drive/src/client.family-pending.test.ts
+  s_01f69efdba56ca::t_77542143852c2b 19,95,124-125,128-129,131-133,235-238,249-260,263,330,365-373,393-394,704-720,1292-1331,1422-1436,1438
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_e4abc2ddaaca54 823-834,5693-5697,5709,5713-5714,5721,5723,5970-5972,5979-5980,6017-6020,6022,6025-6040,6042,6537-6538,6606-6610,6622-6623,6627-6630
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5e4ef4ac630e670ab960629880c18b045ce1e0c6",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
