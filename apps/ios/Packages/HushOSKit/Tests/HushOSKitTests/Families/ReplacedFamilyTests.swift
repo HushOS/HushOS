@@ -248,17 +248,18 @@ extension OnFakeDrive {
         }
 
         /*
-         * A name signed in version 2, with nothing here to check it with: neither is chosen, and it is looked at again, as nothing in
-         * the folder changes once it can be told. Fails if it is left as what nothing could be done about is.
+         * A name signed in version 2, with nothing here to check it with: neither is chosen, and the next look takes it up again, as
+         * nothing in the folder changes once it can be told. Fails if it is left as what nothing could be done about is.
          */
-        @Test func aNameNobodyCanCheckNowIsLookedAtAgain() async throws {
+        @Test func aNameNobodyCanCheckNowIsLeftForTheNextLook() async throws {
             let b = try await bench()
             defer { b.phone.done() }
             let signature = base64urlEncode(bytes: Data([2, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0]) + Data(repeating: 9, count: 64))
             b.server.lock.withLock { b.server.change(b.deep.id) { $0["metadataSignature"] = signature } }
             try batch(b, b.deep.id, by: b.family.member, name: "Theirs.txt")
-            for _ in 0 ..< 2 { #expect(await look(b).isEmpty) }
-            #expect(b.shelf.asked("page").count == 2 && b.shelf.asked("change").isEmpty && !b.shelf.isEmpty)
+            #expect(await look(b).isEmpty)
+            #expect(b.shelf.asked("page").count == 1 && b.shelf.asked("change").isEmpty && !b.shelf.isEmpty)
+            #expect(await b.phone.vault.replacedLooks.left(in: b.family.workspaceId).isEmpty)
         }
 
         /*

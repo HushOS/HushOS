@@ -164,16 +164,17 @@ class ReplacedFamilyTest {
     }
 
     /*
-     * A name signed in version 2, with nothing here to check it with: neither is chosen, and it is looked at again, as nothing in the
-     * folder changes once it can be told. Fails if it is left as what nothing could be done about is.
+     * A name signed in version 2, with nothing here to check it with: neither is chosen, and the next look takes it up again, as nothing
+     * in the folder changes once it can be told. Fails if it is left as what nothing could be done about is.
      */
     @Test
-    fun aNameNobodyCanCheckNowIsLookedAtAgain() {
+    fun aNameNobodyCanCheckNowIsLeftForTheNextLook() {
         server.node(deep).signature = base64urlEncode(byteArrayOf(2, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0) + ByteArray(64) { 9 })
         server.batchedBy(family.member, deep, name = "Theirs.txt")
-        repeat(2) { assertEquals(emptyList<RestoredItem>(), look()) }
-        assertEquals(2 to 0, asked("page") to server.repairs.size)
+        assertEquals(emptyList<RestoredItem>(), look())
+        assertEquals(1 to 0, asked("page") to server.repairs.size)
         assertFalse(shelf.isEmpty)
+        assertEquals(emptyMap<String, ULong>(), phone.vault.replacedLooks.left(family.workspaceId))
     }
 
     /*
