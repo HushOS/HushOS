@@ -222,6 +222,10 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
                 const { message, code, data } = drive.upgraded();
                 return status(400, { message, code, data });
             }
+            if (error instanceof driveRepository.NeedsIdentityV3Error) {
+                const { message, code } = drive.needsIdentityV3();
+                return status(400, { message, code });
+            }
             if (error instanceof driveRepository.OutdatedIdentityError)
                 return status(409, {
                     message: 'Update HushOS to save changes.',
@@ -494,12 +498,14 @@ export const shareEnvelopeSchema = t.Union([
     bytesSchema(SIZES.shareV5['87-768']),
     bytesSchema(SIZES.shareV5['65-1024']),
 ]);
+/* An address with the list of the file's hashes (AddressView in packages/drive/src/api.ts). */
+export const askedForHashes = t.Optional(t.Literal('1'));
 /* A version envelope of suites 2 and 3: the content key sealed with the sizes. */
 export const versionEnvelopeSchema = bytesSchema(SIZES.versionEnvelope[3]);
-/* A version envelope of either suite; the domain holds it to the object's. */
+/* A version envelope of any suite; the domain holds it to the object's. */
 export const anyVersionEnvelopeSchema = t.String({
     minLength: base64urlLength(SIZES.versionEnvelope[1]),
-    maxLength: base64urlLength(SIZES.versionEnvelope[3]),
+    maxLength: base64urlLength(SIZES.versionEnvelopeV4),
     pattern: '^[A-Za-z0-9_-]+$',
 });
 export const metadataEnvelopeSchema = t.String({

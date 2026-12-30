@@ -30,6 +30,22 @@ export const affiliatesQueryOptions = queryOptions({
     retry: false,
 });
 
+/* What is on record of them, a page at a time: under the list's key, so read again whenever it is. */
+export const affiliateOrdersQueryOptions = (id: string, offset: number) =>
+    queryOptions({
+        queryKey: [...affiliatesQueryOptions.queryKey, 'orders', id, offset],
+        queryFn: () => growthApi.affiliateOrders(id, offset),
+        staleTime: 10_000,
+        retry: false,
+    });
+export const affiliateChangesQueryOptions = (affiliate: string | undefined, offset: number) =>
+    queryOptions({
+        queryKey: [...affiliatesQueryOptions.queryKey, 'changes', affiliate ?? 'all', offset],
+        queryFn: () => growthApi.affiliateChanges({ affiliate, offset }),
+        staleTime: 10_000,
+        retry: false,
+    });
+
 /* A short identifier under a key; validators sit in the shared bundle, so no schema library here. */
 function word<K extends string>(key: K) {
     return (input: unknown): Record<K, string> => {

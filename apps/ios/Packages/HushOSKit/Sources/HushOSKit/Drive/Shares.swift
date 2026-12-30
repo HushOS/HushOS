@@ -145,14 +145,18 @@ public enum ShareOpener {
 
 extension Auth {
     /*
-     * `call` for what is only read on the way to something of the drive's: no answer is the drive's own (`DriveAPIError.transport`), and
-     * the server's for now (throttled, a timeout, an outage) keeps its status, so whoever waits on it can wait on.
+     * `call` for what is only asked on the way to something of the drive's: no answer is the drive's own (`DriveAPIError.transport`), and
+     * the server's for now (throttled, a timeout, an outage) keeps its status, so whoever waits on it can wait on. Refusals of these
+     * routes come with HushOS's words and not always with a code: one without them is from something in between, and no answer.
      */
-    static func read(_ path: String, as owner: SharedKeychain.Session? = nil) async throws -> [String: Any] {
+    static func onTheWay(_ path: String, method: String = "GET", body: [String: Any]? = nil, as owner: SharedKeychain.Session? = nil) async throws -> [String: Any] {
         let reply: SessionReply
-        do { reply = try await request(path, as: owner) } catch AuthError.message(AuthError.unreachable) { throw noAnswer }
+        do { reply = try await request(path, method: method, body: body, as: owner) } catch AuthError.message(AuthError.unreachable) { throw noAnswer }
         guard let refused = refusal(reply, whole: false, lost: StepWords.lostChange) else { return reply.body }
-        guard [408, 429].contains(reply.status) || reply.status >= 500 else { throw refused }
+        guard [408, 429].contains(reply.status) || reply.status >= 500 else {
+            guard reply.status == 401 || reply.body["message"] is String else { throw noAnswer }
+            throw refused
+        }
         throw DriveAPIError.server(reply.status, (refused as? AuthError)?.errorDescription ?? ErrorWords.generic)
     }
 
@@ -160,7 +164,7 @@ extension Auth {
 
     /* The identity envelope the server keeps for this account. A 200 without it (a Wi-Fi sign-in page's) isn't the server's answer. */
     public static func identity(as owner: SharedKeychain.Session? = nil) async throws -> IdentityEnvelope {
-        let reply = try await read("/api/auth/identity", as: owner)
+        let reply = try await onTheWay("/api/auth/identity", as: owner)
         guard let json = reply["identity"] as? [String: Any] else { throw noAnswer }
         return identityEnvelope(from: json)
     }

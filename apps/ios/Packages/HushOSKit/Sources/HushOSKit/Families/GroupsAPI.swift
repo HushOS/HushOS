@@ -36,7 +36,7 @@ public struct GroupsAPIError: Error, LocalizedError, Equatable, Sendable {
             guard let groupId = family["groupId"] as? String, let name = family["name"] as? String else { return nil }
             return Invitation.Family(groupId: groupId, name: name)
         }
-        return GroupsAPIError(status: status, code: body?["code"] as? String, message: body?["message"] as? String ?? "Please try again.",
+        return GroupsAPIError(status: status, code: DriveAPIError.ownCode(body), message: body?["message"] as? String ?? "Please try again.",
                               family: family, reason: detail?["reason"] as? String, invitee: detail?["invitee"] as? Bool == true,
                               plans: FamilyLapsedPlan.list(in: detail?["plans"]))
     }
@@ -44,13 +44,14 @@ public struct GroupsAPIError: Error, LocalizedError, Equatable, Sendable {
     /* What the families screens say, as the web's errorCopy words it for a read. */
     public var errorDescription: String? {
         if status == 0 { return GroupsAPIError.noAnswer }
+        // Before the code, which is the same as an app's that is too old.
+        if status == 501 { return "Families aren’t available on this server." }
         switch code {
         case "not-member": return "You’re not in this family any more."
         case "rate-limited": return "Too many tries. Try again later."
         case "unsupported": return "Update HushOS to do this."
         default: break
         }
-        if status == 501 { return "Families aren’t available on this server." }
         return "Something went wrong. Try again in a moment."
     }
 
@@ -351,21 +352,30 @@ public final class GroupsAPI: Sendable {
     }
 
     private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], as type: T.Type) async throws -> T {
+        let (request, asked) = (try drive.apiRequest(path, query: query), drive.standing.now)
         let status: Int
         let data: Data
         do {
-            (status, data) = try await drive.send(try drive.apiRequest(path, query: query))
+            (status, data) = try await drive.send(request)
         } catch DriveAPIError.transport {
             throw GroupsAPIError(status: 0, code: nil, message: GroupsAPIError.noAnswer)
         }
         if status == 401 { throw DriveAPIError.notAuthenticated(session: drive.session.tag) }
         // A read is refused so only below the server's minimum for the app; a write's own 426 names what that write needs.
-        if status == 426 {
+        // Without the server's code it is a proxy's, and said as one that didn't answer.
+        if status == 426, GroupsAPIError.refusal(status: status, body: data).code != nil {
             await drive.heardTooOld(data)
             throw DriveAPIError.server(426, AppUpdate.words)
         }
         guard (200 ..< 300).contains(status) else { throw GroupsAPIError.refusal(status: status, body: data) }
-        return try JSONDecoder().decode(type, from: data)
+        do {
+            let answer = try JSONDecoder().decode(type, from: data)
+            drive.standing.good(request, asked: asked)
+            return answer
+        } catch is DecodingError where (try? JSONSerialization.jsonObject(with: data)) == nil {
+            // Every route answers with JSON. A page in its place (a Wi-Fi sign-in), or nothing, is no answer.
+            throw GroupsAPIError(status: 0, code: nil, message: GroupsAPIError.noAnswer)
+        }
     }
 
     private func post<T: Decodable>(_ path: String, body: [String: Any], as type: T.Type) async throws -> T {
@@ -422,7 +432,7 @@ public final class GroupsAPI: Sendable {
         return try await get("/groups", as: Reply.self).groups
     }
 
-    /* 3. An answer that doesn't read as one (a Wi-Fi sign-in page's) isn't the server's: none at all. */
+    /* 3. No check goes by it: whatever doesn't read as one is no answer, asked for again. */
     public func group(_ groupId: String) async throws -> GroupDetail {
         do {
             return try await get("/groups/\(try id(groupId))", as: GroupDetail.self)

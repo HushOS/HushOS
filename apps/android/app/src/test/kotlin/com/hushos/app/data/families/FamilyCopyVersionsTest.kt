@@ -63,7 +63,7 @@ class FamilyCopyVersionsTest {
                 200 to JSONObject().put("versions", JSONArray(listOfNotNull(node.version?.let { row(it, true) }) + earlier[node.id].orEmpty().map { row(it, false) }))
             }
             method == "POST" && segments.size == 4 && path.startsWith("drive/versions/") && segments[3] == "restore" -> {
-                val (id, list) = earlier.entries.firstOrNull { (_, list) -> list.any { it.id == segments[2] } } ?: return 404 to JSONObject().put("code", "not-found")
+                val (id, list) = earlier.entries.firstOrNull { (_, list) -> list.any { it.id == segments[2] } } ?: return 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
                 val node = server.node(id)
                 val restored = list.first { it.id == segments[2] }
                 list.remove(restored)
@@ -75,7 +75,7 @@ class FamilyCopyVersionsTest {
             // The Versions screen's plain delete (versions/:id), or Replace and delete's held one (versions/:id/beneath/:currentId).
             method == "DELETE" && path.startsWith("drive/versions/") && (segments.size == 3 || (segments.size == 5 && segments[3] == "beneath")) -> {
                 deletePaths += path
-                val (id, list) = earlier.entries.firstOrNull { (_, list) -> list.any { it.id == segments[2] } } ?: return 409 to JSONObject().put("code", "current")
+                val (id, list) = earlier.entries.firstOrNull { (_, list) -> list.any { it.id == segments[2] } } ?: return 409 to JSONObject().put("code", "current").put("message", "This is the current version.")
                 // Held: refused in the delete's own step once another version is current (packages/db discardVersion).
                 val current = server.node(id).version?.id
                 val whileCurrent = segments.getOrNull(4)

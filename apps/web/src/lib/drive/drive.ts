@@ -9,6 +9,7 @@ import {
     type DriveNode,
     type NodeKind,
 } from '@hushos/drive/client';
+import { notCancelled, type RoomWait } from '@hushos/drive/making-room';
 import { ROOT_LABEL } from '@hushos/drive/protocol';
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useSyncExternalStore } from 'react';
@@ -41,6 +42,7 @@ import {
     type TrashParts,
 } from '@/lib/drive/trash-batch';
 import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
+import { halfway } from '@/lib/drive/halfway';
 import { sharedRefusal } from '@/lib/drive/shared-folder';
 import {
     folderKey,
@@ -594,7 +596,8 @@ export const fileNow = (node: DriveNode) =>
 /*
  * Copies `nodes` into `destination`, each under a name free in that folder, and
  * refreshes the folders that changed. Reports items made so far. `rowOf`: which
- * version of each goes in, asked right before it does; as a rule the one there is now.
+ * version of each goes in, asked right before it does; as a rule the one there is now. `checked`: they were, with
+ * others of the same act (checkedAhead), as `rowOf` has them.
  */
 export async function copyInto(
     queryClient: QueryClient,
@@ -602,6 +605,9 @@ export async function copyInto(
     destination: DriveNode,
     onProgress?: (done: number) => void,
     rowOf: (node: DriveNode) => Promise<DriveNode> = fileNow,
+    checked?: Awaited<ReturnType<DriveClient['checkAhead']>>,
+    /* Whoever waits where the drive has no room yet (making-room.ts). */
+    room?: RoomWait,
 ) {
     // A family folder this device may not write, or one a key change has not reached yet.
     const refused = refuseWrite(destination);
@@ -613,11 +619,26 @@ export async function copyInto(
         nodes.map((node) => node.name),
         new Set(listing.children.map((child) => child.name)),
     );
+    // All of them before the first is made (checkAhead).
+    const client = clientFor(destination.workspaceId);
+    const rows: DriveNode[] = [];
+    if (checked) rows.push(...nodes);
+    else for (const node of nodes) rows.push(await rowOf(node));
+    const ahead = checked ?? (await client.checkAhead(rows));
+    const waits = room && {
+        ...room,
+        async still() {
+            const now = refuseWrite(destination);
+            if (now) throw new Error(now);
+            await room.still?.();
+        },
+    };
     let done = 0;
     try {
-        for (const [at, node] of nodes.entries()) {
+        for (const [at, node] of rows.entries()) {
             const before = done;
-            await clientFor(destination.workspaceId).copyTree(
+            notCancelled(room);
+            await client.copyTree(
                 await rowOf(node),
                 destination,
                 names[at]!,
@@ -625,12 +646,16 @@ export async function copyInto(
                     done = before + made;
                     onProgress?.(done);
                 },
+                ahead,
+                waits,
             );
         }
     } catch (error) {
         // In someone else's drive a refusal is about the share, or its owner's room.
         const words = inShare(destination) ? sharedRefusal(error) : null;
-        throw words ? new Error(words, { cause: error }) : error;
+        if (words) throw new Error(words, { cause: error });
+        // Of an album the ones that are in are no part of the next try.
+        throw checked ? error : halfway(error, done, ahead.items);
     } finally {
         await invalidateFolders(queryClient, destination.id);
     }

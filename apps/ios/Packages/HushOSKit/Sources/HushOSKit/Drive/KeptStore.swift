@@ -413,6 +413,52 @@ struct KeptStore {
         }
     }
 
+    /*
+     * A version held open for the Files app (`KeptObject`), by its card alone: the list may be long, and `open` reads whole pieces
+     * of 8 MB, where an extension has 20 MB for everything. Nil on any doubt: no card or none that opens, one meant to go, an
+     * object of another length than its card says. For a caller that holds the locks.
+     */
+    func held(_ place: KeptPlace, _ key: KeptFileKey) -> (card: CopyCard, object: KeptFileSource)? {
+        let folder = folder(place)
+        guard let going = try? going(), !going.contains(place), case .there(let sealed) = read(folder.appendingPathComponent(Self.card)),
+              case .opened(let card)? = try? key.openCard(place: place.core, sealed: sealed),
+              let object = try? KeptFileSource(folder.appendingPathComponent(Self.object)) else { return nil }
+        let content = card.content
+        let layout = try? contentLayout(suite: content.suite, plaintextSize: content.plaintextSize, thumbnailBytes: content.thumbnailBytes)
+        return object.size() == layout?.ciphertextSize ? (card, object) : nil
+    }
+
+    /*
+     * The card of a version that is here, sealed again as `change` leaves it (its item's new name); false where that is nothing.
+     * Its date stays, which a start and a keep tell the newer of two versions by (`made`). A stop leaves the old card or the new
+     * one, whole. What the object opens with never changes here. Throws where the card is there and can't be read, now or at all.
+     */
+    func renew(_ place: KeptPlace, _ key: KeptFileKey, _ change: (inout CopyCard) -> Bool) throws {
+        try locked {
+            let card = folder(place).appendingPathComponent(Self.card)
+            guard try !going().contains(place) else { return }
+            let sealed: Data
+            switch read(card) {
+            case .there(let there): sealed = there
+            case .none: return
+            case .cannotTell(let doubt): throw doubt
+            }
+            guard case .opened(var now) = try key.openCard(place: place.core, sealed: sealed) else { throw KeptDoubt.newer }
+            let (content, here) = (now.content, now.sealedHere)
+            guard change(&now) else { return }
+            (now.content, now.sealedHere) = (content, here)
+            var info = stat()
+            guard stat(card.path, &info) == 0 else { throw KeptDoubt.unreadable }
+            let made = folder(place).appendingPathComponent(Self.card + Self.part)
+            try step("write card")
+            do { try key.sealCard(place: place.core, card: now).write(to: made) } catch is CocoaError { throw KeptDoubt.unreadable }
+            guard utimensat(AT_FDCWD, made.path, [info.st_mtimespec, info.st_mtimespec], 0) == 0 else { throw KeptDoubt.unreadable }
+            try Self.flush(made)
+            try move(made, card)
+            try Self.flush(folder(place))
+        }
+    }
+
     /* Every piece opened, from the disk; and the thumbnail, which nothing on the phone could make up for later. */
     static func whole(_ copy: Copy, _ control: RunControl) throws {
         let reader = try copy.reader(control)
@@ -953,6 +999,12 @@ final class KeptFileSource: LocalSource {
     }
 
     func size() -> UInt64 { length }
+
+    /* Whether the file still has its name: removed, or another put in its place, it is read on from this handle and nobody keeps it any more. */
+    var isNamed: Bool {
+        var info = stat()
+        return fstat(handle.fileDescriptor, &info) == 0 && info.st_nlink > 0
+    }
 
     /* From a place of its own, not the file's: two readers of it at once never move each other. */
     func readAt(offset: UInt64, length: UInt64) throws -> Data {

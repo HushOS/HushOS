@@ -15,6 +15,7 @@ import com.hushos.app.data.families.newKeysDue
 import com.hushos.app.data.families.removeMember
 import com.hushos.app.data.families.runDue
 import com.hushos.app.data.families.largerKeyDue
+import com.hushos.app.data.families.FamilyListFailure
 import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.families.FamilyVerdict
@@ -285,6 +286,8 @@ typealias FamilySession = SessionToken<Vault>
  */
 class FamiliesModel(private val model: FamilyHost, private val now: () -> Long = System::currentTimeMillis) {
     private val gate = SessionGate { model.currentVault }
+    /* The families' list was last answered with a no (FamilyListFailure): until one comes, no check of a family alone opens it. */
+    private var listRefused = false
     init {
         // What this session's repairs of a folder's list of shares left off, told to the manager whose device did it. Heard for
         // as long as the screens' scope lasts: the object that tells outlives every model.
@@ -1453,12 +1456,12 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /*
      * Whether an editor may save `item` now, asked on the main thread and answered on any: its family's last acceptance still holds
-     * (`FamilySync.stands`), or it is no family's. Without it no save goes, and the changes stay.
+     * (`FamilySync.saves`), or it is no family's. Without it no save goes, and the changes stay.
      */
     fun saves(item: Opened): () -> Boolean {
         val vault = model.currentVault
         val groupId = groupOf(item) ?: return { true }
-        return { vault?.families?.stands(groupId) == true }
+        return { vault?.families?.saves(groupId) == true }
     }
 
     /* The same for the screens, drawn again with the family's state. */
@@ -1473,10 +1476,10 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* By the vault too, which knows a folder before the screens have its family. */
     private fun groupOf(item: Opened): String? = familyOf(item) ?: model.currentVault?.familyAreas?.get(item.node.workspaceId.lowercase())
 
-    /* The check of the family `item` is in, asked again. */
+    /* The check of the family `item` is in, asked again: by the list, where it is in none. */
     fun checkAgain(item: Opened) {
-        val summary = list?.firstOrNull { it.id.equals(familyOf(item), ignoreCase = true) } ?: return
-        model.familyScope.launch { refreshFamily(summary) }
+        val summary = list?.firstOrNull { it.id.equals(groupOf(item), ignoreCase = true) }
+        model.familyScope.launch { if (summary != null) refreshFamily(summary) else refreshFamilies(force = true) }
     }
 
     /*
@@ -1522,7 +1525,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             val state = states[groupId]
             val areas = when {
                 state is FamilyState.Accepted -> state.view.areas
-                state is FamilyState.Failed && state.words == FamilyWords.NO_ANSWER -> view.areas
+                state is FamilyState.Failed && state.transient -> view.areas
                 else -> continue
             }
             for (area in areas) if (area.openable) put(area.workspaceId, groupId)
@@ -1892,7 +1895,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         if (listing?.let { it.asked - since < 0 || it.unsettled } != false) listFamilies(s)
         // One this phone knows that the server neither lists nor says is over may hold it.
         if (!gate.current(s) || listing?.let { it.asked - since >= 0 && !it.unsettled } != true) return FamilyWords.NO_ANSWER
-        if (served == false) return null
+        // Not served any more: one that was open may hold it all the same.
+        if (served == false) return states.values.filter { it != FamilyState.Wiped }.firstNotNullOfOrNull(FamilySync::checkProblem)
         for (summary in list.orEmpty()) {
             if (summary.state != "active") continue
             syncDone[summary.id]?.join()
@@ -1932,7 +1936,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         // waited for, and reset() lets go of it.
         val running = passRunning?.takeIf { it.first.generation == s.generation && it.first.owner === s.owner }?.second
         if (!force && running != null && running.isActive && currentCoroutineContext()[InFamilyPass] == null) running.join()
-        if (!gate.current(s) || !familiesDue(now(), syncedAt, list != null, force, maxAgeMs)) return
+        if (!gate.current(s) || !familiesDue(now(), syncedAt, list != null && !listRefused, force, maxAgeMs)) return
         val pass = kotlinx.coroutines.Job()
         passRunning = s to pass
         try {
@@ -1954,7 +1958,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         // One pass: route 25 asked once for every family listed, in this coroutine only (FamilySync.pass).
         withContext(FamilySync.pass()) {
             for (summary in listed) {
-                if (!gate.current(s)) return@withContext
+                if (!gate.current(s) || listRefused) return@withContext
                 refreshFamily(summary, session = s)
             }
         }
@@ -1982,31 +1986,42 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             listed.forEach { names[it.id] = it.name }
             list = listed
             served = true
+            listRefused = false
             syncedAt = now()
             // A family this account is in has its due work checked in the background too, the app closed or not; so does
             // one this phone still keeps whose removal isn't settled (only a confirmed not-member lets it go).
             model.familyWork(listed.any { it.state == "active" } || unsettled.isNotEmpty() || gone.any { it.state != FamilyState.Wiped })
             // Every removal found so far, by this pass or by the background work through the same vault.
             applyRemovals(s)
-        }.onFailure { error ->
-            error.rethrowIfCancelled()
-            when {
-                error is NotAuthenticated -> model.lostSession()
-                error is GroupsApiError && (error.status == 404 || error.status == 501) -> { list = null; served = false; listing = Listing(asked, unsettled = false) }
-                // No answer: what was shown stays; the live sync asks again.
-            }
-        }
+        }.onFailure { listFailed(it, asked, states, s) }
         return result.getOrNull()?.listed
+    }
+
+    private fun listFailed(error: Throwable, asked: Long, states: Map<String, FamilyState>, s: FamilySession) {
+        error.rethrowIfCancelled()
+        if (error is NotAuthenticated) return model.lostSession()
+        val met = FamilyListFailure(error, served, states)
+        if (met.unserved) { list = null; served = false; listing = Listing(asked, unsettled = false) }
+        // Refused, they close; no answer, and what was shown stays. The live sync asks again.
+        if (met.refused) listRefused = true
+        for ((groupId, state) in met.closed) close(groupId, state, s)
     }
 
     /* Every minute or so while the app is on screen (the live sync's tick): a removal elsewhere reaches an open app. */
     suspend fun tick() {
-        if (ticks++ % 6 == 0 && served != false) refreshFamilies(maxAgeMs = FAMILY_TICK_AGE_MS)
+        if (ticks++ % 6 == 0 && FamilyListFailure.asksAgain(served, states)) refreshFamilies(maxAgeMs = FAMILY_TICK_AGE_MS)
     }
 
-    /* One family checked again. Skipped while a join screen is open for it, unless the join screen asks. */
+    /*
+     * One family checked again. Skipped while a join screen is open for it, unless the join screen asks. While the families' list
+     * is refused that is asked for instead: one that comes has every family in it checked.
+     */
     suspend fun refreshFamily(summary: GroupSummary, fromJoin: Boolean = false, session: FamilySession? = null) {
         val s = session ?: begin() ?: return
+        if (listRefused && gate.current(s)) {
+            refreshFamilies(force = true, session = s)
+            if (listRefused || !fromJoin) return
+        }
         if (!gate.current(s) || syncing[summary.id] == true || (!fromJoin && (joining[summary.id] ?: 0) > 0)) return
         syncing[summary.id] = true
         val done = kotlinx.coroutines.Job().also { syncDone[summary.id] = it }
@@ -2016,7 +2031,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             val revised = (gate.run(s) { s.owner.families.syncRevised(summary) } ?: return).getOrElse { error ->
                 error.rethrowIfCancelled()
                 if (error is NotAuthenticated) { model.lostSession(); return }
-                FamilySync.Revised(FamilyState.Failed(FamilyWords.error(error)), 0L)
+                FamilySync.Revised(FamilyState.Failed.of(error), 0L)
             }
             asked[summary.id] = began
             show(revised.state, summary, s, revised.revision.takeIf { it > 0L })
@@ -2077,14 +2092,17 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* A join that finished on the join screen: shown as a sync's would be, with route 2 read again (no second acceptance). */
     suspend fun joined(groupId: String, state: FamilyState, session: FamilySession, revision: Long? = null) {
         if (!gate.current(session)) return
-        gate.run(session) { session.owner.families.list() }?.getOrNull()?.let { listed ->
+        val asked = System.nanoTime()
+        gate.run(session) { session.owner.families.list() }?.onSuccess { listed ->
             list = listed
+            served = true
+            listRefused = false
             listed.forEach { names[it.id] = it.name }
             syncedAt = now()
             // In a family now: its due work is checked in the background from here on, whether or not anything is due yet.
             model.familyWork(listed.any { it.state == "active" })
-        }
-        if (!gate.current(session)) return
+        }?.onFailure { listFailed(it, asked, states + (groupId to state), session) }
+        if (!gate.current(session) || waitsForList(state)) return
         val summary = list?.firstOrNull { it.id == groupId } ?: run {
             if (!later(groupId, state, revision)) return
             states[groupId] = state
@@ -2147,13 +2165,16 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     }
 
     /* Whether a family folder may be listed in this family state: accepted, or no answer (what was opened stays). Never refused. */
-    private fun admits(state: FamilyState?): Boolean =
-        state == null || state is FamilyState.Accepted || (state is FamilyState.Failed && state.words == FamilyWords.NO_ANSWER)
+    private fun admits(state: FamilyState?): Boolean = state?.letsGo != true
+
+    /* Whether `state`, which would have a family open, waits for the families' list: a check that was out when that was refused. */
+    private fun waitsForList(state: FamilyState): Boolean = listRefused && !state.letsGo
 
     private suspend fun show(state: FamilyState, summary: GroupSummary, s: FamilySession, revision: Long? = null): Boolean {
-        if (!gate.current(s) || !later(summary.id, state, revision)) return false
+        if (!gate.current(s) || waitsForList(state) || !later(summary.id, state, revision)) return false
         val sync = s.owner.families
         val previous = states[summary.id]
+        if (previous?.staysClosed(state) == true) { refreshed[summary.id] = (refreshed[summary.id] ?: 0) + 1; return false }
         states[summary.id] = state
         checkedAt[summary.id] = now()
         refreshed[summary.id] = (refreshed[summary.id] ?: 0) + 1
@@ -2183,10 +2204,15 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 sayEnding()
             }
             // No answer: what this phone opened before stays on screen, read only.
-            state is FamilyState.Failed && state.words == FamilyWords.NO_ANSWER -> {}
+            state is FamilyState.Failed && state.transient -> {}
             else -> {
                 val roots = (previous as? FamilyState.Accepted)?.view?.areas?.mapNotNull { it.root?.id }.orEmpty()
-                clear(summary.id, roots, s, details = state == FamilyState.Wiped, problem = if (state == FamilyState.Wiped) FamilyProblem.Removed else FamilyProblem.Words(FamilyWords.OPEN_AGAIN))
+                clear(summary.id, roots, s, details = state == FamilyState.Wiped, problem = when {
+                    state == FamilyState.Wiped -> FamilyProblem.Removed
+                    // An app too old for the server says so in each folder's place: opening the family again wouldn't help.
+                    state is FamilyState.Failed && state.outdated -> FamilyProblem.Words(state.words)
+                    else -> FamilyProblem.Words(FamilyWords.OPEN_AGAIN)
+                })
                 if (state == FamilyState.Wiped) model.familyEnded(summary.id)
             }
         }
@@ -2329,6 +2355,11 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
      */
     private fun unlistedFailed(groupId: String, state: FamilyState, s: FamilySession, revision: Long) {
         if (!later(groupId, state, revision)) return
+        close(groupId, state, s)
+    }
+
+    /* A family closed for what its list said: nothing of it is open here, and nothing of it goes from this phone. */
+    private fun close(groupId: String, state: FamilyState, s: FamilySession) {
         val roots = ((states[groupId] as? FamilyState.Accepted)?.view ?: shown[groupId])?.areas?.mapNotNull { it.root?.id }.orEmpty()
         states[groupId] = state
         checkedAt[groupId] = now()
@@ -2447,8 +2478,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             model.updateState { it.copy(loading = it.loading - id) }
             when {
                 error is NotAuthenticated -> model.lostSession()
-                // No answer: the folder's own Try again, as any folder's.
-                FamilySync.unanswered(error) -> model.updateState { it.copy(unreachable = true, failedFolders = if (it.folders.containsKey(id)) it.failedFolders else it.failedFolders + id) }
+                // No answer: rows on screen stay, and without any it is the folder's own Try again, as any folder's.
+                FamilySync.transient(error) -> model.updateState { it.copy(unreachable = it.unreachable || FamilySync.unanswered(error), failedFolders = if (it.folders.containsKey(id)) it.failedFolders else it.failedFolders + id) }
                 // A family folder's refusal is said in the families' words, never as an empty folder.
                 else -> { model.updateState { it.without(mapOf(id to since)) }; problems[id] = FamilyProblem.Words(FamilyWords.error(error)) }
             }
@@ -2458,7 +2489,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* Try again on a family folder that couldn't be opened: the family checked again, then the folder, in one session. */
     fun reopen(folderId: String) = model.familyScope.launch {
         val s = begin() ?: return@launch
-        groupOfFolder(folderId)?.let { groupId -> list?.firstOrNull { it.id == groupId }?.let { refreshFamily(it, session = s) } }
+        // In no list, or that refused: only another opens it.
+        groupOfFolder(folderId)?.let { groupId -> list?.firstOrNull { it.id == groupId } }?.let { refreshFamily(it, session = s) } ?: refreshFamilies(force = true, session = s)
         refreshFolder(folderId, s)
     }
 
@@ -2469,7 +2501,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         passRunning?.second?.complete()
         passRunning = null
         listRun?.done?.complete(); listRun = null
-        list = null; served = null; invitation = null; checking = null; listing = null; asked.clear()
+        list = null; served = null; listRefused = false; invitation = null; checking = null; listing = null; asked.clear()
         states.clear(); names.clear(); shown.clear(); details.clear(); plans.clear(); syncing.clear(); refreshed.clear(); problems.clear(); verdicts.reset()
         syncDone.values.forEach { it.complete() }; syncDone.clear(); tagPlacesSeen = emptySet()
         checkedAt.clear(); joining.clear(); syncedAt = 0L; folders = FamilyFolders(); held = null; heldStack = emptyMap(); shownRevision.clear()

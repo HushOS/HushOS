@@ -27,8 +27,8 @@ import { storageEntitlements } from './storage';
  * Affiliates: creators the operators enrol by hand. Each has a slug for a
  * landing page, a coupon code that is also a discount at the payment
  * provider, and a commission on what the people they bring in pay. Earnings
- * are recorded per paid order; paying them out happens outside the system,
- * and an operator marks them paid. An affiliate can have others below them, two
+ * are recorded per paid order and ready to be paid out once its refund window has
+ * passed; paying them out happens outside the system, and an operator marks them paid. An affiliate can have others below them, two
  * levels down at most: a sale then pays everyone above the seller out of the
  * same commission, never on top of it.
  */
@@ -41,6 +41,8 @@ export const referralCodes = pgTable('referral_codes', {
     code: text().notNull().unique(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+export type DiscountRefusal = { tries: number; nextAt: string; toldAt: string };
 
 export const affiliates = pgTable(
     'affiliates',
@@ -65,6 +67,15 @@ export const affiliates = pgTable(
         // The provider's discount, applied to checkouts started with this code. It stays when the
         // place ends: renewals of customers who only typed the code name the affiliate by it alone.
         providerDiscountId: text('provider_discount_id'),
+        /*
+         * What the provider last said of that discount: whether its code can be redeemed. Null while
+         * it is being asked for a change, and for as long as its answer isn't known: a page or a
+         * checkout promises it only where this is true. Whoever finds it other than the place itself
+         * (`live`) asks for the change, under the affiliate's lock (settleDiscount).
+         */
+        providerDiscountWorks: boolean('provider_discount_works').default(true),
+        // The provider wouldn't change it: how often in a row, when to ask again, when that was logged.
+        providerDiscountRefused: jsonb('provider_discount_refused').$type<DiscountRefusal>(),
         active: boolean().notNull().default(true),
         notes: text(),
         /*
@@ -90,6 +101,8 @@ export const affiliates = pgTable(
          */
         endedAt: timestamp('ended_at', { withTimezone: true }),
         earningEndedAt: timestamp('earning_ended_at', { withTimezone: true }),
+        // Their account was deleted: the name stays only while they are owed something (forgetPaidNames).
+        accountDeletedAt: timestamp('account_deleted_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
         updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
     },
@@ -143,6 +156,7 @@ export const AFFILIATE_CHANGES = [
     'ended',
     'earning-ended',
     'removed',
+    'paid',
 ] as const;
 export type AffiliateChangeKind = (typeof AFFILIATE_CHANGES)[number];
 /* One thing as it was, or as it became; only the field its kind is about. */
@@ -151,11 +165,13 @@ export type AffiliateChangeValue = {
     code?: string;
     parentId?: string | null;
     on?: boolean;
+    /* What was paid out, by currency, in its smallest unit. */
+    paid?: Record<string, number>;
 };
 
 /*
- * Who changed what about an affiliate, and when: rates, codes, places. It outlives the affiliate,
- * so no foreign key to them. An order paid before a change and reported after it is split as these
+ * Who changed what about an affiliate, and when: rates, codes, places, and each payout. It outlives
+ * the affiliate, so no foreign key to them. An order paid before a change and reported after it is split as these
  * rows say it stood then.
  */
 export const affiliateChanges = pgTable(
@@ -267,6 +283,9 @@ export const affiliateEarnings = pgTable(
         orderPaidAt: timestamp('order_paid_at', { withTimezone: true }).defaultNow().notNull(),
         // When this commission was paid out.
         paidAt: timestamp('paid_at', { withTimezone: true }),
+        // The payout it was part of: that record says who marked it, and how much it was in all.
+        // Null on one paid out before payouts were written down.
+        payoutId: bigint('payout_id', { mode: 'number' }).references(() => affiliateChanges.id),
         /*
          * Its order was refunded whole after this commission was paid out (a second family plan,
          * a deleted family's): for an operator to settle with the affiliate. Set once, so it is
@@ -277,6 +296,7 @@ export const affiliateEarnings = pgTable(
     },
     (table) => [
         index('affiliate_earnings_affiliate_idx').on(table.affiliateId),
+        index('affiliate_earnings_payout_idx').on(table.payoutId),
         unique('affiliate_earnings_order_key').on(table.orderId, table.depth),
         check(
             'affiliate_earnings_part',
@@ -297,6 +317,14 @@ export const affiliateWithdrawnOrders = pgTable(
     {
         orderId: text('order_id').primaryKey(),
         reason: text().notNull().default('refunded').$type<'refunded' | 'own' | 'by-hand'>(),
+        /*
+         * Whose order it was, as far as anybody was known to earn from it: no earning says so any
+         * more, and an affiliate who had one isn't unused.
+         */
+        affiliateIds: uuid('affiliate_ids')
+            .array()
+            .notNull()
+            .default(sql`'{}'`),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     },
     (table) => [

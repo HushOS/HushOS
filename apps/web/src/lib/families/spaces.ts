@@ -7,7 +7,7 @@ import {
     type DriveClient,
 } from '@hushos/drive/client';
 import { namedInNodes } from '@hushos/drive/named-records';
-import { RECORD_UNSURE, type Pin } from '@hushos/drive/trust';
+import { RECORD_UNSURE, RecordShort, type Pin } from '@hushos/drive/trust';
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { deviceSession } from '@/lib/account/device-session';
@@ -89,7 +89,7 @@ import {
     type WalkTarget,
 } from '@/lib/groups/walks';
 import { followOnce } from '@/lib/families/area-follow';
-import { createKeptKeys } from '@/lib/groups/kept-keys';
+import { createKeptKeys, longerNamed } from '@/lib/groups/kept-keys';
 import { groupWriters } from '@/lib/groups/writers';
 
 /*
@@ -224,16 +224,22 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
         },
         // Every record as the family's member list says (design 2.8); a check that throws is
         // the client's to read as `unchecked`, or to refuse on (`sure`), so one without the list throws.
-        verify: async (at, nodes, sure) => {
+        verify: async (at, nodes, sure, { halves, wait, whole = [] } = {}) => {
             const judges = await judgesFor(userId, groupId, sure);
+            const { writers, unanswered } = await keptKeys.add(
+                judges.writers,
+                at,
+                namedInNodes(nodes),
+                { me: userId, signs: sure === true, wait },
+            );
+            // Before anything is checked, which goes by whom this person knows.
+            if (longerNamed(whole).some((id) => unanswered.includes(id))) throw new RecordShort();
             const { loaded, nodes: checked } = await authClient.rpc('groupVerify', {
                 groupId,
                 workspaceId: at,
-                writers: await keptKeys.add(judges.writers, at, namedInNodes(nodes), {
-                    me: userId,
-                    signs: sure === true,
-                }),
+                writers,
                 nodes,
+                ...(halves ? { halves } : {}),
                 signs: sure === true,
             });
             // Without the members' keys even `verified` may be by a key its writer has replaced.
@@ -247,12 +253,22 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
         signers: async () => trustedSigners(userId),
         // Copies and key-change walks re-sign records only as the family judges them (1c step
         // 7); the worker refuses either in a family folder without it.
-        rotationTrust: async (judging, records = []) => {
+        rotationTrust: async (judging, records = [], wait) => {
             const judges = await judgesFor(userId, groupId, judging);
             if (judging && !judges.loaded) throw new Error(RECORD_UNSURE);
-            const by = { me: userId, signs: true };
-            const writers = await keptKeys.add(judges.writers, workspaceId, records, by);
-            return { groupId, staged: null, writers };
+            const by = { me: userId, signs: true, wait };
+            const { writers, unanswered } = await keptKeys.add(
+                judges.writers,
+                workspaceId,
+                records,
+                by,
+            );
+            return {
+                groupId,
+                staged: null,
+                writers,
+                ...(unanswered.length ? { unanswered } : {}),
+            };
         },
         // Shares and links here carry records, and the folder keeps a list of them (design 2, 3).
         familyShares: familySharing(userId, groupId, () => refreshFamily(userId, groupId)),

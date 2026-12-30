@@ -40,6 +40,7 @@ import { createLanding } from '@/lib/drive/transfers/landing';
 import { createUploadsInto, NO_UPLOADS } from '@/lib/drive/transfers/uploads-into';
 import { markUpload } from '@/lib/drive/transfers/upload-marks';
 import { stashAvailable, uploadStash } from '@/lib/drive/transfers/stash';
+import { waitsForRoom } from '@/lib/drive/transfers/transfer-headline';
 import { backoffDelay } from '@/lib/groups/walks';
 import { holdPageWhile } from '@/lib/platform/leave-guard';
 import { reach } from '@/lib/platform/reach';
@@ -459,5 +460,10 @@ export function guardUnloadWhileUploading() {
     if (guarding) return;
     guarding = true;
     // The one prompt a tool's unreleased results ask through too (lib/platform/leave-guard.ts).
-    holdPageWhile(() => transfers.getState().active > 0 || resultsWaiting());
+    // One that waits for room moves nothing, but leaving loses its file just the same.
+    const under = () => {
+        const { active, uploads } = transfers.getState();
+        return active > 0 || uploads.some(waitsForRoom);
+    };
+    holdPageWhile(() => under() || resultsWaiting());
 }

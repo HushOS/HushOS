@@ -4,7 +4,8 @@ import type { QueryClient } from '@tanstack/react-query';
 import { authClient } from '@/lib/auth/auth-client';
 import { deviceSession } from '@/lib/account/device-session';
 import { attributesFor, coverOnceUp } from '@/lib/drive/album-cover';
-import { signedAs } from '@/lib/drive/checked';
+import { checkedAhead, signedAs } from '@/lib/drive/checked';
+import { halfway } from '@/lib/drive/halfway';
 import {
     clientFor,
     driveClient,
@@ -184,7 +185,7 @@ export async function saveCopy(
     };
     // From a link everything is signed as saved from it, whatever it checks as.
     const formsOf = (node: DriveNode) =>
-        source === 'link' ? copySignatureForms(node, source) : signedAs(node);
+        source === 'link' ? copySignatureForms(node, source) : signedAs(node, ahead?.wait);
     async function saveFile(listed: DriveNode, into: DriveNode, name: string, from?: DriveNode) {
         const upload = await queueFileCopy(start, listed, async () => {
             const node = source === 'drive' ? await fileNow(listed) : listed;
@@ -200,14 +201,21 @@ export async function saveCopy(
             attributes: attributesFor(node),
         });
         tick();
-        const children = await driveClient.listFolder(node.id);
-        for (const child of children.children) await saveTree(child, made!, child.name, node);
+        const children = ahead
+            ? await ahead.children(node)
+            : (await driveClient.listFolder(node.id)).children;
+        for (const child of children) await saveTree(child, made!, child.name, node);
     }
+    const rows: DriveNode[] = [];
+    for (const node of nodes) rows.push(source === 'drive' ? await fileNow(node) : node);
+    const ahead = source === 'drive' ? await checkedAhead(rows) : null;
     try {
-        for (const node of nodes) {
+        for (const node of rows) {
             const name = free.next(node.name);
             await saveTree(node, destination, name);
         }
+    } catch (error) {
+        throw ahead ? halfway(error, done, ahead.items) : error;
     } finally {
         await invalidateFolders(queryClient, destination.id);
     }

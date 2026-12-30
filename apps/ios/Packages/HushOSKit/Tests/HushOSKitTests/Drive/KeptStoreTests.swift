@@ -173,6 +173,46 @@ import Testing
         }
     }
 
+    /*
+     * A card sealed again under its file's new name, stopped anywhere: the old card or the new one, and the copy as it was. Its date
+     * stays to the last digit, for that is what says which of two versions came later. Fails if a rename could cost the file.
+     */
+    @Test func aCardRenewedAndStoppedAnywhereKeepsItsFile() throws {
+        try onPhone { phone in
+            let place = try phone.place()
+            var steps = 0, at = 0
+            func seen() -> timespec { var info = stat(); stat(phone.file(place, "card").path, &info); return info.st_mtimespec }
+            func renew(_ step: @escaping (String) throws -> Void) throws {
+                try phone.store(step).renew(place, try phone.key()) { ($0.name, $0.metadataVersion, $0.sealedHere) = ("new", 4, true); return true }
+            }
+            repeat {
+                if phone.has(phone.root) { try phone.clear() }
+                try phone.keep(place, "text", name: "old")
+                let before = seen()
+                let stop = at
+                var done = 0
+                do { try renew { _ in defer { done += 1 }; if stop > 0, done == stop - 1 { throw Stopped() } } } catch is Stopped {}
+                if stop == 0 { steps = done }
+                _ = try phone.store().recover(try phone.key(), now: phone.later)
+                let card = try #require(try phone.store().held(place, try phone.key())).card
+                #expect(["old", "new"].contains(card.name) && (card.name == "new") == (card.metadataVersion == 4), "stopped at \(stop)")
+                if stop == 0 { #expect(card.name == "new") }
+                #expect(!card.sealedHere, "what the object is was changed with the name")
+                let after = seen()
+                #expect(before.tv_sec == after.tv_sec && before.tv_nsec == after.tv_nsec, "stopped at \(stop)")
+                #expect(try phone.read(place) == "text")
+                #expect(phone.files() == ["card", "kept-key", "list", "object"], "stopped at \(stop)")
+                at += 1
+            } while at <= steps
+            #expect(steps >= 2)
+
+            // One on its way out gets no new card.
+            #expect(throws: Stopped.self) { try phone.store { if $0 == "delete card" { throw Stopped() } }.remove(place, try phone.key()) }
+            try renew { _ in Issue.record("a file being removed was written to") }
+            #expect(try phone.store().held(place, try phone.key())?.card.name == nil, "and it isn't opened")
+        }
+    }
+
     @Test func aRemoveStoppedAnywhereNeverBringsTheFileBack() throws {
         try onPhone { phone in
             let place = try phone.place()

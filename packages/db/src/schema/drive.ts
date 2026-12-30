@@ -41,6 +41,13 @@ import { workspaces } from './workspaces';
  * column is opaque here and opened only in the client's crypto worker.
  */
 
+/* A version's envelope: of suite 1, of 2 and 3, and of 4. */
+const VERSION_ENVELOPES = oneOf(
+    SIZES.versionEnvelope[1],
+    SIZES.versionEnvelope[3],
+    SIZES.versionEnvelopeV4,
+);
+
 export const driveNodes = pgTable(
     'drive_nodes',
     {
@@ -233,7 +240,10 @@ export const driveObjects = pgTable(
         chunkSize: integer('chunk_size').notNull(),
         chunkCount: integer('chunk_count').notNull(),
         contentNonce: bytea('content_nonce').notNull(),
-        // Suite 1 only. Under suites 2 and 3 the version envelope holds it, so the server cannot
+        // Suite 4 only: the root over the sealed chunks (@hushos/crypto/content-root), which the writer signs.
+        // Every version of these bytes is checked with it. The list it is over is in drive_object_hashes.
+        contentRoot: bytea('content_root'),
+        // Suite 1 only. Under suites 2 to 4 the version envelope holds it, so the server cannot
         // subtract it from the stored size and learn whether a thumbnail trailer is there.
         plaintextSize: bigint('plaintext_size', { mode: 'bigint' }),
         // Declared by the client at begin (the trailer and, under suite 3, the padding included)
@@ -271,7 +281,32 @@ export const driveObjects = pgTable(
         check('drive_objects_class_valid', sql`${table.storageClass} in ('standard', 'cold')`),
         check(
             'drive_objects_framing_valid',
-            sql`${table.chunkSize} > 0 and ${table.chunkCount} >= 1 and octet_length(${table.contentNonce}) = 16 and ((${table.contentSuite} = 1 and ${table.plaintextSize} >= 0 and ${table.ciphertextSize} = ${table.plaintextSize} + 16 * ${table.chunkCount}) or (${table.contentSuite} in (2, 3) and ${table.plaintextSize} is null and ${table.ciphertextSize} >= 16 * ${table.chunkCount}))`,
+            sql`${table.chunkSize} > 0 and ${table.chunkCount} >= 1 and octet_length(${table.contentNonce}) = 16 and ((${table.contentSuite} = 1 and ${table.plaintextSize} >= 0 and ${table.ciphertextSize} = ${table.plaintextSize} + 16 * ${table.chunkCount}) or (${table.contentSuite} in (2, 3, 4) and ${table.plaintextSize} is null and ${table.ciphertextSize} >= 16 * ${table.chunkCount}))`,
+        ),
+        // Only while it is being uploaded may the bytes of suite 4 have no root yet.
+        check(
+            'drive_objects_root_valid',
+            sql`(${table.contentRoot} is null and (${table.contentSuite} <> 4 or ${table.status} = 'pending')) or (${table.contentRoot} is not null and ${table.contentSuite} = 4 and octet_length(${table.contentRoot}) = 32)`,
+        ),
+    ],
+);
+
+/*
+ * The list a suite 4 object's root is over: SHA-256 of each sealed chunk, one after the other, for readers to check
+ * each chunk with before they open it. Apart from the object's row, which every listing reads. No foreign key: the
+ * row goes as soon as the file is deleted, while the stored bytes stay as long as a report holds them, and whoever
+ * looks into the report needs the list. It goes when the stored bytes do (markPrimaryDeleted in drive.ts).
+ */
+export const driveObjectHashes = pgTable(
+    'drive_object_hashes',
+    {
+        objectId: uuid('object_id').primaryKey(),
+        hashes: bytea().notNull(),
+    },
+    (table) => [
+        check(
+            'drive_object_hashes_valid',
+            sql`octet_length(${table.hashes}) > 0 and octet_length(${table.hashes}) % 32 = 0`,
         ),
     ],
 );
@@ -399,7 +434,7 @@ export const fileVersions = pgTable(
         check('file_versions_status_valid', sql`${table.status} in ('pending', 'ready', 'purged')`),
         check(
             'file_versions_envelope_valid',
-            sql`(${table.status} = 'purged' and ${table.contentKeyEnvelope} is null and ${table.purgedAt} is not null) or (${table.status} <> 'purged' and octet_length(${table.contentKeyEnvelope}) in (${bytes(SIZES.versionEnvelope[1])}, ${bytes(SIZES.versionEnvelope[3])}) and ${table.objectId} is not null)`,
+            sql`(${table.status} = 'purged' and ${table.contentKeyEnvelope} is null and ${table.purgedAt} is not null) or (${table.status} <> 'purged' and octet_length(${table.contentKeyEnvelope}) ${VERSION_ENVELOPES} and ${table.objectId} is not null)`,
         ),
         check(
             'file_versions_signature_valid',
@@ -411,7 +446,7 @@ export const fileVersions = pgTable(
         ),
         check(
             'file_versions_origin_valid',
-            sql`(${table.originEnvelope} is null and ${table.originKeyEnvelope} is null and ${table.originSignerId} is null and ${table.originSignature} is null and ${table.rekeySignature} is null) or (${table.originEnvelope} is not null and ${table.originKeyEnvelope} is not null and ${table.originSignature} is not null and ${table.rekeySignature} is not null and ${table.contentKeyEnvelope} is not null and octet_length(${table.originEnvelope}) in (${bytes(SIZES.versionEnvelope[1])}, ${bytes(SIZES.versionEnvelope[3])}) and octet_length(${table.originEnvelope}) = octet_length(${table.contentKeyEnvelope}) and octet_length(${table.originKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${writerSignature(table.originSignature)} and ${originSigner(table.originSignerId, table.originSignature)} and ${rekeySignature(table.rekeySignature)})`,
+            sql`(${table.originEnvelope} is null and ${table.originKeyEnvelope} is null and ${table.originSignerId} is null and ${table.originSignature} is null and ${table.rekeySignature} is null) or (${table.originEnvelope} is not null and ${table.originKeyEnvelope} is not null and ${table.originSignature} is not null and ${table.rekeySignature} is not null and ${table.contentKeyEnvelope} is not null and octet_length(${table.originEnvelope}) ${VERSION_ENVELOPES} and octet_length(${table.originEnvelope}) = octet_length(${table.contentKeyEnvelope}) and octet_length(${table.originKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${writerSignature(table.originSignature)} and ${originSigner(table.originSignerId, table.originSignature)} and ${rekeySignature(table.rekeySignature)})`,
         ),
     ],
 );
@@ -506,6 +541,8 @@ export const driveOriginDrops = pgTable(
         nodeKind: text('node_kind').$type<'folder' | 'file'>(),
         objectId: uuid('object_id'),
         contentSuite: smallint('content_suite'),
+        // Of suite 4 the object's root as well, which the statement names.
+        contentRoot: bytea('content_root'),
         droppedBy: uuid('dropped_by').notNull(),
         targetEpoch: integer('target_epoch').notNull(),
         droppedAt: timestamp('dropped_at', { withTimezone: true }).notNull().defaultNow(),
@@ -518,7 +555,7 @@ export const driveOriginDrops = pgTable(
         ),
         check(
             'drive_origin_drops_previous_valid',
-            sql`(${table.previousEnvelope} is null and ${table.previousKeyEpoch} is null and ${table.nodeKind} is null and ${table.objectId} is null and ${table.contentSuite} is null) or (${table.previousEnvelope} is not null and ${table.previousKeyEpoch} is not null and ${table.previousKeyEpoch} >= 1 and ${table.previousKeyEpoch} < ${table.targetEpoch} and ((${table.metadataVersion} is not null and ${table.nodeKind} is not null and ${table.nodeKind} in ('folder', 'file') and ${table.objectId} is null and ${table.contentSuite} is null and octet_length(${table.previousEnvelope}) between 42 and 4136) or (${table.versionId} is not null and ${table.nodeKind} is null and ${table.objectId} is not null and ${table.contentSuite} is not null and ((${table.contentSuite} = 1 and octet_length(${table.previousEnvelope}) = ${bytes(SIZES.versionEnvelope[1])}) or (${table.contentSuite} in (2, 3) and octet_length(${table.previousEnvelope}) = ${bytes(SIZES.versionEnvelope[3])})) and octet_length(${table.previousEnvelope}) = octet_length(${table.originEnvelope}))))`,
+            sql`(${table.previousEnvelope} is null and ${table.previousKeyEpoch} is null and ${table.nodeKind} is null and ${table.objectId} is null and ${table.contentSuite} is null and ${table.contentRoot} is null) or (${table.previousEnvelope} is not null and ${table.previousKeyEpoch} is not null and ${table.previousKeyEpoch} >= 1 and ${table.previousKeyEpoch} < ${table.targetEpoch} and ((${table.metadataVersion} is not null and ${table.nodeKind} is not null and ${table.nodeKind} in ('folder', 'file') and ${table.objectId} is null and ${table.contentSuite} is null and ${table.contentRoot} is null and octet_length(${table.previousEnvelope}) between 42 and 4136) or (${table.versionId} is not null and ${table.nodeKind} is null and ${table.objectId} is not null and ${table.contentSuite} is not null and ((${table.contentRoot} is null and ((${table.contentSuite} = 1 and octet_length(${table.previousEnvelope}) = ${bytes(SIZES.versionEnvelope[1])}) or (${table.contentSuite} in (2, 3) and octet_length(${table.previousEnvelope}) = ${bytes(SIZES.versionEnvelope[3])}))) or (${table.contentRoot} is not null and octet_length(${table.contentRoot}) = 32 and ${table.contentSuite} = 4 and octet_length(${table.previousEnvelope}) = ${bytes(SIZES.versionEnvelopeV4)})) and octet_length(${table.previousEnvelope}) = octet_length(${table.originEnvelope}))))`,
         ),
     ],
 );
@@ -1676,9 +1713,10 @@ export const driveReportItems = pgTable(
         contentKeyEnvelope: bytea('content_key_envelope'),
         contentNonce: bytea('content_nonce'),
         contentSuite: smallint('content_suite'),
+        contentRoot: bytea('content_root'), // as on drive_objects, whose row may be gone by then
         chunkSize: integer('chunk_size'),
         chunkCount: integer('chunk_count'),
-        // Suite 1 only; under suite 2 the operator learns the size from the envelope, as any reader does.
+        // Suite 1 only; under the others the operator learns the size from the envelope, as any reader does.
         plaintextSize: bigint('plaintext_size', { mode: 'bigint' }),
         ciphertextSize: bigint('ciphertext_size', { mode: 'bigint' }),
         // The writers' signatures as they stood, so an operator can tell who wrote what.
@@ -1736,7 +1774,7 @@ export const driveReportItems = pgTable(
         ),
         check(
             'drive_report_items_version_origin_valid',
-            sql`(${table.versionOriginEnvelope} is null and ${table.versionOriginKeyEnvelope} is null and ${table.versionOriginSignature} is null and ${table.versionRekeySignature} is null) or (${table.contentKeyEnvelope} is not null and ${table.versionOriginEnvelope} is not null and ${table.versionOriginKeyEnvelope} is not null and ${table.versionOriginSignature} is not null and ${table.versionRekeySignature} is not null and octet_length(${table.versionOriginEnvelope}) in (${bytes(SIZES.versionEnvelope[1])}, ${bytes(SIZES.versionEnvelope[3])}) and octet_length(${table.versionOriginKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${writerSignature(table.versionOriginSignature)} and ${originSigner(table.versionOriginSignerId, table.versionOriginSignature)} and ${rekeySignature(table.versionRekeySignature)})`,
+            sql`(${table.versionOriginEnvelope} is null and ${table.versionOriginKeyEnvelope} is null and ${table.versionOriginSignature} is null and ${table.versionRekeySignature} is null) or (${table.contentKeyEnvelope} is not null and ${table.versionOriginEnvelope} is not null and ${table.versionOriginKeyEnvelope} is not null and ${table.versionOriginSignature} is not null and ${table.versionRekeySignature} is not null and octet_length(${table.versionOriginEnvelope}) ${VERSION_ENVELOPES} and octet_length(${table.versionOriginKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${writerSignature(table.versionOriginSignature)} and ${originSigner(table.versionOriginSignerId, table.versionOriginSignature)} and ${rekeySignature(table.versionRekeySignature)})`,
         ),
         check(
             'drive_report_items_valid',
@@ -1745,7 +1783,7 @@ export const driveReportItems = pgTable(
         // As snapshotted, everything an operator needs to open it; once released, none of it.
         check(
             'drive_report_items_sealed_valid',
-            sql`(${table.keyEnvelope} is not null and octet_length(${table.keyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${table.metadataEnvelope} is not null and octet_length(${table.metadataEnvelope}) between 42 and 4136 and (${table.versionId} is null or (${table.contentKeyEnvelope} is not null and octet_length(${table.contentKeyEnvelope}) in (${bytes(SIZES.versionEnvelope[1])}, ${bytes(SIZES.versionEnvelope[3])}) and ${table.contentNonce} is not null and octet_length(${table.contentNonce}) = 16 and ${table.chunkSize} > 0 and ${table.chunkCount} >= 1 and (${table.plaintextSize} is null or ${table.plaintextSize} >= 0) and ${table.ciphertextSize} >= 0))) or (${table.keyEnvelope} is null and ${table.metadataEnvelope} is null and ${table.contentKeyEnvelope} is null and ${table.contentNonce} is null and ${table.metadataSignerId} is null and ${table.metadataSignature} is null and ${table.versionSignerId} is null and ${table.versionSignature} is null)`,
+            sql`(${table.keyEnvelope} is not null and octet_length(${table.keyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${table.metadataEnvelope} is not null and octet_length(${table.metadataEnvelope}) between 42 and 4136 and (${table.versionId} is null or (${table.contentKeyEnvelope} is not null and octet_length(${table.contentKeyEnvelope}) ${VERSION_ENVELOPES} and ${table.contentNonce} is not null and octet_length(${table.contentNonce}) = 16 and ${table.chunkSize} > 0 and ${table.chunkCount} >= 1 and (${table.plaintextSize} is null or ${table.plaintextSize} >= 0) and ${table.ciphertextSize} >= 0)) and (${table.contentRoot} is null) = (${table.contentSuite} is distinct from 4) and (${table.contentRoot} is null or octet_length(${table.contentRoot}) = 32)) or (${table.keyEnvelope} is null and ${table.metadataEnvelope} is null and ${table.contentKeyEnvelope} is null and ${table.contentNonce} is null and ${table.contentRoot} is null and ${table.metadataSignerId} is null and ${table.metadataSignature} is null and ${table.versionSignerId} is null and ${table.versionSignature} is null)`,
         ),
     ],
 );

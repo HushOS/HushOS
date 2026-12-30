@@ -65,6 +65,7 @@ import {
     type PinHistory,
 } from '../trust/pins';
 import { isClaimed, pairsIn, type IdentityKeys, type PersonKeys } from '../trust/writer-keys';
+import type { HeldHalves } from '../drive/held-halves';
 import { namedVersion } from '../drive/record-signature';
 import { versionTwoIntegrity, type RowVerdict } from '../drive/row-verdict';
 import { linkSnapshots, remembered, replacementsOf, successionPath } from './succession-path';
@@ -2951,13 +2952,14 @@ export async function groupIntegrityOf(
  * form that came after this app blames nobody, whoever it names.
  */
 export async function groupVersionTwoIntegrity(
-    ...given: [
+    ...[given, givenTrust, givenPersonal, held]: [
         row: Parameters<typeof versionTwoIntegrity>[0],
         trust: GroupWriterTrust,
         personal: Vouched | null,
+        held?: HeldHalves,
     ]
 ): Promise<{ integrity: GroupIntegrity; via: string | null }> {
-    const [row, trust, personal] = structuredClone(given);
+    const [row, trust, personal] = structuredClone([given, givenTrust, givenPersonal] as const);
     if ((await versionTwoIntegrity(row, null)) === 'newer-app')
         return { integrity: 'newer-app', via: null };
     if (trust.trust === 'untold') return { integrity: 'untold', via: null };
@@ -2971,6 +2973,7 @@ export async function groupVersionTwoIntegrity(
                         ? pairsIn(row.signerId, known.keys, known.signer.seen)
                         : null,
             },
+            held,
         );
         if (integrity !== 'bad-signature') return integrity;
         const claimed = known?.keys && isClaimed(known.keys, namedVersion(row.signature));

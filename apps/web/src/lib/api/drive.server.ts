@@ -7,6 +7,7 @@ import { SIZES } from '@hushos/crypto/sizes';
 import {
     LINK_TOKEN_HEADER,
     MAX_BATCH_PARTS,
+    MAX_HALVES_ASKED,
     MAX_KEPT_CONFIRM,
     MAX_SIGNATURE_BATCHES,
     MAX_UPLOAD_BATCH,
@@ -15,6 +16,7 @@ import * as drive from '@hushos/drive/server';
 import * as groups from '@hushos/groups/server';
 import {
     anyVersionEnvelopeSchema,
+    askedForHashes,
     cursorSchema,
     describeFailure,
     documentEnvelopeSchema,
@@ -248,14 +250,16 @@ export const driveApi = new Elysia()
         {
             headers: linkHeadersSchema,
             params: t.Object({ versionId: uuidSchema }),
+            query: t.Object({ hashes: askedForHashes }),
             response: { 200: linkDownloadUrlResponse },
         },
-        ({ request, headers, params }) => {
+        ({ request, headers, params, query }) => {
             requireClient(request);
             return drive.linkDownloadUrl(
                 headers[LINK_TOKEN_HEADER],
                 requestAddress(request),
                 params.versionId,
+                query.hashes === '1',
             );
         },
     )
@@ -263,7 +267,10 @@ export const driveApi = new Elysia()
         '/drive/links/versions/urls',
         {
             headers: linkHeadersSchema,
-            body: t.Object({ versionIds: t.Array(uuidSchema, { minItems: 1, maxItems: 100 }) }),
+            body: t.Object({
+                versionIds: t.Array(uuidSchema, { minItems: 1, maxItems: 100 }),
+                hashes: t.Optional(t.Boolean()),
+            }),
             response: { 200: objectUrlsResponse },
         },
         ({ request, headers, body }) => {
@@ -272,6 +279,7 @@ export const driveApi = new Elysia()
                 headers[LINK_TOKEN_HEADER],
                 requestAddress(request),
                 body.versionIds,
+                body.hashes,
             );
         },
     )
@@ -368,7 +376,10 @@ export const driveApi = new Elysia()
                 {
                     params: t.Object({ id: uuidSchema }),
                     body: t.Object({
-                        ids: t.Array(bytesSchema(32), { minItems: 1, maxItems: 64 }),
+                        ids: t.Array(bytesSchema(32), {
+                            minItems: 1,
+                            maxItems: MAX_HALVES_ASKED,
+                        }),
                     }),
                     response: { 200: signatureHalvesResponse },
                 },
@@ -882,6 +893,8 @@ export const driveApi = new Elysia()
                     body: t.Object({
                         workspaceId: uuidSchema,
                         versionChanges: t.Integer({ minimum: 0 }),
+                        // How many the person was asked about: 409 too where there are fewer by now.
+                        versions: t.Optional(t.Integer({ minimum: 0 })),
                     }),
                     response: { 200: historyDiscardedResponse },
                 },
@@ -892,6 +905,7 @@ export const driveApi = new Elysia()
                         params.id,
                         params.currentId,
                         body.versionChanges,
+                        body.versions,
                     ),
             )
             /*
@@ -1346,21 +1360,22 @@ export const driveApi = new Elysia()
                     body: t.Object({
                         workspaceId: uuidSchema,
                         versionIds: t.Array(uuidSchema, { minItems: 1, maxItems: 100 }),
+                        hashes: t.Optional(t.Boolean()),
                     }),
                     response: { 200: objectUrlsResponse },
                 },
                 async ({ user, body }) =>
-                    drive.downloadUrls(user.id, body.workspaceId, body.versionIds),
+                    drive.downloadUrls(user.id, body.workspaceId, body.versionIds, body.hashes),
             )
             .get(
                 '/drive/versions/:id/url',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    query: t.Object({ workspaceId: uuidSchema }),
+                    query: t.Object({ workspaceId: uuidSchema, hashes: askedForHashes }),
                     response: { 200: downloadUrlResponse },
                 },
                 async ({ user, params, query }) =>
-                    drive.downloadUrl(user.id, query.workspaceId, params.id),
+                    drive.downloadUrl(user.id, query.workspaceId, params.id, query.hashes === '1'),
             )
             .get(
                 '/drive/workspaces/:id/trash',
