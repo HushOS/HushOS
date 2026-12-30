@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { CHUNK_HASH_BYTES, contentRoot } from '@hushos/crypto/content-root';
 import { sealSignedVersion } from '@hushos/crypto/content-v4';
-import { generateKey } from '@hushos/crypto/drive';
+import { CHUNK_SIZE, CHUNK_TAG_BYTES, generateKey } from '@hushos/crypto/drive';
 import { historyKeyId } from '@hushos/crypto/history';
 import { eq } from 'drizzle-orm';
 import { db } from '../src/client';
@@ -23,11 +23,22 @@ export type FileV4 = {
     hashes: Buffer;
 };
 
-/* A stored object's row made one of suite 4, with its root and the list that is over. */
-export async function objectV4(objectId: string) {
+/*
+ * A stored object's row made one of suite 4, with its root and the list that is over: `of`, where its bytes are real.
+ * `chunks`: as if it were a file of that many, whose list is as long.
+ */
+export async function objectV4(objectId: string, of?: Buffer, chunks?: number) {
+    if (chunks)
+        await db
+            .update(driveObjects)
+            .set({
+                chunkCount: chunks,
+                ciphertextSize: BigInt((chunks - 1) * (CHUNK_SIZE + CHUNK_TAG_BYTES) + 4096),
+            })
+            .where(eq(driveObjects.id, objectId));
     const [object] = await db.select().from(driveObjects).where(eq(driveObjects.id, objectId));
     const { chunkCount, contentNonce, ciphertextSize } = object!;
-    const hashes = randomBytes(CHUNK_HASH_BYTES * chunkCount);
+    const hashes = of ?? randomBytes(CHUNK_HASH_BYTES * chunkCount);
     const root = Buffer.from(
         await contentRoot({ objectId, contentNonce, objectBytes: Number(ciphertextSize) }, hashes),
         'base64url',
@@ -36,8 +47,11 @@ export async function objectV4(objectId: string) {
         .update(driveObjects)
         .set({ contentSuite: 4, contentRoot: root })
         .where(eq(driveObjects.id, objectId));
-    await db.insert(driveObjectHashes).values({ objectId, hashes });
-    return { root, hashes };
+    await db
+        .insert(driveObjectHashes)
+        .values({ objectId, hashes })
+        .onConflictDoUpdate({ target: driveObjectHashes.objectId, set: { hashes } });
+    return { root, hashes, bytes: ciphertextSize };
 }
 
 /*
