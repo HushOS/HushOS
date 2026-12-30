@@ -20,6 +20,7 @@ import { SignedOutError, type EnqueueInput, type MemoryFile } from '@hushos/driv
 import { forgetStashed, stashBytes } from '@/lib/drive/transfers/stash';
 import { thumbnailBytes } from '@/lib/viewers/thumbnails';
 import { transfers } from '@/lib/drive/transfers/transfers';
+import { orStopped } from '@/lib/platform/or-stopped';
 
 /*
  * "Save a copy to my Drive": what a person keeps of something shared with
@@ -65,19 +66,21 @@ const stillCurrent = (start: CopyStart) =>
  * Stashes a copy's bytes, sealed for the account it began for, and queues it. Checked before
  * the stash, during it (stash.ts), and after; a stash already written for a copy that is then
  * refused is deleted. Throws SignedOutError when the session changed. `still` is the last question
- * before it is queued, and throws where it may not be after all.
+ * before it is queued, and throws where it may not be after all. `stop`: as in queueFileCopy.
  */
 export async function queueCopy(
     start: CopyStart,
     bytes: Uint8Array,
     input: EnqueueInput,
     still?: () => Promise<unknown>,
+    stop?: AbortSignal,
 ) {
     if (!start.account || !stillCurrent(start)) throw new SignedOutError();
     const account = start.account;
-    const stash = await stashBytes(bytes, { account, current: () => stillCurrent(start) });
+    const stash = await stashBytes(bytes, { account, current: () => stillCurrent(start), stop });
     try {
-        await still?.();
+        stop?.throwIfAborted();
+        if (still) await orStopped(still(), stop);
         if (!stillCurrent(start)) throw new SignedOutError();
         return transfers.enqueue([{ ...input, stash: stash ?? undefined }], start)[0]!;
     } catch (error) {
@@ -90,11 +93,12 @@ export async function queueCopy(
  * A file's bytes as they go up again: from memory, never a Blob the browser could page to disk, with the
  * source's own thumbnail, so nothing renders one from the plaintext.
  */
-async function memoryFileOf(
+function memoryFileOf(
     node: DriveNode,
     name: string,
     bytes: Uint8Array<ArrayBuffer>,
-): Promise<MemoryFile> {
+    thumbnail: MemoryFile['thumbnail'],
+): MemoryFile {
     return {
         kind: 'memory',
         name,
@@ -102,7 +106,7 @@ async function memoryFileOf(
         type: node.metadata?.mime ?? '',
         lastModified: Date.parse(lastChanged(node)) || Date.now(),
         parts: [bytes],
-        thumbnail: await thumbnailBytes(node),
+        thumbnail,
     };
 }
 
@@ -119,16 +123,18 @@ export type FileCopy = Pick<EnqueueInput, 'parent' | 'signAs' | 'move'> & {
  * out of a space goes through. It is read once there is room for it beside those still going up
  * (@hushos/drive/copy-room), which may take minutes, so `resolve` says only then what is copied and
  * whether it still may be; and again after another wait, where the file is larger by then than it was
- * listed. Its record's attributes come along, every key this client doesn't know included.
+ * listed. Its record's attributes come along, every key this client doesn't know included. `stop`: nobody wants
+ * it any more. Whatever this waits for ends then, its room is free for others, and nothing is queued.
  */
 export async function queueFileCopy(
     start: CopyStart,
     listed: DriveNode,
     resolve: () => Promise<FileCopy>,
+    stop?: AbortSignal,
 ) {
-    const room = await transfers.roomForCopy(roomOf(listed), () => stillCurrent(start));
+    const room = await transfers.roomForCopy(roomOf(listed), () => stillCurrent(start), stop);
     async function resolved() {
-        const copy = await resolve();
+        const copy = await orStopped(resolve(), stop);
         // Its bytes can still be read there, and would be a file again somewhere else.
         if (trashedNow(copy.node)) throw new Error(`“${copy.node.name}” is no longer there.`);
         if (roomOf(copy.node) > SAVE_COPY_MAX_BYTES)
@@ -142,24 +148,33 @@ export async function queueFileCopy(
         const size = contentSize(node);
         const reader = openReader(node, true);
         try {
-            const { bytes, truncated } = await readAll(reader, SAVE_COPY_MAX_BYTES);
+            const { bytes, truncated } = await orStopped(
+                readAll(reader, SAVE_COPY_MAX_BYTES),
+                stop,
+            );
             // Part of a file must never stand for it, least of all in place of a moved one.
             if (truncated || (size !== null && bytes.byteLength !== size))
                 throw new Error(`“${node.name}” couldn’t be read whole.`);
+            // Both asked for before anything takes the bytes along: one that is stopped meanwhile leaves them nowhere.
+            const thumbnail = await orStopped(thumbnailBytes(node), stop);
+            const photo = await orStopped(clientFor(node.workspaceId).photoOf(node), stop);
             // Sealed to the stash first: the upload moves the bytes to the worker, after which this
             // page no longer holds them, and a reload goes on from there.
             const input: EnqueueInput = {
                 ...into,
-                file: await memoryFileOf(node, name, bytes),
+                file: memoryFileOf(node, name, bytes, thumbnail),
                 name,
                 origin: 'copy',
                 attributes: node.metadata?.attributes,
-                photo: (await clientFor(node.workspaceId).photoOf(node)) ?? undefined,
+                photo: photo ?? undefined,
                 room,
             };
-            return await queueCopy(start, bytes, input, still);
+            return await queueCopy(start, bytes, input, still, stop);
         } finally {
-            await reader.close();
+            // It ends the reading at once, and is itself over only once the server answered.
+            const closed = reader.close();
+            if (stop?.aborted) closed.catch(() => {});
+            else await closed;
         }
     } finally {
         // Let go of already where it was queued (EnqueueInput.room): the upload's bytes count from then on.
@@ -173,6 +188,8 @@ export async function saveCopy(
     destination: DriveNode,
     source: 'link' | 'drive',
     onProgress?: (done: number) => void,
+    /* As in queueFileCopy; no folder is made after it either. */
+    stop?: AbortSignal,
 ) {
     // A sign-out while this reads and seals the bytes means none of it is kept afterwards.
     const start = copyStart();
@@ -187,10 +204,11 @@ export async function saveCopy(
     const formsOf = (node: DriveNode) =>
         source === 'link' ? copySignatureForms(node, source) : signedAs(node, ahead?.wait);
     async function saveFile(listed: DriveNode, into: DriveNode, name: string, from?: DriveNode) {
-        const upload = await queueFileCopy(start, listed, async () => {
+        const resolve = async () => {
             const node = source === 'drive' ? await fileNow(listed) : listed;
             return { node, parent: into, name, signAs: await formsOf(node) };
-        });
+        };
+        const upload = await queueFileCopy(start, listed, resolve, stop);
         if (from) coverOnceUp(from, into, listed, upload);
         tick();
     }
@@ -199,6 +217,8 @@ export async function saveCopy(
         const [made] = await driveClient.createFolderPath(into, [name], {
             signAs: (await formsOf(node)).metadata,
             attributes: attributesFor(node),
+            // The last thing before it is sent.
+            onMinted: () => stop?.throwIfAborted(),
         });
         tick();
         const children = ahead
@@ -208,8 +228,11 @@ export async function saveCopy(
     }
     const rows: DriveNode[] = [];
     for (const node of nodes) rows.push(source === 'drive' ? await fileNow(node) : node);
-    const ahead = source === 'drive' ? await checkedAhead(rows) : null;
+    const ahead =
+        source === 'drive' ? await checkedAhead(rows, () => stop?.throwIfAborted()) : null;
     try {
+        // Checked, and none made yet: whoever stopped it meanwhile ends it here.
+        onProgress?.(0);
         for (const node of rows) {
             const name = free.next(node.name);
             await saveTree(node, destination, name);

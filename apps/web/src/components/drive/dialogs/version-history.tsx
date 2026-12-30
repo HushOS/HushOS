@@ -54,6 +54,7 @@ import {
 import { sentOf, sentWords } from '@/lib/drive/sent-by';
 import { downloadAsShown } from '@/lib/drive/transfers/downloads';
 import {
+    dayListed,
     deleteAllWords,
     goesWords,
     keptWords,
@@ -605,8 +606,7 @@ function Row({
         said.sent ?? (said.writer && firstName(said.writer.name)),
         sizeOf(version),
         version.objectStatus === 'missing' && 'missing',
-        version.restoredFromAt &&
-            `Restored from ${whenExactly(version.restoredFromAt, { lower: true })}`,
+        version.restoredFromAt && `Restored from ${dayListed(version.restoredFromAt)}`,
         goesWords(version.stays, now),
     ].filter(Boolean);
     return (
