@@ -1,0 +1,25 @@
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_3a4718fadcfd4a 764,770
+packages/db/src/reports.ts
+  s_4677cab5ae2f49::t_692b8eb93cc96d 1003-1014
+packages/drive/src/evidence-copies.store.test.ts
+  s_4677cab5ae2f49::t_828da3c1148618 1-82
+packages/drive/src/jobs.ts
+  s_4677cab5ae2f49::t_3aad05f58207fd 813-814,865-867,875-887
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5bf83e1bca96c0a36fced141259164f528954ece",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
