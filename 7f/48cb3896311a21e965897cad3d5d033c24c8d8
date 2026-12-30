@@ -1,0 +1,45 @@
+AGENTS.md
+  s_4677cab5ae2f49::t_2fc03890302f4a 29
+apps/web/src/components/admin/affiliate-actions.tsx
+  s_4677cab5ae2f49::t_cb5ba11bf5039f 8,38-39
+apps/web/src/components/admin/affiliate-books.tsx
+  s_4677cab5ae2f49::t_13ee205f502b86 7
+apps/web/src/components/admin/affiliate-dialog.tsx
+  s_4677cab5ae2f49::t_25144c8f091953 51-52,55
+apps/web/src/components/admin/affiliate-table.tsx
+  s_4677cab5ae2f49::t_8a0d13e154a71a 4,10-23,33-34,92,96,115,137,182,194-195,204-211,213
+apps/web/src/components/affiliates/affiliate-code.tsx
+  s_4677cab5ae2f49::t_b411ec68188db3 9-14,29
+apps/web/src/components/affiliates/affiliate-lines.tsx
+  s_4677cab5ae2f49::t_c0bf0ee8431922 2,18
+apps/web/src/components/affiliates/affiliate-rows.tsx
+  s_4677cab5ae2f49::t_58c9c1d050d808 1-98
+apps/web/src/lib/admin/affiliate-form.test.ts
+  s_4677cab5ae2f49::t_77dabba7498403 11
+apps/web/src/lib/admin/affiliate-form.ts
+  s_4677cab5ae2f49::t_bddebca8f325bc 2
+apps/web/src/lib/admin/affiliate-tree.ts
+  s_4677cab5ae2f49::t_7bcfd23ce7b486 2,50
+apps/web/src/lib/billing/affiliate-tree.ts
+  s_4677cab5ae2f49::t_415ecf496114b0 1-61
+apps/web/src/lib/billing/percent.ts
+  s_4677cab5ae2f49::t_54bef74f596e93 1-22
+apps/web/src/routes/_authenticated/app/_drive/admin.affiliates.$affiliateId.tsx
+  s_4677cab5ae2f49::t_916c9bf826aa4c 13,16-17,137
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7f48cb3896311a21e965897cad3d5d033c24c8d8",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
