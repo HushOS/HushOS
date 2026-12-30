@@ -10,6 +10,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.hushos.app.data.PushTokens
 import com.hushos.app.data.account.ApprovalPushes
+import com.hushos.app.data.families.TakeoverPushes
+import com.hushos.app.data.families.TakeoverTime
 import com.hushos.app.data.account.AuthUnreachable
 import com.hushos.app.data.drive.CLIENT_HEADER
 import com.hushos.app.data.drive.NotAuthenticated
@@ -428,8 +430,24 @@ object PushNotifications {
             markSeen(context, listOf(id))
             // Another device is asking this one to confirm it's you: an app that is open reads its requests now (ApprovalPushes).
             if (event.kind == PushEventKind.APPROVAL_REQUEST) ApprovalPushes.arrived()
-            pushNotice(event, sender(context, event, session)).let { it to PushOpening.of(it, event) }
+            words(context, event, session).let { it to PushOpening.of(it, event) }
         }.getOrElse { fallback }
+    }
+
+    /*
+     * The core's words for an event. A stand-in's need their family as the server has it now (a push can come a day late): read
+     * over the session the event was read over, never with keys, since the phone may be locked. With App lock on nobody is
+     * named. Without an answer the words are the fallback, by the core. Blocking.
+     */
+    private fun words(context: Context, event: PushEvent, session: Shared.Session): PushNotice {
+        if (!com.hushos.core.pushNeedsFamily(event.kind)) return pushNotice(event, sender(context, event, session))
+        val groupId = event.groupId?.lowercase()?.takeIf(com.hushos.app.data.families.FamilyRecords::valid)
+        val family = groupId?.let { id ->
+            TakeoverPushes.arrived(id)
+            runCatching { pushRequest(session, "/api/groups/$id", timeout = 6_000).takeIf { it.status == 200 }?.let { com.hushos.core.pushFamilyRead(it.text, id) } }.getOrNull()
+        }
+        val from = family?.takeover?.let { TakeoverTime.moment(it.readyAt) }
+        return com.hushos.core.pushTakeoverNotice(event, session.userId.lowercase(), family, from, !com.hushos.app.data.account.AppLock.isOn(context))
     }
 
     /*
@@ -451,7 +469,7 @@ object PushNotifications {
         val seen = seen(context).toSet()
         val unseen = events.filterNot { it.id in seen }.distinctBy { it.id }
         markSeen(context, events.map { it.id })
-        return unseen.takeLast(10).map { event -> pushNotice(event, sender(context, event, session)).let { Triple(event.id, it, PushOpening.of(it, event)) } }
+        return unseen.takeLast(10).map { event -> words(context, event, session).let { Triple(event.id, it, PushOpening.of(it, event)) } }
     }
 
     /*
@@ -513,7 +531,8 @@ object PushNotices {
     }
 
     /*
-     * `event`: the event a notice is about, so a catch-up that finds it again replaces it rather than adding one. `opening`:
+     * `event`: the event a notice is about, so a catch-up that finds it again replaces it rather than adding one. One that says
+     * what it is about (PushNotice.about) takes the place of the one before about the same thing instead. `opening`:
      * what its tap opens (by default where the notice says, with nothing more).
      */
     fun post(context: Context, notice: PushNotice, event: String? = null, opening: PushOpening = PushOpening.of(notice, null)) {
@@ -528,7 +547,8 @@ object PushNotices {
             PushChannel.FAMILIES -> FAMILIES
             PushChannel.OTHER -> OTHER
         }
-        val id = event?.hashCode() ?: (System.nanoTime() % Int.MAX_VALUE).toInt()
+        val about = notice.about
+        val id = about?.hashCode() ?: event?.hashCode() ?: (System.nanoTime() % Int.MAX_VALUE).toInt()
         val tap = PendingIntent.getActivity(
             context, id,
             opening.into(Intent(context, com.hushos.app.MainActivity::class.java)).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -553,14 +573,14 @@ object PushNotices {
                 .setLocalOnly(true)
                 .build())
             .setLocalOnly(true)
-        runCatching { manager.notify(id, builder.build()) }
+        runCatching { manager.notify(about, id, builder.build()) }
     }
 
     /* Sign-out and every wipe: notices that may name a contact go with the account. */
     fun clear(context: Context) {
         runCatching {
             val system = context.getSystemService(NotificationManager::class.java)
-            system.activeNotifications.filter { it.notification.channelId in CHANNELS }.forEach { system.cancel(it.id) }
+            system.activeNotifications.filter { it.notification.channelId in CHANNELS }.forEach { system.cancel(it.tag, it.id) }
         }
     }
 }
@@ -576,25 +596,30 @@ sealed interface PushOpening {
     data class Plain(val open: String) : PushOpening
     /* The family's page, Let them in open for `waiting` (null: whoever has waited longest). */
     data class LetIn(val groupId: String, val waiting: String?) : PushOpening
+    /* The family's page, for news of its stand-in. */
+    data class Family(val groupId: String) : PushOpening
     data class Folder(val id: String) : PushOpening
 
     /* As the intent carries it: the action `OPEN:<open>`, and for Let them in the family (`group`) and who waits (`waiting`). */
     fun into(intent: Intent): Intent = when (this) {
         is Plain -> intent.setAction("${PushNotices.OPEN}:$open")
         is LetIn -> intent.setAction("${PushNotices.OPEN}:families").putExtra(GROUP, groupId).apply { waiting?.let { putExtra(WAITING, it) } }
+        is Family -> intent.setAction("${PushNotices.OPEN}:family").putExtra(GROUP, groupId)
         is Folder -> intent.setAction("${PushNotices.OPEN}:folder").putExtra(FOLDER, id)
     }
 
-    /* The screen's request for it (DriveViewModel.openRequest): `letin:<group>:<waiting or nothing>` for Let them in, `node:<id>` for a folder. */
+    /* The screen's request for it (DriveViewModel.openRequest): `letin:<group>:<waiting or nothing>` for Let them in, `node:<id>` for a folder, `familypage:<group>`. */
     val request: String? get() = when (this) {
         is Plain -> open.takeIf { it in PLAIN && it != "app" }
         is LetIn -> "letin:$groupId:${waiting.orEmpty()}"
+        is Family -> "$PAGE$groupId"
         is Folder -> "node:$id"
     }
 
     companion object {
         private const val GROUP = "com.hushos.app.push.GROUP"
         private const val WAITING = "com.hushos.app.push.WAITING"
+        private const val PAGE = "familypage:"
         private const val FOLDER = "com.hushos.app.push.FOLDER"
         private val PLAIN = setOf("devices", "account", "shared:false", "families", "app")
 
@@ -605,7 +630,8 @@ sealed interface PushOpening {
             PushOpen.SHARED -> Plain("shared:false")
             PushOpen.APP -> Plain("app")
             PushOpen.FOLDER -> event?.nodeId?.lowercase()?.takeIf(::isId)?.let(::Folder) ?: Plain("app")
-            PushOpen.FAMILIES, PushOpen.FAMILY -> event?.takeIf { it.kind == PushEventKind.FAMILY_WAITING }?.groupId?.lowercase()?.takeIf(::isId)
+            PushOpen.FAMILY -> event?.groupId?.lowercase()?.takeIf(::isId)?.let(::Family) ?: Plain("families")
+            PushOpen.FAMILIES -> event?.takeIf { it.kind == PushEventKind.FAMILY_WAITING }?.groupId?.lowercase()?.takeIf(::isId)
                 ?.let { LetIn(it, event.waitingUserId?.lowercase()?.takeIf(::isId)) } ?: Plain("families")
         }
 
@@ -618,9 +644,13 @@ sealed interface PushOpening {
             if (open == "families") intent.getStringExtra(GROUP)?.takeIf(::isId)?.let { group ->
                 return LetIn(group, intent.getStringExtra(WAITING)?.takeIf(::isId))
             }
+            if (open == "family") return intent.getStringExtra(GROUP)?.takeIf(::isId)?.let(::Family) ?: Plain("families")
             if (open == "folder") intent.getStringExtra(FOLDER)?.takeIf(::isId)?.let { return Folder(it) }
             return Plain(open.takeIf { it in PLAIN } ?: "app")
         }
+
+        /* The family of the screen's `familypage:` request; null for anything else. */
+        fun pageOf(request: String): String? = request.takeIf { it.startsWith(PAGE) }?.removePrefix(PAGE)?.takeIf(::isId)
 
         /* The screen's `letin:` request read back (SettingsScreen): the family and who waits, ids only, else null. */
         fun fromRequest(request: String): LetIn? {

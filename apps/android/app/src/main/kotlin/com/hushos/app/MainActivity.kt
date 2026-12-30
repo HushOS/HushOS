@@ -96,6 +96,8 @@ class MainActivity : ComponentActivity() {
         // A tapped push notice: Devices, Settings (two-step sign-in), Shared (with me), the family in Settings, someone waiting
         // to join a family (its page, with Let them in open for them), or the app as it was.
         intent?.let(com.hushos.app.data.platform.PushOpening::from)?.let { opening ->
+            if (opening is com.hushos.app.data.platform.PushOpening.Family) model.here.news(opening.groupId)
+            model.personCame()
             opening.request?.let(model::openRequest)
             return
         }

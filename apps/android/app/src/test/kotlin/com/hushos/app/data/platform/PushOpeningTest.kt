@@ -6,6 +6,7 @@ import com.hushos.core.pushNotice
 import com.hushos.core.pushNoticeFallback
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -48,6 +49,23 @@ class PushOpeningTest {
         assertEquals(opening, back)
         assertEquals("letin:$group:$grace", back?.request)
         assertEquals(opening, PushOpening.fromRequest(back!!.request!!))
+    }
+
+    /* News of a stand-in opens its family's page and nobody's Let them in. Fails if the family is lost on the way to the tap. */
+    @Test
+    fun aStandInsNoticeOpensItsFamilysPage() {
+        val id = UUID.randomUUID().toString()
+        val event = pushEventRead("""{"notification":{"id":"$id","kind":"takeover-asked","createdAt":"2026-12-28T14:05:00.000Z",
+            "data":{"groupId":"$group","standInUserId":"$grace","readyAt":"2027-01-27T14:05:00.000Z"}}}""", id)
+        val ready = event.readyAt!!
+        val family = com.hushos.core.PushFamily(group, "Walker", listOf(com.hushos.core.PushFamilyMember(grace, "Grace", false)), com.hushos.core.PushTakeover(grace, ready))
+        val from = com.hushos.app.data.families.TakeoverTime.moment(ready, java.time.ZoneId.of("UTC"))
+        val notice = com.hushos.core.pushTakeoverNotice(event, UUID.randomUUID().toString(), family, from, true)
+        assertTrue(notice.body, "27 January, 14:05" in notice.body)
+        val back = tapped(PushOpening.of(notice, event))
+        assertEquals(PushOpening.Family(group), back)
+        assertEquals(group, PushOpening.pageOf(back!!.request!!))
+        assertNull(PushOpening.pageOf("familypage:../etc"))
     }
 
     /*

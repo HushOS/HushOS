@@ -637,6 +637,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     /* Families (FamiliesModel.kt): each family's state, page and folders, beside the drive's. */
     val families = FamiliesModel(this)
+    /* "I'm here" (Here.kt): only MainActivity's time on screen counts, and nothing while App lock or the phone's own lock is up. */
+    internal val here = com.hushos.app.data.families.Here(viewModelScope, Dispatchers.IO, android.os.SystemClock::elapsedRealtime) {
+        foreground.stands(foreground.stay) && !com.hushos.app.data.account.AppLock.isLocked(context) &&
+            context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked != true
+    }
     /* Links that let people add files (AddLinksModel.kt), and what came through them. */
     val addLinks = com.hushos.app.ui.sharing.AddLinksModel(this)
     override val currentVault: Vault? get() = vault
@@ -718,6 +723,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         runCatching { connectivity.registerDefaultNetworkCallback(network) }.onFailure { android.util.Log.w("HushOS", "network callback", it) }
         // A push said another device is asking this one to confirm it's you: its requests are read at once, wherever the app is.
         viewModelScope.launch { com.hushos.app.data.account.ApprovalPushes.arrivals.drop(1).collect { approvals.load() } }
+        // News of a family's stand-in with the app on screen: read again. In the background the next opening reads anyway.
+        viewModelScope.launch { com.hushos.app.data.families.TakeoverPushes.arrivals.collect { if (foreground.stands(foreground.stay)) here.news(it) } }
     }
 
     /*
@@ -960,12 +967,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun cameIn(user: SessionUser) {
         signedIn(user)
         personCame()
-    }
-
-    /* "I'm here" (Here.kt): only MainActivity's time on screen counts, and nothing while App lock or the phone's own lock is up. */
-    internal val here = com.hushos.app.data.families.Here(viewModelScope, Dispatchers.IO, android.os.SystemClock::elapsedRealtime) {
-        foreground.stands(foreground.stay) && !com.hushos.app.data.account.AppLock.isLocked(context) &&
-            context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked != true
     }
 
     /* Somebody came to HushOS, unlocked it, signed in or tapped a notice: noted for the account signed in now. */
