@@ -1,0 +1,61 @@
+crates/hushos-core/fixtures/family-share-repair.json
+  s_4677cab5ae2f49::t_8308e0a8532230 14,16,22,24,30,32,50,79,108,134-135,145,177-178,188,226-227,237,272,306,335,365-366,375,404,434-435,444,471,498,525,549,583,617,697,726,742,769-770,780,807-808,818,841-842,852,883-884,894,930-931,982,999-1000
+crates/hushos-core/src/groups/area_ledger.rs
+  s_bf2fe225328d1e::t_8bb1f575409a2d 5942-5983
+crates/hushos-core/src/groups/family_shares.rs
+  s_4677cab5ae2f49::t_387c92a62b4b12 624-636,1195-1204,1227,1252-1253,1259-1261,1284,1528-1529,1536,1843-1847
+crates/hushos-core/tests/family_share_repair.rs
+  s_4677cab5ae2f49::t_f14af1e0fba91d 6-7,171,190
+docs/family-sharing-design.md
+  s_4677cab5ae2f49::t_225f81757fcfec 195
+packages/crypto/scripts/family-share-repair-fixtures.ts
+  s_4677cab5ae2f49::t_c6e381467687b1 213,224-229,243-248,293,317,420,431,442,457,473,500,605,629
+packages/crypto/src/groups/family-share-repair-testkit.ts
+  s_4677cab5ae2f49::t_654305b4e5bc5b 58-59,210
+packages/crypto/src/groups/family-share-repair.test.ts
+  s_4677cab5ae2f49::t_c761c01d9f63ad 3,21
+packages/crypto/src/groups/family-shares.ts
+  s_4677cab5ae2f49::t_b5da0b90af6c33 423-442,1041-1042,1062-1063,1065,1088-1093
+packages/crypto/src/session.groups.test.ts
+  s_bf2fe225328d1e::t_31b7ea4c52df86 3506-3541
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_35e292a9e50079 1351-1352,4231
+packages/drive/src/client.family-pending.test.ts
+  s_01b05c27c6f61a::t_69d93ecad9f232 2,72-73,75,90,109-111,123-124,127-130,133,138-140,147,171-174,195,272-277,279,281,768-770,772,774-780,789,791-838,853-864
+packages/drive/src/client.family-shares.test.ts
+  s_bf2fe225328d1e::t_b7276dd11955a4 4,138
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_55051ad9e87cba 27-28,30,805,943-946,948-949,5891-5895,5917,5928-5939,5943,6001,6005,6013-6014,6018,6050,6079,6090-6098,6112-6120,6140-6142,6148,6217-6220,6230-6232,6239-6247,6250-6253,6258-6265,6267,6295
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "76517482273aedbef8df6cc3990c3a0d9ed2d033",
+  "prompts": {},
+  "sessions": {
+    "s_01b05c27c6f61a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c645-033f-7b01-8d3b-a773573804fd",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_bf2fe225328d1e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c644-3bbe-78d3-9d24-47eb8ed6f262",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
