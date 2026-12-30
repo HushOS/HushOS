@@ -189,13 +189,50 @@ jobs:
                   done
                   echo "::error title=HushOSKit not tested::The Swift packages couldn't be fetched in three tries."
                   exit 1
+            - name: Build HushOSKit's tests
+              working-directory: apps/ios/Packages/HushOSKit
+              run: swift build --build-tests
+            # In three processes side by side: the tests on the fake server (OnFakeDrive) go one after another
+            # within a process, and took 17 minutes in one. A process has folders of its own (AppGroup). The last
+            # part is whatever the others leave, so a new suite is always in one. Which test runs before or beside
+            # which is not fixed: none may count on it. A part that fails, crashes, runs out of time or finds no
+            # test fails the step.
             - name: Test HushOSKit
               working-directory: apps/ios/Packages/HushOSKit
-              # Three at once (apps/ios/AGENTS.md, Testing): the system's photo decoder holds the thread of
-              # every test that waits on it, and a runner has few.
+              # Three at once in each (apps/ios/AGENTS.md, Testing): the system's photo decoder holds the thread
+              # of every test that waits on it, and a runner has few.
               env:
                   SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 3
-              run: swift test
+              run: |
+                  part() {
+                      local name=$1 log="$RUNNER_TEMP/kit-$1.log" code=0
+                      shift
+                      perl -e 'alarm 1500; exec @ARGV' swift test --skip-build --ignore-lock "$@" > "$log" 2>&1 || code=$?
+                      if [ "$code" = 0 ] && ! grep -qE 'Test run with [1-9][0-9]* tests? .*passed' "$log"; then
+                          code=no-test
+                      fi
+                      echo "$code" > "$RUNNER_TEMP/kit-$name.code"
+                  }
+                  part backup --filter 'OnFakeDrive/Backup' &
+                  part family --filter 'OnFakeDrive/Family' &
+                  part others --skip 'OnFakeDrive/(Backup|Family)' &
+                  wait
+                  failed=0
+                  for name in backup family others; do
+                      echo "::group::$name"
+                      cat "$RUNNER_TEMP/kit-$name.log"
+                      echo "::endgroup::"
+                  done
+                  for name in backup family others; do
+                      code=$(cat "$RUNNER_TEMP/kit-$name.code" || echo none)
+                      echo "$name: $(grep 'Test run with' "$RUNNER_TEMP/kit-$name.log" | tail -1)"
+                      if [ "$code" != 0 ]; then
+                          grep -E 'recorded an issue|failed after|Fatal error|signal' "$RUNNER_TEMP/kit-$name.log" | head -40 || true
+                          echo "::error title=HushOSKit failed::The part '$name' ended with $code (142: out of time; no-test: it found none)."
+                          failed=1
+                      fi
+                  done
+                  exit "$failed"
 
     # Both apps with their extensions, as `bun run ios:build` and `bun run macos:build` do: for the simulator
     # and unsigned, since nobody's certificate is here, and no test. On runners of three cores: about eight

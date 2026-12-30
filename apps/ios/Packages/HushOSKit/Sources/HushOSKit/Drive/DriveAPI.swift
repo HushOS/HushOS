@@ -38,6 +38,8 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
     /* A 401: the session the request went under (`SharedKeychain.Session.tag`) is over; nil when it isn't known. */
     case notAuthenticated(session: String? = nil)
     case server(Int, String)
+    /* The status of a failure of this app's own, which is no server's: a key or a row it doesn't hold. */
+    static let own = 590
     case transport(String)
     case notFound(String)
     /* The item, or a folder above it, is in the trash: the server's `trashed` code. */
@@ -154,6 +156,13 @@ public final class DriveAPI: Sendable {
     let writeGate = WriteGateBox()
     /* Cut off, and refused from then on, as the session ends (Vault.close). */
     let calls = SessionCalls()
+    /* Hears what the server says of items before whoever asked does (`exchange`): the vault that answers for the Files app. */
+    let ear = ItemsEar()
+    /* Counts the noes about an item, for the file it was asked for, in whichever task: one that came is an answer, however long what is made of it takes (`answered(within:)`). */
+    @TaskLocal static var noes: Vault.Counter?
+    /* The noes to all files of a drive, which stand for every vault of this session. */
+    var standing: StandingNoes { .of(session) }
+    static let tooOld = DriveAPIError.server(426, AppUpdate.words)
 
     /*
      * A request that got no answer: the network's (`transport`, the offline line, retried by the
@@ -250,7 +259,7 @@ public final class DriveAPI: Sendable {
     }
 
     /* Sent in the same turn as the last look at the task's cancel, and deaf to it from then on. */
-    private func dispatch(_ request: URLRequest, _ dispatch: Dispatch) async throws -> (Data, URLResponse) {
+    private func dispatch(_ request: URLRequest, _ dispatch: Dispatch, _ hears: Hears401) async throws -> (Data, URLResponse) {
         try Task.checkCancellation()
         try calls.standing()
         dispatch.go()
@@ -266,15 +275,16 @@ public final class DriveAPI: Sendable {
                 }
             }
             calls.begun(task)
+            hears.watch(task)
             task.resume()
         }
     }
 
     /* The answer, or that there was none. One that comes once the session is over is nobody's: a write may have landed all the same. */
-    private func answer(_ request: URLRequest) async throws -> (Data, URLResponse) {
+    private func answer(_ request: URLRequest, _ hears: Hears401? = nil) async throws -> (Data, URLResponse) {
         try calls.standing()
         do {
-            let answer = try await http.data(for: request, delegate: calls.watching)
+            let answer = try await http.data(for: request, delegate: hears ?? calls.watching)
             try calls.standing()
             return answer
         } catch {
@@ -299,7 +309,7 @@ public final class DriveAPI: Sendable {
      */
     private static func isOwnRefusal(_ status: Int, _ body: [String: Any]?) -> Bool {
         if status == 403, held(code: body?["code"] as? String, message: body?["message"] as? String) { return true }
-        guard let code = body?["code"] as? String, body?["message"] is String else { return false }
+        guard let code = DriveAPIError.ownCode(body) else { return false }
         if status == 501 { return code == "unsupported" }
         return code == "not-found" || (code == "forbidden" && status != 404)
     }
@@ -310,7 +320,7 @@ public final class DriveAPI: Sendable {
      */
     private static func isItsOwn(_ status: Int, _ body: [String: Any]?) -> Bool {
         if [403, 404, 410, 501].contains(status) { return isOwnRefusal(status, body) }
-        return (400 ..< 500).contains(status) && body?["message"] is String && (body?["code"] as? String).map(refusals.contains) == true
+        return (400 ..< 500).contains(status) && DriveAPIError.ownCode(body).map(refusals.contains) == true
     }
     private static let refusals: Set = [
         "conflict", "stale", "parent-trashed", "trashed", "over-quota", "too-large", "unsupported", "invalid", "expired", "rotating",
@@ -319,25 +329,46 @@ public final class DriveAPI: Sendable {
 
     /* A 426's body: whether the app is too old for the server altogether (AppUpdate). Over with the session, which then says nothing. */
     func heardTooOld(_ body: Data) async {
-        await AppUpdate.heard(body, session.origin) { request in
+        let asked = standing.now
+        let serves = await AppUpdate.heard(body, session.origin) { request in
             // A pass of photo backup that may not work any more leaves the question to whoever asks next.
             try BackupTurn.current?.mayWork()
             return try await answer(request)
         }
+        if serves == true { standing.served(asked: asked) }
+    }
+
+    /*
+     * Every answer of the server, of every route, comes in here. Only `heardTooOld` asks past it, which is of nobody's items.
+     * What it says of items goes to `ear` here, before it goes to anybody, and before a refusal becomes an error.
+     */
+    private func exchange(_ request: URLRequest, _ kept: Dispatch? = nil) async throws -> (status: Int, data: Data) {
+        let hears = Hears401(session, calls)
+        let (data, response): (Data, URLResponse)
+        if let kept {
+            (data, response) = try await dispatch(request, kept, hears)
+        } else {
+            (data, response) = try await answer(request, hears)
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        hears.heard(status)
+        if let noes = Self.noes, Self.isNo(status, data) { _ = noes.next() }
+        standing.heard(status, data, to: request)
+        try await ear.heard(request, status, data)
+        return (status, data)
+    }
+
+    /* Whether an answer may decide against what was asked (`Offline.unanswered` says it of the error made of it). */
+    static func isNo(_ status: Int, _ body: Data) -> Bool {
+        if (200 ..< 300).contains(status) || [0, 408, 429].contains(status) || status >= 500 && status != 501 { return false }
+        return status == 401 || status == 426 || (try? JSONSerialization.jsonObject(with: body)) != nil
     }
 
     /* `perform` without the decoding: the body as it came, once the status said it is an answer. */
     private func performData(_ request: URLRequest, kept: Dispatch? = nil, certain: Bool = false, worded: Bool = false, sent: Dispatch? = nil) async throws -> Data {
         try await gate(request)
         sent?.go()
-        let (data, response): (Data, URLResponse)
-        if let kept {
-            (data, response) = try await dispatch(request, kept)
-        } else {
-            (data, response) = try await answer(request)
-        }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        SessionVerdicts.heard(status, session)
+        let (status, data) = try await exchange(request, kept)
         if status == 401 { throw DriveAPIError.notAuthenticated(session: session.tag) }
         guard (200 ..< 300).contains(status) else {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -425,19 +456,18 @@ public final class DriveAPI: Sendable {
     /* The status and body as they came, for callers that read the refusal's code themselves; no answer at all throws `transport`. */
     func send(_ request: URLRequest) async throws -> (status: Int, data: Data) {
         try await gate(request)
-        let (data, response) = try await answer(request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        SessionVerdicts.heard(status, session)
-        return (status, data)
+        return try await exchange(request)
     }
 
     // MARK: Reads
 
     /* No grant is the server's own `null`. An answer without the field, or that doesn't read as a workspace, is none. */
     public func workspace() async throws -> WorkspaceView {
-        let data = try await DriveAPIError.ofDrive { try await performData(try request("/workspace"), certain: true) }
+        let (request, asked) = (try request("/workspace"), standing.now)
+        let data = try await DriveAPIError.ofDrive { try await performData(request, certain: true) }
         guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any], body["grant"] != nil,
               let view = try? JSONDecoder().decode(WorkspaceView.self, from: data) else { throw DriveAPIError.transport(DriveAPIError.noReply) }
+        standing.good(request, asked: asked)
         return view
     }
 
@@ -482,12 +512,13 @@ public final class DriveAPI: Sendable {
 
     /* A page of the own drive's change feed as the server sent it, for the shared crate to read (it keeps each row byte for byte). */
     func changesBody(workspaceId: String, since: UInt64, limit: UInt32) async throws -> String {
-        let data = try await DriveAPIError.ofDrive {
-            try await performData(try request("/workspaces/\(workspaceId)/changes", query: [
-                URLQueryItem(name: "since", value: String(since)),
-                URLQueryItem(name: "limit", value: String(limit)),
-            ]), certain: true)
-        }
+        let (request, asked) = (try request("/workspaces/\(workspaceId)/changes", query: [
+            URLQueryItem(name: "since", value: String(since)),
+            URLQueryItem(name: "limit", value: String(limit)),
+        ]), standing.now)
+        let data = try await DriveAPIError.ofDrive { try await performData(request, certain: true) }
+        // Whoever asked reads it later: read here only where a no stands.
+        if standing.any, (try? JSONDecoder().decode(ChangeFeed.self, from: data)) != nil { standing.good(request, asked: asked) }
         return String(decoding: data, as: UTF8.self)
     }
 
@@ -507,10 +538,13 @@ public final class DriveAPI: Sendable {
 
     /* `certain`: a no takes this device's copy, so any 404 but the server's own is no answer (as `children`). */
     public func changes(workspaceId: String, since: Int, limit: Int = 500, certain: Bool = false) async throws -> ChangeFeed {
-        try await perform(try request("/workspaces/\(workspaceId)/changes", query: [
+        let (request, asked) = (try request("/workspaces/\(workspaceId)/changes", query: [
             URLQueryItem(name: "since", value: String(since)),
             URLQueryItem(name: "limit", value: String(limit)),
-        ]), as: ChangeFeed.self, certain: certain)
+        ]), standing.now)
+        let feed = try await perform(request, as: ChangeFeed.self, certain: certain)
+        standing.good(request, asked: asked)
+        return feed
     }
 
     public func thumbnails(workspaceId: String, versionIds: [String]) async throws -> ThumbnailUrls {

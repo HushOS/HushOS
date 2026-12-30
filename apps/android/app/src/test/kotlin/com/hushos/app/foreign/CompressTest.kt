@@ -3,7 +3,6 @@ package com.hushos.app.foreign
 import com.hushos.app.data.transfers.Compress
 import com.hushos.app.data.transfers.EntryStream
 import com.hushos.app.data.transfers.StoreSource
-import com.hushos.core.ArchiveException
 import com.hushos.core.CompressItem
 import com.hushos.core.CompressPlan
 import com.hushos.core.Content
@@ -32,8 +31,8 @@ import org.junit.Test
 
 /*
  * Compress on Android, held to e2e/fixtures/archives/compress.json, the table the web, the core and iOS
- * are held to: the plan across the FFI (paths, method by name, times, the zip at its most, refusals),
- * and a zip of stored entries byte for byte, made as the run makes it: each file sealed as the store
+ * are held to: refusals in the web's words, the zip's name, and a zip of stored entries byte for byte,
+ * made as the run makes it (every other plan is the core's own test's): each file sealed as the store
  * holds it and read through the core's VersionReader, measured, then written into an EntryStream the
  * upload reads a chunk at a time. Then a folder of mixed files read back through the core's own
  * extraction, and a run stopped part-way handing its upload nothing whole. In this package because an
@@ -106,33 +105,6 @@ class CompressTest {
             return out.toByteArray()
         } finally {
             composer.closeComposer()
-        }
-    }
-
-    @Test fun everySharedPlanMakesTheEntriesTheTableSays() {
-        val plans = table.getJSONArray("plans")
-        for (i in 0 until plans.length()) {
-            val plan = plans.getJSONObject(i)
-            val name = plan.getString("name")
-            val outcome = plan.getString("outcome")
-            val made = try {
-                compressPlan(items(plan.getJSONArray("items")))
-            } catch (refused: ArchiveException.Refused) {
-                assertEquals(name, outcome, refused.code)
-                continue
-            }
-            assertEquals(name, "ok", outcome)
-            val want = plan.getJSONArray("entries")
-            assertEquals(name, want.length(), made.entries.size)
-            made.entries.forEachIndexed { at, entry ->
-                val expected = want.getJSONObject(at)
-                assertEquals(name, expected.getString("path"), entry.path)
-                assertEquals(entry.path, expected.getBoolean("stored"), entry.stored)
-                assertEquals(entry.path, expected.getLong("dos"), entry.dos.toLong())
-                assertEquals(entry.path, if (expected.isNull("mtime")) null else expected.getLong("mtime"), entry.mtime?.toLong())
-            }
-            assertEquals(name, plan.getLong("most"), made.most.toLong())
-            assertEquals(name, plan.getLong("total"), made.total.toLong())
         }
     }
 
