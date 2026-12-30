@@ -141,6 +141,7 @@ function harness(
                         )
                         .map((at) => at.digest),
                     mark: { seen: [[1, 1, 'repaired', []]] },
+                    listVersion: (input.documentVersion as number) + 1,
                 };
             case 'familySharesCheck': {
                 const document = input.document as { entries: Entry[] } | null;

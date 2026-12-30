@@ -5933,6 +5933,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(after.mark, repaired.mark);
+        assert_eq!(after.list.unwrap().list_version, repaired.list_version);
         let took = check(2, None).unwrap().mark;
         ledger
             .family_shares_check(AREA.into(), Some(repaired.document), Some(3), vec![], Some(took))

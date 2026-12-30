@@ -420,6 +420,28 @@ export function endsFamilyEntry(end: FamilyEnd, entry: FamilyListEntry) {
         end.addedAt === undefined || (isListVersion(entry.addedAt) && entry.addedAt <= end.addedAt)
     );
 }
+/*
+ * What an edit of the list, or a repair within it, closed of the ends owed: each as it was, open, and
+ * as it is since. Both are the same end: whoever compares two ends compares them as closed.
+ */
+export type ClosedFamilyEnd = { open: FamilyEnd; end: FamilyEnd };
+export const familyEndAsClosed = (end: FamilyEnd, closed: readonly ClosedFamilyEnd[]) =>
+    closed.find(({ open }) => sameFamilyEnd(open, end))?.end ?? end;
+export const sameFamilyEnd = (
+    a: FamilyEnd,
+    b: FamilyEnd,
+    closed: readonly ClosedFamilyEnd[] = [],
+): boolean => {
+    if (closed.length > 0)
+        return sameFamilyEnd(familyEndAsClosed(a, closed), familyEndAsClosed(b, closed));
+    return (
+        a.nodeId === b.nodeId &&
+        a.grantee === b.grantee &&
+        a.digest === b.digest &&
+        a.addedAt === b.addedAt &&
+        a.except === b.except
+    );
+};
 export const isListVersion = (value: unknown): value is number =>
     Number.isSafeInteger(value) && (value as number) >= 1;
 

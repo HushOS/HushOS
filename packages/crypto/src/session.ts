@@ -1348,6 +1348,8 @@ type BaseResults = {
     familySharesRepair: {
         document: FamilySharesDocument;
         mark: FamilySharesMark;
+        /* The version it writes the list at. */
+        listVersion: number;
         kept: string[];
         /* The records on the served list that what this device owes it (`ended`) takes off. */
         ended: string[];
@@ -4228,6 +4230,7 @@ export function createCryptoSession() {
                     repaired && {
                         document: repaired.document,
                         mark: repaired.mark,
+                        listVersion: repaired.verified.list.listVersion,
                         kept: repaired.verified.list.entries.map((entry) => entry.digest),
                         ended: served.list.entries
                             .filter((at) =>

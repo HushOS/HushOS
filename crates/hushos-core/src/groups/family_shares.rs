@@ -621,6 +621,22 @@ pub fn ends_family_entry(end: &FamilyEnd, entry: &FamilyListEntry) -> bool {
         && end.added_at.is_none_or(|through| entry.added_at >= 1 && entry.added_at <= through)
 }
 
+/// An end an edit of the list, or a repair within it, closed: as it was, open, and as it is since
+/// (the web's `ClosedFamilyEnd`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ClosedFamilyEnd {
+    pub open: FamilyEnd,
+    pub end: FamilyEnd,
+}
+
+/// `end` as `closed` has it since, or as it is (the web's `familyEndAsClosed`). Open or closed, it is
+/// the same end: whoever compares two ends compares them as closed.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn family_end_as_closed(end: &FamilyEnd, closed: Vec<ClosedFamilyEnd>) -> FamilyEnd {
+    closed.into_iter().find(|at| at.open == *end).map_or_else(|| end.clone(), |at| at.end)
+}
+
 /* A recipient as the list names one: a user id, or `link:<linkId>`. */
 fn grantee_of(grantee: &str) -> CoreResult<&str> {
     if is_link(grantee) {
@@ -1497,13 +1513,16 @@ pub struct FamilyDocumentServed {
 }
 
 /// What [`AreaLedger::family_shares_repair`] wrote: the document's JSON text to seal, this
-/// device's mark once it is stored, and the record digests still on it.
+/// device's mark once it is stored, the version it writes the list at, the record digests still on
+/// it, and those on the served list that what this device owes it (`ended`) takes off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FamilySharesRepaired {
     pub document: String,
     pub mark: FamilySharesMark,
+    pub list_version: u64,
     pub kept: Vec<String>,
+    pub ended: Vec<String>,
 }
 
 /// What [`AreaLedger::family_shares_sign`] made: the document's JSON text to
@@ -1784,7 +1803,7 @@ impl AreaLedger {
         rosters: Vec<String>,
         mark: Option<FamilySharesMark>,
         live: Vec<String>,
-        ended: Vec<FamilyListEntry>,
+        ended: Vec<FamilyEnd>,
         writer: IdentityKeys,
     ) -> CoreResult<Option<FamilySharesRepaired>> {
         self.require_writable(workspace_id.clone())?;
@@ -1800,10 +1819,6 @@ impl AreaLedger {
         )?;
         let served = carry.readable()?.ok_or_else(|| input(FAMILY_SHARES_UNCHECKED))?;
         let live: HashSet<String> = live.into_iter().collect();
-        let ended: Vec<FamilyEnd> = ended
-            .into_iter()
-            .map(|at| FamilyEnd { node_id: at.node_id, grantee: at.grantee, ..Default::default() })
-            .collect();
         let repaired = repair_family_shares(
             &chain,
             &workspace_id,
@@ -1817,6 +1832,15 @@ impl AreaLedger {
         Ok(repaired.map(|(document, verified, mark)| FamilySharesRepaired {
             document,
             mark,
+            list_version: verified.list.list_version,
+            ended: served
+                .list
+                .entries
+                .iter()
+                .map(FamilyShareEntry::as_read)
+                .filter(|at| ended.iter().any(|end| ends_family_entry(end, at)))
+                .map(|at| at.digest)
+                .collect(),
             kept: verified.list.entries.into_iter().map(|at| at.digest).collect(),
         }))
     }

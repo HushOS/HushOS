@@ -16,6 +16,7 @@ import {
     rostersOnChain,
     verifyFamilyShares,
     writeFamilyShares,
+    type ClosedFamilyEnd,
     type FamilyEnd,
     type FamilyListEntry,
     type FamilySharesDocument,
@@ -77,6 +78,14 @@ export type RepairFixtures = {
     cases: RepairCase[];
     /* Whether an end takes an entry off (endsFamilyEntry), which the edit, a later try and the repair go by. */
     ends: { name: string; end: FamilyEnd; entry: FamilyListEntry; taken: boolean }[];
+    /* Whether two ends are the same one, by what an edit closed on its way (sameFamilyEnd). */
+    same: {
+        name: string;
+        closed: ClosedFamilyEnd[];
+        a: FamilyEnd;
+        b: FamilyEnd;
+        same: boolean;
+    }[];
     sequences: ListSequence[];
 };
 /*

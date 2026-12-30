@@ -1,5 +1,5 @@
 import type { FamilyEnd, FamilySharesMark } from '@hushos/crypto';
-import { shareRecordStatement } from '@hushos/crypto/family-shares';
+import { UNLINKED_LIST, endsFamilyEntry, shareRecordStatement } from '@hushos/crypto/family-shares';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { DriveApi } from './api';
 import { DriveApiError } from './api';
@@ -84,6 +84,10 @@ function harness(start: Entry[]) {
     // Each write the server refuses as if the network dropped it, while above zero.
     let failWrites = 0;
     const pending = new Map<string, FamilyEnd[]>();
+    // A browser storage with no room left: it takes nothing but a removal.
+    let full = false;
+    // The version of the list that was written out of turn: refused, and repaired by this device.
+    let outOfTurn: number | null = null;
     // The record the worker seals next, and the live share on the node.
     let next: Rec | null = null;
     let row: { id: string; record: Rec['record'] } | null = null;
@@ -103,11 +107,28 @@ function harness(start: Entry[]) {
             case 'familySharesCheck': {
                 const document = input.document as { entries: Entry[] };
                 const listVersion = input.documentVersion as number;
+                if (listVersion === outOfTurn) throw new Error(UNLINKED_LIST);
                 return {
                     list: { listVersion, entries: document.entries, digest: 'x' },
                     mark: {
                         seen: [[1, listVersion, 'x', document.entries.map((at) => at.digest)]],
                     },
+                };
+            }
+            case 'familySharesRepair': {
+                // As repairFamilyShares: less what is owed, everything it keeps at the version it writes.
+                const listVersion = (input.documentVersion as number) + 1;
+                const { entries } = input.current as { entries: Entry[] };
+                const off = (at: Entry) =>
+                    (input.ended as FamilyEnd[]).some((end) => endsFamilyEntry(end, at));
+                const kept = entries.filter((at) => !off(at));
+                const digests = kept.map((at) => at.digest);
+                return {
+                    document: { entries: kept.map((at) => ({ ...at, addedAt: listVersion })) },
+                    mark: { seen: [[1, listVersion, 'x', digests]] },
+                    listVersion,
+                    kept: digests,
+                    ended: entries.filter(off).map((at) => at.digest),
                 };
             }
             case 'familySharesSign': {
@@ -225,10 +246,13 @@ function harness(start: Entry[]) {
     } as unknown as DriveApi;
     const familyShares: FamilySharing = {
         rosters: async () => [],
+        live: async () => [],
         readMark: () => mark,
         writeMark: (_ws, next) => void (mark = next),
         readPending: (ws) => pending.get(ws) ?? [],
-        writePending: (ws, pairs) => void pending.set(ws, pairs),
+        writePending: (ws, pairs) => {
+            if (!full || pairs.length === 0) pending.set(ws, pairs);
+        },
     };
     const client = createDriveClient(rpc, api, {
         familyShares,
@@ -249,6 +273,8 @@ function harness(start: Entry[]) {
             stored = { version, entries: entries.map((at) => ({ addedAt: version, ...at })) };
         },
         entries: () => stored.entries,
+        /* The list as stored now was written out of turn: only a repair of it is taken. */
+        outOfTurn: () => void (outOfTurn = stored.version),
         listAnswers: (how: typeof read) => void (read = how),
         mark: (to: FamilySharesMark | null) => void (mark = to),
         /* What was asked, in order. */
@@ -260,6 +286,7 @@ function harness(start: Entry[]) {
         duringNextRead: (what: () => void) => void (reading = what),
         owes: (ends: FamilyEnd[]) => void pending.set(WS, ends),
         pending: () => pending.get(WS) ?? [],
+        fillStorage: () => void (full = true),
         failNextWrites: (n: number) => void (failWrites = n),
         sealNext: (rec: Rec) => void (next = rec),
         serve: (record: Rec['record']) => void (serve = record),
@@ -730,6 +757,47 @@ describe('what an end takes off the list', () => {
         expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
         expect(h.stored()).toEqual([since.digest]);
     });
+});
+
+describe('what is owed a list this device repairs first', () => {
+    const pair = { nodeId: N1, grantee: GRANTEE };
+
+    test('goes no further than the repair where its answer is lost: a share listed since stays', async () => {
+        const [a, since] = [await recordOf('viewer'), await recordOf('editor')];
+        const h = harness([a.entry]);
+        await h.client.open(USER);
+        h.owes([pair]);
+        h.outOfTurn();
+        h.loseNextWriteAnswer();
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(1);
+        expect(h.stored()).toEqual([]);
+        h.replaceList([since.entry]);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([since.digest]);
+    });
+
+    test('comes off in the same edit where another manager’s repair came first and kept it', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.mark(null);
+        h.outOfTurn();
+        h.beatNextWrite(() => h.replaceList([a.entry]));
+        expect(await h.end()).toMatchObject({ listed: true });
+        expect(h.stored()).toEqual([]);
+        expect(h.pending()).toEqual([]);
+    });
+});
+
+test('what is owed is settled where this browser had no room to keep how far it goes', async () => {
+    const a = await recordOf('viewer');
+    const h = harness([a.entry]);
+    await h.client.open(USER);
+    h.owes([{ nodeId: N1, grantee: GRANTEE }]);
+    h.fillStorage();
+    expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+    expect(h.stored()).toEqual([]);
 });
 
 describe('ending a family share whose answer is lost', () => {

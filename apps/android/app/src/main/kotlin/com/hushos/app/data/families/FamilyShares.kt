@@ -485,7 +485,7 @@ internal fun Vault.repairFamilyList(workspaceId: String, document: String, versi
         val here = store.readWhole(user, ws)
         val owed = here.pending.mapNotNull(Grant::of)
         val repaired = areaLedger.familySharesRepair(ws, document, version.toULong(), rosters, here.mark, live.mapNotNull { it.second },
-            owed.map { FamilyListEntry("", it.nodeId, it.grantee) }, listedKeys(ws)) ?: return null
+            owed.map { com.hushos.core.FamilyEnd(it.nodeId, it.grantee) }, listedKeys(ws)) ?: return null
         try {
             writing {
                 if (!familyTarget(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)

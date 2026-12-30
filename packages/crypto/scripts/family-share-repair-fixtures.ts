@@ -12,6 +12,7 @@ import type { SignedGroupStatement } from '../src/groups/groups';
 import {
     LIST_VERSIONS_AHEAD,
     endsFamilyEntry,
+    sameFamilyEnd,
     granteeKeysDigest,
     markAfterRead,
     replaceFamilyShares,
@@ -514,6 +515,44 @@ const ends: RepairFixtures['ends'] = (
     taken,
 }));
 
+/* Whether two ends owed are the same one, by what this edit, or its repair, closed: `open` at version 4. */
+const open = { ...pair, except: kept.digest };
+const shut = { ...open, addedAt: 4 };
+const same: RepairFixtures['same'] = (
+    [
+        ['an end closed on the way is the one owed before', [[open, shut]], open, shut, true],
+        ['and is itself', [[open, shut]], shut, shut, true],
+        [
+            'one kept open still, where it could not be kept closed',
+            [[open, shut]],
+            open,
+            open,
+            true,
+        ],
+        ['nothing closed: open and closed are two', [], open, shut, false],
+        ['one closed at another version', [[open, shut]], open, { ...open, addedAt: 3 }, false],
+        ['one given an exception since', [[pair, { ...pair, addedAt: 4 }]], pair, open, false],
+        ['one that names a record', [[open, shut]], { ...open, digest: again.digest }, shut, false],
+        ['another person’s', [[open, shut]], { ...open, grantee: member.userId }, shut, false],
+        [
+            'of two closed, each its own',
+            [
+                [pair, { ...pair, addedAt: 4 }],
+                [open, shut],
+            ],
+            open,
+            { ...pair, addedAt: 4 },
+            false,
+        ],
+    ] as [string, [FamilyEnd, FamilyEnd][], FamilyEnd, FamilyEnd, boolean][]
+).map(([name, closed, a, b, one]) => ({
+    name,
+    closed: closed.map(([was, end]) => ({ open: was, end })),
+    a,
+    b,
+    same: one,
+}));
+
 /* Each step as [who, what comes off, what goes on, the entries after it with the version each was added at]. */
 type Step = [string, FamilyEnd[], FamilyListEntry | null, [FamilyListEntry, number][]];
 const lists: [string, Step[]][] = [
@@ -588,10 +627,13 @@ const chain = {
     successions: h.successions.map(wire),
     mlDsaKeys: mlDsaKeysOf(...people),
 };
-const out: RepairFixtures = { area: AREA, chain, head: 3, cases, ends, sequences: [] };
+const out: RepairFixtures = { area: AREA, chain, head: 3, cases, ends, same, sequences: [] };
 for (const each of cases) await judgeCase(out, each);
 for (const { name, end, entry, taken } of ends)
     if (endsFamilyEntry(end, entry) !== taken) throw new Error(`${name}: not as declared`);
+for (const each of same)
+    if (sameFamilyEnd(each.a, each.b, each.closed) !== each.same)
+        throw new Error(`${each.name}: not as declared`);
 for (const [name, declared] of lists) {
     const steps = declared.map(([by, off, add]) => ({ by, ends: off, add }));
     const after = await listAfter(out, steps);
@@ -612,5 +654,5 @@ await writeFile(
     `${JSON.stringify(out, null, 4)}\n`,
 );
 console.log(
-    `family-share-repair.json: ${cases.length} cases, ${ends.length} ends, ${lists.length} sequences`,
+    `family-share-repair.json: ${cases.length} cases, ${ends.length} ends, ${same.length} same, ${lists.length} sequences`,
 );
