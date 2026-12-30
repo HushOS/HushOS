@@ -69,7 +69,7 @@ struct VersionGrantTests {
         let server = GrantServer(versioned: false, unknown: status == 501 ? (501, ["code": "unsupported", "message": "This server does not offer that yet."])
                                                                           : (404, ["message": "NOT_FOUND"]))
         let (vault, photo, _) = try await setUp(server)
-        #expect(await FileHistory.vault(vault, file: photo).purge(beneath: "v-saved", versionChanges: 3, allowed: { true }) == .unsupported)
+        #expect(await VersionHistory.vault(vault, file: photo).purge(beneath: "v-saved", versionChanges: 3, allowed: { true }) == .unsupported)
         #expect(server.paths == ["/api/drive/nodes/\(photo.id)/history/beneath/v-saved"])
         // The route's own "no such file" is not a server from before.
         let current = GrantServer(versioned: true)

@@ -1480,8 +1480,8 @@ extension OnFakeDrive {
             let vault = phone.vault
             _ = try await vault.children(of: family.rootId)
             let photo = try #require(await vault.item(family.photo.id))
-            let history = FileHistory.vault(vault, file: photo)
-            #expect(await history.purge(keeping: current.id, allowed: { true }) == .deleted)
+            let history = VersionHistory.vault(vault, file: photo)
+            #expect(await history.purge(keeping: current.id, asked: 1, allowed: { true }) == .deleted)
             #expect(try await vault.versions(of: family.photo.ref).map(\.id) == [current.id])
             let sent = server.sent("/api/drive/nodes/\(photo.id)/history/beneath/\(current.id)", method: "DELETE")
             #expect(server.writes.count == 1 && sent.first?["workspaceId"] as? String == family.workspaceId && (sent.first?["versionChanges"] as? NSNumber)?.intValue == 2)
@@ -1494,7 +1494,7 @@ extension OnFakeDrive {
             guard case .accepted(let view) = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
             #expect(view.areas.first?.write == .readOnly)
             server.clearRequests()
-            #expect(await history.purge(keeping: current.id, allowed: { true }) == .left)
+            #expect(await history.purge(keeping: current.id, asked: 0, allowed: { true }) == .left)
             #expect(server.writes.isEmpty)
             #expect(server.earlier[family.photo.id]?.map(\.id) == [oldest.id])
         }

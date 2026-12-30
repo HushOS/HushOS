@@ -872,6 +872,7 @@ struct ImageEditorScreen: View {
                 { try await ImageSave.rendered(bytes, edit, name: name) },
                 of: listed, in: folder, startedFrom: from, start: TextSave.runs(vault), session: send,
                 confirm: { @MainActor in await confirm(question) && savable }, history: .vault(vault, file: listed),
+                asked: question.changes,
                 stillOn: { @MainActor in goes(token) })
             guard stillOn(token) else { return }
             switch saved {

@@ -761,11 +761,12 @@ public enum ImageSave {
      * Replace and delete the original (docs/editing-design.md, "Redaction"): asked first (`confirm`, the
      * "Delete the original for good?" question), and nothing is drawn, saved or deleted unless it answers
      * yes. Then the edit drawn (`render`, its charge given back once the save has it) and saved as a new
-     * version (`version`'s rules), then every earlier version deleted (`FileHistory.purge`).
+     * version (`version`'s rules), then every earlier version deleted (`VersionHistory.purge`), held to `asked`, the
+     * file's changes as they were for the question.
      */
     public static func replace(_ render: @Sendable () async throws -> RenderedEdit, of file: Opened, in folder: Opened, startedFrom: String?,
                                start: TextSave.Start, session: EditSessionSave? = nil,
-                               confirm: @Sendable () async -> Bool, history: FileHistory,
+                               confirm: @Sendable () async -> Bool, history: VersionHistory, asked: Int?,
                                stillOn: @escaping @Sendable () async -> Bool = { true }) async throws -> (saved: TextSaved, purge: HistoryPurge?) {
         guard await confirm() else { throw CancellationError() }
         let rendered = try await render()
@@ -774,7 +775,7 @@ public enum ImageSave {
                                       stillOn: stillOn)
         guard case .saved(_, let versionId) = saved else { return (saved, nil) }
         guard let versionId else { return (saved, .left) }
-        return (saved, await history.purge(keeping: versionId, allowed: stillOn))
+        return (saved, await history.purge(keeping: versionId, asked: asked, allowed: stillOn))
     }
 
     /*

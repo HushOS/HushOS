@@ -398,8 +398,8 @@ public enum ImageClean {
         func sources(of item: Opened) async throws -> SaveSources
         func start(_ targets: [Opened], _ results: [PlannedResult]) async throws -> SaveRun
         /* Every version the file has now; nil where the server doesn't tell of all of them. */
-        func versionsNow(of item: Opened) async throws -> [VersionListView]?
-        func history(of item: Opened) -> FileHistory
+        func versionsNow(of item: Opened) async throws -> FileVersions?
+        func history(of item: Opened) -> VersionHistory
     }
 
     /*
@@ -417,18 +417,32 @@ public enum ImageClean {
     }
 
     /*
+     * Before "Replace and delete the original?" is asked: `ready`, every version this person's to delete, and the file's changes as
+     * they are then. The answer is good for those alone (`make`).
+     */
+    public static func asks(vault: Vault, item: Opened) async throws -> (item: Opened, changes: Int?) { try await asks(VaultCleanDrive(vault: vault), item: item) }
+
+    static func asks(_ drive: some Drive, item: Opened) async throws -> (item: Opened, changes: Int?) {
+        let now = try await ready(drive, item: item)
+        let listed = try await drive.versionsNow(of: now)
+        guard mayReplaceOriginal(listed?.versions) else { throw ImageConvertRefused(notYoursToReplaceWords(now.name)) }
+        return (now, listed?.changes)
+    }
+
+    /*
      * One share or link with the option on, whole: the photo and the family checked (`ready`), who it is for (`before`),
      * the cleaned copy or replacement made, then `grant` on it. Nothing after a refusal or a stop, and never the original.
-     * `replaced`: what an earlier try already replaced the original with, so nothing is cleaned or deleted again.
+     * `replaced`: what an earlier try already replaced the original with, so nothing is cleaned or deleted again. `asked`: the
+     * file's changes as `asks` gave them, for a replacement.
      */
-    public static nonisolated(nonsending) func act<Checked: Sendable>(vault: Vault, item: Opened, mode: Mode, replaced: Replaced? = nil, cleaning: (Bool) -> Void = { _ in },
+    public static nonisolated(nonsending) func act<Checked: Sendable>(vault: Vault, item: Opened, mode: Mode, asked: Int?, replaced: Replaced? = nil, cleaning: (Bool) -> Void = { _ in },
                                                             before: () async throws -> Checked,
                                                             grant: (Checked, Opened, String) async throws -> Void) async throws
         -> (item: Opened, checked: Checked, unlisted: FamilySharesUnlisted?) {
-        try await act(VaultCleanDrive(vault: vault), item: item, mode: mode, replaced: replaced, cleaning: cleaning, before: before, grant: grant)
+        try await act(VaultCleanDrive(vault: vault), item: item, mode: mode, asked: asked, replaced: replaced, cleaning: cleaning, before: before, grant: grant)
     }
 
-    static nonisolated(nonsending) func act<Checked: Sendable>(_ drive: some Drive, item: Opened, mode: Mode, replaced: Replaced? = nil, cleaning: (Bool) -> Void = { _ in },
+    static nonisolated(nonsending) func act<Checked: Sendable>(_ drive: some Drive, item: Opened, mode: Mode, asked: Int? = nil, replaced: Replaced? = nil, cleaning: (Bool) -> Void = { _ in },
                                                      before: () async throws -> Checked,
                                                      grant: (Checked, Opened, String) async throws -> Void) async throws
         -> (item: Opened, checked: Checked, unlisted: FamilySharesUnlisted?) {
@@ -445,7 +459,7 @@ public enum ImageClean {
         cleaning(true)
         let cleaned: Cleaned
         do {
-            cleaned = try await make(drive, item: now, mode: mode, startedFrom: startedFrom)
+            cleaned = try await make(drive, item: now, mode: mode, startedFrom: startedFrom, asked: asked)
         } catch {
             cleaning(false)
             throw error
@@ -463,7 +477,7 @@ public enum ImageClean {
      * deleted. On a throw, any new file it made is gone again; a copy that landed is handed back even when
      * stopped meanwhile, for `granting` to remove.
      */
-    static func make(_ drive: some Drive, item: Opened, mode: Mode, startedFrom: String) async throws -> Cleaned {
+    static func make(_ drive: some Drive, item: Opened, mode: Mode, startedFrom: String, asked: Int? = nil) async throws -> Cleaned {
         guard let plan = plan(item), mode == .copy || plan.replaceable else { throw ImageConvertRefused(toolFailedMessage()) }
         let (folder, listed) = try await drive.target(item)
         guard let file = listed else { throw DriveAPIError.notFound("This file isn’t in its folder any more.") }
@@ -476,7 +490,12 @@ public enum ImageClean {
             throw ImageConvertRefused("“\(item.name)” is over 64 MB, too large to clean.")
         }
         // Before anything is saved: a replacement whose original can't be deleted is never made.
-        if mode == .replace, !mayReplaceOriginal(try await drive.versionsNow(of: file)) { throw ImageConvertRefused(notYoursToReplaceWords(item.name)) }
+        if mode == .replace {
+            let listed = try await drive.versionsNow(of: file)
+            guard mayReplaceOriginal(listed?.versions) else { throw ImageConvertRefused(notYoursToReplaceWords(item.name)) }
+            // Held to the file as it was when they were asked.
+            guard listed?.changes == asked else { throw ImageConvertRefused(staleWords(item.name)) }
+        }
         let sources = try await drive.sources(of: file)
         try Task.checkCancellation()
         let run = try await drive.start([mode == .copy ? folder : file], [.fromSources(sourcesSize: file.size ?? 0, thumbnail: true)])
@@ -486,14 +505,14 @@ public enum ImageClean {
         run.hold { open.isOpen }
         return try await withTaskCancellationHandler {
             try await save(drive, run: run, item: item, file: file, folder: folder, plan: plan, sources: sources, mode: mode,
-                           startedFrom: startedFrom, open: open)
+                           startedFrom: startedFrom, asked: asked, open: open)
         } onCancel: {
             open.close()
         }
     }
 
     private static func save(_ drive: some Drive, run: SaveRun, item: Opened, file: Opened, folder: Opened, plan: Plan,
-                             sources: SaveSources, mode: Mode, startedFrom: String, open: StillOpen) async throws -> Cleaned {
+                             sources: SaveSources, mode: Mode, startedFrom: String, asked: Int?, open: StillOpen) async throws -> Cleaned {
         let lease = ImagesPdf.Lease()
         defer { lease.release() }
         var ended = false
@@ -536,7 +555,7 @@ public enum ImageClean {
                     // nothing is deleted or shared.
                     try await drive.requireMayShare(landed)
                     try Task.checkCancellation()
-                    return Cleaned(item: try await purgeEarlier(drive, landed, kept: versionId, name: item.name, open: open), versionId: versionId, remove: nil)
+                    return Cleaned(item: try await purgeEarlier(drive, landed, kept: versionId, asked: asked, name: item.name, open: open), versionId: versionId, remove: nil)
                 }
             }
         } catch {
@@ -547,13 +566,13 @@ public enum ImageClean {
     }
 
     /*
-     * Deletes every version of the file but `kept` (the one this save minted), as the image editor does (`FileHistory.purge`): all of
-     * them in one request or none, and nothing once a save or a restore came since, or the sheet closed before it went. The history
-     * is read again after: only `kept` may be left.
+     * Deletes every version of the file but `kept` (the one this save minted), as the image editor does (`VersionHistory.purge`): all of
+     * them in one request or none, and nothing once a save or a restore came since `asked`, or the sheet closed before it went. The
+     * history is read again after: only `kept` may be left.
      */
-    static func purgeEarlier(_ drive: some Drive, _ landed: Opened, kept: String, name: String, open: StillOpen) async throws -> Opened {
+    static func purgeEarlier(_ drive: some Drive, _ landed: Opened, kept: String, asked: Int?, name: String, open: StillOpen) async throws -> Opened {
         let history = drive.history(of: landed)
-        let purged = await history.purge(keeping: kept, allowed: { open.isOpen })
+        let purged = await history.purge(keeping: kept, asked: asked, allowed: { open.isOpen })
         try Task.checkCancellation()
         switch purged {
         case .deleted: break
@@ -598,6 +617,6 @@ struct VaultCleanDrive: ImageClean.Drive {
     func start(_ targets: [Opened], _ results: [PlannedResult]) async throws -> SaveRun {
         try await SaveRun.start(writer: vault, targets: targets, results: results)
     }
-    func versionsNow(of item: Opened) async throws -> [VersionListView]? { try await vault.versionsNow(of: item.ref) }
-    func history(of item: Opened) -> FileHistory { .vault(vault, file: item) }
+    func versionsNow(of item: Opened) async throws -> FileVersions? { try await vault.versionsNow(of: item.ref) }
+    func history(of item: Opened) -> VersionHistory { .vault(vault, file: item) }
 }

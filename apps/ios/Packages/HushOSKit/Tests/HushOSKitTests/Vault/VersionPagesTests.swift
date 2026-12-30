@@ -13,8 +13,8 @@ import Testing
 
         var asked: [(current: String, changes: Int, versions: Int?)] { lock.withLock { requests } }
         func set(_ top: HistoryTop?) { lock.withLock { self.top = top } }
-        var history: FileHistory {
-            FileHistory(now: { self.lock.withLock { self.top } }, discard: { current, changes, versions, allowed in
+        var history: VersionHistory {
+            VersionHistory(now: { self.lock.withLock { self.top } }, discard: { current, changes, versions, allowed in
                 guard await allowed() else { throw FamilyWriteError.notOpen }
                 self.lock.withLock { self.requests.append((current, changes, versions)) }
                 try self.answer(self)
@@ -45,8 +45,19 @@ import Testing
     @Test func nothingIsSentUnlessTheSaveIsCurrentOverOthers() async {
         for (top, says) in [(Self.asked, HistoryPurge.changed), (HistoryTop(currentVersionId: "mine", versionChanges: 7, alone: true), .deleted), (nil, .notYours)] {
             let server = Server(top)
-            #expect(await server.history.purge(keeping: "mine", allowed: { true }) == says)
+            #expect(await server.history.purge(keeping: "mine", asked: 6, allowed: { true }) == says)
             #expect(server.asked.isEmpty)
+        }
+    }
+
+    /*
+     * Held to the file as it was when the person was asked: their own save is the only change since, or nothing is sent.
+     */
+    @Test func aSaveTakesOnlyWhatThePersonWasAskedAbout() async {
+        for (asked, says) in [(6, HistoryPurge.deleted), (5, .changed), (7, .changed), (nil, .changed)] as [(Int?, HistoryPurge)] {
+            let server = Server(HistoryTop(currentVersionId: "mine", versionChanges: 7, alone: false))
+            #expect(await server.history.purge(keeping: "mine", asked: asked, allowed: { true }) == says)
+            #expect(server.asked.map(\.changes) == (says == .deleted ? [7] : []))
         }
     }
 

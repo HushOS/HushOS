@@ -45,7 +45,7 @@ public enum HistoryPurge: Sendable, Equatable {
 }
 
 /* A file's history as a delete of all that is beneath its current version reads it and asks for it. */
-public struct FileHistory: Sendable {
+public struct VersionHistory: Sendable {
     public typealias Allowed = @Sendable () async -> Bool
 
     public let now: @Sendable () async throws -> HistoryTop?
@@ -58,8 +58,8 @@ public struct FileHistory: Sendable {
     }
 
     /* Through the vault, as every delete: its family's gate, and leave from who asked, right before the request. */
-    public static func vault(_ vault: Vault, file: Opened) -> FileHistory {
-        FileHistory(now: { try await vault.historyTop(of: file.ref) }, discard: { current, changes, versions, allowed in
+    public static func vault(_ vault: Vault, file: Opened) -> VersionHistory {
+        VersionHistory(now: { try await vault.historyTop(of: file.ref) }, discard: { current, changes, versions, allowed in
             try await vault.discardHistory(of: file, beneath: current, versionChanges: changes, versions: versions, allowed: allowed)
         })
     }
@@ -84,8 +84,11 @@ public struct FileHistory: Sendable {
         }
     }
 
-    /* The same for a save that just landed as `saved`: nothing goes unless that is the current one, as the history is now. */
-    public func purge(keeping saved: String, allowed: @escaping Allowed) async -> HistoryPurge {
+    /*
+     * The same for a save that just landed as `saved`: nothing goes unless that is the current one. `asked`: the file's changes as they
+     * were when the person was asked. The save is the only one since, or none goes.
+     */
+    public func purge(keeping saved: String, asked: Int?, allowed: @escaping Allowed) async -> HistoryPurge {
         guard await allowed() else { return .left }
         let top: HistoryTop
         do {
@@ -97,7 +100,9 @@ public struct FileHistory: Sendable {
             return .left
         }
         guard top.currentVersionId == saved else { return .changed }
-        return top.alone ? .deleted : await purge(beneath: saved, versionChanges: top.versionChanges, allowed: allowed)
+        if top.alone { return .deleted }
+        guard let asked, top.versionChanges == asked + 1 else { return .changed }
+        return await purge(beneath: saved, versionChanges: top.versionChanges, allowed: allowed)
     }
 }
 

@@ -2809,8 +2809,8 @@ extension OnFakeDrive {
             func start(_ targets: [Opened], _ results: [PlannedResult]) async throws -> SaveRun {
                 try await SaveRun.start(writer: real.vault, targets: targets, results: results, journal: journal, pause: { _ in })
             }
-            func versionsNow(of item: Opened) async throws -> [VersionListView]? { try await real.versionsNow(of: item) }
-            func history(of item: Opened) -> FileHistory { real.history(of: item) }
+            func versionsNow(of item: Opened) async throws -> FileVersions? { try await real.versionsNow(of: item) }
+            func history(of item: Opened) -> VersionHistory { real.history(of: item) }
         }
 
         /* A photo in the family folder, Sharing on for everyone, and Grace outside the family in this account's contacts. */
@@ -2827,7 +2827,8 @@ extension OnFakeDrive {
         }
 
         static func cleaned(_ photo: Opened, _ drive: PhoneClean, _ mode: ImageClean.Mode) async throws -> ImageClean.Cleaned {
-            try await ImageClean.make(drive, item: photo, mode: mode, startedFrom: try #require(photo.node.currentVersion?.id))
+            try await ImageClean.make(drive, item: photo, mode: mode, startedFrom: try #require(photo.node.currentVersion?.id),
+                                      asked: try await drive.versionsNow(of: photo)?.changes)
         }
 
         /*

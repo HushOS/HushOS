@@ -380,8 +380,8 @@ extension TextBench {
     }
 
     /* The file's history as Replace and delete reaches it here: `allowed` asked as the vault's last check does. */
-    nonisolated func history(_ id: String) -> FileHistory {
-        FileHistory(now: { await self.top(id) }, discard: { current, changes, _, allowed in
+    nonisolated func history(_ id: String) -> VersionHistory {
+        VersionHistory(now: { await self.top(id) }, discard: { current, changes, _, allowed in
             guard await allowed() else { throw FamilyWriteError.notOpen }
             try await self.discardHistory(of: id, beneath: current, changes: changes)
         })
@@ -556,13 +556,13 @@ extension ImageSaveState {
         drawn.off()
         await #expect(throws: CancellationError.self) {
             _ = try await ImageSave.replace({ drawn.on(); return RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: current, in: opened("f"), startedFrom: current.node.currentVersion?.id, start: start(bench),
-                                            confirm: { false }, history: bench.history(file.id))
+                                            confirm: { false }, history: bench.history(file.id), asked: await bench.changes)
         }
         #expect(await bench.versions[file.id]?.count == 2)
         #expect(await bench.text(file.id) == "second")
         #expect(!drawn.isOn)
         let (saved, purge) = try await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: current, in: opened("f"), startedFrom: current.node.currentVersion?.id,
-                                                         start: start(bench), confirm: { true }, history: bench.history(file.id))
+                                                         start: start(bench), confirm: { true }, history: bench.history(file.id), asked: await bench.changes)
         guard case .saved(_, let versionId) = saved else { Issue.record("not saved"); return }
         #expect(purge == .deleted)
         let left = await bench.versions[file.id] ?? []
@@ -581,7 +581,7 @@ extension ImageSaveState {
         await bench.set(theirsAfterLanding: "theirs")
         let edited = try ImageEditing.edit(try Self.photo(), operations: [.redact(left: 0, top: 0, width: 16, height: 16, colour: 0x000000)])
         let (saved, purge) = try await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: file, in: opened("f"), startedFrom: file.node.currentVersion?.id,
-                                                         start: start(bench), confirm: { true }, history: bench.history(file.id))
+                                                         start: start(bench), confirm: { true }, history: bench.history(file.id), asked: await bench.changes)
         guard case .saved(_, let versionId) = saved else { Issue.record("not saved"); return }
         #expect(purge == .changed)
         #expect(await bench.discards.isEmpty)
@@ -591,6 +591,24 @@ extension ImageSaveState {
         #expect(await bench.text(file.id) == "theirs")
     }
 
+    /*
+     * A yes is for the file as it was when it was asked for: with any change but the save since, nothing is deleted, and that is said.
+     */
+    @Test func replaceAndDeleteIsHeldToItsQuestion() async throws {
+        let bench = TextBench()
+        let file = await bench.add("photo.jpg", "first")
+        let asked = await bench.changes
+        let edited = try ImageEditing.edit(try Self.photo(), operations: [.redact(left: 0, top: 0, width: 16, height: 16, colour: 0x000000)])
+        let (saved, purge) = try await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: file, in: opened("f"),
+                                                         startedFrom: file.node.currentVersion?.id, start: start(bench),
+                                                         confirm: { await bench.changedTwice(file.id); return true },
+                                                         history: bench.history(file.id), asked: asked)
+        guard case .saved = saved else { Issue.record("not saved"); return }
+        #expect(purge == .changed)
+        #expect(await bench.discards.isEmpty)
+        #expect(await bench.versions[file.id]?.count == 2)
+    }
+
     /* A version that won't be deleted says so (the status's "couldn’t be deleted"), never "Earlier versions deleted". */
     @Test func aVersionThatWontGoIsSaid() async throws {
         let bench = TextBench()
@@ -598,8 +616,8 @@ extension ImageSaveState {
         let edited = try ImageEditing.edit(try Self.photo(), operations: [.redact(left: 0, top: 0, width: 16, height: 16, colour: 0x000000)])
         let (_, purge) = try await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: file, in: opened("f"), startedFrom: file.node.currentVersion?.id,
                                                      start: start(bench), confirm: { true },
-                                                     history: FileHistory(now: { await bench.top(file.id) },
-                                                                          discard: { _, _, _, _ in throw DriveAPIError.transport("offline") }))
+                                                     history: VersionHistory(now: { await bench.top(file.id) },
+                                                                          discard: { _, _, _, _ in throw DriveAPIError.transport("offline") }), asked: await bench.changes)
         #expect(purge == .left)
         #expect(await bench.versions[file.id]?.count == 2)
     }
@@ -662,7 +680,7 @@ extension ImageSaveState {
             case 1: _ = try? await ImageSave.file(edited, named: "b.jpg", in: opened("f"), sources: .ownWriting, start: start(bench), stillOn: { await asks.next() })
             default:
                 let done = try? await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: file, in: opened("f"),
-                                                        startedFrom: from, start: start(bench), confirm: { true }, history: bench.history(file.id), stillOn: { await asks.next() })
+                                                        startedFrom: from, start: start(bench), confirm: { true }, history: bench.history(file.id), asked: await bench.changes, stillOn: { await asks.next() })
                 #expect(done?.purge == (yes >= 5 ? .left : nil))
             }
             #expect(await bench.signed.count == (yes < 3 ? 0 : 1), "begun")
@@ -1028,17 +1046,17 @@ extension ImageSaveState {
         let edited = try ImageEditing.edit(try EditFixture.data("photo.jpg"), operations: [.redact(left: 0, top: 0, width: 8, height: 8, colour: 0x000000)])
         let render: @Sendable () async throws -> RenderedEdit = { RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }
         let first = try await ImageSave.replace(render, of: file, in: HushOSKitTests.opened("f"), startedFrom: opened, start: start(bench),
-                                                confirm: { true }, history: bench.history(file.id))
+                                                confirm: { true }, history: bench.history(file.id), asked: await bench.changes)
         #expect(first.saved == .stale(currentVersionId: theirs))
         #expect(first.purge == nil)
         let asks = SentIds()
         await #expect(throws: CancellationError.self) {
             _ = try await ImageSave.replace(render, of: file, in: HushOSKitTests.opened("f"), startedFrom: theirs, start: start(bench),
-                                            confirm: { asks.add(["asked"]); return false }, history: bench.history(file.id))
+                                            confirm: { asks.add(["asked"]); return false }, history: bench.history(file.id), asked: await bench.changes)
         }
         #expect(await bench.text(file.id) == "theirs")
         let onTop = try await ImageSave.replace(render, of: file, in: HushOSKitTests.opened("f"), startedFrom: theirs, start: start(bench),
-                                                confirm: { asks.add(["asked again"]); return true }, history: bench.history(file.id))
+                                                confirm: { asks.add(["asked again"]); return true }, history: bench.history(file.id), asked: await bench.changes)
         guard case .saved(_, let versionId) = onTop.saved else { Issue.record("not saved"); return }
         #expect(asks.ids.count == 2)
         #expect(onTop.purge == .deleted)
@@ -1273,8 +1291,8 @@ extension ImageSaveState {
                                                          in: opened("f"), startedFrom: current.node.currentVersion?.id,
                                                          start: { try await SaveRun.start(writer: bench, targets: $0, results: $1, journal: rows) },
                                                          confirm: { true },
-                                                         history: FileHistory(now: { await bench.top(file.id) },
-                                                                              discard: { _, _, _, _ in throw DriveAPIError.transport("offline") }))
+                                                         history: VersionHistory(now: { await bench.top(file.id) },
+                                                                              discard: { _, _, _, _ in throw DriveAPIError.transport("offline") }), asked: await bench.changes)
         guard case .saved = saved else { Issue.record("not saved"); return }
         var state = ImageSaveState.on()
         let saving = ImageEdit(operations)

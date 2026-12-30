@@ -36,8 +36,10 @@ public struct FileVersions: Sendable {
     public let versions: [VersionListView]
     /* False where this account isn't told of every version: that one isn't listed says nothing then. */
     public let whole: Bool
+    /* The file's changes as this list was begun (`HistoryTop.versionChanges`); nil from a server that doesn't say. */
+    public let changes: Int?
 
-    public init(versions: [VersionListView], whole: Bool) {
+    public init(versions: [VersionListView], whole: Bool, changes: Int? = nil) {
         // None of them where a save came between the server's two looks: nothing is restored over what no row here is.
         let current = versions.first(where: \.current)?.id ?? ""
         self.versions = versions.map { row in
@@ -46,6 +48,7 @@ public struct FileVersions: Sendable {
             return row
         }
         self.whole = whole
+        self.changes = changes
     }
 }
 
@@ -181,6 +184,7 @@ extension DriveAPI {
     func history(of nodeId: String, workspaceId: String) async throws -> FileVersions {
         var listed: [VersionListView] = []
         var whole = true
+        var changes: Int?
         var after: String?
         var asked: Set<String> = []
         var lists = ListsServed()
@@ -200,9 +204,11 @@ extension DriveAPI {
                 // A server from before it, which tells everybody who may see the file of every version.
                 return FileVersions(versions: try await versions(of: nodeId, workspaceId: workspaceId), whole: true)
             }
+            // By the first page: a save while the rest is read is one more than this list was asked with.
+            if after == nil { changes = page.versionChanges }
             listed += page.listed
             whole = whole && page.whole
-            guard let next = page.nextCursor else { return FileVersions(versions: listed, whole: whole) }
+            guard let next = page.nextCursor else { return FileVersions(versions: listed, whole: whole, changes: changes) }
             // It gets no further, or goes round: never taken for the end of the list.
             guard asked.insert(next).inserted, !page.versions.isEmpty else { throw DriveAPIError.transport(DriveAPIError.noReply) }
             after = next
@@ -277,9 +283,9 @@ extension Vault {
      * Every version a file has now; nil where the server doesn't tell this account of all of them. What is decided by a version
      * not being there any more is decided from this alone, never from `versions`.
      */
-    public func versionsNow(of ref: NodeRef) async throws -> [VersionListView]? {
+    public func versionsNow(of ref: NodeRef) async throws -> FileVersions? {
         let now = try await history(of: ref)
-        return now.whole ? now.versions : nil
+        return now.whole ? now : nil
     }
 
     /*

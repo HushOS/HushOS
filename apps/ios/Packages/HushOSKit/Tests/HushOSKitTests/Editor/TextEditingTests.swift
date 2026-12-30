@@ -311,6 +311,11 @@ actor TextBench: SaveRunWriter {
         keep(id, ("v\(count)", bytes))
         return "v\(count)"
     }
+    /* Two changes elsewhere that leave the current version what it was. */
+    func changedTwice(_ id: String) {
+        _ = theirs(id, "theirs")
+        versions[id] = versions[id]!.reversed()
+    }
     /*
      * A new version as the server keeps history (packages/db publishUpload): the version it displaces stays as the
      * earlier one, and every version before that is purged.
@@ -348,8 +353,7 @@ actor TextBench: SaveRunWriter {
             try await onCompleting("up-\(count)")
             // An amend replaces the session's version and keeps the earlier one; a plain save keeps what it displaces.
             if editSession?.amends != nil {
-                versions[replacing.id]!.removeLast()
-                versions[replacing.id]!.append((minted, bytes))
+                versions[replacing.id] = Array(list.dropLast()) + [(minted, bytes)]
             } else {
                 keep(replacing.id, (minted, bytes))
             }
