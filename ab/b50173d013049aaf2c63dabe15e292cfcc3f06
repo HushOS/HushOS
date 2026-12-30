@@ -1,0 +1,49 @@
+apps/web/src/components/drive/sharing/unverified-mark.tsx
+  s_4677cab5ae2f49::t_12200bcbb8733c 34-40,222,227
+apps/web/src/components/drive/viewers/preview.tsx
+  s_4677cab5ae2f49::t_ea37a011deeb5d 43,305-307,309,318-319,582-587
+apps/web/src/lib/trust/integrity-lines.ts
+  s_4677cab5ae2f49::t_61f960393c3253 456-458
+apps/web/src/lib/trust/looked-at.test.ts
+  s_4677cab5ae2f49::t_957161584f5b5b 2,4-5,12,26,35-36,38-43,45-48,53,138-142,144-149,153-200,206-237
+apps/web/src/lib/trust/looked-at.ts
+  s_4677cab5ae2f49::t_7a2aa44c55332d 9,11,22-24,42-43,45,70-75,80,82-83,85-92,94-95,98-106,111,113-115,119,126-127,137-138,146,151,156-159,161-163,165-173,177-178,199,236-237,240-242,244-257
+apps/web/src/lib/trust/use-looked-at.ts
+  s_4677cab5ae2f49::t_8dcdffdcf536ec 4-11,53
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_7eecd10fb3ef3f 1229-1230,4773-4786,4803,4814-4816,4855,4866-4867,4871,4873
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_1bcc5e22797b8b 55,60,65,3854,3857,3867-3892,3894,3918-3964
+packages/drive/package.json
+  s_4677cab5ae2f49::t_3fd591e7c59220 37
+packages/drive/src/client.halves.test.ts
+  s_4677cab5ae2f49::t_c01680dcbaecc1 287-289,294,308,315-316,328-355,380-383,393,397,400
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_d23274e6e13e80 123,403,540-545,1650-1651,4390-4395,4401,4405,4407-4414,4416-4418
+packages/drive/src/evidence.test.ts
+  s_4677cab5ae2f49::t_0502c04f2b07f3 6,353-355,362-384
+packages/drive/src/evidence.ts
+  s_4677cab5ae2f49::t_9a2db751c945b5 42-45,75-77,79-83,85-96
+packages/drive/src/trust.ts
+  s_4677cab5ae2f49::t_9ebff96a51cc12 528-529,531-535,549-550,628,706,715
+packages/drive/src/verdicts.test.ts
+  s_4677cab5ae2f49::t_78cae36f63a9ce 1-129
+packages/drive/src/verdicts.ts
+  s_4677cab5ae2f49::t_3ec7ab4c5d137a 1-97
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "abb50173d013049aaf2c63dabe15e292cfcc3f06",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
