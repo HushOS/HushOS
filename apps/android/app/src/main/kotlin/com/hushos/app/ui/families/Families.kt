@@ -8,6 +8,7 @@ import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.LocalFootBars
 import com.hushos.app.ui.NameField
 import com.hushos.app.ui.AddButton
+import com.hushos.app.ui.WordBadge
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -395,6 +396,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                                         val you = member.userId.equals(me, ignoreCase = true)
                                         val standing = families.standing(groupId, member.userId, standings?.get(member.userId.lowercase()))
                                         val ref = FamilyMemberRef(member.userId, who?.email.orEmpty(), who?.name ?: "Someone")
+                                        val takesOver = families.details[groupId]?.takeover?.takeIf { it.userId.equals(member.userId, ignoreCase = true) }?.ready
                                         // A manager's role changes (the web's MemberList menu): managing the family, and the handover.
                                         // Confirmed once each, never after a check first (the manager rule was dropped 2026-12-01).
                                         val roles = if (!manages || you || who == null) emptyList() else buildList {
@@ -403,12 +405,15 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                                             // Not while a handover is left half done: Finish handing over is the way on from there.
                                             if (iAmOrganizer && "billing" !in member.roles && com.hushos.app.data.families.handoverToFinish(view, me) == null)
                                                 add("Make them the organizer" to { families.askRole(RoleAsk(groupId, ref, RoleKind.ORGANIZER)) })
+                                            // The app ends it by itself as a manager opens it: this is for one that got no answer.
+                                            if (takesOver != null && families.stopKeys[groupId] == com.hushos.app.data.families.OwnKeys.HELD)
+                                                add("Stop the takeover" to { families.stopTakeover(groupId, ref) })
                                         }
                                         // Last on a manager's menu (the web's MemberList): Remove from family, or why it can't be done yet.
                                         val remove = if (!manages || you || who == null) null
                                             else RemoveItem(removeBlocker(member.userId, firstNameOf(who.name), named)) { families.askRemove(groupId, ref, member) }
                                         MemberRow(who?.name ?: "Someone", who?.email, member.userId, FamilySync.rolesLine(member.roles), you, standing, unread, roles,
-                                            busy = families.roleBusy != null, remove = remove) { startCheck(ref, standing) }
+                                            standIn = view.standIn.equals(member.userId, ignoreCase = true), takesOver = takesOver, busy = families.roleBusy != null, remove = remove) { startCheck(ref, standing) }
                                     }
                                 }
                                 if (manages) Invitations(model, groupId)
@@ -780,7 +785,7 @@ private fun CancelInvitationDialog(model: DriveViewModel, groupId: String, invit
  */
 @Composable
 private fun MemberRow(name: String, email: String?, userId: String, role: String, you: Boolean, standing: MemberStanding?, unread: Boolean,
-    roleItems: List<Pair<String, () -> Unit>>, busy: Boolean, remove: RemoveItem?, check: () -> Unit) {
+    roleItems: List<Pair<String, () -> Unit>>, standIn: Boolean, takesOver: Long?, busy: Boolean, remove: RemoveItem?, check: () -> Unit) {
     val alpine = Alpine.colors
     var menu by remember { mutableStateOf(false) }
     val checkable = !you && !email.isNullOrEmpty()
@@ -792,9 +797,13 @@ private fun MemberRow(name: String, email: String?, userId: String, role: String
             Column(Modifier.weight(1f).padding(start = AlpineSpace.S4)) {
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(if (you) "$name (you)" else name, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = AlpineSpace.S3))
-                    Text(role, style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S1)) {
+                        Text(role, style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted)
+                        if (standIn) WordBadge("Stand-in")
+                    }
                 }
                 if (!email.isNullOrEmpty()) Text(email, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                if (takesOver != null) Text("Takes over on ${com.hushos.app.data.families.TakeoverTime.day(takesOver)}", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
                 if (!you) when {
                     standing == MemberStanding.CHANGED -> Text("Account changed", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
                     standing == MemberStanding.VERIFIED -> VerifiedLabel(true)

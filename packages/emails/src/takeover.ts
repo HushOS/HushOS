@@ -14,7 +14,7 @@ const letters = new Intl.Segmenter('en', { granularity: 'grapheme' });
  * a mail app makes a link or a number to call of. It finds an address by a dot, colon, slash or @ that touches the
  * next word, and a number by its digits: a character without width goes behind each of them.
  */
-function typed(name: string) {
+export function typed(name: string) {
     const line = name.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}\s]+/gu, ' ').trim();
     if (!/[\p{L}\p{N}\p{P}\p{S}]/u.test(line)) return 'Someone';
     const parts = Array.from(letters.segment(line), ({ segment }) => segment);

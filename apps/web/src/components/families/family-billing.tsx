@@ -62,7 +62,6 @@ import {
     removeRange,
     renewalAmount,
     TAX_ON_CHARGES,
-    planMustHold,
     tierMoves,
     upgradeStanding,
     upgradeWaiting,
@@ -73,7 +72,7 @@ import {
     type Standing,
     type TierMove,
 } from '@/lib/families/family-billing';
-import { formatMoney, formatQuota, formatSpace } from '@/lib/platform/format';
+import { formatMoney, formatQuota, formatSpace, filesIn } from '@/lib/platform/format';
 import { authError } from '@/lib/platform/form';
 import { unreadable } from '@/lib/platform/no-answer';
 import { usePageRestored } from '@/lib/platform/page-restore';
@@ -140,14 +139,24 @@ const roundedLabel = (bytes: string) => (bytes === '0' ? 'Under 1 GB' : formatQu
  * Nobody sees names, counts or types of anyone's files. Shown only while the family has a
  * pool to share (billing on, a live plan).
  */
-export function FamilyStorage({ userId, groupId }: { userId: string; groupId: string }) {
+export function FamilyStorage({
+    userId,
+    groupId,
+    children,
+}: {
+    userId: string;
+    groupId: string;
+    /* Of the family's earlier versions, which a manager sees on a server that sells nothing, too. */
+    children?: ReactNode;
+}) {
     const summary = useQuery(familyBillingQueryOptions(userId, groupId));
     const detail = useQuery(familyQueryOptions(userId, groupId));
     // What is free, as the sidebar says it: the server's figure for this pool, which counts
     // uploads in flight; the summary's own arithmetic only for a payer who isn't pooled.
     const account = useQuery(storageQueryOptions);
     const data = summary.data;
-    if (!poolShown(data)) return null;
+    if (!poolShown(data))
+        return children ? <SettingsGroup title="Storage">{children}</SettingsGroup> : null;
     const { usage, storage } = data;
     // Someone without billing sees the plan here, beside the storage it gives, not in a
     // section of its own that would only repeat the page header's places.
@@ -160,7 +169,7 @@ export function FamilyStorage({ userId, groupId }: { userId: string; groupId: st
             </Setting>
         ) : null;
     const quota = BigInt(storage.quotaBytes);
-    const used = BigInt(storage.usedBytes);
+    const used = filesIn(storage);
     const free =
         account.data?.pool?.groupId === groupId
             ? BigInt(account.data.availableBytes)
@@ -220,7 +229,7 @@ export function FamilyStorage({ userId, groupId }: { userId: string; groupId: st
                     {planRow}
                     <Setting data={{ 'data-usage-total': true }} label="Used">
                         <Figure>
-                            {formatSpace(storage.usedBytes)} of {formatQuota(storage.quotaBytes)}
+                            {formatSpace(used.toString())} of {formatQuota(storage.quotaBytes)}
                         </Figure>
                         {free === 0n && <span className="block">{full}</span>}
                         {meter}
@@ -233,6 +242,7 @@ export function FamilyStorage({ userId, groupId }: { userId: string; groupId: st
                     {folders}
                 </div>
             )}
+            {children}
         </SettingsGroup>
     );
 }
@@ -1857,8 +1867,8 @@ function ChangePlanDialog({
                 {chosen.over > 0n && summary.storage && (
                     <Alert variant="warning" data-tier-over>
                         <AlertDescription>
-                            Your family stores {spaceOf(planMustHold(summary.storage))}. Free at
-                            least {spaceOf(chosen.over, 'up')} to change to {tierName(chosen.plan)}.
+                            Your family stores {spaceOf(filesIn(summary.storage))}. Free at least{' '}
+                            {spaceOf(chosen.over, 'up')} to change to {tierName(chosen.plan)}.
                         </AlertDescription>
                     </Alert>
                 )}

@@ -979,9 +979,10 @@ export type HistoryPage = {
     versionChanges: number | null;
     /*
      * How many earlier versions there are on all pages, as this one was read, and whether this account may delete
-     * them all at once. Left out by a server that keeps one, and where this account isn't told of them.
+     * them all at once; and which version is the file, whose own row a legacy restore may have put on a later page.
+     * Left out by a server that keeps one, and where this account isn't told of them.
      */
-    earlier?: { versions: number; mayDelete: boolean };
+    earlier?: { versions: number; mayDelete: boolean; currentVersionId: string };
 };
 /* An earlier version restored as a new one on top: its content key under the file's present key, signed. */
 export type RestoreVersionInput = {

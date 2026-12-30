@@ -952,7 +952,7 @@ const cases: Record<string, Case> = {
                 nextCursor: shareId,
                 whole: true,
                 versionChanges: 3,
-                earlier: { versions: 2, mayDelete: false },
+                earlier: { versions: 2, mayDelete: false, currentVersionId: 'v1' },
             } satisfies Reply<typeof drive.listHistory>,
         },
         stray: (v) =>
