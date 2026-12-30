@@ -66,6 +66,7 @@ export type NavItem = {
         | '/app/trash'
         | '/app/shared'
         | '/app/contacts'
+        | '/app/affiliate'
         | '/app/tags'
         | '/app/settings'
         | '/app/settings/storage'

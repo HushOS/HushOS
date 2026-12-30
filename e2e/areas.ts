@@ -279,7 +279,13 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
     { paths: ['e2e/fixtures/start-over.ts'], specs: ['first-use', 'families'] },
     { paths: [`${APP}/_drive/contacts`], specs: ['contacts'] },
     {
-        paths: [`${APP}/_drive/referrals`, 'apps/web/src/routes/r/'],
+        paths: [
+            `${APP}/_drive/referrals`,
+            // No spec opens an affiliate's own page yet; this one has the menus that lead to it.
+            `${APP}/_drive/affiliate.`,
+            'apps/web/src/components/affiliates/',
+            'apps/web/src/routes/r/',
+        ],
         specs: ['referrals'],
     },
     {

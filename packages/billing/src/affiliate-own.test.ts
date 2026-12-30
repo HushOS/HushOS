@@ -118,6 +118,7 @@ test('the page says of those below only what their one above may know', async ()
             durationMonths: null,
             hasDiscount: false,
             commissionBps: 3000,
+            earns: true,
             state: 'working',
             mayBringIn: true,
             canAdd: true,
@@ -141,6 +142,7 @@ test('the page says of those below only what their one above may know', async ()
                     mayBringIn: true,
                     state: 'working',
                     canChange: true,
+                    canLetAdd: true,
                     figures: every(none),
                 },
                 {
@@ -155,6 +157,7 @@ test('the page says of those below only what their one above may know', async ()
                     mayBringIn: false,
                     state: 'working',
                     canChange: false,
+                    canLetAdd: false,
                     figures: one,
                 },
             ],
@@ -171,6 +174,20 @@ test('the page says of those below only what their one above may know', async ()
         ['held', false],
         ['held', false],
     ]);
+});
+
+test('the right to add people is offered where it can be given or taken', async () => {
+    const { ada, ben } = await three();
+    const offered = async (one: typeof ada) =>
+        (await ownAffiliate(one.userId)).places[0]!.people.map(({ canLetAdd }) => canLetAdd);
+    expect(await offered(ada)).toEqual([true, false]);
+    // Cleo is on the last level.
+    expect(await offered(ben)).toEqual([false]);
+    // Without it herself, Ada can take it from Ben and not give it back.
+    await growth.updateAffiliate(ada.id, { mayBringIn: false });
+    expect(await offered(ada)).toEqual([true, false]);
+    await changePerson(ada.userId, ben.id, { mayBringIn: false });
+    expect(await offered(ada)).toEqual([false, false]);
 });
 
 test('a change takes only what the one above decides, and leaves the rest as it was', async () => {

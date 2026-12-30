@@ -205,6 +205,7 @@ export async function ownPlaces(userId: string) {
             const mine = await tx
                 .select({
                     ...placeColumns,
+                    earns: sql<boolean>`${affiliates.earningEndedAt} is null`,
                     percentOff: affiliates.percentOff,
                     duration: affiliates.duration,
                     durationMonths: affiliates.durationMonths,

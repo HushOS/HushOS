@@ -79,6 +79,8 @@ import { Route as AuthenticatedAppSettingsDevicesRouteImport } from './routes/_a
 import { Route as AuthenticatedAppSettingsNotificationsRouteImport } from './routes/_authenticated/app/settings/notifications'
 import { Route as AuthenticatedAppSettingsProfileRouteImport } from './routes/_authenticated/app/settings/profile'
 import { Route as AuthenticatedAppSettingsStorageRouteImport } from './routes/_authenticated/app/settings/storage'
+import { Route as AuthenticatedAppDriveAffiliateIndexRouteImport } from './routes/_authenticated/app/_drive/affiliate.index'
+import { Route as AuthenticatedAppDriveAffiliatePersonIdRouteImport } from './routes/_authenticated/app/_drive/affiliate.$personId'
 import { Route as AuthenticatedAppDriveDriveIndexRouteImport } from './routes/_authenticated/app/_drive/drive/index'
 import { Route as AuthenticatedAppDriveFamiliesIndexRouteImport } from './routes/_authenticated/app/_drive/families/index'
 import { Route as AuthenticatedAppDriveFamilyPageRouteRouteImport } from './routes/_authenticated/app/_drive/family/_page/route'
@@ -475,6 +477,18 @@ const AuthenticatedAppSettingsStorageRoute =
     path: '/storage',
     getParentRoute: () => AuthenticatedAppSettingsRouteRoute,
   } as any)
+const AuthenticatedAppDriveAffiliateIndexRoute =
+  AuthenticatedAppDriveAffiliateIndexRouteImport.update({
+    id: '/affiliate/',
+    path: '/affiliate/',
+    getParentRoute: () => AuthenticatedAppDriveRoute,
+  } as any)
+const AuthenticatedAppDriveAffiliatePersonIdRoute =
+  AuthenticatedAppDriveAffiliatePersonIdRouteImport.update({
+    id: '/affiliate/$personId',
+    path: '/affiliate/$personId',
+    getParentRoute: () => AuthenticatedAppDriveRoute,
+  } as any)
 const AuthenticatedAppDriveDriveIndexRoute =
   AuthenticatedAppDriveDriveIndexRouteImport.update({
     id: '/drive/',
@@ -676,10 +690,12 @@ export interface FileRoutesByFullPath {
   '/app/': typeof AuthenticatedAppDriveIndexRoute
   '/app/admin/': typeof AuthenticatedAppAdminIndexRoute
   '/app/settings/': typeof AuthenticatedAppSettingsIndexRoute
+  '/app/affiliate/$personId': typeof AuthenticatedAppDriveAffiliatePersonIdRoute
   '/app/tags/$tagId': typeof AuthenticatedAppDriveTagsTagIdRoute
   '/app/admin/accounts/$accountId': typeof AuthenticatedAppAdminAccountsAccountIdRoute
   '/app/settings/security/activity': typeof AuthenticatedAppSettingsSecurityActivityRoute
   '/app/settings/security/recovery-phrase': typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
+  '/app/affiliate/': typeof AuthenticatedAppDriveAffiliateIndexRoute
   '/app/drive/': typeof AuthenticatedAppDriveDriveIndexRoute
   '/app/families/': typeof AuthenticatedAppDriveFamiliesIndexRoute
   '/app/tags/': typeof AuthenticatedAppDriveTagsIndexRoute
@@ -762,10 +778,12 @@ export interface FileRoutesByTo {
   '/app/settings/storage': typeof AuthenticatedAppSettingsStorageRoute
   '/app/admin': typeof AuthenticatedAppAdminIndexRoute
   '/app/settings': typeof AuthenticatedAppSettingsIndexRoute
+  '/app/affiliate/$personId': typeof AuthenticatedAppDriveAffiliatePersonIdRoute
   '/app/tags/$tagId': typeof AuthenticatedAppDriveTagsTagIdRoute
   '/app/admin/accounts/$accountId': typeof AuthenticatedAppAdminAccountsAccountIdRoute
   '/app/settings/security/activity': typeof AuthenticatedAppSettingsSecurityActivityRoute
   '/app/settings/security/recovery-phrase': typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
+  '/app/affiliate': typeof AuthenticatedAppDriveAffiliateIndexRoute
   '/app/drive': typeof AuthenticatedAppDriveDriveIndexRoute
   '/app/families': typeof AuthenticatedAppDriveFamiliesIndexRoute
   '/app/tags': typeof AuthenticatedAppDriveTagsIndexRoute
@@ -856,10 +874,12 @@ export interface FileRoutesById {
   '/_authenticated/app/admin/': typeof AuthenticatedAppAdminIndexRoute
   '/_authenticated/app/settings/': typeof AuthenticatedAppSettingsIndexRoute
   '/_authenticated/app/_drive/family/_page': typeof AuthenticatedAppDriveFamilyPageRouteRouteWithChildren
+  '/_authenticated/app/_drive/affiliate/$personId': typeof AuthenticatedAppDriveAffiliatePersonIdRoute
   '/_authenticated/app/_drive/tags/$tagId': typeof AuthenticatedAppDriveTagsTagIdRoute
   '/_authenticated/app/admin/accounts/$accountId': typeof AuthenticatedAppAdminAccountsAccountIdRoute
   '/_authenticated/app/settings/security/activity': typeof AuthenticatedAppSettingsSecurityActivityRoute
   '/_authenticated/app/settings/security/recovery-phrase': typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
+  '/_authenticated/app/_drive/affiliate/': typeof AuthenticatedAppDriveAffiliateIndexRoute
   '/_authenticated/app/_drive/drive/': typeof AuthenticatedAppDriveDriveIndexRoute
   '/_authenticated/app/_drive/families/': typeof AuthenticatedAppDriveFamiliesIndexRoute
   '/_authenticated/app/_drive/tags/': typeof AuthenticatedAppDriveTagsIndexRoute
@@ -949,10 +969,12 @@ export interface FileRouteTypes {
     | '/app/'
     | '/app/admin/'
     | '/app/settings/'
+    | '/app/affiliate/$personId'
     | '/app/tags/$tagId'
     | '/app/admin/accounts/$accountId'
     | '/app/settings/security/activity'
     | '/app/settings/security/recovery-phrase'
+    | '/app/affiliate/'
     | '/app/drive/'
     | '/app/families/'
     | '/app/tags/'
@@ -1035,10 +1057,12 @@ export interface FileRouteTypes {
     | '/app/settings/storage'
     | '/app/admin'
     | '/app/settings'
+    | '/app/affiliate/$personId'
     | '/app/tags/$tagId'
     | '/app/admin/accounts/$accountId'
     | '/app/settings/security/activity'
     | '/app/settings/security/recovery-phrase'
+    | '/app/affiliate'
     | '/app/drive'
     | '/app/families'
     | '/app/tags'
@@ -1128,10 +1152,12 @@ export interface FileRouteTypes {
     | '/_authenticated/app/admin/'
     | '/_authenticated/app/settings/'
     | '/_authenticated/app/_drive/family/_page'
+    | '/_authenticated/app/_drive/affiliate/$personId'
     | '/_authenticated/app/_drive/tags/$tagId'
     | '/_authenticated/app/admin/accounts/$accountId'
     | '/_authenticated/app/settings/security/activity'
     | '/_authenticated/app/settings/security/recovery-phrase'
+    | '/_authenticated/app/_drive/affiliate/'
     | '/_authenticated/app/_drive/drive/'
     | '/_authenticated/app/_drive/families/'
     | '/_authenticated/app/_drive/tags/'
@@ -1684,6 +1710,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAppSettingsStorageRouteImport
       parentRoute: typeof AuthenticatedAppSettingsRouteRoute
     }
+    '/_authenticated/app/_drive/affiliate/': {
+      id: '/_authenticated/app/_drive/affiliate/'
+      path: '/affiliate'
+      fullPath: '/app/affiliate/'
+      preLoaderRoute: typeof AuthenticatedAppDriveAffiliateIndexRouteImport
+      parentRoute: typeof AuthenticatedAppDriveRoute
+    }
+    '/_authenticated/app/_drive/affiliate/$personId': {
+      id: '/_authenticated/app/_drive/affiliate/$personId'
+      path: '/affiliate/$personId'
+      fullPath: '/app/affiliate/$personId'
+      preLoaderRoute: typeof AuthenticatedAppDriveAffiliatePersonIdRouteImport
+      parentRoute: typeof AuthenticatedAppDriveRoute
+    }
     '/_authenticated/app/_drive/drive/': {
       id: '/_authenticated/app/_drive/drive/'
       path: '/drive'
@@ -1984,7 +2024,9 @@ interface AuthenticatedAppDriveRouteChildren {
   AuthenticatedAppDriveSharedRoute: typeof AuthenticatedAppDriveSharedRoute
   AuthenticatedAppDriveTrashRoute: typeof AuthenticatedAppDriveTrashRoute
   AuthenticatedAppDriveIndexRoute: typeof AuthenticatedAppDriveIndexRoute
+  AuthenticatedAppDriveAffiliatePersonIdRoute: typeof AuthenticatedAppDriveAffiliatePersonIdRoute
   AuthenticatedAppDriveTagsTagIdRoute: typeof AuthenticatedAppDriveTagsTagIdRoute
+  AuthenticatedAppDriveAffiliateIndexRoute: typeof AuthenticatedAppDriveAffiliateIndexRoute
   AuthenticatedAppDriveDriveIndexRoute: typeof AuthenticatedAppDriveDriveIndexRoute
   AuthenticatedAppDriveTagsIndexRoute: typeof AuthenticatedAppDriveTagsIndexRoute
   AuthenticatedAppDriveAdminAffiliatesAffiliateIdRoute: typeof AuthenticatedAppDriveAdminAffiliatesAffiliateIdRoute
@@ -2006,7 +2048,11 @@ const AuthenticatedAppDriveRouteChildren: AuthenticatedAppDriveRouteChildren = {
   AuthenticatedAppDriveSharedRoute: AuthenticatedAppDriveSharedRoute,
   AuthenticatedAppDriveTrashRoute: AuthenticatedAppDriveTrashRoute,
   AuthenticatedAppDriveIndexRoute: AuthenticatedAppDriveIndexRoute,
+  AuthenticatedAppDriveAffiliatePersonIdRoute:
+    AuthenticatedAppDriveAffiliatePersonIdRoute,
   AuthenticatedAppDriveTagsTagIdRoute: AuthenticatedAppDriveTagsTagIdRoute,
+  AuthenticatedAppDriveAffiliateIndexRoute:
+    AuthenticatedAppDriveAffiliateIndexRoute,
   AuthenticatedAppDriveDriveIndexRoute: AuthenticatedAppDriveDriveIndexRoute,
   AuthenticatedAppDriveTagsIndexRoute: AuthenticatedAppDriveTagsIndexRoute,
   AuthenticatedAppDriveAdminAffiliatesAffiliateIdRoute:

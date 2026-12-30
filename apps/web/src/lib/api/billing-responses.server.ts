@@ -292,6 +292,83 @@ export const referralsResponse = t.Object({
     affiliates: t.Array(ownAffiliate),
 });
 
+/* AffiliatePeriods: what came through somebody, and what the reader earned by it, by currency. */
+const figures = t.Object({
+    brought: t.Integer(),
+    orders: t.Integer(),
+    earned: t.Record(t.String(), t.Integer()),
+});
+const periods = t.Object({ week: figures, month: figures, all: figures });
+const affiliateState = t.Union([
+    t.Literal('working'),
+    t.Literal('paused'),
+    t.Literal('held'),
+    t.Literal('removed'),
+]);
+
+/*
+ * GET /billing/my-affiliate (AffiliatePage): an affiliate's own places and whoever is below them.
+ * Never what somebody else is paid or owed, an address, or anything about a customer.
+ */
+export const myAffiliateResponse = t.Object({
+    asOf: t.String(),
+    places: t.Array(
+        t.Object({
+            id: t.String(),
+            name: t.String(),
+            code: t.String(),
+            url: t.String(),
+            percentOff: t.Integer(),
+            duration,
+            durationMonths: t.Nullable(t.Integer()),
+            hasDiscount: t.Boolean(),
+            commissionBps: t.Integer(),
+            earns: t.Boolean(),
+            state: affiliateState,
+            mayBringIn: t.Boolean(),
+            canAdd: t.Boolean(),
+            addedBy: t.Nullable(t.String()),
+            earnings: affiliateStats.properties.earnings,
+            own: periods,
+            elsewhere: t.Nullable(periods),
+            total: periods,
+            people: t.Array(
+                t.Object({
+                    id: t.String(),
+                    parentId: t.String(),
+                    name: t.Nullable(t.String()),
+                    code: t.Nullable(t.String()),
+                    url: t.Nullable(t.String()),
+                    commissionBps: t.Integer(),
+                    keepBps: t.Integer(),
+                    mayBringIn: t.Boolean(),
+                    state: affiliateState,
+                    canChange: t.Boolean(),
+                    canLetAdd: t.Boolean(),
+                    figures: periods,
+                }),
+            ),
+            invitations: t.Array(
+                t.Object({
+                    id: t.String(),
+                    email: t.String(),
+                    code: t.String(),
+                    commissionBps: t.Integer(),
+                    keepBps: t.Integer(),
+                    mayBringIn: t.Boolean(),
+                    expiresAt: t.String(),
+                }),
+            ),
+        }),
+    ),
+});
+
+/* GET /billing/my-affiliate/here. */
+export const isAffiliateResponse = t.Object({ affiliate: t.Boolean() });
+
+/* PATCH and DELETE /billing/my-affiliate/people/:id. */
+export const personChangedResponse = t.Object({ success: t.Literal(true) });
+
 /* GET /billing/affiliates (AffiliateList): newest first, removed ones too. */
 export const affiliatesResponse = t.Object({ asOf: t.String(), affiliates: t.Array(affiliate) });
 

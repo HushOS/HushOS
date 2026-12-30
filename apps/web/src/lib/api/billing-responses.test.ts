@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { Elysia, type AnySchema } from 'elysia';
 import { describe, expect, test } from 'vitest';
+import type * as ownPage from '@hushos/billing/affiliate-own';
 import type * as growth from '@hushos/billing/growth';
 import type * as billing from '@hushos/billing/server';
 import {
@@ -19,6 +20,9 @@ import {
     groupPlanResponse,
     groupUnitsResponse,
     handleResponse,
+    isAffiliateResponse,
+    myAffiliateResponse,
+    personChangedResponse,
     referralsResponse,
     summaryResponse,
     urlResponse,
@@ -333,6 +337,76 @@ const own: Reply<typeof growth.getReferralSummary>['affiliates'][number] = {
     stats: creator.stats,
 };
 
+const nothing = { brought: 0, orders: 0, earned: {} };
+const none = { week: nothing, month: nothing, all: nothing };
+const some = {
+    week: nothing,
+    month: { brought: 1, orders: 0, earned: {} },
+    all: { brought: 4, orders: 2, earned: { usd: 240, eur: 114 } },
+};
+type Place = Reply<typeof ownPage.ownAffiliate>['places'][number];
+const place: Place = {
+    id: affiliateId,
+    name: 'Ada Reviews',
+    code: 'ADA20',
+    url: 'http://localhost:5173/go/ada',
+    percentOff: 20,
+    duration: 'repeating',
+    durationMonths: 3,
+    hasDiscount: true,
+    commissionBps: 3000,
+    earns: true,
+    state: 'working',
+    mayBringIn: true,
+    canAdd: true,
+    addedBy: null,
+    earnings: creator.stats.earnings,
+    own: some,
+    elsewhere: some,
+    total: some,
+    people: [
+        {
+            id: otherId,
+            parentId: affiliateId,
+            name: 'Ben Okri',
+            code: 'BEN20',
+            url: 'http://localhost:5173/go/ben',
+            commissionBps: 2000,
+            keepBps: 1000,
+            mayBringIn: true,
+            state: 'held',
+            canChange: true,
+            canLetAdd: true,
+            figures: some,
+        },
+        {
+            id: userId,
+            parentId: otherId,
+            name: null,
+            code: null,
+            url: null,
+            commissionBps: 1500,
+            keepBps: 1000,
+            mayBringIn: false,
+            state: 'removed',
+            canChange: false,
+            canLetAdd: false,
+            figures: some,
+        },
+    ],
+    invitations: [
+        {
+            id: userId,
+            email: 'kris@example.com',
+            code: 'KRIS20',
+            commissionBps: 1000,
+            keepBps: 2000,
+            mayBringIn: false,
+            expiresAt: '2027-01-13T12:00:00.000Z',
+        },
+    ],
+};
+
 /*
  * Per route: the replies the package can give, the object a new column would surface in (a stray
  * field is planted there and at the top), and a field the reply cannot go out without.
@@ -527,6 +601,45 @@ const cases: Record<string, Case> = {
         },
         stray: (v) => v.affiliates[0]?.stats ?? v.signup,
         required: ['runs a creator', (v) => delete v.affiliates[0].hasDiscount],
+    },
+    'GET /billing/my-affiliate': {
+        schema: myAffiliateResponse,
+        samples: {
+            'with people below': {
+                asOf: '2026-12-30T12:00:00.123Z',
+                places: [
+                    place,
+                    {
+                        ...place,
+                        state: 'paused',
+                        addedBy: 'Ben Okri',
+                        durationMonths: null,
+                        duration: 'forever',
+                        earnings: {},
+                        own: none,
+                        elsewhere: null,
+                        total: none,
+                        people: [],
+                        invitations: [],
+                    },
+                ],
+            } satisfies Reply<typeof ownPage.ownAffiliate>,
+        },
+        // Where a column of the table would come through: what is said of somebody else.
+        stray: (v) => v.places[0].people[0],
+        required: ['with people below', (v) => delete v.places[0].people[0].canChange],
+    },
+    'GET /billing/my-affiliate/here': {
+        schema: isAffiliateResponse,
+        samples: { yes: { affiliate: true }, no: { affiliate: false } },
+        stray: (v) => v,
+        required: ['no', (v) => delete v.affiliate],
+    },
+    'PATCH and DELETE /billing/my-affiliate/people/:id': {
+        schema: personChangedResponse,
+        samples: { done: { success: true } },
+        stray: (v) => v,
+        required: ['done', (v) => delete v.success],
     },
     'GET /billing/affiliates': {
         schema: affiliatesResponse,
@@ -728,6 +841,10 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/billing/groups/:id/cancel': groupBillingChangedResponse,
     'POST /api/billing/groups/:id/resume': groupBillingChangedResponse,
     'POST /api/billing/groups/:id/sync': groupBillingResponse,
+    'GET /api/billing/my-affiliate': myAffiliateResponse,
+    'GET /api/billing/my-affiliate/here': isAffiliateResponse,
+    'PATCH /api/billing/my-affiliate/people/:id': personChangedResponse,
+    'DELETE /api/billing/my-affiliate/people/:id': personChangedResponse,
     'GET /api/billing/affiliates': affiliatesResponse,
     'GET /api/billing/affiliates/handle': handleResponse,
     'POST /api/billing/affiliates': affiliateResponse,

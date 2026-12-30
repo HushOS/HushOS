@@ -60,7 +60,8 @@ export function NameCell({
         <td
             className={cn(
                 cell,
-                'max-xl:col-span-2 max-xl:row-start-1 xl:relative xl:max-w-[340px]',
+                // At its top, where the lines meet it, beside an amount in two currencies.
+                'max-xl:col-span-2 max-xl:row-start-1 max-xl:self-start xl:relative xl:max-w-[340px]',
                 'xl:ps-[calc(var(--base)+var(--depth)*var(--step)+var(--slot))]',
             )}
         >

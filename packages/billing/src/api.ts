@@ -345,6 +345,8 @@ export type AffiliatePerson = {
     state: AffiliateState;
     /* Directly below the reader, who may change them now. */
     canChange: boolean;
+    /* And may say whether they can add people: not on the last level, nor give what one hasn't. */
+    canLetAdd: boolean;
     figures: AffiliatePeriods;
 };
 export type AffiliatePlace = {
@@ -358,6 +360,8 @@ export type AffiliatePlace = {
     /* Whether a checkout takes anything off with this code. */
     hasDiscount: boolean;
     commissionBps: number;
+    /* Whether people they brought still earn them anything; only an operator ends that. */
+    earns: boolean;
     state: AffiliateState;
     mayBringIn: boolean;
     /* Whether they may add somebody now. */
@@ -575,6 +579,12 @@ export interface GrowthApi {
     referrals(): Promise<ReferralSummary>;
     /* Keeps an offer's code for the signed-in person's next checkout. */
     rememberCoupon(code: string): Promise<{ code: string }>;
+    /* An affiliate's own page. Refused (404) for an account that is none. */
+    ownAffiliate(): Promise<AffiliatePage>;
+    /* Whether there is one to go to. */
+    isAffiliate(): Promise<{ affiliate: boolean }>;
+    changePerson(id: string, patch: AffiliatePersonPatch): Promise<{ success: true }>;
+    removePerson(id: string): Promise<{ success: true }>;
     listAffiliates(): Promise<AffiliateList>;
     createAffiliate(input: NewAffiliate): Promise<AffiliateView>;
     updateAffiliate(id: string, patch: AffiliatePatch): Promise<AffiliateView>;

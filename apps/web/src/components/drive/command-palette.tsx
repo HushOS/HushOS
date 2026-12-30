@@ -23,6 +23,7 @@ import {
     MonitorIcon,
     MoonIcon,
     PencilIcon,
+    PercentIcon,
     SearchIcon,
     SettingsIcon,
     Share2Icon,
@@ -78,6 +79,7 @@ import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import { useOpenNode } from '@/lib/drive/open-node';
 import { setPaletteOpen, setPaletteQuery, usePaletteState } from '@/lib/drive/palette';
 import { nodeKind } from '@/lib/viewers/previews';
+import { useIsAffiliate } from '@/lib/billing/own-affiliate';
 import { useBillingEnabled } from '@/lib/billing/queries';
 import { cue } from '@/lib/platform/sounds';
 import { emptyTrashAll } from '@/lib/drive/trash';
@@ -126,6 +128,13 @@ const account: (NavItem & { keywords?: string[] })[] = [
     },
     { to: '/app/referrals', label: 'Invite friends', icon: GiftIcon, active: () => false },
 ];
+/* An affiliate's own page; nobody else has one. */
+const affiliatePage: NavItem = {
+    to: '/app/affiliate',
+    label: 'Affiliate',
+    icon: PercentIcon,
+    active: () => false,
+};
 /* Search results keep the catalogue's order and a chosen result's actions are never filtered by the file's name. */
 const SEARCH_HITS = 8;
 function paletteFilter(value: string, search: string, keywords?: string[]) {
@@ -177,6 +186,7 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
     const router = useRouter();
     const queryClient = useQueryClient();
     const billing = useBillingEnabled();
+    const affiliate = useIsAffiliate();
     const workspace = useWorkspacePlaces();
     const { theme, setTheme } = useTheme();
     const unlocked = useAuthView((state) => state.unlockedUserId) === user.id;
@@ -235,6 +245,7 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
             // Where nothing is sold, the page is called what it is.
             item.to === '/app/settings/storage' && !billing ? { ...item, label: 'Storage' } : item,
         ),
+        ...(affiliate ? [affiliatePage] : []),
         ...(user.role === 'admin' ? operator.filter((item) => !item.billing || billing) : []),
     ];
     return (

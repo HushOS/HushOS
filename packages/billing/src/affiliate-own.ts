@@ -31,6 +31,9 @@ export async function ownAffiliate(userId: string): Promise<AffiliatePage> {
     return { asOf: asOf.toISOString(), places: places.map(placeView) };
 }
 
+/* Whether an account has that page to go to: for the menu of everybody signed in. */
+export const isAffiliate = ownAffiliateRepository.hasPlace;
+
 function placeView(place: Read): AffiliatePlace {
     const state = stateOf(place);
     const rates = new Map(place.people.map((person) => [person.id, person]));
@@ -54,6 +57,7 @@ function placeView(place: Read): AffiliatePlace {
         durationMonths: place.durationMonths,
         hasDiscount: place.live && offeredDiscount(place) !== null,
         commissionBps: place.commissionBps,
+        earns: place.earns,
         state,
         mayBringIn: place.mayBringIn,
         canAdd: state === 'working' && place.mayBringIn,
@@ -71,20 +75,24 @@ function placeView(place: Read): AffiliatePlace {
             mayBringIn: one.mayBringIn,
             expiresAt: one.expiresAt.toISOString(),
         })),
-        people: place.people.map((person): AffiliatePerson => ({
-            id: person.id,
-            parentId: person.parentId!,
-            // The name may be there for an operator still, until nothing is owed.
-            name: person.accountDeleted ? null : person.name,
-            code: person.accountDeleted ? null : person.code,
-            url: person.accountDeleted ? null : affiliateUrl(person.slug),
-            commissionBps: person.commissionBps,
-            keepBps: Math.max(0, place.commissionBps - directly(person).commissionBps),
-            mayBringIn: person.mayBringIn,
-            state: stateOf(person),
-            canChange: state === 'working' && person.parentId === place.id && !person.ended,
-            figures: person.figures,
-        })),
+        people: place.people.map((person): AffiliatePerson => {
+            const canChange = state === 'working' && person.parentId === place.id && !person.ended;
+            return {
+                id: person.id,
+                parentId: person.parentId!,
+                // The name may be there for an operator still, until nothing is owed.
+                name: person.accountDeleted ? null : person.name,
+                code: person.accountDeleted ? null : person.code,
+                url: person.accountDeleted ? null : affiliateUrl(person.slug),
+                commissionBps: person.commissionBps,
+                keepBps: Math.max(0, place.commissionBps - directly(person).commissionBps),
+                mayBringIn: person.mayBringIn,
+                state: stateOf(person),
+                canChange,
+                canLetAdd: canChange && person.level < 3 && (place.mayBringIn || person.mayBringIn),
+                figures: person.figures,
+            };
+        }),
     };
 }
 

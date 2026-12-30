@@ -12,6 +12,7 @@ import {
     LockKeyholeOpenIcon,
     LogOutIcon,
     MonitorSmartphoneIcon,
+    PercentIcon,
     ShieldIcon,
     SunIcon,
     UserIcon,
@@ -26,6 +27,7 @@ import { notificationSettingsQueryOptions } from '@/lib/account/notification-set
 import type { SettingsPath } from '@/lib/account/settings-address';
 import { useAuthView } from '@/lib/auth/auth-view';
 import { twoStepQueryOptions } from '@/lib/auth/two-step';
+import { useIsAffiliate } from '@/lib/billing/own-affiliate';
 import {
     formatQuota,
     formatSpace,
@@ -37,7 +39,7 @@ import { helpContactQueryOptions } from '@/lib/site/social';
 /*
  * Settings' sections. From a tablet up they are a plain list beside the section that is open; on a
  * phone they are a page of their own, in groups as on iOS, each row with what it is now, and under
- * them what the menu under the name holds: Invite friends, Help, Lock and Sign out.
+ * them what the menu under the name holds: Invite friends, an affiliate's own page, Help, Lock and Sign out.
  */
 const ABOUT = '/app/settings/about';
 type Section = { to: SettingsPath; label: string; icon: typeof UserIcon };
@@ -219,6 +221,7 @@ function AboutRow() {
 /* What the menu under the name holds beside Settings, and About, at the foot of the phone's list. */
 function PhoneExtras({ userId, about }: { userId: string; about: ReactNode }) {
     const { data: contact } = useQuery(helpContactQueryOptions);
+    const affiliate = useIsAffiliate();
     const unlocked = useAuthView((state) => state.unlockedUserId) === userId;
     const restoring = useAuthView((state) => state.restoring);
     const icon = 'size-[18px] shrink-0 text-muted-foreground';
@@ -234,6 +237,16 @@ function PhoneExtras({ userId, about }: { userId: string; about: ReactNode }) {
                         <Onward />
                     </Link>
                 </li>
+                {affiliate && (
+                    <li>
+                        <Link to="/app/affiliate" className={cn(ROW, PHONE_ROW)}>
+                            <PercentIcon aria-hidden="true" className={icon} />
+                            Affiliate
+                            <span className="ml-auto" />
+                            <Onward />
+                        </Link>
+                    </li>
+                )}
                 {contact && (
                     <li>
                         <a

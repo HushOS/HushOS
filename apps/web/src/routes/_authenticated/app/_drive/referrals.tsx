@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Setting, SettingsGroup, SettingsPage } from '@/components/account/settings';
 import { CopyRowButton, DoneSwap } from '@/components/shared/copy-button';
 import { Spinner, TextSwap } from '@/components/shared/motion';
+import { LinkText } from '@/components/shared/link-text';
 import { PageHeader } from '@/components/shared/page-header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -180,14 +181,14 @@ function Invite({
                                 )
                             }
                         >
-                            <Mono>{data.url}</Mono>
+                            <LinkText>{data.url}</LinkText>
                         </Setting>
                         <Setting
                             label="Your code"
                             data={{ 'data-invite': 'code' }}
                             action={<CopyRowButton value={data.code} label="invite code" />}
                         >
-                            <Mono>{data.code}</Mono>
+                            <LinkText>{data.code}</LinkText>
                         </Setting>
                     </SettingsGroup>
                     {phone && (
@@ -304,21 +305,6 @@ function Fact({
                 {phone && line}
             </div>
         </Setting>
-    );
-}
-
-/*
- * A link or a code: one click selects the whole of it, for a browser that refuses to copy. A
- * link's https:// takes no room but is there to be selected, since a pasted address without it
- * may not open (one with a port never does).
- */
-function Mono({ children }: { children: string }) {
-    const secure = children.startsWith('https://');
-    return (
-        <span className="font-mono text-sm wrap-anywhere select-all">
-            {secure && <span className="text-[0px]">https://</span>}
-            {secure ? children.slice('https://'.length) : children}
-        </span>
     );
 }
 
@@ -459,13 +445,13 @@ function CreatorRows({ affiliate }: { affiliate: OwnAffiliateView }) {
                 label="Your page"
                 action={<CopyRowButton value={affiliate.url} label="your page’s address" />}
             >
-                <Mono>{affiliate.url}</Mono>
+                <LinkText>{affiliate.url}</LinkText>
             </Setting>
             <Setting
                 label="Code"
                 action={<CopyRowButton value={affiliate.code} label="creator code" />}
             >
-                <Mono>{affiliate.code}</Mono>
+                <LinkText>{affiliate.code}</LinkText>
             </Setting>
             {/* Without a discount at Polar, checkout takes nothing off: their page names none either. */}
             {affiliate.hasDiscount && (
