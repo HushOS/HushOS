@@ -643,6 +643,8 @@ final class DriveStore {
     @ObservationIgnored var walkEnded: [String: (attempts: Int, until: Date)] = [:]
     /* Moved as every showing of a family's check finishes (its folders listed again), whatever it found: what a family page reads its labels again on. */
     var familyRefreshed: [String: Int] = [:]
+    /* While somebody takes a family over: whether this account can still sign there, as its last check found (OwnKeys). */
+    var familyStopKeys: [String: OwnKeys] = [:]
     /* Moved by every trust reload (refreshSigners): pins saved or changed on another device are read again on it. */
     var trustGeneration = 0
     @ObservationIgnored var familiesSyncedAt: Date?

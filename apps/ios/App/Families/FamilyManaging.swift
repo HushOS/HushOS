@@ -291,6 +291,24 @@ extension DriveStore {
         }
     }
 
+    /* A stand-in's takeover ended by hand, in one tap: it takes nothing from anybody. The family is read again whatever came of it. */
+    func stopTakeover(_ groupId: String, member: FamilyMemberRef) {
+        guard let session = beginSession(), let token = roleChanges.begin(member.userId) else { return }
+        Task {
+            defer { roleChanges.end(token) }
+            do {
+                let stopped = try await inFamily(session, { try await $0.stopTakeover(groupId) })
+                guard current(session) else { return }
+                if stopped == true { notify("\(HushOS.firstName(member.name))’s takeover was stopped") }
+            } catch {
+                guard current(session) else { return }
+                if endsSession(error) { return report(error) }
+                notify("Couldn’t stop that. \(FamilyWords.error(error))")
+            }
+            await readTakeoverAgain(groupId)
+        }
+    }
+
     // MARK: Remove from family
 
     func askRemove(_ sheet: RemovalSheet) {

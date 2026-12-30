@@ -139,6 +139,8 @@ public struct FamilyView: Sendable, Equatable {
     public var unknownPolicies = false
     /* Whether the setting lets this account share from the family's folders (`AcceptedRosters.mayShare`). */
     public var mayShare = false
+    /* Who may take the family over once nobody manages it, as the member list signs it. */
+    public var standIn: String?
 
     /*
      * What the managers' list of shares and links was read against; another value means it is read again. A share or link goes
@@ -1828,7 +1830,8 @@ public actor FamilySync: FamilyJudge {
             },
             areas: areas, recordReset: reset, ownEntryWrong: !chain.ownEntryWrongAt().isEmpty, ownEntryBehind: !chain.ownEntryBehindAt().isEmpty,
             foreign: owners.map { ForeignNotice(owner: $0.key, count: $0.value) }.sorted { ($0.owner ?? "") < ($1.owner ?? "") },
-            sharing: chain.policies().sharing, unknownPolicies: chain.policies().unknownPolicies, mayShare: chain.mayShare(userId: userId.lowercased())
+            sharing: chain.policies().sharing, unknownPolicies: chain.policies().unknownPolicies, mayShare: chain.mayShare(userId: userId.lowercased()),
+            standIn: chain.policies().standIn
         )
     }
 

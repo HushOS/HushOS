@@ -109,6 +109,7 @@ extension DriveStore {
         removing = nil
         lettingIn = nil
         letInOpening = nil
+        familyStopKeys = [:]
         roleChanges.reset()
         for groupId in familyStates.keys { familyGenerations.published(groupId) }
         familyRevisions = FamilyRevisions()
@@ -518,6 +519,10 @@ extension DriveStore {
         // Moved once this showing is done, its folders listed again (or a newer showing took over): a family page reads its
         // labels again on it, and a viewer whose file failed while the family wasn't open asks again.
         defer { familyRefreshed[summary.id, default: 0] += 1 }
+        // Its menu's Stop the takeover goes by the same answer as the app's own stop (Here).
+        let stopGroup = summary.id
+        let keys = summary.takeover == nil ? nil : try? await inFamily(session, { await $0.ownKeys(stopGroup) })
+        if stillShown() { familyStopKeys[summary.id] = keys }
         // Every family sync that found something moves its trust generation: a judgement from before it never publishes
         // after it. No answer says nothing new, so the marks already judged stay (the rows are still shown, read only).
         if FamilyVerdictBook.moves(after: state) { familyTrustMoved(summary.id) }
@@ -1901,6 +1906,10 @@ struct FamilyPage: View {
                                         store.askRole(RoleAsk(groupId: groupId, member: ref, kind: .organizer))
                                     }
                                 }
+                                // The app ends it by itself as a manager opens it: this is for one that got no answer.
+                                if takesOver(member.userId) != nil, store.familyStopKeys[groupId] == .held {
+                                    Button("Stop the takeover", systemImage: "hand.raised") { store.stopTakeover(groupId, member: ref) }
+                                }
                                 if let blocked = RemovalWords.blocker(member.userId, who: firstName(ref.name), members: named) {
                                     Section { Text(blocked) }
                                 } else {
@@ -1946,21 +1955,32 @@ struct FamilyPage: View {
         memberStanding(member.userId, read: labels?.label(of: member, in: view, trust: store.trustGeneration), waiting: store.accountsChanged[groupId])
     }
 
+    private func takesOver(_ userId: String) -> Date? {
+        guard let takeover = store.familyDetails[groupId]?.takeover, takeover.userId.lowercased() == userId.lowercased() else { return nil }
+        return takeover.ready
+    }
+
+    private func roleLine(_ member: FamilyMember) -> some View {
+        HStack(spacing: Alpine.Space.s1) {
+            Text(DriveStore.rolesLine(member.roles)).foregroundStyle(Alpine.inkMuted).lineLimit(1).fixedSize()
+            if view?.standIn?.lowercased() == member.userId.lowercased() { WordBadge(text: "Stand-in") }
+        }
+    }
+
     private func memberRow(_ member: FamilyMember, you: Bool) -> some View {
         let served = served(member.userId)
         let name = served?.name ?? "Someone"
-        let role = DriveStore.rolesLine(member.roles)
         return HStack(spacing: Alpine.Space.s3) {
             PersonAvatar(name: name, seed: member.userId)
             // The role at the row's end while the name fits beside it whole, else under it.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Alpine.Space.s2) {
                     about(you ? "\(name) (you)" : name, member, email: served?.email, you: you, whole: true)
-                    Text(role).foregroundStyle(Alpine.inkMuted).lineLimit(1).fixedSize()
+                    roleLine(member)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     about(you ? "\(name) (you)" : name, member, email: served?.email, you: you, whole: false)
-                    Text(role).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                    roleLine(member).font(Theme.Text.footnote)
                 }
             }
             if !you { Image(systemName: "ellipsis").dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Alpine.inkMuted).accessibilityHidden(true) }
@@ -1981,6 +2001,9 @@ struct FamilyPage: View {
             if let email, !email.isEmpty {
                 Text(email).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1).truncationMode(.middle)
                     .frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
+            }
+            if let ready = takesOver(member.userId) {
+                Text("Takes over on \(TakeoverTime.day(ready))").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
             }
             if !you {
                 if standing == .changed {
