@@ -44,6 +44,7 @@ import {
 import { ready, server, client } from '@hushos/crypto/server';
 import { SECURITY_CHANGE_IDENTITY_BYTES, SECURITY_CHANGE_REST_BYTES } from './limits';
 import { afterReply, allEnded } from './after-reply';
+import { readEmail } from './email';
 import { notify } from './notifications';
 import { owing, startLoginStep, withStep, type StepInput } from './two-step';
 import { log as serverLog } from '@hushos/logging';
@@ -84,8 +85,7 @@ export { SECURITY_CHANGE_IDENTITY_BYTES, SECURITY_CHANGE_REST_BYTES } from './li
  * The auth domain. Nothing here reads a request: callers hand in the session or
  * enrollment token they found (see `http.ts`) and get tokens back to store.
  */
-export const EMAIL_ADDRESS_PATTERN =
-    /^(?=.{1,64}@)[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+export { EMAIL_ADDRESS_PATTERN } from './email';
 
 function config() {
     return {
@@ -95,9 +95,8 @@ function config() {
 }
 
 export function normalizeEmail(email: string) {
-    const normalized = email.trim().toLowerCase();
-    if (normalized.length > 254 || !EMAIL_ADDRESS_PATTERN.test(normalized))
-        throw new AuthError('Enter a valid email address.');
+    const normalized = readEmail(email);
+    if (!normalized) throw new AuthError('Enter a valid email address.');
     return normalized;
 }
 

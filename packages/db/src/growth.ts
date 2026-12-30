@@ -40,6 +40,8 @@ import {
     affiliateChanges,
     affiliateCustomers,
     affiliateEarnings,
+    affiliateFormerHandles,
+    affiliateInvitations,
     affiliateOrderRefunds,
     affiliatePastDiscounts,
     affiliateWithdrawnOrders,
@@ -81,7 +83,11 @@ export function normalizeSlug(raw: string) {
     return raw.trim().toLowerCase();
 }
 
-/* A person's invite code, minted on first use. */
+/*
+ * A person's invite code, minted on first use. One that is somebody's code already, or was, or is
+ * held for somebody invited, isn't given out. No lock keeps it so until it is written: of 31^8
+ * codes, one picked in the same moment is no case.
+ */
 export async function ensureReferralCode(userId: string) {
     const [existing] = await db
         .select({ code: referralCodes.code })
@@ -89,9 +95,11 @@ export async function ensureReferralCode(userId: string) {
         .where(eq(referralCodes.userId, userId));
     if (existing) return existing.code;
     for (let attempt = 0; attempt < 5; attempt++) {
+        const code = randomCode();
+        if ((await handleHolder(code)) || (await wasSomebodyElses(code, null, db))) continue;
         const [row] = await db
             .insert(referralCodes)
-            .values({ userId, code: randomCode() })
+            .values({ userId, code })
             .onConflictDoNothing()
             .returning({ code: referralCodes.code });
         if (row) return row.code;
@@ -109,7 +117,7 @@ export async function ensureReferralCode(userId: string) {
  * An affiliate whose page and code work: neither paused nor gone, and nobody above them paused.
  * An operator's pause stops the whole branch below at once, and resuming brings it back.
  */
-const live = and(
+export const live = and(
     eq(affiliates.active, true),
     isNull(affiliates.endedAt),
     sql`not exists (
@@ -501,7 +509,13 @@ export class AffiliateRuleError extends Error {
             | 'already-in-tree'
             | 'gone'
             | 'ended'
-            | 'last-level',
+            | 'last-level'
+            // Only of a change by the one above:
+            | 'not-below'
+            | 'lowest-rate'
+            | 'no-right'
+            | 'operators-choice'
+            | 'taken',
         /* Of `above-rate`: whose rate is the limit. */
         readonly above?: { name: string; commissionBps: number },
         options?: { cause?: unknown },
@@ -558,7 +572,7 @@ async function record(
  * deletes it; an order being recorded for the tree is then waited for. Everything that takes rows
  * of a tree takes the top one's first and goes down.
  */
-async function lockTree(tx: Tx, id: string, key = false): Promise<Affiliate | null> {
+export async function lockTree(tx: Tx, id: string, key = false): Promise<Affiliate | null> {
     const [seen] = await tx
         .select({ treeId: affiliates.treeId })
         .from(affiliates)
@@ -574,6 +588,109 @@ async function lockTree(tx: Tx, id: string, key = false): Promise<Affiliate | nu
     // in a deadlock with whoever moves between them: refused, to try again.
     if (row && row.treeId !== seen.treeId) throw new AffiliateBusyError();
     return row ?? null;
+}
+
+/* Whether this account's place, which works, is the one directly above. */
+async function aboveOf(row: Affiliate | null, userId: string | null, executor: Executor) {
+    if (!row?.parentId || row.endedAt || !userId) return null;
+    const [above] = await executor
+        .select({ mayBringIn: affiliates.mayBringIn })
+        .from(affiliates)
+        .where(and(eq(affiliates.id, row.parentId), eq(affiliates.userId, userId), live));
+    return above ?? null;
+}
+export const isAbove = async (userId: string, id: string) =>
+    (await aboveOf(await getAffiliate(id), userId, db)) !== null;
+
+/* The least anybody above can leave somebody. */
+export const LOWEST_COMMISSION_BPS = 100;
+
+/*
+ * What an affiliate may do to somebody else's place, asked once its tree is held: only to those
+ * directly below their own, and nothing an operator decided the other way. Whose place it is not,
+ * and one that isn't there, get the same answer.
+ */
+async function allowed(
+    tx: Tx,
+    row: Affiliate | null,
+    by: ChangedBy,
+    patch: { commissionBps?: number; mayBringIn?: boolean; active?: boolean } = {},
+) {
+    if (by.role !== 'above') return;
+    const above = await aboveOf(row, by.userId, tx);
+    if (!row || !above) throw new AffiliateRuleError('not-below');
+    const { commissionBps: bps } = patch;
+    if (bps !== undefined && bps !== row.commissionBps && bps < LOWEST_COMMISSION_BPS)
+        throw new AffiliateRuleError('lowest-rate');
+    if (patch.mayBringIn && !row.mayBringIn) {
+        if (!above.mayBringIn) throw new AffiliateRuleError('no-right');
+        if ((await lastBy(tx, row.id, 'may-bring-in')) === 'operator')
+            throw new AffiliateRuleError('operators-choice');
+    }
+    // A pause from before changes were written down was an operator's.
+    if (
+        patch.active &&
+        !row.active &&
+        ((await lastBy(tx, row.id, 'active')) ?? 'operator') === 'operator'
+    )
+        throw new AffiliateRuleError('operators-choice');
+}
+
+/* Who made the last change of this kind; null where there was none. */
+async function lastBy(executor: Executor, id: string, what: AffiliateChangeKind) {
+    const [last] = await executor
+        .select({ role: affiliateChanges.actorRole })
+        .from(affiliateChanges)
+        .where(and(eq(affiliateChanges.affiliateId, id), eq(affiliateChanges.what, what)))
+        .orderBy(desc(affiliateChanges.id))
+        .limit(1);
+    return last?.role ?? null;
+}
+
+/*
+ * Slugs and codes are one kind of handle, in one spelling. Kept for good, so by no key: every process
+ * and every restart has to find it again, and a server without OPAQUE_SERVER_SETUP has no key that
+ * stays. Whoever reads the table can tell of a code they guess that somebody used it once, and of
+ * nobody whose account was deleted that it was theirs.
+ */
+const handleHash = (handle: string) =>
+    createHash('sha256')
+        .update(`affiliate-handle:${normalizeAffiliateCode(handle)}`)
+        .digest();
+
+/* Written with the change that gives them up, while every handle is held or its row is locked. */
+async function giveUpHandles(tx: Tx, affiliateId: string | null, handles: string[]) {
+    const hashes = new Map(handles.map((handle) => [normalizeAffiliateCode(handle), handle]));
+    if (hashes.size)
+        await tx
+            .insert(affiliateFormerHandles)
+            .values(
+                [...hashes.values()].map((handle) => ({
+                    handleHash: handleHash(handle),
+                    affiliateId,
+                })),
+            )
+            .onConflictDoUpdate({
+                target: affiliateFormerHandles.handleHash,
+                set: { affiliateId },
+            });
+}
+
+/*
+ * Whether a slug or code was somebody else's before than `id`'s (null: a new one's): not one for an
+ * affiliate to give to anybody but them. Codes given up before they were kept so are in the record of
+ * changes: one that was changed, and the last one of somebody deleted.
+ */
+export async function wasSomebodyElses(handle: string, id: string | null, executor: Executor) {
+    const { rows } = await executor.execute<{ was: boolean }>(sql`select exists (
+        select 1 from ${affiliateFormerHandles} f
+        where f.handle_hash = ${handleHash(handle)} and (f.affiliate_id = ${id}::uuid) is not true
+    ) or exists (
+        select 1 from ${affiliateChanges} c
+        where c.what in ('code', 'removed') and c.before ->> 'code' = ${normalizeAffiliateCode(handle)}
+            and (c.affiliate_id = ${id}::uuid) is not true
+    ) as was`);
+    return rows[0]!.was;
 }
 
 /* An affiliate and everybody below them. */
@@ -749,6 +866,7 @@ export async function updateAffiliate(
 ) {
     return executor.transaction(async (tx) => {
         const was = await lockTree(tx, id);
+        await allowed(tx, was, by, patch);
         if (!was) return null;
         const { code, slug, ...rest } = patch;
         const { commissionBps: bps } = patch;
@@ -809,6 +927,9 @@ export async function updateAffiliate(
                 ...(slug !== undefined ? { slug: normalizeSlug(slug) } : {}),
                 ...(code !== undefined ? { code: normalizeAffiliateCode(code) } : {}),
             });
+        const has = [now.code, now.slug.toUpperCase()];
+        const left = [was.code, was.slug].filter((one) => !has.includes(one.toUpperCase()));
+        await giveUpHandles(tx, id, left);
         // Once nothing is left to wait for, not when Polar said yes: until the commit an order is
         // split by the old rates, so one paid before this moment always is, whenever it is
         // delivered. That each order has one split counts for more than the seconds in between.
@@ -842,7 +963,8 @@ export async function updateAffiliate(
             );
         if (now.active !== was.active)
             await record(tx, now, change, 'active', { on: was.active }, { on: now.active });
-        return now;
+        // What it was, and everybody below whose rate went down with it as they were: to be told.
+        return { ...now, was: { commissionBps: was.commissionBps, active: was.active }, lowered };
     });
 }
 
@@ -888,7 +1010,8 @@ export async function moveAffiliate(id: string, parentId: string | null, by: Cha
  * An affiliate removed by the one above, or gone by themselves: their page and code stop, and those
  * below them come under the one above. Orders from customers they already brought go on earning
  * them their commission, so nobody gains by removing somebody who sells; `stopEarning`, an
- * operator's choice, ends that too, for orders paid from now on. What is owed stays owed.
+ * operator's choice and nobody else's, ends that too, for orders paid from now on. What is owed
+ * stays owed.
  */
 export async function endAffiliate(
     id: string,
@@ -898,7 +1021,9 @@ export async function endAffiliate(
 ) {
     return executor.transaction(async (tx) => {
         const row = await lockTree(tx, id, true);
-        return row && endPlace(tx, row, await changeNow(tx, by), stopEarning);
+        await allowed(tx, row, by);
+        const stops = stopEarning && by.role !== 'above';
+        return row && endPlace(tx, row, await changeNow(tx, by), stops);
     });
 }
 
@@ -920,6 +1045,9 @@ async function endPlace(tx: Tx, row: Affiliate, change: Change, stopEarning: boo
         .returning();
     if (row.mayBringIn) await record(tx, now!, change, 'may-bring-in', { on: true }, { on: false });
     if (ends) await record(tx, now!, change, 'ended', null, null);
+    // Nobody can come under a place that is gone.
+    if (ends)
+        await tx.delete(affiliateInvitations).where(eq(affiliateInvitations.affiliateId, row.id));
     if (stops) await record(tx, now!, change, 'earning-ended', null, null);
     return now!;
 }
@@ -963,6 +1091,18 @@ export async function endAffiliatesOf(tx: Tx, userId: string) {
                 updatedAt: new Date(),
             })
             .where(eq(affiliates.id, id));
+        // Nobody's any more, and nobody else's either: with no account left to have them back. Also
+        // the codes before it, which are in the record of changes alone where a server from before
+        // they were kept changed them, and go from there below.
+        const { rows: codes } = await tx.execute<{ code: string }>(sql`
+            select distinct of.value ->> 'code' as code
+            from ${affiliateChanges} c, lateral (values (c.before), (c.after)) as of(value)
+            where c.affiliate_id = ${id} and of.value ? 'code'`);
+        await tx
+            .update(affiliateFormerHandles)
+            .set({ affiliateId: null })
+            .where(eq(affiliateFormerHandles.affiliateId, id));
+        await giveUpHandles(tx, null, [row.code, row.slug, ...codes.map((one) => one.code)]);
         await tx.update(referrals).set({ code }).where(eq(referrals.affiliateId, id));
         for (const side of ['before', 'after'] as const)
             await tx
@@ -1177,6 +1317,8 @@ export async function deleteAffiliate(id: string, executor: Executor = db, by: C
         const change = await changeNow(tx, by);
         await handUp(tx, row, change);
         await tx.delete(referrals).where(eq(referrals.affiliateId, id));
+        // Links with them may be out there, though nothing ever came of one.
+        await giveUpHandles(tx, id, [row.code, row.slug]);
         await tx.delete(affiliates).where(eq(affiliates.id, id));
         await record(
             tx,
@@ -1242,6 +1384,35 @@ export async function findAffiliateByHandle(
         )
         .limit(1);
     return row ?? null;
+}
+
+/*
+ * Whose a slug or code is now: another affiliate's, held for somebody invited, or a person's own
+ * invite code, which `resolveCode` finds first. Everything that gives an affiliate one asks this, with
+ * every handle held; `except` leaves out the affiliate being changed, or the invitation answered.
+ */
+export async function handleHolder(
+    handle: string,
+    except: { affiliate?: string; invitation?: string } = {},
+    executor: Executor = db,
+): Promise<'affiliate' | 'invitation' | 'person' | null> {
+    if (await findAffiliateByHandle(handle, except.affiliate, executor)) return 'affiliate';
+    const [invited] = await executor
+        .select({ id: affiliateInvitations.id })
+        .from(affiliateInvitations)
+        .where(
+            and(
+                eq(affiliateInvitations.code, normalizeAffiliateCode(handle)),
+                sql`${affiliateInvitations.expiresAt} > clock_timestamp()`,
+                except.invitation ? ne(affiliateInvitations.id, except.invitation) : undefined,
+            ),
+        );
+    if (invited) return 'invitation';
+    const [person] = await executor
+        .select({ userId: referralCodes.userId })
+        .from(referralCodes)
+        .where(eq(referralCodes.code, normalizeReferralCode(handle)));
+    return person ? 'person' : null;
 }
 
 /*
