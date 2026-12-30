@@ -737,6 +737,7 @@ dependencies = [
  "hkdf",
  "hushos-webp",
  "lopdf",
+ "md-5",
  "ml-dsa",
  "ml-kem",
  "opaque-ke",
