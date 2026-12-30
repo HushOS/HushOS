@@ -3526,6 +3526,19 @@ describe('affiliates', () => {
             expect(await paid(userId, null, { at: daysAgo(1) })).toEqual(sellers);
         });
 
+        test('without a time Polar says, counts from when it first got here', async () => {
+            await creator();
+            const { userId } = await createTestAccount();
+            await paid(userId, 'disc_creator25', { at: 'soon' });
+            const { rows } = await rawSql(
+                `select (select date_trunc('milliseconds', received_at) from billing_webhook_events) = all (
+                    select order_paid_at from affiliate_customers
+                    union all select order_paid_at from affiliate_earnings
+                ) as same, (select count(*)::int from affiliate_customers) as kept`,
+            );
+            expect(rows).toEqual([{ same: true, kept: 1 }]);
+        });
+
         test('of somebody in the seller’s own chain pays nobody, as the one with the discount did', async () => {
             const top = await creator();
             const seller = await broughtInBy(top.id);

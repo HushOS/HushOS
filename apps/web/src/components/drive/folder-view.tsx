@@ -100,6 +100,7 @@ import {
     DropdownMenuRadioItem,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { sessionNow } from '@/lib/account/device-session';
 import { toast } from '@/components/ui/toast';
 import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import {
@@ -121,6 +122,7 @@ import {
     type SortOrder,
 } from '@/lib/drive/drive';
 import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
+import { afterWait, copiesOf, roomNotice } from '@/lib/drive/room-wait';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { mayReport } from '@/lib/drive/sent-by';
 import { forgetUnshared, sayEnded, useSharedFolder } from '@/lib/drive/share-ended';
@@ -1127,9 +1129,18 @@ export function FolderView({
         const where =
             destination.parentId === null ? displayName(destination) : `“${destination.name}”`;
         let moved = 0;
+        const here = sessionNow();
         try {
             if (copy) {
-                moved = await copyInto(queryClient, nodes, destination);
+                await copyInto(
+                    queryClient,
+                    nodes,
+                    destination,
+                    (done) => (moved = done),
+                    undefined,
+                    undefined,
+                    roomNotice(),
+                );
                 cue('close');
                 toast.add({
                     type: 'success',
@@ -1159,11 +1170,13 @@ export function FolderView({
                     : undefined,
             });
         } catch (error) {
+            const ended = afterWait(error, here, () => ({ went: moved, of: copiesOf(nodes) }));
+            if (ended === '') return;
             cue('error');
             toast.add({
                 type: 'error',
                 title: copy ? 'Couldn’t copy' : 'Couldn’t move',
-                description: driveError(error),
+                description: ended ?? driveError(error),
             });
         } finally {
             setMovingByDrag(false);

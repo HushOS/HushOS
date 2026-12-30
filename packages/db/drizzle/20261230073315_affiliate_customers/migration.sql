@@ -2,7 +2,9 @@
 -- that had one is kept. An order's parts name its seller from now on; one from before has none, and is of whoever has
 -- its part of depth 0.
 -- Hand-edited: this header, the locks, and the orders of before at the end, from the earnings there are. Not one of the
--- affiliate the customer signed up through: that comes before a code, and may be all it was.
+-- affiliate the customer signed up through: that comes before a code, and may be all it was. Nor one of somebody who is
+-- or was in a family: an earning of a family's order may name whoever paid for it by then, not who used the code, and
+-- nothing says which those are. Such a customer is known from their next order with a code.
 -- Locks: "users" against writes (a foreign key to it), "affiliates" and "affiliate_earnings" whole, together or not at
 -- all, as in affiliate_tree, since an order's earning holds one of them and asks for another. Nothing is rewritten; all
 -- small but users, which is not read.
@@ -46,4 +48,5 @@ FROM "affiliate_earnings" e
 WHERE e."user_id" IS NOT NULL AND e."depth" = 0
   AND NOT EXISTS (
     SELECT 1 FROM "referrals" r WHERE r."referred_user_id" = e."user_id" AND r."affiliate_id" = e."affiliate_id"
-  );
+  )
+  AND NOT EXISTS (SELECT 1 FROM "group_memberships" m WHERE m."user_id" = e."user_id");

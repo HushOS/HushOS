@@ -2113,6 +2113,7 @@ extension Vault {
                     guard let rows = try listings[folder]?.get(), rows.listed.contains(node.ref) else {
                         // Not in the folder the feed names (moved or trashed since the feed was read): no verdict. The batch
                         // fails with its cursor where it was, and the node's newer row says where it is now.
+                        try await missing(node.id, from: folder, in: workspaceId)
                         throw FamilyFilesError.unavailable
                     }
                     if let listed = rows.opened[node.ref] {

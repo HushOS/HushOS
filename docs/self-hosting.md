@@ -3183,7 +3183,7 @@ SQL
 
 #### Affiliates' customers release (`20261230073315_affiliate_customers`)
 
-- Creates `affiliate_customers` (which orders used whose code) and adds a column to `affiliate_earnings` (`seller_id`, empty on what is there). Nothing is rewritten. The new table is filled once from the commissions there are.
+- Creates `affiliate_customers` (which orders used whose code) and adds a column to `affiliate_earnings` (`seller_id`, empty on what is there). Nothing is rewritten. The new table is filled once from the commissions there are, but for customers who are or were in a family: they are known from their next order with a code.
 - It takes `affiliates` and `affiliate_earnings` whole, and `users` against writes, together or not at all, trying for up to 30 seconds. They are held until drizzle's transaction commits: milliseconds. A sign-up or an order meanwhile waits, or the order is delivered again by Polar.
 - From then on, an order without a discount earns for the affiliate whose code its customer used last, if they signed up through nobody. Orders recorded before stay as they are.
 - With a split-role setup, the default privileges cover the new table.

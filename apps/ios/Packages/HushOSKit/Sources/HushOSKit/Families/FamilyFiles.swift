@@ -730,6 +730,8 @@ public enum FamilyFilesError: Error, Equatable, Sendable {
     case notInFamily
     /* The family couldn't be checked and nothing was accepted before: Files asks again. */
     case unavailable
+    /* The same, where that is because nobody answered. */
+    case unanswered
     /* A key change in the family's folders that this device hasn't followed yet: checked again, then Files asks again. */
     case keyChange
     /* The session ended while the family was checked: the location asks for the sign-in sheet. */
@@ -976,7 +978,7 @@ public actor FamilyFilesSource {
         case .failed(_, .noAnswer):
             // No answer: nothing is decided, what was accepted stands.
             if let view { return view }
-            throw FamilyFilesError.unavailable
+            throw revised.unanswered ? FamilyFilesError.unanswered : .unavailable
         case .failed(_, .session):
             // The session ended: the location asks for the sign-in sheet, and keeps what it holds.
             throw FamilyFilesError.signedOut
@@ -1103,7 +1105,9 @@ public actor FamilyFilesSource {
             found = try await vault.openListing(of: root.id, in: ref.workspaceId)
         } else if let parent = seen {
             do {
-                found = try await vault.openListing(of: parent, in: ref.workspaceId)
+                found = try await vault.openListing(of: parent, in: ref.workspaceId, for: ref.nodeId)
+            } catch DriveAPIError.notFound(DriveAPIError.noReply) {
+                throw FamilyFilesError.unanswered
             } catch DriveAPIError.notFound, DriveAPIError.trashed {
                 // The folder it was indexed in is gone, not the item for certain (it may have moved out first).
                 throw FamilyFilesError.unavailable
@@ -1125,15 +1129,33 @@ public actor FamilyFilesSource {
      * layout the day-old sweep and a forget of the family both read; a partial there is continued by
      * the next try), handed on only through `serving`:
      * however the download ends, a revocation found then (here or from another process) leaves no
-     * copy of the family's folders, partials included.
+     * copy of the family's folders, partials included. The bytes are the kept copy's where this phone keeps this version, and
+     * so is the whole file while nobody answers (Vault+FilesKept). `allowed` throws where Files may open nothing (App lock).
      */
-    public func download(_ ref: NodeRef, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> (file: URL, item: Opened) {
+    public func download(_ ref: NodeRef, patience: Duration = Offline.patience, allowed: @Sendable () throws -> Void = {},
+                         progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> (file: URL, item: Opened) {
         known.insert(ref.workspaceId)
         let gate = vault.copyGate(familyWorkspace: ref.workspaceId)
         var made: URL?
+        // Set while the file is the phone's own copy, opened without the server's word.
+        let whose: Set<StandingNoes.Whose> = [.families, .of(id: groupId), .of(id: ref.workspaceId)]
+        var alone: KeptObject?
         do {
-            return try await serving(copy: nil, gate: gate) {
-                let item = try await lookUp(ref)
+            let copied = try await serving(copy: nil, gate: gate) {
+                try admit()
+                let here = await keptHere(ref, gate) != nil
+                let asked: Vault.FileAsked?, item: Opened, kept: KeptObject?
+                do {
+                    let found = try await answered(within: here ? patience : nil) { try await self.ask(ref, apart: here) }
+                    (asked, item) = (found, found.item)
+                    kept = await vault.keptObject(item, found.opened.content.plaintextSize, family: groupId, gate)
+                } catch where Offline.unanswered(error) {
+                    // Between: the family, or the session, may have gone while nobody answered.
+                    try admit()
+                    if let no = vault.api.standingNo(for: whose) { throw no }
+                    guard let copy = await keptHere(ref, gate) else { throw error }
+                    (asked, item, kept, alone) = (nil, copy.item, copy.object, copy.object)
+                }
                 guard let folder = TemporaryCopies.openedFolder(itemId: ref.nodeId, version: item.node.currentVersion?.id ?? "none", familyWorkspace: ref.workspaceId,
                                                                 in: temporary) else { throw FamilyFilesError.notInFamily }
                 let file = folder.appendingPathComponent("content")
@@ -1143,14 +1165,41 @@ public actor FamilyFilesSource {
                 if temporary == Unbacked.finderFamilyCopies { Unbacked.folder(temporary) }
                 #endif
                 try gate.perform { try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true) }
-                try await vault.download(ref.nodeId, ref: ref, expectedVersionId: item.node.currentVersion?.id, to: file, gate: gate, progress: progress)
-                // The row the bytes are of (`expectedVersionId`), never one a listing learned meanwhile: Files gets one version.
+                try await vault.write(asked, or: kept, to: file, gate: gate, progress: progress)
+                if asked == nil {
+                    guard let now = await keptHere(ref, gate), now.object.place == kept?.place else { throw Vault.unreached }
+                    // Renamed or moved by the app meanwhile: as it is now.
+                    return (file, now.item)
+                }
+                // The row the bytes are of, never one a listing learned meanwhile: Files gets one version.
                 return (file, item)
             }
+            // As at the end of `serving`, with nothing waited for since: removed, or the lock switched on, as the last of it was written.
+            if let alone {
+                if let no = vault.api.standingNo(for: whose) { throw no }
+                guard alone.stands else { throw Vault.unreached }
+            }
+            try allowed()
+            return copied
         } catch {
-            if let made { try? FileManager.default.removeItem(at: made) }
+            if let made { if alone == nil { try? FileManager.default.removeItem(at: made) } else { Vault.drop(made) } }
             throw error
         }
+    }
+
+    /* As the own drive's (`Vault.ask`). */
+    private func ask(_ ref: NodeRef, apart: Bool) async throws -> Vault.FileAsked {
+        let item = apart ? try await Task { try await self.lookUp(ref) }.value : try await lookUp(ref)
+        return try await vault.address(of: item)
+    }
+
+    /*
+     * What may be opened here without the server (`Vault.keptHere`), once `admit` passed: only in a folder the location's record
+     * names. One the family has no more was let go of with its rows (`Vault.forgetWorkspaces`).
+     */
+    private func keptHere(_ ref: NodeRef, _ gate: FamilyCopyGate) async -> (item: Opened, object: KeptObject)? {
+        guard (try? records.read())?[groupId]?.workspaces?.contains(ref.workspaceId) == true else { return nil }
+        return await vault.keptHere(ref, family: groupId, gate)
     }
 
     public func thumbnail(_ ref: NodeRef, turns: Turns? = nil) async throws -> Data? {

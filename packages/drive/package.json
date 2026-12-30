@@ -39,7 +39,8 @@
         "./act-wait": "./src/act-wait.ts",
         "./downloads": "./src/downloads.ts",
         "./jobs": "./src/jobs.ts",
-        "./write-gate": "./src/write-gate.ts"
+        "./write-gate": "./src/write-gate.ts",
+        "./making-room": "./src/making-room.ts"
     },
     "scripts": {
         "typecheck": "tsc --noEmit",
