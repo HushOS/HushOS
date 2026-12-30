@@ -3821,17 +3821,20 @@ final class DriveStore {
      * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
      * bar can say "4 of 12" and only the row going spins. In My files the server's batches then take whatever the list
      * didn't show, until nothing is left or nothing moves; in the family's nothing is asked for that isn't listed here, nor
-     * that the question didn't count (`counted`). Before My files' list was read (the storage-full sheet asks too), those
-     * batches take all of it: this phone's copy says nothing of what to delete. Whether nothing is left; what is, and why, is said.
+     * that the question didn't count (`counted`). Before My files' list was read, those batches take all of it: this phone's
+     * copy says nothing of what to delete. So they do where the Trash isn't on screen (`whole`: Not enough room), with no row to
+     * show going. Whether nothing is left; what is, and why, is said.
      */
     @discardableResult
-    func emptyTrash(in place: TrashPlace = .mine, counted: [TrashRow]? = nil) async -> Bool {
+    func emptyTrash(in place: TrashPlace = .mine, counted: [TrashRow]? = nil, whole: Bool = false) async -> Bool {
         guard trashes[place]?.emptying == nil, let run = beginTrash(place) else { return false }
         var list = trashes[place]?.list ?? TrashList()
         if place != .mine, let counted {
             let ids = Set(counted.map(\.id))
             list = TrashList(rows: list.rows.filter { ids.contains($0.id) }, unopened: list.unopened, unread: list.unread)
         }
+        let whole = whole && place == .mine
+        if whole { list = TrashList() }
         let plan = EmptyTrashPlan(list, refused: trashRefused)
         // What My files' list doesn't show goes last, with the server's batches.
         let unseen = place == .mine ? plan.unread.count : 0
@@ -3859,6 +3862,7 @@ final class DriveStore {
         guard stands(run) else { return false }
         // Said by the server, so it stands before anything is read again, and if that fails: no list asked for before now shows over it.
         if place == .mine, !left {
+            if whole { restoredMarks.remove(Set((trashes[place]?.list.rows ?? []).map(\.item.ref))) }
             trashes[place, default: TrashState()].read.emptied()
             for list in ["trash:\(place)", Self.keptTrash] { listingOrder.close(list) }
         }

@@ -458,6 +458,8 @@ struct StorageFullSheet: View {
     /* What each question is about, as it was pressed: what goes is held to that. */
     @State private var emptying = DeletionAsk<EmptyTrashAsk>()
     @State private var removing: EarlierVersions.Asked?
+    /* Something pressed here didn't free all of it, or nobody can tell. */
+    @State private var unsettled = false
 
     private var waiting: [TransferRowModel] { rows.filter(\.noRoom) }
     /* Then they made room already: only the Trash is left to empty, and gives back what it takes without its own. */
@@ -465,6 +467,8 @@ struct StorageFullSheet: View {
     private var trash: Int64 { breakdown?.parts(of: allowance?.own ?? 0, makeRoom: makeRoom).trash ?? 0 }
     /* Only once it is known whether they take any. */
     private var versions: EarlierVersions.Asked? { allowance.flatMap { breakdown?.asked(toFreeRoomOf: $0) } }
+
+    private var nothingToFree: Bool { trash == 0 && versions == nil && breakdown != nil && allowance != nil }
 
     /* What was pressed, with what it said then. */
     private enum Way {
@@ -495,7 +499,7 @@ struct StorageFullSheet: View {
                             .disabled(busy != nil).alpineRow()
                     }
                 } footer: {
-                    if trash == 0 && versions == nil && breakdown != nil && allowance != nil {
+                    if nothingToFree {
                         Text("Move files you don’t need to the Trash, empty it, then try again.").foregroundStyle(Alpine.inkMuted)
                     }
                 }
@@ -504,7 +508,19 @@ struct StorageFullSheet: View {
             .alpineGrouped()
             .navigationTitle("Not enough room")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Not now") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Not now") { dismiss() } }
+                // Room may have come from elsewhere: this deletes nothing.
+                if (nothingToFree || unsettled) && !waiting.isEmpty {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Try again") {
+                            send(waiting)
+                            dismiss()
+                        }
+                        .disabled(busy != nil)
+                    }
+                }
+            }
             .alert(EarlierVersions.asks, isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { asked in
                 Button("Cancel", role: .cancel) {}
                 Button("Remove", role: .destructive) { free(.versions(asked)) }
@@ -559,28 +575,39 @@ struct StorageFullSheet: View {
         }
     }
 
-    /* Frees the space, then sends what didn't fit again, with this sheet still there or not. */
+    /*
+     * Frees the space, then sends again what waited as this was pressed, with the sheet still there or not. Not what goes into somebody
+     * else's drive (`foregroundId`): no room came free there, so only Try again sends it.
+     */
     private func free(_ way: Way) {
         if case .trash = way { busy = "trash" } else { busy = "versions" }
-        let waiting = self.waiting
-        let names = waiting.count == 1 ? "“\(waiting[0].name)”" : "\(waiting.count) files"
-        let again = waiting.isEmpty ? "" : " · uploading \(names) again"
+        let going = waiting.filter { $0.queuedId != nil }, session = store.sessionKey
+        let names = going.count == 1 ? "“\(going[0].name)”" : "\(going.count) files"
+        let again = going.isEmpty ? "" : " · uploading \(names) again"
         Task { [store] in
             // Not all of it went: that was said, and the sheet stays to try again.
             let ok = switch way {
-            case .trash: await store.emptyTrash()
+            case .trash: await store.emptyTrash(whole: true)
             case .versions(let asked): await store.discardEarlierVersions(asked, also: again)
             }
             busy = nil
+            guard session == store.sessionKey else { return }
             guard ok else {
+                unsettled = true
                 breakdown = (try? await store.vault.storageBreakdown()) ?? breakdown
+                allowance = (try? await Auth.storage()) ?? allowance
                 return
             }
-            for row in waiting {
-                if let id = row.queuedId { BackgroundTransfers.shared.retry(id) } else if let id = row.foregroundId { store.retry(id) }
-            }
+            send(going)
             if case .trash = way { store.notify("Trash emptied" + again) }
             dismiss()
+        }
+    }
+
+    /* By their ids: one that isn't there any more, or has gone since, isn't sent. */
+    private func send(_ rows: [TransferRowModel]) {
+        for row in rows {
+            if let id = row.queuedId { BackgroundTransfers.shared.retry(id) } else if let id = row.foregroundId { store.retry(id) }
         }
     }
 }

@@ -101,6 +101,14 @@ public enum EarlierVersions {
         case over
     }
 
+    /* Whether a batch that failed so may have gone all the same: no answer by the app's one rule (`FamilySync.transient`), or one that doesn't read. */
+    static func mayHaveLanded(_ error: any Error) -> Bool {
+        // Neither of these was sent.
+        if error is CatchingUp { return false }
+        if case DriveAPIError.server(DriveAPIError.own, _) = error { return false }
+        return error is DecodingError || FamilySync.transient(error)
+    }
+
     /*
      * Every earlier version there was as `asked` was read, a batch at a time until none is left or none moves. Each batch goes only up
      * to then, so what somebody saves over after the question stays. `batch` is nil once the session ended. After a failure the
@@ -122,7 +130,7 @@ public enum EarlierVersions {
             }
         } catch {
             why = error
-            lost = SaveRuns.noAnswer(error)
+            lost = mayHaveLanded(error)
         }
         guard stands() else { return .over }
         let now = try? await figures()

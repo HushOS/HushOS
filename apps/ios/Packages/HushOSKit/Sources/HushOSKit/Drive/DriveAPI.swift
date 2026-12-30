@@ -731,9 +731,9 @@ public final class DriveAPI: Sendable {
         return try TrashBatch.answers(status: status, data: data, session: session.tag).first
     }
 
-    /* Every file's earlier versions deleted now, a batch at a time, as the trash is emptied. `upTo`: only those replaced by then. */
+    /* Every file's earlier versions deleted now, a batch at a time, as the trash is emptied. `upTo`: only those replaced by then. A page that isn't HushOS's is no answer (`worded`). */
     func discardSuperseded(workspaceId: String, upTo: String?) async throws -> EmptyTrashResult {
-        try await perform(try mutation("/workspaces/\(workspaceId)/versions/discard-superseded", body: upTo.map { ["upTo": $0] } ?? [:]), as: EmptyTrashResult.self)
+        try await perform(try mutation("/workspaces/\(workspaceId)/versions/discard-superseded", body: upTo.map { ["upTo": $0] } ?? [:]), as: EmptyTrashResult.self, worded: true)
     }
 
     public func emptyTrash(workspaceId: String) async throws -> EmptyTrashResult {

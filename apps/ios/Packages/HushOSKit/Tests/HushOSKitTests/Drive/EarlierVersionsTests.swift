@@ -5,7 +5,6 @@ import Testing
 
 /* Remove earlier versions: which go, held to the figures the question was asked with, and what is said of what stays. */
 @MainActor @Suite struct EarlierVersionsTests {
-    struct Lost: Error {}
 
     nonisolated static func figures(_ more: String = "") throws -> StorageBreakdown {
         try JSONDecoder().decode(StorageBreakdown.self, from: Data(#"{"trashBytes":"9","trashItems":1,"supersededBytes":"5","supersededVersions":1\#(more)}"#.utf8))
@@ -76,12 +75,14 @@ import Testing
     /* The second batch lands and its answer is lost: what is there says how it went. Fails if it is sent again, or said to have failed with none left. */
     @Test(arguments: [[1, 2, 3], [1, 2, 3, 4, 5]]) func aLostAnswerIsReadNotSentAgain(_ there: [Int]) async throws {
         let shelf = Shelf(there)
-        shelf.after = { _, batch in if batch == 2 { throw Lost() } }
+        shelf.after = { _, batch in if batch == 2 { throw DriveAPIError.transport("lost") } }
         let removed = try await shelf.remove()
         #expect(shelf.asked.count == 2)
         switch removed {
         case .all: #expect(there.count == 3)
-        case .left(let bytes, let why): #expect(there.count == 5 && bytes == 1000 && why is Lost)
+        case .left(let bytes, let why):
+            let why = try #require(why)
+            #expect(there.count == 5 && bytes == 1000 && EarlierVersions.mayHaveLanded(why))
         case .over, .unknown: Issue.record("\(removed)")
         }
     }
@@ -92,7 +93,7 @@ import Testing
      */
     @Test func whatCameSinceIsNotWhatCouldNotBeRemoved() async throws {
         let lost = Shelf([1, 2])
-        lost.after = { shelf, _ in shelf.replaced.append(9); throw Lost() }
+        lost.after = { shelf, _ in shelf.replaced.append(9); throw DriveAPIError.transport("lost") }
         guard case .unknown = try await lost.remove() else { Issue.record("not unknown"); return }
         #expect(lost.asked.count == 1)
         let refused = Shelf([1, 2, 3])
@@ -100,10 +101,45 @@ import Testing
         guard case .left(bytes: nil, why: _?) = try await refused.remove() else { Issue.record("not left"); return }
     }
 
+    /*
+     * What the server, or something in front of it, said to a batch. Fails if a refusal is taken for a lost answer, or a page in
+     * HushOS's place, a server too busy or an answer that doesn't read for a refusal.
+     */
+    @Test(arguments: Answers.cases.indices) func onlyARefusalSaysThatNoneWent(_ at: Int) async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [Answers.self]
+        let api = DriveAPI(session: SharedKeychain.Session(origin: "https://case-\(at).test", token: "t", userId: "u"), configuration: configuration)
+        do {
+            _ = try await api.discardSuperseded(workspaceId: "w", upTo: nil)
+            Issue.record("taken for an answer")
+        } catch {
+            #expect(EarlierVersions.mayHaveLanded(error) == Answers.cases[at].lost, "\(error)")
+        }
+    }
+
+    /* Answers with the case its host names. */
+    final class Answers: URLProtocol {
+        static let cases: [(status: Int, body: String, lost: Bool)] = [
+            (403, #"{"code":"forbidden","message":"No."}"#, false), (404, #"{"code":"not-found","message":"No."}"#, false),
+            (501, #"{"code":"unsupported","message":"No."}"#, false), (409, #"{"code":"stale","message":"No."}"#, false),
+            (403, "<html>Sign in</html>", true), (404, "<html>Gone</html>", true), (200, "<html>Sign in</html>", true), (200, "{}", true),
+            (408, "", true), (429, #"{"code":"rate-limited","message":"Wait."}"#, true), (502, "", true),
+        ]
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            let said = Self.cases[Int(request.url!.host!.filter(\.isNumber))!]
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: said.status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(said.body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        override func stopLoading() {}
+    }
+
     /* Nothing answers any more after the batch. Fails if they are said to be still there. */
     @Test func noFiguresAfterALostAnswerSayNothing() async throws {
         let asked = try #require(try Shelf([1]).now().asked(shown: 0))
-        let removed = await EarlierVersions.remove(asked, stands: { true }, batch: { _ in throw Lost() }, figures: { throw Lost() })
+        let removed = await EarlierVersions.remove(asked, stands: { true }, batch: { _ in throw DriveAPIError.transport("lost") }, figures: { throw DriveAPIError.transport("lost") })
         guard case .unknown = removed else { Issue.record("\(removed)"); return }
     }
 
