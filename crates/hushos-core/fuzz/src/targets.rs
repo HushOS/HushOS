@@ -2267,7 +2267,7 @@ pub fn chunk(data: &[u8]) -> Value {
     }
     let whole = chunk_encrypt(content.clone(), 0, plain).expect("a chunk of its length seals");
     assert_eq!(sealed, whole, "sealed in pieces, other bytes than in one go");
-    for change in changes.chunks_exact(3).take(16) {
+    for change in changes.as_chunks::<3>().0.iter().take(16) {
         let at = u16::from_le_bytes([change[1], change[2]]) as usize % sealed.len().max(1);
         match change[0] % 3 {
             0 if !sealed.is_empty() => sealed[at] ^= 1 << (change[0] / 3 % 8),
@@ -2303,12 +2303,49 @@ pub fn chunk(data: &[u8]) -> Value {
     )
 }
 
+/* `whole` as an upload seals it, from `plain` in pieces of `step`; `other` is what its file holds when it is read back. */
+fn uploaded(content: &Content, plain: Vec<u8>, whole: &[u8], other: &[u8], step: usize) {
+    let upload = || {
+        let thumbnail = (content.thumbnail_bytes > 0).then(|| vec![5; content.thumbnail_bytes as usize]);
+        let file = UploadFile {
+            workspace_id: content.workspace_id.clone(),
+            object_id: content.object_id.clone(),
+            plaintext_size: content.plaintext_size,
+            thumbnail,
+            part_hashes: None,
+        };
+        fuzzing::upload_sealer(content.key.to_vec(), content.nonce.clone(), file).expect("a small file")
+    };
+    let once = upload();
+    assert_eq!(once.part(0, plain.clone()).expect("sealed"), whole, "an upload seals other bytes");
+    assert!(once.part(0, plain.clone()).is_err(), "sealed twice");
+
+    let pieces = upload();
+    let writer = pieces.clone().part_writer(0).expect("not begun yet");
+    let mut written = vec![];
+    for piece in plain.chunks(step) {
+        written.extend(writer.seal(piece.to_vec()).expect("no more than the file has"));
+    }
+    while let Some(more) = Some(writer.rest().expect("all its bytes came")).filter(|more| !more.is_empty()) {
+        written.extend(more);
+    }
+    assert_eq!(written, whole, "in pieces, an upload seals other bytes");
+    let read = |stored: &[u8]| {
+        let check = writer.check().expect("all of it was written");
+        stored.chunks(step).try_for_each(|piece| check.take(piece.to_vec())).and_then(|()| check.finish())
+    };
+    assert_eq!(read(other).is_ok(), other == whole, "a file that isn't what was written counts for it");
+    read(whole).expect("what was written holds");
+    assert_eq!(pieces.asks(vec![0]).unwrap(), once.asks(vec![0]).unwrap(), "in pieces, another hash");
+}
+
 /// A file of content suite 4, by its first bit. Clear: the bytes behind it, cut or filled to 80, as what its version
 /// record holds, opened (`version_open`). Set: a small file with a thumbnail, sealed and then changed as `chunk` has it,
 /// a byte for the thumbnail's length behind the head; its chunk and its thumbnail as the readers give them.
 /// Invariants: a list made of the changed bytes (`HashReader`) holds only if nothing changed, whatever the pieces; the
 /// chunk opens in pieces as in one go; every refusal of changed bytes is `Changed`, and one without the list
-/// `UnknownSuite`; and what was proven and comes back another never makes the whole chunk.
+/// `UnknownSuite`; what was proven and comes back another never makes the whole chunk; and an upload of the same file
+/// (`UploadSealer`), whole and in pieces, is these bytes and takes nothing else for them.
 pub fn stored_v4(data: &[u8]) -> Value {
     let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let Some((first, rest)) = data.split_first() else { return refused() };
@@ -2342,7 +2379,8 @@ pub fn stored_v4(data: &[u8]) -> Value {
         hashes: None,
     };
     let plain: Vec<u8> = (0..size).map(|at| (at * 31) as u8).collect();
-    let mut sealed = signed_chunk_encrypt(content.clone(), 0, plain).expect("a chunk of its length seals");
+    let mut sealed =
+        signed_chunk_encrypt(content.clone(), 0, plain.clone()).expect("a chunk of its length seals");
     if head[3] > 0 {
         let thumbnail = vec![5; head[3] as usize];
         let made =
@@ -2367,6 +2405,7 @@ pub fn stored_v4(data: &[u8]) -> Value {
         }
     }
     let same = sealed == whole;
+    uploaded(&content, plain, &whole, &sealed, step);
     let is_changed = |error: CoreError| matches!(error, CoreError::Changed(_));
 
     let reader = HashReader::new(content.clone()).expect("the layout is a file's");

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { authRepository, billingRepository, db } from '@hushos/db';
-import { driveObjects } from '@hushos/db/schema';
+import { driveObjectHashes, driveObjects } from '@hushos/db/schema';
 import { registered, sha256 } from '../../../../../packages/db/test/accounts';
 import {
     closeDatabase,
@@ -87,6 +87,25 @@ beforeAll(async () => {
             auditedAt,
         });
     }
+    // Two signed over their stored bytes: one damaged since, one whose list of hashes is gone.
+    for (const damagedAt of [AUDITED, null]) {
+        const id = randomUUID();
+        await db.insert(driveObjects).values({
+            id,
+            workspaceId,
+            objectKey: `ws/${workspaceId}/${id}`,
+            contentSuite: 4,
+            contentRoot: randomBytes(32),
+            chunkSize: 8 * 1024 * 1024,
+            chunkCount: 2,
+            contentNonce: Buffer.alloc(16),
+            ciphertextSize: 9_000_000n,
+            status: 'ready',
+            damagedAt,
+        });
+        if (damagedAt)
+            await db.insert(driveObjectHashes).values({ objectId: id, hashes: randomBytes(64) });
+    }
 
     // A family with two plans that can both charge, one of them a change Polar would not keep.
     const { groupId } = await createTestFamily({ organizerId: admin.user.id, pooled: true });
@@ -132,11 +151,14 @@ test('the overview serves what Postgres holds, every raw count and date as its s
     expect(overview.people).toEqual({ total: 1, admins: 1 });
     expect(overview.workspaces.usedBytes).toBe('5000000000');
     expect(overview.objects).toMatchObject({
-        total: 3,
-        ready: 1,
+        total: 5,
+        ready: 3,
         missing: 1,
         pending: 1,
-        bytes: '3000000116',
+        unreplicated: 1,
+        damaged: 1,
+        listsLost: 1,
+        bytes: '3018000116',
         lastAuditedAt: AUDITED.toISOString(),
     });
     expect(overview.missing).toEqual([
@@ -145,6 +167,16 @@ test('the overview serves what Postgres holds, every raw count and date as its s
             ciphertextSize: '3000000116',
             auditedAt: AUDITED.toISOString(),
         }),
+    ]);
+    expect(overview.damaged).toEqual([
+        {
+            objectId: expect.any(String),
+            workspaceId,
+            ciphertextSize: '9000000',
+            replicatedAt: null,
+            copyFits: null,
+            damagedAt: AUDITED.toISOString(),
+        },
     ]);
     expect(overview.stuckPlanChanges).toEqual([
         expect.objectContaining({ subscriptionId: 'sub_a', reason: 'not-kept' }),

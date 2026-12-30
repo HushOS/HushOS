@@ -1441,6 +1441,12 @@ export async function getAdminOverview(sessionToken: string | null) {
             replicatedAt: row.replicatedAt?.toISOString() ?? null,
             auditedAt: row.auditedAt?.toISOString() ?? null,
         })),
+        damaged: overview.damaged.map((row) => ({
+            ...row,
+            ciphertextSize: row.ciphertextSize.toString(),
+            replicatedAt: row.replicatedAt?.toISOString() ?? null,
+            damagedAt: row.damagedAt?.toISOString() ?? null,
+        })),
     };
 }
 

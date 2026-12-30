@@ -1,6 +1,7 @@
 import { stashLost } from '@hushos/crypto/stash';
 import { type MemoryFile, StashGone, type UploadStash } from '@hushos/drive/transfers';
 import { authClient } from '@/lib/auth/auth-client';
+import { orStopped } from '@/lib/platform/or-stopped';
 
 /*
  * Where uploads that have no file on disk keep their bytes: a copy of something
@@ -50,8 +51,11 @@ export type SealedStash = UploadStash & {
     dropPlaintext(): Promise<void>;
 };
 
-/* What a copy took when it began: the account it is for, and whether it is still that session. */
-export type StashGuard = { account: string; current: () => boolean };
+/*
+ * What a copy took when it began: the account it is for, and whether it is still that session. `stop`: nobody wants it
+ * any more. It ends as one that isn't current does, and waits for no other tab.
+ */
+export type StashGuard = { account: string; current: () => boolean; stop?: AbortSignal };
 
 const notFound = (error: unknown) =>
     error instanceof DOMException && error.name === 'NotFoundError';
@@ -160,13 +164,14 @@ export function createSealedStash(options: {
             const userId = options.account();
             if (!userId) return null;
             const current = () =>
-                !guard || (options.account() === guard.account && guard.current());
+                !guard ||
+                (options.account() === guard.account && guard.current() && !guard.stop?.aborted);
             if (guard && userId !== guard.account) return null;
             if (!current()) return null;
             const stale = () => new Error('The copy is no longer this session’s.');
             const name = crypto.randomUUID();
             try {
-                await stash.settle();
+                await orStopped(stash.settle(), guard?.stop);
                 const started = generation;
                 // Marked before anything reaches the disk: a wipe that can't get there then fails.
                 options.written.set();
@@ -176,7 +181,10 @@ export function createSealedStash(options: {
                 if (!current()) throw stale();
                 const writable = await handle.createWritable();
                 try {
-                    for (const part of parts) await writable.write(part as BufferSource);
+                    for (const part of parts) {
+                        if (guard?.stop?.aborted) throw stale();
+                        await writable.write(part as BufferSource);
+                    }
                     // Wiped meanwhile (a lock, sign-out): this stash must not outlive it.
                     if (generation !== started) throw new Error('The stash was cleared.');
                     if (!current()) throw stale();
@@ -190,10 +198,11 @@ export function createSealedStash(options: {
                 // under the lock a wipe takes, and only while this is still the session and no
                 // wipe came since. Otherwise a stale write could set it back under another
                 // account's stashes, and their next settle would delete them.
-                await exclusive(async () => {
+                const remembered = exclusive(async () => {
                     if (!current() || generation !== started) throw stale();
                     await remember(options.lockRevision());
                 });
+                await orStopped(remembered, guard?.stop);
                 // Ended while it committed: the wipe that follows under the lock takes the files.
                 if (!current()) throw stale();
                 return name;
