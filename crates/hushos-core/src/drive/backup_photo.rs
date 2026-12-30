@@ -10,7 +10,8 @@
 
 use std::collections::HashSet;
 
-use super::drive::{result_estimate, CONTENT_SUITE};
+use super::content_reading::content_suite_known;
+use super::drive::result_estimate;
 
 /// What this phone's list says of a photo it sent, or found in HushOS already.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,7 +278,7 @@ pub fn photos_may_be(photos: Vec<u64>, shut: Vec<ShutFile>) -> Vec<bool> {
     let may_be = |bytes: u64| {
         let longest = result_estimate(bytes, true).ok();
         shut.iter().any(|file| match (file.sealed, longest) {
-            (Some(sealed), Some(longest)) if file.suite <= CONTENT_SUITE => {
+            (Some(sealed), Some(longest)) if content_suite_known(file.suite) => {
                 (bytes..=longest).contains(&sealed)
             }
             _ => true,

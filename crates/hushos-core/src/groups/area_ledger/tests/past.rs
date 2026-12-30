@@ -759,3 +759,30 @@ fn what_the_server_kept_of_somebody_gone_is_for_the_screen_and_a_copy_is_signed_
         (Some(Integrity::Resealed), Some(Integrity::Resealed))
     );
 }
+
+#[test]
+fn a_key_change_takes_a_file_in_suite_4_along_and_refuses_one_of_a_later_suite() {
+    let f = family();
+    let signed = version_by_v4(&f, 1, &NOW, 2, Some(vec![6; 32]));
+    let beside = version_by(&f, 2, &NOW, Some(2));
+    let work = |versions: Vec<RotatingVersion>| RotatingNode { versions, history: None, ..file(&f) };
+    let rotated =
+        ready(&f, 1).rotate_node(AREA.into(), work(vec![signed.clone(), beside.clone()]), 3, f.seed(1));
+    let rotated = rotated.unwrap();
+    let fresh = reading_ledger(&f, &rotated, 3, 4).node_key(AREA.into(), node(FILE)).unwrap().key;
+    let opens = |at: usize, n: u32, suite: u32| {
+        let record = &rotated.versions[at].record;
+        assert!(!record.carried);
+        crate::version_open(version_ctx(n), suite, fresh.to_vec(), record.envelope.clone(), None).unwrap()
+    };
+    let opened = opens(0, 1, 4);
+    assert_eq!((opened.key.to_vec(), opened.thumbnail_hash), (vec![1; 32], Some(vec![6; 32])));
+    assert_eq!(opens(1, 2, 3).key, vec![2; 32]);
+
+    // Carried as one that nothing opens, or sealed again as it isn't meant to be: neither is this release's to decide.
+    for unopened in [false, true] {
+        let later = RotatingVersion { content_suite: 5, unopened, ..signed.clone() };
+        let refused = ready(&f, 1).rotate_node(AREA.into(), work(vec![beside.clone(), later]), 3, f.seed(1));
+        assert!(matches!(refused, Err(CoreError::UnknownSuite(_))));
+    }
+}

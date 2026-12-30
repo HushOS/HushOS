@@ -20,9 +20,11 @@ import com.hushos.core.metadataSign
 import com.hushos.core.randomBytes
 import com.hushos.core.signingPublicKey
 import com.hushos.core.versionIntegrity
+import com.hushos.core.versionResealedVerify
 import com.hushos.core.versionSign
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /*
@@ -102,6 +104,10 @@ class ResealTest {
         assertEquals(Prior(Integrity.UNCHECKED, Integrity.UNCHECKED), prior)
         assertThrows(TrustUnavailable::class.java) { metadataSignature(mySeed, copy, copyEnvelope, prior.metadata) }
         assertThrows(TrustUnavailable::class.java) { versionSignature(mySeed, copyVersion, copyKeyEnvelope, prior.version) }
+        // In content suite 4 version 1 has no other verdict: the file is re-locked, and its key change goes on.
+        val signed = copyVersion.copy(contentSuite = 4u)
+        val relocked = versionSignature(mySeed, signed, copyKeyEnvelope, prior.version)
+        assertTrue(versionResealedVerify(myKey, signed, copyKeyEnvelope, relocked))
     }
 
     @Test

@@ -341,7 +341,7 @@ private fun FamilySync.removeKept(summary: GroupSummary, removal: FamilyOutbox.R
             if (pressed && !unresolved) outbox.dropRemoval(userId, summary.id, removal.userId)
             throw error
         }
-        val waits = unresolved || FamilySync.transient(error) || waitsForUpdate(error) || !pressed && !saidNo(error)
+        val waits = unresolved || FamilySync.mayPass(error) || waitsForUpdate(error) || !pressed && !saidNo(error)
         if (waits) RemovalEnd.Pending(keptForLater(summary.name)) else turn.no((error as? GroupsApiError)?.code, FamilyWords.error(error))
     }
     if (turn.undecided && !pressed) end = RemovalEnd.Pending(keptForLater(summary.name))
@@ -388,7 +388,7 @@ internal fun FamilySync.continueRemovals(summary: GroupSummary, names: (String) 
         api.managersDue(summary.id).foldIn
     } catch (error: Exception) {
         error.rethrowIfCancelled()
-        if (!FamilySync.transient(error)) throw error
+        if (!FamilySync.mayPass(error)) throw error
         return
     }
     fun over(removal: FamilyOutbox.Removal) = tooLongAgo(removal) ||
@@ -408,7 +408,7 @@ private fun FamilySync.syncedView(summary: GroupSummary, turn: RemovalTurn): Pai
     is FamilyState.Accepted -> state.view to null
     FamilyState.Wiped -> null to RemovalEnd.Wiped
     is FamilyState.Fork -> null to turn.unsure("${summary.name} looks different on this device.")
-    is FamilyState.Failed -> null to (if (state.transient) RemovalEnd.Pending(keptForLater(summary.name)) else turn.unsure("Couldn’t check ${summary.name}. Try again."))
+    is FamilyState.Failed -> null to (if (state.again) RemovalEnd.Pending(keptForLater(summary.name)) else turn.unsure("Couldn’t check ${summary.name}. Try again."))
     else -> null to turn.unsure("Couldn’t check ${summary.name}. Try again.")
 }
 

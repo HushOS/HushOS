@@ -247,7 +247,9 @@ export type ReferralSummary = {
 
 /*
  * By currency, in its smallest unit. A commission waits until its order can't be refunded any more,
- * is ready then, and paid once an operator marked it. `nextReadyAt`: when the first of what waits is ready.
+ * is ready then, and paid once an operator marked it. What was paid out on an order refunded since comes
+ * off `ready`, which is below zero where that is more than there is to pay. `nextReadyAt`: when the
+ * first of what waits is ready; null too while it waits for a disputed payment.
  */
 export type EarningTotals = Record<
     string,
@@ -276,6 +278,8 @@ export type AffiliateView = {
     /* Removed: they go on earning on customers they brought, until `earningEndedAt` if that is set. */
     endedAt: string | null;
     earningEndedAt: string | null;
+    /* Whether anything hangs on them: removed, they stay in the books, where one unused is deleted. */
+    used: boolean;
     /* Their account is gone; the name stays only while they are owed something. */
     accountDeleted: boolean;
     /* Which earnings are ready, to send back with what was paid; none when nothing is. */
@@ -346,15 +350,19 @@ export type AffiliateOrder = {
     orderId: string;
     currency: string;
     netAmount: number;
-    /* This affiliate's own part, and where it stands. */
+    /* This affiliate's own part, as it is after what was refunded, and where it stands. */
     amount: number;
-    state: 'waiting' | 'ready' | 'paid';
+    state: 'waiting' | 'ready' | 'disputed' | 'paid';
+    /* What is still to be paid of it; below zero, what comes off their next payout. */
+    due: number;
+    /* Refunded, or lost in a dispute. */
+    refunded: 'whole' | 'part' | null;
     orderPaidAt: string;
     readyAt: string;
     paidAt: string | null;
-    /* Refunded whole after this part was paid out. */
-    orderRefundedAt: string | null;
-    /* Everybody the order earned something, the seller first. No rate on one from before it was kept. */
+    /* The later payout that took in what was refunded after it. */
+    settledAt: string | null;
+    /* Everybody's part by now, the seller first. No rate on one from before it was kept. */
     parts: { affiliateId: string; name: string; rateBps: number | null; amount: number }[];
 };
 export type AffiliateOrders = { total: number; pageSize: number; orders: AffiliateOrder[] };
@@ -366,6 +374,8 @@ export type AffiliateChangeValue = {
     parent?: { id: string; name: string | null } | null;
     on?: boolean;
     paid?: Record<string, number>;
+    /* What came off in it for refunded orders. */
+    off?: Record<string, number>;
 };
 export type AffiliateChange = {
     id: number;

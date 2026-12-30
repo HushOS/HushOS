@@ -70,6 +70,33 @@ final class SessionCalls: NSObject, URLSessionTaskDelegate, @unchecked Sendable 
     }
 }
 
+/*
+ * Hears a request's 401 as soon as its status is here, once: the body may never come, or be cut off, and whoever asked may be gone
+ * by then. Nothing of a session that ended here is heard.
+ */
+final class Hears401: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let session: SharedKeychain.Session, calls: SessionCalls?, outlasts = SessionCalls.outlasts, home = SessionVerdicts.home
+    private let lock = NSLock()
+    private var isHeard = false
+    private var response: NSKeyValueObservation?
+
+    init(_ session: SharedKeychain.Session, _ calls: SessionCalls? = nil) { (self.session, self.calls) = (session, calls) }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        calls?.begun(task, outlasts: outlasts)
+        watch(task)
+    }
+
+    func watch(_ task: URLSessionTask) {
+        response = task.observe(\.response) { [weak self] task, _ in self?.heard((task.response as? HTTPURLResponse)?.statusCode ?? 0) }
+    }
+
+    func heard(_ status: Int) {
+        guard status == 401, calls?.isOver(outlasts: outlasts) != true, lock.withLock({ defer { isHeard = true }; return !isHeard }) else { return }
+        SessionVerdicts.$home.withValue(home) { SessionVerdicts.heard(status, session) }
+    }
+}
+
 extension Data {
     /*
      * Its bytes overwritten, if nobody else holds them. A copy somebody took meanwhile (a seal under way) keeps its own: writing
@@ -86,7 +113,7 @@ extension Vault {
     func standing() throws { try api.calls.standing() }
 
     /* The error for a key that isn't held: whoever asks after the end is told so, never as if the server had answered. */
-    func notOpened(_ what: String = "Node not opened") -> any Error { isOver ? api.calls.said : DriveAPIError.server(500, what) }
+    func notOpened(_ what: String = "Node not opened") -> any Error { isOver ? api.calls.said : DriveAPIError.server(DriveAPIError.own, what) }
 
     /* The error for a row that isn't among those opened: once the session is over none is, which says nothing of the item. */
     func notThere(_ words: String) -> any Error { isOver ? api.calls.said : DriveAPIError.notFound(words) }

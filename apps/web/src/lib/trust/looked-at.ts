@@ -1,4 +1,9 @@
-import type { DriveClient, DriveNode } from '@hushos/drive/client';
+import {
+    signedNodeOf,
+    type DriveClient,
+    type DriveNode,
+    type SignedRow,
+} from '@hushos/drive/client';
 import { isLongerRecord } from '@hushos/drive/named-records';
 import {
     integrityIssues,
@@ -15,8 +20,8 @@ import { eachVerdict, joined, someVerdict } from '@hushos/drive/verdicts';
  * version opened from its list, the item Info shows (DriveClient's `lookAt`). A list never asks, and says by this what
  * is known: rows, viewer and Info say the same of an item, and a late answer reaches them all.
  *
- * It goes by what is signed, so what it says is never of a record changed since, and it belongs to one unlocked
- * session of one drive. An item in version 1 never comes here.
+ * It goes by all that a check goes by, so what it says is never of a record the server words differently since, under
+ * the same signature too, and it belongs to one unlocked session of one drive. An item in version 1 never comes here.
  *
  * A look is over once nobody shows the item: what is on its way then is called off, and what had no answer is asked
  * about again the next time. Only that asks, and a press on a mark. With others trusted than before, everything found
@@ -24,10 +29,7 @@ import { eachVerdict, joined, someVerdict } from '@hushos/drive/verdicts';
  * found wrong.
  */
 export type VersionRow = Awaited<ReturnType<DriveClient['versions']>>[number];
-export type LookedAt = Pick<
-    DriveNode,
-    'workspaceId' | 'id' | 'metadataSignature' | 'metadataRekey' | 'currentVersion' | 'integrity'
->;
+export type LookedAt = SignedRow & Pick<DriveNode, 'workspaceId' | 'currentVersion' | 'integrity'>;
 /*
  * `late`: whoever waits to show it goes on, and an answer still counts. `over`: whoever looked had what there was.
  * `found`: what is said of it, while it is asked about again too.
@@ -47,11 +49,6 @@ type Looked = Awaited<ReturnType<DriveClient['lookAt']>>;
 /* How long whoever shows an item waits with showing it. */
 const SHOWN_AFTER_MS = 10_000;
 
-const signedIn = (record: Parameters<typeof isLongerRecord>[0]) => [
-    record.signature,
-    record.rekey?.signature,
-    record.rekey?.origin.signature,
-];
 const recordsOf = (node: LookedAt, version = node.currentVersion) => [
     { signature: node.metadataSignature, rekey: node.metadataRekey },
     ...(version ? [{ signature: version.signature, rekey: version.rekey }] : []),
@@ -59,13 +56,11 @@ const recordsOf = (node: LookedAt, version = node.currentVersion) => [
 /* Whether there is anything to ask about it. */
 export const isLookedAt = (node: LookedAt, version?: VersionRow) =>
     node.integrity !== null && recordsOf(node, version ?? node.currentVersion).some(isLongerRecord);
-const keyOf = (node: LookedAt, version?: VersionRow) =>
-    JSON.stringify([
-        node.workspaceId,
-        node.id,
-        (version ?? node.currentVersion)?.id,
-        ...recordsOf(node, version ?? node.currentVersion).flatMap(signedIn),
-    ]);
+function keyOf(node: LookedAt, version?: VersionRow) {
+    const row = version ? { ...node, keyEpoch: version.keyEpoch } : node;
+    const one = version ?? node.currentVersion;
+    return JSON.stringify([node.workspaceId, signedNodeOf(row, one ? [one] : [])]);
+}
 
 /* Whether a check by itself still lacks something the server may bring. */
 export const waitsStill = (integrity: LookedAt['integrity']) =>
@@ -111,6 +106,11 @@ export const versionChecks = (version: VersionRow): NodeIntegrity | null =>
         ...(version.waits ? { waits: { metadata: null, version: 'unasked' } } : {}),
     };
 
+/* Who a check of one version names, with what a look at that one found. */
+export function versionVerdict(version: VersionRow, found?: NodeIntegrity | null) {
+    const now = withLook(versionChecks(version), found);
+    return { integrity: now?.version ?? null, rekeyed: now?.rekeyed?.version ?? null };
+}
 /* What there is to say of one version of a file, as `versions` lists it, and by what a look at that one found. */
 export function versionIssues(version: VersionRow, found?: NodeIntegrity | null): IntegrityIssue[] {
     return integrityIssues({

@@ -637,6 +637,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     /* Families (FamiliesModel.kt): each family's state, page and folders, beside the drive's. */
     val families = FamiliesModel(this)
+    /* "I'm here" (Here.kt): only MainActivity's time on screen counts, and nothing while App lock or the phone's own lock is up. */
+    override val here: com.hushos.app.data.families.Here = com.hushos.app.data.families.Here(viewModelScope, Dispatchers.IO, android.os.SystemClock::elapsedRealtime) {
+        foreground.stands(foreground.stay) && !com.hushos.app.data.account.AppLock.isLocked(context) &&
+            context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked != true
+    }
     /* Links that let people add files (AddLinksModel.kt), and what came through them. */
     val addLinks = com.hushos.app.ui.sharing.AddLinksModel(this)
     override val currentVault: Vault? get() = vault
@@ -718,6 +723,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         runCatching { connectivity.registerDefaultNetworkCallback(network) }.onFailure { android.util.Log.w("HushOS", "network callback", it) }
         // A push said another device is asking this one to confirm it's you: its requests are read at once, wherever the app is.
         viewModelScope.launch { com.hushos.app.data.account.ApprovalPushes.arrivals.drop(1).collect { approvals.load() } }
+        viewModelScope.launch { com.hushos.app.data.families.TakeoverPushes.arrivals.collect { here.news(it, onScreen = foreground.stands(foreground.stay)) } }
     }
 
     /*
@@ -791,6 +797,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         read.bytes.fill(0)
         // The phone gave a key that doesn't open what is stored: only a sign-in goes on.
         if (!opened) return com.hushos.app.data.account.LockKeyRead.Gone
+        personCame()
         return read
     }
 
@@ -954,6 +961,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun filesAppChanged() = com.hushos.app.data.drive.FilesRoots.changed(context)
 
     private fun signedIn(user: SessionUser) { signedIn(user, null) }
+
+    /* The same for a sign-in somebody just made, which is more than a session the server confirmed (Here). */
+    private fun cameIn(user: SessionUser) {
+        signedIn(user)
+        personCame()
+    }
+
+    /* Somebody came to HushOS, unlocked it, signed in or tapped a notice: noted for the account signed in now. */
+    internal fun personCame() = here.opened(if (com.hushos.app.data.account.AppLock.isLocked(context)) null else Shared.session(context)?.userId)
 
     /*
      * `session`: the stored session this sign-in was read from, the vault made under it (the provisional start's snapshot).
@@ -1359,7 +1375,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val result = withContext(Dispatchers.IO) { runCatching { Auth.startSignIn(context, state.value.origin, email, password, com.hushos.app.data.account.SignInBy.Person) } }
             result.onSuccess { taken ->
                 when (taken) {
-                    is Auth.SignIn.SignedIn -> signedIn(taken.user)
+                    is Auth.SignIn.SignedIn -> cameIn(taken.user)
                     is Auth.SignIn.Step -> awaitStep(taken.pending)
                 }
                 done(null)
@@ -1430,7 +1446,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // An answer that comes back after its step was given up or replaced says and does nothing.
             if (pendingSignIn !== pending) return@async null
             stepBusy = false
-            result.onSuccess { user -> signedIn(user) }
+            result.onSuccess { user -> cameIn(user) }
             result
         }
         (sent.await() ?: throw kotlinx.coroutines.CancellationException("The step moved on.")).getOrThrow()
@@ -1510,7 +1526,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val result = withContext(Dispatchers.IO) { runCatching { Auth.answerStep(context, pending, answer.proof, com.hushos.app.data.account.SignInBy.Person) } }
             if (pendingSignIn !== pending) return@launch
             stepBusy = false
-            result.onSuccess { user -> signedIn(user); done(null) }.onFailure { failure ->
+            result.onSuccess { user -> cameIn(user); done(null) }.onFailure { failure ->
                 // An approved request sent again: whether the approval is kept, waited on or let go is the request's own to settle.
                 val outcome = if (answer.method == com.hushos.core.StepMethod.DEVICE) stepAsk.answerFailed(failure, methods)
                     else com.hushos.app.data.account.StepOutcome.after(failure, methods, tried = answer.method)
@@ -1976,6 +1992,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     private fun letGoOfSession(locked: Boolean = false) {
+        here.ended()
         endTwoStepFlow()
         endImagesPdf()
         endConvertImages()
@@ -2053,6 +2070,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         endTextEdit()
         runCatching { connectivity.unregisterNetworkCallback(network) }
         context.unregisterComponentCallbacks(leavesScreen)
+        families.letGo()
         super.onCleared()
     }
 
@@ -2861,8 +2879,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         refreshKeptFolders(withShares = true)
         // Someone checked on another device counts here too once the app is back.
         refreshTrust(join = true)
-        // And a family changed elsewhere (a removal), at most once a minute.
-        families.refreshFamilies()
+        // And a family changed elsewhere (a removal), at most once a minute. The list itself always.
+        families.cameBack(foreground.since)
         indexFamilies()
     }
 
@@ -3345,7 +3363,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     if (user != null) {
                         recovery = RecoveryFlow(RecoveryStep.NEW_PHRASE, email = enrollment.email, newPhrase = recovered.phrase)
                         phraseMade = asked
-                        signedIn(user)
+                        cameIn(user)
                     } else {
                         // No session came of it: the words are shown from here, over everything, and the marker stays
                         // until they are checked (stopped before that, the next sign-in shows them first).
@@ -3511,7 +3529,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
             result.fold(
                 { user ->
-                    if (user == null) flow.created() else { flow.kit(); phraseMade = asked; signedIn(user) }
+                    if (user == null) flow.created() else { flow.kit(); phraseMade = asked; cameIn(user) }
                 },
                 {
                     if (!created) flow.createFailed(com.hushos.app.data.platform.Problems.say(it, com.hushos.app.data.platform.Problems.SERVER))
@@ -4382,7 +4400,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     internal fun rotated(keys: Auth.RotatedKeys, session: Shared.Session, stillOpen: Boolean, user: SessionUser, stay: com.hushos.app.data.account.Foreground.Stay) {
         val signedInAs = keys.user.takeIf { stillOpen }
         val left = !stillOpen || (signedInAs == null && !com.hushos.app.data.account.SignInBy.change(session).stands(context))
-        if (signedInAs != null) { phraseMade = stay; signedIn(signedInAs) }
+        if (signedInAs != null) { phraseMade = stay; cameIn(signedInAs) }
         // No session came of it: the words from memory, and the sign-in after them. Or one did, on the account as it
         // was, and nothing confirmed the rotation: the person stays in the app, and the words are shown from memory
         // all the same (the account would only show the old ones), with "keep both".
@@ -4474,7 +4492,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             ownChange = ownChange.settled()
             result.onSuccess { taken ->
                 when (taken) {
-                    is Auth.SignIn.SignedIn -> signedIn(taken.user)
+                    is Auth.SignIn.SignedIn -> cameIn(taken.user)
                     is Auth.SignIn.Step -> awaitStep(taken.pending)
                 }
             }.onFailure {
@@ -4536,7 +4554,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (vault !== from) return
         result.onSuccess { taken ->
             when (taken) {
-                is Auth.SignIn.SignedIn -> { signedIn(taken.user); done() }
+                is Auth.SignIn.SignedIn -> { cameIn(taken.user); done() }
                 // The form is gone with the session: the step screen says the change went through.
                 is Auth.SignIn.Step -> awaitStep(taken.pending, said = "Your password was changed.")
             }
@@ -4637,7 +4655,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* The app's time on screen (MainActivity), and in which of them new words were asked for. */
-    internal val foreground = com.hushos.app.data.account.Foreground().also { it.onLeave { photos.keepNow(vault) } }
+    internal val foreground: com.hushos.app.data.account.Foreground = com.hushos.app.data.account.Foreground().also { it.onLeave { here.ended(); photos.keepNow(vault) } }
     private var phraseMade: com.hushos.app.data.account.Foreground.Stay? = null
 
     /*
@@ -7197,12 +7215,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (item.isFolder) {
             if (keep && family != null) com.hushos.app.data.TransferQueue.keep(context, item.id, item.name, folder = true, family = family)
             else if (keep) {
-                // Out of a share: the share's root, found among the shares received, so the job can reach it.
-                val shareRoot = if (item.node.workspaceId == item(state.value.rootId ?: "")?.node?.workspaceId) null else {
-                    val mounts = state.value.shares ?: quietly { it.mountShares() }.orEmpty()
-                    mounts.mapNotNull { it.root }.firstOrNull { root -> root.id == item.id || descends(item.id, root.id) }?.id
-                }
-                com.hushos.app.data.TransferQueue.keep(context, item.id, item.name, folder = true, shareRoot = shareRoot, workspaceId = item.node.workspaceId)
+                // Out of a share: its top too, so the job can reach it. One that doesn't open now says why, and nothing is queued.
+                val shares = state.value.shares
+                val top = io { vault -> vault.shareTop(item, shares).orEmpty() } ?: return@launch
+                com.hushos.app.data.TransferQueue.keep(context, item.id, item.name, folder = true, shareRoot = top.ifEmpty { null }, workspaceId = item.node.workspaceId)
             }
             else {
                 com.hushos.app.data.TransferQueue.stopKeep(context, item.id, family)

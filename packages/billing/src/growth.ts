@@ -113,6 +113,7 @@ function viewOf(row: WithStats) {
         mayBringIn: row.mayBringIn,
         endedAt: row.endedAt?.toISOString() ?? null,
         earningEndedAt: row.earningEndedAt?.toISOString() ?? null,
+        used: row.used,
         accountDeleted: row.accountDeletedAt !== null,
         readyDigest: row.readyDigest,
         codeSettled:
@@ -361,7 +362,7 @@ export async function listAffiliateOrders(id: string, offset = 0): Promise<Affil
             orderPaidAt: order.orderPaidAt.toISOString(),
             readyAt: order.readyAt.toISOString(),
             paidAt: order.paidAt?.toISOString() ?? null,
-            orderRefundedAt: order.orderRefundedAt?.toISOString() ?? null,
+            settledAt: order.settledAt?.toISOString() ?? null,
         })),
     };
 }

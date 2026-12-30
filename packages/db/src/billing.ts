@@ -100,13 +100,16 @@ export async function recordWebhookEvent(input: { id: string; provider: string; 
         .insert(billingWebhookEvents)
         .values(input)
         .onConflictDoNothing()
-        .returning({ id: billingWebhookEvents.id });
-    if (row) return { pending: true };
+        .returning({ receivedAt: billingWebhookEvents.receivedAt });
+    if (row) return { pending: true, receivedAt: row.receivedAt };
     const [existing] = await db
-        .select({ processedAt: billingWebhookEvents.processedAt })
+        .select({
+            processedAt: billingWebhookEvents.processedAt,
+            receivedAt: billingWebhookEvents.receivedAt,
+        })
         .from(billingWebhookEvents)
         .where(eq(billingWebhookEvents.id, input.id));
-    return { pending: !existing?.processedAt };
+    return { pending: !existing?.processedAt, receivedAt: existing?.receivedAt ?? null };
 }
 
 export async function markWebhookProcessed(id: string) {
@@ -2250,9 +2253,12 @@ export async function getPooledFamily(userId: string) {
     return pooledFamilyOf(db, userId);
 }
 
-/* Each active member's own stored bytes and the family folders' total, exact (pool.ts memberUsage). */
+/*
+ * Each active member's own stored bytes and the family folders' total, exact (pool.ts memberUsage). Without earlier
+ * versions where they are kept, so that these and what is free add up.
+ */
 export async function getMemberUsage(groupId: string) {
-    return memberUsage(db, groupId);
+    return memberUsage(db, groupId, { live: versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED });
 }
 
 /*

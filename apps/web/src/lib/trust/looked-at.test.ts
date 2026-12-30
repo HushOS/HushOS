@@ -74,6 +74,23 @@ describe('an item somebody looks at', () => {
         expect(said(at, file({ metadataSignature: 'v1 again' }))).toEqual([]);
     });
 
+    test('is what it was looked at as: of the same signature over other words nothing is said', async () => {
+        const { at, answer } = setUp();
+        const past = { id: 'past', signature: LONG, signer, keyEpoch: 1, waits: true };
+        const row = { ...past, integrity: 'unchecked' } as unknown as VersionRow;
+        const whole = file();
+        at.show(whole, row);
+        await answer(wrong);
+        expect(at.look(whole, { ...row })?.found).toEqual(wrong);
+        // The list its past key was closed with, the key that opened it, and what is sealed with it.
+        for (const over of [
+            { pastKey: { listed: 'another list' } },
+            { keyEpoch: 2 },
+            { contentKeyEnvelope: 'other' },
+        ])
+            expect(at.look(whole, { ...row, ...over } as VersionRow)).toBeUndefined();
+    });
+
     test('has no answer where the list hadn’t checked it either, nor for an earlier version, and says so', async () => {
         const { at } = setUp();
         const pending = file({ integrity: PENDING });

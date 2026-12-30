@@ -106,6 +106,10 @@ public actor PhotoFinder {
     /* What the last month's question (`recheck`) found to be lost of the photos it asked about. */
     private(set) var missed: Set<PhotoRef> = []
 
+    /* What HushOS said of these couldn't be written down for Files (`Vault.note`): their photos stay due for the month's question. */
+    private var unnoted: Set<PhotoCopy> = []
+    private func askedAt(_ copy: PhotoCopy) -> Date { unnoted.contains(copy) ? Date(timeIntervalSince1970: 0) : now() }
+
     static let month: TimeInterval = 30 * 24 * 60 * 60
 
     private struct Reading {
@@ -381,7 +385,7 @@ public actor PhotoFinder {
         var sent = photoLanded(list: list, placeOnly: compared.placeOnly, listed: row?.sent)
         // Only in the Trash: where others can change things nobody knows who put it there, so it is said at once as the month's question would.
         if deleted, let checked = photoChecked(sent: sent, state: "trashed", file: nil, shared: place.open) { sent = checked }
-        return ListedPhoto(sent: sent, copy: copy, askedAt: now(), shared: place.open)
+        return ListedPhoto(sent: sent, copy: copy, askedAt: askedAt(copy), shared: place.open)
     }
 
     private func settle(_ look: Look, _ compared: PhotoCompared, _ era: String) throws -> PhotoFound {
@@ -524,11 +528,13 @@ public actor PhotoFinder {
         for (photo, row) in due {
             guard let word = said[row.copy] else { continue }
             let file = await current ? vault.photoStands(row.copy, in: place) : nil
-            guard let sent = checked(row, word, file) else {
-                try mirror.photoUndecided(photo, at: place, now(), gate: list.gate)
-                continue
+            let late = unnoted.contains(row.copy), sent = checked(row, word, file)
+            if sent != nil || late {
+                let shared = sent == nil ? row.shared : open(word) || word.state == "gone" && row.shared
+                try mirror.photoChecked(photo, at: place, row.copy, lost: (sent ?? row.sent).lost, askedAt: askedAt(row.copy), shared: shared, gate: list.gate)
             }
-            try mirror.photoChecked(photo, at: place, row.copy, lost: sent.lost, askedAt: now(), shared: open(word) || word.state == "gone" && row.shared, gate: list.gate)
+            if sent == nil || late { try mirror.photoUndecided(photo, at: place, now(), gate: list.gate) }
+            guard let sent else { continue }
             if sent.lost != nil, sent.lost != row.sent.lost { missed.insert(photo) }
             answered += 1
         }
@@ -694,8 +700,15 @@ public actor PhotoFinder {
         for question in photoQuestions(files: all.map(\.id)) {
             try Task.checkCancellation()
             let asked = question.map { all[Int($0)] }
+            var here: [PhotoCopy: CopySaid] = [:]
             do {
-                for (copy, word) in zip(asked, try await vault.api.checkCopies(workspaceId: place.space, within: place.open ? place.folder : nil, asked)) { said[copy] = word }
+                for (copy, word) in zip(asked, try await vault.api.checkCopies(workspaceId: place.space, within: place.open ? place.folder : nil, asked)) { here[copy] = word }
+                said.merge(here) { $1 }
+                unnoted.subtract(asked)
+                let late = await vault.note(here, in: place.space)
+                unnoted.formUnion(late)
+                // On disk at once: whoever asked may look at no photo of theirs, and this may be the last that the app does.
+                try mirror.photosDue(late, gate: list.gate)
             } catch where Self.unanswered(error) {
                 // Too many questions this minute, or a server that is down: the next look asks again.
                 break

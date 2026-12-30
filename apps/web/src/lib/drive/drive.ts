@@ -9,6 +9,7 @@ import {
     type DriveNode,
     type NodeKind,
 } from '@hushos/drive/client';
+import { notCancelled, type RoomWait } from '@hushos/drive/making-room';
 import { ROOT_LABEL } from '@hushos/drive/protocol';
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useSyncExternalStore } from 'react';
@@ -65,6 +66,7 @@ import {
 import { sayWaiting } from '@/lib/drive/wait-notice';
 import { createLookedAt } from '@/lib/trust/looked-at';
 import { isNetworkFailure, OFFLINE_WORDS } from '@/lib/platform/network';
+import { goesWhenRefused } from '@/lib/platform/no-answer';
 
 /*
  * The browser's Drive client and its query layer. Folder listings live in the
@@ -203,6 +205,16 @@ export function writableClientFor(workspaceId: string) {
     if (refused) throw new Error(refused);
     return spaces.clientFor(workspaceId);
 }
+/*
+ * Asked where a request really leaves, which may be a while after it was pressed (a key change, news on its way): the
+ * session it began in still stands, and changes are still taken there. Closing the dialog it was pressed in takes
+ * nothing back: it goes on, and a toast says how it went, a failure too.
+ */
+export const stillWanted = (stands: () => boolean, workspaceId: string) => () => {
+    if (!stands()) throw new Error('Unlock your account first.');
+    const refused = spaces.refuseChange(workspaceId);
+    if (refused) throw new Error(refused);
+};
 /* Whether that refusal is only a family folder's key change still on its way to `folder`: adds wait. */
 export const waitsForKeyChange = spaces.waitsForKeyChange;
 /* A family folder's family synced again while an upload waits out its key change. */
@@ -242,7 +254,16 @@ export const driveKeys = {
     folder: folderKey,
     trash: ['drive', 'trash'] as const,
     versions: (nodeId: string) => ['drive', 'versions', nodeId] as const,
+    versionTime: (workspaceId: string) => ['drive', 'version-time', workspaceId] as const,
 };
+
+/* How long a drive keeps earlier versions. Whose drive it isn't isn't told. */
+export const versionTimeQueryOptions = (workspaceId: string) =>
+    queryOptions({
+        queryKey: driveKeys.versionTime(workspaceId),
+        queryFn: () => driveApi.versionTime(workspaceId),
+        ...goesWhenRefused,
+    });
 
 /*
  * Opens the workspace in the worker for drawing: from the copy this device kept when it has one,
@@ -619,6 +640,8 @@ export async function copyInto(
     onProgress?: (done: number) => void,
     rowOf: (node: DriveNode) => Promise<DriveNode> = fileNow,
     checked?: Awaited<ReturnType<DriveClient['checkAhead']>>,
+    /* Whoever waits where the drive has no room yet (making-room.ts). */
+    room?: RoomWait,
 ) {
     // A family folder this device may not write, or one a key change has not reached yet.
     const refused = refuseWrite(destination);
@@ -636,11 +659,20 @@ export async function copyInto(
     if (checked) rows.push(...nodes);
     else for (const node of nodes) rows.push(await rowOf(node));
     const ahead = checked ?? (await client.checkAhead(rows));
+    const waits = room && {
+        ...room,
+        async still() {
+            const now = refuseWrite(destination);
+            if (now) throw new Error(now);
+            await room.still?.();
+        },
+    };
     let done = 0;
     try {
         if (!checked) onProgress?.(0);
         for (const [at, node] of rows.entries()) {
             const before = done;
+            notCancelled(room);
             await client.copyTree(
                 await rowOf(node),
                 destination,
@@ -650,6 +682,7 @@ export async function copyInto(
                     onProgress?.(done);
                 },
                 ahead,
+                waits,
             );
         }
     } catch (error) {

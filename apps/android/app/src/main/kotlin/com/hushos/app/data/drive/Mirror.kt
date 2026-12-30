@@ -36,8 +36,12 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         /* Mirror.refusals and the last of them: counted in the process, for every handle. */
         val refusals = java.util.concurrent.atomic.AtomicInteger()
         @Volatile var refused: Exception? = null
+        /* Mirror.refusedHere. */
+        @Volatile var refusedHere = false
         /* Mirror.forgets. */
         val forgets = java.util.concurrent.atomic.AtomicInteger()
+        /* Mirror.unsaid. */
+        val unsaid = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE nodes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, json TEXT NOT NULL)")
@@ -56,6 +60,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             PhotoList.TABLES.forEach(db::execSQL)
             db.execSQL("CREATE TABLE IF NOT EXISTS photo_index (space TEXT NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (space, part))")
             FamilyMirror.create(db)
+            ItemsSaid.create(db)
         }
     }
 
@@ -169,6 +174,12 @@ class Mirror private constructor(private val store: Store, val accountGeneration
     val refusals: Int get() = store.refusals.get()
     fun refusalSince(count: Int): Exception? = if (store.refusals.get() == count) null else store.refused
 
+    /*
+     * The drives and family folders of which something the server said isn't on disk (`ItemsSaid`), and when it was heard. One for
+     * every handle of the process.
+     */
+    internal val unsaid: java.util.concurrent.ConcurrentHashMap<String, Long> get() = store.unsaid
+
     /* How many times the copy of a refused drive left the disk in this process, whichever handle took it: one the disk held on to isn't counted. */
     val forgets: Int get() = store.forgets.get()
 
@@ -181,6 +192,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
      */
     fun forgetDrive(workspaceId: String?, key: String, because: Exception, pictures: ThumbnailStore) {
         store.refused = because
+        store.refusedHere = true
         store.refusals.incrementAndGet()
         write { db ->
             val named = document(key)?.let { runCatching { JSONObject(it).getString("workspaceId") }.getOrNull() }
@@ -199,8 +211,12 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             // Those from before `ThumbnailStore` don't all say whose they are.
             db.execSQL("DROP TABLE IF EXISTS thumbnails")
         }
+        store.refusedHere = false
         store.forgets.incrementAndGet()
     }
+
+    /* The server refused this account's drive, and the disk still holds the copy of it: nothing opens by that one. */
+    val refusedHere: Boolean get() = store.refusedHere
 
     fun putDocument(key: String, json: String, since: Int? = null) {
         write(since) { db -> db.insertWithOnConflict("documents", null, ContentValues().apply { put("key", key); put("json", json) }, SQLiteDatabase.CONFLICT_REPLACE) }
@@ -401,14 +417,19 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         if (workspaceId == null) {
             write { db ->
                 db.execSQL("DROP TABLE IF EXISTS thumbnails")
-                for (table in listOf("nodes", "cursors", "documents", "purged", "resets", "photo_index") + PhotoList.NAMES + FamilyMirror.TABLES) db.delete(table, null, null)
+                for (table in listOf("nodes", "cursors", "documents", "purged", "resets", "photo_index", ItemsSaid.TABLE) + PhotoList.NAMES + FamilyMirror.TABLES) db.delete(table, null, null)
             }
+            store.refusedHere = false
+            store.unsaid.clear()
+            StandingNoes.clear()
             store.writableDatabase.leaveNothing()
             return
         }
         write { db ->
             db.delete("nodes", "workspace_id = ?", arrayOf(workspaceId)); db.delete("cursors", "workspace_id = ?", arrayOf(workspaceId))
             db.delete("purged", "workspace_id = ?", arrayOf(workspaceId))
+            // A refusal outlives the rows: only an answer since takes it back.
+            db.delete(ItemsSaid.TABLE, "workspace_id = ? AND refused_run IS NULL", arrayOf(workspaceId.lowercase()))
             reset(db, workspaceId)
         }
     }

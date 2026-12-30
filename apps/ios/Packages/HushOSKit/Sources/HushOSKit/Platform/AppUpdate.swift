@@ -34,11 +34,14 @@ public enum AppUpdate {
 
     /*
      * The server's own 426 to one request. It may be about that request alone (restoring a version sealed with an old key, say),
-     * so the server is asked whether it still serves this version at all.
+     * so the server is asked whether it still serves this version at all, which is what comes back: nil for no answer.
      */
-    static func heard(_ body: Data, _ origin: String, asking: Asking) async {
-        guard !owed(origin), refuses(426, answer(body)), await serves(origin, asking) == false else { return }
-        keep { $0.merging([origin: DriveAPI.clientHeader]) { $1 } }
+    static func heard(_ body: Data, _ origin: String, asking: Asking) async -> Bool? {
+        guard refuses(426, answer(body)) else { return nil }
+        if owed(origin) { return false }
+        let serves = await serves(origin, asking)
+        if serves == false { keep { $0.merging([origin: DriveAPI.clientHeader]) { $1 } } }
+        return serves
     }
 
     /* While an update is owed, whether that still holds: asked at a start and when the app comes to the front. */

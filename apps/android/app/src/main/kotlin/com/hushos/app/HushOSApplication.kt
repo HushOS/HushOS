@@ -18,6 +18,7 @@ class HushOSApplication : Application() {
         // A recovery the app was stopped in the middle of: a picker's sign-in waits until its new words are confirmed.
         com.hushos.app.data.account.RecoveryWords.load(this)
         com.hushos.app.data.platform.AppUpdate.load(this)
+        com.hushos.app.data.drive.StandingNoes.load(this)
         // Every start of the process (the app, a queued job, the Files app's provider): plaintext copies older than a day go.
         val cache = cacheDir
         Thread({

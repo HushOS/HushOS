@@ -16,6 +16,7 @@ import {
     tierObjects,
 } from '@hushos/drive/jobs';
 import { halvesRepository } from '@hushos/db';
+import { sweepTrials } from '@hushos/drive/part-check';
 import { evidenceStore, primaryStore, replicaStore } from '@hushos/drive/storage';
 import { endExpiredEditLinks } from '@hushos/db';
 import { storageEnv } from '@hushos/env/storage';
@@ -47,7 +48,11 @@ async function run<T extends Record<string, unknown>>(job: Job<unknown>, work: (
     }
 }
 
-export const driveExpireUploads = (job: Job<unknown>) => run(job, () => expireUploads(stores()));
+export const driveExpireUploads = async (job: Job<unknown>) => {
+    const { failed } = await run(job, () => expireUploads(stores()));
+    // The event says which and why. They stay as they are, and are asked about again in a minute.
+    if (failed) throw new Error(`The store gave no answer about ${failed} uploads.`);
+};
 export const driveDeleteObjects = async (job: Job<unknown>) => {
     const { failed } = await run(job, () => deleteObjects(stores()));
     // The event says which and why. They stay queued, and the admin page counts them.
@@ -83,10 +88,14 @@ export const driveAuditUsage = (job: Job<unknown>) =>
  * Not by the job's own signal: a large file that is copied back may take longer than the job has, and
  * the next run is a night away.
  */
+const audit = async (job: Job<unknown>, target: 'primary' | 'replica', signal?: AbortSignal) => {
+    const result = await run(job, () => auditObjects(stores(), target, { signal }));
+    if ('failed' in result && result.failed)
+        throw new Error(`${result.failed} objects could not be looked at.`);
+};
 export const driveAuditObjects = (job: Job<unknown>, stop: AbortSignal) =>
-    run(job, () => auditObjects(stores(), 'primary', { signal: stop }));
-export const driveAuditReplica = (job: Job<unknown>) =>
-    run(job, () => auditObjects(stores(), 'replica'));
+    audit(job, 'primary', stop);
+export const driveAuditReplica = (job: Job<unknown>) => audit(job, 'replica');
 export const driveOrphanSweep = (job: Job<unknown>) =>
     run(job, async () => {
         const pausedUntil = storageEnv.DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL
@@ -97,6 +106,7 @@ export const driveOrphanSweep = (job: Job<unknown>) =>
             copies: await sweepCopies(stores(), { pausedUntil }),
             hidden: await sweepHidden(stores(), { pausedUntil }),
             leftAtReplica: await countLeftAtReplica(stores(), { pausedUntil }),
+            trials: await sweepTrials(stores()),
         };
     });
 export const driveTier = (job: Job<unknown>) =>

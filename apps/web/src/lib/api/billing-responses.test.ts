@@ -275,6 +275,7 @@ const creator: Affiliate = {
     mayBringIn: true,
     endedAt: null,
     earningEndedAt: null,
+    used: true,
     accountDeleted: false,
     readyDigest: 'a'.repeat(64),
     codeSettled: true,

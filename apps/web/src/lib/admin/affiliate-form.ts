@@ -13,6 +13,7 @@ export type AffiliateDraft = {
     duration: AffiliateInput['duration'];
     durationMonths: string;
     commission: string;
+    mayBringIn: boolean;
     userEmail: string;
     notes: string;
 };
@@ -27,6 +28,7 @@ export const emptyDraft: AffiliateDraft = {
     duration: 'forever',
     durationMonths: '3',
     commission: '20',
+    mayBringIn: false,
     userEmail: '',
     notes: '',
 };
@@ -40,6 +42,18 @@ export function percentText(bps: number) {
     return cents ? `${whole}.${cents}` : String(whole);
 }
 
+/*
+ * Somebody new below another one: the discount of whoever is at the top there, and no rate yet,
+ * since what it leaves the one above is for the operator to say.
+ */
+export const draftBelow = (top: AffiliateView): AffiliateDraft => ({
+    ...emptyDraft,
+    percentOff: String(top.percentOff),
+    duration: top.duration,
+    durationMonths: String(top.durationMonths ?? 3),
+    commission: '',
+});
+
 export function draftFrom(affiliate: AffiliateView): AffiliateDraft {
     return {
         name: affiliate.name,
@@ -49,6 +63,7 @@ export function draftFrom(affiliate: AffiliateView): AffiliateDraft {
         duration: affiliate.duration,
         durationMonths: String(affiliate.durationMonths ?? 3),
         commission: percentText(affiliate.commissionBps),
+        mayBringIn: affiliate.mayBringIn,
         // Leaving the account empty keeps the one linked; an email replaces it.
         userEmail: '',
         notes: affiliate.notes ?? '',
@@ -67,7 +82,7 @@ function whole(text: string, min: number, max: number) {
  * A percentage with up to two decimals, as basis points, worked out on the
  * digits so 0.29 is 29 exactly. A comma is a decimal point too.
  */
-function basisPoints(text: string) {
+export function basisPoints(text: string) {
     const trimmed = text.trim();
     const match = /^(\d{1,3})?(?:[.,](\d{0,2}))?$/.exec(trimmed);
     if (!match || !/\d/.test(trimmed)) return null;
@@ -85,17 +100,31 @@ const MESSAGES: Record<DraftField, string> = {
     userEmail: 'Enter an email address, or leave this empty.',
 };
 
+export type ReadInput = AffiliateInput & { mayBringIn: boolean };
 export type DraftReading =
-    | { ok: true; input: AffiliateInput; errors: Partial<Record<DraftField, string>> }
+    | { ok: true; input: ReadInput; errors: Partial<Record<DraftField, string>> }
     | { ok: false; input: null; errors: Partial<Record<DraftField, string>> };
 
-/* What the server wants: numbers read, optionals trimmed to null, months only for a repeating discount. */
+/* Each field by itself: a number that can't be read is null, optionals are trimmed to null. */
+const valuesOf = (draft: AffiliateDraft) => ({
+    name: draft.name,
+    slug: draft.slug,
+    code: draft.code,
+    percentOff: whole(draft.percentOff, 1, 100),
+    duration: draft.duration,
+    // Months only for a repeating discount.
+    durationMonths: draft.duration === 'repeating' ? whole(draft.durationMonths, 1, 36) : null,
+    commissionBps: basisPoints(draft.commission),
+    mayBringIn: draft.mayBringIn,
+    userEmail: draft.userEmail.trim() || null,
+    notes: draft.notes.trim() || null,
+});
+
+/* What the server wants, or what is wrong with it. */
 export function readDraft(draft: AffiliateDraft): DraftReading {
-    const percentOff = whole(draft.percentOff, 1, 100);
-    const commissionBps = basisPoints(draft.commission);
+    const values = valuesOf(draft);
+    const { percentOff, commissionBps, durationMonths, userEmail } = values;
     const repeating = draft.duration === 'repeating';
-    const durationMonths = repeating ? whole(draft.durationMonths, 1, 36) : null;
-    const userEmail = draft.userEmail.trim() || null;
     const errors: Partial<Record<DraftField, string>> = {};
     if (percentOff === null) errors.percentOff = MESSAGES.percentOff;
     if (commissionBps === null) errors.commission = MESSAGES.commission;
@@ -103,29 +132,26 @@ export function readDraft(draft: AffiliateDraft): DraftReading {
     if (userEmail && !EMAIL.test(userEmail)) errors.userEmail = MESSAGES.userEmail;
     if (percentOff === null || commissionBps === null || Object.keys(errors).length > 0)
         return { ok: false, input: null, errors };
-    return {
-        ok: true,
-        errors,
-        input: {
-            name: draft.name,
-            slug: draft.slug,
-            code: draft.code,
-            percentOff,
-            duration: draft.duration,
-            durationMonths,
-            commissionBps,
-            userEmail,
-            notes: draft.notes.trim() || null,
-        },
-    };
+    return { ok: true, errors, input: { ...values, percentOff, commissionBps } };
 }
 
 /*
- * An edit as the server takes it. The account field starts empty and empty
- * means "keep the linked account", so no email sends no `userEmail` at all:
- * the server reads a null one as "unlink".
+ * What of a form was changed since it was opened, and nothing else: the rest may have been changed
+ * by another operator meanwhile, and sending it again would undo that. How long a discount lasts is
+ * one thing, its months included. The account field starts empty, which means "keep the linked
+ * account"; the server reads a null email as "unlink", so none is sent. Each field is compared by
+ * itself: a form for somebody new opens without a rate, and its discount is still the one it had.
  */
-export function editPatch(input: AffiliateInput): Partial<AffiliateInput> {
-    const { userEmail, ...rest } = input;
-    return userEmail ? { ...rest, userEmail } : rest;
+export function editPatch(input: ReadInput, opened: AffiliateDraft): Partial<ReadInput> {
+    const before = valuesOf(opened);
+    const changed = Object.entries(input).filter(
+        ([key, value]) => value !== before[key as keyof ReadInput],
+    );
+    const patch: Partial<ReadInput> = Object.fromEntries(changed);
+    if ('duration' in patch || 'durationMonths' in patch) {
+        patch.duration = input.duration;
+        patch.durationMonths = input.durationMonths;
+    }
+    if (!patch.userEmail) delete patch.userEmail;
+    return patch;
 }

@@ -5,7 +5,6 @@ import com.hushos.app.data.transfers.ArchiveWords
 import com.hushos.app.data.transfers.EntryStream
 import com.hushos.app.data.transfers.Extract
 import com.hushos.core.ArchiveException
-import com.hushos.core.ExtractPlan
 import com.hushos.core.LocalSource
 import com.hushos.core.RunControl
 import com.hushos.core.ZipArchiveSession
@@ -23,8 +22,8 @@ import org.junit.Test
  * tar and tar.gz on Android (docs/file-tools-design.md, feature (g)), held to
  * e2e/fixtures/archives/tar/tar.json, the table the web, the core and iOS are held to: which files
  * open as an archive, every fixture listed through the core's session as the viewer opens it (the
- * same entries, the same bytes by SHA-256, or the same refusal in the web's words), every fixture
- * extracted as the run reads it, and a tar.gz's file streamed into an upload byte for byte. In
+ * same entries, the same bytes by SHA-256, or the same refusal in the web's words), and a tar.gz's
+ * file streamed into an upload byte for byte. What each extracts to is the core's own test's. In
  * this package because a LocalSource is a foreign trait.
  */
 class TarTest {
@@ -88,46 +87,6 @@ class TarTest {
             } finally {
                 session.closeArchive()
             }
-        }
-    }
-
-    private fun paths(plan: ExtractPlan): Pair<List<String>, List<String>> {
-        val paths = mutableListOf("")
-        for (folder in plan.folders) paths.add(if (folder.parent == 0u) folder.name else "${paths[folder.parent.toInt()]}/${folder.name}")
-        val files = plan.files.map { if (it.folder == 0u) it.name else "${paths[it.folder.toInt()]}/${it.name}" }
-        return paths.drop(1) to files
-    }
-
-    @Test
-    fun everyFixtureExtractsAsTarJsonSays() {
-        for (name in table.keys()) {
-            val expected = table.getJSONObject(name).getJSONObject("extract")
-            val control = RunControl(60_000uL, null)
-            var plan: ExtractPlan? = null
-            val files = mutableMapOf<String, String>()
-            val outcome = try {
-                val session = open(name, control)
-                try {
-                    val made = session.extractionPlan()
-                    for ((file, path) in made.files.zip(paths(made).second)) files[path] = hex(session.extractFile(file.index, 256uL shl 20, control))
-                    plan = made
-                    "ok"
-                } finally {
-                    session.closeArchive()
-                }
-            } catch (refused: ArchiveException.Refused) {
-                refused.code
-            }
-            assertEquals(name, expected.getString("outcome"), outcome)
-            val made = plan ?: continue
-            val folders = expected.getJSONArray("folders")
-            assertEquals(name, (0 until folders.length()).map { folders.getString(it) }, paths(made).first)
-            val wanted = expected.getJSONArray("files")
-            assertEquals(name, (0 until wanted.length()).associate { wanted.getJSONObject(it).let { file -> file.getString("path") to file.getString("sha256") } }, files)
-            val left = expected.getJSONArray("left")
-            assertEquals(name, (0 until left.length()).map { left.getJSONObject(it).let { item -> item.getString("path") to item.getString("reason") } }, made.left.map { it.path to it.reason })
-            assertEquals(name, expected.getInt("mac").toUInt(), made.mac)
-            assertEquals(name, expected.getInt("depth").toUInt(), made.depth)
         }
     }
 

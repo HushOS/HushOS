@@ -199,6 +199,16 @@ Files: `Drive/OfflineFamilies.swift` (the records), `Families/FamilyKeeps.swift`
 - Errors are worded by `FamilyWords`, never a `CoreError`'s description.
 - The store judges again after every accepted sync and every `refreshSigners`.
 
+## The stand-in
+
+The rules are in `docs/families-clients.md`, "The stand-in".
+
+- `Families/Here.swift` (`Here`, `HereFamilies`) holds one act at a time and says "I'm here". `Families/NewestList.swift` holds the newest list, in `FamilySync`, and `FamilyLooks` tells of a new one or a finished check.
+- The iPhone's acts are in `App/Families/HereNow.swift` (`Here.personCame`): back from the background while active, unlocked by hand, signed in by hand, a notice tapped. The Mac's are in `apps/macos/App/HereOnMac.swift`.
+- `DriveStore.readTakeoverAgain` reads the list and the family again after a stop or news. `familyStopKeys` is the menu's answer to who can stop one, asked only while the family shown has a take-over (`noteStopKeys`).
+- `refreshFamiliesOnScreen` asks for the list anew where `refreshFamilies` reused one from before `Foreground.since`.
+- A notification service extension can't choose its request's id. So an earlier notice about the same family is taken down by the `about` in its content (`PushNotifications.makeRoom`) before the next one shows.
+
 ## Joining
 
 See `docs/optional-verification.md` 3.2, 3.3, 6.8.
@@ -413,6 +423,15 @@ Files: `FamilyFiles.swift`, `Files/FamilyFileProvider.swift`. The PR (#282) list
     - a revision new on every acceptance, so two acceptances of one account and generation still differ.
 - The file also holds each family's revocation generation. All of it is written under `local/files-family-domains.lock`.
 - An acceptance of a renamed family adds the existing domain again with the new name (`add` updates it).
+
+### Opened from the copy kept on this phone
+
+`FamilyFilesSource.download`, by the rules in AGENTS.md ("Keep downloaded"), and further:
+
+- With an answer, the family is checked as for every other read.
+- While nobody answers, the location's record names the folder, no let-go or refusal of it is pending, nothing kept from it is being removed, and the mirror's rows are the ones an accepted check read (`Mirror.confirm`).
+- An extension that has just started holds none of the family's keys, so the file's name, type and date are its card's. The card says which metadata version it is of, and one of another than the row's isn't opened. The app's sync brings it up to date (`Vault.renewCards`), after a rename and for a card from before it said so. A card's date never changes with that: it says which of two versions came later.
+- That item is given to Files and filed nowhere.
 
 ### Let-gos
 

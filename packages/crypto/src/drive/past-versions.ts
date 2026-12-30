@@ -56,6 +56,15 @@ export async function openPastKey(
 }
 
 /*
+ * For what `underPastKey` refuses, in a suite this app doesn't know or a row no honest server sends: it can't be told
+ * now, and the versions served beside it are read all the same.
+ */
+export function pastUntold(error: unknown) {
+    if (!(error instanceof CryptoError)) throw error;
+    return { key: null, epoch: null, listed: 'unchecked' as const };
+}
+
+/*
  * What a version served with a past key is under: null for the file's present key, which needs no list. `key` is null
  * where neither opens it; the caller lets go of one that isn't. `signerOf`: whose signature may close a key here.
  */

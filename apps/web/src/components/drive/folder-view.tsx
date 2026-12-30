@@ -100,6 +100,7 @@ import {
     DropdownMenuRadioItem,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { sessionNow } from '@/lib/account/device-session';
 import { toast } from '@/components/ui/toast';
 import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import {
@@ -122,6 +123,7 @@ import {
 } from '@/lib/drive/drive';
 import { copyRun, whatIn } from '@/lib/drive/runs/copy-run';
 import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
+import { afterWait, copiesOf } from '@/lib/drive/room-wait';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { mayReport } from '@/lib/drive/sent-by';
 import { forgetUnshared, sayEnded, useSharedFolder } from '@/lib/drive/share-ended';
@@ -1131,13 +1133,24 @@ export function FolderView({
         const where =
             destination.parentId === null ? displayName(destination) : `“${destination.name}”`;
         let moved = 0;
+        const here = sessionNow();
         try {
             if (copy) {
-                const made = await copyRun(`Copying ${whatIn(nodes)}`, (went) =>
-                    copyInto(queryClient, nodes, destination, went),
+                const made = await copyRun(`Copying ${whatIn(nodes)}`, (went, _still, room) =>
+                    copyInto(
+                        queryClient,
+                        nodes,
+                        destination,
+                        (done) => {
+                            moved = done;
+                            went(done);
+                        },
+                        undefined,
+                        undefined,
+                        room,
+                    ),
                 );
                 if (made === null) return;
-                moved = made;
                 cue('close');
                 toast.add({
                     type: 'success',
@@ -1167,11 +1180,13 @@ export function FolderView({
                     : undefined,
             });
         } catch (error) {
+            const ended = afterWait(error, here, () => ({ went: moved, of: copiesOf(nodes) }));
+            if (ended === '') return;
             cue('error');
             toast.add({
                 type: 'error',
                 title: copy ? 'Couldn’t copy' : 'Couldn’t move',
-                description: driveError(error),
+                description: ended ?? driveError(error),
             });
         } finally {
             setMovingByDrag(false);

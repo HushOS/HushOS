@@ -12,6 +12,7 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.drive.busy
 import com.hushos.app.data.drive.noAnswer
 import com.hushos.app.data.editor.DraftStore
 import com.hushos.app.data.editor.removeDrafts
@@ -176,6 +177,8 @@ data class FamilyView(
     val sharing: com.hushos.core.SharingPolicy = com.hushos.core.SharingPolicy.OFF,
     val unknownPolicies: Boolean = false,
     val mayShare: Boolean = false,
+    /* Who may take the family over once nobody manages it, as the member list signs it. */
+    val standIn: String? = null,
 ) {
     /*
      * What the managers' list of shares and links was read against; another value means it is read again. A share or link goes
@@ -204,11 +207,11 @@ sealed interface FamilyState {
      * Couldn't check, in FamilyWords' words, which never decide anything. `transient`: there was no answer (`FamilySync.transient`),
      * so nothing is known that wasn't, and what is open stays. `removal`: the server said this account is not in the family, but
      * this phone couldn't let go of it yet (its guard not stored or read); the family is refused meanwhile. `outdated`: the server
-     * no longer serves this version of the app.
+     * no longer serves this version of the app. `again`: what waits for the check asks again later (`FamilySync.mayPass`).
      */
-    data class Failed(val words: String, val transient: Boolean = false, val removal: Boolean = false, val outdated: Boolean = false) : FamilyState {
+    data class Failed(val words: String, val transient: Boolean = false, val removal: Boolean = false, val outdated: Boolean = false, val again: Boolean = transient) : FamilyState {
         companion object {
-            fun of(error: Throwable) = Failed(FamilyWords.error(error), transient = FamilySync.transient(error), outdated = com.hushos.app.data.platform.Problems.refusedAsOld(error))
+            fun of(error: Throwable) = Failed(FamilyWords.error(error), transient = FamilySync.transient(error), outdated = com.hushos.app.data.platform.Problems.refusedAsOld(error), again = FamilySync.mayPass(error))
         }
     }
 
@@ -263,7 +266,7 @@ class FamilySync(
      * every sync's but the Files app provider's own, whose own loads decide its roots.
      */
     private val tellsFiles: Boolean = true,
-) {
+) : HereFamilies {
     // Bound to this vault's session: once it is closed, nothing it does writes or deletes a record.
     internal val records: FamilyRecords = records.whileOpen { !vault.closed }
     private val turns = ConcurrentHashMap<String, ReentrantLock>()
@@ -294,11 +297,13 @@ class FamilySync(
     internal val unlinkedKeys = ConcurrentHashMap<String, Map<String, String?>>()
     /* How many folder keys one call may bring; a test needs fewer. */
     internal var grantsPerCall = MAX_GRANTS_PER_CALL
+    /* How a kept call waits before it is sent again, in milliseconds, so that a server in trouble isn't asked without end; a test's may take no time. */
+    internal var resendPause: (Long) -> Unit = { Thread.sleep(it) }
     /* The versions of each family's list that name none of this account's keys, judged with those the server has now (accept). */
     private val wrongAsServed = ConcurrentHashMap<String, List<ULong>>()
 
     internal val ledger get() = vault.areaLedger
-    internal val userId get() = vault.familyUserId
+    override val userId: String get() = vault.familyUserId
 
     /* Chain calls this sync saw land: each makes a pass's folder listing from before it stale. */
     @Volatile private var landings = 0L
@@ -337,7 +342,8 @@ class FamilySync(
 
     /* Route 2: the families whose ids are ids (a server's other strings never reach a path or a file name). */
     fun list(): List<GroupSummary> = try {
-        api.listGroups().filter { FamilyRecords.valid(it.id) }.onEach { names[it.id] = it.name }
+        val ask = vault.familyState.lists.asks(android.os.SystemClock.elapsedRealtime())
+        api.listGroups().filter { FamilyRecords.valid(it.id) }.onEach { names[it.id] = it.name }.also { vault.familyState.lists.came(it, ask) }
     } catch (error: Throwable) {
         // No family was checked: what is kept from them waits for a check that ends accepted.
         vault.familyState.noneChecked()
@@ -480,8 +486,38 @@ class FamilySync(
         // other refusal): the screens let go of it too, whoever ran the sync. Only an accepted family, or no answer at all
         // (which leaves things as they were), isn't published.
         if (revised.state.letsGo) publishRemovals(listOf(revised))
+        lastChecks[summary.id] = revised.state
+        vault.familyState.lists.looked()
         return revised
     }
+    /* How the last check of each family ended here (ownKeys). */
+    private val lastChecks = java.util.concurrent.ConcurrentHashMap<String, FamilyState>()
+
+    override val newestList: NewestList.Listed? get() = vault.familyState.lists.listed
+
+    /*
+     * From the family's last check here. One this phone refuses, or was shown differently, is no doubt about the keys. The
+     * check's own word (`ownEntryWrong`) can't be used: it is also said of an entry of long ago, and of one that went back to
+     * an earlier identity of this account's.
+     */
+    override fun ownKeys(groupId: String): OwnKeys {
+        val last = lastChecks[groupId]
+        if (last is FamilyState.Fork || last is FamilyState.Failed && !last.transient && !last.removal && !last.outdated) return OwnKeys.HELD
+        val chain = chains[groupId] ?: return OwnKeys.UNKNOWN
+        val own = runCatching { vault.ownIdentities() }.getOrNull() ?: return OwnKeys.UNKNOWN
+        val roster = chain.roster()
+        val entries = own.identities.map { com.hushos.core.rosterOwnEntry(roster, own.userId, it) }
+        return when {
+            com.hushos.core.OwnEntry.OK in entries -> OwnKeys.HELD
+            com.hushos.core.OwnEntry.WRONG in entries -> OwnKeys.NONE
+            else -> OwnKeys.UNKNOWN
+        }
+    }
+
+    /* From the menu or by itself (Here): once it is answered, no list asked for before says anything of a take-over. */
+    override fun stopTakeover(groupId: String): Boolean = api.stopTakeover(groupId).also { outdateLists() }
+
+    override fun outdateLists() = vault.familyState.lists.outdate()
 
     data class Revised(val state: FamilyState, val revision: Long, val groupId: String? = null)
 
@@ -1264,7 +1300,7 @@ class FamilySync(
             roster.members.filter { it.status == MemberStatus.ACTIVE }.map { FamilyMember(it.userId, it.roles.map(::role), commitment(it), it.sinceVersion) },
             areas, reset, chain.ownEntryWrongAt().isNotEmpty(), chain.ownEntryBehindAt().isNotEmpty(),
             owners.map { ForeignNotice(it.key, it.value) }.sortedBy { it.owner.orEmpty() },
-            policies.sharing, policies.unknownPolicies, runCatching { chain.mayShare(userId) }.getOrDefault(false),
+            policies.sharing, policies.unknownPolicies, runCatching { chain.mayShare(userId) }.getOrDefault(false), policies.standIn,
         )
     }
 
@@ -1310,6 +1346,12 @@ class FamilySync(
          * something in front of it (a proxy, a hotel's sign-in page), and none.
          */
         fun transient(error: Throwable): Boolean = unanswered(error) || noAnswer(error)
+
+        /*
+         * Whether work that waits is tried again: after no answer, and where the app itself could make nothing of one (its own
+         * errors of 500 and up, or its reader's `UnreadAnswer`) or the file store failed. Of what may stay open that says nothing: `transient` does.
+         */
+        fun mayPass(error: Throwable): Boolean = transient(error) || error is com.hushos.app.data.drive.UnreadAnswer || (error is ApiError && busy(error.status))
 
         /* A request that got no answer: nothing was refused, so nothing is taken away. */
         fun unanswered(error: Throwable): Boolean = when (error) {

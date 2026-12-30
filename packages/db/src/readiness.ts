@@ -11,7 +11,7 @@ import * as schema from './schema';
  */
 
 /* The newest migration this build knows; `readiness.test.ts` keeps it honest. */
-export const LATEST_MIGRATION = '20261230034905_content_suite_4';
+export const LATEST_MIGRATION = '20261230151224_upload_hashes';
 
 /* Every application table, in name order. */
 export const APP_TABLES = Object.values(schema)

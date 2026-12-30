@@ -235,6 +235,10 @@ describe('a listing', () => {
         const row = await drive.listed(file.id);
         expect(read(row)).toEqual(['unchecked', 'unchecked']);
         expect(integrityIssues(row)).toEqual([]);
+        const page = await drive.client.versionsPage(row);
+        expect([...(await drive.client.checkVersions(page)).values()]).toMatchObject([
+            { integrity: 'unchecked', waits: true },
+        ]);
         // What no half could make good is said at once, and beside it nothing of the other record.
         const wrong = await drive.listed(crossed.id);
         expect(integrityIssues(wrong)).toMatchObject([

@@ -3447,7 +3447,7 @@ describe('the write version (F9)', () => {
             rosters: [],
             mark: null,
         });
-        expect(checked.list?.entries).toEqual([entry]);
+        expect(checked.list?.entries).toEqual([{ ...entry, addedAt: 1 }]);
         expect(checked.mark.seen).toEqual([[3, 1, checked.list!.digest, [digest]]]);
         // Bob's own signing hands back the mark of what he wrote, as Alice's check reads it.
         expect(bobsMark).toEqual(checked.mark);
@@ -4625,15 +4625,17 @@ describe('group verdicts', () => {
             signerKeyVersion: 1,
             signature: encode(list.signature),
         };
-        const versionsWith = async (key: typeof pastKey) =>
+        const pageWith = async (...versions: (typeof line & { pastKey: typeof pastKey })[]) =>
             (
                 await alice.call('groupVerify', {
                     groupId,
                     workspaceId: ws,
                     writers: [bobWriter],
-                    nodes: [{ ...served, versions: [{ ...line, pastKey: key }] }],
+                    nodes: [{ ...served, versions }],
                 })
-            ).nodes[0]!.versions[0]!;
+            ).nodes[0]!.versions;
+        const versionsWith = async (key: typeof pastKey) =>
+            (await pageWith({ ...line, pastKey: key }))[0]!;
         expect(await versionsWith(pastKey)).toMatchObject({
             integrity: 'former-member',
             listed: 'listed',
@@ -4642,6 +4644,13 @@ describe('group verdicts', () => {
             integrity: 'former-member',
             listed: 'unlisted',
         });
+        // One in a suite nobody knows yet can't be told, and the next is read as ever.
+        expect(
+            await pageWith({ ...line, id: GRAND, contentSuite: 9, pastKey }, { ...line, pastKey }),
+        ).toMatchObject([
+            { id: GRAND, integrity: 'unchecked', listed: 'unchecked' },
+            { id: LATER, integrity: 'former-member', listed: 'listed' },
+        ]);
         // A current envelope the node's key does not open (the server's own doing, for all a
         // reader knows): couldn't confirm, never Bob's verdict and never Alice's fault.
         const swapped = await alice.call('groupVerify', {

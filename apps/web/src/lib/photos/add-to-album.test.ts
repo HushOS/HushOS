@@ -1,3 +1,4 @@
+import type { RoomWait } from '@hushos/drive/making-room';
 import type { DriveNode } from '@hushos/drive/client';
 import { THUMBNAIL_MAX_BYTES } from '@hushos/crypto/drive';
 import { plannedSize } from '@hushos/drive/transfers';
@@ -81,10 +82,14 @@ vi.mock('@/lib/drive/drive', () => ({
         said: (done: number) => void,
         rowOf: (node: DriveNode) => Promise<DriveNode>,
         checked: unknown,
+        room?: RoomWait,
     ) => {
         world.checkedBy.push(checked);
         for (const [at, node] of nodes.entries()) {
-            world.copied.push((await rowOf(node)).currentVersion!.id);
+            const row = await rowOf(node);
+            // As a drive that makes room is asked again (packages/drive's making-room.ts).
+            await room?.still?.();
+            world.copied.push(row.currentVersion!.id);
             said(at + 1);
         }
     },
@@ -454,6 +459,17 @@ describe('putting them in', () => {
             expect([...gone.keys()]).toEqual(went);
             expect([...world.copied, ...world.queued]).toEqual(went.map((id) => `version-${id}`));
         }
+    });
+
+    test('one that waited for room goes in only if who sees the album is still what was said', async () => {
+        const room = { making: () => {}, signal: new AbortController().signal };
+        let looks = 0;
+        const stands = async () => {
+            if (++looks === 2) throw new Error('Somebody new.');
+        };
+        const adding = addToAlbum(client, [near!], album, new Map(), stands, () => {}, room);
+        await expect(adding).rejects.toThrow('Somebody new.');
+        expect(world.copied).toEqual([]);
     });
 
     test('hundreds in a row are one question, one after a wait another, and a no is asked again', async () => {

@@ -20,7 +20,7 @@ import { waited } from '../test/keep-versions';
 import { familyWith, fileOf, GIB, MIB, person, setStorage } from '../test/space';
 import { driveWithInbox } from '../test/taking';
 import { getStorageAllowance } from './auth';
-import { getPoolUsage, poolMustHold } from './billing';
+import { getMemberUsage, getPoolUsage, poolMustHold } from './billing';
 import { db } from './client';
 import * as groups from './groups';
 import { driveSentFiles, workspaceStorage } from './schema';
@@ -161,5 +161,35 @@ describe('the account’s own figures', () => {
             expect(said).not.toHaveProperty('filesBytes');
             expect(said.own ?? {}).not.toHaveProperty('filesBytes');
         }
+    });
+
+    test('count earlier versions in what is used where they make no room, and say so', async () => {
+        const cleo = await person(100n * GIB);
+        await fileOf(cleo, [2n * MIB, 3n * MIB]);
+        const free = (used: bigint) => String(100n * GIB - used);
+        const makes = { versionsMakeRoom: true, availableBytes: free(3n * MIB) };
+        expect(await getStorageAllowance(cleo.userId)).toMatchObject(makes);
+        // They left a family whose plan nobody can say the space of.
+        await setStorage(cleo, { familyUntil: new Date() });
+        const not = { versionsMakeRoom: false, availableBytes: free(5n * MIB) };
+        expect(await getStorageAllowance(cleo.userId)).toMatchObject(not);
+        setting.on = false;
+        expect(await getStorageAllowance(cleo.userId)).not.toHaveProperty('versionsMakeRoom');
+    });
+});
+
+describe('what each part of a family takes', () => {
+    test('is its files where earlier versions make room, and all it stores where there is one version', async () => {
+        const { ana, ben, groupId } = await ofTen();
+        await fileOf(ben, [2n * MIB, 3n * MIB]);
+        const parts = async () => {
+            const { members, foldersBytes } = await getMemberUsage(groupId);
+            const of = (who: { userId: string }) =>
+                members.find(({ userId }) => userId === who.userId)?.usedBytes;
+            return { ana: of(ana), ben: of(ben), foldersBytes };
+        };
+        expect(await parts()).toEqual({ ana: 0n, ben: 3n * MIB, foldersBytes: 5n * GIB });
+        setting.on = false;
+        expect(await parts()).toEqual({ ana: 0n, ben: 5n * MIB, foldersBytes: 7n * GIB });
     });
 });

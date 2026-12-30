@@ -21,10 +21,12 @@ import Synchronization
  *
  * Who may work, and for how long, is asked in two words of the pass's `BackupTurn`:
  * - `mayWork`: it wasn't stopped, the app isn't locked, and the server still serves it. Asked before anything is read or sealed, and
- *   by `DriveAPI` before every request of a pass, whoever makes it.
+ *   by `DriveAPI` and `Auth.request` before every request of a pass, whoever makes it.
  * - `goesOn`, after every wait: the app is on the screen, or iOS gave this very turn the time (`gives`). Off the screen iOS stops the
  *   app wherever it is, and ends one that holds a file of the group's then. So a pass works there only from one rest to the next,
- *   in time of its own: `rests` ends it in the same step, and whatever goes on after that asks anew.
+ *   in time of its own: its rest ends that in the same step, and whatever goes on after that asks anew.
+ *
+ * A pass waits in one place alone, in the middle of a run as before its next try (`BackupTurn.rest`), and news ends it.
  */
 @MainActor public final class BackupPasses<Drive: AnyObject & Sendable> {
     private let open: Bool
@@ -38,15 +40,16 @@ import Synchronization
     /* The last one that was stopped: it may still be winding up. */
     private var stopped: BackupTurn?
     private var task: Task<Void, Never>?
-    /* The wait after a pass that left something. */
-    private var nap: Task<Void, Never>?
     /* Something changed since the pass that goes on began: another comes right after it. */
     private var again = false
     private var phone: (now: BackupNow, charging: Bool)?
     /* The last pass left something it does only while the phone charges. */
     private var powerless = false
     private var soon: Task<Void, Never>?
-    /* iOS woke the app, off the screen, until then: there is no other time until iOS wakes it again, or it was on the screen. */
+    /*
+     * iOS woke the app, off the screen, until then: no more time is asked for past it, until iOS wakes it again or it was on the
+     * screen. What a turn was given before is good until its own end: iOS holds off for that by itself.
+     */
     private var woken: ContinuousClock.Instant?
 
     private static var waits: [Duration] { [.seconds(5), .seconds(30), .seconds(120), .seconds(600)] }
@@ -109,7 +112,7 @@ import Synchronization
         turn?.stops()
         task?.cancel()
         stopped = turn ?? stopped
-        (turn, nap) = (nil, nil)
+        turn = nil
     }
 
     /*
@@ -126,12 +129,11 @@ import Synchronization
             // What iOS told the app took all of it: the next wake begins the next.
             guard left >= least else { return }
         }
-        // One in the middle of its work may have looked at what was sent before this.
-        let looks = turn.map { $0.resting ? 1 : 2 } ?? 1
-        wake()
+        let rests = wake()
         guard time.away, let turn else { return }
-        if !turn.resting, !turn.hasTime, gives(turn) == nil { return }
-        await turn.comesToRest(looks, by: end)
+        // At once, and not only once it is awake: by then there may be too little left to begin with.
+        if !turn.hasTime, gives(turn) == nil { return }
+        await turn.comesToRest(after: rests, by: end)
     }
     /* The app left the screen: a pass gets as far as iOS can go on by itself. */
     public func left() async {
@@ -147,10 +149,14 @@ import Synchronization
 
     // MARK: Passes
 
-    private func wake(again: Bool = false) {
-        guard turn != nil else { return begin() }
+    /* What happened is news to the pass that goes on, or begins one. Answers how often that rested until now. */
+    @discardableResult private func wake(again: Bool = false) -> Int {
+        guard let turn else {
+            begin()
+            return 0
+        }
         if again { self.again = true }
-        nap?.cancel()
+        return turn.wakes()
     }
 
     private func begin(asked: Bool = false) {
@@ -170,8 +176,7 @@ import Synchronization
         var tries = 0
         while (try? await mine.goesOn()) != nil, (try? mine.mayWork()) != nil {
             again = false
-            _ = mine.newer()
-            mine.needsPower(false)
+            mine.begins()
             // What fails is what the next one tries again.
             let more = (try? await pass(drive, mine)) ?? true
             if Task.isCancelled { return }
@@ -182,11 +187,7 @@ import Synchronization
             tries += 1
             // By now it is no longer what the person asked for.
             if tries > Self.waits.count { mine.goesByItself() }
-            mine.rests(true)
-            let nap = Task { [sleep] in _ = try? await sleep(wait) }
-            self.nap = nap
-            await withTaskCancellationHandler { await nap.value } onCancel: { nap.cancel() }
-            if turn === mine { self.nap = nil }
+            guard (try? await mine.rest({ [sleep] in try await sleep(wait) })) != nil else { return }
         }
     }
 
@@ -196,7 +197,7 @@ import Synchronization
     private func hasTime(_ mine: BackupTurn) -> Bool {
         if !time.away {
             // From here `left` finds it at work.
-            mine.rests(false)
+            mine.works()
             return true
         }
         if mine.hasTime { return true }
@@ -236,11 +237,25 @@ public final class BackupTurn: Sendable {
         var asked: Bool, newer = false, resting = false, over = false, stopped = false, power = false
         /* Off the screen: until when iOS lets the app run for this stretch of work, and what gives that back once it is cancelled. */
         var time: (until: ContinuousClock.Instant, given: Task<Void, Never>)?
-        /* Who waits for it to come to rest. */
-        var waiting: [AsyncStream<Void>.Continuation] = []
+        /* What it sleeps in while it waits, and whether something happened that it hasn't looked at (`rest`). */
+        var nap: Task<Void, any Error>?, news = false
+        /* How often it came to rest, and who waits for the next time. */
+        var rests = 0, waiting: [AsyncStream<Void>.Continuation] = []
+        var hasTime: Bool { time.map { $0.until > .now } ?? false }
         mutating func endsTime() {
             time?.given.cancel()
             time = nil
+        }
+        /* The time iOS gave it ends with that, here and at once. */
+        mutating func comesToRest() {
+            resting = true
+            rests += 1
+            endsTime()
+            tellsWaiting()
+        }
+        mutating func tellsWaiting() {
+            for one in waiting { one.finish() }
+            waiting = []
         }
     }
     private let state: Mutex<State>
@@ -254,8 +269,8 @@ public final class BackupTurn: Sendable {
     }
 
     /*
-     * Whose work goes on here: `DriveAPI` asks it before each request, so none that backup makes needs to be thought of. A task that
-     * is begun here takes it along, and may outlive the pass: what others wait for too is begun `apart`.
+     * Whose work goes on here: `DriveAPI` and `Auth.request` ask it before each request, so none that backup makes needs to be thought
+     * of. A task that is begun here takes it along, and may outlive the pass: what others wait for too is begun `apart`.
      */
     @TaskLocal static var current: BackupTurn?
     /* For a task that is the whole app's, whoever comes to need it first: a pass that is stopped doesn't end it for the others. */
@@ -277,15 +292,60 @@ public final class BackupTurn: Sendable {
     /* For good: what comes next is another's. */
     func stops() { state.withLock { $0.stopped = true } }
 
-    /* After every wait, and before a pass: at rest until iOS gives the app time to work. */
+    /*
+     * The one wait of a turn: a run's for what iOS sends, and a pass's for its next try. `sleep` is how long, where nothing happens.
+     * 1. `wakes` ends it, and nobody else: whatever happens on the phone comes through there (`BackupPasses.wake`).
+     * 2. What happens during work is kept, once however much it was: the next wait is none then. The turn never came to rest, so it
+     *    keeps its time, and nobody hears that it is through before it has looked again.
+     * 3. News is used up by the one wait that it ends, or that is none for it, and by a pass that begins, which looks at everything
+     *    (`begins`). So one never makes for more than one more look.
+     * 4. Stopped or cancelled while it waits, it ends here by an error, with news or without, and nothing is begun any more.
+     * 5. While it rests nobody holds iOS off for it. Whoever wakes it may take the time at once (`BackupPasses.sent`); else the turn
+     *    does so here, before it goes on (`goesOn`).
+     */
+    func rest(_ sleep: @escaping @Sendable () async throws -> Void) async throws {
+        let nap: Task<Void, any Error>? = state.withLock {
+            if $0.news {
+                $0.news = false
+                return nil
+            }
+            $0.comesToRest()
+            let nap = Task { try await sleep() }
+            $0.nap = nap
+            return nap
+        }
+        guard let nap else { return try mayWork() }
+        defer { works() }
+        do { try await withTaskCancellationHandler { try await nap.value } onCancel: { nap.cancel() } } catch {
+            // Woken, it goes on, whatever the sleep makes of that.
+            if state.withLock({ $0.nap != nil }) { throw error }
+        }
+        state.withLock { $0.nap = nil }
+        try await goesOn()
+        // Hours may lie between: iOS stopped the app here, and woke it with its lock's time over.
+        try mayWork()
+    }
+    /* Something happened that it is to look at. Answers how often it came to rest until now. */
+    func wakes() -> Int {
+        state.withLock {
+            // At rest it looks at everything once it goes on.
+            if !$0.resting { $0.news = true }
+            $0.nap?.cancel()
+            $0.nap = nil
+            return $0.rests
+        }
+    }
+
+    /* Before a pass, and after its wait: at rest until iOS gives the app time to work. */
     func goesOn() async throws {
         try goesByNow()
         while await !time(self) {
-            if !resting { rests(true) }
+            // Unless it was given some since that was asked.
+            state.withLock { if !$0.resting, !$0.hasTime { $0.comesToRest() } }
             try await Task.sleep(for: .milliseconds(100))
             try goesByNow()
         }
-        rests(false)
+        works()
     }
 
     /* By the person: a low battery doesn't hold it up. */
@@ -294,15 +354,11 @@ public final class BackupTurn: Sendable {
     /* Whether the library changed since this was asked last. */
     func newer() -> Bool { state.withLock { now in defer { now.newer = false }; return now.newer } }
     func comes() { state.withLock { $0.newer = true } }
-    /* It waits for nothing but what iOS sends, or for its next try. The time iOS gave it ends with that, here and at once. */
-    func rests(_ now: Bool) {
-        state.withLock {
-            $0.resting = now
-            guard now else { return }
-            $0.endsTime()
-            for one in $0.waiting { one.yield() }
-        }
-    }
+    /* A pass begins, and looks at everything: what happened before it is no news to it any more. */
+    func begins() { state.withLock { ($0.news, $0.newer, $0.power) = (false, false, false) } }
+    /* It rests no more. */
+    fileprivate func works() { state.withLock { $0.resting = false } }
+    /* It waits for nothing but what iOS sends, or for its next try. */
     var resting: Bool { state.withLock { $0.resting } }
     /* It works from here on in time that `given` gives back, at the latest `until` then. */
     func goes(on given: Task<Void, Never>, until: ContinuousClock.Instant) {
@@ -312,21 +368,21 @@ public final class BackupTurn: Sendable {
             ($0.resting, $0.time) = (false, (until, given))
         }
     }
-    var hasTime: Bool { state.withLock { $0.time.map { $0.until > .now } ?? false } }
-    /* Back once it came to rest so many times, or is over: at the latest `by` then. */
-    func comesToRest(_ times: Int, by end: ContinuousClock.Instant) async {
+    var hasTime: Bool { state.withLock { $0.hasTime } }
+    /* Back once it came to rest again since it had so many times (`wakes`), or is over: at the latest `by` then. */
+    func comesToRest(after times: Int, by end: ContinuousClock.Instant) async {
         let (rests, one) = AsyncStream<Void>.makeStream()
-        guard state.withLock({ if !$0.over { $0.waiting.append(one) }; return !$0.over }) else { return }
+        guard state.withLock({
+            if $0.over || $0.rests > times { return false }
+            $0.waiting.append(one)
+            return true
+        }) else { return }
         let late = Task {
             try? await Task.sleep(until: end, clock: .continuous)
             one.finish()
         }
         defer { late.cancel() }
-        var times = times
-        for await _ in rests {
-            times -= 1
-            if times == 0 { return }
-        }
+        for await _ in rests {}
     }
     /* It left something it does only while the phone charges: the charger starts another pass then. */
     func needsPower(_ now: Bool = true) { state.withLock { $0.power = now } }
@@ -335,7 +391,7 @@ public final class BackupTurn: Sendable {
         state.withLock {
             $0.over = true
             $0.endsTime()
-            for one in $0.waiting { one.finish() }
+            $0.tellsWaiting()
         }
     }
     var isOver: Bool { state.withLock { $0.over } }
