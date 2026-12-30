@@ -94,17 +94,29 @@ test('an order delivered while its affiliate or its customer goes leaves nothing
 
 test('an account in the same tree deleted while its order is delivered takes nobody into a deadlock', async () => {
     const top = await affiliate('top', 3000);
-    const { userId } = await createTestAccount();
-    await behindRow(
-        { text: 'select 1 from users where id = $1 for update', values: [userId] },
-        () => used(top.id, userId, 'o1'),
-        // As endAffiliatesOf takes the tree, once the account is held.
-        async (deletion) => {
-            await deletion.query('select 1 from affiliates where id = $1 for update', [top.id]);
-            await deletion.query('delete from users where id = $1', [userId]);
-        },
-    );
+    const earned = (userId: string) =>
+        growth.recordEarning({
+            affiliateId: top.id,
+            orderId: 'o1',
+            userId,
+            currency: 'usd',
+            netAmount: 1000,
+        });
+    for (const deliver of [(userId: string) => used(top.id, userId, 'o1'), earned]) {
+        const { userId } = await createTestAccount();
+        await behindRow(
+            { text: 'select 1 from users where id = $1 for update', values: [userId] },
+            () => deliver(userId) as Promise<unknown>,
+            // As endAffiliatesOf takes the tree, once the account is held.
+            async (deletion) => {
+                await deletion.query('select 1 from affiliates where id = $1 for update', [top.id]);
+                await deletion.query('delete from users where id = $1', [userId]);
+            },
+        );
+    }
     expect(await db.$count(affiliateCustomers)).toBe(0);
+    // The commission is owed all the same, with nobody named.
+    expect(await db.select().from(affiliateEarnings)).toMatchObject([{ userId: null }]);
 });
 
 test('every part of an order says who sold it, also where the seller earns nothing any more', async () => {

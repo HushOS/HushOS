@@ -1,4 +1,4 @@
-import type { AffiliateOrder, AffiliateView } from '@hushos/billing/api';
+import type { AffiliateView } from '@hushos/billing/api';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
@@ -10,6 +10,7 @@ import { CopyValue } from '@/components/shared/copy-value';
 import { Spinner } from '@/components/shared/motion';
 import { Button } from '@/components/ui/button';
 import { changedBy, changeWords } from '@/lib/admin/affiliate-changes';
+import { orderStands } from '@/lib/admin/affiliate-orders';
 import { affiliateChangesQueryOptions, affiliateOrdersQueryOptions } from '@/lib/billing/growth';
 import { formatDay, formatTime } from '@/lib/drive/drive';
 import { formatMoney } from '@/lib/platform/format';
@@ -146,15 +147,6 @@ export function AffiliateChanges({ affiliateId }: { affiliateId?: string }) {
     );
 }
 
-/* Where their part of an order stands. */
-function stands({ state, readyAt, paidAt, orderRefundedAt }: AffiliateOrder) {
-    if (state === 'waiting') return `Ready from ${formatDay(readyAt)}`;
-    if (state === 'ready') return 'Ready';
-    return orderRefundedAt
-        ? `Paid out ${formatDay(paidAt)}, refunded ${formatDay(orderRefundedAt)}`
-        : `Paid out ${formatDay(paidAt)}`;
-}
-
 /* Every order they earned from, their own sales and those of whoever is below, with each one's part. */
 export function AffiliateOrders({ affiliate }: { affiliate: AffiliateView }) {
     const { offset, setOffset, settle } = usePage();
@@ -210,7 +202,7 @@ export function AffiliateOrders({ affiliate }: { affiliate: AffiliateView }) {
                                     </span>
                                 ))}
                             </td>
-                            <td className={cn(cell, 'max-xl:col-span-2')}>{stands(order)}</td>
+                            <td className={cn(cell, 'max-xl:col-span-2')}>{orderStands(order)}</td>
                         </tr>
                     ))}
                 </tbody>

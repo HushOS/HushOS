@@ -1201,6 +1201,7 @@ const {
     driveRepository,
     groupsRepository,
     growthRepository,
+    orderRefundsRepository,
 } = await import('@hushos/db');
 /* Raw SQL on the test database, for fault injection only. */
 const rawSql = (text: string) => db.$client.query(text);
@@ -3799,7 +3800,7 @@ describe('affiliates', () => {
             });
             const delivered = billing.handleWebhook(paid).catch((failure: unknown) => failure);
             const until = Date.now() + DEADLINE;
-            while (!(await observer.waitingOn('affiliate_earnings'))) {
+            while (!(await observer.waitingOn('users'))) {
                 if (Date.now() > until) throw new Error('The earning never waited on the account.');
                 await new Promise((resolve) => setTimeout(resolve, 20));
             }
@@ -10250,7 +10251,7 @@ describe('one plan per family', () => {
         expect(callsTo('checkouts.create')).toHaveLength(2);
     });
 
-    test('a commission already paid out on an order refunded whole is said once, however often the cure runs', async () => {
+    test('a commission already paid out on an order refunded whole comes off the next payout once, however often the cure runs', async () => {
         await growth.createAffiliate({
             name: 'Creator',
             slug: 'creator',
@@ -10277,23 +10278,55 @@ describe('one plan per family', () => {
         try {
             await billing.reconcileGroup(groupId);
             await billing.reconcileGroup(groupId);
-            const said = error.mock.calls.filter(
-                ([entry]) =>
-                    (entry as { message?: string }).message ===
-                    'An affiliate was paid commission on an order HushOS refunds whole',
-            );
-            expect(said).toHaveLength(1);
         } finally {
             error.mockRestore();
             warn.mockRestore();
         }
-        expect(
-            (
-                await rawSql(
-                    `select order_refunded_at from affiliate_earnings where order_id = 'order_newer'`,
-                )
-            ).rows[0]?.order_refunded_at,
-        ).toBeTruthy();
+        expect((await affiliatesNow())[0]!.stats).toMatchObject({
+            orders: 0,
+            earnings: { usd: { waiting: 0, ready: -199, paid: 199 } },
+        });
+    });
+
+    test('a refund refused for a dispute holds the commission until that is decided, also when the plan is revoked again', async () => {
+        await growth.createAffiliate({
+            name: 'Creator',
+            slug: 'creator',
+            code: 'creator25',
+            percentOff: 25,
+            duration: 'forever',
+            commissionBps: 2000,
+        });
+        const { groupId, newer } = await twoPlans();
+        await growthRepository.recordEarning({
+            affiliateId: (await affiliatesNow())[0]!.id,
+            orderId: 'order_newer',
+            userId: null,
+            currency: 'usd',
+            netAmount: 999,
+        });
+        // Long past its 30 days: nothing else holds it.
+        await rawSql(`update affiliate_earnings set order_paid_at = now() - interval '40 days'`);
+        polar.refusedOrders.set('order_newer', 'RefundDisputedPayment');
+        const usd = async () => (await affiliatesNow())[0]!.stats.earnings.usd;
+        const revokedAndRefused = () =>
+            quietly(async () => {
+                await billing.reconcileGroup(groupId);
+                await runQueued(endingJobs.length - 1);
+            });
+        await revokedAndRefused();
+        expect(callsTo('refunds.create:order_newer')).toHaveLength(1);
+        expect(await usd()).toEqual({ waiting: 199, nextReadyAt: null, ready: 0, paid: 0 });
+        // Polar lets the plan run again, and HushOS revokes it a second time.
+        newer.ended_at = null;
+        newer.status = 'active';
+        await revokedAndRefused();
+        expect(callsTo('subscriptions.revoke')).toHaveLength(2);
+        await orderRefundsRepository.noteDisputes(
+            new Map([['order_newer', null]]),
+            await billingRepository.readingStamp(),
+        );
+        expect(await usd()).toMatchObject({ waiting: 0, ready: 199 });
     });
 });
 
