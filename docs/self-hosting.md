@@ -831,7 +831,7 @@ Each affiliate gets:
 
 - a page at `/go/<slug>` that shows the plans with their percentage off;
 - a coupon code, registered as a discount with Polar when billing is on, so it applies at checkout and can be typed there;
-- a commission on the net amount of every paid order from people who signed up through them.
+- a commission on the net amount of every paid order from people who signed up through them or used their code, also after their discount has run out.
 
 Commissions:
 
@@ -846,14 +846,16 @@ A creator whose HushOS account is linked sees their code and earnings on their o
 
 - The operator links the account by email.
 - An email with no account yet is kept, and linked once an account signs up with it.
-- An order whose customer signed up through nobody is matched by its discount. HushOS keeps the id of every discount an affiliate has had (`affiliate_past_discounts` holds the earlier ones), so renewals go on earning after they get another.
+- An order earns for the affiliate whose discount it carries. HushOS keeps the id of every discount an affiliate has had (`affiliate_past_discounts` holds the earlier ones), so renewals go on earning after they get another.
+- Without one, it earns for the affiliate its customer signed up through.
+- Without that too, it earns for the affiliate whose code the customer used last before it, by when the orders were paid. HushOS keeps every order with an affiliate's discount for that, also one with nothing to pay (`affiliate_customers`, deleted with the customer's account). It gives them no discount at a later checkout.
 - Without billing, affiliates can still be enrolled and attributed, but no discount exists to apply.
 
 #### Pausing and removing
 
 Pausing an affiliate stops their page and code, and those of everybody below them. Removing one stops theirs for good, and those below come under the one above. Neither touches what customers they already brought pay: those keep their discount, as far as Polar does what is said below, and the affiliate goes on earning.
 
-- **Somebody nothing ever came of** is deleted with their discount, and the code is free again. That is one with no order, refunded ones included, no sign-up, nobody ever below, no earlier discount, and whose discount Polar says nobody ever used. If Polar doesn't answer, they stay in the list as removed.
+- **Somebody nothing ever came of** is deleted with their discount, and the code is free again. That is one with no order, refunded ones included, no sign-up, no order with their code, nobody ever below, no earlier discount, and whose discount Polar says nobody ever used. If Polar doesn't answer, they stay in the list as removed.
 - **Anybody else** stays in the list as removed, with what they are owed. Their code is never given to somebody else.
 - **An affiliate who was invited and deletes their HushOS account** is removed the same way and earns nothing more. Their code and address are replaced at once, here and at Polar. Their name and your notes stay only while they are owed something, so that you know whom to pay.
 
@@ -1439,7 +1441,7 @@ Never ended by a checkout, a leave, a removal or a deletion (both are refused, w
 - A payment Polar takes for the plan afterwards is refunded whole by the `billing.end-personal-plan` job, run for the family. Its comment is "Paid after HushOS ended this plan, which no longer runs".
 - It is retried, and listed under **Refunds owed** (as "family <id>") after five failures.
 - If Polar still shows the plan running (the revoke never landed and the payment restored it), the ending is dropped and the payment is the family's.
-- The job then grants what its delivery would have earned: the affiliate commission (by its discount, else the creator the payer signed up through), and the paid bonus for whoever invited the payer.
+- The job then grants what its delivery would have earned: the affiliate commission (by its discount, else the creator the payer signed up through, else the one whose code they used last), and the paid bonus for whoever invited the payer.
 
 #### One plan per family
 
@@ -3156,3 +3158,11 @@ SQL
 - The worker of this release ends the codes of paused affiliates at Polar on its first run. See [Codes of paused affiliates](#codes-of-paused-affiliates).
 - With a split-role setup, the default privileges cover it: no new table.
 - Containers of the previous release beside the new ones go on recording orders. A pause made through one of them reaches Polar with the new worker's next run. **Mark paid** in one of them marks everything unpaid at once, waiting commission included, so don't use it during the rollout.
+
+#### Affiliates' customers release (`20261230073315_affiliate_customers`)
+
+- Creates `affiliate_customers` (which orders used whose code) and adds a column to `affiliate_earnings` (`seller_id`, empty on what is there). Nothing is rewritten. The new table is filled once from the commissions there are, but for customers who are or were in a family: they are known from their next order with a code.
+- It takes `affiliates` and `affiliate_earnings` whole, and `users` against writes, together or not at all, trying for up to 30 seconds. They are held until drizzle's transaction commits: milliseconds. A sign-up or an order meanwhile waits, or the order is delivered again by Polar.
+- From then on, an order without a discount earns for the affiliate whose code its customer used last, if they signed up through nobody. Orders recorded before stay as they are.
+- With a split-role setup, the default privileges cover the new table.
+- Containers of the previous release beside the new ones go on recording orders, but don't keep whose code was used. An order with nothing to pay that one of them handles leaves nothing to go by later, so replace them soon after the migration.
