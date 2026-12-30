@@ -1,0 +1,16 @@
+apps/web/src/lib/api/billing.server.ts
+  h_f7ba60a6997566 361-362
+packages/billing/src/growth.ts
+  h_f7ba60a6997566 615,617,805,807
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5926b65ba1e34d888add44df02cd91b43fe12239",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
