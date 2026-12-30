@@ -1,0 +1,53 @@
+apps/web/src/lib/api/content-suite-4.db.test.ts
+  s_4677cab5ae2f49::t_77e714a28e7510 292-297
+apps/web/src/lib/api/stored-files.db.test.ts
+  s_4677cab5ae2f49::t_b5fd67d2e8cae6 195
+packages/db/src/auth.delete-account.test.ts
+  s_4677cab5ae2f49::t_5fc3c1474ff69a 395-400
+packages/db/src/content-suite-4.test.ts
+  s_4677cab5ae2f49::t_c8540fc4c08014 151
+packages/db/src/drive.keep-versions.test.ts
+  s_4677cab5ae2f49::t_83bae460fe3ef2 573,674
+packages/db/src/drive.purge-batch.test.ts
+  s_4677cab5ae2f49::t_4a6e1614b3d142 631
+packages/db/src/drive.version2.test.ts
+  s_4677cab5ae2f49::t_289799d56c1180 333-336
+packages/db/src/family-add-links.test.ts
+  s_4677cab5ae2f49::t_48630aaf85cc14 256-265,276-278
+packages/db/src/family-shares.test.ts
+  s_4677cab5ae2f49::t_a7f732b52d60d0 1372
+packages/db/src/link-notices.test.ts
+  s_4677cab5ae2f49::t_57e39b0f3944c2 197-202
+packages/db/src/sent-files.test.ts
+  s_4677cab5ae2f49::t_46e408cfd769ca 95,97,100,149-151,157-159,175-176,185-186,302-304
+packages/db/src/sent-files.ts
+  s_4677cab5ae2f49::t_106488ab49b18f 245-246,248,254
+packages/db/src/take-in.test.ts
+  s_4677cab5ae2f49::t_bd4bad482dcf86 92
+packages/db/test/family-links.ts
+  s_4677cab5ae2f49::t_70134b06e6bd0e 73
+packages/db/test/taking.ts
+  s_4677cab5ae2f49::t_2ec061310cedc4 64-69
+packages/drive/src/sent-files.test.ts
+  s_4677cab5ae2f49::t_b063df3f644610 87-91,111,114,136-137,220,245-247,423-427,436-437,455-460,477,492,524,532,545
+packages/drive/src/sent-files.ts
+  s_4677cab5ae2f49::t_d3058751396412 269
+packages/drive/src/server.keep-versions.test.ts
+  s_4677cab5ae2f49::t_6f4c7cdba2639e 207-212
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "875b94c8bacb38a354a2b8176e598854151786bc",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
