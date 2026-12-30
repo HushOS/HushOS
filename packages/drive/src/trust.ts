@@ -86,8 +86,16 @@ export function formToSignAgain(
         isLongerText,
     );
     const untold = prior === 'unchecked' || prior === 'newer-app' || prior === 'untold';
-    if (longer && untold) throw new Error(RECORD_UNSURE);
+    if (longer && untold) throw new RecordUntold();
     return signatureFormFor(prior);
+}
+/* For one record of an item, or two of a file, that is written again as they are: before anything is made of it. */
+export function refuseUntold(
+    node: Pick<NodeView, 'metadataSignature' | 'metadataRekey' | 'currentVersion'>,
+    integrity: NodeIntegrity | null,
+) {
+    formToSignAgain(integrity?.metadata, nameRow(node));
+    if (node.currentVersion) formToSignAgain(integrity?.version, node.currentVersion);
 }
 export const nameRow = (
     node: Pick<NodeView, 'metadataSignature' | 'metadataRekey'>,
@@ -100,6 +108,42 @@ export const STILL_CHECKING = 'HushOS is still checking who made this. Try again
  * wrote it can't be checked: as the phones say it. A save that takes the time or the place out says it too, for any reason its record can't go in.
  */
 export const RECORD_UNSURE = 'HushOS couldn’t check who wrote this. Try again later.';
+/*
+ * That, of a record everything is here to check with, so that it hangs on whom this person knows. Whatever looks at
+ * several first asks the server about every one of them, and then refuses (`refusals`): what it asks next would
+ * otherwise say whom they know. Where something is missing all is refused at once, whoever wrote it (evidence.ts).
+ */
+export class RecordUntold extends Error {
+    constructor() {
+        super(RECORD_UNSURE);
+    }
+}
+/*
+ * That, where something it is checked with was left out, failed or never came (`Evidence.short`): refused whoever wrote
+ * it, before anything is said of it.
+ */
+export class RecordShort extends Error {
+    constructor() {
+        super(RECORD_UNSURE);
+    }
+}
+export function refusals() {
+    let first: RecordUntold | null = null;
+    return {
+        async of(check: () => unknown) {
+            try {
+                await check();
+            } catch (error) {
+                if (!(error instanceof RecordUntold)) throw error;
+                first ??= error;
+            }
+        },
+        /* Once nothing more is asked. */
+        over() {
+            if (first) throw first;
+        },
+    };
+}
 
 /* Both records of a file written again from `node` (see signatureFormFor): its metadata and its current version. */
 export function copySignatureForms(
