@@ -1,0 +1,26 @@
+docs/photos-design.md
+  s_4677cab5ae2f49::t_074fd79041c47b 122
+apps/web/src/lib/drive/backup-here.ts
+  s_4677cab5ae2f49::t_360d385a486b85 178-187
+apps/web/src/components/drive/dialogs/move-backup.test.tsx
+  s_4677cab5ae2f49::t_c29df0d6a6e2ec 175-228
+apps/web/src/components/drive/dialogs/move-dialog.tsx
+  s_4677cab5ae2f49::t_e5cb28cf6491d5 21-29,176-180,247,249,264-268,298-328,364-369,423,446,467,516,560
+  s_4677cab5ae2f49::t_e1ff6bb6c7bce1 2
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8c4450c9c5fd0ec5ee4c578bda7d1e3339b72671",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
