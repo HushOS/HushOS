@@ -32,6 +32,19 @@ fun StorageBreakdown.parts(own: Long, makeRoom: Boolean): StorageParts {
     return StorageParts((own - binned).coerceAtLeast(0L), all, binned)
 }
 
+/*
+ * What somebody was shown of the earlier versions that Remove deletes: the size and the words, and the time the request is held to,
+ * all of the same figures. Made of those on screen, once, and the only thing the request takes: nothing on its way reads them again.
+ */
+class RemovalShown private constructor(val removable: Removable, val upTo: String?, val says: String) {
+    companion object {
+        /* Null where there are none. `own`, `makeRoom`: the account's, as `parts` has them. */
+        fun of(figures: StorageBreakdown?, own: Long, makeRoom: Boolean): RemovalShown? = figures?.removable?.takeIf { it.any }?.let { removable ->
+            RemovalShown(removable, (figures.removableUpTo as? StorageBreakdown.UpTo.Time)?.at, EarlierVersions.asks(removable, figures.parts(own, makeRoom).versions))
+        }
+    }
+}
+
 object EarlierVersions {
     const val REMOVED = "Earlier versions removed"
     const val NOT_REMOVED = "Couldn’t remove the earlier versions."
@@ -40,7 +53,7 @@ object EarlierVersions {
      * What the question says. A server that can't tell all of it has only the least it is. `shown`: the figure beside it, which
      * leaves out those of files in the Trash where the server counts them with the Trash.
      */
-    fun asks(removable: Removable, shown: Long): String {
+    internal fun asks(removable: Removable, shown: Long): String {
         val what = if (removable.bytes == 0L) "every earlier version" else (if (removable.all) "" else "at least ") + formatSpace(removable.bytes)
         return "This deletes $what${if (!removable.all || removable.bytes > shown) ", including from files in the Trash," else ""} and can’t be undone."
     }
@@ -54,19 +67,17 @@ object EarlierVersions {
     }
 
     /*
-     * Every earlier version there was as `shown` was read, a batch at a time until none is left or none moves. Each batch goes only
+     * Every earlier version there was as they were `shown`, a batch at a time until none is left or none moves. Each batch goes only
      * up to then, so what somebody saves over after the question stays. `batch` is null once the session ended. After a failure the
      * figures say what is left: the last batch may have landed and lost its answer. It isn't sent again.
      */
-    suspend fun remove(shown: StorageBreakdown, stands: () -> Boolean, batch: suspend (upTo: String?) -> Result<EmptyTrashResult>?,
+    suspend fun remove(shown: RemovalShown, stands: () -> Boolean, batch: suspend (RemovalShown) -> Result<EmptyTrashResult>?,
                        figures: suspend () -> StorageBreakdown?): Removed {
-        if (!shown.removable.any) return Removed.All
-        val upTo = (shown.removableUpTo as? StorageBreakdown.UpTo.Time)?.at
         var gone = 0
         var why: Throwable? = null
         while (true) {
             if (!stands()) return Removed.Over
-            val step = (batch(upTo) ?: return Removed.Over).getOrElse { why = it; null } ?: break
+            val step = (batch(shown) ?: return Removed.Over).getOrElse { why = it; null } ?: break
             gone += step.purged
             if (step.left == 0) return if (stands()) Removed.All else Removed.Over
             if (step.purged == 0) break

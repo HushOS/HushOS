@@ -1331,7 +1331,7 @@ class FakeDrive : AutoCloseable {
             } ?: (404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists."))
             get && at("drive", "nodes", "*", "history") -> past?.let { past ->
                 nodes[segments[2]]?.takeIf { it.kind == "file" && it.workspaceId == query["workspaceId"] }?.let { node -> ok(past.page(node, query["after"], query["lists"] == "once") { listed(node, it) }
-                    .put("versionChanges", if (past.whole) node.versionChanges else JSONObject.NULL)) }
+                    .apply { if (past.counts) put("versionChanges", if (past.whole) node.versionChanges else JSONObject.NULL) }) }
                     ?: (404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists."))
             } ?: unserved
             // As packages/db discardHistory: all of them or none.
@@ -1797,3 +1797,11 @@ fun servesFiles() {
     @Suppress("UNCHECKED_CAST")
     (provider.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<String, Any>)[authority] = served
 }
+
+/* A file's changes as a list that said `number` showed them. */
+internal fun shownChanges(number: Int): com.hushos.app.data.vault.ChangesShown =
+    com.hushos.app.data.vault.ChangesShown.of(com.hushos.app.data.vault.FileVersions(emptyList(), whole = true, number))!!
+
+/* Earlier versions as shown by a server that tells no time (null), or that the last was replaced at `upTo`. */
+internal fun shownRemoval(upTo: String? = null): com.hushos.app.data.drive.RemovalShown = com.hushos.app.data.drive.RemovalShown.of(
+    com.hushos.app.data.drive.StorageBreakdown(0, 0, 0, 0, null, upTo?.let { com.hushos.app.data.drive.StorageBreakdown.UpTo.Time(it) } ?: com.hushos.app.data.drive.StorageBreakdown.UpTo.Unsaid), 0, false)!!

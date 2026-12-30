@@ -1,5 +1,7 @@
 package com.hushos.app.ui.drive
 
+import kotlinx.coroutines.Job
+import com.hushos.app.data.drive.RemovalShown
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -451,37 +453,53 @@ class DriveViewModelTest {
     /*
      * Remove earlier versions. The last batch lands and its answer is lost: the figures are read again, and nothing is left, so it is
      * done, and shown so. Then a sign-out while a batch is out: nothing more of it is asked, and nothing said. Fails if a batch is
-     * sent again without an answer, asks for more than the question counted, or goes on after the session.
+     * sent again without an answer, asks for more than the question counted, or goes on after the session. For what didn't fit, it goes
+     * again once none is left, and only then.
      */
     @Test
     fun removingEarlierVersionsEndsWithThemOrWithTheSession() {
         val there = java.util.concurrent.atomic.AtomicInteger(3)
         val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
         val upTo = "2026-12-01T00:00:00.123456Z"
+        // The server takes no more of them.
+        val stuck = java.util.concurrent.atomic.AtomicBoolean(false)
         server.extraRoutes = { _, parts, _, body ->
             when {
                 parts.first() == "drive" && parts.last() == "storage" -> 200 to there.get().let { left ->
                     org.json.JSONObject().put("trashBytes", "0").put("trashItems", 0).put("supersededBytes", "0").put("supersededVersions", 0)
                         .put("removableBytes", "${left * 10}").put("removableUpTo", if (left == 0) org.json.JSONObject.NULL else upTo)
                 }
-                parts.last() == "discard-superseded" -> { sent += body.getString("upTo"); 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0).put("removable", there.decrementAndGet()) }
+                parts.last() == "discard-superseded" -> { sent += body.getString("upTo"); 200 to
+                    if (stuck.get()) org.json.JSONObject().put("purged", 0).put("remaining", 0).put("removable", there.get())
+                    else org.json.JSONObject().put("purged", 1).put("remaining", 0).put("removable", there.decrementAndGet()) }
                 else -> null
             }
         }
         server.dropReply = { _, path -> path.endsWith("discard-superseded") && there.get() == 0 }
-        fun remove(): () -> Boolean? {
+        fun remove(forRoom: Boolean = false): Job {
             model.refreshStorage()
             eventually("the figures") { model.state.value.storage?.removableBytes == there.get() * 10L }
-            var done: Boolean? = null
-            val shown = model.state.value.storage!!
-            model.viewModelScope.launch { done = model.discardEarlierVersions(shown) }
-            return { done }
+            val shown = RemovalShown.of(model.state.value.storage, 0, false)!!
+            val run = model.removeEarlierVersions(shown, forRoom)!!
+            // Tapped again meanwhile: nothing of its own.
+            assertEquals(null to true, model.removeEarlierVersions(shown) to model.state.value.removingVersions)
+            return run
         }
         val first = remove()
-        eventually("over") { first() != null }
-        assertEquals(true, first())
+        eventually("over") { first.isCompleted }
+        assertEquals("Earlier versions removed" to false, model.state.value.let { it.notice?.text to it.removingVersions })
         assertEquals(List(3) { upTo }, sent.toList())
         assertEquals(0L, model.state.value.storage?.removableBytes)
+        var again = 0
+        val waiting = TransferItem("waiting", "upload", "film.mov", 0f, failed = true, message = com.hushos.app.data.TransferQueue.NO_ROOM, retry = { again++ })
+        model.updateState { it.copy(transfers = listOf(waiting)) }
+        for ((left, sentAgain) in listOf(true to 0, false to 1)) {
+            there.set(3)
+            stuck.set(left)
+            val room = remove(forRoom = true)
+            eventually("over") { room.isCompleted }
+            assertEquals("$left", sentAgain, again)
+        }
         there.set(3)
         sent.clear()
         val (asked, let) = heldBack("discard-superseded")
@@ -491,9 +509,9 @@ class DriveViewModelTest {
             model.signOut()
             eventually("signed out") { signOutEnded() && model.state.value.gate == Gate.SIGNED_OUT }
             let.countDown()
-            eventually("over") { second() != null }
+            eventually("over") { second.isCompleted }
             settle()
-            assertEquals(false to 1, second() to sent.size)
+            assertEquals(1 to false, sent.size to model.state.value.removingVersions)
             assertEquals(null to null, model.state.value.let { it.notice to it.error })
         } finally {
             let.countDown()
@@ -1040,7 +1058,7 @@ class DriveViewModelTest {
         val answers = java.util.concurrent.CountDownLatch(1)
         val asked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         server.beforeAnswer = { _, path -> if (path.startsWith("billing") || path == "auth/devices") { asked.add(path); answers.await(60, java.util.concurrent.TimeUnit.SECONDS) } }
-        val room = model.viewModelScope.launch { model.makeRoom() }
+        val room = model.makeRoom()
         eventually("the invite is being read") { asked.any { it.endsWith("/referrals") } }
         eventually("there is room") { room.isCompleted }
         answers.countDown()

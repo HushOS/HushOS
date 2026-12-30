@@ -1,5 +1,6 @@
 package com.hushos.app.data.vault
 
+import com.hushos.app.data.shownChanges
 import android.content.Context
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.KeptShelf
@@ -803,14 +804,19 @@ class PastKeysTest {
         server.newVersion(f, second)
         val kept = server.node(f).version!!.id
         val fresh = phone()
-        val asked = server.node(f).versionChanges - 1
+        val asked = shownChanges(server.node(f).versionChanges - 1)
         fun deletes() = synchronized(server.requests) { server.requests.filter { it.startsWith("DELETE") } }
         past.whole = false
         assertFalse(ImageClean.mayReplaceOriginal(fresh.versionsNow(fresh.file())))
         val history = VaultHistory(fresh, fresh.file())
         assertEquals(HistoryPurge.NOT_YOURS, history.purgeAfterSave(kept, asked) { true })
         assertEquals(emptyList<String>(), deletes())
+        // A server that doesn't count them is one from before the delete, and never says that some are somebody else's.
         past.whole = true
+        past.counts = false
+        assertEquals(HistoryPurge.UNSUPPORTED, history.purgeAfterSave(kept, asked) { true })
+        assertEquals(emptyList<String>(), deletes())
+        past.counts = true
         assertTrue(ImageClean.mayReplaceOriginal(fresh.versionsNow(fresh.file())))
         assertEquals(HistoryPurge.DELETED, history.purgeAfterSave(kept, asked) { true })
         assertEquals(listOf(kept), server.node(f).versions.map { it.id })

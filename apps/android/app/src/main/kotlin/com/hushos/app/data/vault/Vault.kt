@@ -1386,13 +1386,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* Everything beneath `beneath`, the file's version, or none of it (`DriveApi.discardHistory`). */
-    internal fun discardHistory(item: Opened, beneath: String, versionChanges: Int, versions: Int?, allowed: () -> Boolean) = item.node.workspaceId.let { ws ->
-        deletingForGood(ws, allowed) { _, last -> api.discardHistory(item.id, ws, beneath, versionChanges, versions, last) }
+    internal fun discardHistory(item: Opened, beneath: String, changes: ChangesShown, versions: Int?, allowed: () -> Boolean) = item.node.workspaceId.let { ws ->
+        deletingForGood(ws, allowed) { _, last -> api.discardHistory(item.id, ws, beneath, changes, versions, last) }
     }
 
-    /* One batch of every earlier version in this account's own drive, those replaced by `upTo` (`EarlierVersions.remove`). */
-    fun discardEarlierVersions(upTo: String?, allowed: () -> Boolean): EmptyTrashResult = workspaceId.let { ws ->
-        deletingForGood(ws, allowed) { _, last -> api.discardSuperseded(ws, upTo, last) }
+    /* One batch of every earlier version in this account's own drive, those that were `shown` (`EarlierVersions.remove`). */
+    fun discardEarlierVersions(shown: com.hushos.app.data.drive.RemovalShown, allowed: () -> Boolean): EmptyTrashResult = workspaceId.let { ws ->
+        deletingForGood(ws, allowed) { _, last -> api.discardSuperseded(ws, shown, last) }
     }
 
     /* Files a report on an item shared with this account, or on a file somebody sent it through a link; the session names the reporter. */

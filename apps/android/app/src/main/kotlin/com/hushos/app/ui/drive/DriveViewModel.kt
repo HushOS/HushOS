@@ -1,5 +1,8 @@
 package com.hushos.app.ui.drive
 
+import kotlinx.coroutines.Job
+import com.hushos.app.data.drive.RemovalShown
+import com.hushos.app.data.vault.ChangesShown
 import com.hushos.app.data.editor.holdsDraft
 import com.hushos.app.data.editor.holdsPicture
 import com.hushos.app.data.vault.shownVersions
@@ -304,6 +307,8 @@ data class DriveState(
     /* Moves when some of them were let go of: what is drawn asks again (AskThumbnail). */
     val thumbnailsGone: Int = 0,
     val storage: StorageBreakdown? = null,
+    /* Remove earlier versions is on its way (`removeEarlierVersions`). */
+    val removingVersions: Boolean = false,
     val shares: List<Vault.ShareMount>? = null,
     /* Another number with each answer of what is shared with this account. */
     val sharesSeen: Int = 0,
@@ -4680,11 +4685,32 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return result.isSuccess
     }
 
-    /* Every earlier version in this drive as `shown` counted them (`EarlierVersions.remove`). Whether none is left; what is, and why, is said. */
-    suspend fun discardEarlierVersions(shown: StorageBreakdown): Boolean {
-        val session = families.begin() ?: return false
+    private var removal: Any? = null
+
+    /*
+     * Every earlier version that was `shown`, one such run at a time. It goes on when its screen turns or closes, and how it went is
+     * said over whatever is open. `forRoom`: what didn't fit goes again once none is left, which says it then.
+     */
+    fun removeEarlierVersions(shown: RemovalShown, forRoom: Boolean = false): Job? {
+        if (state.value.removingVersions) return null
+        val session = families.begin() ?: return null
+        val run = Any()
+        removal = run
+        _state.update { it.copy(removingVersions = true) }
+        return viewModelScope.launch {
+            try {
+                if (discardEarlierVersions(shown, session)) if (forRoom) roomMade() else notify(EarlierVersions.REMOVED)
+            } finally {
+                // Not another session's, begun since.
+                if (removal === run) _state.update { it.copy(removingVersions = false) }
+            }
+        }
+    }
+
+    /* Whether none is left (`EarlierVersions.remove`); what is, and why, is said. */
+    private suspend fun discardEarlierVersions(shown: RemovalShown, session: com.hushos.app.ui.families.FamilySession): Boolean {
         val stands = { families.current(session) }
-        val removed = EarlierVersions.remove(shown, stands, batch = { upTo -> families.inVault(session) { it.discardEarlierVersions(upTo, stands) } },
+        val removed = EarlierVersions.remove(shown, stands, batch = { of -> families.inVault(session) { it.discardEarlierVersions(of, stands) } },
             figures = { families.inVault(session) { ofDrive { it.api.storage(it.workspaceId) } }?.getOrNull()?.also { now -> _state.update { it.copy(storage = now) } } })
         if (removed is EarlierVersions.Removed.Over) return false
         refreshStorage(); refreshAccount()
@@ -4721,12 +4747,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * Not enough room: empties the Trash. Over as soon as that is, and what didn't fit goes again then, as on the iPhone: the server says what fits, so no upload waits for Settings' figures or the invite,
-     * which are only read again.
+     * which are only read again. It goes on when the sheet closes.
      */
-    suspend fun makeRoom() {
+    fun makeRoom() = viewModelScope.launch {
+        val session = families.begin() ?: return@launch
         emptyTrash().join()
+        if (!families.current(session)) return@launch
         refreshAccount()
+        roomMade()
     }
+
+    /* What didn't fit goes again. */
+    private fun roomMade() = state.value.let { it.queued + it.transfers }.filter { it.noRoom }.forEach { it.retry?.invoke() }
 
     fun refreshStorage() = viewModelScope.launch {
         load { ofDrive { it.api.storage(it.workspaceId) } }?.let { storage -> _state.update { it.copy(storage = storage) } }
@@ -5735,7 +5767,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * the calling coroutine stops it and removes what was made; a failure says why in words. `asked`: `asksToReplace`'s, for a
      * replacement.
      */
-    suspend fun cleanForSharing(item: Opened, mode: com.hushos.app.data.transfers.ImageClean.Mode, startedFrom: String, asked: Int?):
+    suspend fun cleanForSharing(item: Opened, mode: com.hushos.app.data.transfers.ImageClean.Mode, startedFrom: String, asked: ChangesShown?):
         Result<com.hushos.app.data.transfers.ImageClean.Cleaned> {
         val run = beginDelete(item.node.workspaceId) ?: return Result.failure(com.hushos.app.data.transfers.ImageConvertRefused(com.hushos.core.toolFailedMessage()))
         val opening = run.session.owner
@@ -6559,7 +6591,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * The changes `item` has as "Replace and delete the original?" is asked, by one look; null when the server doesn't say. An
      * ImageConvertRefused is why it can't be asked at all (`ImageClean.asks`).
      */
-    suspend fun asksToReplace(item: Opened): Result<Int?> {
+    suspend fun asksToReplace(item: Opened): Result<ChangesShown?> {
         val vault = vault ?: return Result.failure(com.hushos.app.data.vault.SessionEnded())
         return runCatching { withContext(Dispatchers.IO) { ImageClean.asks(vault.versionsNow(item), item.name) } }
             .onFailure { it.rethrowIfCancelled(); if (it is NotAuthenticated && this.vault === vault) sessionLost() }

@@ -1,5 +1,6 @@
 package com.hushos.app.data.transfers
 
+import com.hushos.app.data.vault.ChangesShown
 import com.hushos.app.data.editor.TextSave
 import com.hushos.app.data.families.requireShareableNow
 import com.hushos.app.data.vault.FileHistory
@@ -118,9 +119,9 @@ object ImageClean {
      * changes as they are then, null where the server doesn't say. The answer to the question is good for those alone (`make`), so
      * without them there is none to give.
      */
-    fun asks(now: FileVersions?, name: String): Int? {
+    fun asks(now: FileVersions?, name: String): ChangesShown? {
         if (!mayReplaceOriginal(now)) throw ImageConvertRefused(notYoursToReplaceWords(name))
-        return now?.changes
+        return ChangesShown.of(now)
     }
 
     const val UNCOUNTED = "Couldn’t check its earlier versions."
@@ -429,7 +430,7 @@ object ImageClean {
      * once it was published is handed back, for `grant` to take away. Blocking
      * but for the clean; call it on Dispatchers.IO.
      */
-    suspend fun make(drive: Drive, item: Opened, mode: Mode, startedFrom: String, asked: Int? = null): Cleaned {
+    suspend fun make(drive: Drive, item: Opened, mode: Mode, startedFrom: String, asked: ChangesShown? = null): Cleaned {
         val plan = plan(item)
         if (plan == null) throw ImageConvertRefused(cantWords(item.name))
         if (mode == Mode.REPLACE && !plan.replaceable) throw ImageConvertRefused(toolFailedMessage())
@@ -448,7 +449,7 @@ object ImageClean {
         if (mode == Mode.REPLACE) {
             val now = asks(drive.versionsNow(file), item.name)
             if (asked == null) throw ImageConvertRefused(UNCOUNTED)
-            if (now != asked) throw ImageConvertRefused(staleWords(item.name))
+            if (now?.number != asked.number) throw ImageConvertRefused(staleWords(item.name))
         }
         val sources = drive.sources(file)
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
@@ -512,7 +513,7 @@ object ImageClean {
      * all of them in one request or none, and nothing once a save or a restore came since `asked`, or the sheet closed before it
      * went. The history is read again after: only `kept` may be left.
      */
-    internal fun purgeEarlier(drive: Drive, landed: Opened, kept: String, asked: Int?, name: String, stillOn: () -> Boolean = { true }): Opened {
+    internal fun purgeEarlier(drive: Drive, landed: Opened, kept: String, asked: ChangesShown?, name: String, stillOn: () -> Boolean = { true }): Opened {
         val history = drive.history(landed)
         val purged = history.purgeAfterSave(kept, asked) { stillOn() && drive.mayDelete() }
         if (!stillOn()) throw kotlinx.coroutines.CancellationException("Stopped.")

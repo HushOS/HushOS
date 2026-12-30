@@ -1,5 +1,6 @@
 package com.hushos.app.data.drive
 
+import com.hushos.app.data.shownChanges
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.util.Collections
@@ -63,7 +64,7 @@ class VersionGrantRoutesTest {
             http?.stop(0)
             val api = serverFromBefore(unknown)
             assertThrows("${unknown.first}", HeldDeleteUnsupported::class.java) {
-                api.discardHistory("node-1", "3e0c6aac-0d8c-4577-b886-e9862ef4df13", "v-saved", 4, null) {}
+                api.discardHistory("node-1", "3e0c6aac-0d8c-4577-b886-e9862ef4df13", "v-saved", shownChanges(4), null) {}
             }
             assertEquals(listOf("/api/drive/nodes/node-1/history/beneath/v-saved"), asked.toList())
         }

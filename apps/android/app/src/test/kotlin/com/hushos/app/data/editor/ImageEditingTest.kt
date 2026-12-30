@@ -1,5 +1,7 @@
 package com.hushos.app.data.editor
 
+import com.hushos.app.data.vault.ChangesShown
+import com.hushos.app.data.shownChanges
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.HeldDeleteUnsupported
 import com.hushos.app.data.drive.NodeView
@@ -437,13 +439,13 @@ class ImageEditingTest {
 
         fun historyOf(file: Opened) = object : FileHistory {
             override fun now() = versions.getValue(file.id).let { HistoryTop(it.last().first, changes.getValue(file.id), it.size == 1) }
-            override fun discard(beneath: String, versionChanges: Int, versions: Int?, allowed: () -> Boolean) {
+            override fun discard(beneath: String, changes: ChangesShown, versions: Int?, allowed: () -> Boolean) {
                 beforeDelete()
                 if (!allowed()) throw IllegalStateException("not any more")
                 deletes += beneath
                 refuses?.let { throw it }
                 val list = this@Bench.versions.getValue(file.id)
-                if (list.last().first != beneath || changes.getValue(file.id) != versionChanges) throw ApiError(409, "This file changed. Try again.", "stale")
+                if (list.last().first != beneath || this@Bench.changes.getValue(file.id) != changes.number) throw ApiError(409, "This file changed. Try again.", "stale")
                 list.removeAll { it.first != beneath }
                 if (losesAnswer) throw Unreachable()
             }
@@ -517,7 +519,7 @@ class ImageEditingTest {
     @Test fun replaceAndDeleteLeavesOnlyTheSavedVersion() {
         val bench = Bench()
         val file = bench.add("photo.png", "oldest", "older", "original")
-        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), bench.changes.getValue(file.id))
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), shownChanges(bench.changes.getValue(file.id)))
         assertEquals(HistoryPurge.DELETED, done.purged)
         assertEquals(listOf("edited"), bench.contents(file.id))
         assertEquals(1, bench.deletes.size)
@@ -536,13 +538,13 @@ class ImageEditingTest {
         val bench = Bench()
         val file = bench.add("photo.png", "original")
         bench.theirsAfterLanding = "theirs"
-        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), bench.changes.getValue(file.id))
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), shownChanges(bench.changes.getValue(file.id)))
         assertEquals(HistoryPurge.CHANGED, done.purged)
         assertEquals(listOf("original", "edited", "theirs"), bench.contents(file.id))
         assertTrue(bench.deletes.isEmpty())
         assertEquals("Saved, but earlier versions are still there. Delete them in Versions.", ImageSave.status(done))
         // A save that can't name its version deletes nothing either.
-        assertEquals(HistoryPurge.CHANGED, bench.historyOf(file).purgeAfterSave(null, 1) { true })
+        assertEquals(HistoryPurge.CHANGED, bench.historyOf(file).purgeAfterSave(null, shownChanges(1)) { true })
         assertEquals(3, bench.versions.getValue(file.id).size)
     }
 
@@ -551,7 +553,7 @@ class ImageEditingTest {
         val bench = Bench()
         val file = bench.add("photo.png", "original")
         val theirs = bench.theirs(file.id, "theirs")
-        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), bench.changes.getValue(file.id))
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), shownChanges(bench.changes.getValue(file.id)))
         assertEquals(TextSaved.Stale(theirs), done.saved)
         assertNull(done.purged)
         assertEquals(listOf("original", "theirs"), bench.contents(file.id))
@@ -567,7 +569,7 @@ class ImageEditingTest {
             val bench = Bench()
             val file = bench.add("photo.png", "oldest", "original")
             bench.refuses = refusal
-            val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), bench.changes.getValue(file.id))
+            val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), shownChanges(bench.changes.getValue(file.id)))
             assertEquals(says, done.purged to ImageSave.status(done))
             assertEquals(listOf("oldest", "original", "edited"), bench.contents(file.id))
             assertEquals(1, bench.deletes.size)
@@ -638,7 +640,7 @@ class ImageEditingTest {
         // A stop before anything started sends nothing at all.
         val planned = bench.planned.size
         assertThrows(TextEditing.SessionEnded::class.java) {
-            ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), bench.changes.getValue(file.id), { false })
+            ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), shownChanges(bench.changes.getValue(file.id)), { false })
         }
         assertEquals(planned, bench.planned.size)
         assertTrue(bench.deletes.isEmpty())
@@ -660,7 +662,7 @@ class ImageEditingTest {
                 when (how) {
                     0 -> ImageSave.version(png, thumb, "image/png", file, folder, from, start(bench), confirmed = confirmed)
                     1 -> ImageSave.newFile(png, thumb, "b.png", "image/png", folder, SaveSources.OwnWriting, start(bench), confirmed = confirmed)
-                    else -> ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, from, start(bench), bench.historyOf(file), bench.changes.getValue(file.id), confirmed = confirmed)
+                    else -> ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, from, start(bench), bench.historyOf(file), shownChanges(bench.changes.getValue(file.id)), confirmed = confirmed)
                 }
             }
             val at = "$yes $how"
@@ -678,7 +680,7 @@ class ImageEditingTest {
         val file = bench.add("photo.png", "a", "original")
         var on = true
         bench.beforeDelete = { on = false }
-        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), 2, { on })
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), shownChanges(2), { on })
         assertEquals(HistoryPurge.LEFT, done.purged)
         assertTrue(bench.deletes.isEmpty())
         assertEquals(listOf("a", "original", "edited"), bench.contents(file.id))
@@ -693,7 +695,7 @@ class ImageEditingTest {
         for (moment in 0..2) {
             val bench = Bench()
             val file = bench.add("photo.png", "oldest", "original")
-            val asked = bench.changes.getValue(file.id)
+            val asked = shownChanges(bench.changes.getValue(file.id))
             val theirs = { bench.versions.getValue(file.id).last().first.let { was -> bench.theirs(file.id, "theirs"); bench.putBack(file.id, was) } }
             when (moment) {
                 0 -> theirs()
@@ -721,7 +723,7 @@ class ImageEditingTest {
             val bench = Bench()
             val file = bench.add("photo.png", "oldest", "original")
             if (landed) bench.losesAnswer = true else bench.refuses = Unreachable()
-            val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), 2)
+            val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), shownChanges(2))
             assertEquals(if (landed) HistoryPurge.DELETED else HistoryPurge.LEFT, done.purged)
             assertEquals(1, bench.deletes.size)
         }
@@ -887,7 +889,7 @@ class ImageEditingTest {
         val bench = Bench()
         val file = bench.add("photo.png", "oldest", "original")
         bench.refuses = ApiError(503, "Try again.")
-        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), bench.changes.getValue(file.id))
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), shownChanges(bench.changes.getValue(file.id)))
         assertTrue(done.saved is TextSaved.Saved)
         assertEquals(HistoryPurge.LEFT, done.purged)
     }

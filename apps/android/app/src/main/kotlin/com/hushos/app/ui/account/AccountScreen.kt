@@ -1,5 +1,6 @@
 package com.hushos.app.ui.account
 
+import com.hushos.app.data.drive.RemovalShown
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
@@ -90,11 +91,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import com.hushos.app.data.drive.EarlierVersions
-import com.hushos.app.data.drive.StorageBreakdown
 import com.hushos.app.data.drive.StorageParts
 import com.hushos.app.data.drive.parts
-import com.hushos.app.data.drive.removable
 import com.hushos.app.data.account.PhraseCheck
 import com.hushos.app.data.account.PlanDisplay
 import com.hushos.app.data.account.SignupRules
@@ -407,10 +405,9 @@ internal fun AccountPage(title: String, onBack: (() -> Unit)?, actions: @Composa
 @Composable
 private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) {
     val alpine = Alpine.colors
-    val scope = rememberCoroutineScope()
-    // The figures the question is asked with: what goes is held to them.
-    var removing by retain { mutableStateOf<StorageBreakdown?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    // As it was shown when Remove was tapped: the question's words, and what goes.
+    var removing by retain { mutableStateOf<RemovalShown?>(null) }
+    val busy = state.removingVersions
     var showingTrash by retain { mutableStateOf(false) }
     LaunchedEffect(Unit) { model.refreshStorage(); model.refreshAccount() }
     if (showingTrash) {
@@ -437,12 +434,13 @@ private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> U
             val family = plan.family
             SplitMeter(if (family == null) listOf(files to alpine.primary, (if (makeRoom) 0L else versions) to alpine.folderBack, trash to alpine.inkMuted) else listOf(allowance.used to alpine.primary),
                 allowance.quotaBytes, Modifier.padding(AlpineSpace.S4))
+            val removal = RemovalShown.of(storage, allowance.own, makeRoom)
             SettingsGroup {
                 if (family == null) SettingsRow("Files", formatSpace(files), leading = { MeterDot(alpine.primary) })
                 // Pressed, it asks before anything goes; with none there is nothing to press.
-                SettingsRow("Earlier versions", if (busy) null else if (storage?.removable?.any == true) formatSpace(versions) else "None", leading = if (makeRoom) null else ({ MeterDot(alpine.folderBack) }), label = "Remove earlier versions",
+                SettingsRow("Earlier versions", if (busy) null else if (removal != null) formatSpace(versions) else "None", leading = if (makeRoom) null else ({ MeterDot(alpine.folderBack) }), label = "Remove earlier versions",
                     trailing = if (busy) ({ CircularProgressIndicator(Modifier.size(18.dp).semantics { contentDescription = "Removing" }, strokeWidth = 2.dp) }) else null,
-                    onClick = if (storage?.removable?.any == true && !busy) ({ removing = storage }) else null)
+                    onClick = if (removal != null && !busy) ({ removing = removal }) else null)
                 SettingsRow(if (family == null) "Trash" else "Your trash", if (trash > 0) formatSpace(trash) else "Empty", leading = { MeterDot(alpine.inkMuted) }) { showingTrash = true }
             }
             if (family != null) SettingsNote("Shared with $family, in whole GB.${if (makeRoom) "" else " Trash and earlier versions count too."}")
@@ -456,14 +454,10 @@ private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> U
     removing?.let { shown -> AlertDialog(
         onDismissRequest = { removing = null },
         title = { Text("Remove earlier versions?") },
-        text = { Text(EarlierVersions.asks(shown.removable, state.allowance?.let { shown.parts(it.own, it.versionsMakeRoom).versions } ?: shown.supersededBytes)) },
+        text = { Text(shown.says) },
         confirmButton = { TextButton(onClick = {
             removing = null
-            scope.launch {
-                busy = true
-                if (model.discardEarlierVersions(shown)) model.notify(EarlierVersions.REMOVED)
-                busy = false
-            }
+            model.removeEarlierVersions(shown)
         }) { Text("Remove", color = alpine.danger) } },
         dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
     ) }

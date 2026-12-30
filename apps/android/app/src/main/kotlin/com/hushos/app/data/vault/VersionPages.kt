@@ -39,14 +39,14 @@ interface FileHistory {
     /* Null where this account isn't told of every version: what isn't listed says nothing then. */
     fun now(): HistoryTop?
     /* `allowed` is asked again as the request goes. */
-    fun discard(beneath: String, versionChanges: Int, versions: Int?, allowed: () -> Boolean)
+    fun discard(beneath: String, changes: ChangesShown, versions: Int?, allowed: () -> Boolean)
 
     /*
-     * Everything beneath `current`, held to the file's changes as they were read. `versions`: how many somebody was asked about.
+     * Everything beneath `current`, held to the file's changes as they were shown. `versions`: how many somebody was asked about.
      * One request and never a second: without an answer it may have landed, so the history is read again and says what is there.
      */
-    fun purge(current: String, versionChanges: Int, versions: Int? = null, allowed: () -> Boolean): HistoryPurge = try {
-        discard(current, versionChanges, versions, allowed)
+    fun purge(current: String, changes: ChangesShown, versions: Int? = null, allowed: () -> Boolean): HistoryPurge = try {
+        discard(current, changes, versions, allowed)
         HistoryPurge.DELETED
     } catch (_: HeldDeleteUnsupported) {
         HistoryPurge.UNSUPPORTED
@@ -66,15 +66,16 @@ interface FileHistory {
      * The same for a save that just landed as `saved` (null: it can't be told). `asked`: the file's changes as they were when the
      * person was asked. The save is one change, so with any other since then, there may be a version beneath they never saw: nothing goes.
      */
-    fun purgeAfterSave(saved: String?, asked: Int?, allowed: () -> Boolean): HistoryPurge {
+    fun purgeAfterSave(saved: String?, asked: ChangesShown?, allowed: () -> Boolean): HistoryPurge {
         if (saved == null) return HistoryPurge.CHANGED
         if (!allowed()) return HistoryPurge.LEFT
         val top = try { now() } catch (_: HeldDeleteUnsupported) { return HistoryPurge.UNSUPPORTED } catch (_: Exception) { return HistoryPurge.LEFT } ?: return HistoryPurge.NOT_YOURS
+        val held = asked?.andSaved()
         return when {
             top.currentVersionId != saved -> HistoryPurge.CHANGED
             top.alone -> HistoryPurge.DELETED
-            top.versionChanges != asked?.plus(1) -> HistoryPurge.CHANGED
-            else -> purge(saved, top.versionChanges, null, allowed)
+            held == null || top.versionChanges != held.number -> HistoryPurge.CHANGED
+            else -> purge(saved, held, null, allowed)
         }
     }
 }
@@ -82,6 +83,6 @@ interface FileHistory {
 /* Through the vault, as every delete: its family's gate, then leave from who asked, right before the request. */
 class VaultHistory(private val vault: Vault, private val file: Opened) : FileHistory {
     override fun now() = vault.api.historyTop(file.id, file.node.workspaceId)
-    override fun discard(beneath: String, versionChanges: Int, versions: Int?, allowed: () -> Boolean) =
-        vault.discardHistory(file, beneath, versionChanges, versions, allowed)
+    override fun discard(beneath: String, changes: ChangesShown, versions: Int?, allowed: () -> Boolean) =
+        vault.discardHistory(file, beneath, changes, versions, allowed)
 }

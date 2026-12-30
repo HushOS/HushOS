@@ -1,5 +1,7 @@
 package com.hushos.app.data.families
 
+import com.hushos.app.data.shownRemoval
+import com.hushos.app.data.shownChanges
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.drive.Refused
@@ -305,8 +307,8 @@ class FamilyTrashTest {
         refused(1) { phone.vault.restore(list.row(beach), family.rootId, held) }
         refused(0) { phone.vault.emptyTrash(TrashGate(null) { leave }) }
         refused(1) { phone.vault.discardVersion(list.row(family.fileId).item, earlier) { leave } }
-        refused(1) { phone.vault.discardHistory(list.row(family.fileId).item, "v", 1, null) { leave } }
-        refused(1) { phone.vault.discardEarlierVersions(null) { leave } }
+        refused(1) { phone.vault.discardHistory(list.row(family.fileId).item, "v", shownChanges(1), null) { leave } }
+        refused(1) { phone.vault.discardEarlierVersions(shownRemoval()) { leave } }
         assertEquals("a write went after leave was taken back", emptyList<String>(), sentSince(sent))
         // The same requests with leave still given go.
         phone.vault.beforeWriteGate = null
@@ -322,8 +324,8 @@ class FamilyTrashTest {
     @Test
     fun nothingIsDeletedForGoodOnceTheSessionIsOver() {
         val deletes = listOf<(Vault, Opened, () -> Boolean) -> Unit>(
-            { vault, file, last -> vault.discardVersion(file, earlier, last) }, { vault, file, last -> vault.discardHistory(file, "v", 1, null, last) },
-            { vault, _, last -> vault.discardEarlierVersions(null, last) }, { vault, file, last -> vault.purge(file, TrashGate(family.groupId, last)) },
+            { vault, file, last -> vault.discardVersion(file, earlier, last) }, { vault, file, last -> vault.discardHistory(file, "v", shownChanges(1), null, last) },
+            { vault, _, last -> vault.discardEarlierVersions(shownRemoval(), last) }, { vault, file, last -> vault.purge(file, TrashGate(family.groupId, last)) },
             { vault, _, last -> vault.emptyTrash(TrashGate(null, last)) },
         )
         for (locks in listOf(true, false)) for ((at, delete) in deletes.withIndex()) {

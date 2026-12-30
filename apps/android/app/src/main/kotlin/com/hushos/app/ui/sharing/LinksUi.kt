@@ -1,5 +1,6 @@
 package com.hushos.app.ui.sharing
 
+import com.hushos.app.data.vault.ChangesShown
 import com.hushos.app.ui.Button
 import com.hushos.app.ui.drive.leaving
 import androidx.compose.runtime.retain.retain
@@ -313,7 +314,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     var replacing by retain { mutableStateOf<ReplaceAct?>(null) }
     // The file's changes, read once as that question opens and kept past a rotation and its answer: a version since then is none it
     // told of. Null until they are, and nothing is replaced then.
-    var askedAt by retain { mutableStateOf<Int?>(null) }
+    var askedAt by retain { mutableStateOf<ChangesShown?>(null) }
     var making by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val plan = ImageClean.plan(item)

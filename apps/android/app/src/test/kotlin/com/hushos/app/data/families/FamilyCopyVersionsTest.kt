@@ -3,6 +3,8 @@ package com.hushos.app.data.families
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.PastShelf
+import com.hushos.app.data.vault.versionsNow
+import com.hushos.app.data.vault.ChangesShown
 import com.hushos.app.data.vault.HistoryPurge
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
@@ -223,15 +225,18 @@ class FamilyCopyVersionsTest {
         save("new recipes")
         val history = VaultHistory(vault, row())
         val seen = history.now()!!
+        val shown = ChangesShown.of(vault.versionsNow(row()))!!
+        assertEquals(seen.versionChanges, shown.number)
         assertEquals(listOf(file.version!!.id, false), listOf(seen.currentVersionId, seen.alone))
         save("newer recipes")
-        assertEquals(HistoryPurge.CHANGED, history.purge(seen.currentVersionId!!, seen.versionChanges) { true })
+        assertEquals(HistoryPurge.CHANGED, history.purge(seen.currentVersionId!!, shown) { true })
         val now = history.now()!!
+        val again = ChangesShown.of(vault.versionsNow(row()))!!
         server.holds = { false }
-        assertEquals(HistoryPurge.NOT_YOURS, history.purge(now.currentVersionId!!, now.versionChanges) { true })
+        assertEquals(HistoryPurge.NOT_YOURS, history.purge(now.currentVersionId!!, again) { true })
         assertEquals(3, file.versions.size)
         server.holds = { true }
-        assertEquals(HistoryPurge.DELETED, history.purge(now.currentVersionId!!, now.versionChanges) { true })
+        assertEquals(HistoryPurge.DELETED, history.purge(now.currentVersionId!!, again) { true })
         assertEquals(listOf(now.currentVersionId), file.versions.map { it.id })
     }
 }

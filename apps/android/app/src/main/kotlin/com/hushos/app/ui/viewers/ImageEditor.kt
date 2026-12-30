@@ -1,5 +1,6 @@
 package com.hushos.app.ui.viewers
 
+import com.hushos.app.data.vault.ChangesShown
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
@@ -270,7 +271,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
 
     /* The save's question, and who could open the file then. */
     /* `edit`: what the question describes, rendered by the save it confirms, on top of `onTopOf` after a stale save. `changes`: the file's, as they were then. */
-    data class Question(val mode: ImageEditing.SaveMode.Ask, val sharing: ImageEditing.Sharing, val edit: PictureEdit, val onTopOf: String? = null, val changes: Int? = null)
+    data class Question(val mode: ImageEditing.SaveMode.Ask, val sharing: ImageEditing.Sharing, val edit: PictureEdit, val onTopOf: String? = null, val changes: ChangesShown? = null)
 
     var phase by mutableStateOf<Phase>(Phase.Loading); private set
     /* The file a save writes: the one opened, or the new file a save made. */
@@ -777,7 +778,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             deciding = false
             when (val mode = ImageEditing.mode(apart, edit, record, record.behind(versions, over), who.shared)) {
                 // Held until answered: nothing changes the edit under the question.
-                is ImageEditing.SaveMode.Ask -> question = Question(mode, who.copy(purges = who.purges && mayReplace), edit, onTopOf, listed?.changes)
+                is ImageEditing.SaveMode.Ask -> question = Question(mode, who.copy(purges = who.purges && mayReplace), edit, onTopOf, ChangesShown.of(listed))
                 else -> {
                     marking.release()
                     ImageEditing.plan(mode, null, false)?.let { perform(it, onTopOf, edit, mine) }
@@ -847,7 +848,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     }
 
     /* `mine`: a new file goes to the person's own files, not beside this one. Settled by the button pressed, whatever is found out while it saves. */
-    private fun perform(plan: ImageEditing.Plan, onTopOf: String? = null, edit: PictureEdit, mine: Boolean = false, changes: Int? = null) {
+    private fun perform(plan: ImageEditing.Plan, onTopOf: String? = null, edit: PictureEdit, mine: Boolean = false, changes: ChangesShown? = null) {
         if (phase != Phase.Editing || busy) return
         val token = session.take() ?: return
         // Whatever was asked and confirmed before: no save starts without it but one into the person's own files.

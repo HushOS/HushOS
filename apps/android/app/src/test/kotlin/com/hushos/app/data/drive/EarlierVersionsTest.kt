@@ -19,7 +19,8 @@ class EarlierVersionsTest {
         fun figures() = StorageBreakdown(0, 0, 0, 0, if (tells) there.size * 10L else null,
             if (!tells) StorageBreakdown.UpTo.Unsaid else there.lastOrNull()?.let { StorageBreakdown.UpTo.Time("$it") } ?: StorageBreakdown.UpTo.None)
 
-        fun batch(upTo: String?): Result<EmptyTrashResult> {
+        fun batch(shown: RemovalShown): Result<EmptyTrashResult> {
+            val upTo = shown.upTo
             asked += upTo
             onBatch(asked.size)
             val going = there.filter { upTo == null || it <= upTo.toLong() }
@@ -28,7 +29,7 @@ class EarlierVersionsTest {
             return if (asked.size == losesAnswer) Result.failure(Unreachable()) else Result.success(EmptyTrashResult(minOf(going.size, 2), 0, if (tells) maxOf(going.size - 2, 0) else null))
         }
 
-        fun remove(stands: () -> Boolean = { true }) = runBlocking { EarlierVersions.remove(figures(), stands, { batch(it) }, { figures() }) }
+        fun remove(stands: () -> Boolean = { true }) = runBlocking { EarlierVersions.remove(RemovalShown.of(figures(), 0, false)!!, stands, { batch(it) }, { figures() }) }
     }
 
     /*

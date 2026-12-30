@@ -1,5 +1,7 @@
 package com.hushos.app.data.transfers
 
+import com.hushos.app.data.vault.ChangesShown
+import com.hushos.app.data.shownChanges
 import kotlinx.coroutines.launch
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.VersionListView
@@ -122,20 +124,20 @@ class ImageCleanTest {
         override fun mayDelete() = stands
         override fun history(item: Opened) = object : com.hushos.app.data.vault.FileHistory {
             override fun now() = com.hushos.app.data.vault.HistoryTop(versions.first(), changes, versions.size == 1)
-            override fun discard(beneath: String, versionChanges: Int, versions: Int?, allowed: () -> Boolean) {
+            override fun discard(beneath: String, changes: ChangesShown, versions: Int?, allowed: () -> Boolean) {
                 beforeDelete()
                 if (!allowed()) throw IllegalStateException("not any more")
                 deletes += beneath
                 refuses?.let { throw it }
                 val held = this@FakeDrive.versions
-                if (held.first() != beneath || changes != versionChanges) throw com.hushos.app.data.drive.ApiError(409, "This file changed. Try again.", "stale")
+                if (held.first() != beneath || this@FakeDrive.changes != changes.number) throw com.hushos.app.data.drive.ApiError(409, "This file changed. Try again.", "stale")
                 held.retainAll { it == beneath }
                 if (losesAnswer) throw com.hushos.app.data.drive.Unreachable()
             }
         }
     }
 
-    private suspend fun clean(drive: FakeDrive, mode: ImageClean.Mode, startedFrom: String = "v-original", asked: Int? = drive.changes) =
+    private suspend fun clean(drive: FakeDrive, mode: ImageClean.Mode, startedFrom: String = "v-original", asked: ChangesShown? = shownChanges(drive.changes)) =
         ImageClean.make(drive, drive.file, mode, startedFrom, asked)
 
     @Test

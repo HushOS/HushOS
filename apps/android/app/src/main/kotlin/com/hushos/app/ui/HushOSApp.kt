@@ -1,5 +1,6 @@
 package com.hushos.app.ui
 
+import com.hushos.app.data.drive.RemovalShown
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -41,7 +42,6 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.fillMaxHeight
 import com.hushos.app.data.drive.parts
-import com.hushos.app.data.drive.removable
 import com.hushos.app.data.account.PlanDisplay
 import com.hushos.app.ui.account.AccountDeletedScreen
 import com.hushos.app.ui.account.SettingsScreen
@@ -956,22 +956,20 @@ fun TransferSheet(model: DriveViewModel, transfers: List<TransferItem>, offline:
 private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: List<TransferItem>, dismiss: () -> Unit) {
     val alpine = Alpine.colors
     val context = androidx.compose.ui.platform.LocalContext.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    var busy by remember { mutableStateOf<String?>(null) }
+    val busy = if (state.removingVersions) "versions" else if (state.trashes[com.hushos.app.ui.drive.TrashPlace.Mine]?.emptying != null) "trash" else null
     LaunchedEffect(Unit) { model.refreshStorage(); model.refreshAccount() }
+    // Space freed: what didn't fit goes again, and nothing waits here any more.
+    LaunchedEffect(waiting.isEmpty()) { if (waiting.isEmpty()) dismiss() }
     // What emptying the Trash would take of what came through links to it.
     val loss = com.hushos.app.ui.sharing.rememberLoss(Unit) { model.addLinks.lossOfTrash(null) }
     // Then they made room already: only the Trash is left to empty, and gives back what it takes without its own.
     val makeRoom = state.allowance?.versionsMakeRoom == true
     val trash = state.storage?.let { it.parts(0L, makeRoom).trash } ?: 0L
     // Only once it is known whether they take any.
-    val figures = state.storage
-    val removable = figures?.removable?.takeIf { it.any && state.allowance?.versionsMakeRoom == false }
+    val removal = state.allowance?.takeIf { !it.versionsMakeRoom }?.let { RemovalShown.of(state.storage, it.own, false) }
     // What the server checks uploads against (StorageAllowance.free), never quota less used.
     val free = state.allowance?.let { formatSpace(it.free) + (if (it.pool != null) " in the family’s storage" else "") } ?: "little room"
     val what = when (waiting.size) { 0 -> "This upload doesn’t fit"; 1 -> "“${waiting[0].name}” doesn’t fit"; else -> "These ${waiting.size} files don’t fit" }
-    // Space freed: what didn't fit goes again.
-    val retry = { waiting.forEach { it.retry?.invoke() }; dismiss() }
     Sheet(onDismissRequest = dismiss) {
         Column(Modifier.fillMaxWidth().padding(bottom = AlpineSpace.S4)) {
             Text("Not enough room", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
@@ -985,18 +983,14 @@ private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: 
             }
             Text(lapsed + (if (makeRoom) "$needs, and ${formatSpace(state.allowance!!.free)} is free. Trash counts too." else "$what, and $free is free. Trash and earlier versions count too."), style = MaterialTheme.typography.bodyMedium,
                 color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = AlpineSpace.S3))
-            if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null && loss.known) {
-                busy = "trash"
-                scope.launch { model.makeRoom(); busy = null; retry() }
-            }
+            if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null && loss.known) { model.makeRoom() }
             if (trash > 0) com.hushos.app.ui.sharing.LossLine(loss, "links to what’s in the Trash", Modifier.padding(horizontal = 24.dp))
-            if (figures != null && removable != null) RoomOption(Icons.Outlined.History, "Remove earlier versions",
-                if (busy == "versions") "Removing…" else if (removable.bytes > 0) "Frees ${if (removable.all) "" else "at least "}${formatSpace(removable.bytes)}" else null, enabled = busy == null) {
-                busy = "versions"
+            if (removal != null) RoomOption(Icons.Outlined.History, "Remove earlier versions",
+                if (busy == "versions") "Removing…" else if (removal.removable.bytes > 0) "Frees ${if (removal.removable.all) "" else "at least "}${formatSpace(removal.removable.bytes)}" else null, enabled = busy == null) {
                 // Some left: the sheet stays, with what is said of it.
-                scope.launch { val gone = model.discardEarlierVersions(figures); busy = null; if (gone) retry() }
+                model.removeEarlierVersions(removal, forRoom = true)
             }
-            if (trash == 0L && removable == null && figures != null && state.allowance != null) Text("Move files you don’t need to the Trash, empty it, then try again.",
+            if (trash == 0L && removal == null && state.storage != null && state.allowance != null) Text("Move files you don’t need to the Trash, empty it, then try again.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp, vertical = AlpineSpace.S2))
             TextButton(onClick = dismiss, modifier = Modifier.align(Alignment.End).padding(end = 16.dp)) { Text("Not now") }
         }

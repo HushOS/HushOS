@@ -38,6 +38,19 @@ data class FileVersions(
     val changes: Int? = null,
 )
 
+/*
+ * A file's changes as somebody was shown them: a delete of its earlier versions is held to this number, and takes no other. Made of
+ * the list a question was asked by, once; null from a server that doesn't say, and then nothing can be deleted by it.
+ */
+class ChangesShown private constructor(val number: Int) {
+    /* With the save the same answer asked for, which is one change more. */
+    fun andSaved() = ChangesShown(number + 1)
+
+    companion object {
+        fun of(versions: FileVersions?): ChangesShown? = versions?.changes?.let(::ChangesShown)
+    }
+}
+
 /* What the web says of a restore that can't be (packages/drive). */
 internal object VersionWords {
     const val CHANGED = "This file changed. Try again."

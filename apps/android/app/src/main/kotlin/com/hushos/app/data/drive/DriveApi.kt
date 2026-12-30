@@ -739,8 +739,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
             throw if (refused.status == 501) HeldDeleteUnsupported() else refused
         }
         return reading {
-            val changes = page.versionChanges()
-            if (!page.getBoolean("whole") || changes == null) return@reading null
+            if (!page.getBoolean("whole")) return@reading null
+            // Tells of every version, and doesn't count their changes: it is from before that delete.
+            val changes = page.versionChanges() ?: throw HeldDeleteUnsupported()
             val listed = page.getJSONArray("versions").objects()
             val earlier = page.optJSONObject("earlier")
             HistoryTop(earlier?.nullableString("currentVersionId") ?: listed.firstOrNull { it.getBoolean("current") }?.getString("id"), changes,
@@ -928,11 +929,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     /*
      * Every earlier version of a file deleted for good, or none: only while `currentId` is the file's version and its changes are
-     * as `versionChanges` counts them, asked in the delete's own transaction (409 `stale` otherwise). `versions`: how many somebody
+     * as they were shown (`changes`), asked in the delete's own transaction (409 `stale` otherwise). `versions`: how many somebody
      * was asked about, held to as well. On a route of its own: a server from before has none, and deletes nothing (HeldDeleteUnsupported).
      */
-    fun discardHistory(nodeId: String, workspaceId: String, currentId: String, versionChanges: Int, versions: Int?, onSend: () -> Unit) {
-        val body = JSONObject().put("workspaceId", workspaceId).put("versionChanges", versionChanges)
+    fun discardHistory(nodeId: String, workspaceId: String, currentId: String, changes: com.hushos.app.data.vault.ChangesShown, versions: Int?, onSend: () -> Unit) {
+        val body = JSONObject().put("workspaceId", workspaceId).put("versionChanges", changes.number)
         if (versions != null) body.put("versions", versions)
         write(workspaceId, "/nodes/$nodeId/history/beneath/$currentId", body, "DELETE", onSend = onSend)
     }
@@ -1308,9 +1309,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun emptyTrash(workspaceId: String, onSend: () -> Unit): EmptyTrashResult =
         write(workspaceId, "/workspaces/$workspaceId/trash/empty", JSONObject(), onSend = onSend).let { EmptyTrashResult(it.getInt("purged"), it.getInt("remaining")) }
 
-    /* Every file's earlier versions deleted now, a batch at a time, as the trash is emptied. `upTo`: only those replaced by then. */
-    fun discardSuperseded(workspaceId: String, upTo: String?, onSend: () -> Unit): EmptyTrashResult =
-        write(workspaceId, "/workspaces/$workspaceId/versions/discard-superseded", JSONObject().apply { if (upTo != null) put("upTo", upTo) }, onSend = onSend)
+    /* Every file's earlier versions deleted now, a batch at a time, as the trash is emptied: only those that were `shown`. */
+    fun discardSuperseded(workspaceId: String, shown: RemovalShown, onSend: () -> Unit): EmptyTrashResult =
+        write(workspaceId, "/workspaces/$workspaceId/versions/discard-superseded", JSONObject().apply { if (shown.upTo != null) put("upTo", shown.upTo) }, onSend = onSend)
             .let { EmptyTrashResult(it.getInt("purged"), it.getInt("remaining"), if (it.isNull("removable")) null else it.getInt("removable")) }
 
     fun restoreVersion(versionId: String, workspaceId: String): NodeView =

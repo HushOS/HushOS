@@ -36,9 +36,9 @@ class VersionCasesTest {
             assertEquals(name, case.getLong("used") to case.getLong("own"), account.used to account.own)
             val parts = drive.parts(account.own, account.versionsMakeRoom)
             assertEquals(name, StorageParts(case.getLong("files"), case.getLong("versions"), case.getLong("trash")), parts)
-            assertEquals(name, case.getBoolean("any"), drive.removable.any)
-            assertEquals(name, case.text("upTo"), (drive.removableUpTo as? StorageBreakdown.UpTo.Time)?.at)
-            case.text("says")?.let { says -> assertEquals(name, says.replace("{size}", formatSpace(case.optLong("size"))), EarlierVersions.asks(drive.removable, parts.versions)) }
+            assertEquals(name, case.getBoolean("any"), RemovalShown.of(drive, account.own, account.versionsMakeRoom) != null)
+            assertEquals(name, case.text("upTo"), RemovalShown.of(drive, account.own, account.versionsMakeRoom)?.upTo)
+            case.text("says")?.let { says -> assertEquals(name, says.replace("{size}", formatSpace(case.optLong("size"))), RemovalShown.of(drive, account.own, account.versionsMakeRoom)?.says) }
         }
     }
 }

@@ -32,6 +32,8 @@ class PastShelf {
     @Volatile var afterPage: (Int) -> Unit = {}
     /* The first page asked for with each list once comes without them, as if they were signed again meanwhile. */
     @Volatile var withheld = false
+    /* Whether a file's changes are counted; a server from before that delete of all of them doesn't. */
+    @Volatile var counts = true
     /* The rings taken, in order. */
     val rings = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
 

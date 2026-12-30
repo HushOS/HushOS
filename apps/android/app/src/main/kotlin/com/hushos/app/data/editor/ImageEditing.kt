@@ -1,5 +1,6 @@
 package com.hushos.app.data.editor
 
+import com.hushos.app.data.vault.ChangesShown
 import com.hushos.app.data.transfers.SaveSources
 import com.hushos.app.data.transfers.VersionSaved
 import com.hushos.app.data.vault.EditSessionSave
@@ -509,7 +510,7 @@ object ImageSave {
      * none (`FileHistory.purgeAfterSave`). `asked`: the file's changes as they were for the question. A stale save deletes nothing.
      */
     fun replaceAndPurge(bytes: ByteArray, thumbnail: ByteArray?, mime: String, file: Opened, folder: Opened, startedFrom: String?,
-                        start: TextSave.Start, history: FileHistory, asked: Int?, stillOn: () -> Boolean = { true },
+                        start: TextSave.Start, history: FileHistory, asked: ChangesShown?, stillOn: () -> Boolean = { true },
                         pause: (Int) -> Unit = { Thread.sleep(250L * it) }, session: EditSessionSave? = null, confirmed: () -> Boolean = { true }): ImageSaved {
         val saved = version(bytes, thumbnail, mime, file, folder, startedFrom, start, stillOn, pause, session, confirmed)
         if (saved !is TextSaved.Saved) return ImageSaved(saved)
