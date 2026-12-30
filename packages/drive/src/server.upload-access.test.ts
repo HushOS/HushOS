@@ -356,6 +356,12 @@ describe('the expiry job', () => {
         expect(await storage()).toEqual({ used: MiB, reserved: 0n });
     });
 
+    test('never put together at the store: gone, as its app can only start over once it is', async () => {
+        await stranded();
+        expect(await run(async () => null)).toMatchObject({ examined: 1, aborted: 1 });
+        expect(await storage()).toEqual(NOTHING);
+    });
+
     test('leaves an upload for the next run when the store gives no answer, and goes on with the others', async () => {
         const left = await stranded();
         const { objectKey } = (await driveRepository.getUpload(owner.workspaceId, left.uploadId))!;
