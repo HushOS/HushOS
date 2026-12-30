@@ -11,7 +11,7 @@ import { FOLDER_GONE } from '@/lib/drive/space-registry';
  */
 
 /* Without a dialog: a notice for as long as it waits. Only Cancel takes it away. */
-export function roomNotice(cancelled = new AbortController()): RoomWait {
+function roomNotice(cancelled: AbortController): RoomWait {
     // A lock closes every notice (session-notices.ts), and this one stays closed.
     const here = sessionNow();
     let shown: string | null = null;
