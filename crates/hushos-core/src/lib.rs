@@ -47,6 +47,7 @@ pub use drive::batch::*;
 pub use drive::chunk_opening::*;
 pub use drive::chunk_sealing::*;
 pub use drive::colour::*;
+pub use drive::content_reading::*;
 pub use drive::content_root::*;
 pub use drive::content_v4::*;
 pub use drive::device_copies::*;

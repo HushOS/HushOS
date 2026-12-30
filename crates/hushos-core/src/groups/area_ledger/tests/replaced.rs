@@ -214,6 +214,8 @@ fn the_stored_file_says_which_of_two_records_is_its_own() {
             nonce: vec![5; 16],
             plaintext_size: 100,
             thumbnail_bytes: 0,
+            thumbnail_hash: None,
+            hashes: None,
         };
         chunk_encrypt(content, 0, vec![3; 100]).unwrap()
     };

@@ -14,7 +14,7 @@
 use crate::drive::drive::{context_id, CHUNK_BYTES, CONTENT_NONCE_BYTES, THUMBNAIL_MAX_BYTES};
 use crate::primitives::bytes::{encode, expect_len, TAG_BYTES};
 use crate::primitives::envelope::context;
-use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::primitives::error::{changed, input, CoreResult};
 use crate::primitives::signatures::{digest, MAX_SAFE_INTEGER};
 use serde_json::json;
 use sha2_chunks::{Digest as _, Sha256};
@@ -76,22 +76,38 @@ fn root(object: &StoredObject, hashes: &[u8]) -> CoreResult<String> {
 }
 
 /// The list as a reader may use it: held to the root the version's signature covers, once, before any chunk is opened
-/// by it. Only [`CheckedHashes::new`] makes one.
+/// by it. The apps get one inside a [`crate::Content`] and hand it back there ([`crate::content_checked`]).
 #[derive(Debug)]
-pub struct CheckedHashes(Vec<u8>);
+#[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
+pub struct CheckedHashes {
+    object: StoredObject,
+    list: Vec<u8>,
+}
 
 impl CheckedHashes {
     pub fn new(object: StoredObject, hashes: Vec<u8>, content_root: String) -> CoreResult<CheckedHashes> {
         if root(&object, &hashes).is_ok_and(|found| found == content_root) {
-            return Ok(CheckedHashes(hashes));
+            return Ok(CheckedHashes { object, list: hashes });
         }
-        Err(CoreError::Sealed("This file could not be opened. It may be damaged.".into()))
+        Err(changed())
+    }
+
+    /// Whether it is the list of `object`, in `chunks` chunks.
+    pub(crate) fn is_of(&self, object: &StoredObject, chunks: u64) -> bool {
+        self.object.object_id.eq_ignore_ascii_case(&object.object_id)
+            && self.object.content_nonce == object.content_nonce
+            && self.object.object_bytes == object.object_bytes
+            && (self.list.len() / CHUNK_HASH_BYTES) as u64 == chunks
+    }
+
+    /// The hash of chunk `index` as its writer stored it.
+    pub(crate) fn at(&self, index: u64) -> Option<&[u8; CHUNK_HASH_BYTES]> {
+        self.list.as_chunks().0.get(usize::try_from(index).ok()?)
     }
 
     /// Whether `part` is chunk `index` as its writer stored it.
     pub(crate) fn holds(&self, index: u64, part: &[u8]) -> bool {
-        let at = usize::try_from(index).ok().and_then(|index| self.0.chunks(CHUNK_HASH_BYTES).nth(index));
-        at == Some(&hash(part)[..])
+        self.at(index) == Some(&hash(part))
     }
 }
 

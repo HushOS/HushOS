@@ -242,6 +242,8 @@ fn a_chunk_opens_only_as_the_one_its_writer_stored() {
             nonce: b(object, "contentNonce"),
             plaintext_size: plaintext.len() as u64,
             thumbnail_bytes: 0,
+            thumbnail_hash: None,
+            hashes: None,
         };
         let opened = CheckedHashes::new(stored, b(at, "hashes"), s(chunk, "root"))
             .and_then(|list| signed_chunk_decrypt(content, &list, 0, b(at, "part")));

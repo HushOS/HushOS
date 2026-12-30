@@ -962,6 +962,8 @@ mod tests {
             nonce: vec![9u8; 16],
             plaintext_size: size,
             thumbnail_bytes,
+            thumbnail_hash: None,
+            hashes: None,
         }
     }
 

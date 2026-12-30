@@ -37,7 +37,8 @@ fn sent(
         object_id: object_id.clone(),
     };
     let key = random_bytes(32).unwrap();
-    let content = ContentKey { key: key.clone().into(), plaintext_size: size, thumbnail_bytes };
+    let content =
+        ContentKey { key: key.clone().into(), plaintext_size: size, thumbnail_bytes, thumbnail_hash: None };
     let link = AddFilesContext { workspace_id: WORKSPACE.into(), link_id: LINK.into() };
     let [node, version] = sent_file_ids(seed, &link, &object_id).unwrap();
     let id = |made: &NewId| json!({ "id": made.id, "seed": made.seed });

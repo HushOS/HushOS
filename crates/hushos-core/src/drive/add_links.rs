@@ -721,7 +721,12 @@ mod tests {
             drop_id: USER.into(),
             object_id: FOLDER.into(),
         };
-        let content = ContentKey { key: random(32).into(), plaintext_size: size, thumbnail_bytes: 0 };
+        let content = ContentKey {
+            key: random(32).into(),
+            plaintext_size: size,
+            thumbnail_bytes: 0,
+            thumbnail_hash: None,
+        };
         let details = DropDetails { name: Some(name.into()), mime: None, modified: None, from: None };
         let sealed = drop_seal(at.clone(), public_keys.to_vec(), content, details).unwrap();
         let layout = content_layout(CONTENT_SUITE, size, 0).unwrap();

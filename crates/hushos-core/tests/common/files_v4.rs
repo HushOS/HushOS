@@ -103,6 +103,8 @@ pub fn content(input: &Value, plaintext_size: u64, thumbnail_bytes: u32) -> Cont
         nonce: b(input, "contentNonce"),
         plaintext_size,
         thumbnail_bytes,
+        thumbnail_hash: None,
+        hashes: None,
     }
 }
 

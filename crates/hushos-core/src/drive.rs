@@ -14,6 +14,7 @@ pub(crate) mod batch;
 pub(crate) mod chunk_opening;
 pub(crate) mod chunk_sealing;
 pub(crate) mod colour;
+pub(crate) mod content_reading;
 pub(crate) mod content_root;
 pub(crate) mod content_v4;
 pub(crate) mod device_copies;

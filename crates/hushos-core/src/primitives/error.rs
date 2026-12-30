@@ -24,6 +24,14 @@ pub enum CoreError {
 
 pub type CoreResult<T> = Result<T, CoreError>;
 
+pub(crate) fn changed() -> CoreError {
+    CoreError::Changed("This file is damaged or was changed.".into())
+}
+
+pub(crate) fn unknown_suite() -> CoreError {
+    CoreError::UnknownSuite("Update HushOS to open this file.".into())
+}
+
 pub(crate) fn input(message: impl Into<String>) -> CoreError {
     CoreError::Input(message.into())
 }

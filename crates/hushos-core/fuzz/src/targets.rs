@@ -2206,6 +2206,8 @@ pub fn chunk(data: &[u8]) -> Value {
         nonce: vec![9; 16],
         plaintext_size: size as u64,
         thumbnail_bytes: 0,
+        thumbnail_hash: None,
+        hashes: None,
     };
     let plain: Vec<u8> = (0..size).map(|at| (at * 31) as u8).collect();
     let sealer = ChunkSealer::new(content.clone(), 0).expect("the layout is a file's");

@@ -11,9 +11,15 @@
 //! every chunk is bound to the size as well as the key, and the last is the
 //! shortest.
 //!
+//! In content suite 4 the thumbnail is held to the hash in the record that is
+//! asked about, and the last chunk to its tag alone: the file's list hangs on a
+//! root that only one of the two records may have signed. So the answer says
+//! which record the file goes by, never that the file is whole or whose it is.
+//!
 //! The app reads the store, so the proof goes a step at a time: a range to
 //! fetch, then what came of it.
 
+use crate::drive::content_v4::{unlisted_chunk_open, SIGNED_CONTENT_SUITE};
 use crate::drive::drive::{
     chunk_decrypt, chunk_range, content_layout, thumbnail_decrypt, thumbnail_range, ByteRange, Content,
     ContentKey,
@@ -71,6 +77,8 @@ impl FileProof {
             nonce: file.nonce.clone(),
             plaintext_size: record.plaintext_size,
             thumbnail_bytes: record.thumbnail_bytes,
+            thumbnail_hash: record.thumbnail_hash,
+            hashes: None,
         };
         FileProof { present: present.map(of), kept: of(kept), tried: vec![] }
     }
@@ -108,9 +116,31 @@ impl FileProof {
         self.record(kept).is_some_and(|record| record.thumbnail_bytes > 0)
     }
 
+    /*
+     * In suite 4 a chunk is sealed with the file's size but not with its thumbnail's: unless the padding differs, it
+     * opens with either of two records that agree but for that, and says of neither that it is the file's.
+     */
+    fn thumbnails_differ(&self) -> bool {
+        let of = |record: &Content| (record.thumbnail_bytes, record.thumbnail_hash.clone());
+        self.present.as_ref().is_some_and(|present| {
+            present.suite == SIGNED_CONTENT_SUITE
+                && present.plaintext_size == self.kept.plaintext_size
+                && of(present) != of(&self.kept)
+        })
+    }
+
     fn settle(&self) -> Result<ReplacedFile, Try> {
         let same_key = self.present.as_ref().is_some_and(|present| *present.key == *self.kept.key);
-        if same_key {
+        if same_key && self.thumbnails_differ() {
+            for (kept, file) in [(false, ReplacedFile::Present), (true, ReplacedFile::Kept)] {
+                if self.has_thumbnail(kept) && self.opens(kept, Part::Thumbnail)? {
+                    return Ok(file);
+                }
+            }
+            if self.opens(false, Part::LastChunk)? && self.opens(true, Part::LastChunk)? {
+                return Ok(ReplacedFile::Unreachable);
+            }
+        } else if same_key {
             // They differ in the sizes alone.
             for (kept, file) in [(false, ReplacedFile::Present), (true, ReplacedFile::Kept)] {
                 if self.opens(kept, Part::LastChunk)?
@@ -150,6 +180,9 @@ impl FileProof {
                 Part::LastChunk => {
                     let Content { suite, plaintext_size, thumbnail_bytes, .. } = record;
                     let count = content_layout(suite, plaintext_size, thumbnail_bytes).ok()?.chunk_count;
+                    if suite == SIGNED_CONTENT_SUITE {
+                        return unlisted_chunk_open(&record, count - 1, &bytes).ok();
+                    }
                     chunk_decrypt(record, count - 1, bytes).ok()
                 }
             });
@@ -179,7 +212,8 @@ mod tests {
             suite,
             nonce: random(16),
         };
-        let record = ContentKey { key: random(32).into(), plaintext_size, thumbnail_bytes };
+        let record =
+            ContentKey { key: random(32).into(), plaintext_size, thumbnail_bytes, thumbnail_hash: None };
         let content = FileProof::new(&file, None, record.clone()).kept.clone();
         let mut bytes = vec![];
         for index in 0..content_layout(suite, plaintext_size, thumbnail_bytes).unwrap().chunk_count {
@@ -246,6 +280,46 @@ mod tests {
             assert_eq!(stored.is(Some(&wrong), own), ReplacedFile::Kept);
             assert_eq!(stored.is(Some(own), &wrong), ReplacedFile::Present);
         }
+    }
+
+    #[test]
+    fn in_suite_4_a_record_is_told_by_its_key_its_size_and_its_thumbnails_hash() {
+        let signed = crate::drive::content_reading::tests::signed(300_000, 500);
+        let content = signed.content;
+        let file = StoredFile {
+            workspace_id: content.workspace_id,
+            object_id: content.object_id,
+            suite: 4,
+            nonce: content.nonce,
+        };
+        let own = ContentKey {
+            key: content.key,
+            plaintext_size: 300_000,
+            thumbnail_bytes: 500,
+            thumbnail_hash: content.thumbnail_hash,
+        };
+        let mut stored = Stored { file, record: own.clone(), bytes: signed.parts.concat() };
+        let unhashed = ContentKey { thumbnail_bytes: 0, thumbnail_hash: None, ..own.clone() };
+        let hashed = ContentKey { thumbnail_hash: Some(vec![0; 32]), ..own.clone() };
+        for wrong in [
+            other(&own),
+            ContentKey { plaintext_size: 300_001, ..own.clone() },
+            unhashed.clone(),
+            hashed.clone(),
+        ] {
+            assert_eq!(stored.is(Some(&wrong), &own), ReplacedFile::Kept);
+            assert_eq!(stored.is(Some(&own), &wrong), ReplacedFile::Present);
+        }
+        assert_eq!(stored.is(None, &other(&own)), ReplacedFile::Neither);
+
+        // The thumbnail can't be read: the chunk opens with both, so it isn't said whose the file is.
+        *stored.bytes.last_mut().unwrap() ^= 1;
+        assert_eq!(stored.is(Some(&hashed), &own), ReplacedFile::Unreachable);
+        assert_eq!(stored.is(Some(&own), &hashed), ReplacedFile::Unreachable);
+        // One whose padding would be another's is told by the chunk.
+        assert_eq!(stored.is(Some(&unhashed), &own), ReplacedFile::Kept);
+        assert_eq!(stored.is(Some(&own), &unhashed), ReplacedFile::Present);
+        assert_eq!(stored.is(Some(&own), &own), ReplacedFile::Present);
     }
 
     #[test]

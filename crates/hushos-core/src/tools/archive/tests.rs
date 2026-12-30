@@ -785,6 +785,8 @@ fn sealed(name: &str) -> (Arc<Sealed>, Content) {
         nonce: vec![9u8; 16],
         plaintext_size: plain.len() as u64,
         thumbnail_bytes: 0,
+        thumbnail_hash: None,
+        hashes: None,
     };
     let layout = crate::content_layout(3, plain.len() as u64, 0).unwrap();
     let mut object = Vec::new();

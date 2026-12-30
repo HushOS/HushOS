@@ -4,6 +4,12 @@
 //! suite 3 pads every object to a Padmé bucket, and only this module knows
 //! where the file ends inside one.
 
+use crate::drive::content_reading::list_of;
+use crate::drive::content_root::CheckedHashes;
+use crate::drive::content_v4::{
+    signed_chunk_decrypt, signed_thumbnail_decrypt, signed_version_open, signed_version_seal,
+    SignedVersionRecord, SIGNED_CONTENT_SUITE,
+};
 use crate::drive::photo::PHOTO_ATTRIBUTE;
 use crate::primitives::bytes::{
     decode, encode, expect_len, random, Redacted, SecretBytes, KEY_BYTES, NONCE_BYTES, TAG_BYTES,
@@ -11,7 +17,7 @@ use crate::primitives::bytes::{
 use crate::primitives::envelope::{
     context, open, open_key, open_with_nonce, opening_key, rekey, seal, seal_with_nonce,
 };
-use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::primitives::error::{input, unknown_suite, CoreError, CoreResult};
 use crate::primitives::sizes;
 use blake2::digest::consts::U32;
 use blake2::digest::{Mac, Update, VariableOutput};
@@ -22,6 +28,7 @@ use serde_json::json;
 use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 pub(crate) const KEY_ENVELOPE_BYTES: usize = sizes::KEY_ENVELOPE;
@@ -906,12 +913,16 @@ pub(crate) fn version_context(ctx: &VersionContext, suite: u32) -> CoreResult<Ve
 }
 
 /// What opens a version's object: its key, its true size and its thumbnail trailer.
+/// `thumbnail_hash` is suite 4's, and goes on to [`Content`] with the rest.
 #[derive(Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ContentKey {
     pub key: SecretBytes,
     pub plaintext_size: u64,
     pub thumbnail_bytes: u32,
+    /// The hash of the thumbnail as it is stored; none in suites 1 to 3, and for a file without one.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub thumbnail_hash: Option<Vec<u8>>,
 }
 
 impl fmt::Debug for ContentKey {
@@ -926,7 +937,9 @@ impl fmt::Debug for ContentKey {
 
 /// Node key -> content key. Suite 1 (legacy, read-only) keeps the size on the
 /// server row and must be given it; suites 2 and 3 seal the size and the
-/// thumbnail length, each under its own suite number.
+/// thumbnail length, each under its own suite number. Suite 4 seals the hash of
+/// the stored thumbnail besides, and its chunks open only with the list of their
+/// hashes ([`crate::content_checked`]).
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn version_open(
     ctx: VersionContext,
@@ -943,14 +956,23 @@ pub fn version_open(
             expect_len("envelope", &envelope, KEY_ENVELOPE_BYTES)?;
             let key = open_key(&node_key, &envelope, &aad, "content key")?;
             let plaintext_size = row_size.ok_or_else(|| input("This file has no size on record."))?;
-            Ok(ContentKey { key: key.into(), plaintext_size, thumbnail_bytes: 0 })
+            Ok(ContentKey { key: key.into(), plaintext_size, thumbnail_bytes: 0, thumbnail_hash: None })
         }
         UNPADDED_CONTENT_SUITE | CONTENT_SUITE => {
             expect_len("envelope", &envelope, VERSION_ENVELOPE_BYTES)?;
             let record = Zeroizing::new(open(&node_key, &envelope, &aad)?);
             read_version_record(&record)
         }
-        other => Err(input(format!("Unsupported content suite {other}."))),
+        SIGNED_CONTENT_SUITE => {
+            let opened = signed_version_open(ctx, node_key.to_vec(), envelope)?;
+            Ok(ContentKey {
+                key: opened.key,
+                plaintext_size: opened.plaintext_size,
+                thumbnail_bytes: opened.thumbnail_bytes,
+                thumbnail_hash: opened.thumbnail_hash,
+            })
+        }
+        _ => Err(unknown_suite()),
     }
 }
 
@@ -964,7 +986,8 @@ pub struct SealedVersion {
     pub layout: ContentLayout,
 }
 
-/// The content suite this core writes, for `contentSuite` on an upload; suites 1 and 2 are read only.
+/// The content suite this core writes, for `contentSuite` on an upload; suites 1, 2 and 4 are read only.
+/// **Never the suite of a file that is stored already**: that one is on its row.
 ///
 /// ```
 /// assert_eq!(hushos_core::content_suite(), 3);
@@ -1043,7 +1066,12 @@ pub(crate) fn read_version_record(record: &[u8]) -> CoreResult<ContentKey> {
     if plaintext_size > MAX_SAFE_INTEGER || thumbnail_bytes > THUMBNAIL_MAX_BYTES {
         return Err(invalid());
     }
-    Ok(ContentKey { key: record[..KEY_BYTES].to_vec().into(), plaintext_size, thumbnail_bytes })
+    Ok(ContentKey {
+        key: record[..KEY_BYTES].to_vec().into(),
+        plaintext_size,
+        thumbnail_bytes,
+        thumbnail_hash: None,
+    })
 }
 
 /// The opened content of one version sealed again under another node key, in
@@ -1079,7 +1107,12 @@ pub fn version_reseal(
             }
             seal_record(&ctx, suite, &node_key, &content.key, content.plaintext_size, content.thumbnail_bytes)
         }
-        other => Err(input(format!("Unsupported content suite {other}."))),
+        SIGNED_CONTENT_SUITE => {
+            let ContentKey { key, plaintext_size, thumbnail_bytes, thumbnail_hash } = content;
+            let record = SignedVersionRecord { key, plaintext_size, thumbnail_bytes, thumbnail_hash };
+            signed_version_seal(ctx, node_key, record)
+        }
+        _ => Err(unknown_suite()),
     }
 }
 
@@ -1102,8 +1135,8 @@ pub struct ContentLayout {
 
 fn check_suite(suite: u32) -> CoreResult<u32> {
     match suite {
-        LEGACY_CONTENT_SUITE | UNPADDED_CONTENT_SUITE | CONTENT_SUITE => Ok(suite),
-        other => Err(input(format!("Unsupported content suite {other}."))),
+        LEGACY_CONTENT_SUITE | UNPADDED_CONTENT_SUITE | CONTENT_SUITE | SIGNED_CONTENT_SUITE => Ok(suite),
+        _ => Err(unknown_suite()),
     }
 }
 
@@ -1149,11 +1182,12 @@ pub fn padded_length(length: u64) -> CoreResult<u64> {
 }
 
 fn content_length(suite: u32, plaintext_size: u64, thumbnail_bytes: u32) -> CoreResult<u64> {
+    check_suite(suite)?;
     if plaintext_size > MAX_SAFE_INTEGER {
         return Err(input("This file is too large."));
     }
     let trailer = trailer_len(thumbnail_bytes)?;
-    if check_suite(suite)? < CONTENT_SUITE {
+    if suite < CONTENT_SUITE {
         return Ok(plaintext_size);
     }
     Ok(padded_length(plaintext_size + trailer)? - trailer)
@@ -1161,7 +1195,7 @@ fn content_length(suite: u32, plaintext_size: u64, thumbnail_bytes: u32) -> Core
 
 /// The layout of an object in the given content suite: how many 8 MiB chunks,
 /// how much they cover and how long the whole ciphertext is once every chunk
-/// has its tag. Under suite 3 the chunks run on past the file in zeros so that
+/// has its tag. From suite 3 on the chunks run on past the file in zeros so that
 /// the chunks and the trailer together come to a Padmé bucket; under suites 1
 /// and 2 they cover the file alone.
 ///
@@ -1176,7 +1210,8 @@ fn content_length(suite: u32, plaintext_size: u64, thumbnail_bytes: u32) -> Core
 /// let a = content_layout(3, 8500, 0)?;
 /// let b = content_layout(3, 8000, 300)?;
 /// assert_eq!(a.ciphertext_size, b.ciphertext_size);
-/// assert!(content_layout(4, 1, 0).is_err());
+/// assert_eq!(content_layout(4, 8500, 300)?, content_layout(3, 8500, 300)?);
+/// assert!(matches!(content_layout(5, 1, 0), Err(hushos_core::CoreError::UnknownSuite(_))));
 /// # Ok::<(), hushos_core::CoreError>(())
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -1393,6 +1428,13 @@ pub struct Content {
     pub nonce: Vec<u8>,
     pub plaintext_size: u64,
     pub thumbnail_bytes: u32,
+    /// Suite 4: [`ContentKey::thumbnail_hash`]. Without it the thumbnail isn't opened.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub thumbnail_hash: Option<Vec<u8>>,
+    /// Suite 4: the list each chunk is held to before it is opened, as [`crate::content_checked`] or
+    /// [`crate::HashReader`] puts it here. Without it no chunk is.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub hashes: Option<Arc<CheckedHashes>>,
 }
 
 impl fmt::Debug for Content {
@@ -1405,6 +1447,7 @@ impl fmt::Debug for Content {
             .field("nonce", &self.nonce)
             .field("plaintext_size", &self.plaintext_size)
             .field("thumbnail_bytes", &self.thumbnail_bytes)
+            .field("checked", &self.hashes.is_some())
             .finish()
     }
 }
@@ -1434,6 +1477,14 @@ pub(crate) fn layout_of(content: &Content) -> CoreResult<ContentLayout> {
     content_layout(content.suite, content.plaintext_size, content.thumbnail_bytes)
 }
 
+/* The layout of a file to seal. What suite 4 seals is hashed and signed as well, which nothing here does yet. */
+pub(crate) fn sealing_layout(content: &Content) -> CoreResult<ContentLayout> {
+    if content.suite == SIGNED_CONTENT_SUITE {
+        return Err(input("This app doesn't write content suite 4."));
+    }
+    layout_of(content)
+}
+
 /// One chunk sealed. `plaintext` is the file's bytes for the index, exactly
 /// [`chunk_length`] of them; under suite 3 the core appends the zeros the
 /// layout calls for, so an app never builds padding itself. The nonce is the
@@ -1445,6 +1496,8 @@ pub(crate) fn layout_of(content: &Content) -> CoreResult<ContentLayout> {
 /// let content = Content {
 ///     workspace_id: "11111111-1111-4111-8111-111111111111".into(), object_id: "66666666-6666-4666-8666-666666666666".into(), suite: 3,
 ///     key: random_bytes(32)?.into(), nonce: random_bytes(16)?, plaintext_size: 5, thumbnail_bytes: 0,
+///     thumbnail_hash: None,
+///     hashes: None,
 /// };
 /// let sealed = chunk_encrypt(content.clone(), 0, b"hello".to_vec())?;
 /// assert_eq!(sealed.len(), 256 + 16, "padded to the smallest bucket");
@@ -1454,7 +1507,7 @@ pub(crate) fn layout_of(content: &Content) -> CoreResult<ContentLayout> {
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn chunk_encrypt(content: Content, index: u64, plaintext: Vec<u8>) -> CoreResult<Vec<u8>> {
-    let layout = layout_of(&content)?;
+    let layout = sealing_layout(&content)?;
     if index >= layout.chunk_count {
         return Err(input("chunk index is past the end"));
     }
@@ -1470,8 +1523,16 @@ pub fn chunk_encrypt(content: Content, index: u64, plaintext: Vec<u8>) -> CoreRe
 /// One chunk opened: the file's bytes in it, padding dropped (none, for a
 /// chunk wholly past the file's end). `ciphertext` is the bytes of
 /// [`chunk_range`]; the last chunk's may carry the trailer behind it.
+///
+/// In suite 4 the chunk is first held to its hash in [`Content::hashes`], however often it was fetched before:
+/// [`CoreError::Changed`] where it isn't the one its writer stored. A content without the list opens nothing, with
+/// [`CoreError::UnknownSuite`]: whoever asks so doesn't know that there is something to check.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn chunk_decrypt(content: Content, index: u64, ciphertext: Vec<u8>) -> CoreResult<Vec<u8>> {
+    if content.suite == SIGNED_CONTENT_SUITE {
+        let hashes = list_of(&content)?;
+        return signed_chunk_decrypt(content, &hashes, index, ciphertext);
+    }
     let layout = layout_of(&content)?;
     if index >= layout.chunk_count {
         return Err(input("chunk index is past the end"));
@@ -1521,17 +1582,23 @@ pub fn thumbnail_encrypt(content: Content, thumbnail: Vec<u8>) -> CoreResult<Vec
     {
         return Err(input("the thumbnail does not have the length the version was sealed with"));
     }
+    let layout = sealing_layout(&content)?;
     let key = thumbnail_key(&content)?;
-    let nonce = chunk_nonce(&content, layout_of(&content)?.chunk_count)?;
+    let nonce = chunk_nonce(&content, layout.chunk_count)?;
     seal_with_nonce(key.as_slice(), &nonce, &thumbnail, &thumbnail_context(&content))
 }
 
 /// The thumbnail opened; `fetched` is the bytes of `thumbnail_range`, whose
-/// last `thumbnail_bytes` and a tag are the trailer.
+/// last `thumbnail_bytes` and a tag are the trailer. In suite 4 it is held to
+/// [`Content::thumbnail_hash`] first, and needs no list.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn thumbnail_decrypt(content: Content, fetched: Vec<u8>) -> CoreResult<Vec<u8>> {
     if content.thumbnail_bytes == 0 {
         return Err(input("This version has no thumbnail."));
+    }
+    if content.suite == SIGNED_CONTENT_SUITE {
+        let hash = content.thumbnail_hash.clone().ok_or_else(unknown_suite)?;
+        return signed_thumbnail_decrypt(content, hash, fetched);
     }
     let key = thumbnail_key(&content)?;
     let trailer = trailer_len(content.thumbnail_bytes)? as usize;
@@ -1652,8 +1719,8 @@ pub(crate) fn metadata_put_back(
 }
 
 /// A version envelope sealed again under a new node key, byte for byte, in
-/// the object's own suite (72 bytes for suite 1, 84 for 2 and 3). What a
-/// rotation writes.
+/// the object's own suite (72 bytes for suite 1, 84 for 2 and 3, 120 for 4).
+/// What a rotation writes.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn version_rekey(
     ctx: VersionContext,
@@ -1685,7 +1752,8 @@ pub(crate) fn version_envelope_len(suite: u32) -> CoreResult<usize> {
     match suite {
         LEGACY_CONTENT_SUITE => Ok(KEY_ENVELOPE_BYTES),
         UNPADDED_CONTENT_SUITE | CONTENT_SUITE => Ok(VERSION_ENVELOPE_BYTES),
-        other => Err(input(format!("Unsupported content suite {other}."))),
+        SIGNED_CONTENT_SUITE => Ok(sizes::VERSION_ENVELOPE_4),
+        _ => Err(unknown_suite()),
     }
 }
 
@@ -1863,7 +1931,12 @@ mod tests {
         let printed = format!("{content:?}");
         assert!(!shows(&printed, &content.key), "{printed}");
         assert!(printed.contains("plaintext_size: 100"));
-        let key = ContentKey { key: random(32).into(), plaintext_size: 5, thumbnail_bytes: 0 };
+        let key = ContentKey {
+            key: random(32).into(),
+            plaintext_size: 5,
+            thumbnail_bytes: 0,
+            thumbnail_hash: None,
+        };
         assert!(!shows(&format!("{key:?}"), &key.key));
         let grant = WorkspaceGrant {
             version: 1,
@@ -1894,6 +1967,8 @@ mod tests {
             nonce: random(16),
             plaintext_size,
             thumbnail_bytes,
+            thumbnail_hash: None,
+            hashes: None,
         }
     }
 
@@ -2501,13 +2576,19 @@ mod tests {
     #[test]
     fn a_legacy_version_reseals_as_a_72_byte_key_envelope() {
         let node_key = random(32);
-        let content = ContentKey { key: random(32).into(), plaintext_size: 77, thumbnail_bytes: 0 };
+        let content = ContentKey {
+            key: random(32).into(),
+            plaintext_size: 77,
+            thumbnail_bytes: 0,
+            thumbnail_hash: None,
+        };
         let envelope =
             version_reseal(version_ctx(), LEGACY_CONTENT_SUITE, node_key.clone(), content.clone()).unwrap();
         assert_eq!(envelope.len(), KEY_ENVELOPE_BYTES);
         let opened = version_open(version_ctx(), LEGACY_CONTENT_SUITE, node_key, envelope, Some(77)).unwrap();
         assert_eq!(opened.key, content.key);
-        assert!(matches!(version_reseal(version_ctx(), 4, random(32), content), Err(CoreError::Input(_))));
+        let later = version_reseal(version_ctx(), 5, random(32), content);
+        assert!(matches!(later, Err(CoreError::UnknownSuite(_))));
     }
 
     #[test]
@@ -2807,7 +2888,12 @@ mod tests {
             version_open(version_ctx(), LEGACY_CONTENT_SUITE, node_key.clone(), wrapped.clone(), Some(1)),
             Err(CoreError::Sealed(_))
         ));
-        let content = ContentKey { key: origin_key.clone().into(), plaintext_size: 0, thumbnail_bytes: 0 };
+        let content = ContentKey {
+            key: origin_key.clone().into(),
+            plaintext_size: 0,
+            thumbnail_bytes: 0,
+            thumbnail_hash: None,
+        };
         for other in [
             node_wrap(as_node, node_key.clone(), origin_key.clone()).unwrap(),
             version_reseal(version_ctx(), LEGACY_CONTENT_SUITE, node_key.clone(), content).unwrap(),

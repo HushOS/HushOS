@@ -37,7 +37,7 @@
 //! bytes (8, big-endian), the bytes, then zeros to a 512-byte step. It has no
 //! limit: a list that couldn't be written would lose what was kept last.
 
-use crate::drive::drive::{content_layout, Content};
+use crate::drive::drive::{sealing_layout, Content};
 use crate::primitives::bytes::{
     decode, encode, expect_len, random, Redacted, SecretBytes, KEY_BYTES, NONCE_BYTES, TAG_BYTES,
 };
@@ -299,6 +299,8 @@ pub struct CopyCard {
 }
 
 /// What a card gave.
+// One at a time and handed across the FFI, which takes no Box: its size does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CopyCardOpening {
@@ -363,7 +365,7 @@ fn check_content(content: &Content) -> CoreResult<()> {
     uuid(&content.object_id, "object id")?;
     expect_len("key", &content.key, KEY_BYTES)?;
     expect_len("nonce", &content.nonce, CONTENT_NONCE_BYTES)?;
-    content_layout(content.suite, content.plaintext_size, content.thumbnail_bytes)?;
+    sealing_layout(content)?;
     Ok(())
 }
 
@@ -445,6 +447,8 @@ impl KeptFileKey {
             nonce: nonce.to_vec(),
             plaintext_size: text.size,
             thumbnail_bytes: text.thumbnail_bytes,
+            thumbnail_hash: None,
+            hashes: None,
         };
         check_content(&content).map_err(|_| refused())?;
         Ok(CopyCardOpening::Opened {
@@ -524,6 +528,8 @@ pub fn content_new(workspace_id: String, plaintext_size: u64, thumbnail_bytes: u
         nonce: random(CONTENT_NONCE_BYTES),
         plaintext_size,
         thumbnail_bytes,
+        thumbnail_hash: None,
+        hashes: None,
     };
     check_content(&content)?;
     Ok(content)
@@ -876,7 +882,7 @@ mod tests {
     fn sealed(plain: &[u8], thumbnail: &[u8]) -> (Content, Vec<u8>) {
         let bytes = thumbnail.len() as u32;
         let content = content_new(place().workspace_id, plain.len() as u64, bytes).unwrap();
-        let layout = content_layout(content.suite, content.plaintext_size, bytes).unwrap();
+        let layout = crate::content_layout(content.suite, content.plaintext_size, bytes).unwrap();
         let mut object = Vec::new();
         for index in 0..layout.chunk_count {
             let start = ((index * layout.chunk_bytes) as usize).min(plain.len());

@@ -579,7 +579,12 @@ mod tests {
                 ctx.clone(),
                 1,
                 node_key.to_vec(),
-                ContentKey { key: random(32).into(), plaintext_size: size, thumbnail_bytes: 0 },
+                ContentKey {
+                    key: random(32).into(),
+                    plaintext_size: size,
+                    thumbnail_bytes: 0,
+                    thumbnail_hash: None,
+                },
             )
             .unwrap(),
         };

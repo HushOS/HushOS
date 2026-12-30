@@ -678,7 +678,12 @@ pub fn rekeyed_cases(m: &CaseMaterial) -> Rekeyed {
         version_ctx(vs),
         1,
         m.node_key.clone(),
-        ContentKey { key: version_origin_key.clone().into(), plaintext_size: 0, thumbnail_bytes: 0 },
+        ContentKey {
+            key: version_origin_key.clone().into(),
+            plaintext_size: 0,
+            thumbnail_bytes: 0,
+            thumbnail_hash: None,
+        },
     )
     .unwrap();
     personal(

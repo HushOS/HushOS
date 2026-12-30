@@ -14,13 +14,13 @@
 //! Nothing is asked or sent here.
 
 use crate::drive::drive::{
-    metadata_context, metadata_read, version_context, version_envelope_len, MetadataContext, MetadataRead,
-    VersionContext,
+    metadata_context, metadata_read, version_context, MetadataContext, MetadataRead, VersionContext,
 };
 use crate::drive::kept::{
     judge_page, At, FormerKey, FormerName, Item, KeptFamily, KeptKeys, KeptWorkspaceKey, Node, Page, Step,
     SUITE, UNREADABLE,
 };
+use crate::drive::look::judged_suite;
 use crate::drive::past::{judge_past, open_past, EarlierRow, PastLook, PastPage, PastTrust};
 use crate::drive::ring::{FileAt, HeldKey, PastRepair};
 use crate::primitives::bytes::decode;
@@ -416,7 +416,7 @@ impl<'a> Comparing<'a> {
         let wait = |reason| Ok(Judged::Settled(ReplacedAnswer::Wait { reason }));
         let chain = self.chain_of(node);
         if chain.iter().any(|each| each.envelope_suite != SUITE)
-            || beside.versions.iter().any(|each| version_envelope_len(each.row.content_suite).is_err())
+            || beside.versions.iter().any(|each| !judged_suite(each.row.content_suite))
         {
             return wait(ReplacedWait::Format);
         }

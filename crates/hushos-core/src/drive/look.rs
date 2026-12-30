@@ -14,7 +14,7 @@
 
 use crate::drive::drive::{
     metadata_read, node_open_checked, version_context, version_envelope_len, MetadataContext, MetadataRead,
-    NodeKeyContext, VersionContext,
+    NodeKeyContext, VersionContext, CONTENT_SUITE,
 };
 use crate::drive::kept::{
     judge_page, At, FormerName, Item, KeptAnswer, KeptFamily, KeptKeys, KeptWorkspaceKey, Known, Node, Page,
@@ -28,6 +28,12 @@ use crate::primitives::sizes::KEY_ENVELOPE;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+
+/* Whether what a key change makes of a file in this suite is judged here. Not one in suite 4 while the web can't read
+ * it: there such an item waits, and one key change must get the same answer on every device. */
+pub(crate) fn judged_suite(suite: u32) -> bool {
+    (1..=CONTENT_SUITE).contains(&suite)
+}
 use zeroize::Zeroizing;
 
 /* The most folders a look may name as had (packages/drive/src/protocol.ts). */
@@ -346,7 +352,7 @@ impl<'a> Looking<'a> {
         let node = &item.node;
         let wait = |reason| LookAnswer::Wait { reason };
         if self.newer_above(node)
-            || beside.versions.iter().any(|version| version_envelope_len(version.content_suite).is_err())
+            || beside.versions.iter().any(|version| !judged_suite(version.content_suite))
         {
             return wait(LookWait::Format);
         }
