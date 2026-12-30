@@ -1,0 +1,99 @@
+CONTRIBUTING.md
+  s_01f69efdba56ca::t_60bb1eefa9d29b 875
+Cargo.toml
+  s_01f69efdba56ca::t_c7c61ba5ed31b2 4-10
+crates/hushos-bindgen/Cargo.toml
+  s_01f69efdba56ca::t_6d6ffdc27b21fb 13
+crates/hushos-client/Cargo.toml
+  s_01f69efdba56ca::t_e3a15a504d9198 22
+crates/hushos-client/src/lib.rs
+  s_01f69efdba56ca::t_3b6f5e8c94624a 29-32
+crates/hushos-core/AGENTS.md
+  s_01f69efdba56ca::t_55aa3451ebe5c7 14
+crates/hushos-core/Cargo.toml
+  s_01f69efdba56ca::t_75cc43d347945e 30-31,45-46
+crates/hushos-core/src/drive/backup_large.rs
+  s_01f69efdba56ca::t_b0f73fb8024312 17,189
+crates/hushos-core/src/lib.rs
+  s_01f69efdba56ca::t_4b66da57586d19 365-369
+crates/hushos-core/tests/bytes_over_uniffi.rs
+  s_01f69efdba56ca::t_56bb35a8af5a3d 1-42
+crates/uniffi-core-patched/.cargo_vcs_info.json
+  s_01f69efdba56ca::t_10cc4907f7695d 1-6
+crates/uniffi-core-patched/Cargo.lock
+  s_01f69efdba56ca::t_896731d0fec4d3 1-213
+crates/uniffi-core-patched/Cargo.toml
+  s_01f69efdba56ca::t_3c082590d42ca3 1-64
+crates/uniffi-core-patched/Cargo.toml.orig
+  s_01f69efdba56ca::t_28f667cdd4b636 1-40
+crates/uniffi-core-patched/LICENSE
+  s_01f69efdba56ca::t_01d07f49fe57df 1-373
+crates/uniffi-core-patched/PATCH.md
+  s_01f69efdba56ca::t_afafef4b33173c 1-30
+crates/uniffi-core-patched/README.md
+  s_01f69efdba56ca::t_8d36223b7089bc 1-94
+crates/uniffi-core-patched/release.toml
+  s_01f69efdba56ca::t_34422d89da758f 1-15
+crates/uniffi-core-patched/src/arc_or_owned.rs
+  s_01f69efdba56ca::t_6bb8902a43732f 1-29
+crates/uniffi-core-patched/src/custom_types.rs
+  s_01f69efdba56ca::t_470579baf3f246 1-22
+crates/uniffi-core-patched/src/ffi/callbackinterface.rs
+  s_01f69efdba56ca::t_ea0400c54e0496 1-210
+crates/uniffi-core-patched/src/ffi/ffibuffer.rs
+  s_01f69efdba56ca::t_a9f849c450d7c5 1-305
+crates/uniffi-core-patched/src/ffi/ffidefault.rs
+  s_01f69efdba56ca::t_653f3d99ba4735 1-66
+crates/uniffi-core-patched/src/ffi/ffiserialize.rs
+  s_01f69efdba56ca::t_4d468f9b2009b4 1-404
+crates/uniffi-core-patched/src/ffi/foreignbytes.rs
+  s_01f69efdba56ca::t_1b224adf792aaf 1-331
+crates/uniffi-core-patched/src/ffi/foreigncallbacks.rs
+  s_01f69efdba56ca::t_e3dfb3889386f3 1-45
+crates/uniffi-core-patched/src/ffi/foreignfuture.rs
+  s_01f69efdba56ca::t_88ed71a3d4ead2 1-242
+crates/uniffi-core-patched/src/ffi/handle.rs
+  s_01f69efdba56ca::t_a9cd4067da4172 1-107
+crates/uniffi-core-patched/src/ffi/mod.rs
+  s_01f69efdba56ca::t_15d4a5ba88ab0f 1-30
+crates/uniffi-core-patched/src/ffi/rustbuffer.rs
+  s_01f69efdba56ca::t_76f26196306717 1-335
+crates/uniffi-core-patched/src/ffi/rustcalls.rs
+  s_01f69efdba56ca::t_3c97cf9b1d4388 1-311
+crates/uniffi-core-patched/src/ffi/rustfuture/future.rs
+  s_01f69efdba56ca::t_d0af8df18079c7 1-310
+crates/uniffi-core-patched/src/ffi/rustfuture/mod.rs
+  s_01f69efdba56ca::t_e7bfb35acc8e26 1-193
+crates/uniffi-core-patched/src/ffi/rustfuture/scheduler.rs
+  s_01f69efdba56ca::t_d0aed88cc0f4ca 1-154
+crates/uniffi-core-patched/src/ffi/rustfuture/tests.rs
+  s_01f69efdba56ca::t_6a40c973d27122 1-268
+crates/uniffi-core-patched/src/ffi_converter_impls.rs
+  s_01f69efdba56ca::t_a7a46e57488c4b 1-695
+crates/uniffi-core-patched/src/ffi_converter_traits.rs
+  s_01f69efdba56ca::t_d7944a0a3f7ec0 1-676
+crates/uniffi-core-patched/src/lib.rs
+  s_01f69efdba56ca::t_1437a8ff8c77ab 1-301
+crates/uniffi-core-patched/src/metadata.rs
+  s_01f69efdba56ca::t_40a8579da84a20 1-291
+crates/uniffi-core-patched/src/oneshot.rs
+  s_01f69efdba56ca::t_2e0a5db208621f 1-84
+packages/config/oxfmt.ts
+  s_01f69efdba56ca::t_ac3daf01d68cbd 23-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8e1380ebdbc2b42f7f110cdf8de9b974795217d8",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
