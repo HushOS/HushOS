@@ -90,6 +90,11 @@ export type CleanJob = {
      * stale), never one a refresh has brought in meanwhile.
      */
     startedFrom: string;
+    /*
+     * The file's changes as "Replace and delete the original?" opened (`historyNow`): a replacement deletes only
+     * the versions there then, and none where they couldn't be told (null).
+     */
+    counted: number | null;
     /* Asked before anything is made, and again between steps: closing the dialog stops it. */
     signal: AbortSignal;
     /*
@@ -301,7 +306,14 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
         // Nothing is deleted for good for a share that won't be made.
         await job.allowed();
         stopped();
-        const replaced = await purgeEarlier(queryClient, source, made.versionId, stands, signal);
+        const replaced = await purgeEarlier(
+            queryClient,
+            source,
+            made.versionId,
+            job.counted,
+            stands,
+            signal,
+        );
         return { node: replaced, versionId: made.versionId, remove: async () => 'gone' };
     } catch (error) {
         signal.removeEventListener('abort', onAbort);
@@ -317,7 +329,8 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
 
 /*
  * Deletes every version of `node` but `kept`, the version this save minted, by the image editor's
- * own purge (edit-save.ts `purgeEarlierVersions`): all go or none, and only while `kept` is current; the server
+ * own purge (edit-save.ts `purgeEarlierVersions`): all go or none, only those `counted` as the question opened, and
+ * only while `kept` is current; the server
  * refuses it once another version is (a save or a restore since). A sheet closed meanwhile stops before it. The list
  * is read again after: only `kept` may be left. A sign-out or a lock ends it there too (`stands`), like a closed
  * sheet. Resolves with the file as listed now, still at `kept`.
@@ -326,6 +339,7 @@ async function purgeEarlier(
     queryClient: QueryClient,
     node: DriveNode,
     kept: string,
+    counted: number | null,
     stands: () => boolean,
     signal: AbortSignal,
 ) {
@@ -338,6 +352,7 @@ async function purgeEarlier(
         },
         node,
         kept,
+        counted,
         stands,
         signal,
     );
