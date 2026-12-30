@@ -342,9 +342,10 @@ jobs:
                     exit 1
                   fi
 
-    # The Vitest suites, in five jobs beside each other rather than one after the checks above: on
+    # The Vitest suites, in six jobs beside each other rather than one after the checks above: on
     # one runner they took nine and a half minutes, seven packages contending for four cores.
-    # Grouped by measured time. The web app's database project has a job of its own.
+    # Grouped by measured time. The web app's database project has a job of its own, and so have
+    # db and drive: four workers each on one machine, they took twice as long as apart.
     # `rest`, and the web job's `!db`, name what the others leave out, so a new package's or
     # project's tests run without being listed. Each job has its own Postgres, and each
     # test worker its own database within it.
@@ -363,8 +364,10 @@ jobs:
                       filter: --filter=@hushos/web -- --project=db
                     - name: crypto
                       filter: --filter=@hushos/crypto
-                    - name: db and drive
-                      filter: --filter=@hushos/db --filter=@hushos/drive
+                    - name: db
+                      filter: --filter=@hushos/db
+                    - name: drive
+                      filter: --filter=@hushos/drive
                     - name: rest
                       filter: --filter=!@hushos/web --filter=!@hushos/crypto --filter=!@hushos/db --filter=!@hushos/drive
         services:
@@ -398,7 +401,7 @@ jobs:
             # The copies to the replica are tested between two buckets of a real store
             # (packages/drive/src/replicate.store.test.ts).
             - name: Garage for the store's tests
-              if: matrix.name == 'db and drive'
+              if: matrix.name == 'drive'
               run: |
                   bun run setup
                   bun scripts/ci-images.ts garage garage-init
@@ -410,8 +413,16 @@ jobs:
               env:
                   FILTER: ${{ matrix.filter }}
               # Word splitting is wanted: FILTER holds turbo's --filter arguments, and after `--`
-              # Vitest's.
-              run: bun run test -- $FILTER
+              # Vitest's. A package whose tests aren't found passes by itself (`passWithNoTests`), and so
+              # does one that has none, so a job that ran no test is failed here.
+              run: |
+                  set -o pipefail
+                  bun run test -- $FILTER 2>&1 | tee "$RUNNER_TEMP/tests.log"
+                  if ! sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/tests.log" | grep -E '\bTests +([0-9]+ [a-z]+ \| )*[1-9][0-9]* passed' > "$RUNNER_TEMP/passed.log"; then
+                      echo "::error title=No test ran::$FILTER matched no test."
+                      exit 1
+                  fi
+                  cat "$RUNNER_TEMP/passed.log"
 
     # The production build every browser job tests, built once. Its own job rather than a step
     # of the one above, so the browser jobs wait for a minute of build, not four of unit tests.
