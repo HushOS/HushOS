@@ -16,7 +16,6 @@ import {
     rostersOnChain,
     verifyFamilyShares,
     writeFamilyShares,
-    type ClosedFamilyEnd,
     type FamilyEnd,
     type FamilyListEntry,
     type FamilySharesDocument,
@@ -56,7 +55,8 @@ export type RepairCase = { name: string } & (
           expected:
               | { refused: Refusal }
               | { none: true }
-              | { entries: string[]; listVersion: number; previous: 'served' };
+              /* `ended`: of the served list, what the repairing device's own ends take off. */
+              | { entries: string[]; listVersion: number; previous: 'served'; ended: string[] };
       }
     | {
           kind: 'replace';
@@ -78,14 +78,6 @@ export type RepairFixtures = {
     cases: RepairCase[];
     /* Whether an end takes an entry off (endsFamilyEntry), which the edit, a later try and the repair go by. */
     ends: { name: string; end: FamilyEnd; entry: FamilyListEntry; taken: boolean }[];
-    /* Whether two ends are the same one, by what an edit closed on its way (sameFamilyEnd). */
-    same: {
-        name: string;
-        closed: ClosedFamilyEnd[];
-        a: FamilyEnd;
-        b: FamilyEnd;
-        same: boolean;
-    }[];
     sequences: ListSequence[];
 };
 /*
@@ -215,6 +207,7 @@ async function outcome(fixtures: RepairFixtures, each: RepairCase): Promise<unkn
             entries: list.entries.map((at) => at.digest),
             listVersion: list.listVersion,
             previous: list.previousDigest === served!.digest ? 'served' : 'other',
+            ended: repaired.ended.map((at) => at.digest),
         };
     } catch (error) {
         if (!(error instanceof CryptoError) || !REFUSALS[error.message]) throw error;

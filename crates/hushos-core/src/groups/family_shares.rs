@@ -621,20 +621,19 @@ pub fn ends_family_entry(end: &FamilyEnd, entry: &FamilyListEntry) -> bool {
         && end.added_at.is_none_or(|through| entry.added_at >= 1 && entry.added_at <= through)
 }
 
-/// An end an edit of the list, or a repair within it, closed: as it was, open, and as it is since
-/// (the web's `ClosedFamilyEnd`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ClosedFamilyEnd {
-    pub open: FamilyEnd,
-    pub end: FamilyEnd,
-}
-
-/// `end` as `closed` has it since, or as it is (the web's `familyEndAsClosed`). Open or closed, it is
-/// the same end: whoever compares two ends compares them as closed.
-#[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn family_end_as_closed(end: &FamilyEnd, closed: Vec<ClosedFamilyEnd>) -> FamilyEnd {
-    closed.into_iter().find(|at| at.open == *end).map_or_else(|| end.clone(), |at| at.end)
+/// The entries that `ends` take off (the web's `endedEntries`), each looked for among the ends of
+/// its own item and recipient only.
+fn ended_entries(ends: &[FamilyEnd], entries: impl Iterator<Item = FamilyListEntry>) -> Vec<FamilyListEntry> {
+    let mut owed: HashMap<(&str, &str), Vec<&FamilyEnd>> = HashMap::new();
+    for end in ends {
+        owed.entry((&end.node_id, &end.grantee)).or_default().push(end);
+    }
+    entries
+        .filter(|at| {
+            owed.get(&(at.node_id.as_str(), at.grantee.as_str()))
+                .is_some_and(|ends| ends.iter().any(|end| ends_family_entry(end, at)))
+        })
+        .collect()
 }
 
 /* A recipient as the list names one: a user id, or `link:<linkId>`. */
@@ -1193,6 +1192,16 @@ pub fn mark_after_read(
     Ok(FamilySharesMark { seen: kept, document_version: number })
 }
 
+/// What a repair of a list wrote, this device's mark once it is stored, and the served list's
+/// entries that what this device owes it takes off.
+#[doc(hidden)]
+pub struct FamilyListRepair {
+    pub document: String,
+    pub verified: VerifiedFamilyShares,
+    pub mark: FamilySharesMark,
+    pub ended: Vec<FamilyListEntry>,
+}
+
 /// The next version of a list refused as one to repair, written by a manager's device so everyone's
 /// goes on (the web's `repairFamilyShares`). An entry stays only when the served list holds it, the
 /// newest list this device saw held it (by the mark's record digests; a device that never saw one
@@ -1215,7 +1224,7 @@ pub fn repair_family_shares(
     ended: &[FamilyEnd],
     writer_user_id: &str,
     signer: &IdentityKeys,
-) -> CoreResult<Option<(String, VerifiedFamilyShares, FamilySharesMark)>> {
+) -> CoreResult<Option<FamilyListRepair>> {
     let head = &chain.roster;
     let manages = head.entry(writer_user_id).is_some_and(|entry| {
         entry.status == MemberStatus::Active
@@ -1240,15 +1249,18 @@ pub fn repair_family_shares(
             Some(records) => Some(records.iter().map(String::as_str).collect()),
         },
     };
+    let ended = ended_entries(ended, served.list.entries.iter().map(FamilyShareEntry::as_read));
+    let off: HashSet<&str> = ended.iter().map(|at| at.digest.as_str()).collect();
     let entries: Vec<FamilyListEntry> = served
         .list
         .entries
         .iter()
         .filter(|at| {
-            held.as_ref().is_none_or(|held| held.contains(at.digest.as_str())) && live.contains(&at.digest)
+            held.as_ref().is_none_or(|held| held.contains(at.digest.as_str()))
+                && live.contains(&at.digest)
+                && !off.contains(at.digest.as_str())
         })
         .map(FamilyShareEntry::as_read)
-        .filter(|at| !ended.iter().any(|end| ends_family_entry(end, at)))
         .collect();
     let at = served.document_version;
     let reachable = rows_in_reach(mark, at);
@@ -1269,7 +1281,7 @@ pub fn repair_family_shares(
         write_family_shares(chain, workspace_id, Some(&current), &entries, writer_user_id, signer)?;
     // Taken over the mark's rows in reach: those beyond it go, as they would for any list it takes.
     let after = mark_after_read(mark_in_reach(mark, at).as_ref(), head, Some(&verified))?;
-    Ok(Some((document, verified, after)))
+    Ok(Some(FamilyListRepair { document, verified, mark: after, ended }))
 }
 
 /* The key change (design 3, 4) ---------------------------------------------- */
@@ -1513,16 +1525,15 @@ pub struct FamilyDocumentServed {
 }
 
 /// What [`AreaLedger::family_shares_repair`] wrote: the document's JSON text to seal, this
-/// device's mark once it is stored, the version it writes the list at, the record digests still on
-/// it, and those on the served list that what this device owes it (`ended`) takes off.
+/// device's mark once it is stored, the record digests still on it, and the entries on the served
+/// list that what this device owes it (`ended`) takes off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FamilySharesRepaired {
     pub document: String,
     pub mark: FamilySharesMark,
-    pub list_version: u64,
     pub kept: Vec<String>,
-    pub ended: Vec<String>,
+    pub ended: Vec<FamilyListEntry>,
 }
 
 /// What [`AreaLedger::family_shares_sign`] made: the document's JSON text to
@@ -1829,19 +1840,11 @@ impl AreaLedger {
             &user_id,
             &writer,
         )?;
-        Ok(repaired.map(|(document, verified, mark)| FamilySharesRepaired {
-            document,
-            mark,
-            list_version: verified.list.list_version,
-            ended: served
-                .list
-                .entries
-                .iter()
-                .map(FamilyShareEntry::as_read)
-                .filter(|at| ended.iter().any(|end| ends_family_entry(end, at)))
-                .map(|at| at.digest)
-                .collect(),
-            kept: verified.list.entries.into_iter().map(|at| at.digest).collect(),
+        Ok(repaired.map(|repaired| FamilySharesRepaired {
+            document: repaired.document,
+            mark: repaired.mark,
+            ended: repaired.ended,
+            kept: repaired.verified.list.entries.into_iter().map(|at| at.digest).collect(),
         }))
     }
 

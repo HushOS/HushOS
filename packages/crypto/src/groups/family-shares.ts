@@ -420,28 +420,26 @@ export function endsFamilyEntry(end: FamilyEnd, entry: FamilyListEntry) {
         end.addedAt === undefined || (isListVersion(entry.addedAt) && entry.addedAt <= end.addedAt)
     );
 }
-/*
- * What an edit of the list, or a repair within it, closed of the ends owed: each as it was, open, and
- * as it is since. Both are the same end: whoever compares two ends compares them as closed.
- */
-export type ClosedFamilyEnd = { open: FamilyEnd; end: FamilyEnd };
-export const familyEndAsClosed = (end: FamilyEnd, closed: readonly ClosedFamilyEnd[]) =>
-    closed.find(({ open }) => sameFamilyEnd(open, end))?.end ?? end;
-export const sameFamilyEnd = (
-    a: FamilyEnd,
-    b: FamilyEnd,
-    closed: readonly ClosedFamilyEnd[] = [],
-): boolean => {
-    if (closed.length > 0)
-        return sameFamilyEnd(familyEndAsClosed(a, closed), familyEndAsClosed(b, closed));
-    return (
-        a.nodeId === b.nodeId &&
-        a.grantee === b.grantee &&
-        a.digest === b.digest &&
-        a.addedAt === b.addedAt &&
-        a.except === b.except
-    );
-};
+/* Ends or entries by the item and recipient they are for. */
+type FamilyPair = { nodeId: string; grantee: string };
+export const pairOf = (at: FamilyPair) => `${at.nodeId}|${at.grantee}`;
+export function byPair<T extends FamilyPair>(rows: readonly T[]) {
+    const pairs = new Map<string, T[]>();
+    for (const at of rows) {
+        const same = pairs.get(pairOf(at));
+        if (same) same.push(at);
+        else pairs.set(pairOf(at), [at]);
+    }
+    return pairs;
+}
+/* The entries that `ends` take off, each looked for among the ends of its own item and recipient only. */
+export function endedEntries<T extends FamilyListEntry>(
+    ends: readonly FamilyEnd[],
+    entries: readonly T[],
+): T[] {
+    const owed = byPair(ends);
+    return entries.filter((at) => owed.get(pairOf(at))?.some((end) => endsFamilyEntry(end, at)));
+}
 export const isListVersion = (value: unknown): value is number =>
     Number.isSafeInteger(value) && (value as number) >= 1;
 
@@ -1040,6 +1038,8 @@ export async function repairFamilyShares(input: {
     document: FamilySharesDocument;
     verified: VerifiedFamilyShares;
     mark: FamilySharesMark;
+    /* The served list's entries that `ended` takes off. */
+    ended: FamilyShareEntry[];
 } | null> {
     requireAccepted(input.chain);
     const [served, mark] = [input.served, markCopy(input.mark)];
@@ -1059,11 +1059,10 @@ export async function repairFamilyShares(input: {
     const records = seen && recordsOf(mark, seen);
     if (seen && !records) return null;
     const held = records && new Set(records);
+    const ended = endedEntries(input.ended ?? [], served.list.entries);
+    const off = new Set(ended.map((at) => at.digest));
     const entries = served.list.entries.filter(
-        (at) =>
-            (!held || held.has(at.digest)) &&
-            input.live.has(at.digest) &&
-            !input.ended?.some((end) => endsFamilyEntry(end, at)),
+        (at) => (!held || held.has(at.digest)) && input.live.has(at.digest) && !off.has(at.digest),
     );
     const at = served.documentVersion;
     const newest = newestSeen(mark, at);
@@ -1086,7 +1085,12 @@ export async function repairFamilyShares(input: {
         signerMlDsaPublicKey: input.signerMlDsaPublicKey,
     });
     // Taken over the mark's rows in reach: those beyond it go, as they would for any list it takes.
-    return { document, verified, mark: markAfterRead(markInReach(mark, at), head, verified) };
+    return {
+        document,
+        verified,
+        mark: markAfterRead(markInReach(mark, at), head, verified),
+        ended,
+    };
 }
 
 /* The key change (design 3, 4) ---------------------------------------------- */

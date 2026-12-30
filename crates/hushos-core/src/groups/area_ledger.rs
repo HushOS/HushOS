@@ -5933,11 +5933,52 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(after.mark, repaired.mark);
-        assert_eq!(after.list.unwrap().list_version, repaired.list_version);
         let took = check(2, None).unwrap().mark;
         ledger
             .family_shares_check(AREA.into(), Some(repaired.document), Some(3), vec![], Some(took))
             .unwrap();
+    }
+
+    #[test]
+    fn a_repair_leaves_out_what_this_device_ended_and_names_it() {
+        use crate::groups::family_shares::{FamilyEnd, FamilyListEntry};
+        let f = family();
+        let ledger = f.ledger(1);
+        let me = f.people[0].keys.clone();
+        let entry = |at: u8| FamilyListEntry {
+            digest: crate::primitives::bytes::encode(&[at; 32]),
+            node_id: format!("99999999-9999-4999-8999-99999999999{at}"),
+            grantee: "c1c1c1c1-0000-4000-8000-000000000009".into(),
+            added_at: 0,
+        };
+        let list = |entries: Vec<FamilyListEntry>| {
+            ledger.family_shares_sign(AREA.into(), None, None, vec![], entries, me.clone(), None).unwrap()
+        };
+        let (ended, kept, planted) = (entry(1), entry(2), entry(3));
+        let one = list(vec![ended.clone(), kept.clone()]);
+        // Another version 1, stored over it as document 2.
+        let rival = list(vec![ended.clone(), kept.clone(), planted.clone()]);
+        let end = |at: &FamilyListEntry, digest: Option<String>| FamilyEnd {
+            node_id: at.node_id.clone(),
+            grantee: at.grantee.clone(),
+            digest,
+            ..Default::default()
+        };
+        let repaired = ledger
+            .family_shares_repair(
+                AREA.into(),
+                rival.document,
+                2,
+                vec![],
+                Some(one.mark),
+                vec![ended.digest.clone(), kept.digest.clone()],
+                vec![end(&ended, None), end(&kept, Some(planted.digest))],
+                me.clone(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(repaired.kept, [kept.digest]);
+        assert_eq!(repaired.ended, [FamilyListEntry { added_at: 1, ..ended }]);
     }
 
     #[test]

@@ -12,7 +12,6 @@ import type { SignedGroupStatement } from '../src/groups/groups';
 import {
     LIST_VERSIONS_AHEAD,
     endsFamilyEntry,
-    sameFamilyEnd,
     granteeKeysDigest,
     markAfterRead,
     replaceFamilyShares,
@@ -211,7 +210,7 @@ const cases: RepairCase[] = [
         mark: sawSecond,
         live: [kept.digest, added.digest],
         ended: [],
-        expected: { entries: [kept.digest], listVersion: 4, previous: 'served' },
+        expected: { entries: [kept.digest], listVersion: 4, previous: 'served', ended: [] },
     },
     {
         name: 'less what this device ended and still owes the list',
@@ -222,7 +221,12 @@ const cases: RepairCase[] = [
         mark: sawSecond,
         live,
         ended: [{ nodeId: OTHER_NODE, grantee: outsider.userId }],
-        expected: { entries: [kept.digest], listVersion: 4, previous: 'served' },
+        expected: {
+            entries: [kept.digest],
+            listVersion: 4,
+            previous: 'served',
+            ended: [stopped.digest],
+        },
     },
     {
         name: 'less only what the list held when this device ended it: a share listed since stays',
@@ -236,7 +240,12 @@ const cases: RepairCase[] = [
             { nodeId: OTHER_NODE, grantee: outsider.userId, addedAt: 2 },
             { nodeId: NODE, grantee: outsider.userId, addedAt: 3 },
         ],
-        expected: { entries: [stopped.digest], listVersion: 4, previous: 'served' },
+        expected: {
+            entries: [stopped.digest],
+            listVersion: 4,
+            previous: 'served',
+            ended: [kept.digest],
+        },
     },
     {
         name: 'only a manager’s device repairs',
@@ -281,6 +290,7 @@ const cases: RepairCase[] = [
             entries: [kept.digest, stopped.digest].sort(),
             listVersion: 5,
             previous: 'served',
+            ended: [],
         },
     },
     {
@@ -304,6 +314,7 @@ const cases: RepairCase[] = [
             entries: [kept.digest, stopped.digest].sort(),
             listVersion: 4,
             previous: 'served',
+            ended: [],
         },
     },
     {
@@ -406,7 +417,7 @@ const cases: RepairCase[] = [
         mark: sawSecond,
         live,
         ended: [],
-        expected: { entries: [kept.digest], listVersion: 4, previous: 'served' },
+        expected: { entries: [kept.digest], listVersion: 4, previous: 'served', ended: [] },
     },
     {
         name: 'a version of 2^52 - 1 the same way',
@@ -417,7 +428,7 @@ const cases: RepairCase[] = [
         mark: sawSecond,
         live,
         ended: [],
-        expected: { entries: [kept.digest], listVersion: 4, previous: 'served' },
+        expected: { entries: [kept.digest], listVersion: 4, previous: 'served', ended: [] },
     },
     {
         name: 'from a mark that took the planted list, too',
@@ -428,7 +439,7 @@ const cases: RepairCase[] = [
         mark: tookPlanted,
         live,
         ended: [],
-        expected: { entries: [kept.digest], listVersion: 4, previous: 'served' },
+        expected: { entries: [kept.digest], listVersion: 4, previous: 'served', ended: [] },
     },
     {
         name: 'by the records a second row holds for the very list the newest names',
@@ -443,6 +454,7 @@ const cases: RepairCase[] = [
             entries: [kept.digest, stopped.digest].sort(),
             listVersion: 4,
             previous: 'served',
+            ended: [],
         },
     },
     {
@@ -458,6 +470,7 @@ const cases: RepairCase[] = [
             entries: [kept.digest, stopped.digest].sort(),
             listVersion: 4,
             previous: 'served',
+            ended: [],
         },
     },
     {
@@ -484,7 +497,7 @@ const cases: RepairCase[] = [
         live,
         ended: [],
         // What the empty list in place held: nothing this device saw since stays on it.
-        expected: { entries: [], listVersion: 11, previous: 'served' },
+        expected: { entries: [], listVersion: 11, previous: 'served', ended: [] },
     },
 ];
 /* Whether an end takes an entry off: of `kept`, listed at version 3 unless it says otherwise. */
@@ -513,44 +526,6 @@ const ends: RepairFixtures['ends'] = (
     end: { ...pair, ...end },
     entry: { ...kept, addedAt: 3, ...entry },
     taken,
-}));
-
-/* Whether two ends owed are the same one, by what this edit, or its repair, closed: `open` at version 4. */
-const open = { ...pair, except: kept.digest };
-const shut = { ...open, addedAt: 4 };
-const same: RepairFixtures['same'] = (
-    [
-        ['an end closed on the way is the one owed before', [[open, shut]], open, shut, true],
-        ['and is itself', [[open, shut]], shut, shut, true],
-        [
-            'one kept open still, where it could not be kept closed',
-            [[open, shut]],
-            open,
-            open,
-            true,
-        ],
-        ['nothing closed: open and closed are two', [], open, shut, false],
-        ['one closed at another version', [[open, shut]], open, { ...open, addedAt: 3 }, false],
-        ['one given an exception since', [[pair, { ...pair, addedAt: 4 }]], pair, open, false],
-        ['one that names a record', [[open, shut]], { ...open, digest: again.digest }, shut, false],
-        ['another person’s', [[open, shut]], { ...open, grantee: member.userId }, shut, false],
-        [
-            'of two closed, each its own',
-            [
-                [pair, { ...pair, addedAt: 4 }],
-                [open, shut],
-            ],
-            open,
-            { ...pair, addedAt: 4 },
-            false,
-        ],
-    ] as [string, [FamilyEnd, FamilyEnd][], FamilyEnd, FamilyEnd, boolean][]
-).map(([name, closed, a, b, one]) => ({
-    name,
-    closed: closed.map(([was, end]) => ({ open: was, end })),
-    a,
-    b,
-    same: one,
 }));
 
 /* Each step as [who, what comes off, what goes on, the entries after it with the version each was added at]. */
@@ -627,13 +602,10 @@ const chain = {
     successions: h.successions.map(wire),
     mlDsaKeys: mlDsaKeysOf(...people),
 };
-const out: RepairFixtures = { area: AREA, chain, head: 3, cases, ends, same, sequences: [] };
+const out: RepairFixtures = { area: AREA, chain, head: 3, cases, ends, sequences: [] };
 for (const each of cases) await judgeCase(out, each);
 for (const { name, end, entry, taken } of ends)
     if (endsFamilyEntry(end, entry) !== taken) throw new Error(`${name}: not as declared`);
-for (const each of same)
-    if (sameFamilyEnd(each.a, each.b, each.closed) !== each.same)
-        throw new Error(`${each.name}: not as declared`);
 for (const [name, declared] of lists) {
     const steps = declared.map(([by, off, add]) => ({ by, ends: off, add }));
     const after = await listAfter(out, steps);
@@ -654,5 +626,5 @@ await writeFile(
     `${JSON.stringify(out, null, 4)}\n`,
 );
 console.log(
-    `family-share-repair.json: ${cases.length} cases, ${ends.length} ends, ${same.length} same, ${lists.length} sequences`,
+    `family-share-repair.json: ${cases.length} cases, ${ends.length} ends, ${lists.length} sequences`,
 );

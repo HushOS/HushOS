@@ -1,5 +1,5 @@
 import type { FamilyEnd, FamilySharesMark } from '@hushos/crypto';
-import { UNLINKED_LIST, endsFamilyEntry, shareRecordStatement } from '@hushos/crypto/family-shares';
+import { UNLINKED_LIST, endedEntries, shareRecordStatement } from '@hushos/crypto/family-shares';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { DriveApi } from './api';
 import { DriveApiError } from './api';
@@ -69,9 +69,10 @@ type Entry = Rec['entry'] & { addedAt?: number };
  * record a new role replaces. `serve` stands in for a server that serves another record.
  */
 function harness(start: Entry[]) {
-    // The list's own version goes with the document's here.
-    let stored: { version: number; entries: Entry[] } = {
+    // The list's own version goes with the document's here, but where another device wrote it out of turn.
+    let stored: { version: number; listVersion: number; entries: Entry[] } = {
         version: 1,
+        listVersion: 1,
         entries: start.map((at) => ({ addedAt: 1, ...at })),
     };
     // This device's mark of the list, and whether the list can be read at all.
@@ -86,7 +87,7 @@ function harness(start: Entry[]) {
     const pending = new Map<string, FamilyEnd[]>();
     // A browser storage with no room left: it takes nothing but a removal.
     let full = false;
-    // The version of the list that was written out of turn: refused, and repaired by this device.
+    // The document whose list was written out of turn: refused, and repaired by this device.
     let outOfTurn: number | null = null;
     // The record the worker seals next, and the live share on the node.
     let next: Rec | null = null;
@@ -105,9 +106,9 @@ function harness(start: Entry[]) {
                     version: input.version,
                 };
             case 'familySharesCheck': {
-                const document = input.document as { entries: Entry[] };
-                const listVersion = input.documentVersion as number;
-                if (listVersion === outOfTurn) throw new Error(UNLINKED_LIST);
+                const document = input.document as { listVersion: number; entries: Entry[] };
+                if (input.documentVersion === outOfTurn) throw new Error(UNLINKED_LIST);
+                const { listVersion } = document;
                 return {
                     list: { listVersion, entries: document.entries, digest: 'x' },
                     mark: {
@@ -119,34 +120,31 @@ function harness(start: Entry[]) {
                 // As repairFamilyShares: less what is owed, everything it keeps at the version it writes.
                 const listVersion = (input.documentVersion as number) + 1;
                 const { entries } = input.current as { entries: Entry[] };
-                const off = (at: Entry) =>
-                    (input.ended as FamilyEnd[]).some((end) => endsFamilyEntry(end, at));
-                const kept = entries.filter((at) => !off(at));
+                const ended = endedEntries(input.ended as FamilyEnd[], entries);
+                const kept = entries.filter((at) => !ended.includes(at));
                 const digests = kept.map((at) => at.digest);
                 return {
-                    document: { entries: kept.map((at) => ({ ...at, addedAt: listVersion })) },
+                    document: {
+                        listVersion,
+                        entries: kept.map((at) => ({ ...at, addedAt: listVersion })),
+                    },
                     mark: { seen: [[1, listVersion, 'x', digests]] },
-                    listVersion,
                     kept: digests,
-                    ended: entries.filter(off).map((at) => at.digest),
+                    ended,
                 };
             }
             case 'familySharesSign': {
                 // As writeFamilyShares: an entry as it was read keeps its version, any other is new.
-                const before = new Map(
-                    (input.current as { entries: Entry[] }).entries.map((at) => [
-                        at.digest,
-                        at.addedAt,
-                    ]),
-                );
-                const version = (input.documentVersion as number) + 1;
+                const current = input.current as { listVersion: number; entries: Entry[] };
+                const before = new Map(current.entries.map((at) => [at.digest, at.addedAt]));
+                const version = current.listVersion + 1;
                 const entries = (input.entries as Entry[]).map((at) => ({
                     ...at,
                     addedAt:
                         at.addedAt && before.get(at.digest) === at.addedAt ? at.addedAt : version,
                 }));
                 return {
-                    document: { entries },
+                    document: { listVersion: version, entries },
                     mark: { seen: [[1, version, 'x', entries.map((at) => at.digest)]] },
                 };
             }
@@ -170,7 +168,10 @@ function harness(start: Entry[]) {
                 document: {
                     kind,
                     version: stored.version,
-                    envelope: JSON.stringify({ entries: stored.entries }),
+                    envelope: JSON.stringify({
+                        listVersion: stored.listVersion,
+                        entries: stored.entries,
+                    }),
                     envelopeSuite: 1,
                     updatedAt: '',
                 },
@@ -191,7 +192,7 @@ function harness(start: Entry[]) {
             if (body.version !== stored.version) throw new DriveApiError('stale', 'stale', 409);
             stored = {
                 version: stored.version + 1,
-                entries: (JSON.parse(body.envelope) as { entries: Entry[] }).entries,
+                ...(JSON.parse(body.envelope) as { listVersion: number; entries: Entry[] }),
             };
             if (loseWrite) {
                 loseWrite = false;
@@ -268,13 +269,16 @@ function harness(start: Entry[]) {
         stored: () => stored.entries.map((at) => at.digest),
         version: () => stored.version,
         /* Another device's next version of the list: what it kept as it was, what it listed now. */
-        replaceList: (entries: Entry[]) => {
-            const version = stored.version + 1;
-            stored = { version, entries: entries.map((at) => ({ addedAt: version, ...at })) };
+        replaceList: (entries: Entry[], listVersion = stored.listVersion + 1) => {
+            stored = {
+                version: stored.version + 1,
+                listVersion,
+                entries: entries.map((at) => ({ addedAt: listVersion, ...at })),
+            };
         },
-        entries: () => stored.entries,
-        /* The list as stored now was written out of turn: only a repair of it is taken. */
+        /* And the one it stored was written out of turn: only a repair of it is taken. */
         outOfTurn: () => void (outOfTurn = stored.version),
+        entries: () => stored.entries,
         listAnswers: (how: typeof read) => void (read = how),
         mark: (to: FamilySharesMark | null) => void (mark = to),
         /* What was asked, in order. */
@@ -761,13 +765,19 @@ describe('what an end takes off the list', () => {
 
 describe('what is owed a list this device repairs first', () => {
     const pair = { nodeId: N1, grantee: GRANTEE };
-
-    test('goes no further than the repair where its answer is lost: a share listed since stays', async () => {
-        const [a, since] = [await recordOf('viewer'), await recordOf('editor')];
-        const h = harness([a.entry]);
+    /* A list written out of turn with `entries`, at a version of its own, and what is owed it. */
+    async function toRepair(entries: Entry[], owed: FamilyEnd[], listVersion?: number) {
+        const h = harness([]);
         await h.client.open(USER);
-        h.owes([pair]);
+        h.replaceList(entries, listVersion);
         h.outOfTurn();
+        h.owes(owed);
+        return h;
+    }
+
+    test('goes by the records on it where the answer is lost: a share listed since stays', async () => {
+        const [a, since] = [await recordOf('viewer'), await recordOf('editor')];
+        const h = await toRepair([a.entry], [pair]);
         h.loseNextWriteAnswer();
         expect(await h.client.retryFamilyRemovals(WS)).toBe(1);
         expect(h.stored()).toEqual([]);
@@ -776,17 +786,57 @@ describe('what is owed a list this device repairs first', () => {
         expect(h.stored()).toEqual([since.digest]);
     });
 
-    test('comes off in the same edit where another manager’s repair came first and kept it', async () => {
+    test('is still owed a list whose version no list could have, where the repair fails', async () => {
         const a = await recordOf('viewer');
-        const h = harness([]);
-        await h.client.open(USER);
-        await h.share(a);
-        h.mark(null);
-        h.outOfTurn();
-        h.beatNextWrite(() => h.replaceList([a.entry]));
-        expect(await h.end()).toMatchObject({ listed: true });
+        const h = await toRepair([a.entry], [pair], 2 ** 52 - 1);
+        h.failNextWrites(1);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(1);
+        expect(h.stored()).toEqual([a.digest]);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
         expect(h.stored()).toEqual([]);
-        expect(h.pending()).toEqual([]);
+    });
+
+    test('comes off in the same edit where another manager’s repair came first, at a later version, and kept it', async () => {
+        const [a, older] = [await recordOf('viewer'), await recordOf('editor')];
+        // An end whose list and row say nothing of the record: the pair, whatever it has.
+        const h = await toRepair([a.entry, older.entry], [pair]);
+        h.beatNextWrite(() => h.replaceList([a.entry, older.entry], 40));
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
+    });
+
+    test('leaves a share another manager lists for the same person as the repair is on its way', async () => {
+        const [a, since] = [await recordOf('viewer'), await recordOf('editor')];
+        const h = await toRepair([a.entry], [pair]);
+        h.beatNextWrite(() => h.replaceList([since.entry]));
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([since.digest]);
+    });
+
+    test('never names the record shared in its place, and stays as it is with nothing to take off', async () => {
+        const [a, since] = [await recordOf('viewer'), await recordOf('editor')];
+        const other = { nodeId: '99999999-9999-4999-8999-999999999993', grantee: GRANTEE };
+        const h = await toRepair(
+            [a.entry, since.entry],
+            [{ ...pair, except: since.digest }, other],
+        );
+        h.failNextWrites(1);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(2);
+        expect(h.pending()).toEqual([{ ...pair, except: since.digest, digest: a.digest }, other]);
+    });
+
+    test('another tab’s end that comes while the repair is on its way is neither settled by it nor lost', async () => {
+        const other = '99999999-9999-4999-8999-999999999993';
+        const [a, b] = [await recordOf('viewer'), await recordOf('viewer', 2, other)];
+        const h = await toRepair([a.entry, b.entry], [pair]);
+        const meanwhile = [pair, { nodeId: other, grantee: GRANTEE }];
+        h.beatNextWrite(() => h.owes([...h.pending(), ...meanwhile]));
+        await h.client.settleFamilyList(WS);
+        // The repair took off what was owed as it was made; the same end, owed anew, is another one.
+        expect(h.stored()).toEqual([b.digest]);
+        expect(h.pending()).toEqual(meanwhile);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
     });
 });
 
@@ -798,6 +848,18 @@ test('what is owed is settled where this browser had no room to keep how far it 
     h.fillStorage();
     expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
     expect(h.stored()).toEqual([]);
+});
+
+test('an end owed again while the list is written without the first one stays owed', async () => {
+    const a = await recordOf('viewer');
+    const h = harness([a.entry]);
+    await h.client.open(USER);
+    const pair = { nodeId: N1, grantee: GRANTEE };
+    h.owes([pair]);
+    h.beatNextWrite(() => h.owes([...h.pending(), pair]));
+    await h.client.retryFamilyRemovals(WS);
+    expect(h.stored()).toEqual([]);
+    expect(h.pending()).toEqual([pair]);
 });
 
 describe('ending a family share whose answer is lost', () => {

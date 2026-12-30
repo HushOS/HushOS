@@ -109,7 +109,6 @@ export type {
     FamilySharesMark,
     SignedShareRecord,
     CarryReason,
-    ClosedFamilyEnd,
     FamilyEnd,
     FamilyListEntry,
 } from './groups/family-shares';

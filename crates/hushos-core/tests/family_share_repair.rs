@@ -3,9 +3,8 @@
 //! `packages/crypto/scripts/family-share-repair-fixtures.ts`), decided here the same way. Each case
 //! is a check of a served list against a device's mark (`family_shares_check`), a repair of it by
 //! someone in the family (`family_shares_repair`), or a list put in place of one that didn't read
-//! (`family_shares_replace`). With them, what an end takes off the list (`ends_family_entry`),
-//! when two ends are the same one (`family_end_as_closed`), and lists edited one after another by
-//! the web and the phones. Regenerate with `bun run fixtures:groups`.
+//! (`family_shares_replace`). With them, what an end takes off the list (`ends_family_entry`), and
+//! lists edited one after another by the web and the phones. Regenerate with `bun run fixtures:groups`.
 
 mod common;
 
@@ -169,7 +168,7 @@ fn outcome(fixture: &Value, chain: &AcceptedRosters, rosters: &BTreeMap<u64, Ros
             ) {
                 Err(error) => refused(error),
                 Ok(None) => serde_json::json!({ "none": true }),
-                Ok(Some((document, verified, after))) => {
+                Ok(Some(FamilyListRepair { document, verified, mark: after, ended })) => {
                     // As every device reads it, and taken by the device that made it.
                     let read = verify_family_shares(
                         chain,
@@ -188,6 +187,7 @@ fn outcome(fixture: &Value, chain: &AcceptedRosters, rosters: &BTreeMap<u64, Ros
                         "entries": read.list.entries.iter().map(|at| at.digest.clone()).collect::<Vec<_>>(),
                         "listVersion": read.list.list_version,
                         "previous": if read.list.previous_digest == served.digest { "served" } else { "other" },
+                        "ended": ended.iter().map(|at| &at.digest).collect::<Vec<_>>(),
                     })
                 }
             }
@@ -224,28 +224,6 @@ fn an_end_takes_off_what_the_web_decided_it_does() {
     for each in ends {
         let taken = ends_family_entry(&end_of(&each["end"]), &entry_of(&each["entry"]));
         assert_eq!(Value::Bool(taken), each["taken"], "{}", s(each, "name"));
-    }
-}
-
-#[test]
-fn two_ends_are_the_same_one_where_the_web_decided_it() {
-    let fixture = fixture();
-    let same = fixture["same"].as_array().unwrap();
-    assert_eq!(same.len(), 9);
-    for each in same {
-        let closed: Vec<ClosedFamilyEnd> = each["closed"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|at| ClosedFamilyEnd { open: end_of(&at["open"]), end: end_of(&at["end"]) })
-            .collect();
-        let as_closed = |end: &Value| family_end_as_closed(&end_of(end), closed.clone());
-        assert_eq!(
-            Value::Bool(as_closed(&each["a"]) == as_closed(&each["b"])),
-            each["same"],
-            "{}",
-            s(each, "name")
-        );
     }
 }
 
