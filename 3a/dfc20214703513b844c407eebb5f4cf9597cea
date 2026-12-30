@@ -1,0 +1,125 @@
+AGENTS.md
+  s_01f69efdba56ca::t_88691a2de0bf87 29
+apps/web/src/components/admin/affiliate-actions.tsx
+  s_01f69efdba56ca::t_14fbcca8604523 1-632
+apps/web/src/components/admin/affiliate-books.tsx
+  s_01f69efdba56ca::t_b597bb72a5307f 1-220
+apps/web/src/components/admin/affiliate-code.tsx
+  s_01f69efdba56ca::t_b8934198713d87 1-34
+apps/web/src/components/admin/affiliate-dialog.tsx
+  s_01f69efdba56ca::t_e793554919d2c7 1,3,38,44,46,52-53,58,69-71,73,75-76,82-83,89-93,101-102,104-109,111,116-117,123-126,128-139,142,149-154,171-175,183-189,211,408,443,452-455,461-462,473-474,488-489,492-508,511-543,546-550,552-654
+apps/web/src/components/admin/affiliate-lines.tsx
+  s_01f69efdba56ca::t_8de31dc7f6281e 1-66
+apps/web/src/components/admin/affiliate-table.tsx
+  s_01f69efdba56ca::t_4472200f54c559 1-397
+apps/web/src/components/drive/dialogs/move-dialog.tsx
+  s_01f69efdba56ca::t_ef0ba65a508dfc 3,45-47,243,253-254,265-273,311-312,314-317,513-517,525-533
+apps/web/src/components/drive/folder-view.tsx
+  s_01f69efdba56ca::t_957ccc46dba585 103,125,1132,1135-1143,1173-1174,1179
+apps/web/src/components/drive/transfers-panel.tsx
+  s_01f69efdba56ca::t_15894ff50a1ad0 2,56-57,85,316-317,431-433
+apps/web/src/components/photos/add-to-album-dialog.test.tsx
+  s_01f69efdba56ca::t_d8b309bc17b644 18
+apps/web/src/components/photos/add-to-album-dialog.tsx
+  s_01f69efdba56ca::t_0e3fadf5817108 32,34,379,412,416,432,456-471,551-554,556,565-573
+apps/web/src/components/ui/toast.tsx
+  s_01f69efdba56ca::t_f52efb393973da 172-173,177-182,190
+apps/web/src/lib/admin/affiliate-changes.ts
+  s_01f69efdba56ca::t_127ae9595373f8 1-45
+apps/web/src/lib/admin/affiliate-form.test.ts
+  s_01f69efdba56ca::t_9f115e8f1883cc 4,106-143
+apps/web/src/lib/admin/affiliate-form.ts
+  s_01f69efdba56ca::t_bee7e7bc5d1ea5 16,31,45-56,66,85,103,105,108-123,125-126,135,139-143,145-156
+apps/web/src/lib/admin/affiliate-open.ts
+  s_01f69efdba56ca::t_0fbbdbf99780b0 1-28
+apps/web/src/lib/admin/affiliate-tree.ts
+  s_01f69efdba56ca::t_b18bd5699f1b83 1-169
+apps/web/src/lib/api/billing-responses.server.ts
+  s_01f69efdba56ca::t_be541a534563f4 249
+apps/web/src/lib/api/billing-responses.test.ts
+  s_01f69efdba56ca::t_724794aceab4e8 278
+apps/web/src/lib/billing/earnings.test.ts
+  s_01f69efdba56ca::t_83ff89ad276a68 1-30
+apps/web/src/lib/billing/earnings.ts
+  s_01f69efdba56ca::t_6d3ee2c059116e 9,45-67
+apps/web/src/lib/billing/growth.ts
+  s_01f69efdba56ca::t_e802b7b5d1578e 33-48
+apps/web/src/lib/drive/drive.ts
+  s_01f69efdba56ca::t_4fec61a666df4a 12,609-610,628-635,640,650
+apps/web/src/lib/drive/room-wait.ts
+  s_01f69efdba56ca::t_aee09de5420ee5 1-96
+apps/web/src/lib/drive/transfers/transfer-headline.ts
+  s_01f69efdba56ca::t_395aaec0c74418 2,9,18-30,70,93
+apps/web/src/lib/drive/transfers/transfers.ts
+  s_01f69efdba56ca::t_4f25fef7b7eda5 43,463-468
+apps/web/src/lib/photos/add-to-album.test.ts
+  s_01f69efdba56ca::t_726683a8a06603 1,85,89-92,464-474
+apps/web/src/lib/photos/add-to-album.ts
+  s_01f69efdba56ca::t_f8e81904843718 17,32-33,127,153,257,272,277-279,283-291,299
+apps/web/src/routeTree.gen.ts
+  s_01f69efdba56ca::t_375ac89ec08e4c 93-94,543-554,689,696,775,782,869,876,962,969,1048,1055,1141,1148,1764-1777,1990,1993,2012-2013,2018-2019
+apps/web/src/routes/_authenticated/app/_drive/admin.affiliates.$affiliateId.tsx
+  s_01f69efdba56ca::t_ba5ef59cba51c5 1-259
+apps/web/src/routes/_authenticated/app/_drive/admin.affiliates.index.tsx
+  s_01f69efdba56ca::t_edd4159cc16c10 1-86
+apps/web/src/test/affiliate-paid-question.test.tsx
+  s_01f69efdba56ca::t_e86b0bba72a34f 14-19,30,56
+docs/self-hosting.md
+  s_01f69efdba56ca::t_8477e5dd92e88c 843
+packages/billing/src/api.ts
+  s_01f69efdba56ca::t_b7be0e0b5a2a8a 279-280
+packages/billing/src/growth.ts
+  s_01f69efdba56ca::t_f82f81e0450278 116
+packages/db/src/affiliate-tree.test.ts
+  s_01f69efdba56ca::t_ad27375671b50b 919-948
+packages/db/src/drive.ts
+  s_01f69efdba56ca::t_1268d659ccdb08 3457-3459,3468,3511-3512,3549-3554,3879-3881,3888,3892,3911,3923-3930,4607-4608,4614,4655,4700-4704,4706-4722
+packages/db/src/growth.ts
+  s_01f69efdba56ca::t_794604def35430 1023-1031,1033-1035,1437-1442,1803,1810-1812,1814
+packages/drive/package.json
+  s_01f69efdba56ca::t_76b358ff198a3d 42-43
+packages/drive/src/client.attributes.test.ts
+  s_01f69efdba56ca::t_1c77da625c9821 20,1099-1199
+packages/drive/src/client.ts
+  s_01f69efdba56ca::t_4273d39300c727 108,1308-1309,4974-4975,5048-5051,5153,5159,5186,5190,8478-8479
+packages/drive/src/jobs.ts
+  s_01f69efdba56ca::t_6b10f6645ca94b 47-56,78-80,85-99,101-105,107-137,143-144,147,505-506,515-528,530-567,573-579
+packages/drive/src/making-room.ts
+  s_01f69efdba56ca::t_4f7f0e4ed08de4 1-88
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_49477741900140 2914,2933-2934,2942
+packages/drive/src/server.upload-access.test.ts
+  s_01f69efdba56ca::t_354610c58b81af 328,330-331,334,346,359-392,394
+packages/drive/src/server.upload-batches.test.ts
+  s_01f69efdba56ca::t_0ba69eb838eb86 900,921
+packages/drive/src/transfers.making-room.test.ts
+  s_01f69efdba56ca::t_37a135e140518a 1-148
+packages/drive/src/transfers.ts
+  s_01f69efdba56ca::t_d698eb13b8ae30 40,96,600,1051,1057,1309-1354,1359-1361,1363-1368,2593,3449,3454-3458,3476-3479
+packages/jobs/src/jobs/drive.ts
+  s_01f69efdba56ca::t_d0ca2bde932dff 50-54,90-94,96-97
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3adfc20214703513b844c407eebb5f4cf9597cea",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
