@@ -1,0 +1,65 @@
+apps/web/src/lib/drive/checked.test.ts
+  s_4677cab5ae2f49::t_49b2cba7697b59 11-13,20-21,46-47,126,132-139
+apps/web/src/lib/drive/checked.ts
+  s_4677cab5ae2f49::t_50e3675b04d212 1,19-20,58
+apps/web/src/lib/drive/copy-into.test.ts
+  s_4677cab5ae2f49::t_5147b65dc58026 2,21,25-28,30,39-44
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_10f87aeac90409 597-598,606,620-623,626
+apps/web/src/lib/drive/move-across.test.ts
+  s_4677cab5ae2f49::t_d4060c40c87119 22-23,69-74,87,211,213-215
+apps/web/src/lib/drive/move-across.ts
+  s_4677cab5ae2f49::t_463c7d8c71212f 160
+apps/web/src/lib/drive/save-copy.test.ts
+  s_4677cab5ae2f49::t_f09cb93fa931ef 30,90,418-423
+apps/web/src/lib/drive/save-copy.ts
+  s_4677cab5ae2f49::t_539f4faeda51b7 208-210,212
+apps/web/src/lib/families/spaces.test.ts
+  s_4677cab5ae2f49::t_8feec453371c59 4,242
+apps/web/src/lib/photos/add-to-album.test.ts
+  s_4677cab5ae2f49::t_ca0513507c534b 57-58,60,83,85,108,402-403
+apps/web/src/lib/photos/add-to-album.ts
+  s_4677cab5ae2f49::t_143953aa320d50 275
+packages/crypto/src/drive/held-halves.test.ts
+  s_4677cab5ae2f49::t_fb70199cc45384 28,32-34
+packages/crypto/src/drive/held-halves.ts
+  s_4677cab5ae2f49::t_af7d40425064f0 23-28,31
+packages/drive/src/act-wait.ts
+  s_4677cab5ae2f49::t_22980747ba1fd1 5-7,10-19
+packages/drive/src/client.halves.test.ts
+  s_4677cab5ae2f49::t_bcb30a13c011ab 1,5,76-116,272-311,478-491,493,526-527,573-575,577,605-609
+packages/drive/src/client.ts
+  s_01f69efdba56ca::t_b8ce407c6baaaa 96-97,1451-1452,1456-1460,1525-1528,1589,1599,1699-1700,1704-1705,1710,1712-1725,1728-1730,1739,3940-3941,3986,3992,3995,5016-5017,5020-5021,5027-5035,5040-5044,5046-5047,5051-5053,5059,5061,7249,8482
+packages/drive/src/evidence.test.ts
+  s_4677cab5ae2f49::t_8049879503efb0 6,120,154-195,198-209
+packages/drive/src/evidence.ts
+  s_01f69efdba56ca::t_dd1eddbb841d62 3,5,12,14-19,25-34,64-65,81-92,94-101,103-104,108,110-111,113,116,118,122,130-133,137,154,175,201
+packages/drive/src/record-writers.test.ts
+  s_4677cab5ae2f49::t_d4dc236d06c59c 252-288
+packages/drive/src/record-writers.ts
+  s_01f69efdba56ca::t_dae3a2ad7618ee 33,35,58-59,68,91,98-99,113,132,138,140-144,148-151
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f696187b350bfcbd3c1d6e8b3743a5767ea248af",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
