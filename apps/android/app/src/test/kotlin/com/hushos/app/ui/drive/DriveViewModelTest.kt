@@ -519,6 +519,19 @@ class DriveViewModelTest {
         }
     }
 
+    /* A screen whose dialogs open: these tests run without the libraries' own strings, and Material's dialog asks for one. */
+    class Wordless : ComponentActivity() {
+        private val none by lazy {
+            val real = super.getResources()
+            @Suppress("DEPRECATION")
+            object : android.content.res.Resources(real.assets, real.displayMetrics, real.configuration) {
+                override fun getText(id: Int): CharSequence = try { super.getText(id) } catch (_: NotFoundException) { "" }
+            }
+        }
+
+        override fun getResources(): android.content.res.Resources = none
+    }
+
     /*
      * Not enough room. Each way asks before it deletes, and Remove takes what its question showed though the figures moved on while
      * it was open. Fails if a tap on either deletes at once, or if what was replaced since goes with the rest.
@@ -538,7 +551,7 @@ class DriveViewModelTest {
             }
         }
         val waiting = TransferItem("waiting", "upload", "film.mov", 0f, failed = true, message = com.hushos.app.data.TransferQueue.NO_ROOM)
-        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        val activity = Robolectric.buildActivity(Wordless::class.java).setup().get()
         activity.setContent {
             val state by model.state.collectAsState()
             com.hushos.app.ui.HushOSTheme { com.hushos.app.ui.StorageFull(model, state, listOf(waiting)) {} }
