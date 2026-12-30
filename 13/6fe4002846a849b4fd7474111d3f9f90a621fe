@@ -1,0 +1,37 @@
+packages/drive/src/trust.ts
+  s_01f69efdba56ca::t_08977c7c3a602d 542-546,618-619,622,644,660,689,698
+packages/crypto/src/groups/session-groups.ts
+  s_01f69efdba56ca::t_6e507951636e04 64-70,206,1147-1148,1155,2374,2390,2466,4743-4768,4783,4785-4798,4801-4819,4840-4856,4861,4867-4877,4879,4885
+packages/crypto/src/session.ts
+  s_01f69efdba56ca::t_0f358c1ca434ba 234,239,243-244,266,269,1203-1206,1210,1215,1987,1990,1992-1997,2006-2007,2011-2058,2070,2684,4461,4464,4517,4530,4533,4575,4579,4585-4586
+packages/crypto/src/drive/row-verdict.ts
+  s_01f69efdba56ca::t_224ad127c287ad 11,36-42,93,99-100,120,122-124
+packages/drive/src/act-wait.ts
+  s_01f69efdba56ca::t_e773f1b5468ccb 19-20,26-27,33-35,42
+packages/drive/src/client.ts
+  s_01f69efdba56ca::t_72e6a05415b00a 96,355-357,524-525,532,1636-1647,1834,1840,4380-4393,5245,5300-5301,8608
+packages/crypto/src/groups/kept-records.ts
+  s_01f69efdba56ca::t_8496150af24973 191,201-204
+packages/crypto/src/session.groups.test.ts
+  s_01f69efdba56ca::t_8c1ff21a253e03 3887-3891,3895-3896,3899,3901-3906
+packages/drive/src/client.halves.test.ts
+  s_01f69efdba56ca::t_d4a9341a5c758b 11,196-197,227,229-233,235-245,263-329
+packages/drive/test/version-two.ts
+  s_01f69efdba56ca::t_6e2c75cffa8952 79-80,84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "136fe4002846a849b4fd7474111d3f9f90a621fe",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
