@@ -456,6 +456,16 @@ class FamilyWalksTest {
         family.rostersFail = true
         assertEquals(FamilyWalkWork.Outcome.RETRY, FamilyWalkWork.run(this.app, Vault.fromShared(this.app), stop = {}))
         family.rostersFail = false
+        // An answer the app can make nothing of: an item without an id among the family's folders.
+        val area = JSONObject().put("workspaceId", family.workspaceId).put("idSeed", "00").put("workspaceKeyVersion", 1).put("changeSeq", 1)
+            .put("root", server.node(family.rootId).json().put("id", "no id"))
+        val space = JSONObject().put("space", JSONObject().put("kind", "group").put("groupId", family.groupId)).put("areas", org.json.JSONArray().put(area))
+        server.falseReply = { _, path -> if (path == "drive/spaces") 200 to JSONObject().put("spaces", org.json.JSONArray().put(space)) else null }
+        assertEquals(FamilyWalkWork.Outcome.RETRY, FamilyWalkWork.run(this.app, Vault.fromShared(this.app), stop = {}))
+        // And one its own reader gives up on.
+        server.falseReply = { _, path -> if (path == "groups") 200 to JSONObject().put("groups", org.json.JSONArray().put(JSONObject())) else null }
+        assertEquals(FamilyWalkWork.Outcome.RETRY, FamilyWalkWork.run(this.app, Vault.fromShared(this.app), stop = {}))
+        server.falseReply = null
         assertEquals(FamilyWalkWork.Outcome.DONE, FamilyWalkWork.run(this.app, Vault.fromShared(this.app), stop = {}))
     }
 

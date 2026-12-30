@@ -80,6 +80,7 @@
         "fixtures:look": "bun scripts/look-cases.ts && cd ../.. && bun --bun oxfmt --write crates/hushos-core/fixtures/look-cases.json",
         "fixtures:backup-record": "bun scripts/backup-record-cases.ts && cd ../.. && bun --bun oxfmt --write crates/hushos-core/fixtures/backup-record-cases.json",
         "fixtures:photo-index": "cd ../.. && python3 crates/hushos-core/fixtures/make_photo_index_cases.py && bun --bun oxfmt --write crates/hushos-core/fixtures/photo-index-cases.json",
+        "fixtures:stored-pieces": "cd ../.. && python3 crates/hushos-core/fixtures/make_stored_pieces_cases.py && bun --bun oxfmt --write crates/hushos-core/fixtures/stored-pieces-cases.json",
         "fixtures:device-approval": "bun scripts/device-approval-fixtures.ts",
         "fixtures:identity-v3": "bun scripts/identity-v3-fixtures.ts",
         "fixtures:add-files": "bun scripts/add-files-fixtures.ts",
