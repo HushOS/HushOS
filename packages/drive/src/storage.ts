@@ -300,7 +300,11 @@ export function createObjectStore(config: StoreConfig) {
                                 size: part.Size ?? 0,
                                 ...(part.ChecksumSHA256 && { checksum: part.ChecksumSHA256 }),
                             });
-                    marker = page.IsTruncated ? page.NextPartNumberMarker : undefined;
+                    // Where the store doesn't say from where on, from the last part it listed.
+                    const next = page.NextPartNumberMarker ?? page.Parts?.at(-1)?.PartNumber;
+                    if (page.IsTruncated && !(Number(next) > Number(marker ?? 0)))
+                        throw new Error('The store’s list of an upload’s parts doesn’t go on.');
+                    marker = page.IsTruncated ? String(next) : undefined;
                 } while (marker);
             } catch (error) {
                 if (error instanceof NoSuchUpload) return null;
