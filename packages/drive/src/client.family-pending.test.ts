@@ -1450,6 +1450,24 @@ test('an end owed again while the list is written without the first one stays ow
 });
 
 describe('ending a family share whose answer is lost', () => {
+    test.each(['share', 'link'] as const)('a %s that never went out owes nothing', async (kind) => {
+        const a = await recordOf('viewer');
+        const h = harness([a.entry]);
+        h.noIdentity();
+        await h.client.open(USER).catch(() => {});
+        await expect(
+            h.client.endFamilyGrant(WS, {
+                kind,
+                id: kind === 'link' ? 'l1' : 's1',
+                nodeId: N1,
+                granteeUserId: GRANTEE,
+                record: a.record,
+            }),
+        ).rejects.toThrow('Failed to fetch');
+        expect(h.asked).not.toContain('end');
+        expect([...h.pending(), ...h.looks()]).toEqual([]);
+    });
+
     test('a second try is told it has ended already, and takes its entry off the list', async () => {
         const a = await recordOf('viewer');
         const h = harness([]);
@@ -1488,24 +1506,6 @@ describe('ending a family share whose answer is lost', () => {
         await expect(h.end()).rejects.toThrow('Please try again.');
         expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
         expect(h.stored()).toEqual([]);
-    });
-
-    test('an end that never went out owes nothing', async () => {
-        const a = await recordOf('viewer');
-        const h = harness([a.entry]);
-        h.noIdentity();
-        await h.client.open(USER).catch(() => {});
-        await expect(
-            h.client.endFamilyGrant(WS, {
-                kind: 'share',
-                id: 's1',
-                nodeId: N1,
-                granteeUserId: GRANTEE,
-                record: a.record,
-            }),
-        ).rejects.toThrow('Failed to fetch');
-        expect(h.asked).not.toContain('end');
-        expect([...h.pending(), ...h.looks()]).toEqual([]);
     });
 
     test('a folder this person can’t open, a share not theirs to end, or too many requests ends nothing and owes nothing', async () => {
