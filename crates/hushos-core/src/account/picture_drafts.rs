@@ -15,7 +15,7 @@
 //! key (32), its nonce (16), then the rest as JSON.
 
 use super::drafts::{context_of, derive, envelope_record, open_envelope, place, refused, MAX_SAFE};
-use crate::drive::drive::{content_layout, Content};
+use crate::drive::drive::{sealing_layout, Content};
 use crate::primitives::bytes::{expect_len, KEY_BYTES};
 use crate::primitives::canonical::uuid;
 use crate::primitives::error::{input, CoreResult};
@@ -89,7 +89,8 @@ fn check_content(content: &Content) -> CoreResult<()> {
     uuid(&content.object_id, "object id")?;
     expect_len("key", &content.key, KEY_BYTES)?;
     expect_len("nonce", &content.nonce, CONTENT_NONCE_BYTES)?;
-    content_layout(content.suite, content.plaintext_size, content.thumbnail_bytes)?;
+    // Sealed here itself, and there is no place in the record for what a file in suite 4 is checked with.
+    sealing_layout(content)?;
     Ok(())
 }
 
@@ -199,6 +200,8 @@ pub fn picture_draft_open(
         nonce: nonce.to_vec(),
         plaintext_size: text.size,
         thumbnail_bytes: 0,
+        thumbnail_hash: None,
+        hashes: None,
     };
     check_content(&content).map_err(|_| refused())?;
     Ok(PictureDraft {

@@ -1170,6 +1170,120 @@
             }
         },
         {
+            "name": "but not one said to be in suite 4 with another suite’s record",
+            "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
+            "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
+            "history": {
+                "entries": [],
+                "open": [],
+                "unnamed": [
+                    {
+                        "id": "ac4bfe63-2fd6-43cb-8b2f-35653cc9ad7b",
+                        "objectId": "45e0458b-c6bb-4d1f-8ab6-18bcbf55682a",
+                        "contentSuite": 4,
+                        "contentKeyEnvelope": "Z0Lj02TnweSdn_9PRr97i3g9wwHKS3g7dnjNAyKBKpsO4TeR6vw01gUTXtjgQJjW6qOFGY_UryWcmTvJrKMqUGm6vDgikK3PZmNLuqnWBIIy3pI7",
+                        "signer": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                        "signature": "lVcj_mBq1beJLruy_K-BsRljNpqDKxdtucY-BT7pSoFwFihCerc0DYLwNbFbqnCPjPHkOyCtm6QuFnVCqClT3A"
+                    }
+                ]
+            },
+            "keys": [
+                {
+                    "key": "UWytSriwkddwHMg4aAaAcKVQ1JwSRazQlBOr6-wBgdI",
+                    "epoch": 3
+                }
+            ],
+            "keyEpoch": 3,
+            "fresh": "QuAMogZAPF-QxcuSXhthBvB0-y0NWJKoxn-0fCtmvUM",
+            "targetEpoch": 4,
+            "back": null,
+            "leave": [],
+            "signer": {
+                "userId": "ef8c200c-fef5-4184-8919-ff9c845d6af5",
+                "keyVersion": 1,
+                "signingSeed": "f_7DeMNy7qYEeyzG09FoYHs_c8_9AYwS97h0G1PN6co"
+            },
+            "signers": [
+                {
+                    "userId": "ef8c200c-fef5-4184-8919-ff9c845d6af5",
+                    "keys": ["aea46fB8Gi1tXGkHDsLvCHCVtgCYYwR2PnH1Gb663jw"],
+                    "linksLoaded": true
+                },
+                {
+                    "userId": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                    "keys": ["9CzOCHPFgHQX5SUVj6Tv76Li0hPPT9AJ_uZuLzKMq-8"],
+                    "linksLoaded": true
+                },
+                {
+                    "userId": "0665d1a5-3470-45e9-8b7b-59a957106845",
+                    "keys": ["7uuW03OyIyjg0e8u5JpLPo4seubifDHk7C-K5IQHxkA"],
+                    "linksLoaded": true
+                }
+            ],
+            "goesBack": false,
+            "expected": {
+                "refused": true
+            }
+        },
+        {
+            "name": "nor one in a suite nobody knows yet, however long its record",
+            "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
+            "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
+            "history": {
+                "entries": [],
+                "open": [],
+                "unnamed": [
+                    {
+                        "id": "b0d918d4-2640-44f7-848e-f14b453281df",
+                        "objectId": "df1d49c0-4ed6-424e-86a4-f3811acd01be",
+                        "contentSuite": 5,
+                        "contentKeyEnvelope": "BIHbaKoro1w3bJyZr_i_qqPI1lAk97VQfMFgUKe-bWg8BY3XzqjcJnf_ZH1tX2kW0Oc1skWnvj3A9c1aAtyCaKAU2Pn16v-j",
+                        "signer": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                        "signature": "jFQpDIrvDhohxrf2FQYfXJysWZTG0ZWGp2K3crPVIEPtmqbgfJk70eMaJBBRUpmVgP9kDsAKu4rs-CySvEFLyQ"
+                    }
+                ]
+            },
+            "keys": [
+                {
+                    "key": "UWytSriwkddwHMg4aAaAcKVQ1JwSRazQlBOr6-wBgdI",
+                    "epoch": 3
+                }
+            ],
+            "keyEpoch": 3,
+            "fresh": "QuAMogZAPF-QxcuSXhthBvB0-y0NWJKoxn-0fCtmvUM",
+            "targetEpoch": 4,
+            "back": null,
+            "leave": [],
+            "signer": {
+                "userId": "ef8c200c-fef5-4184-8919-ff9c845d6af5",
+                "keyVersion": 1,
+                "signingSeed": "f_7DeMNy7qYEeyzG09FoYHs_c8_9AYwS97h0G1PN6co"
+            },
+            "signers": [
+                {
+                    "userId": "ef8c200c-fef5-4184-8919-ff9c845d6af5",
+                    "keys": ["aea46fB8Gi1tXGkHDsLvCHCVtgCYYwR2PnH1Gb663jw"],
+                    "linksLoaded": true
+                },
+                {
+                    "userId": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                    "keys": ["9CzOCHPFgHQX5SUVj6Tv76Li0hPPT9AJ_uZuLzKMq-8"],
+                    "linksLoaded": true
+                },
+                {
+                    "userId": "0665d1a5-3470-45e9-8b7b-59a957106845",
+                    "keys": ["7uuW03OyIyjg0e8u5JpLPo4seubifDHk7C-K5IQHxkA"],
+                    "linksLoaded": true
+                }
+            ],
+            "goesBack": false,
+            "expected": {
+                "refused": true
+            }
+        },
+        {
             "name": "one under a key kept of a move makes that a past key as well",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",

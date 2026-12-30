@@ -13,7 +13,8 @@
 //! folder it is part of [`crate::AreaLedger::rotate_node`].
 
 use crate::account::identity::IdentityKeys;
-use crate::drive::drive::{version_context, version_envelope_len, VersionContext, CONTENT_SUITE};
+use crate::drive::content_v4::SIGNED_CONTENT_SUITE;
+use crate::drive::drive::{version_context, version_envelope_len, VersionContext};
 use crate::drive::history::{
     history_entry_open, history_entry_seal, history_listed_version, history_sign_list, key_id_of, list_by,
     HistoryCloses, HistoryEntry, HistoryEntryContext, HistoryList, ListHeld, ListSigner, ListedVersion,
@@ -276,10 +277,14 @@ impl FileAt<'_> {
             object_id: version.object_id.clone(),
         };
         let suite = version.content_suite;
-        // One of a suite this release doesn't know has the length of the last one it does, if any.
-        let length = version_envelope_len(suite).or_else(|_| version_envelope_len(CONTENT_SUITE))?;
-        if version.envelope.len() != length {
-            return Ok(false);
+        // One of a suite this release doesn't know is refused: it would be put down as under no key the file has had.
+        // So is a record in suite 4 with another suite's length, as the web refuses the suite.
+        if version.envelope.len() != version_envelope_len(suite)? {
+            return if suite == SIGNED_CONTENT_SUITE {
+                Err(input("Invalid file record."))
+            } else {
+                Ok(false)
+            };
         }
         let aad = version_context(&context, suite)?;
         Ok(open(key, &version.envelope, &aad).map(Zeroizing::new).is_ok())
@@ -737,7 +742,10 @@ mod tests {
     use super::*;
     use crate::drive::drive::{version_open, version_seal};
     use crate::drive::past::{version_read, version_restore, DriveOwner, Listed, PastKey, VersionToRead};
+    use crate::groups::group_trust::GroupIntegrity;
+    use crate::groups::group_verdicts::RecordVerdict;
     use crate::primitives::bytes::random;
+    use crate::primitives::error::CoreError;
     use crate::primitives::signatures::{
         signing_public_key, version_integrity, version_sign, Integrity, TrustedKeys, VersionStatement,
     };
@@ -1149,5 +1157,77 @@ mod tests {
         assert!(rotate_past_keys(file.clone(), owner(&keys), walker.clone()).is_ok());
         let folder = PastKeysChange { kind: NodeKind::Folder, ..file };
         assert!(rotate_past_keys(folder, owner(&keys), walker).is_err());
+    }
+
+    /* Its record is sealed again and opens; who has it now can't say so in a version 1 signature. */
+    #[test]
+    fn a_version_in_suite_4_is_not_restored_with_a_version_1_signature() {
+        let (walker, _) = me();
+        let key = random(32);
+        let content = crate::ContentKey {
+            key: random(32).into(),
+            plaintext_size: 9,
+            thumbnail_bytes: 0,
+            thumbnail_hash: None,
+        };
+        let envelope = crate::version_reseal(context(id(1)), 4, key.clone(), content).unwrap();
+        let served = |content_suite, envelope| VersionToRead {
+            workspace_id: DRIVE.into(),
+            node_id: FILE.into(),
+            version: RotatingVersion { content_suite, envelope, ..version(1, &key, &walker.signing_seed) },
+            plaintext_size: None,
+            past_key: None,
+        };
+        let restore = |version: VersionToRead| {
+            version_restore(
+                version,
+                key.clone().into(),
+                id(9),
+                Integrity::Resealed,
+                walker.signing_seed.clone(),
+            )
+        };
+        let ordinary = version(1, &key, &walker.signing_seed).envelope;
+        assert!(restore(served(3, ordinary)).is_ok());
+        assert!(matches!(restore(served(4, envelope)), Err(CoreError::UpgradeFirst(_))));
+    }
+
+    /* A file saved by a later release: this one can't say what opens it, and must not write down that nothing does. */
+    #[test]
+    fn a_version_in_a_suite_not_known_here_is_never_called_one_that_no_key_opens() {
+        let (walker, keys) = me();
+        let [present, fresh] = [random(32), random(32)];
+        // Whatever its record's length: the one no suite has, and suite 3's.
+        for envelope in [random(200), random(84)] {
+            let later =
+                RotatingVersion { content_suite: 5, envelope, ..version(1, &present, &walker.signing_seed) };
+            let history = FileHistory { unnamed: vec![later.clone()], ..FileHistory::default() };
+            let refused =
+                rotate_past_keys(change(&present, 1, &fresh, history), owner(&keys), walker.clone());
+            assert!(matches!(refused, Err(CoreError::UnknownSuite(_))));
+
+            let drive = DriveOwner { user_id: ME.into(), keys: Some(keys.clone()), whole: true };
+            let served = VersionToRead {
+                workspace_id: DRIVE.into(),
+                node_id: FILE.into(),
+                version: later.clone(),
+                plaintext_size: None,
+                past_key: None,
+            };
+            let read = version_read(served.clone(), present.clone().into(), Some(keys.clone()), drive);
+            assert!(read.unknown_suite && read.content.is_none());
+            // Without a key of the file here either: a newer app is what it takes, not another key.
+            let verdict = GroupIntegrity { verdict: Integrity::Unchecked.into(), via: None };
+            let nobody = |_: &str| ListSigner::Nobody;
+            let read = served.read(None, &nobody, |_, _| RecordVerdict::Signed { verdict }, |_| None);
+            assert!(read.unknown_suite && read.content.is_none());
+
+            let kept = looked(&present, &random(300), (1, &fresh));
+            let (at, sealed) = (context(id(1)), later.envelope);
+            let opened = kept.open_version(at.clone(), 2, 5, sealed.clone(), None);
+            assert!(matches!(opened, Err(CoreError::UnknownSuite(_))));
+            let rekeyed = kept.rekey_version(at, 2, 5, random(32), sealed);
+            assert!(matches!(rekeyed, Err(CoreError::UnknownSuite(_))));
+        }
     }
 }

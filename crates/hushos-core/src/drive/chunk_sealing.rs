@@ -9,7 +9,7 @@
 
 use crate::drive::chunk_opening::{key_stream, ChunkTag};
 use crate::drive::drive::{
-    chunk_context, chunk_length, chunk_nonce, chunk_plaintext_len, layout_of, Content,
+    chunk_context, chunk_length, chunk_nonce, chunk_plaintext_len, sealing_layout, Content,
 };
 use crate::primitives::bytes::KEY_BYTES;
 use crate::primitives::error::{input, CoreResult};
@@ -52,6 +52,8 @@ impl Sealing {
 ///     nonce: random_bytes(16)?,
 ///     plaintext_size: file.len() as u64,
 ///     thumbnail_bytes: 0,
+///     thumbnail_hash: None,
+///     hashes: None,
 /// };
 /// let sealer = ChunkSealer::new(content.clone(), 0)?;
 /// let mut stored = vec![];
@@ -78,7 +80,7 @@ pub struct ChunkSealer {
 impl ChunkSealer {
     #[cfg_attr(feature = "uniffi", uniffi::constructor)]
     pub fn new(content: Content, index: u64) -> CoreResult<Arc<ChunkSealer>> {
-        let layout = layout_of(&content)?;
+        let layout = sealing_layout(&content)?;
         if index >= layout.chunk_count {
             return Err(input("chunk index is past the end"));
         }
@@ -136,6 +138,8 @@ mod tests {
             nonce: random(16),
             plaintext_size: size,
             thumbnail_bytes: 9,
+            thumbnail_hash: None,
+            hashes: None,
         }
     }
 

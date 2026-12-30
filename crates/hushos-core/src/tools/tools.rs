@@ -22,6 +22,9 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use crate::drive::content_reading::list_of;
+use crate::drive::content_v4::SIGNED_CONTENT_SUITE;
+use crate::primitives::error::changed;
 use crate::{
     chunk_decrypt, chunk_length, chunk_range, content_layout, input, thumbnail_decrypt, thumbnail_range,
     ByteRange, Content, CoreError, CoreResult, SecretBytes,
@@ -181,6 +184,18 @@ pub struct RunControl {
     watchdog: u64,
     /* The readers made under this run: wiped (chunks and key) the moment it ends or finishes. */
     readers: Mutex<Vec<Weak<VersionReader>>>,
+    trouble: Mutex<Option<FileTrouble>>,
+}
+
+/// What a run met in a stored file it reads. A tool's error has no more than words for it, and an app has to tell the
+/// two from every other failure: neither says that the file is missing, or that the tool can't do it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum FileTrouble {
+    /// [`CoreError::Changed`]: the bytes that came aren't those the file's writer stored.
+    Changed,
+    /// [`CoreError::UnknownSuite`]: only a later version of the app reads the file. Nothing is known of it.
+    UnknownSuite,
 }
 
 impl std::fmt::Debug for RunControl {
@@ -216,6 +231,15 @@ impl RunControl {
         self.bring_up(&mut clock);
         clock.holds += 1;
         Hold(self)
+    }
+
+    pub(crate) fn note(&self, error: &CoreError) {
+        let met = match error {
+            CoreError::Changed(_) => FileTrouble::Changed,
+            CoreError::UnknownSuite(_) => FileTrouble::UnknownSuite,
+            _ => return,
+        };
+        lock(&self.trouble).get_or_insert(met);
     }
 
     fn end(&self, how: u8) -> bool {
@@ -266,7 +290,14 @@ impl RunControl {
             source,
             watchdog: watchdog_millis,
             readers: Mutex::new(Vec::new()),
+            trouble: Mutex::new(None),
         })
+    }
+
+    /// What the run met first in a stored file it reads, if anything ([`FileTrouble`]). Asked after a tool or an
+    /// archive failed; it stays after the run ended.
+    pub fn file_trouble(&self) -> Option<FileTrouble> {
+        *lock(&self.trouble)
     }
 
     /// The run is over, however it ended: the app calls this when the run's
@@ -495,6 +526,15 @@ impl std::fmt::Debug for VersionReader {
     }
 }
 
+/* Fewer bytes than the object has, or more. */
+fn other_bytes(content: &Content) -> CoreError {
+    if content.suite == SIGNED_CONTENT_SUITE {
+        changed()
+    } else {
+        CoreError::Sealed(DAMAGED.into())
+    }
+}
+
 impl VersionReader {
     /// A reader for Rust callers (the tools): the same as the exported constructor.
     pub fn open(
@@ -510,12 +550,24 @@ impl VersionReader {
         content: Content,
         control: Option<Arc<RunControl>>,
     ) -> CoreResult<Arc<Self>> {
+        Self::made(source, content, control.clone()).inspect_err(|error| {
+            if let Some(control) = control {
+                control.note(error);
+            }
+        })
+    }
+
+    fn made(source: Stored, content: Content, control: Option<Arc<RunControl>>) -> CoreResult<Arc<Self>> {
         let layout = content_layout(content.suite, content.plaintext_size, content.thumbnail_bytes)?;
+        // Before anything is fetched: without its list nothing of it could be opened.
+        if content.suite == SIGNED_CONTENT_SUITE {
+            list_of(&content)?;
+        }
         let fetch_limit = match &source {
             Stored::Store(_) => layout.ciphertext_size.saturating_mul(FETCH_FACTOR),
             // Cut short, or another file: said at once, not when a read gets that far.
             Stored::File(file) if file.size() != layout.ciphertext_size => {
-                return Err(CoreError::Sealed(DAMAGED.into()));
+                return Err(other_bytes(&content));
             }
             Stored::File(_) => u64::MAX,
         };
@@ -648,7 +700,7 @@ impl VersionReader {
         };
         if ciphertext.len() as u64 != length {
             return Err(match &self.source {
-                Stored::Store(_) => CoreError::Sealed(DAMAGED.into()),
+                Stored::Store(_) => self.noted(other_bytes(&self.content)),
                 // Its length was right when the reader was made: the app is replacing the file, or
                 // the disk failed. Nothing says that its bytes are wrong.
                 Stored::File(_) => input(READ_SHORT),
@@ -665,14 +717,24 @@ impl VersionReader {
         }
         let sealed = self.fetch_range(thumbnail_range(suite, plaintext_size, thumbnail_bytes)?, false)?;
         let key = lock(&self.key).clone().ok_or_else(|| input(CANCELLED))?;
-        Zeroizing::new(thumbnail_decrypt(Content { key, ..self.content.clone() }, sealed)?);
-        Ok(())
+        thumbnail_decrypt(Content { key, ..self.content.clone() }, sealed)
+            .map(|thumbnail| drop(Zeroizing::new(thumbnail)))
+            .map_err(|error| self.noted(error))
+    }
+
+    /* The error, told to the run it stops: the tools make words of it. */
+    fn noted(&self, error: CoreError) -> CoreError {
+        if let Some(control) = self.control() {
+            control.note(&error);
+        }
+        error
     }
 
     fn open_chunk(&self, index: u64, ciphertext: Vec<u8>) -> CoreResult<Plain> {
         let key = lock(&self.key).clone().ok_or_else(|| input(CANCELLED))?;
-        let plaintext =
-            Zeroizing::new(chunk_decrypt(Content { key, ..self.content.clone() }, index, ciphertext)?);
+        let plaintext = chunk_decrypt(Content { key, ..self.content.clone() }, index, ciphertext)
+            .map(Zeroizing::new)
+            .map_err(|error| self.noted(error))?;
         if plaintext.len() as u64 != chunk_length(self.content.plaintext_size, index) {
             return Err(CoreError::Sealed(DAMAGED.into()));
         }
@@ -836,6 +898,8 @@ impl VersionReader {
     /// A reader over the version `content` opens (from `versionOpen`), whose
     /// object `source` fetches. With a `control`, every read first checks the
     /// run has not ended, and the watchdog's clock stops while a fetch waits.
+    /// One in content suite 4 comes with its list of hashes ([`crate::content_checked`]), and
+    /// `source` finds a range in its pieces ([`crate::StoredPieces::locate`]).
     #[cfg_attr(feature = "uniffi", uniffi::constructor)]
     pub fn new(
         source: Arc<dyn ObjectSource>,
@@ -847,8 +911,9 @@ impl VersionReader {
 
     /// A reader over the same object kept sealed in a file on this phone, exactly the bytes the
     /// store holds (or [`content_new`](crate::content_new)'s, sealed here). A file of another
-    /// length is refused at once. Only [`CoreError::Sealed`] speaks of its bytes: a read that
-    /// failed or came back short, as while the app replaces the file, is a [`CoreError::Input`].
+    /// length is refused at once. Only [`CoreError::Sealed`], and in content suite 4
+    /// [`CoreError::Changed`], speaks of its bytes: a read that failed or came back short, as while
+    /// the app replaces the file, is a [`CoreError::Input`].
     #[cfg_attr(feature = "uniffi", uniffi::constructor)]
     pub fn over_file(
         source: Arc<dyn LocalSource>,
@@ -962,6 +1027,8 @@ mod tests {
             nonce: vec![9u8; 16],
             plaintext_size: size,
             thumbnail_bytes,
+            thumbnail_hash: None,
+            hashes: None,
         }
     }
 
@@ -1800,5 +1867,83 @@ mod tests {
         assert_eq!(digest, Sha256::digest(&plain[(CHUNK - 100) as usize..(CHUNK + 200) as usize]).to_vec());
         control.cancel();
         assert!(range_digest(reader, control, 0, 10).is_err());
+    }
+
+    /* A store of a file in pieces, cut anew each time its addresses are asked for, as a server may. */
+    struct Pieces {
+        content: Content,
+        object: Mutex<Vec<u8>>,
+        asked: Mutex<Vec<crate::PieceRange>>,
+    }
+
+    impl ObjectSource for Pieces {
+        fn fetch(&self, range: ByteRange, _drain: bool) -> Result<Vec<u8>, FetchError> {
+            let object = lock(&self.object);
+            let cut = SEALED_CHUNK * (1 + lock(&self.asked).len() as u64 % 2);
+            let end = object.len() as u64;
+            let piece = |from: u64, to: u64| crate::StoredPiece {
+                from: from.to_string(),
+                bytes: (to - from).to_string(),
+            };
+            let Content { suite, plaintext_size, thumbnail_bytes, .. } = self.content;
+            let given = vec![piece(0, cut), piece(cut, end)];
+            let pieces = crate::StoredPieces::new(suite, plaintext_size, thumbnail_bytes, given).unwrap();
+            let at = pieces.locate(range).unwrap();
+            let bytes = if at.piece == 0 { &object[..cut as usize] } else { &object[cut as usize..] };
+            let bytes = bytes[at.range.start as usize..=at.range.end as usize].to_vec();
+            lock(&self.asked).push(at);
+            Ok(bytes)
+        }
+        fn drain_later(&self, _ranges: Vec<ByteRange>) {}
+    }
+
+    #[test]
+    fn a_file_in_suite_4_reads_from_its_pieces_and_says_when_it_was_changed() {
+        let file = crate::drive::content_reading::tests::signed(2 * CHUNK + 70_000, 500);
+        let content =
+            crate::content_checked(file.content.clone(), file.list.clone(), file.root.clone()).unwrap();
+        let store = Arc::new(Pieces {
+            content: content.clone(),
+            object: Mutex::new(file.parts.concat()),
+            asked: Mutex::new(vec![]),
+        });
+        let run = || RunControl::new(30_000, None);
+        let reader = |content: &Content, control: &Arc<RunControl>| {
+            VersionReader::new(store.clone(), content.clone(), Some(control.clone()))
+        };
+
+        // Without its list it is told apart before a byte is asked for, also where only words are left of the error.
+        let control = run();
+        assert!(matches!(reader(&file.content, &control), Err(CoreError::UnknownSuite(_))));
+        assert_eq!(control.file_trouble(), Some(FileTrouble::UnknownSuite));
+        let control = run();
+        let archive = crate::ZipArchiveSession::open(store.clone(), file.content.clone(), control.clone());
+        assert!(archive.is_err() && lock(&store.asked).is_empty());
+        assert_eq!(control.file_trouble(), Some(FileTrouble::UnknownSuite));
+
+        let control = run();
+        let open = reader(&content, &control).unwrap();
+        let read = open.read_at(0, file.plain.len() as u64).unwrap();
+        assert!(read == file.plain);
+        open.check_thumbnail().unwrap();
+        let used = |piece| lock(&store.asked).iter().any(|at| at.piece == piece);
+        assert!(used(0) && used(1));
+        assert_eq!(control.file_trouble(), None);
+
+        // One byte of the middle chunk: what is before it still reads, and nothing of it does.
+        lock(&store.object)[SEALED_CHUNK as usize + 9] ^= 1;
+        let control = run();
+        let open = reader(&content, &control).unwrap();
+        assert!(open.read_at(0, 10).is_ok());
+        let mut cursor = open.cursor();
+        cursor.seek(SeekFrom::Start(CHUNK)).unwrap();
+        assert!(cursor.read(&mut [0; 4]).is_err());
+        assert_eq!(control.file_trouble(), Some(FileTrouble::Changed));
+        // The archive's directory is there, at the end.
+        let last = lock(&store.object).len() - 600;
+        lock(&store.object)[last] ^= 1;
+        let control = run();
+        assert!(crate::ZipArchiveSession::open(store.clone(), content, control.clone()).is_err());
+        assert_eq!(control.file_trouble(), Some(FileTrouble::Changed));
     }
 }
