@@ -10,8 +10,8 @@
 use crate::drive::add_files::{
     add_files_box_seal, add_files_keys, add_files_pass, add_files_pin, add_files_secret, drop_open,
     link_title_open, link_title_seal, maker_record_open, maker_record_seal, records_seed, sent_file_ids,
-    AddFilesContext, AddFilesKeys, DropContext, DropDetails, DropFile, FamilyKey, LinkSeed, MakerContext,
-    MakerRecord, SealedDrop,
+    sent_suite_known, AddFilesContext, AddFilesKeys, DropContext, DropDetails, DropFile, FamilyKey, LinkSeed,
+    MakerContext, MakerRecord, SealedDrop,
 };
 use crate::drive::add_links_document::{
     add_link, prune_links, read_add_links, tidy_links, write_add_links, AddLinkEntry, AddLinks, ReadAddLinks,
@@ -535,6 +535,7 @@ fn sent_open(
     keys: &AddFilesKeys,
     file: &SentFile,
 ) -> CoreResult<OpenedSentFile> {
+    sent_suite_known(file.content_suite)?;
     let at = DropContext {
         workspace_id: ctx.workspace_id.clone(),
         link_id: ctx.link_id.clone(),
@@ -794,7 +795,14 @@ mod tests {
             ..good.clone()
         };
         let bad = SentFile { id: OTHER.into(), ..good.clone() };
-        let later = vec![SentFile { content_suite: 5, ..good.clone() }, bad, next, good.clone()];
+        // Its envelopes may be written as no version before it reads.
+        let unread = SentFile {
+            content_suite: 5,
+            key_envelope: "no drop".into(),
+            body: "nor this".into(),
+            ..good.clone()
+        };
+        let later = vec![unread, bad, next, good.clone()];
         assert!(matches!(
             sent_files_open(link.clone(), key.clone(), later).unwrap()[..],
             [

@@ -17,6 +17,7 @@ import {
     sealLinkTitle,
     sealMakerRecord,
     sentFileIds,
+    sentSuiteKnown,
     type DropDetails,
     type FamilyKey,
     type MakerRecord,
@@ -635,6 +636,7 @@ export function createAddLinksSession(session: {
         // Listed again as it was: what is held stays, proven or being read just now.
         const same = held.get(file.objectId);
         if (same?.opened === opened) return { ...same.details, size: same.record.plaintextSize };
+        sentSuiteKnown(file.contentSuite);
         const { file: sent, details } = await openDrop(
             { keyEnvelope: decode(file.keyEnvelope), bodyEnvelope: decode(file.body) },
             own,

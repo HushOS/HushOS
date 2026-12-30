@@ -400,7 +400,8 @@ describe('a link that lets people add files', () => {
                 { ...moved.waits, objectId: uuid(299) },
                 { ...longer.waits, chunkCount: 2 },
                 { ...garbled.waits, contentNonce: 'AA' },
-                { ...later.waits, contentSuite: 5 },
+                // Its envelopes may be written as no version before it reads.
+                { ...later.waits, contentSuite: 5, keyEnvelope: 'no drop', body: 'nor this' },
                 {
                     ...later.waits,
                     id: at.dropId,

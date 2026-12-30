@@ -566,6 +566,13 @@ export function boxBytes(file: DropFile, details: DropDetails) {
 }
 
 /*
+ * Asked before anything of a sent file is decoded or its length looked at: a later suite's may be another.
+ */
+export function sentSuiteKnown(contentSuite: number) {
+    if (contentSuite > SIGNED_CONTENT_SUITE) throw new UnknownSuiteError();
+}
+
+/*
  * One sent file, or UnopenedError: anybody with the link can send bytes that are no drop. What a
  * changed page wrote against the rules is left out and the file still opens.
  *
@@ -580,8 +587,7 @@ export async function openDrop(
     contentSuite: number,
 ) {
     const refused = () => new UnopenedError(DROP_UNREADABLE);
-    // Before its length or its seal is looked at: a later suite's may be another.
-    if (contentSuite > SIGNED_CONTENT_SUITE) throw new UnknownSuiteError();
+    sentSuiteKnown(contentSuite);
     const { keyEnvelope, bodyEnvelope } = drop;
     if (
         bodyEnvelope.length < DROP_BODY_MIN_BYTES ||

@@ -652,6 +652,14 @@ fn box_bytes(file: &DropFile, details: DropDetails) -> CoreResult<Zeroizing<Vec<
     Ok(body)
 }
 
+/// Asked before anything of a sent file is decoded or its length looked at: a later suite's may be another.
+pub(crate) fn sent_suite_known(content_suite: u32) -> CoreResult<()> {
+    if content_suite > SIGNED_CONTENT_SUITE {
+        return Err(unknown_suite());
+    }
+    Ok(())
+}
+
 /// One sent file, or `Sealed`: anybody with the link can send bytes that are no
 /// drop. What a changed page wrote against the rules is left out and the file
 /// still opens.
@@ -666,10 +674,7 @@ pub fn drop_open(
     content_suite: u32,
 ) -> CoreResult<OpenedDrop> {
     let refused = || CoreError::Sealed(DROP_UNREADABLE.into());
-    // Before its length or its seal is looked at: a later suite's may be another.
-    if content_suite > SIGNED_CONTENT_SUITE {
-        return Err(unknown_suite());
-    }
+    sent_suite_known(content_suite)?;
     let steps = sealed.body_envelope.len().checked_sub(NONCE_BYTES + TAG_BYTES).ok_or_else(refused)?;
     if !steps.is_multiple_of(BOX_STEP) || !(1..=BOX_STEPS_MAX).contains(&(steps / BOX_STEP)) {
         return Err(refused());
