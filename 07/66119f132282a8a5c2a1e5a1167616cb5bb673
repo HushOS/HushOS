@@ -1,0 +1,33 @@
+docs/drive-design.md
+  s_4677cab5ae2f49::t_2421b0768a0494 2207,2210-2211
+packages/db/src/damaged-objects.ts
+  s_4677cab5ae2f49::t_17d8513dd43a61 1,3,5,49-61,87,90,98-100,103-106,122
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_1c1dad63c6add0 7033
+packages/drive/src/copy-object.ts
+  s_4677cab5ae2f49::t_a199a55c8cf484 399-401,529-530,534-538,547-550
+packages/drive/src/jobs.ts
+  s_4677cab5ae2f49::t_82cbeaaf107c07 248-254,257,295,494,497-503,511-513,517-521,530-531,533,549-551,557,560,563,574-575,639,871,908-909
+packages/drive/src/signed-bytes.ts
+  s_4677cab5ae2f49::t_5f45095b28ed71 5-13,23-24,28-31,50-52,54-58,61
+packages/drive/src/signed-copies.store.test.ts
+  s_4677cab5ae2f49::t_ee3d327bd4031f 1,90-97,105,121-125,131-167,186,192-210,220-229,231,233-246,248,320-329,369-394,403-425
+packages/jobs/src/jobs/drive.ts
+  s_4677cab5ae2f49::t_b305a7715b7522 124
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0766119f132282a8a5c2a1e5a1167616cb5bb673",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
