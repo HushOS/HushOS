@@ -11,7 +11,11 @@ import { expect, test, vi } from 'vitest';
  */
 vi.mock('@tanstack/react-router', async (original) => ({
     ...(await original<object>()),
-    createFileRoute: () => (options: Record<string, unknown>) => options,
+    createFileRoute: () => (options: Record<string, unknown>) => ({
+        ...options,
+        useSearch: () => ({}),
+    }),
+    useNavigate: () => () => Promise.resolve(),
 }));
 const server = vi.hoisted(() => ({
     list: (): Promise<unknown> => Promise.reject(new Error('Not read yet')),
@@ -48,6 +52,7 @@ const listed = (asOf: string, ready: number, digest: string): AffiliateList => (
             live: true,
             endedAt: null,
             earningEndedAt: null,
+            used: true,
             accountDeleted: false,
             readyDigest: digest,
             codeSettled: true,

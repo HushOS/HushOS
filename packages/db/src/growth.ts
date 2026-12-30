@@ -1020,16 +1020,19 @@ export async function forgetPaidNames(executor: Executor = db, ids?: string[]) {
  * provider alone, which counts who used the discount; of an earlier discount nobody can ask it any
  * more, so having had one is enough.
  */
+// A change without a place above is an unknown among them: no is then unknown too, and means no.
+const inBooks = (id: SQL) => sql<boolean>`coalesce(${id} in (
+    select affiliate_id from ${affiliateEarnings}
+    union all select affiliate_id from ${referrals}
+    union all select unnest(affiliate_ids) from ${affiliateWithdrawnOrders}
+    union all select affiliate_id from ${affiliatePastDiscounts}
+    union all select (before ->> 'parentId')::uuid from ${affiliateChanges}
+    union all select (after ->> 'parentId')::uuid from ${affiliateChanges}
+), false)`;
 export async function hasBooks(id: string, executor: Executor = db) {
-    const { rows } = await executor.execute<{ has: boolean }>(sql`
-        select exists (select 1 from ${affiliateEarnings} where affiliate_id = ${id})
-            or exists (select 1 from ${referrals} where affiliate_id = ${id})
-            or exists (select 1 from ${affiliateWithdrawnOrders} where ${id} = any(affiliate_ids))
-            or exists (select 1 from ${affiliatePastDiscounts} where affiliate_id = ${id})
-            or exists (
-                select 1 from ${affiliateChanges}
-                where before ->> 'parentId' = ${id} or after ->> 'parentId' = ${id}
-            ) as has`);
+    const { rows } = await executor.execute<{ has: boolean }>(
+        sql`select ${inBooks(sql`${id}::uuid`)} as has`,
+    );
     return rows[0]!.has;
 }
 
@@ -1431,7 +1434,12 @@ async function affiliatesAsOf(id?: string) {
         async (tx) => {
             const asOf = await earningsAsOf(tx);
             const rows = await tx
-                .select({ row: affiliates, live: sql<boolean>`${live}`, accountEmail: users.email })
+                .select({
+                    row: affiliates,
+                    live: sql<boolean>`${live}`,
+                    used: inBooks(sql`${affiliates.id}`),
+                    accountEmail: users.email,
+                })
                 .from(affiliates)
                 .leftJoin(users, eq(users.id, affiliates.userId))
                 .where(id ? eq(affiliates.id, id) : undefined)
