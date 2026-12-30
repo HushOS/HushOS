@@ -1,0 +1,21 @@
+.github/workflows/native-parts.yml
+  s_01f69efdba56ca::t_de3b50f2557805 1-116
+apps/android/app/build.gradle.kts
+  s_01f69efdba56ca::t_cb3324e4fefbdd 350-358
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c5118061e3de2a3938b5e679cb59fcf6e4cd58e9",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
