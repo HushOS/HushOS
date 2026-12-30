@@ -287,7 +287,9 @@ extension Auth {
      * 0 when there is none. A save names that sequence and is sealed one above it.
      */
     static func settings(as owner: SharedKeychain.Session? = nil) async throws -> (envelope: SettingsEnvelope?, key: SettingsKeyEnvelope?, version: UInt64) {
-        let reply = try await call("/api/auth/settings", as: owner)
+        let reply = try await onTheWay("/api/auth/settings", as: owner)
+        // An account without any says so. Nothing at all is a page of something in between (a Wi-Fi sign-in), never older settings.
+        guard !reply.isEmpty else { throw noAnswer }
         let envelope = (reply["settings"] as? [String: Any]).map { json in
             SettingsEnvelope(
                 version: UInt32((json["version"] as? NSNumber)?.intValue ?? 0), settingsVersion: (json["settingsVersion"] as? NSNumber)?.uint64Value ?? 0,
@@ -308,7 +310,7 @@ extension Auth {
     /* The settings version the server stored the document as. */
     @discardableResult
     static func putSettings(expectedVersion: UInt64, envelope: SettingsEnvelope, as owner: SharedKeychain.Session? = nil) async throws -> UInt64 {
-        let reply = try await call("/api/auth/settings", method: "PUT", body: [
+        let reply = try await onTheWay("/api/auth/settings", method: "PUT", body: [
             "expectedVersion": expectedVersion, "version": envelope.version, "nonce": envelope.nonce, "ciphertext": envelope.ciphertext,
         ], as: owner)
         return (reply["settingsVersion"] as? NSNumber)?.uint64Value ?? envelope.settingsVersion
@@ -316,7 +318,7 @@ extension Auth {
 
     /* Stored once; 409 (`AuthError.conflict`) when another device stored one first. */
     static func putSettingsKey(_ key: SettingsKeyEnvelope, as owner: SharedKeychain.Session? = nil) async throws {
-        _ = try await call("/api/auth/settings-key", method: "PUT", body: json(key), as: owner)
+        _ = try await onTheWay("/api/auth/settings-key", method: "PUT", body: json(key), as: owner)
     }
 }
 

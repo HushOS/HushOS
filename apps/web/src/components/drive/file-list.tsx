@@ -721,10 +721,14 @@ export function SelectionBar({
             ref={(element) => {
                 if (!element) return;
                 const root = document.documentElement;
+                const toolbar = element.querySelector<HTMLElement>('[data-selection-bar]');
                 const measure = () => {
                     const bottom = parseFloat(getComputedStyle(element).bottom) || 0;
-                    // The wrapper's top padding is the gap above the bar; 8px of it is kept below what floats over it.
-                    root.style.setProperty('--selection-lift', `${element.offsetHeight - 8}px`);
+                    // 12px between the bar and what floats over it. That starts from the window's
+                    // foot, and the bar from its pane's, which on a wide window ends a little higher.
+                    const top = (toolbar ?? element).getBoundingClientRect().top;
+                    const lift = root.clientHeight - top - bottom + 12;
+                    root.style.setProperty('--selection-lift', `${Math.round(lift)}px`);
                     root.style.setProperty(
                         '--selection-room',
                         `${element.offsetHeight + bottom}px`,
@@ -732,7 +736,6 @@ export function SelectionBar({
                 };
                 // Measured, not guessed from the width: a bar's actions differ by place (a trash
                 // bar, a read-only family folder), so only trying the labels says whether they fit.
-                const toolbar = element.querySelector<HTMLElement>('[data-selection-bar]');
                 const fitLabels = () => {
                     if (!toolbar) return;
                     for (const labels of ['all', 'main', 'none']) {

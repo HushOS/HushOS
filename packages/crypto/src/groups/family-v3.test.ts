@@ -18,6 +18,7 @@ import {
     type TrustedSigner,
 } from '../primitives/signatures';
 import { packRecordSignature, readRecordSignature } from '../drive/record-signature';
+import { createHeldHalves, type HeldHalves } from '../drive/held-halves';
 import { edHalf } from '../drive/row-verdict';
 import {
     recordStatement,
@@ -1072,6 +1073,7 @@ describe('a record locked again in a family folder', () => {
         over: Partial<Writers[number]> = {},
         without: readonly Uint8Array[] = [],
         signs = false,
+        held?: HeldHalves,
     ) =>
         recordVerdicts({
             groupId: GROUP,
@@ -1093,6 +1095,7 @@ describe('a record locked again in a family folder', () => {
             me: sam.userId,
             areas: { [AREA]: 1 },
             signs,
+            held,
             proofOf: (ed) =>
                 without.some((row) => half(row) === encode(ed))
                     ? null
@@ -1128,6 +1131,24 @@ describe('a record locked again in a family folder', () => {
             const reads = await read(swapped, maya3, chain, people, [], over);
             expect(reads).toEqual(['bad-signature', 'verified', false]);
         }
+    });
+
+    test('needs neither half once both were good, but its people are judged anew', async () => {
+        const chain = await listOf(maya3, kim3.entry([]));
+        const people = [maya3, kim3];
+        const row = await lockedAgain(kim3, maya3);
+        const neither = [row.origin.signature!, row.rekeySignature!];
+        const held = createHeldHalves();
+        const said = (without: readonly Uint8Array[], of = chain, over = {}) =>
+            read(row, maya3, of, people, [], over, without, false, held);
+        expect(await said(neither)).toEqual(['unchecked', 'unchecked', true]);
+        expect(await said([])).toEqual(['verified', 'verified', true]);
+        expect(await said(neither)).toEqual(['verified', 'verified', true]);
+        const left = await listOf(maya3, kim3.entry([]), kim3.entry([], 2, 'left'));
+        expect(await said(neither, left)).toEqual(['former-member', 'verified', true]);
+        // With no keys of hers here there is nobody it could be good of.
+        const none = { served: null, links: null };
+        expect((await said(neither, left, none))[0]).not.toBe('former-member');
     });
 
     test('is one signature of version 1 over one of version 2, and the other way round', async () => {

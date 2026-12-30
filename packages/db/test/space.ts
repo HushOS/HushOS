@@ -27,20 +27,23 @@ export async function person(space: bigint): Promise<Place> {
         .where(eq(workspaceStorage.workspaceId, made.workspaceId));
     return { ...own, base: await own.root(), userId: made.userId };
 }
-/* Two people in a family with a folder both hold, and a plan of so much space. */
-export async function familyWith(space: bigint) {
+/* Two people in a family with a folder both hold, or so many `areas`, and a plan of so much space. */
+export async function familyWith(space: bigint, areas = 1) {
     const [ana, ben] = [await person(0n), await person(0n)];
     const { groupId, areaIds } = await createTestFamily({
         organizerId: ana.userId,
         members: [{ userId: ben.userId }],
         pooled: true,
+        areas,
     });
-    const id = areaIds[0]!;
-    for (const { userId } of [ana, ben]) await holdKey(id, userId);
+    const folders: Place[] = [];
     await familyPays(groupId, { until: new Date(Date.now() + 100 * DAY), quotaBytes: space });
-    const drives = driveOf(id, ana.userId);
-    const folder: Place = { ...drives, base: await drives.root(), userId: ana.userId };
-    return { ana, ben, folder, groupId };
+    for (const id of areaIds) {
+        for (const { userId } of [ana, ben]) await holdKey(id, userId);
+        const drives = driveOf(id, ana.userId);
+        folders.push({ ...drives, base: await drives.root(), userId: ana.userId });
+    }
+    return { ana, ben, folder: folders[0]!, folders, groupId };
 }
 
 /* What an upload is told: `done`, or why not. */

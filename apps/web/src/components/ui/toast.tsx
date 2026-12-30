@@ -99,11 +99,14 @@ function ToastDescription({ className, ...props }: ToastPrimitive.Description.Pr
 }
 
 /* The toast's one way back, such as Undo: words in the notice's accent colour. */
-function ToastActionButton(props: React.ComponentProps<'button'>) {
+function ToastActionButton({ className, ...props }: React.ComponentProps<'button'>) {
     return (
         <button
             type="button"
-            className="cursor-pointer rounded-md px-2 py-1 text-sm font-semibold text-snackbar-action outline-none hover:bg-on-snackbar/10 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-snackbar-action"
+            className={cn(
+                'cursor-pointer rounded-md px-2 py-1 text-sm font-semibold text-snackbar-action outline-none hover:bg-on-snackbar/10 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-snackbar-action',
+                className,
+            )}
             {...props}
         />
     );
@@ -166,10 +169,17 @@ function ToastIcon({ type }: { type: string | undefined }) {
 
 function ToastList() {
     const { toasts } = ToastPrimitive.useToastManager();
+    // One that only its own action ends has no cross.
+    const stays = (data: unknown) => (data as { stays?: boolean } | undefined)?.stays === true;
     return toasts.map((item) => (
         <Toast key={item.id} toast={item}>
             <ToastContent>
-                <div className="flex min-w-0 flex-1 items-center gap-3 py-3.5 pr-1 pl-4">
+                <div
+                    className={cn(
+                        'flex min-w-0 flex-1 items-center gap-3 py-3.5 pl-4',
+                        stays(item.data) ? 'pr-2' : 'pr-1',
+                    )}
+                >
                     <ToastIcon type={item.type} />
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                         <ToastTitle />
@@ -177,7 +187,7 @@ function ToastList() {
                     </div>
                     <ToastAction />
                 </div>
-                <ToastClose />
+                {!stays(item.data) && <ToastClose />}
             </ToastContent>
         </Toast>
     ));

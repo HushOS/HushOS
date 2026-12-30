@@ -16,7 +16,9 @@ import {
     affiliateChanges,
     affiliateEarnings,
     affiliateWithdrawnOrders,
+    accountIntents,
     affiliates,
+    referrals,
 } from './schema';
 
 /*
@@ -122,7 +124,7 @@ describe('what an order pays', () => {
         // Each one's orders are those of their own customers; what others below sold is money only.
         expect(await growth.affiliateStats(nia.id)).toMatchObject({
             orders: 1,
-            earnings: { usd: { unpaid: 5000, paid: 0 } },
+            earnings: { usd: { waiting: 5000, ready: 0, paid: 0 } },
         });
         expect(await growth.affiliateStats(cleo.id)).toMatchObject({ orders: 1 });
     });
@@ -298,7 +300,10 @@ describe('a whole refund', () => {
     test('takes back every part not paid out, and marks each one that was', async () => {
         const { nia, ben, cleo } = await three();
         await order(cleo.id, 'o1');
-        await growth.markEarningsPaid(ben.id);
+        await db.$client.query(
+            `update affiliate_earnings set paid_at = now() where affiliate_id = $1`,
+            [ben.id],
+        );
         expect(await growth.withdrawEarning('o1')).toBe('paid');
         const rows = await db.select().from(affiliateEarnings);
         expect(rows).toHaveLength(1);
@@ -460,6 +465,35 @@ describe('an order whose seller was removed', () => {
         expect(said).toHaveLength(1);
         expect(said[0]![0]).toEqual({ affiliate: cleo.id, amount: 1200 });
         expect(await shares('o1')).toEqual({});
+    }, 30_000);
+
+    test('delivered without a time, it owes what they had when it came, however long it waited', async () => {
+        const { nia, ben, cleo } = await three();
+        const said: growth.OwedByHand[] = [];
+        const observer = lockObserver();
+        try {
+            await observer.query('begin');
+            // Another delivery of the same order (lockOrder).
+            await observer.query(`select pg_advisory_xact_lock(${0x6561726e}, hashtext('o1'))`);
+            const recorded = order(cleo.id, 'o1', {}, (owed) => said.push(owed));
+            const until = Date.now() + 10_000;
+            while (!(await observer.waitingOn('pg_advisory_xact_lock'))) {
+                if (Date.now() > until) throw new Error('The delivery never waited.');
+                await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+            await growth.deleteAffiliate(cleo.id, db, operator);
+            await observer.query('commit');
+            expect(await recorded).toEqual([]);
+        } finally {
+            await observer.end();
+        }
+        expect(said).toEqual([
+            [
+                { affiliate: cleo.id, amount: 1200 },
+                { affiliate: ben.id, amount: 800 },
+                { affiliate: nia.id, amount: 1000 },
+            ],
+        ]);
     }, 30_000);
 
     test('isn’t settled until it could be said', async () => {
@@ -672,8 +706,8 @@ describe('one who goes', () => {
         await growth.endAffiliate(ben.id, operator, { stopEarning: true });
         await order(ben.id, 'last');
         expect(await shares('last')).toEqual({ [nia.id]: 1000 });
-        expect((await growth.affiliateStats(ben.id)).earnings).toEqual({
-            usd: { unpaid: 4000, paid: 0 },
+        expect((await growth.affiliateStats(ben.id)).earnings).toMatchObject({
+            usd: { waiting: 4000, ready: 0, paid: 0 },
         });
         // Said once each, however often it is asked.
         await growth.endAffiliate(ben.id, operator, { stopEarning: true });
@@ -748,7 +782,7 @@ describe('an account deleted', () => {
         };
     }
 
-    test('one brought in goes, without a name; what is owed and those below stay', async () => {
+    test('one brought in goes, their code at once and their name once nothing is owed; those below stay', async () => {
         const account = await leaving();
         const nia = await affiliate('nia', 3000);
         const ben = await affiliate('ben', 2000, nia.id, {
@@ -758,23 +792,56 @@ describe('an account deleted', () => {
         });
         const cleo = await affiliate('cleo', 1200, ben.id);
         await order(ben.id, 'owed');
-        expect(await account.leave()).toBe(true);
-        const [row] = await db.select().from(affiliates).where(eq(affiliates.id, ben.id));
-        expect(row).toMatchObject({
-            name: growth.GONE_AFFILIATE,
-            userId: null,
-            notes: null,
-            endedAt: expect.any(Date),
+        const [fan, asked] = [await createTestAccount(), await createTestAccount()];
+        await growth.attributeSignup({ userId: fan.userId, code: ben.code });
+        await db.insert(accountIntents).values({
+            userId: asked.userId,
+            referralCode: ben.slug,
+            source: 'referral',
         });
-        const named = await db
-            .select({ name: affiliateChanges.affiliateName })
-            .from(affiliateChanges)
-            .where(eq(affiliateChanges.affiliateId, ben.id));
-        expect(new Set(named.map(({ name }) => name))).toEqual(new Set([growth.GONE_AFFILIATE]));
-        expect((await growth.affiliateStats(ben.id)).earnings.usd).toEqual({
-            unpaid: 2000,
+        expect(await account.leave()).toBe(true);
+        const read = async () =>
+            (await db.select().from(affiliates).where(eq(affiliates.id, ben.id)))[0]!;
+        const names = async () => {
+            const rows = await db
+                .select({ name: affiliateChanges.affiliateName })
+                .from(affiliateChanges)
+                .where(eq(affiliateChanges.affiliateId, ben.id));
+            return [...new Set(rows.map(({ name }) => name))];
+        };
+        // Whoever pays them out still has to know whom.
+        expect(await read()).toMatchObject({
+            name: 'ben',
+            notes: 'Ben Okri',
+            userId: null,
+            endedAt: expect.any(Date),
+            code: expect.stringMatching(/^GONE[A-Z0-9]{8}$/),
+            slug: expect.stringMatching(/^gone-[a-z0-9]{8}$/),
+        });
+        expect(await names()).toEqual(['ben']);
+        // Their code and address hold a name too, and are read nowhere any more.
+        const everywhere = await db.$client.query<{ all: string }>(
+            `select concat(
+                (select json_agg(a) from affiliates a), (select json_agg(c) from affiliate_changes c),
+                (select json_agg(r) from referrals r), (select json_agg(i) from account_intents i)
+            ) as all`,
+        );
+        expect(everywhere.rows[0]!.all.toUpperCase()).not.toContain(ben.code);
+        expect(everywhere.rows[0]!.all.toUpperCase()).not.toContain(ben.slug.toUpperCase());
+        expect(await db.select({ code: referrals.code }).from(referrals)).toEqual([
+            { code: (await read()).code },
+        ]);
+        expect((await growth.affiliateStats(ben.id)).earnings.usd).toMatchObject({
+            waiting: 2000,
             paid: 0,
         });
+        // Owed still: the job leaves it. The order refunded, nothing is, and the name goes.
+        expect(await growth.forgetPaidNames()).toBe(0);
+        expect(await growth.withdrawEarning('owed')).toBe('withdrawn');
+        expect(await growth.forgetPaidNames()).toBe(1);
+        expect(await read()).toMatchObject({ name: growth.GONE_AFFILIATE, notes: null });
+        expect(await names()).toEqual([growth.GONE_AFFILIATE]);
+        expect(await growth.forgetPaidNames()).toBe(0);
         expect(await placeOf(cleo.id)).toMatchObject({ parentId: nia.id });
         // Nobody is left to pay for what their customers pay from now on.
         await order(ben.id, 'later');
@@ -849,3 +916,33 @@ test('an order whose upper affiliate is removed while it is recorded goes to tho
     }
     expect(await shares('o1')).toEqual({ [cleo.id]: 1200, [ben.id]: 800 });
 }, 30_000);
+
+test('an order the database goes on refusing is given up after a few tries, whichever key it names', async () => {
+    const seller = await affiliate('ada', 2000);
+    const customer = await createTestAccount();
+    // The affiliate's key four times, then the account's, then the affiliate's again: the
+    // sequence goes on counting though each try is undone.
+    await db.execute(sql`create sequence refusals`);
+    await db.execute(sql`create function refuse() returns trigger language plpgsql as $$
+        declare tries bigint := nextval('refusals');
+        begin
+            -- Far past the limit, so that a loop without one ends here and fails.
+            if tries > 20 then return new; end if;
+            raise foreign_key_violation using constraint = case when tries = 5
+                then 'affiliate_earnings_user_id_users_id_fkey'
+                else 'affiliate_earnings_affiliate_id_affiliates_id_fkey' end;
+        end $$`);
+    await db.execute(
+        sql`create trigger refuse before insert on affiliate_earnings for each row execute function refuse()`,
+    );
+    try {
+        await expect(order(seller.id, 'o1', { userId: customer.userId })).rejects.toThrow();
+        const { rows } = await db.execute<{ tries: number }>(
+            sql`select last_value::int as tries from refusals`,
+        );
+        expect(rows[0]!.tries).toBe(5);
+    } finally {
+        await db.execute(sql`drop function refuse() cascade`);
+        await db.execute(sql`drop sequence refusals`);
+    }
+}, 10_000);

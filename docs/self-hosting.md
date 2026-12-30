@@ -110,6 +110,7 @@ The worker runs background jobs with [pg-boss](https://pgboss.io). pg-boss keeps
 | Auth cleanup           | Every five minutes                             | Sweeps expired sessions, attempts and rate-limit rows                                                                                                                                                                                                        |
 | Two-step re-seal       | Every ten minutes                              | Moves authenticator secrets sealed under an older two-step key to the current one. See [Two-step sign-in](#two-step-sign-in)                                                                                                                                 |
 | Billing reconciliation | Daily                                          | Re-reads every billing customer from the provider, when billing is enabled. Queues the end of any pooled family member's personal plan still live or not yet refunded                                                                                        |
+| Affiliates' codes      | Every five minutes                             | Ends the codes of paused, removed and deleted affiliates at Polar, and brings those of resumed ones back, where that didn't go through at once. Only with billing on. See [Pausing and removing](#pausing-and-removing)                                      |
 | Dissolved family plans | When queued                                    | Sets a dissolved family's plan that can still charge, or a renewing plan whose payer is no longer in the family, to end at its period's end, with no refund. See [Dissolved families](#dissolved-families)                                                   |
 | End personal plans     | When queued                                    | Ends a family member's own personal plan at Polar once their files draw from the family's pool, and refunds the unused days. See [Members who pay for a personal plan](#members-who-pay-for-a-personal-plan)                                                 |
 | Expire uploads         | Hourly                                         | Aborts uploads past their expiry. Finishes ones that stalled while completing when the store holds the object                                                                                                                                                |
@@ -835,7 +836,11 @@ Each affiliate gets:
 Commissions:
 
 - are recorded from Polar's `order.paid` webhook, once per order;
-- are shown as owed until an operator marks them paid. Paying them is done outside HushOS.
+- wait for 30 days from the moment the customer paid, by when the order can't be refunded any more. A commission recorded by a version older than 2.0.0 counts from when it was recorded;
+- are ready after that. Paying them is done outside HushOS. **Mark as paid** then marks exactly the earnings the page showed. If those changed meanwhile (a refund, or another operator's payout), nothing is marked and the page says so;
+- are kept as a payout with its amounts, the time and the operator, in `affiliate_changes`. There is no way to undo one in HushOS.
+
+An affiliate can be placed below another one, three levels deep. An order then pays everyone from the seller up out of the top one's commission, never more than that. The menu of each affiliate at `/app/admin/affiliates` has **Add below** and **Move**, and their page shows their orders and every change made to them. The discount of somebody added below is that of the one at the top unless another is given.
 
 A creator whose HushOS account is linked sees their code and earnings on their own Invite friends page.
 
@@ -844,7 +849,22 @@ A creator whose HushOS account is linked sees their code and earnings on their o
 - An order whose customer signed up through nobody is matched by its discount. HushOS keeps the id of every discount an affiliate has had (`affiliate_past_discounts` holds the earlier ones), so renewals go on earning after they get another.
 - Without billing, affiliates can still be enrolled and attributed, but no discount exists to apply.
 
-If an affiliate is removed while one of their orders is being paid, that order's commission can't be recorded:
+#### Pausing and removing
+
+Pausing an affiliate stops their page and code, and those of everybody below them. Removing one stops theirs for good, and those below come under the one above. Neither touches what customers they already brought pay: those keep their discount, as far as Polar does what is said below, and the affiliate goes on earning.
+
+- **Somebody nothing ever came of** is deleted with their discount, and the code is free again. That is one with no order, refunded ones included, no sign-up, nobody ever below, no earlier discount, and whose discount Polar says nobody ever used. If Polar doesn't answer, they stay in the list as removed.
+- **Anybody else** stays in the list as removed, with what they are owed. Their code is never given to somebody else.
+- **An affiliate who was invited and deletes their HushOS account** is removed the same way and earns nothing more. Their code and address are replaced at once, here and at Polar. Their name and your notes stay only while they are owed something, so that you know whom to pay.
+
+At Polar, a stopped code is ended by the discount's end date, a minute ahead of the change. As Polar's code stands today (read in December 2026, not promised in its documentation), a discount past its end date can't be redeemed, and goes on applying to the subscriptions that have it. A resumed affiliate's end date is taken away again.
+
+- HushOS asks Polar right after the change. What Polar didn't take, the worker asks again: after 5 minutes at first, then after pauses that double, up to a day.
+- Until Polar has answered, the affiliate's page and checkout promise no discount, and `/app/admin/affiliates` says that the code still works at Polar, or isn't back yet.
+- Once a day the web server or worker logs an error for it, with the affiliate and the discount under `billing`. `The access token needs the discounts:write scope` means what it says; otherwise set the end date of that discount in the Polar dashboard yourself if it can't wait.
+- If a new affiliate can't be saved after Polar made their discount, HushOS deletes it again. The log line `Discount made at Polar for a new affiliate` has its id, in case the server stopped in between.
+
+If an affiliate is deleted in the moment one of their orders is recorded, that order's commission can't be:
 
 - The web server logs an error, `Commission not recorded: its affiliate was removed while the order was paid`.
 - The log names the order, discount, affiliate, code and currency, under `billing` in its console output (JSON in production).
@@ -2283,6 +2303,15 @@ From a version older than 2.0.0, with billing on and affiliates enrolled:
 - Polar delivers that webhook again, and the new container records it. Start the new web container soon after the migration.
 - Going back to an older version afterwards leaves commissions unrecorded until you upgrade again.
 
+### Codes of paused affiliates
+
+From a version older than 2.0.0, with billing on and affiliates enrolled:
+
+- Older versions stopped a paused affiliate's page, but their code could still be typed at Polar's checkout. The new worker ends those codes at Polar within minutes of its first start, through the discount's end date. Customers who have the discount keep it, as [Polar's code stands today](#pausing-and-removing).
+- The `billing.settle-affiliates` event of that first run counts them (`codes.ended`), without names. To keep a code working, resume the affiliate.
+- It needs the `discounts:write` scope, as enrolling does.
+- Going back to an older version leaves those codes ended. Resume the affiliate in the new version first, or take the end date away in the Polar dashboard.
+
 ### Families on by default
 
 **Upgrading to the families release changes behaviour.**
@@ -2784,6 +2813,12 @@ To roll back to the previous release:
 - `groups` and `drive_version_settings` are locked, reads included, and writes of `workspace_storage` wait, until the migration commits: milliseconds. It takes the three locks together or not at all and tries again for 30 seconds. Where something still reads or writes `groups`, requests that need that table wait behind each try, up to five seconds. Not had in time, the migration fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 
+#### Room for a new form of stored files (`20261230034905_content_suite_4`)
+
+- Lets the database hold files in a form whose writer signs the stored bytes as well. It adds the table `drive_object_hashes` and a column `content_root` to `drive_objects`, `drive_origin_drops` and `drive_report_items`. No app writes that form yet and the server takes no upload of it, so all of it stays empty.
+- No row is rewritten. `drive_objects`, `file_versions`, `drive_origin_drops` and `drive_report_items` are locked together, reads included, until the migration commits: 0.3 s with a million stored files and a million versions, measured on a laptop. It tries for the locks for 30 seconds. Where something still reads or writes `drive_objects`, requests that need that table wait behind each try, up to five seconds. An autovacuum of one of the four is ended and starts again later. Not had by then, it fails with nothing applied. Run it again.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+
 #### The email before older versions go (`20261230005249_versions_notices`)
 
 - Adds the table `drive_version_notices`, who is owed an email about a plan that ended, the column `told_at` to `drive_version_settings`, and `gave_until` to `group_storage`: until when a family's plan is known to have given storage. It is empty until billing writes the family's storage next. No row is rewritten.
@@ -3113,3 +3148,11 @@ SQL
 
 - It is one transaction, and it refuses to run unless `pgboss` records version 48. Jobs, queues and schedules stay; only the two columns go.
 - Then start the previous release's containers. Rolled forward again, this release's worker adds the columns back.
+
+#### Affiliates' payouts release (`20261230032939_affiliate_payouts`)
+
+- Adds columns to `affiliates` (`provider_discount_works`, with a constant default, `provider_discount_refused`, `account_deleted_at`) and `affiliate_earnings` (`payout_id`), an index on the last, a list of whose the order was to `affiliate_withdrawn_orders` (`affiliate_ids`, empty by default), and `paid` among the kinds `affiliate_changes` takes. Nothing is rewritten.
+- It takes `affiliates`, `affiliate_changes`, `affiliate_earnings` and `affiliate_withdrawn_orders` whole, together or not at all, trying for up to 30 seconds. They are held until drizzle's transaction commits: milliseconds. An order paid meanwhile waits, or is delivered again by Polar.
+- The worker of this release ends the codes of paused affiliates at Polar on its first run. See [Codes of paused affiliates](#codes-of-paused-affiliates).
+- With a split-role setup, the default privileges cover it: no new table.
+- Containers of the previous release beside the new ones go on recording orders. A pause made through one of them reaches Polar with the new worker's next run. **Mark paid** in one of them marks everything unpaid at once, waiting commission included, so don't use it during the rollout.

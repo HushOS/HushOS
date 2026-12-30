@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { readRecordSignature, type ServedSignature } from '@hushos/crypto/record-signature';
+import { SIGNED_CONTENT_SUITE } from '@hushos/crypto/content-v4';
 import { bytesParts, type StoredBytes } from '@hushos/crypto/signed-records';
 import { SIZES } from '@hushos/crypto/sizes';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
@@ -161,6 +162,21 @@ export function versionRekeyedStatement(
         input.contentSuite,
         ...rekeyedTail(input.keyEpoch, input.contentKeyEnvelope, origin),
     ]);
+}
+
+/*
+ * What a version's statement says of its stored bytes, from the object's row: suite 4's root, and that the older
+ * suites have none. Anything else is no record at all: a suite 4 version must never pass for one without a root.
+ */
+export function storedBytes(object: {
+    contentSuite: number;
+    contentRoot: Uint8Array | null;
+}): StoredBytes {
+    if ((object.contentSuite === SIGNED_CONTENT_SUITE) !== (object.contentRoot !== null))
+        throw new Error('Only a file in suite 4 has a root, and each of them has one.');
+    return object.contentRoot
+        ? { root: Buffer.from(object.contentRoot).toString('base64url') }
+        : 'unread';
 }
 
 /*

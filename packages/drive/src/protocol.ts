@@ -117,6 +117,8 @@ export const BATCH_PART_URLS = 4;
  */
 export const MAX_COPIES_CHECK = 200;
 export const COPIES_CHECKS_PER_MINUTE = 120;
+/* The most lattice halves one signature-halves request asks for. */
+export const MAX_HALVES_ASKED = 64;
 /* The most records one writers or former-writers request asks about, and how many of each an account makes a minute. */
 export const MAX_WRITER_RECORDS = 64;
 export const WRITERS_PER_MINUTE = 120;
@@ -238,6 +240,11 @@ export type DriveErrorCode =
     | 'key-changed'
     /* A write's signature did not verify against the writer's current signing key. */
     | 'bad-signature'
+    /*
+     * A file in content suite 4, copied, restored or taken in by an account on version 2 keys, whose signature can't
+     * name the file's bytes (400). Nothing was written: the app moves the account to version 3 keys and asks again.
+     */
+    | 'needs-identity-v3'
     /* A share or link made or changed in a family folder, where sharing is not offered. */
     | 'family-sharing'
     /* A move out of a company's area its policy doesn't allow (docs/families-shared-pool.md 6.4). */

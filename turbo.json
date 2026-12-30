@@ -234,6 +234,8 @@
                 "$TURBO_ROOT$/e2e/fixtures/**",
                 "$TURBO_ROOT$/package.json"
             ],
+            // Whether the 5 GiB zip is read whole (src/lib/archives/zip-archive.test.ts).
+            "env": ["LONG_TESTS"],
             "passThroughEnv": ["DATABASE_URL", "TEST_DATABASE_URL"],
             "outputs": []
         },

@@ -170,7 +170,7 @@ class FamilyTrashModelTest {
         assertTrue(model.trashStands(others, session))
         assertFalse("another family's run reached this one's file", model.trashMayWrite(others, session, item))
         // As `show` leaves a family whose check got no answer: the state alone moves; the ledger and the folders stay.
-        model.states[family.groupId] = FamilyState.Failed(FamilyWords.NO_ANSWER)
+        model.states[family.groupId] = FamilyState.Failed(FamilyWords.NO_ANSWER, transient = true)
         assertTrue("its rows left the screen", model.trashStands(mark, session))
         assertEquals(listOf("Recipes.txt"), names(host))
         assertFalse(model.trashMayWrite(mark, session, item))

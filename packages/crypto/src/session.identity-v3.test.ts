@@ -43,7 +43,7 @@ type Call = <K extends keyof CryptoRequests>(
     input: CryptoRequests[K],
 ) => Promise<CryptoResults[K]>;
 
-async function unlocked(userId: string, root: Uint8Array<ArrayBuffer>): Promise<Call> {
+async function unlocked(userId: string, root: Uint8Array<ArrayBuffer>) {
     const deviceKey = await createDeviceKey();
     const bundle = await rememberAccountKey(root, deviceKey, {
         userId,
@@ -58,7 +58,12 @@ async function unlocked(userId: string, root: Uint8Array<ArrayBuffer>): Promise<
             typeof session.handle
         >[0]) as Promise<never>;
     await call('restore', { deviceKey, bundle });
-    return call;
+    /* Locked, and unlocked again by the same account. */
+    const relock = async () => {
+        session.reset();
+        await call('restore', { deviceKey, bundle });
+    };
+    return Object.assign(call, { relock });
 }
 
 async function account(userId: string) {
@@ -654,7 +659,15 @@ describe('a file signed in version 2, copied or given new keys', () => {
                 version: node.versions[0]!.signature!,
             });
         };
-        return { sign, listed, copied, rekeyed };
+        const relock = async () => {
+            await call.relock();
+            await call('identityOpen', {
+                userId: OWNER,
+                identity: owner.now,
+                history: [owner.old],
+            });
+        };
+        return { sign, listed, copied, rekeyed, relock };
     }
 
     test('is what its listing says it is, by the same halves', async () => {
@@ -677,11 +690,11 @@ describe('a file signed in version 2, copied or given new keys', () => {
         const signed = await sign('written');
         const { batches, records } = signed.halves;
         const part = { batches, records: [records[0]!] };
+        expect(await rekeyed(signed)).toEqual(['resealed', 'resealed']);
         expect(await listed(signed, part)).toEqual(['verified', 'unchecked']);
         for (const halves of [undefined, part])
             await expect(copied(signed, halves)).rejects.toThrow('couldn’t check who wrote this');
         expect(await rekeyed(signed, part)).toEqual(['verified', 'resealed']);
-        expect(await rekeyed(signed)).toEqual(['resealed', 'resealed']);
         // In a form of a later app the same.
         const later = decode(signed.name);
         later[0] = 3;
@@ -696,5 +709,37 @@ describe('a file signed in version 2, copied or given new keys', () => {
             records: [...records, { ...other.halves.records[1]!, batch: 1 }],
         };
         expect(await copied(crossed, halves)).toEqual(['resealed', 'verified']);
+    });
+
+    test('once good needs no half any more, until a lock; one that wasn’t is judged by what comes next', async () => {
+        const { sign, listed, copied, rekeyed, relock } = await signedFile();
+        const signed = await sign('written');
+        const both = ['verified', 'verified'];
+        const { signature } = signed.halves.batches[0]!;
+        // Neither a missing half nor a wrong one is remembered.
+        const wrong = {
+            batches: [
+                {
+                    ...signed.halves.batches[0]!,
+                    signature: (signature[0] === 'A' ? 'B' : 'A') + signature.slice(1),
+                },
+            ],
+            records: signed.halves.records,
+        };
+        expect(await listed(signed)).toEqual(['unchecked', 'unchecked']);
+        expect(await listed(signed, wrong)).toEqual(['bad-signature', 'bad-signature']);
+        expect(await listed(signed)).toEqual(['unchecked', 'unchecked']);
+        expect(await listed(signed, signed.halves)).toEqual(both);
+        // Nor does a wrong one take back what was good.
+        for (const halves of [undefined, wrong]) {
+            expect(await listed(signed, halves)).toEqual(both);
+            expect(await copied(signed, halves)).toEqual(both);
+            expect(await rekeyed(signed, halves)).toEqual(both);
+        }
+        // It is remembered of what was signed, and not of the file or its writer.
+        const later = await sign('saved');
+        expect(await listed(later)).toEqual(['unchecked', 'unchecked']);
+        await relock();
+        expect(await listed(signed)).toEqual(['unchecked', 'unchecked']);
     });
 });

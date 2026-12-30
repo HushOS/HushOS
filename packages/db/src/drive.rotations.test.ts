@@ -440,7 +440,7 @@ describe('rotation', () => {
 
         // The file's version envelope is replaced.
         const docNow = await current(doc.id);
-        const newContent = env();
+        const newContent = randomBytes(84);
         expect(
             await signed.rotateNodes({
                 ...ws,
@@ -693,7 +693,9 @@ describe('rotation', () => {
                 ...ws,
                 nodes: [
                     rotated(await current(copy.id), targetEpoch, {
-                        versions: [{ id: copy.currentVersionId!, contentKeyEnvelope: env() }],
+                        versions: [
+                            { id: copy.currentVersionId!, contentKeyEnvelope: randomBytes(84) },
+                        ],
                     }),
                 ],
             });
@@ -858,7 +860,9 @@ describe('rotation', () => {
                 ...ws,
                 nodes: [
                     rotated(lateNode, ws.targetEpoch, {
-                        versions: [{ id: lateNode.currentVersionId!, contentKeyEnvelope: env() }],
+                        versions: [
+                            { id: lateNode.currentVersionId!, contentKeyEnvelope: randomBytes(84) },
+                        ],
                     }),
                 ],
             }),

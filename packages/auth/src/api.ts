@@ -51,6 +51,11 @@ export type StorageAllowance = {
     workspaceId: string;
     quotaBytes: string;
     usedBytes: string;
+    /*
+     * `usedBytes` without earlier versions of files, which make room for others by themselves.
+     * Left out, here and in `own`, by a server that doesn't keep them.
+     */
+    filesBytes?: string;
     reservedBytes: string;
     availableBytes: string;
     /*
@@ -66,7 +71,12 @@ export type StorageAllowance = {
      * on its own (Free and any grants), which is what it keeps after leaving the family.
      * Null on the account's own allowance, where the figures above are already its own.
      */
-    own: { usedBytes: string; allowanceBytes: string; freeBytes?: string } | null;
+    own: {
+        usedBytes: string;
+        filesBytes?: string;
+        allowanceBytes: string;
+        freeBytes?: string;
+    } | null;
 };
 
 export type ContactIdentity = {

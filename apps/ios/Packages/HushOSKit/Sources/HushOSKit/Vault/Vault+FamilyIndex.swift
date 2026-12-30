@@ -176,6 +176,7 @@ extension Vault {
             }
         }
         let decoder = JSONDecoder()
+        let refused = mirror.refused(workspaceId)
         var step = try feed.begin()
         while true {
             guard areaIndexes[workspaceId]?.token == token, isFamilyWorkspace(workspaceId) else { return nil }
@@ -223,6 +224,7 @@ extension Vault {
                 step = try feed.answer(answer: .opened(failed: []))
             case .finished(let report):
                 ended = true
+                if report.reachedHead { mirror.settle(workspaceId, refused, gate: copyGate(familyWorkspace: nil)) }
                 areaIndexes[workspaceId]?.heard.formUnion(report.changes.lazy.map { $0.id.lowercased() })
                 return AreaReading(report: report, handed: handed, at: at)
             }

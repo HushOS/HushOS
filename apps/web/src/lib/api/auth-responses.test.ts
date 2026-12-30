@@ -311,11 +311,13 @@ const cases: Record<string, Case> = {
                     // Past 2^53: the reason these are strings.
                     quotaBytes: '10995116277760000',
                     usedBytes: '2147483648',
+                    filesBytes: '1073741824',
                     reservedBytes: '0',
                     availableBytes: '10995114130276352',
                     pool: { groupId: userId, name: 'The Lovelaces' },
                     own: {
                         usedBytes: '1999999999',
+                        filesBytes: '999999999',
                         allowanceBytes: '5368709120',
                         freeBytes: '3368709121',
                     },

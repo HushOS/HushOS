@@ -201,9 +201,9 @@ describe('what a suite has seen of main', () => {
         expect(lastTested(noMac, 'Android')).toEqual({ tested: 'a', waiting: 'b' });
     });
 
-    // Android is two jobs. A skipped matrix is one job, under a name that is neither part's.
+    // Android is one job in parts. A skipped matrix is one job, under a name that is no part's.
     test('one in two parts only where both passed', () => {
-        const parts = ['Android (app)', 'Android (unit tests)'] as const;
+        const parts = ['Android (app)', 'Android (unit tests, others)'] as const;
         const run = (sha: string, app: string | null, tests: string | null, stopped = false) => ({
             sha,
             stopped,
@@ -229,6 +229,20 @@ describe('what a suite has seen of main', () => {
         expect(lastTested(before, 'Android')).toEqual({ tested: 'a', waiting: undefined });
         expect(lastTested([], 'Android')).toEqual({ tested: undefined, waiting: undefined });
     });
+});
+
+// A part the question leaves out could fail on main, and the next push would still not test it again.
+test('main asks after every part of the Android job', async () => {
+    const text = await Bun.file(new URL('../.github/workflows/ci.yml', import.meta.url)).text();
+    const { jobs } = Bun.YAML.parse(text) as {
+        jobs: {
+            changes: { steps: { id?: string; run?: string }[] };
+            android: { strategy: { matrix: { part: string[] } } };
+        };
+    };
+    const asked = jobs.changes.steps.find(({ id }) => id === 'tested')?.run ?? '';
+    const parts = jobs.android.strategy.matrix.part.map((part) => `Android (${part})`);
+    expect([...asked.matchAll(/'([^']+)'/g)].map((name) => name[1])).toEqual(parts);
 });
 
 test('CI has the step that reads the labels, by the name again.yml looks for', async () => {

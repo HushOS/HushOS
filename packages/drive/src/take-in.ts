@@ -1,7 +1,16 @@
 import { takeInRepository, type RequestHalves } from '@hushos/db';
-import type { ClosedInput, SignatureHalves, TakeInInput, WaitingFilesView } from './api';
+import type {
+    AddressView,
+    ClosedInput,
+    SignatureHalves,
+    TakeInInput,
+    WaitingFilesView,
+    WaitingFileView,
+} from './api';
 import { DOWNLOAD_URL_TTL_SECONDS } from './protocol';
+import { addressesOf, untilFull } from './addresses';
 import {
+    anyVersionEnvelope,
     audienceChanged,
     b64,
     badSignature,
@@ -21,6 +30,7 @@ import {
     requireMadeFor,
     requireMember,
     requireUploadBatch,
+    rootView,
     rotating,
     signature,
     stale,
@@ -29,9 +39,7 @@ import {
     unavailable,
     type Unproven,
     uploadRefused,
-    versionEnvelope,
 } from './server';
-import { primaryStore } from './storage';
 
 /*
  * What was sent through a link, for whoever holds the drive (docs/editable-links-design.md 3 and 19): what
@@ -40,15 +48,22 @@ import { primaryStore } from './storage';
  * under which keys are asked again as each file goes in (@hushos/db, take-in.ts).
  */
 
+type ServedWaiting = Omit<WaitingFilesView, 'files'> & {
+    files: (Omit<WaitingFileView, 'url'> & AddressView)[];
+};
 /* What waits for this account, in every drive, a page at a time; `everyone` as WaitingFilesView says. */
 export async function waitingFiles(
     userId: string,
     after?: string,
-    everyone = false,
-): Promise<WaitingFilesView> {
-    const { rows, more } = await takeInRepository.listWaitingFiles(userId, after, everyone);
-    const store = primaryStore();
-    const urlExpiresAt = new Date(Date.now() + DOWNLOAD_URL_TTL_SECONDS * 1000).toISOString();
+    { everyone = false, hashes = false } = {},
+): Promise<ServedWaiting> {
+    const found = await takeInRepository.listWaitingFiles(userId, after, everyone);
+    // The page ends where its lists would be too much, so none is left out for that.
+    const rows = hashes ? await untilFull(found.rows) : found.rows;
+    const more = found.more || rows.length < found.rows.length;
+    const { addresses, urlExpiresAt } = await addressesOf(rows, DOWNLOAD_URL_TTL_SECONDS, {
+        hashes,
+    });
     const links = new Map(
         rows.map((row) => [
             row.linkId,
@@ -67,32 +82,31 @@ export async function waitingFiles(
             },
         ]),
     );
-    const files = await Promise.all(
-        rows.map(async (row) => ({
-            id: row.id,
-            linkId: row.linkId,
-            objectId: row.objectId,
-            keyEnvelope: b64(row.keyEnvelope),
-            body: b64(row.body),
-            contentSuite: row.contentSuite,
-            chunkSize: row.chunkSize,
-            chunkCount: row.chunkCount,
-            contentNonce: b64(row.contentNonce),
-            ciphertextSize: row.ciphertextSize.toString(),
-            receivedAt: row.receivedAt.toISOString(),
-            ...(row.takenNodeId && row.takenVersionId && row.takenSeq !== null
-                ? {
-                      taken: {
-                          nodeId: row.takenNodeId,
-                          versionId: row.takenVersionId,
-                          takenSeq: row.takenSeq,
-                      },
-                  }
-                : {}),
-            url: await store.presignGet(row.objectKey, DOWNLOAD_URL_TTL_SECONDS),
-            urlExpiresAt,
-        })),
-    );
+    const files = rows.map((row, at) => ({
+        id: row.id,
+        linkId: row.linkId,
+        objectId: row.objectId,
+        keyEnvelope: b64(row.keyEnvelope),
+        body: b64(row.body),
+        contentSuite: row.contentSuite,
+        ...rootView(row.contentRoot),
+        chunkSize: row.chunkSize,
+        chunkCount: row.chunkCount,
+        contentNonce: b64(row.contentNonce),
+        ciphertextSize: row.ciphertextSize.toString(),
+        receivedAt: row.receivedAt.toISOString(),
+        ...(row.takenNodeId && row.takenVersionId && row.takenSeq !== null
+            ? {
+                  taken: {
+                      nodeId: row.takenNodeId,
+                      versionId: row.takenVersionId,
+                      takenSeq: row.takenSeq,
+                  },
+              }
+            : {}),
+        ...addresses[at]!,
+        urlExpiresAt,
+    }));
     return { links: [...links.values()], files, after: more ? rows.at(-1)!.objectId : null };
 }
 
@@ -145,7 +159,7 @@ async function takeInOne(
         node: { id: node.id, parentId: node.parentId, envelopes: envelopes(node) },
         version: {
             id: file.versionId,
-            contentKeyEnvelope: versionEnvelope(file.contentKeyEnvelope),
+            contentKeyEnvelope: anyVersionEnvelope(file.contentKeyEnvelope),
             keyId: givenKeyName(file),
             signature: signature(file.versionSignature),
         },

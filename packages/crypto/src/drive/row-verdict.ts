@@ -1,10 +1,11 @@
-import { sha256 } from '@noble/hashes/sha2.js';
 import { CryptoError } from '../primitives/errors';
-import { copyOf, decode, encode } from '../primitives/keys';
+import { copyOf, decode } from '../primitives/keys';
 import { proofCopy, sameWriter, type BatchProof } from '../primitives/signature-batch';
 import type { Integrity } from '../primitives/signatures';
 import { SIZES } from '../primitives/sizes';
 import { SIGNED_CONTENT_SUITE } from './content-v4';
+import { halfIdOf } from './half-id';
+import type { HeldHalves } from './held-halves';
 import { readRecordSignature, rowWriter } from './record-signature';
 import {
     wholeIntegrity,
@@ -33,8 +34,7 @@ export function longerSignature(signature: string | null) {
 
 /* The lattice half that goes with the 64 bytes of an Ed25519 one; null where it isn't here. */
 export type ProofOf = (signature: Uint8Array) => BatchProof | null;
-/* The Ed25519 half of a row's signature, whichever version it is in: what the lattice half is asked for by. */
-export const edHalf = (signature: Uint8Array) => signature.slice(-SIZES.ed25519.signature);
+export { edHalf } from './half-id';
 
 /*
  * The lattice halves as the server hands them out (POST /drive/workspaces/:id/signature-halves). `id` is the SHA-256
@@ -58,7 +58,7 @@ export function proofsIn(halves: ServedHalves | null | undefined): ProofOf {
         if (signature && steps)
             proofs.set(id, { count: halves!.batches[batch]!.count, index, path: steps, signature });
     }
-    return (signature) => proofs.get(encode(sha256(signature))) ?? null;
+    return (signature) => proofs.get(halfIdOf(signature)) ?? null;
 }
 function bytesOf(value: string) {
     try {
@@ -75,6 +75,8 @@ function bytesOf(value: string) {
  * What can't be told is `unchecked`, and accuses nobody: a half that isn't here (`proof` null), and a pair that
  * isn't, since the account may have changed its keys and this device not heard of it. A record locked again is
  * too: its signer's word is for the locking, and who wrote it is keptIntegrity's to say.
+ *
+ * `held`: the halves that were good before in this session, which take the place of one that isn't here.
  */
 export async function versionTwoIntegrity(
     row: {
@@ -85,6 +87,7 @@ export async function versionTwoIntegrity(
         proof: BatchProof | null;
     },
     known: { writer: TrustedWriter | null } | null,
+    held?: HeldHalves,
 ): Promise<RowVerdict> {
     const { signed, signerId } = row;
     const [signature, proof] = [copyOf(row.signature), row.proof && proofCopy(row.proof)];
@@ -108,7 +111,14 @@ export async function versionTwoIntegrity(
         )
             return 'unchecked';
         return told(
-            await wholeIntegrity(signed, { form: by.form, writer }, by.signature, proof, trusted),
+            await wholeIntegrity(
+                signed,
+                { form: by.form, writer },
+                by.signature,
+                proof,
+                trusted,
+                held,
+            ),
         );
     } catch (error) {
         if (!(error instanceof CryptoError)) return 'unchecked';
