@@ -16,6 +16,8 @@ const server = vi.hoisted(() => ({
     listFails: false,
     stopFails: false,
     lists: 0,
+    /* Holds back the answer to a list, which is as things were when it was asked for. */
+    slow: null as Promise<void> | null,
     /* Each stop that arrived, and whether it ended one. */
     stops: [] as ('ended' | 'nothing ran' | 'failed')[],
     holds: true as boolean | 'unread' | Promise<boolean>,
@@ -26,8 +28,9 @@ vi.mock('@/lib/groups/api', async (original) => ({
     groupsApi: {
         listGroups: async () => {
             server.lists++;
-            if (server.listFails) throw Object.assign(new Error('no answer'), { status: 0 });
-            const { roles, takeover } = server;
+            const { roles, takeover, listFails, slow } = server;
+            if (slow) await slow;
+            if (listFails) throw Object.assign(new Error('no answer'), { status: 0 });
             return {
                 groups: [
                     {
@@ -71,6 +74,7 @@ const { familiesQueryOptions } = await import('./families-shell');
 const { OPENING_HOLDS_MS, watchHere } = await import('./here');
 const { listFamilies } = await import('@/lib/groups/sync');
 const { groupsApi } = await import('@/lib/groups/api');
+const { forgetList, newestList } = await import('@/lib/groups/families-list');
 
 let client: QueryClient;
 let front = true;
@@ -154,6 +158,7 @@ beforeEach(() => {
         listFails: false,
         stopFails: false,
         lists: 0,
+        slow: null,
         stops: [],
         holds: true,
     });
@@ -382,6 +387,82 @@ test('a click goes by a list from minutes ago that names one, without asking aga
     expect(server.stops).toEqual(['ended']);
     // Read once more after the stop, to show what is so.
     expect(server.lists).toBe(lists + 1);
+});
+
+test('news of a take-over takes nobody else’s read away, and asks anew once that one has ended', async () => {
+    await narrow();
+    // Nobody asked by then: this opening is settled, and stops nothing below.
+    await passes();
+    await checked();
+    for (const fails of [false, true]) {
+        const answer = Promise.withResolvers<void>();
+        Object.assign(server, { slow: answer.promise, listFails: fails, lists: 0 });
+        server.takeover = undefined;
+        // Somebody moves a file, say (drive/move-across.ts).
+        const waits = client
+            .fetchQuery({ ...familiesQueryOptions(ME), staleTime: 0, retry: false })
+            .then(
+                (groups) => groups.length,
+                (error: Error) => error.message,
+            );
+        await settled();
+        asks();
+        window.dispatchEvent(new CustomEvent(TAKEOVER_NEWS, { detail: FAMILY }));
+        await settled();
+        expect(server.lists).toBe(1);
+        Object.assign(server, { slow: null, listFails: false });
+        answer.resolve();
+        await settled();
+        expect(await waits).toBe(fails ? 'no answer' : 1);
+        expect(server.lists).toBe(2);
+        expect(newestList(ME)?.groups[0]?.takeover?.userId).toBe(SAM);
+    }
+    expect(server.stops).toEqual([]);
+});
+
+test('a list asked for before the news of a take-over settles nothing, whenever its answer comes', async () => {
+    for (const first of ['the older', 'the newer']) {
+        for (const end of ends.splice(0)) end();
+        client.clear();
+        forgetList();
+        server.stops = [];
+        server.takeover = undefined;
+        const older = Promise.withResolvers<void>();
+        const newer = Promise.withResolvers<void>();
+        server.slow = older.promise;
+        sidebar();
+        await narrow();
+        await checked();
+        // Asked for as HushOS was opened, before Sam asked; the news of that is here first.
+        asks();
+        server.slow = newer.promise;
+        window.dispatchEvent(new CustomEvent(TAKEOVER_NEWS, { detail: FAMILY }));
+        const pass = passes();
+        await settled();
+        const [one, other] = first === 'the older' ? [older, newer] : [newer, older];
+        one.resolve();
+        await settled();
+        expect(server.stops, first).toEqual(first === 'the older' ? [] : ['ended']);
+        other.resolve();
+        server.slow = null;
+        await pass;
+        await settled();
+        expect(server.stops, first).toEqual(['ended']);
+    }
+});
+
+test('news whose list never came: the next click asks for it, however new the last one is', async () => {
+    await narrow();
+    await passes();
+    await checked();
+    asks();
+    server.listFails = true;
+    window.dispatchEvent(new CustomEvent(TAKEOVER_NEWS, { detail: FAMILY }));
+    await pass(10_000);
+    server.listFails = false;
+    expect(server.stops).toEqual([]);
+    await click();
+    expect(server.stops).toEqual(['ended']);
 });
 
 test('one that was stopped gets no second stop from the list before it', async () => {

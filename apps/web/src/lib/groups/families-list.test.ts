@@ -1,4 +1,4 @@
-import { beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { authClient } from '@/lib/auth/auth-client';
 import '@/lib/families/families-keys';
 import type { GroupSummary } from './api';
@@ -8,12 +8,18 @@ import { forgetList, listed, newestList } from './families-list';
 const ME = 'a1a1a1a1-0000-4000-8000-000000000001';
 const names = (userId = ME) => newestList(userId)?.groups.map((group) => group.id);
 const list = (id: string) => [{ id }] as GroupSummary[];
-beforeEach(forgetList);
+const SAM = 'b2b2b2b2-0000-4000-8000-000000000002';
+beforeEach(() => {
+    // The clock stands still: two reads in one tick, or a clock set back, must not change the order.
+    vi.useFakeTimers({ now: new Date('2026-12-30T10:00:00Z') });
+    authClient.store.setState({ unlockedUserId: ME });
+    forgetList();
+});
+afterEach(() => vi.useRealTimers());
 
 test('a list asked for earlier that answers last doesn’t take the place of the newer one', async () => {
     const slow = Promise.withResolvers<GroupSummary[]>();
     const older = listed(ME, () => slow.promise);
-    await new Promise((later) => setTimeout(later, 5));
     await listed(ME, async () => list('new'));
     slow.resolve(list('old'));
     expect(await older).toEqual(list('old'));
@@ -21,11 +27,34 @@ test('a list asked for earlier that answers last doesn’t take the place of the
 });
 
 test('one that got no answer leaves the last; another account has none; a lock or a sign-out forgets it', async () => {
-    authClient.store.setState({ unlockedUserId: ME });
     await listed(ME, async () => list('mine'));
     await listed(ME, () => Promise.reject(new Error('no answer'))).catch(() => {});
     expect(names()).toEqual(['mine']);
-    expect(names('b2b2b2b2-0000-4000-8000-000000000002')).toBeUndefined();
+    expect(names(SAM)).toBeUndefined();
     authClient.store.setState({ unlockedUserId: null });
     expect(names()).toBeUndefined();
+});
+
+test('an answer from before a lock or a change of account goes to whoever asked, and no further', async () => {
+    for (const next of [null, SAM]) {
+        authClient.store.setState({ unlockedUserId: ME });
+        const slow = Promise.withResolvers<GroupSummary[]>();
+        const mine = listed(ME, () => slow.promise);
+        authClient.store.setState({ unlockedUserId: next });
+        // The same account unlocks again before it comes: it is still from before.
+        if (!next) authClient.store.setState({ unlockedUserId: ME });
+        slow.resolve(list('mine'));
+        expect(await mine).toEqual(list('mine'));
+        expect(names()).toBeUndefined();
+    }
+});
+
+test('one read while HushOS was locked is known once it is unlocked', async () => {
+    authClient.store.setState({ unlockedUserId: null });
+    const slow = Promise.withResolvers<GroupSummary[]>();
+    const mine = listed(ME, () => slow.promise);
+    authClient.store.setState({ unlockedUserId: ME });
+    slow.resolve(list('mine'));
+    await mine;
+    expect(names()).toEqual(['mine']);
 });

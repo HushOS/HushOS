@@ -121,5 +121,6 @@ authClient.store.subscribe((state, previous) => {
     if (state.unlockedUserId === previous.unlockedUserId) return;
     session++;
     forgetWords();
-    if (!state.unlockedUserId) forgetList();
+    // An unlock ends nothing: a list read while it was locked is this account's too.
+    if (previous.unlockedUserId) forgetList();
 });

@@ -48,7 +48,12 @@ answerPushes(ME, () => {});
 
 /* The worker asks this tab for the words of a push. */
 function ask(kind: string, data: object = {}) {
-    server.event = { id: 'e', kind, data: { groupId: FAMILY, ...data } };
+    server.event = {
+        id: 'e',
+        createdAt: new Date().toISOString(),
+        kind,
+        data: { groupId: FAMILY, ...data },
+    };
     return new Promise<{ body: string; url: string; about: string } | null>((answer) => {
         const message = new Event('message');
         Object.assign(message, {
@@ -94,6 +99,7 @@ test('each kind has its words, to Sam and to the others', async () => {
     said.soon = await body('takeover-soon', sam);
     runs(ME);
     said.askedSelf = await body('takeover-asked', self);
+    runs(ME, new Date(Date.now() - 60_000).toISOString());
     said.ready = await body('takeover-ready');
     delete server.family!.takeover;
     said.stopped = await body('takeover-stopped', sam);
@@ -156,6 +162,17 @@ test('an asking that comes late says nothing of one that was stopped since, or o
     // The day can move on, and the family's own is the one that is true.
     runs(SAM, '2027-01-29T10:14:00.000Z');
     expect((await ask('takeover-asked', sam))?.body).toContain('Sam can from 29 January, 11:14.');
+});
+
+test('“you can take over now”, a day late, is not said of somebody else’s, nor of a second asking that isn’t due', async () => {
+    runs(ME, new Date(Date.now() - 60_000).toISOString());
+    expect(await body('takeover-ready')).toBe('You can take over Walker now.');
+    // Somebody else's, and due.
+    runs(SAM, new Date(Date.now() - 60_000).toISOString());
+    expect(await ask('takeover-ready')).toBeNull();
+    // Stopped, and asked again: thirty days from then.
+    runs(ME, new Date(Date.now() + 30 * 86_400_000).toISOString());
+    expect(await ask('takeover-ready')).toBeNull();
 });
 
 test('“now manages” is said only of somebody who still does', async () => {

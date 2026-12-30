@@ -427,7 +427,11 @@ async function takeoverNotice(userId: string, notification: TakeoverNotice) {
         case 'stand-in-named':
             return says(`You’re the stand-in for ${family}.`);
         case 'takeover-ready':
-            return takeover?.userId === userId ? says(`You can take over ${family} now.`) : null;
+            // Due by the time this was recorded, both by the server's clock. One asked for again since isn't.
+            return takeover?.userId === userId &&
+                Date.parse(takeover.readyAt) <= Date.parse(notification.createdAt)
+                ? says(`You can take over ${family} now.`)
+                : null;
     }
     const { standInUserId } = notification.data;
     const self = standInUserId === userId;

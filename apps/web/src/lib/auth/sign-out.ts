@@ -1,3 +1,4 @@
+import { forgetList } from '@/lib/groups/families-list';
 import type { useRouter } from '@tanstack/react-router';
 import { authClient } from '@/lib/auth/auth-client';
 import { holdAuthView } from '@/lib/auth/auth-view';
@@ -50,6 +51,8 @@ export class DeviceNotCleared extends Error {
  * DeviceNotCleared when anything stayed.
  */
 export async function clearDevice() {
+    // From the locked screen no lock comes before it, which would forget it (families-keys.ts).
+    forgetList();
     const results: PromiseSettledResult<unknown>[] = [];
     // Nothing is queued to upload from here until a sign-in (a removed browser's own path here).
     // If that fails, the rest is still done, and the clear says it did not finish.
