@@ -7088,6 +7088,8 @@ export async function recordObjectAudit(
             auditedAt: now,
             copyFits,
             ...(copyFits === false ? { replicatedAt: null } : {}),
+            // Written anew, and so not in the cold class any more.
+            ...(outcome === 'recovered' ? { storageClass: 'standard' as const } : {}),
         })
         .where(
             and(eq(driveObjects.id, objectId), inArray(driveObjects.status, ['ready', 'missing'])),

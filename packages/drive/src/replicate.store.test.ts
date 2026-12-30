@@ -1400,8 +1400,13 @@ describe('a lost primary copy', () => {
         const object = await stored(1);
         await copy('small');
         await store(primary.store, object.key, object.bytes.subarray(1));
+        await rows(`update drive_objects set storage_class = 'cold'`);
         expect(await audit(primary.store)).toMatchObject({ recovered: 1, missing: 0 });
         expect((await bytesAt(primary.store, object.key)).equals(object.bytes)).toBe(true);
+        // As the store has it now.
+        expect(await rows('select storage_class from drive_objects')).toEqual([
+            { storage_class: 'standard' },
+        ]);
     });
 
     test.each([
