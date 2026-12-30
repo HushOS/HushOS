@@ -2,14 +2,14 @@ import { Button } from '@/components/ui/button';
 import type { WaitingLoss } from '@/lib/drive/waiting-loss';
 
 /*
- * In a question that deletes a folder or gives it up: the files sent through links that go with it
- * (lib/drive/waiting-loss.ts). Its button waits until this is known. `through`: "its link".
+ * In a question that deletes a folder: the files sent through links that go with it
+ * (lib/drive/waiting-loss.ts). Its button waits until this is known.
  */
-export function WaitingLossLine({ loss, through }: { loss: WaitingLoss; through: string }) {
+export function WaitingLossLine({ loss }: { loss: WaitingLoss }) {
     if (loss.state === 'failed')
         return (
             <p role="alert" className="text-sm" data-waiting-loss="failed">
-                Couldn’t check for files sent through {through}.{' '}
+                Couldn’t check for files sent through links.{' '}
                 <Button variant="link" className="h-auto p-0" onClick={loss.again}>
                     Try again
                 </Button>
@@ -18,8 +18,18 @@ export function WaitingLossLine({ loss, through }: { loss: WaitingLoss; through:
     if (loss.state !== 'known' || !loss.files) return null;
     const one = loss.files === 1;
     return (
-        <p className="text-sm" data-waiting-loss={loss.files}>
-            {`${loss.files} ${one ? 'file' : 'files'} sent through ${through} ${one ? 'isn’t' : 'aren’t'} added yet and ${one ? 'is' : 'are'} deleted too.`}
+        <p
+            role={loss.again ? 'alert' : undefined}
+            className="text-sm"
+            data-waiting-loss={loss.files}
+        >
+            {`${loss.files} ${one ? 'file' : 'files'} sent through links ${one ? 'isn’t' : 'aren’t'} added yet and ${one ? 'is' : 'are'} deleted too.`}
+            {loss.again?.since && (
+                <>
+                    <br />
+                    More files came in.
+                </>
+            )}
         </p>
     );
 }

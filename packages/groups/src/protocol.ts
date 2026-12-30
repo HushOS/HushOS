@@ -57,6 +57,8 @@ export type GroupErrorCode =
     | 'takeover-wait'
     /* Taking over: the 30 days aren't over, or nothing runs. */
     | 'takeover-not-due'
+    /* As Drive's code of that name (@hushos/drive/protocol). */
+    | 'files-waiting'
     | 'too-large'
     | 'rate-limited'
     | 'unavailable';

@@ -1,4 +1,4 @@
-import { DriveApiError } from '@hushos/drive/api';
+import { DriveApiError, type WaitingIn } from '@hushos/drive/api';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
     driveClient,
@@ -12,6 +12,7 @@ import {
 import { sessionNow } from '@/lib/account/device-session';
 import { folderCapabilities } from '@/lib/drive/folder-capabilities';
 import { drainTrash, myTrashWords, type TrashPlace } from '@/lib/drive/trash-place';
+import { toldIn } from '@/lib/drive/waiting-told';
 import { KEY_CHANGE_WAIT } from '@/lib/families/key-change-words';
 
 /*
@@ -19,17 +20,19 @@ import { KEY_CHANGE_WAIT } from '@/lib/families/key-change-words';
  * Opens Drive first, so it works from any page, and refreshes every listing
  * after each batch so the person watches it drain, then the catalogue behind
  * Recent and search. Returns what was purged; null when the session it began in
- * ended first, and then nothing more is sent and nothing is to be said.
+ * ended first, and then nothing more is sent and nothing is to be said. `told`: what the person was told
+ * waits in it, sent through links.
  */
 export async function emptyTrashAll(
     queryClient: QueryClient,
     userId: string,
+    told: WaitingIn[],
     onProgress?: (purged: number) => void,
     stands = sessionNow(),
 ) {
-    await queryClient.fetchQuery(driveOpenQueryOptions(userId));
+    const { workspaceId } = await queryClient.fetchQuery(driveOpenQueryOptions(userId));
     const purged = await drainTrash(
-        (check) => driveClient.emptyTrash(check),
+        (check) => driveClient.emptyTrash(check, toldIn(told, workspaceId)),
         stands,
         (gone) => {
             onProgress?.(gone);
@@ -67,10 +70,11 @@ export function useMyTrash(
         begin: () => beginTrash(null),
         // The server empties it whole, a step at a time: a folder's contents go with it, so it can
         // count more than the rows listed.
-        empty: async (run, going, onGone) => {
+        empty: async (run, going, onGone, told) => {
             await emptyTrashAll(
                 queryClient,
                 userId,
+                told,
                 (purged) => onGone(Math.min(purged, going.length)),
                 run.stands,
             );

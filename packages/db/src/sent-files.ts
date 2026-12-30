@@ -322,13 +322,17 @@ export async function finishReceiving(at: SentFileRow, storedSize: bigint | null
         /*
          * Its moment is the link's last use, and later than the use before, whatever a clock says: an
          * undo deletes what came by the moment its person was told of (undo-link.ts). The link keeps
-         * it when the files are gone from here. To the millisecond, as that moment is sent.
+         * it when the files are gone from here. To the millisecond, as that moment is sent. And later
+         * than all that wait in the drive, whichever link brought them: whoever deletes a folder is told
+         * of all of them by one moment (waiting.ts).
          */
         const [use] = await tx
             .update(driveAddLinks)
             .set({
                 lastUsedAt: sql`greatest(date_trunc('milliseconds', clock_timestamp()),
-                    ${driveAddLinks.lastUsedAt} + interval '1 millisecond')`,
+                    ${driveAddLinks.lastUsedAt} + interval '1 millisecond',
+                    (select max(f.received_at) from drive_sent_files f
+                     where f.workspace_id = ${row.workspaceId}) + interval '1 millisecond')`,
             })
             .where(eq(driveAddLinks.id, link.id))
             .returning({ at: driveAddLinks.lastUsedAt });

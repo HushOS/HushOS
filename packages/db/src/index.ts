@@ -16,6 +16,7 @@ export { VISIT_TICKET_LENGTH, VISIT_TICKET_MS } from './visit-ticket';
 export * as sentFilesRepository from './sent-files';
 export * as takeInRepository from './take-in';
 export * as undoLinkRepository from './undo-link';
+export * as waitingRepository from './waiting';
 export { recordLinkNotices } from './link-notices';
 export * as takeoverNoticesRepository from './takeover-notices';
 export { endExpiredAddLinks } from './add-links-end';

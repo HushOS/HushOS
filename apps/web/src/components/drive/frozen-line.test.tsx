@@ -125,13 +125,11 @@ test('says how many files sent to a folder go with it, and waits until that is k
     await user.click(screen.getByRole('button', { name: 'Delete forever' }));
     const remove = await screen.findByRole('button', { name: 'Delete forever' });
     expect(remove).toBeDisabled();
-    expect(
-        await screen.findByText(/Couldn’t check for files sent through its links/),
-    ).toBeVisible();
+    expect(await screen.findByText(/Couldn’t check for files sent through links/)).toBeVisible();
     expect(remove).toBeDisabled();
     waits.down = false;
     await user.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(await screen.findByText(/^3 files sent through its links aren’t added/)).toBeVisible();
+    expect(await screen.findByText(/^3 files sent through links aren’t added/)).toBeVisible();
     expect(asked).toEqual([]);
     await user.click(remove);
     await vi.waitFor(() => expect(asked).toEqual(['delete']));

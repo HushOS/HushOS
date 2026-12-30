@@ -525,6 +525,10 @@ export interface AuthApi {
         attemptToken: string;
         finishLoginRequest: string;
         twoStep?: StepInput;
+        /* What they were told waits where this deletes, by drive (@hushos/drive/api, WaitingIn). */
+        waiting?: { workspaceId: string; files: number; until: string | null }[];
+        /* Turns the links off first that let people add files there. */
+        endLinks?: boolean;
     }): Promise<unknown>;
     updateProfile(name: string): Promise<{ user: SessionUser }>;
 }

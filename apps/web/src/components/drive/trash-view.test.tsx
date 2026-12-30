@@ -1,3 +1,4 @@
+import { DriveApiError, type WaitingTold } from '@hushos/drive/api';
 import type { DriveNode, TrashItem } from '@hushos/drive/client';
 import { ROW_UNSETTLED } from '@hushos/drive/write-gate';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -66,6 +67,9 @@ const row = (id: string, workspaceId: string, name: string): TrashItem => {
 };
 
 let sent: string[];
+/* What each of those said waits there, and what does by then, by folder. */
+let told: WaitingTold[];
+let moreCame: Record<string, WaitingTold>;
 let client: QueryClient;
 let spaces: ReturnType<typeof createSpaceRegistry<never>>;
 let after: () => void;
@@ -78,6 +82,8 @@ beforeEach(() => {
     refetch.now = async () => {};
     waits.counts = async () => [];
     sent = [];
+    told = [];
+    moreCame = {};
     after = () => {};
     restoreTo = () => {};
     feed = async () => {};
@@ -103,9 +109,20 @@ beforeEach(() => {
                 },
                 listFolder: async (id: string) => ({ folder: { id, workspaceId, keyEpoch: 1 } }),
                 restore: async (node: DriveNode) => restoreTo(node),
-                purgeMany: async (at: string, ids: string[]) => {
+                purgeMany: async (
+                    at: string,
+                    ids: string[],
+                    _check: unknown,
+                    waiting: WaitingTold,
+                ) => {
                     sent.push(`${at} ${ids.join(',')}`);
+                    told.push(waiting);
                     after();
+                    const now = moreCame[at];
+                    if (now && waiting.files < now.files)
+                        throw new DriveApiError('More files came in.', 'files-waiting', 409, {
+                            waiting: [{ workspaceId: at, ...now }],
+                        });
                     return { results: ids.map((id) => ({ id, status: 'purged' })) };
                 },
             } as never,
@@ -295,6 +312,36 @@ test('files that wait for a folder are told of before it is deleted, and nothing
     expect(await within(question).findByText(/^3 files sent through/)).toBeVisible();
     await user.click(yes);
     await vi.waitFor(() => expect(sent).toEqual(['house a']));
+});
+
+test('more that came by then is asked about with the new number, and only that answer deletes', async () => {
+    const items = ['house', 'photos'].map((at) => row(`in-${at}`, at, `Summer ${at}`));
+    for (const { node } of items) node.kind = 'folder';
+    const user = await show(items);
+    const at = (second: number) => `2026-12-30T09:00:0${second}.000001Z`;
+    waits.counts = async () => [
+        { workspaceId: 'house', trashed: ['in-house'], files: 1, until: at(1) },
+        { workspaceId: 'photos', trashed: ['in-photos'], files: 2, until: at(2) },
+    ];
+    moreCame = { house: { files: 4, until: at(5) }, photos: { files: 3, until: at(4) } };
+    await user.click(screen.getByRole('checkbox', { name: /Summer house/ }));
+    await user.click(screen.getByRole('checkbox', { name: /Summer photos/ }));
+    await user.keyboard('{Delete}');
+    const answer = async (said: RegExp) => {
+        const question = await screen.findByRole('alertdialog');
+        expect(await within(question).findByText(said)).toBeVisible();
+        await user.click(within(question).getByRole('button', { name: 'Delete forever' }));
+    };
+    await answer(/^3 files sent through links aren’t added yet and are deleted too\.$/);
+    // Of both folders together, and nothing went meanwhile.
+    await answer(/^7 files sent through links .*More files came in\.$/);
+    await vi.waitFor(() => expect(told).toHaveLength(4));
+    expect(told.slice(2)).toEqual([moreCame.house, moreCame.photos]);
+    await vi.waitFor(() =>
+        expect(toasts).toEqual([
+            { type: 'success', title: '2 items deleted forever', description: undefined },
+        ]),
+    );
 });
 
 test('a family folder that goes takes a question about what was in it along', async () => {

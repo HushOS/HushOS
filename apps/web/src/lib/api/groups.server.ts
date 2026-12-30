@@ -37,6 +37,8 @@ import {
     signedStatementSchema,
     tokenSchema,
     uuidSchema,
+    waitingInFields,
+    waitingSchema,
     workspaceKeySchema,
 } from '@/lib/api/shared.server';
 import {
@@ -375,6 +377,7 @@ export const groupsApi = new Elysia()
                     body: t.Object({
                         endsLapsed: endsLapsedSchema,
                         expect: t.Optional(t.Literal('accepted')),
+                        ...waitingInFields,
                     }),
                     response: { 200: leftResponse },
                 },
@@ -483,7 +486,7 @@ export const groupsApi = new Elysia()
                 {
                     groupWrite: true,
                     params: areaParams,
-                    body: t.Object(rosterCallFields),
+                    body: t.Object({ ...rosterCallFields, waiting: waitingSchema }),
                     response: { 200: chainHeadResponse },
                 },
                 async ({ user, params, body }) =>

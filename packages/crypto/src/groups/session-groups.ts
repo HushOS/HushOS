@@ -350,6 +350,8 @@ export type RosterCallBody = {
         root: AreaRootWire;
         selfGrant: WorkspaceKeyEnvelope;
     };
+    /* With a folder's deletion: what the manager was told waits in it, sent through links. */
+    waiting?: { files: number; until: string | null };
 };
 
 /* Route 5's page, as the caller gathered it from version 1 or after the cache. */

@@ -19,7 +19,8 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { clientFor, clientHere, driveError, driveKeys } from '@/lib/drive/drive';
 import { tryAgain as tryItAgain } from '@/lib/drive/kept-items';
-import { useWaitingLoss, type WaitingLoss } from '@/lib/drive/waiting-loss';
+import { NO_LOSS, useWaitingLoss, type WaitingLoss } from '@/lib/drive/waiting-loss';
+import { toldIn } from '@/lib/drive/waiting-told';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -60,8 +61,10 @@ export function FrozenNote({ node }: { node: DriveNode }) {
     const [asking, setAsking] = useState(false);
     // Sent through links to it, or to what is in it, and not added yet: deleted with it.
     const folder = node.kind === 'folder';
-    const loss = useWaitingLoss(asking && folder, ({ path }) => path.includes(node.id));
-    const lost: WaitingLoss = folder ? loss : { state: 'known', files: 0 };
+    const { loss, refused } = useWaitingLoss(asking && folder, ({ path }) =>
+        path.includes(node.id),
+    );
+    const lost: WaitingLoss = folder ? loss : NO_LOSS;
     const client = clientHere(node.workspaceId);
     if (!shown || !client) return null;
     const deletable = client.opensNowhere(node);
@@ -102,10 +105,14 @@ export function FrozenNote({ node }: { node: DriveNode }) {
         }
     }
     async function deleteForever() {
+        if (lost.state !== 'known') return;
         setAsking(false);
         setBusy('deleting');
         try {
-            const outcome = await clientFor(node.workspaceId).deleteShut(node);
+            const outcome = await clientFor(node.workspaceId).deleteShut(
+                node,
+                toldIn(lost.told, node.workspaceId),
+            );
             cue(outcome === 'deleted' ? 'close' : 'success');
             toast.add({
                 type: 'success',
@@ -117,6 +124,7 @@ export function FrozenNote({ node }: { node: DriveNode }) {
                           : 'It opens again. It’s in the Trash.',
             });
         } catch (error) {
+            if (refused(error)) return setAsking(true);
             cue('error');
             toast.add({
                 type: 'error',
@@ -162,7 +170,7 @@ export function FrozenNote({ node }: { node: DriveNode }) {
                             It and everything in it are deleted. This can’t be undone.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
-                    <WaitingLossLine loss={lost} through="its links" />
+                    <WaitingLossLine loss={lost} />
                     <AlertDialogFooter>
                         <AlertDialogCancel>Cancel</AlertDialogCancel>
                         <AlertDialogAction

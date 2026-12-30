@@ -221,30 +221,10 @@ export function createMakersLinks(drive: {
         return { files: await openWaiting(page), links: page.links, after: page.after };
     }
     /*
-     * How many wait for each of this account's links, none opened: for what is said before something
-     * goes that takes them with it.
+     * How many wait by folder, from everybody's links, where this account may delete: for what is said
+     * before something goes that takes them with it.
      */
-    async function waitingCounts() {
-        const counts = new Map<
-            string,
-            Pick<
-                WaitingFilesView['links'][number],
-                'workspaceId' | 'nodeId' | 'trashed' | 'path'
-            > & {
-                files: number;
-            }
-        >();
-        let after: string | undefined;
-        do {
-            const page = await api.waitingFiles(after);
-            for (const { id, workspaceId, nodeId, trashed, path } of page.links)
-                if (!counts.has(id))
-                    counts.set(id, { workspaceId, nodeId, trashed, path, files: 0 });
-            for (const { linkId } of page.files) counts.get(linkId)!.files++;
-            after = page.after ?? undefined;
-        } while (after);
-        return [...counts.values()];
-    }
+    const waitingCounts = async () => (await api.waitingCounts()).folders;
     async function openWaiting({ links, files }: WaitingFilesView): Promise<WaitingFile[]> {
         if (!files.length) return [];
         const userId = await drive.keyholder(false);

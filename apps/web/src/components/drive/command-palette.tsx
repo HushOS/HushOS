@@ -195,17 +195,21 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
     const one = selection.length === 1;
     const some = selection.length > 0;
 
-    const lost = useWaitingLoss(confirm !== null, undefined, waitingInMyTrash);
+    const { loss: lost, refused } = useWaitingLoss(confirm !== null, undefined, waitingInMyTrash);
     async function emptyTrash() {
+        if (lost.state !== 'known') return;
         setBusy(true);
+        let again = false;
         try {
-            if ((await emptyTrashAll(queryClient, user.id)) === null) return;
+            if ((await emptyTrashAll(queryClient, user.id, lost.told)) === null) return;
             cue('close');
             toast.add({
                 type: 'success',
                 title: 'Trash emptied',
             });
         } catch (error) {
+            again = refused(error);
+            if (again) return;
             cue('error');
             toast.add({
                 type: 'error',
@@ -214,7 +218,7 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
             });
         } finally {
             setBusy(false);
-            setConfirm(null);
+            if (!again) setConfirm(null);
         }
     }
     async function signOut() {
@@ -628,7 +632,7 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
                             Everything in it is deleted for good.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
-                    <WaitingLossLine loss={lost} through="links to what’s in it" />
+                    <WaitingLossLine loss={lost} />
                     <AlertDialogFooter>
                         <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
                         <AlertDialogAction

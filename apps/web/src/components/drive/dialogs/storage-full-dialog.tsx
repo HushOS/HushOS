@@ -95,7 +95,7 @@ export function StorageFullDialog() {
         enabled: open,
         staleTime: 0,
     });
-    const lost = useWaitingLoss(open, undefined, waitingInMyTrash);
+    const { loss: lost, refused: moreCame } = useWaitingLoss(open, undefined, waitingInMyTrash);
     const billing = useBillingEnabled();
     const catalogue = useQuery({ ...catalogueQueryOptions, enabled: open && billing });
     const summary = useQuery({ ...billingQueryOptions, enabled: open && billing });
@@ -130,11 +130,15 @@ export function StorageFullDialog() {
     }
 
     async function emptyTrash() {
+        if (lost.state !== 'known') return;
+        // One drive's, this person's own.
+        const [told = { files: 0, until: null }] = lost.told;
         setWorking('trash');
         try {
+            const step = (check: () => void) =>
+                driveClient.emptyTrash(check, { files: told.files, until: told.until });
             // Signed out or locked meanwhile: nothing more is deleted, and nothing is said.
-            if ((await drainTrash((check) => driveClient.emptyTrash(check), sessionNow())) === null)
-                return;
+            if ((await drainTrash(step, sessionNow())) === null) return;
             cue('close');
             toast.add({
                 type: 'success',
@@ -145,6 +149,7 @@ export function StorageFullDialog() {
             setOpen(false);
             await retryRefused();
         } catch (error) {
+            if (moreCame(error)) return;
             cue('error');
             toast.add({
                 type: 'error',
@@ -248,9 +253,7 @@ export function StorageFullDialog() {
                         }
                         onClick={() => void emptyTrash()}
                     />
-                    {trashBytes > 0n && (
-                        <WaitingLossLine loss={lost} through="links to what’s in the Trash" />
-                    )}
+                    {trashBytes > 0n && <WaitingLossLine loss={lost} />}
                     {storage.data && !makeRoom && (
                         <Way
                             icon={HistoryIcon}

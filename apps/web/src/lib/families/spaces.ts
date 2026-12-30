@@ -1,3 +1,4 @@
+import type { WaitingTold } from '@hushos/drive/api';
 import type { GroupView, GroupWriter, SharingPolicy } from '@hushos/crypto';
 import type { NodeView, WorkspaceView } from '@hushos/drive/api';
 import {
@@ -946,8 +947,18 @@ export function createFamilyFolder(userId: string, groupId: string, name: string
  * The server stops serving it to everyone and keeps its files 30 days, as
  * the trash does, before they go for good. Nothing brings it back.
  */
-export function deleteFamilyFolder(userId: string, groupId: string, workspaceId: string) {
-    return stageChange(familyContext(userId), groupId, { kind: 'retire', workspaceId });
+export function deleteFamilyFolder(
+    userId: string,
+    groupId: string,
+    workspaceId: string,
+    waiting: WaitingTold,
+) {
+    return stageChange(
+        familyContext(userId),
+        groupId,
+        { kind: 'retire', workspaceId },
+        { waiting },
+    );
 }
 
 /*

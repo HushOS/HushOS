@@ -26,6 +26,7 @@ import {
     revokedResponse,
     takenInResponse,
     undoneResponse,
+    waitingCountsResponse,
     waitingFilesResponse,
 } from '@/lib/api/drive-responses.server';
 import {
@@ -375,6 +376,12 @@ const routes = new Elysia()
                         everyone: query.everyone === '1',
                         hashes: query.hashes === '1',
                     }),
+            )
+            // For the question before a delete for good: how many wait, from everybody's links.
+            .get(
+                '/drive/add-links/waiting/counts',
+                { response: { 200: waitingCountsResponse } },
+                async ({ user }) => takingIn.waitingCounts(user.id),
             )
             .post(
                 '/drive/add-links/waiting/take-in',

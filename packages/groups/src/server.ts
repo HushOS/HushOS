@@ -45,7 +45,13 @@ import {
     queuePlanEnding,
     type SeatResult,
 } from '@hushos/billing/server';
-import { authRepository, familySharesRepository, groupsRepository, madeFor } from '@hushos/db';
+import {
+    authRepository,
+    familySharesRepository,
+    groupsRepository,
+    madeFor,
+    waitingRepository,
+} from '@hushos/db';
 import {
     choiceView,
     nodeEnvelopesInput,
@@ -2775,13 +2781,28 @@ export async function leave(
      * `expect: 'accepted'` for declining an invitation, which withdraws only a membership still
      * waiting: one let in meanwhile is refused (`stale`, reason `admitted`) and nothing leaves.
      */
-    body: { endsLapsed?: string[]; expect?: 'accepted' } = {},
+    body: {
+        endsLapsed?: string[];
+        expect?: 'accepted';
+        /* What they were told waits in its folders, where leaving ends the family (waitingRepository). */
+        waiting?: waitingRepository.WaitingIn[];
+        /* Asked again: its links go off first, so that no sender can put this off for ever. */
+        endLinks?: boolean;
+    } = {},
 ) {
     const onlyAccepted = body.expect === 'accepted';
     if (!onlyAccepted && (await paysForGroup(groupId, userId))) throw youPay();
     // The leave's own rule first (its refusals end nothing), then the payer's lapsed plan, once
     // confirmed, then the leave.
-    const preview = await groupsRepository.previewLeave(groupId, userId, { onlyAccepted });
+    const { waiting } = body;
+    if (body.endLinks) {
+        const would = await groupsRepository.previewLeave(groupId, userId, {
+            onlyAccepted,
+            waiting: null,
+        });
+        if (would.status === 'dissolved') await groupsRepository.endLinksIfAlone(groupId, userId);
+    }
+    const preview = await groupsRepository.previewLeave(groupId, userId, { onlyAccepted, waiting });
     if (preview.status !== 'left' && preview.status !== 'dissolved') return leaveAnswer(preview);
     const ended = await endPayersLapsedPlan(groupId, userId, 'You', body.endsLapsed, {
         dissolving: preview.status === 'dissolved',
@@ -2792,6 +2813,7 @@ export async function leave(
         await groupsRepository.leaveGroup(groupId, userId, {
             mustDissolve: ended?.live === true,
             onlyAccepted,
+            waiting,
         }),
         groupId,
     );
@@ -2930,13 +2952,14 @@ export async function createArea(
  * area row is the folder's tombstone, signed by a `members` holder like every
  * roster, and nothing else in the call. The repository marks the area deleted
  * in the same transaction; its files stay for Drive's trash retention, then
- * the purge job takes them.
+ * the purge job takes them. `waiting`: what the manager was told waits there,
+ * sent through links, which goes at once (waitingRepository).
  */
 export async function deleteArea(
     userId: string,
     groupId: string,
     workspaceId: string,
-    call: RosterCall,
+    { waiting, ...call }: RosterCall & { waiting?: waitingRepository.Waiting },
 ) {
     if (
         (call.rotations?.length ?? 0) > 0 ||
@@ -2949,7 +2972,7 @@ export async function deleteArea(
         groupId,
         userId,
         call,
-        { kind: 'retire', workspaceId },
+        { kind: 'retire', workspaceId, waiting },
         { retireArea: workspaceId },
     );
 }

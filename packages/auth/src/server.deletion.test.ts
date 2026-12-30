@@ -26,8 +26,9 @@ process.env.EMAIL_FROM = 'HushOS <hushos@hushos.test>';
 
 const { closeDatabase, resetDatabase } = await import('../../db/test/helpers');
 const { registration } = await import('../../db/test/accounts');
-const { authRepository, db, twoStepRepository } = await import('@hushos/db');
-const { accountDevices, users } = await import('@hushos/db/schema');
+const { inboxOf } = await import('../../db/test/taking');
+const { authRepository, db, twoStepRepository, waitingRepository } = await import('@hushos/db');
+const { accountDevices, accountIdentities, users } = await import('@hushos/db/schema');
 const auth = await import('./server');
 
 const PASSWORD = 'correct horse battery staple';
@@ -147,11 +148,20 @@ async function signInWithCode(email: string, code: string) {
     return auth.finishLoginStep({ token: asked.twoStep.token, proof: { kind: 'totp', code } });
 }
 
+/* A folder in the drive of the one account there is, that links lead to; its keys are ones this test signs with. */
+async function inboxFor(userId: string) {
+    await db.delete(accountIdentities);
+    const own = await db.query.personalWorkspaces.findFirst({ where: { userId } });
+    const { workspaceId } = own!;
+    return { workspaceId, inbox: await inboxOf({ userId, workspaceId }) };
+}
+
 /* The deletion as the client runs it: the password proved again, then the request. */
 async function deleteWithPassword(
     sessionToken: string,
     beforeDelete: (userId: string) => Promise<void>,
     twoStep?: Parameters<typeof auth.finishAccountDeletion>[1]['twoStep'],
+    more: Pick<Parameters<typeof auth.finishAccountDeletion>[1], 'waiting' | 'endLinks'> = {},
 ) {
     const start = client.startLogin({ password: PASSWORD });
     const { attemptToken, loginResponse } = await auth.startAccountDeletion(
@@ -167,7 +177,7 @@ async function deleteWithPassword(
     });
     return auth.finishAccountDeletion(
         sessionToken,
-        { attemptToken, finishLoginRequest: finish!.finishLoginRequest, twoStep },
+        { attemptToken, finishLoginRequest: finish!.finishLoginRequest, twoStep, ...more },
         beforeDelete,
     );
 }
@@ -240,6 +250,55 @@ describe('deleting an account', () => {
         expect(await remove()).toEqual({ success: true });
         expect(billing).toHaveBeenCalledExactlyOnceWith(maya.userId);
         expect(await db.select().from(users)).toHaveLength(0);
+    }, 60_000);
+
+    test('while more waits than they were told of, nothing is deleted or stopped, and no sender can keep it so', async () => {
+        const sam = await account();
+        const { workspaceId, inbox } = await inboxFor(sam.userId);
+        const link = await inbox.link();
+        const billing = vi.fn(async () => undefined);
+        const told = async () =>
+            (await waitingRepository.waitingCounts(sam.userId)).map(
+                ({ workspaceId: at, files, until }) => ({ workspaceId: at, files, until }),
+            );
+        const remove = (more?: Parameters<typeof deleteWithPassword>[3]) =>
+            deleteWithPassword(sam.sessionToken, billing, undefined, more);
+        const refused = (files: number) => ({
+            name: 'FilesWaitingError',
+            planStopped: false,
+            waiting: [{ workspaceId, files }],
+        });
+
+        await inbox.waiting(link);
+        // An app from before this, which says nothing.
+        await expect(remove()).rejects.toMatchObject(refused(1));
+        const waiting = await told();
+        await inbox.waiting(link);
+        await expect(remove({ waiting })).rejects.toMatchObject(refused(2));
+        expect(billing).not.toHaveBeenCalled();
+        expect(await db.select().from(users)).toHaveLength(1);
+
+        // Asked again, their links go off first: a third that came is said once more, and is the last.
+        const second = await told();
+        await inbox.waiting(link);
+        await expect(remove({ waiting: second, endLinks: true })).rejects.toMatchObject(refused(3));
+        await expect(inbox.waiting(link)).rejects.toThrow();
+        expect(billing).not.toHaveBeenCalled();
+        expect(await remove({ waiting: await told(), endLinks: true })).toEqual({ success: true });
+        expect(billing).toHaveBeenCalledOnce();
+        expect(await db.select().from(users)).toHaveLength(0);
+    }, 60_000);
+
+    test('more files that come once the plan was stopped are said with that, and the account stays', async () => {
+        const sam = await account();
+        const { inbox } = await inboxFor(sam.userId);
+        const link = await inbox.link();
+        const billing = vi.fn(async () => void (await inbox.waiting(link)));
+        await expect(deleteWithPassword(sam.sessionToken, billing)).rejects.toMatchObject({
+            planStopped: true,
+            waiting: [{ files: 1 }],
+        });
+        expect(await db.select().from(users)).toHaveLength(1);
     }, 60_000);
 
     /*

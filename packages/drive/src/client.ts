@@ -64,6 +64,8 @@ import {
 } from './tags';
 import {
     type RotationWork,
+    type WaitingTold,
+    waitingNow,
     DriveApiError,
     servedDocument,
     type DriveApi,
@@ -4761,9 +4763,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * Delete forever, for a frozen item a look here found nothing opens. Another device may have given it
      * a key that opens since it was listed, so it is looked at again in the Trash, and goes only as that
      * look found it. `opens`: nothing was deleted, and it is where it was; `in-trash`: the same, but it
-     * is in the Trash.
+     * is in the Trash. With more waiting in it than `waiting`, sent through links, it is where it was too,
+     * and the server's refusal is thrown.
      */
-    async function deleteShut(node: DriveNode): Promise<'deleted' | 'opens' | 'in-trash'> {
+    async function deleteShut(
+        node: DriveNode,
+        waiting?: WaitingTold,
+    ): Promise<'deleted' | 'opens' | 'in-trash'> {
         const ws = node.workspaceId;
         const changed = () =>
             new DriveApiError('This item changed since you last saw it.', 'stale', 409);
@@ -4789,9 +4795,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 await sendAdmitted(
                     ws,
                     undefined,
-                    () => server.purgeFrozen(ws, { id: node.id, changeSeq: now.changeSeq }),
+                    () =>
+                        server.purgeFrozen(ws, { id: node.id, changeSeq: now.changeSeq }, waiting),
                     { waits: true },
-                )
+                ).catch(async (error: unknown) => {
+                    // Put in the Trash for this alone, so taken out again before they are asked again, and
+                    // looked at where it is, or they couldn't answer.
+                    if (waitingNow(error) && trashedAt && now.row.trashedAt === trashedAt) {
+                        await restore(withPlace(node, now.row)).catch(() => {
+                            throw new DriveApiError('It’s in the Trash.', 'stale', 409);
+                        });
+                        await lookAtOne(node).catch(() => null);
+                    }
+                    throw error;
+                })
             ).results;
             if (answer?.status === 'purged') {
                 shutHere.delete(node.id);
@@ -8559,11 +8576,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         );
     }
     /* Delete forever for a selection in this workspace's trash, in one request (api.ts purgeBatch). */
-    function purgeMany(workspaceId: string, nodeIds: string[], beforeSend?: () => void) {
-        return sendAdmitted(workspaceId, undefined, () => server.purgeBatch(workspaceId, nodeIds), {
-            check: beforeSend,
-            waits: true,
-        });
+    function purgeMany(
+        workspaceId: string,
+        nodeIds: string[],
+        beforeSend?: () => void,
+        waiting?: WaitingTold,
+    ) {
+        return sendAdmitted(
+            workspaceId,
+            undefined,
+            () => server.purgeBatch(workspaceId, nodeIds, waiting),
+            { check: beforeSend, waits: true },
+        );
     }
 
     /* A clean-up's: each item only while it is still what was made (api.ts purgeMade). */
@@ -8585,9 +8609,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
     /* One batch of the trash; returns how many roots are still waiting. */
     /* `beforeSend`: the caller's checks, asked where the request leaves (`sendAdmitted`). */
-    async function emptyTrash(beforeSend?: () => void) {
+    async function emptyTrash(beforeSend?: () => void, waiting?: WaitingTold) {
         const ws = ownDriveNow();
-        return sendAdmitted(ws, undefined, () => server.emptyTrash(ws), {
+        return sendAdmitted(ws, undefined, () => server.emptyTrash(ws, waiting), {
             check: beforeSend,
         });
     }

@@ -25,6 +25,7 @@ import { dropSentFiles, endAddLinks, holdsAddLinks } from './add-links-end';
 import { copyWhenRetired } from './retire-objects';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
+import { asked, lookAtItems, settle, type Waiting } from './waiting';
 import {
     checkShareRecord,
     familySharing,
@@ -5926,6 +5927,8 @@ export async function purgeNode(input: {
     emptying?: boolean;
     /* The sweep's: refused where something in it is still to be compared (purgeExpiredTrash). */
     expired?: boolean;
+    /* What the person was told waits in it (waiting.ts). */
+    waiting?: Waiting;
 }) {
     return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
@@ -5948,9 +5951,24 @@ export async function purgeNode(input: {
             if (await hasReplacedIn(tx, input.workspaceId, input.nodeId))
                 return { status: 'waits' as const };
         }
+        if (input.writer)
+            await askAboutWaiting(tx, input.workspaceId, [input.nodeId], input.waiting);
         await purgeOne(tx, input.workspaceId, input.nodeId, changeSeq);
         return { status: 'ok' as const };
     });
+}
+
+/* Throws where more waits in these items, sent through links, than the person was told of (waiting.ts). */
+async function askAboutWaiting(
+    tx: Tx,
+    workspaceId: string,
+    which: string[] | 'trash',
+    told: Waiting | undefined,
+) {
+    const ask = asked(told && [{ ...told, workspaceId }]);
+    const items = which === 'trash' ? which : new Set(which.map((id) => id.toLowerCase()));
+    await lookAtItems(tx, ask, workspaceId, items);
+    settle(ask);
 }
 
 /* Why a node may not be deleted forever, by its walk; null when it may. */
@@ -6116,6 +6134,8 @@ export async function purgeNodes(input: {
     writer: string;
     made?: ReadonlyMap<string, MadeAndTrashed>;
     frozen?: number;
+    /* What the person was told waits in all they delete (waiting.ts): with more in these, none of them goes. */
+    waiting?: Waiting;
     /* How long it may keep purging once it holds the lock; tests set it low. */
     budgetMs?: number;
 }) {
@@ -6213,6 +6233,8 @@ export async function purgeNodes(input: {
                 else going.push(id);
             }
         }
+        await askAboutWaiting(tx, workspaceId, going, input.waiting);
+        inTime();
         const left = new Set<string>();
         let purged = 0;
         for (const id of going) {
@@ -6326,13 +6348,26 @@ async function liveTrashRoots(workspaceId: string, limit: number) {
  * own transactions, and the caller learns how many remain, so a trash holding
  * a hundred thousand roots is drained by repeated requests rather than one.
  * Somebody who stops holding the drive on the way empties no more: `forbidden`, with
- * what went before it gone.
+ * what went before it gone. So does it where more files wait in it than they were told of
+ * (`waiting`): asked of all of it before anything goes, and of each as it goes.
  */
-export async function emptyTrash(workspaceId: string, limit = 100, writer?: string) {
+export async function emptyTrash(
+    workspaceId: string,
+    limit = 100,
+    writer?: string,
+    waiting?: Waiting,
+) {
+    if (writer) await db.transaction((tx) => askAboutWaiting(tx, workspaceId, 'trash', waiting));
     const roots = await liveTrashRoots(workspaceId, limit);
     let purged = 0;
     for (const root of roots) {
-        const result = await purgeNode({ workspaceId, nodeId: root, writer, emptying: true });
+        const result = await purgeNode({
+            workspaceId,
+            nodeId: root,
+            writer,
+            emptying: true,
+            waiting,
+        });
         if (result.status === 'forbidden') return { status: 'forbidden' as const, purged };
         if (result.status === 'ok') purged++;
     }

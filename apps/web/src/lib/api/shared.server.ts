@@ -13,7 +13,12 @@ import {
 import * as billing from '@hushos/billing/server';
 import { SIZES, base64urlLength } from '@hushos/crypto/sizes';
 import { enqueue, queues } from '@hushos/jobs/client';
-import { driveRepository, editLinksRepository, VISIT_TICKET_LENGTH } from '@hushos/db';
+import {
+    driveRepository,
+    editLinksRepository,
+    VISIT_TICKET_LENGTH,
+    waitingRepository,
+} from '@hushos/db';
 import {
     CLIENT_HEADER,
     LINK_TOKEN_HEADER,
@@ -92,6 +97,15 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
                       code: 'unsupported' as const,
                   })
                 : status(404, { message: 'Not found.' });
+        if (error instanceof waitingRepository.FilesWaitingError)
+            return status(409, {
+                message: waitingWords(error),
+                code: 'files-waiting' as const,
+                data: {
+                    waiting: error.waiting,
+                    ...(error.planStopped ? { planStopped: true } : {}),
+                },
+            });
         if (new URL(request.url).pathname.startsWith('/api/auth/')) {
             if (error instanceof auth.AuthError) {
                 // A 5xx is an operator problem (mail, database): say what kind, never what it said.
@@ -270,6 +284,17 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
     })
     .as('global');
 
+/* An app that says nothing of what waits has asked nobody about it, and can't: it needs an update. */
+function waitingWords({ told, planStopped, waiting }: waitingRepository.FilesWaitingError) {
+    if (planStopped)
+        return 'Your plan was stopped, but your account wasn’t deleted: more files came in.';
+    if (told) return 'More files came in.';
+    const files = waiting.reduce((sum, one) => sum + one.files, 0);
+    return files === 1
+        ? '1 file sent through links is waiting here. Update HushOS to delete it.'
+        : `${files} files sent through links are waiting here. Update HushOS to delete them.`;
+}
+
 /*
  * A device security notice, sent after the action and never awaited: the action
  * already happened, and a mail problem is the operator's. Logged by class and
@@ -386,6 +411,21 @@ export function requireCurrentClient(
 export const uuidSchema = t.String({
     pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
 });
+/* What the person was told waits in what they delete (@hushos/drive/api, WaitingTold). */
+const waitingFields = {
+    files: t.Integer({ minimum: 0, maximum: 2147483647 }),
+    until: t.Nullable(
+        t.String({ pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z$' }),
+    ),
+};
+export const waitingSchema = t.Optional(t.Object(waitingFields));
+/* The same by drive, for what ends several: a family, an account. `endLinks`: turn the links there off first. */
+export const waitingInFields = {
+    waiting: t.Optional(
+        t.Array(t.Object({ workspaceId: uuidSchema, ...waitingFields }), { maxItems: 1024 }),
+    ),
+    endLinks: t.Optional(t.Boolean()),
+};
 export const epochSchema = t.Integer({ minimum: 1, maximum: 2147483646 });
 /* The items of a batch trash or restore: drive.trashNodes checks the same again. */
 export const nodeBatchSchema = t.Array(uuidSchema, {

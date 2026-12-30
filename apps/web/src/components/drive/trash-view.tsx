@@ -1,3 +1,4 @@
+import type { WaitingIn } from '@hushos/drive/api';
 import type { TrashItem } from '@hushos/drive/client';
 import { useHotkey } from '@tanstack/react-hotkeys';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -48,7 +49,12 @@ import {
     refreshSharing,
 } from '@/lib/drive/drive';
 import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
-import { useWaitingLoss, waitingInMyTrash, type WaitingLoss } from '@/lib/drive/waiting-loss';
+import {
+    NO_LOSS,
+    useWaitingLoss,
+    waitingInMyTrash,
+    type WaitingLoss,
+} from '@/lib/drive/waiting-loss';
 import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { useOpenNode } from '@/lib/drive/open-node';
 import { cue } from '@/lib/platform/sounds';
@@ -392,21 +398,26 @@ export function TrashView({
      * folder goes with it, so it is not asked for twice. The count is of the rows
      * picked that are gone, those inside a deleted folder included.
      */
-    async function purgeMany(items: TrashItem[]) {
+    async function purgeMany(items: TrashItem[], told: WaitingIn[]) {
         if (working || items.length === 0) return;
         const run = place.begin();
         const total = items.length;
         let done = 0;
         const requests = purgeRequests(items);
         setBatch({ verb: 'Deleting', done, total, requests });
-        const { gone, error } = await run.purge(items, (keys) => {
-            drop(keys);
-            done += keys.length;
-            setBatch({ verb: 'Deleting', done, total, requests });
-        });
+        const { gone, error } = await run.purge(
+            items,
+            (keys) => {
+                drop(keys);
+                done += keys.length;
+                setBatch({ verb: 'Deleting', done, total, requests });
+            },
+            told,
+        );
         setBatch(null);
         if (!run.stands()) return;
         refresh(items);
+        if (refused(error)) return setConfirm({ kind: 'many' });
         const all = gone.length === total;
         cue(all ? 'close' : 'error');
         toast.add({
@@ -425,22 +436,27 @@ export function TrashView({
     }
 
     /* Empties what this device may delete, and says what is left. */
-    async function emptyAll() {
+    async function emptyAll(told: WaitingIn[]) {
         if (working) return;
         setPartial(null);
         const run = place.begin();
         const total = plan.going.length;
         setEmptying({ gone: 0, total });
         try {
-            const { gone, error } = await place.empty(run, plan.going, (done) =>
-                setEmptying({ gone: done, total }),
+            const { gone, error } = await place.empty(
+                run,
+                plan.going,
+                (done) => setEmptying({ gone: done, total }),
+                told,
             );
             if (!run.stands()) return;
+            if (refused(error)) return setConfirm({ kind: 'empty' });
             const result = emptyResult({ ...plan, asked: total, gone, why: trashError(error) });
             cue(result.type === 'error' ? 'error' : 'close');
             toast.add(result);
         } catch (error) {
             if (!run.stands()) return;
+            if (refused(error)) return setConfirm({ kind: 'empty' });
             cue('error');
             toast.add({
                 type: 'error',
@@ -490,11 +506,11 @@ export function TrashView({
     }
 
     /* Delete forever: the server purges the node now; anything inside follows in the background. */
-    async function purge(item: TrashItem) {
+    async function purge(item: TrashItem, told: WaitingIn[]) {
         if (working) return;
         setActive({ key: trashKey(item.node), verb: 'deleting' });
         const run = place.begin();
-        const { gone, error } = await run.purge([item], drop);
+        const { gone, error } = await run.purge([item], drop, told);
         setActive(null);
         if (!run.stands()) return;
         refresh([item]);
@@ -506,6 +522,7 @@ export function TrashView({
             });
             return;
         }
+        if (refused(error)) return setConfirm({ kind: 'one', item });
         cue('error');
         toast.add({
             type: 'error',
@@ -521,12 +538,12 @@ export function TrashView({
     // One's own is emptied whole by the server, with what this list doesn't show.
     const whole = confirm?.kind === 'empty' && place.kind === 'mine';
     const holds = whole || going.some(({ kind }) => kind === 'folder');
-    const loss = useWaitingLoss(
+    const { loss, refused } = useWaitingLoss(
         confirm !== null && holds,
         ({ trashed }) => whole || going.some(({ id }) => trashed.includes(id)),
         whole ? waitingInMyTrash : undefined,
     );
-    const lost: WaitingLoss = holds ? loss : { state: 'known', files: 0 };
+    const lost: WaitingLoss = holds ? loss : NO_LOSS;
     const asking =
         confirm?.kind === 'empty'
             ? {
@@ -926,10 +943,7 @@ export function TrashView({
                         <AlertDialogTitle>{words.title}</AlertDialogTitle>
                         <AlertDialogDescription>{words.text}</AlertDialogDescription>
                     </AlertDialogHeader>
-                    <WaitingLossLine
-                        loss={lost}
-                        through={going.length === 1 ? 'its link' : 'their links'}
-                    />
+                    <WaitingLossLine loss={lost} />
                     <AlertDialogFooter>
                         <AlertDialogCancel>Cancel</AlertDialogCancel>
                         <AlertDialogAction
@@ -937,10 +951,12 @@ export function TrashView({
                             disabled={lost.state !== 'known'}
                             onClick={() => {
                                 const target = confirm;
+                                if (lost.state !== 'known') return;
+                                const { told } = lost;
                                 setConfirm(null);
-                                if (target?.kind === 'empty') void emptyAll();
-                                else if (target?.kind === 'many') void purgeMany(deletable);
-                                else if (target?.kind === 'one') void purge(target.item);
+                                if (target?.kind === 'empty') void emptyAll(told);
+                                else if (target?.kind === 'many') void purgeMany(deletable, told);
+                                else if (target?.kind === 'one') void purge(target.item, told);
                             }}
                         >
                             {words.action}

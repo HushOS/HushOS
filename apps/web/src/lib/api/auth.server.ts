@@ -33,6 +33,7 @@ import {
     twoStepChangeSchema,
     twoStepRemovalSchema,
     uuidSchema,
+    waitingInFields,
     workspaceKeySchema,
     workspaceSetupSchema,
 } from '@/lib/api/shared.server';
@@ -364,6 +365,7 @@ export const authApi = new Elysia()
                 finishLoginRequest: opaqueMessage,
                 // The second step, for an account that has it on (docs/two-step-design.md 4).
                 twoStep: t.Optional(stepAnswerSchema),
+                ...waitingInFields,
             }),
             response: { 200: successResponse },
         },

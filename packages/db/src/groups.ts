@@ -18,6 +18,7 @@ import {
 import { alias } from 'drizzle-orm/pg-core';
 import { keepFamilySpace } from './earlier-versions';
 import { dropSentFiles, endAddLinks } from './add-links-end';
+import { asked, lookAtDrives, settle, type Asked, type Waiting, type WaitingIn } from './waiting';
 import { retireWorkspaceObjects } from './retire-objects';
 import { db } from './client';
 import {
@@ -300,7 +301,7 @@ export type ChainRoute =
     /* An area's key rotation, listed on the roster at the next version. */
     | { kind: 'rotation' }
     /* A family folder's deletion: its tombstone on the roster (docs/groups-design.md 2.10). */
-    | { kind: 'retire'; workspaceId: string }
+    | { kind: 'retire'; workspaceId: string; waiting?: Waiting }
     /* A succession on its own, no roster. */
     | { kind: 'succession' }
     /*
@@ -952,13 +953,15 @@ async function insertArea(
  * 2.10), the roster carrying its tombstone: the area, live and this group's,
  * is marked deleted, so nothing serves it from now on (spaces, Drive, grants,
  * rotations, the area count), no rotation is due for it any more, and every
- * share and link inside it is revoked. Its files stay until
+ * share and link inside it is revoked. What waits there, sent through links, goes
+ * at once: `told` is what the manager was told of that, and with more of it nothing
+ * is deleted (waiting.ts). Its files stay until
  * purgeDeletedAreas takes them with the rest, after Drive's trash retention.
  * The roster carries no entry change, so no lockAreas ran: the UPDATE takes
  * the area's row lock itself, after the group's, the order Drive writes
  * (nextChangeSeq) and departures take them in.
  */
-async function retireArea(tx: Tx, groupId: string, workspaceId: string) {
+async function retireArea(tx: Tx, groupId: string, workspaceId: string, told: Waiting | undefined) {
     const [area] = await tx
         .update(workspaces)
         .set({ deletedAt: new Date(), rotationDueAt: null })
@@ -971,6 +974,9 @@ async function retireArea(tx: Tx, groupId: string, workspaceId: string) {
         )
         .returning({ id: workspaces.id });
     if (!area) invalid('area');
+    const ask = asked(told && [{ ...told, workspaceId }]);
+    await lookAtDrives(tx, ask, [workspaceId]);
+    settle(ask);
     const now = new Date();
     await tx
         .update(driveShares)
@@ -1814,7 +1820,8 @@ export async function appendChain(input: {
                 const listKey = roster?.signerMlDsaPublicKey;
                 if (route.kind === 'area')
                     await insertArea(tx, groupId, uploader, route.area, listKey);
-                if (route.kind === 'retire') await retireArea(tx, groupId, route.workspaceId);
+                if (route.kind === 'retire')
+                    await retireArea(tx, groupId, route.workspaceId, route.waiting);
                 if ((input.rotations?.length ?? 0) > 0 && !roster) invalid('rotation-roster');
                 await checkRotationDocuments(tx, groupId, input.rotations ?? []);
                 for (const rotation of input.rotations ?? [])
@@ -2245,12 +2252,15 @@ async function payerHold(tx: Tx, groupId: string, userId: string) {
  * others remain; the last active member dissolves the group; anyone else loses
  * their access at once and is recorded as due to be marked left. Someone
  * accepted but not admitted simply withdraws. `withDrive`: their own drive goes too, by the
- * caller's hand, who has yet to lock it: nothing is written to it.
+ * caller's hand, who has yet to lock it: nothing is written to it. `ask`: what they were told
+ * waits in the family's folders, for the caller to settle where this ends the family; null
+ * for a caller that doesn't ask yet.
  */
 async function depart(
     tx: Tx,
     groupId: string,
     userId: string,
+    ask: Asked | null,
     { withDrive = false } = {},
 ): Promise<LeaveResult> {
     const [membership] = await tx
@@ -2284,7 +2294,7 @@ async function depart(
             .where(eq(groups.id, groupId));
         // Its folders go as deleted family folders do: Drive's purge takes them after the trash's
         // retention (purgeDissolvedFamilies then deletes the family's own records).
-        await retireAllAreas(tx, groupId, now);
+        await retireAllAreas(tx, groupId, now, ask);
         // Whoever was still joining is turned away, and they and this member are owed an email.
         await recordDissolveNotices(tx, groupId, userId, now);
         return { status: 'dissolved' };
@@ -2385,7 +2395,7 @@ export async function leaveGroup(
      * Only a leave that dissolves the family (its last member's): the caller let a plan run on
      * that condition (the dissolved family's job ends it). Any other is rolled back, `not-last`.
      */
-    options: { mustDissolve?: boolean; onlyAccepted?: boolean } = {},
+    options: { mustDissolve?: boolean; onlyAccepted?: boolean; waiting?: WaitingIn[] } = {},
 ): Promise<LeaveResult> {
     return answering<LeaveResult>(
         () =>
@@ -2397,7 +2407,9 @@ export async function leaveGroup(
                 await lockAreas(tx, groupId);
                 // Leaving takes the member's own files out of the family's pool (3.6).
                 if (group.kind === 'family') await lockPool(tx, groupId);
-                const result = await depart(tx, groupId, userId);
+                const ask = asked(options.waiting);
+                const result = await depart(tx, groupId, userId, ask);
+                settle(ask);
                 if (options.mustDissolve && result.status === 'left')
                     return refuse({ status: 'not-last' });
                 return result;
@@ -2411,12 +2423,12 @@ export async function leaveGroup(
  * locks), with nothing kept: the transaction is always rolled back. Asked before anything
  * outside the database changes for a leave (its payer's lapsed plan revoked at Polar), so a
  * leave the rule refuses ends nothing. Another change between this and the leave can still
- * refuse it.
+ * refuse it. `waiting` null: what waits in its folders isn't asked about yet (endLinksIfAlone).
  */
 export async function previewLeave(
     groupId: string,
     userId: string,
-    options: { onlyAccepted?: boolean } = {},
+    options: { onlyAccepted?: boolean; waiting?: WaitingIn[] | null } = {},
 ): Promise<LeaveResult> {
     const preview = Symbol('preview');
     let answer: LeaveResult = { status: 'unavailable' };
@@ -2432,7 +2444,9 @@ export async function previewLeave(
                     else {
                         await lockAreas(tx, groupId);
                         if (group.kind === 'family') await lockPool(tx, groupId);
-                        answer = await depart(tx, groupId, userId);
+                        const ask = options.waiting === null ? null : asked(options.waiting);
+                        answer = await depart(tx, groupId, userId, ask);
+                        if (ask) settle(ask);
                     }
                     throw preview;
                 });
@@ -2446,15 +2460,36 @@ export async function previewLeave(
 }
 
 /*
+ * Turns off every link that lets people add files to the folders of a family `userId` is the last one in, in a
+ * transaction of its own: from here on nothing more comes, so a sender who goes on sending can't put off for ever
+ * a leave, or an account's deletion, that asks again whenever more has come. With anybody else in the family it
+ * touches none.
+ */
+export async function endLinksIfAlone(groupId: string, userId: string) {
+    await db.transaction(async (tx) => {
+        if (!(await lockGroup(tx, groupId))) return;
+        if (!(await activeMembers(tx, groupId, [userId])).has(userId)) return;
+        if ((await othersOf(tx, groupId, userId)).length) return;
+        await lockAreas(tx, groupId);
+        const areas = tx
+            .select({ id: workspaces.id })
+            .from(workspaces)
+            .where(eq(workspaces.groupId, groupId));
+        await endAddLinks(tx, inArray(driveAddLinks.workspaceId, areas));
+    });
+}
+
+/*
  * Before an account is deleted (inside deleteAccount's transaction, before it
  * locks the account): every group the person is in, in id order, is departed
  * as leaveGroup would. The first group they may not leave (the only `billing`
  * holder, or the last `members` holder with others active) is returned, and
- * the caller rolls everything back.
+ * the caller rolls everything back. `ask` as depart's.
  */
 export async function departAllForDeletion(
     tx: Tx,
     userId: string,
+    ask: Asked | null,
 ): Promise<
     | { status: 'ok' }
     | { status: 'organizer' | 'last-holder' | 'billed' | 'busy' | 'pays'; groupId: string }
@@ -2478,7 +2513,7 @@ export async function departAllForDeletion(
          * pool, against the order uploads take them. Nothing is mis-charged without it: an
          * upload of theirs racing the deletion is deleted with the workspace.
          */
-        const result = await depart(tx, groupId, userId, { withDrive: true });
+        const result = await depart(tx, groupId, userId, ask, { withDrive: true });
         if (
             result.status === 'organizer' ||
             result.status === 'last-holder' ||
@@ -3939,8 +3974,10 @@ const PURGE_LOCK_SPACE = 0x70757267;
  * purgeDeletedAreas, in Drive's purge job, takes each with its files after
  * Drive's trash retention, skipping one an open or held report names. Called
  * under the group's lock, its areas locked after it. How many it marked.
+ * `ask`: what waits in them is looked at, for the caller to settle; null where no
+ * person is there to be asked.
  */
-async function retireAllAreas(tx: Tx, groupId: string, at: Date | SQL) {
+async function retireAllAreas(tx: Tx, groupId: string, at: Date | SQL, ask: Asked | null) {
     const retired = (
         await tx
             .update(workspaces)
@@ -3949,6 +3986,7 @@ async function retireAllAreas(tx: Tx, groupId: string, at: Date | SQL) {
             .returning({ id: workspaces.id })
     ).map((row) => row.id);
     if (retired.length === 0) return 0;
+    if (ask) await lookAtDrives(tx, ask, retired);
     const now = new Date();
     await tx
         .update(driveShares)
@@ -4021,7 +4059,7 @@ export async function purgeDissolvedFamilies(days: number, limit = 50) {
                 .for('update');
             if (!group?.dissolvedAt) return;
             await lockAreas(tx, id);
-            counts.retired += await retireAllAreas(tx, id, new Date());
+            counts.retired += await retireAllAreas(tx, id, new Date(), null);
         });
 
     const purgeable = and(
