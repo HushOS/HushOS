@@ -129,15 +129,29 @@ describe('the daily reading', () => {
         expect(words()).toEqual([expect.stringContaining('disputes:read')]);
     });
 
-    test('leaves out a refund without an order or a whole amount, and says so', async () => {
-        refund(null, 300);
-        refund('half', 0.5);
+    test('leaves an order as it was whose refunds can’t all be read, and says so each day', async () => {
+        refund('order', 300);
         refund('good', 300);
+        await readRefunds();
+        // One that nobody can add up, among others, and one of no order at all.
+        refund('order', 0.5);
+        refund('order', 100);
+        refund(null, 300);
+        refund('good', 100);
         for (let day = 1; day <= 2; day++) {
             expect(await readRefunds()).toMatchObject({ refunds: 1 });
-            expect(await kept()).toEqual({ good: { usd: 300 } });
+            expect(await kept()).toEqual({ order: { usd: 300 }, good: { usd: 400 } });
             expect(words()).toHaveLength(day);
         }
+    });
+
+    test('counts a refund once that comes on two pages', async () => {
+        refund('order', 300);
+        for (let i = 0; i < 99; i++) refund('other', 1);
+        // One made while the first page was read has moved the last of it onto the second.
+        polar.refunds.push(polar.refunds[0]!);
+        await readRefunds();
+        expect(await kept()).toMatchObject({ order: { usd: 300 } });
     });
 
     test('keeps how a dispute stands: the worst of an order’s, and nothing of a won one', async () => {

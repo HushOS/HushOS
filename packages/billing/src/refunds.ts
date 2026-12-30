@@ -17,8 +17,12 @@ const PAGE = 100;
 const LIMITS = { pages: 500, ms: 10 * 60_000 };
 /* Between two pages: checkouts share Polar's 500 requests a minute with this. */
 const PAUSE_MS = 250;
-/* A delivery is answered within 10 seconds, or Polar takes it as failed. */
-const DELIVERY_MS = 4_000;
+/*
+ * A delivery is answered within 10 seconds, or Polar takes it as failed. What else it does comes
+ * first: a reading has what is left of these, and isn't begun with less than two seconds.
+ */
+const DELIVERY_MS = 8_000;
+const LEAST_MS = 2_000;
 
 class TooLongError extends Error {
     constructor() {
@@ -26,6 +30,9 @@ class TooLongError extends Error {
         this.name = 'TooLongError';
     }
 }
+
+/* The oldest first, so that one made meanwhile moves no other onto a page already read. */
+const query = (page: number) => ({ page, limit: PAGE, sorting: ['created_at' as const] });
 
 type Page<T> = { items: T[]; pagination: { max_page: number } };
 
@@ -39,26 +46,37 @@ async function everyPage<T>(
     for (let page = 1; ; page++) {
         signal?.throwIfAborted();
         const answer = await list(page);
+        // Of the last page too: whoever asked may have stopped waiting for it.
+        signal?.throwIfAborted();
+        if (Date.now() > until) throw new TooLongError();
         items.push(...answer.items);
         if (page >= answer.pagination.max_page) return items;
-        if (page >= limits.pages || Date.now() > until) throw new TooLongError();
+        if (page >= limits.pages) throw new TooLongError();
         await new Promise((resolve) => setTimeout(resolve, PAUSE_MS));
     }
 }
 
-/* Of each order what succeeded, by currency; an empty sum where none has, or none any more. */
+/*
+ * Of each order what succeeded, by currency; an empty sum where none has, or none any more. A refund
+ * that came on two pages counts once, as it was on the later one. An order with a refund that can't
+ * be read isn't there at all, and stays as it is: a sum without that refund would be too small.
+ */
 function refundedByOrder(refunds: models.Refund[]) {
     const orders = new Map<string, Record<string, number>>();
     const unreadable: string[] = [];
-    for (const { id, order_id: order, currency, amount, status } of refunds) {
+    const unknown = new Set<string>();
+    const once = new Map(refunds.map((refund) => [refund.id, refund]));
+    for (const { id, order_id: order, currency, amount, status } of once.values()) {
         if (!order || !currency || !Number.isSafeInteger(amount) || amount < 0) {
             unreadable.push(id);
+            if (order) unknown.add(order);
             continue;
         }
         const sums = orders.get(order) ?? {};
         if (status === 'succeeded') sums[currency] = (sums[currency] ?? 0) + amount;
         orders.set(order, sums);
     }
+    for (const order of unknown) orders.delete(order);
     return { orders, unreadable };
 }
 
@@ -72,7 +90,8 @@ async function keepRefunds(refunds: models.Refund[], read: billingRepository.Rea
 async function sayLeftOut(unreadable: string[]) {
     if (unreadable.length)
         log.error({
-            message: 'Refunds without an order or a whole amount were left out of commissions',
+            message:
+                'Refunds have no order, currency or whole amount: the commissions on their orders stay as they are',
             billing: { refunds: unreadable.slice(0, 20), count: unreadable.length },
         });
     const strange = await orderRefundsRepository.ordersRefundedInAnotherCurrency();
@@ -85,21 +104,33 @@ async function sayLeftOut(unreadable: string[]) {
 }
 
 /*
- * A refund event: its order's refunds are read again. When Polar doesn't answer, the delivery is
- * taken all the same, and the daily reading finds what it said: ten deliveries refused in a row, and
- * Polar would send none of any kind.
+ * A refund event: its order's refunds are read again, in the time that is left of the delivery's.
+ * When there is too little, or Polar doesn't answer, the delivery is taken all the same, and the
+ * daily reading finds what it said: ten deliveries refused in a row, and Polar would send none of
+ * any kind.
  */
-export async function noteRefundEvent(event: { type: string; data: unknown }) {
+export async function noteRefundEvent(
+    event: { type: string; data: unknown },
+    receivedAt = Date.now(),
+) {
     const data = event.data as { id?: unknown; order_id?: unknown };
     const order = event.type.startsWith('refund.') ? data.order_id : data.id;
     if (typeof order !== 'string' || !order) return;
     // Before the first call: what a later reading found is never replaced by this one.
     const read = await billingRepository.readingStamp();
+    const left = receivedAt + DELIVERY_MS - Date.now();
+    if (left < LEAST_MS) {
+        log.warn({
+            message: 'No time was left to read an order’s refunds; the daily reading does it',
+            billing: { order },
+        });
+        return;
+    }
     let refunds: models.Refund[];
     try {
-        refunds = await withPolarDeadline(DELIVERY_MS, () =>
-            everyPage((page) => polar().refunds.list({ order_id: order, page, limit: PAGE }), {
-                limits: { pages: 10, ms: DELIVERY_MS },
+        refunds = await withPolarDeadline(left, () =>
+            everyPage((page) => polar().refunds.list({ order_id: order, ...query(page) }), {
+                limits: { pages: 10, ms: left },
             }),
         );
     } catch (error) {
@@ -157,7 +188,6 @@ export async function readRefunds(
     limits = LIMITS,
 ): Promise<{ refunds: Reading; disputes: Reading }> {
     if (!billingEnabled()) return { refunds: 0, disputes: 0 };
-    const query = (page: number) => ({ page, limit: PAGE, sorting: ['created_at' as const] });
     const failures: unknown[] = [];
     async function reading<T>(
         of: 'refunds' | 'disputes',
