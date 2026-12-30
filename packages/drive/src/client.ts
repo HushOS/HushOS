@@ -782,8 +782,9 @@ export type FamilyKeyChange = {
  */
 type WalkReport = { items: Map<string, FamilyCarried>; setAside: boolean };
 export const FAMILY_SHARES_DOCUMENT = 'family-shares';
-/* A list is repaired, or read again, this often before this device goes on without it. */
+/* A list is repaired, read again, or edited once more for what the server no longer serves (`unserved`), this often. */
 const LIST_TRIES = 3;
+const LIST_CHANGING = 'This is changing somewhere else. Try again.';
 /* A list refused against this device's mark as one a manager's device repairs (@hushos/crypto family-shares.ts). */
 const repairable = (error: unknown) =>
     error instanceof Error && REPAIRABLE_LISTS.has(error.message);
@@ -804,7 +805,7 @@ type ListChange = {
     closed: Map<string, FamilyEnd>;
     /* The items and people it is about (pairOf), what was owed by any of its tries included. */
     about: Set<string>;
-    /* What the list has left for those, as last read or sent, each at that list's version. */
+    /* What the list has left for those, as last read or sent, each at the version it was listed at. */
     left?: FamilyEnd[];
 };
 const changeOf = (ends: FamilyEnd[], add?: FamilyListEntry): ListChange => ({
@@ -6210,7 +6211,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * none it has replaced. Syncing the family opens the new key; the write is then tried once
      * more, from a fresh read, as the tag list does (lib/drive/tag-writes.ts on the web).
      */
-    async function listed(ws: string, change: ListChange): Promise<void> {
+    async function listed(ws: string, change: ListChange, again = 0): Promise<void> {
         // What a repair on the way left off, told once the edit is through: a share this edit lists
         // is live and not on the list yet, and doesn't end.
         const leftOff: LeftOff[] = [];
@@ -6228,7 +6229,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const gone = await unserved(ws, change.left ?? []);
         if (gone.length > 0) {
             pend(ws, (owed) => allEnds(owed, gone));
-            await listed(ws, changeOf(gone));
+            // Listed again behind every one of them: owed to the family's next check from here.
+            if (again === LIST_TRIES) throw new Error(LIST_CHANGING);
+            await listed(ws, changeOf(gone), again + 1);
         }
         // A record that isn't live any more has nothing to be listed for.
         if (failed && !gone.some((at) => at.digest === change.add?.digest)) throw failed.error;
@@ -6238,23 +6241,28 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * server made it, and off the list after the server ended it, so the two can cross: whoever
      * ended or replaced one read a list that didn't have it yet, or had it listed again since. Asked
      * once an edit is through, by the one who listed as by the one who ended, whichever comes last
-     * finds the entry and takes it off. No answer: none.
+     * finds the entry and takes it off. It only ever takes entries off, each up to the version it was
+     * listed at: one listed since stays. An item or recipient the answer leaves in doubt loses none:
+     * a row with no record keeps its own, and no answer, or one that doesn't read, keeps them all.
      */
     async function unserved(ws: string, left: FamilyEnd[]) {
         try {
             const served = new Set<string>();
+            const unnamed = new Set<string>();
             for (const nodeId of new Set(left.map((at) => at.nodeId))) {
                 const some = left.filter((at) => at.nodeId === nodeId);
-                const links = some.some((at) => at.grantee.startsWith('link:'));
-                const shares = some.some((at) => !at.grantee.startsWith('link:'));
-                const rows = [
-                    ...(links ? (await api.nodeLinks(ws, nodeId)).links : []),
-                    ...(shares ? (await api.nodeShares(ws, nodeId)).shares : []),
-                ];
-                for (const { record } of rows)
+                const rows: { grantee: string; record?: ShareRecordView | null }[] = [];
+                if (some.some((at) => at.grantee.startsWith('link:')))
+                    for (const { id, record } of (await api.nodeLinks(ws, nodeId)).links)
+                        rows.push({ grantee: `link:${id}`, record });
+                if (some.some((at) => !at.grantee.startsWith('link:')))
+                    for (const { grantee, record } of (await api.nodeShares(ws, nodeId)).shares)
+                        rows.push({ grantee: grantee.id, record });
+                for (const { grantee, record } of rows)
                     if (record) served.add(await recordDigest(record.statement));
+                    else unnamed.add(pairOf({ nodeId, grantee }));
             }
-            return left.filter((at) => !served.has(at.digest!));
+            return left.filter((at) => !served.has(at.digest!) && !unnamed.has(pairOf(at)));
         } catch {
             return [];
         }
@@ -6320,10 +6328,16 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const entries = add ? [...stays, add] : stays;
             const on = new Set(entries.map((at) => at.digest));
             for (const at of current.owed) change.about.add(pairOf(at));
-            const remains = (addedAt: number) => {
+            // `add` is listed at the version written, any other stays as it was.
+            const remains = (version: number) => {
                 change.left = entries
                     .filter((at) => change.about.has(pairOf(at)))
-                    .map(({ nodeId, grantee, digest }) => ({ nodeId, grantee, digest, addedAt }));
+                    .map(({ nodeId, grantee, digest, addedAt }) => ({
+                        nodeId,
+                        grantee,
+                        digest,
+                        addedAt: addedAt || version,
+                    }));
             };
             remains(current.listVersion);
             if (!add && ends.length === 0) return on;
@@ -6360,7 +6374,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 // Another member wrote first: this change over theirs, tried again.
             }
         }
-        throw new Error('This is changing somewhere else. Try again.');
+        throw new Error(LIST_CHANGING);
     }
 
     /*

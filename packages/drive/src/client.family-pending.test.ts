@@ -96,7 +96,8 @@ function harness(start: Entry[]) {
         delete during[when];
         what?.();
     };
-    let checks = true;
+    // Its answer to which shares of an item are live, as it arrives here.
+    let checks = (answer: { shares: unknown[] }): unknown => answer;
     // Each write the server refuses as if the network dropped it, while above zero.
     let failWrites = 0;
     const pending = new Map<string, FamilyEnd[]>();
@@ -179,8 +180,9 @@ function harness(start: Entry[]) {
             seen.push('list');
             if (read === 'fails') throw new TypeError('Failed to fetch');
             if (read === 'hangs') return new Promise<never>(() => {});
-            reading?.();
+            const what = reading;
             reading = null;
+            what?.();
             return {
                 document: {
                     kind,
@@ -246,8 +248,7 @@ function harness(start: Entry[]) {
         },
         nodeShares: async (_ws: string, nodeId: string) => {
             seen.push('live');
-            if (!checks) throw new TypeError('Failed to fetch');
-            return {
+            return checks({
                 shares: [
                     ...(row
                         ? [{ id: row.id, grantee: { id: GRANTEE }, record: serve ?? row.record }]
@@ -260,7 +261,7 @@ function harness(start: Entry[]) {
                             record: records.get(at.digest),
                         })),
                 ],
-            };
+            });
         },
         revokeShare: async () => {
             seen.push('end');
@@ -333,8 +334,8 @@ function harness(start: Entry[]) {
         duringNextRead: (what: () => void) => void (reading = what),
         /* Something happens elsewhere while the next one of those is on its way. */
         during: (when: keyof typeof during, what: () => void) => void (during[when] = what),
-        /* Whether the server answers which shares of an item are live. */
-        checksAnswer: (how: boolean) => void (checks = how),
+        /* What becomes of the server's answer to which shares of an item are live. */
+        checksAnswer: (how: typeof checks) => void (checks = how),
         owes: (ends: FamilyEnd[]) => void pending.set(WS, ends),
         pending: () => pending.get(WS) ?? [],
         fillStorage: () => void (full = true),
@@ -360,6 +361,8 @@ function harness(start: Entry[]) {
     };
 }
 
+const without = (rows: object[], key: string) =>
+    rows.map((row) => Object.fromEntries(Object.entries(row).filter(([name]) => name !== key)));
 const contact = {
     userId: GRANTEE,
     encryptionPublicKey: 'x',
@@ -956,13 +959,76 @@ describe('a share and an end that cross', () => {
         expect(h.pending()).toEqual([]);
     });
 
-    test('a live share stays listed where the server doesn’t say which ones are', async () => {
+    test('one shared again while the answer is on its way stays', async () => {
         const a = await recordOf('viewer');
         const h = harness([]);
         await h.client.open(USER);
-        h.checksAnswer(false);
+        h.during('rosters', () => h.gone(a));
+        h.checksAnswer((answer) => {
+            h.checksAnswer((later) => later);
+            h.replaceList([a.entry]);
+            return answer;
+        });
+        await h.share(a);
+        expect(h.stored()).toEqual([a.digest]);
+        expect(h.pending()).toEqual([]);
+    });
+
+    test('so does one listed at the version of a list write that never arrived', async () => {
+        const [mine, theirs] = [await recordOf('viewer'), await recordOf('editor')];
+        const h = harness([]);
+        await h.client.open(USER);
+        h.mark({ seen: [[1, 1, 'x', []]] });
+        h.during('rosters', () => h.replaceList([theirs.entry]));
+        h.failNextWrites(1);
+        h.beatNextWrite(() => h.gone(theirs));
+        h.checksAnswer((answer) => {
+            h.checksAnswer((later) => later);
+            h.gone(mine);
+            h.replaceList([theirs.entry]);
+            return answer;
+        });
+        expect(await h.share(mine)).toMatchObject({ listed: false });
+        expect(h.stored()).toEqual([theirs.digest]);
+    });
+
+    test.each<[string, (rows: object[]) => unknown]>([
+        [
+            'no answer comes',
+            () => {
+                throw new TypeError('Failed to fetch');
+            },
+        ],
+        ['the answer names no shares', () => ({})],
+        ['its row comes without the record', (rows) => ({ shares: without(rows, 'record') })],
+        ['its row names neither record nor person', (rows) => ({ shares: rows.map(() => ({})) })],
+    ])('a live share stays listed where %s', async (_, how) => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        h.checksAnswer(({ shares }) => how(shares as object[]));
         expect(await h.share(a)).toMatchObject({ listed: true });
         expect(h.stored()).toEqual([a.digest]);
+    });
+
+    test('an ended share listed anew behind every edit is left to the next check, still owed', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        let left = 20;
+        const again = () => {
+            h.replaceList([a.entry]);
+            h.gone(a);
+            if (--left > 0) h.duringNextRead(again);
+        };
+        h.duringNextRead(again);
+        h.during('rosters', () => h.gone(a));
+        await h.share(a);
+        expect(left).toBeGreaterThan(0);
+        expect(h.pending()).toMatchObject([{ digest: a.digest }]);
+        h.duringNextRead(() => {});
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
     });
 });
 
