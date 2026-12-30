@@ -596,11 +596,15 @@ extension Vault {
             do {
                 share = try await sendShare(of: item, versionId: expectedVersionId, body: body, kept: kept)
             } catch {
+                // It may have been made all the same, in place of one the list still holds.
+                if kept.went, Self.endMayHaveLanded(error) {
+                    _ = await FamilySharesList.owing(FamilyOwed(looks: [FamilyLook(grant: FamilyGrant(nodeId: item.id, grantee: contact.userId))]), in: workspaceId, on: self)
+                }
                 throw Self.unmade(error, kept, heldTo: expectedVersionId)
             }
             return (share, record)
         }
-        // A role change replaces the pair's entry on the list in the same edit (FamilySharesList.granting).
+        // A role change replaces the pair's entry on the list in the same edit (FamilySharesList.list).
         do {
             try await listMade(record, in: workspaceId, nodeId: item.id, grantee: contact.userId)
         } catch var unlisted as FamilySharesUnlisted {
