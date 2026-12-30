@@ -1139,6 +1139,73 @@ describe('a share and an end that cross', () => {
         expect(h.stored()).not.toContain(viewer.digest);
     });
 
+    test('nor does it take off the old one there where another tab shared that again meanwhile', async () => {
+        const [viewer, editor] = [await recordOf('viewer'), await recordOf('editor')];
+        const rest = Array.from({ length: MAX_FAMILY_SHARES - 1 }, (_, n) => ({
+            digest: `d${n}`,
+            nodeId: `n${n}`,
+            grantee: GRANTEE,
+        }));
+        const h = harness([viewer.entry, ...rest]);
+        await h.client.open(USER);
+        h.mark(null);
+        h.during('rosters', () => h.gone(viewer));
+        h.checksAnswer((answer) => {
+            h.made(viewer);
+            h.owes([
+                ...h.looks(),
+                { nodeId: N1, grantee: GRANTEE, except: viewer.digest, addedAt: 0, look: 'theirs' },
+            ]);
+            return answer;
+        });
+        expect(await h.share(editor)).toMatchObject({ listed: false });
+        expect(h.stored()).toContain(viewer.digest);
+    });
+
+    test('a look still owed for an earlier share of the same record doesn’t keep an ended one listed', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.owes([{ nodeId: N1, grantee: GRANTEE, except: a.digest, addedAt: 0, look: 'earlier' }]);
+        h.during('end', () => {
+            h.replaceList([a.entry]);
+            h.gone(a);
+        });
+        expect(await h.end()).toEqual({ listed: true });
+        expect(h.stored()).toEqual([]);
+    });
+
+    test('a look tried again in two tabs at once, and unanswered in both, stays one', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([a.entry]);
+        await h.client.open(USER);
+        h.owes([{ nodeId: N1, grantee: GRANTEE, addedAt: 0, look: 'one' }]);
+        const both = () =>
+            Promise.all([h.client.retryFamilyRemovals(WS), h.client.retryFamilyRemovals(WS)]);
+        h.listAnswers('fails');
+        for (let round = 0; round < 3; round++) await both();
+        expect(h.looks()).toHaveLength(1);
+        h.listAnswers('served');
+        h.checksAnswer(() => ({}));
+        for (let round = 0; round < 3; round++) await both();
+        expect(h.looks()).toHaveLength(1);
+    });
+
+    test('a share listed over a repair owes its look from before it is listed', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        h.outOfTurn();
+        let owed: FamilyEnd[] = [];
+        h.checksAnswer((answer) => {
+            owed = h.looks();
+            return answer;
+        });
+        expect(await h.share(a)).toMatchObject({ listed: true });
+        expect(owed).toMatchObject([{ nodeId: N1, grantee: GRANTEE, except: a.digest }]);
+    });
+
     test('a live share the server serves without its record stays', async () => {
         const a = await recordOf('viewer');
         const h = harness([]);

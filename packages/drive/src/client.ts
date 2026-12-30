@@ -811,8 +811,8 @@ type ListChange = {
 /*
  * An end at no version takes nothing off. It is owed beside what an end or a share takes off: a look
  * at its item and recipient, paid once the list was compared with what the server serves for them
- * (`compared`). Each has a name of its own: one owed again is another one, which a comparison with
- * an older list doesn't pay.
+ * (`compared`). Each has a name of its own. A share listed since owes another one, which a comparison
+ * with an older list doesn't pay; any other tried again stays the same one, in however many tabs.
  */
 const lookAt = (end: FamilyEnd): FamilyEnd => ({
     ...end,
@@ -6078,6 +6078,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return owedTo(ws).filter((at) => was.has(endKey(at)));
     }
     /*
+     * Whether this browser shared a record again since it owed `before`: what is owed for that share
+     * excepts it. One owed longer says nothing of it.
+     */
+    function sharedSince(ws: string, before: Set<string>) {
+        const since = byPair(owedTo(ws).filter((at) => !before.has(endKey(at))));
+        return (at: FamilyEnd) =>
+            since.get(pairOf(at))?.some(({ except }) => except === at.digest) ?? false;
+    }
+    /*
      * Changes the ends in `asked` to what `into` makes of each, and leaves alone what came to be owed
      * since they were read. The keys, as they are kept now, of those a write that lands settles:
      * where the storage took no more, that is an end as it was.
@@ -6349,7 +6358,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * none it has replaced. Syncing the family opens the new key; the write is then tried once
      * more, from a fresh read, as the tag list does (lib/drive/tag-writes.ts on the web).
      */
-    async function listed(ws: string, change: ListChange, again = 0): Promise<void> {
+    async function listed(ws: string, change: ListChange, times = 0): Promise<void> {
         // What a repair on the way left off, told once the edit is through: a share this edit lists
         // is live and not on the list yet, and doesn't end.
         const leftOff: LeftOff[] = [];
@@ -6357,8 +6366,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         try {
             entries = await listedAgain(ws, change, leftOff);
         } catch (error) {
-            // Owed again: another tab may have paid them by a list from before this edit.
-            owing(ws, change.looks.map(lookAt), change.looks);
+            // It may be listed all the same, and another tab have paid its look by a list from before.
+            if (change.add) owing(ws, change.looks.map(lookAt), change.looks);
             throw error;
         } finally {
             const on = new Set(entries.map((at) => at.digest));
@@ -6367,19 +6376,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 leftOff.filter(({ digest }) => digest === null || !on.has(digest)),
             );
         }
+        const before = endKeys(owedTo(ws));
         const { found, unpaid } = await compared(ws, entries, change.looks);
-        // Not one this browser shared again since, as what it owes for that share says.
-        const own = endKeys(change.looks);
-        const since = byPair(owedTo(ws).filter((at) => !own.has(endKey(at))));
-        const gone = found.filter(
-            (at) => !since.get(pairOf(at))?.some(({ except }) => except === at.digest),
-        );
-        const next = owing(ws, [...unpaid.map(lookAt), ...gone], change.looks);
+        const again = sharedSince(ws, before);
+        const gone = found.filter((at) => !again(at));
+        const looks = change.add ? unpaid.map(lookAt) : unpaid;
+        const next = owing(ws, [...looks, ...gone], change.looks);
         if (unpaid.length === 0) return;
         try {
             // No answer, or listed again behind every edit: owed to the family's next check from here.
-            if (gone.length === 0 || again === LIST_TRIES) throw new Error(LIST_CHANGING);
-            await listed(ws, next, again + 1);
+            if (gone.length === 0 || times === LIST_TRIES) throw new Error(LIST_CHANGING);
+            await listed(ws, next, times + 1);
         } catch (error) {
             // A share is listed whatever else is still owed; an end is through only without the rest.
             if (!change.add) throw error;
@@ -6492,8 +6499,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             if (add && entries.length >= MAX_FAMILY_SHARES) {
                 // No room for what it replaces beside it: looked at before, not after.
                 const same = entries.filter((at) => samePair(at, add));
+                const before = endKeys(owedTo(ws));
                 const serves = same.length > 0 && (await servedOn(ws, add.nodeId, same));
-                if (serves) entries = entries.filter((at) => !samePair(at, add) || serves(at));
+                const again = sharedSince(ws, before);
+                if (serves)
+                    entries = entries.filter((at) => !samePair(at, add) || serves(at) || again(at));
             }
             if (add) entries.push(add);
             const signed = await rpc('familySharesSign', {
@@ -6512,6 +6522,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 version: current.version + 1,
                 document,
             });
+            // Its look again, which a repair on the way or another tab may have paid: from here it is listed.
+            if (add) pend(ws, (now) => allEnds(now, change.looks));
             try {
                 // The key version it is sealed under: a family folder takes it only under its current key.
                 await api.putDocument(ws, FAMILY_SHARES_DOCUMENT, {
