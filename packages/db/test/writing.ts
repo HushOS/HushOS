@@ -57,6 +57,8 @@ export type Versioned = {
     versionId: string;
     objectId: string;
     contentSuite: number;
+    /* Of a file in suite 4, what is signed as its bytes. */
+    contentRoot?: Buffer | null;
 };
 /* What one request's records are signed with, and its halves once they all are. */
 export type Pen = {
@@ -96,8 +98,13 @@ export function penV2(
         signed,
         sent: () => sentHalves(userId, writer, signed),
         name: (statement, envelope) => sign({ record: 'metadata', statement, envelope }),
-        version: (statement, envelope) =>
-            sign({ record: 'version', statement, envelope, bytes: 'unread' }),
+        version: ({ contentRoot = null, ...statement }, envelope) =>
+            sign({
+                record: 'version',
+                statement,
+                envelope,
+                bytes: contentRoot ? { root: contentRoot.toString('base64url') } : 'unread',
+            }),
         halves: async () => (bring ? halvesOver(userId, writer, signed) : undefined),
     };
 }

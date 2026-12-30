@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { openSignedVersion, sealSignedVersion } from '@hushos/crypto/content-v4';
 import {
     generateKey,
     openMetadata,
@@ -481,7 +482,13 @@ export function driveOf(workspaceId: string, owner: string) {
             objectId: row.objectId!,
             suite: row.suite,
         };
-        const record = await openVersion(row.envelope!, key, context).catch(() => null);
+        const opening: Promise<
+            Awaited<ReturnType<typeof openVersion>> & { thumbnailHash?: Uint8Array | null }
+        > =
+            row.suite === 4
+                ? openSignedVersion(row.envelope!, key, context)
+                : openVersion(row.envelope!, key, context);
+        const record = await opening.catch(() => null);
         return record && { ...record, context };
     }
     const version = async (id: string, key: Uint8Array) =>
@@ -490,12 +497,16 @@ export function driveOf(workspaceId: string, owner: string) {
     async function resealed(item: Item, key: Uint8Array) {
         const found = await opened(item.id, item.key);
         if (!found) return [];
-        const { contentKey, plaintextSize, thumbnailBytes, context } = found;
+        const { contentKey, plaintextSize, thumbnailBytes, thumbnailHash = null, context } = found;
         const record = { contentKey, plaintextSize: plaintextSize!, thumbnailBytes };
+        const envelope =
+            context.suite === 4
+                ? await sealSignedVersion({ ...record, thumbnailHash }, key, context)
+                : await sealVersion(record, key, context);
         return [
             {
                 id: context.versionId,
-                contentKeyEnvelope: bytes(await sealVersion(record, key, context)),
+                contentKeyEnvelope: bytes(envelope),
             },
         ];
     }

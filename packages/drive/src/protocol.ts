@@ -238,6 +238,11 @@ export type DriveErrorCode =
     | 'key-changed'
     /* A write's signature did not verify against the writer's current signing key. */
     | 'bad-signature'
+    /*
+     * A file in content suite 4, copied, restored or taken in by an account on version 2 keys, whose signature can't
+     * name the file's bytes (400). Nothing was written: the app moves the account to version 3 keys and asks again.
+     */
+    | 'needs-identity-v3'
     /* A share or link made or changed in a family folder, where sharing is not offered. */
     | 'family-sharing'
     /* A move out of a company's area its policy doesn't allow (docs/families-shared-pool.md 6.4). */
