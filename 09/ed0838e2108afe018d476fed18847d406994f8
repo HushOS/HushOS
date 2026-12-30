@@ -1,0 +1,27 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/PushNotifications.kt
+  s_4677cab5ae2f49::t_53f7b2d0bcab43 504-513
+apps/android/app/src/test/kotlin/com/hushos/app/data/platform/PushOpeningTest.kt
+  s_4677cab5ae2f49::t_ae3e50db279fc0 4,55-67
+apps/ios/App/PhonePush.swift
+  s_4677cab5ae2f49::t_13b2ee67884476 134
+apps/ios/Notifications/NotificationService.swift
+  s_4677cab5ae2f49::t_e2b15bd8c0537e 32
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/PushContent.swift
+  s_4677cab5ae2f49::t_129ee3a54f03e4 94-95,97-98,104
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "09ed0838e2108afe018d476fed18847d406994f8",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
