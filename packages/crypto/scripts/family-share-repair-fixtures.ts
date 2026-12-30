@@ -596,7 +596,9 @@ for (const [name, declared] of lists) {
     const steps = declared.map(([by, off, add]) => ({ by, ends: off, add }));
     const after = await listAfter(out, steps);
     for (const [at, [, , , listed]] of declared.entries()) {
-        const want = listed.map(([entry, version]) => [entry.digest, version]).sort();
+        const want = listed
+            .map(([entry, version]) => [entry.digest, version] as const)
+            .sort(([a], [b]) => (a < b ? -1 : 1));
         if (JSON.stringify(after[at]!.entries) !== JSON.stringify(want))
             throw new Error(`${name}: step ${at + 1} is not as declared`);
     }
