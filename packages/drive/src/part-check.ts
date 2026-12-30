@@ -2,7 +2,7 @@ import { S3ServiceException } from '@aws-sdk/client-s3';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { PartCheck } from '@hushos/db/schema';
 import type { PartHeader } from './api';
-import { within } from './copy-object';
+import { isNotAllowed, within } from './copy-object';
 import type { ObjectStore } from './storage';
 
 /*
@@ -225,7 +225,11 @@ export async function sweepTrials({ primary }: { primary: ObjectStore }, now = n
             counts.failed++;
         }
     };
-    const { uploads } = await primary.listUploads(TRIAL_PREFIX);
+    // Uploads work also where unfinished ones may not be listed (sweepCopies): the objects are looked at all the same.
+    const { uploads } = await primary.listUploads(TRIAL_PREFIX).catch((error: unknown) => {
+        if (isNotAllowed(error)) return { uploads: [] };
+        throw error;
+    });
     for (const { key, uploadId, begunAt } of uploads)
         if (left(begunAt)) await each('ended', () => primary.abortMultipart(key, uploadId));
     const { objects } = await primary.list(TRIAL_PREFIX, null);

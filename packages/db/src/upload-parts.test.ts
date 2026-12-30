@@ -397,6 +397,54 @@ describe('an upload’s end', () => {
         expect(await add(id, await file.signed([4]))).toEqual({ status: 'expired' });
     });
 
+    test.each([
+        [
+            'more hashes',
+            (id: string, file: Sending): Promise<object> => add(id, only(file.parts([2]))),
+        ],
+        [
+            'the begin sent again',
+            (_id: string, file: Sending): Promise<object> => file.begin([1, 2]),
+        ],
+    ])('past its time while %s waited for its row: nothing more is taken', async (_what, ask) => {
+        const file = await send(3);
+        const id = await begun(file, [1]);
+        const over = Date.now() + 2000;
+        await db
+            .update(driveUploads)
+            .set({ expiresAt: new Date(over) })
+            .where(eq(driveUploads.id, id));
+        const row = { text: 'select 1 from drive_uploads where id = $1 for update', values: [id] };
+        // Whoever held it changed nothing.
+        const waited = await behindRow(
+            row,
+            () => ask(id, file),
+            () => new Promise((done) => setTimeout(done, over + 50 - Date.now())),
+        );
+        expect(waited).toEqual({ status: 'expired' });
+        expect(await written(id)).toEqual([1]);
+    });
+
+    test('each attempt to finish it has a time of its own, also by a clock that stands still', async () => {
+        const file = await send(1);
+        const id = await begun(file);
+        await add(id, await file.signed([1]));
+        const attempt = async () => {
+            const started = await drive.startCompleting(family, id, sam.userId);
+            if (started.status !== 'ok') throw new Error(started.status);
+            return started.upload.completingAt!;
+        };
+        await attempt();
+        const ahead = new Date(Date.now() + 60_000);
+        await db.update(driveUploads).set({ completingAt: ahead }).where(eq(driveUploads.id, id));
+        const latest = await attempt();
+        expect(latest.getTime()).toBeGreaterThan(ahead.getTime());
+        // The one before it found nothing whole, and lets go of nothing.
+        const settle = (one: Date) => drive.finishCompleting(family, id, null, sam.userId, one);
+        expect(await settle(ahead)).toMatchObject({ status: 'not-completing' });
+        expect(await settle(latest)).toMatchObject({ status: 'size-mismatch' });
+    });
+
     test('signed, the time running out ends nothing: it is finished after it as before', async () => {
         const [file, unsigned] = [await send(2), await send(2)];
         const [id, other] = [await begun(file, [1]), await begun(unsigned, [1])];

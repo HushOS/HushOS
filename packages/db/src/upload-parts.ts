@@ -242,7 +242,6 @@ export async function addParts(
                 contentNonce: driveObjects.contentNonce,
                 moveNodeId: driveUploads.moveNodeId,
                 moveVersionId: driveUploads.moveVersionId,
-                over: sql<boolean>`${driveUploads.expiresAt} <= clock_timestamp()`,
             })
             .from(driveUploads)
             .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
@@ -262,7 +261,8 @@ export async function addParts(
             !contentNonce
         )
             return { status: 'ended' as const, uploadStatus: upload.status };
-        if (upload.over) return { status: 'expired' as const };
+        // By the time it is now: a time in the query may be from before its lock was waited for.
+        if (upload.expiresAt.getTime() <= Date.now()) return { status: 'expired' as const };
         if (upload.contentSuite !== SIGNED_CONTENT_SUITE)
             return { status: 'unsigned-suite' as const };
         const { moveNodeId: nodeId, moveVersionId: versionId } = upload;

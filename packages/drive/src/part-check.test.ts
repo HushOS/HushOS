@@ -1,3 +1,4 @@
+import { S3ServiceException } from '@aws-sdk/client-s3';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
     digests,
@@ -6,7 +7,14 @@ import {
     type Refusal,
     type SentPart,
 } from '../test/fake-store';
-import { browsersMaySend, TRIAL_PREFIX, tryForms, Unanswered, type StoreForm } from './part-check';
+import {
+    browsersMaySend,
+    sweepTrials,
+    TRIAL_PREFIX,
+    tryForms,
+    Unanswered,
+    type StoreForm,
+} from './part-check';
 import type { ObjectStore } from './storage';
 
 /*
@@ -143,6 +151,30 @@ describe('the form that is taken', () => {
         await fake!.close();
         expect(await asked(md5, 'sha256-payload')).toBe('none');
     });
+});
+
+test('a store that lets nobody list unfinished uploads: the objects are looked at all the same', async () => {
+    const deleted: string[] = [];
+    const answers = (httpStatusCode: number) =>
+        ({
+            listUploads: async () => {
+                throw new S3ServiceException({
+                    name: 'Refused',
+                    $fault: 'client',
+                    $metadata: { httpStatusCode },
+                });
+            },
+            list: async () => ({ objects: [{ key: 'part-check/old', modifiedAt: new Date(0) }] }),
+            listHidden: async () => 'none',
+            delete: async (key: string) => deleted.push(key),
+        }) as unknown as ObjectStore;
+    expect(await sweepTrials({ primary: answers(403) })).toEqual({
+        ended: 0,
+        deleted: 1,
+        failed: 0,
+    });
+    expect(deleted).toEqual(['part-check/old']);
+    await expect(sweepTrials({ primary: answers(500) })).rejects.toThrow();
 });
 
 test.each([

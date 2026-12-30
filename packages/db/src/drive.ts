@@ -2856,8 +2856,6 @@ async function begunAlready(tx: Tx, input: UploadBegin) {
             version: fileVersions,
             object: driveObjects,
             upload: driveUploads,
-            // As of now, not the transaction's start: the folder's lock may have been waited for.
-            over: sql<boolean>`${driveUploads.expiresAt} <= statement_timestamp()`,
         })
         .from(driveUploads)
         .innerJoin(fileVersions, eq(fileVersions.id, driveUploads.versionId))
@@ -2875,8 +2873,11 @@ async function begunAlready(tx: Tx, input: UploadBegin) {
         );
     // One in suite 4 may be given more hashes just now, which takes its own lock and not the folder's (addParts).
     const [row] = await (input.bytes ? found.for('update', { of: driveUploads }) : found);
+    if (!row) return null;
+    // By the time it is now: a time in the query may be from before its lock was waited for.
+    const over = row.upload.expiresAt.getTime() <= Date.now();
     // Out of time, one in suite 4 is still said to be that one; of the others the ids are only taken.
-    if (!row || (row.over && !input.bytes)) return null;
+    if (over && !input.bytes) return null;
     const keyEpoch = node.existing ? node.keyEpoch : node.envelopes.keyEpoch;
     const session = (node.existing && node.editSession) || null;
     const asked = {
@@ -2952,7 +2953,7 @@ async function begunAlready(tx: Tx, input: UploadBegin) {
         moveChangeSeq: row.upload.moveChangeSeq,
     };
     return isDeepStrictEqual(asked, made)
-        ? { id: row.id, over: row.over, partCheck: row.upload.partCheck }
+        ? { id: row.id, over, partCheck: row.upload.partCheck }
         : null;
 }
 
@@ -3385,6 +3386,13 @@ export async function getUploads(workspaceId: string, uploadIds: string[]) {
     return rows as UploadRow[];
 }
 
+/*
+ * When an attempt to finish an upload begins, which is also what it is told from others by (finishCompleting): later than
+ * the one before it in any case, by the database's clock alone and as fine as it is read again.
+ */
+export const nextAttempt = sql`date_trunc('milliseconds', greatest(clock_timestamp(),
+    ${driveUploads.completingAt} + interval '1 millisecond'))`.mapWith(driveUploads.completingAt);
+
 /* `hours` from now, and never past `most` hours after the upload began, by the clock and not by when this began. */
 export const moreTime = ({ hours, most }: { hours: number; most: number }) =>
     sql`least(clock_timestamp() + make_interval(hours => ${hours}), ${driveUploads.createdAt} + make_interval(hours => ${most}))`;
@@ -3500,13 +3508,15 @@ export async function startCompleting(
 ) {
     return db.transaction(async (tx) => {
         if (writer) await requireStillWriter(tx, workspaceId, writer);
-        const [upload] = await tx
-            .select(uploadColumns)
+        const [read] = await tx
+            .select({ ...uploadColumns, nextAttempt })
             .from(driveUploads)
             .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
             .where(and(eq(driveUploads.id, uploadId), eq(driveUploads.workspaceId, workspaceId)))
             .for('update', { of: driveUploads });
-        if (!upload) return { status: 'not-found' as const };
+        if (!read) return { status: 'not-found' as const };
+        /* This attempt: asked again it is one of its own, which the expiry job leaves alone for its hour. */
+        const { nextAttempt: completingAt, ...upload } = read;
         const landed = upload.status === 'completed' ? await nodeOf(tx, upload.nodeId) : null;
         const chain = writer ? await walk(tx, upload.nodeId) : null;
         if (hadLanded(upload, chain, writer, audience))
@@ -3542,8 +3552,6 @@ export async function startCompleting(
         if (partCount !== undefined && (inFour || partCount !== upload.chunkCount))
             return { status: 'parts-missing' as const };
         if (!signed) return { status: 'signature-due' as const };
-        /* This attempt: asked again it is one of its own, which the expiry job leaves alone for its hour. */
-        const completingAt = new Date();
         if (upload.status === 'open') {
             let checked: CheckedRecord | undefined;
             if (name) {

@@ -491,6 +491,22 @@ describe('in a batch', () => {
         ]);
     });
 
+    test('deleted for good before the phone heard that it landed: it is told so, not to send it again', async () => {
+        const { begin, complete } = await batch();
+        const file = await send(1);
+        const begun = await begin(await signedBody(file));
+        const { id } = begun.body.results[0].upload;
+        store.parts = new Map([[1, 4096]]);
+        await complete(id);
+        const all = `/workspaces/${owner.workspaceId}`;
+        const nodeIds = [file.nodeId];
+        expect((await post(`${all}/trash-batch`, { nodeIds })).status).toBe(200);
+        expect((await post(`${all}/purge-batch`, { nodeIds })).status).toBe(200);
+        expect((await complete(id)).body.results).toMatchObject([
+            { id, status: 'completed', node: null },
+        ]);
+    });
+
     test('what a file is refused for is said as for one alone', async () => {
         const { begin } = await batch();
         const [known, unsigned, wrong] = [await send(2), await send(1), await send(1)];
@@ -657,7 +673,11 @@ describe('going on with an upload', () => {
 
     test('it is said which hashes were taken, which parts are there and whether it is signed', async () => {
         const { file, id } = await begun(4, [1, 2, 4]);
-        store.parts = new Map([[2, PART]]);
+        // The first was cut short: it is to be sent again, as the end would say.
+        store.parts = new Map([
+            [1, PART - 1],
+            [2, PART],
+        ]);
         const hashes = (...parts: number[]) =>
             Buffer.concat(parts.map((part) => file.hashes[part - 1]!)).toString('base64url');
         expect((await state(id)).body).toEqual({

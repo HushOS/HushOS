@@ -57,7 +57,7 @@ import type {
 } from './api';
 import { addressesOf } from './addresses';
 import { objectKey, primaryStore } from './storage';
-import { lacksPart, missingParts } from './stored-parts';
+import { lacksPart, missingParts, wholeParts } from './stored-parts';
 import { openedFor, partHeaders } from './part-check';
 import { partCheck } from './part-check-watch';
 import { groupsEnv } from '@hushos/env/groups';
@@ -2831,7 +2831,7 @@ async function signedState(userId: string, before: UploadRow): Promise<UploadSta
     return {
         upload,
         // Null: it is one object there already, and nothing of it is missing.
-        parts: stored ?? allParts(live(now.row)),
+        parts: stored ? wholeParts(live(now.row), stored) : allParts(live(now.row)),
         contentSuite,
         signed,
         hashes: runs.map(({ from, hashes }) => ({ from, hashes: hashes.toString('base64url') })),
@@ -3469,9 +3469,13 @@ export async function completeUploads(
                 audience: decodeEnvelope(audience, 32),
                 halves,
             };
-            // What the store has of it is for whoever may write there, as a single upload's end asks.
-            if (!parts) await requireUploadAccess(userId, workspaceId, uploadId);
-            return { asked, parts: await partsToFinish(asked, rows.get(uploadId)) };
+            const before = rows.get(uploadId);
+            // What the store has of it is for whoever may write there. Of one that ended nothing is asked at the store,
+            // and what it came to is told as it is read under its lock (startCompleting): a file that landed and was
+            // deleted since isn't "not found", or its phone would send it again.
+            if (before && ['open', 'completing'].includes(before.status))
+                await requireUploadAccess(userId, workspaceId, uploadId);
+            return { asked, parts: await partsToFinish(asked, before) };
         }),
     );
     const started = await inTurn(listed, (one) =>
