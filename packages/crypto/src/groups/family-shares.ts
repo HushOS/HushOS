@@ -402,7 +402,8 @@ export type FamilyListEntry = Omit<FamilyShareEntry, 'addedAt'> & { addedAt?: nu
  * recipient, only the record `digest` where it names one, and only those added up to the version
  * `addedAt` where it names one, never the record `except`. One listed later stays, whoever listed
  * it, also for the very same record: sharing again lists it at a new version. With no `addedAt` it
- * is closed at the first version read for it, by whoever keeps it.
+ * is closed at the first version read for it, by whoever keeps it. One at version 0 takes nothing
+ * off: a look its device still owes the list, `look` its name (@hushos/drive).
  */
 export type FamilyEnd = {
     nodeId: string;
@@ -410,6 +411,7 @@ export type FamilyEnd = {
     digest?: string;
     addedAt?: number;
     except?: string;
+    look?: string;
 };
 export function endsFamilyEntry(end: FamilyEnd, entry: FamilyListEntry) {
     if (end.nodeId !== entry.nodeId || end.grantee !== entry.grantee) return false;
