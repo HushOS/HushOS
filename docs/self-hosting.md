@@ -2822,7 +2822,7 @@ To roll back to the previous release:
 #### A file sent through a link says what form it is in (`20261230060601_sent_file_box`)
 
 - Lets the sealed details of a file on its way in come with the end of its upload: `key_envelope` and `body` of `drive_sent_files` may be empty while a file is still being sent, and are emptied for those. The table is locked, reads included, for milliseconds. Nothing reads or writes it unless `DRIVE_ADD_LINKS_ENABLED=true`.
-- With that setting on, files sent before this and still waiting can't be opened after it: open HushOS and let them be added first. Pages for adding files that are open need a reload, and a file under way starts over. No release had the setting.
+- With that setting on, files sent before this and still waiting can't be opened after it: take them in first. One that is left shows in the folder as damaged, takes up its space, and can only be deleted. Pages for adding files that are open need a reload, and a file under way starts over. No release had the setting.
 - Rolling back can leave the schema, with `DRIVE_ADD_LINKS_ENABLED` unset: the previous release and this one can't open each other's sent files.
 
 #### The email before older versions go (`20261230005249_versions_notices`)

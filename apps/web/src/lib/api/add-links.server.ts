@@ -68,7 +68,7 @@ const sealFields = {
 const endSchema = t.String({ format: 'date-time' });
 /* 0 for a document that isn't there. */
 const documentVersionSchema = t.Integer({ minimum: 0, maximum: 2147483646 });
-/* 340 to 4,180 bytes in steps; the service checks the steps (DROP_BODY). */
+/* 296 to 4,392 bytes in steps; the service checks the steps (DROP_BODY). */
 const dropBodySchema = t.String({ minLength: 395, maxLength: 5856, pattern: '^[A-Za-z0-9_-]+$' });
 
 /*
