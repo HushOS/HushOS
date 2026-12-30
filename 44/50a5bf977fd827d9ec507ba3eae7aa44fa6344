@@ -1,0 +1,67 @@
+packages/db/src/affiliate-invitations.test.ts
+  s_4677cab5ae2f49::t_ed2583f3254135 1-382
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_b384ba1645cdfb 3170-3178
+packages/emails/src/affiliates.ts
+  s_4677cab5ae2f49::t_7ee1c186f4a137 1-89
+packages/billing/src/affiliate-own.ts
+  s_4677cab5ae2f49::t_1df646a7ea6800 3-4,71-79,106,124,126,136,138-141,145-199,219
+packages/billing/package.json
+  s_4677cab5ae2f49::t_8dff55801f9a37 12-13
+packages/db/src/schema/growth.ts
+  s_4677cab5ae2f49::t_629534c27cc116 163-194
+packages/emails/scripts/render.tsx
+  s_4677cab5ae2f49::t_c3b144b4b583ce 3,393-438
+packages/emails/package.json
+  s_4677cab5ae2f49::t_5eb93b905c449a 9-10
+packages/billing/src/server.ts
+  s_4677cab5ae2f49::t_7d0c9b3d505dde 553-566
+packages/db/drizzle/20261230093442_affiliate_own_page/migration.sql
+  s_4677cab5ae2f49::t_84e9e172dc6781 3-4,6,12-26,28-32
+packages/billing/src/api.ts
+  s_4677cab5ae2f49::t_80b0810306b8f1 371-372,374-408
+packages/emails/src/templates/affiliate-mail.tsx
+  s_4677cab5ae2f49::t_597667743aec8a 1-336
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_58194ff0d2356c 14
+packages/billing/src/affiliate-own.test.ts
+  s_4677cab5ae2f49::t_71463e3a4d9518 1-2,11-31,37-43,46-50,118,295-509
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_97ff9d1dbcb214 1168-1177,2933-3004
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_79da166b99340d 38
+packages/billing/src/growth.ts
+  s_4677cab5ae2f49::t_43b27155450599 1,453-493,495-502,510,562,566-567,572-574,583-591,630,634
+packages/emails/src/rendered/affiliate-mail.ts
+  s_4677cab5ae2f49::t_bad07b16d70315 1-35
+packages/db/src/affiliate-invitations.ts
+  s_4677cab5ae2f49::t_d1db0559143c82 1-336
+packages/db/src/affiliate-own.ts
+  s_4677cab5ae2f49::t_c990fabb0c06e6 14,237,279-280,291-294,297,299-309
+packages/db/drizzle/20261230093442_affiliate_own_page/snapshot.json
+  s_4677cab5ae2f49::t_c1f831aa1294f5 5,21-36,57-96,115-152,165-173,206-365,389-434,451-482,493-549
+packages/emails/src/takeover.ts
+  s_4677cab5ae2f49::t_cf2bc08acd8ee0 17
+packages/billing/src/affiliate-invitations.ts
+  s_4677cab5ae2f49::t_e5549d7309674d 1-270
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_43e90580011286 79,1026-1030
+packages/db/src/growth.ts
+  s_4677cab5ae2f49::t_7e3bea844524c6 32,556,946-947,1028-1030
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4450a5bf977fd827d9ec507ba3eae7aa44fa6344",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
