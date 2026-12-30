@@ -1,0 +1,41 @@
+apps/web/src/lib/families/family-sharing.test.ts
+  s_4677cab5ae2f49::t_4313bd4cf2a1b9 265-270,273,275-277,281-292
+apps/web/src/lib/families/family-sharing.ts
+  s_01f69efdba56ca::t_2092e408b14e7c 229-233,248,250-253
+packages/crypto/src/groups/family-share-repair-testkit.ts
+  s_4677cab5ae2f49::t_416b98c4c52a13 158
+packages/crypto/src/groups/family-shares.test.ts
+  s_4677cab5ae2f49::t_64497ae4b6a6e4 1018
+packages/crypto/src/groups/family-shares.ts
+  s_01f69efdba56ca::t_0c4eae53b72dd8 401-405,407-413,416-421
+packages/drive/src/client.family-pending.test.ts
+  s_4677cab5ae2f49::t_7e26745ab17602 83,146-147,259-260,395,506-538,578-612,635,637,639,648-650,677,689
+packages/drive/src/client.family-shares.test.ts
+  s_4677cab5ae2f49::t_305373f5e7353f 392-396,398,429-447
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_9110000c17c713 792-796,933-938,5693,5697,5724,5745,5752,5754,5771-5772,5776-5779,5795,5804,5808,5828-5829,5831-5832,5835,5844-5846,5848-5859,5861,5877,5881,5883,5897,6055-6056,6156-6162,6165,6169-6186,6192,6199,6217-6218,6384,6388,6405
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e40af0fdebcc9bec72671c9aaec43e8934451f74",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
