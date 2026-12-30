@@ -159,6 +159,8 @@ interface FamilyHost {
     val cacheDir: File
     val state: StateFlow<DriveState>
     val familyScope: CoroutineScope
+    /* Whether somebody is here, for a stand-in's takeover (Here.kt). */
+    val here: com.hushos.app.data.families.Here? get() = null
     fun item(id: String): Opened?
     /* A row of a workspace by its id, for what is drawn: none once the session is over. */
     fun itemIn(workspaceId: String, id: String): Opened? = currentVault?.drawn { it.item(workspaceId, id) }
@@ -752,7 +754,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             ?: waiting.values.flatten().firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.name)?.let { com.hushos.core.shownName(it) }?.let { com.hushos.app.data.trust.firstNameOf(it) }
 
     /* A stand-in's takeover ended by hand, in one tap: it takes nothing from anybody. The family is read again whatever came of it. */
-    fun stopTakeover(groupId: String, member: FamilyMemberRef) {
+    fun stopTakeover(groupId: String, member: com.hushos.app.data.families.FamilyMemberRef) {
         if (roleBusy != null) return
         val s = begin() ?: return
         roleBusy = rowKey(groupId, member.userId)
@@ -2364,10 +2366,10 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val lists = s.owner.familyState.lists
         if (heardIn !== lists) { heardIn?.drop(looked); heardIn = lists }
         lists.listen(looked)
-        model.here.follow(s.owner.families) { groupId -> model.familyScope.launch { readTakeoverAgain(groupId) } }
+        model.here?.follow(s.owner.families) { groupId -> model.familyScope.launch { readTakeoverAgain(groupId) } }
     }
     /* What "I'm here" goes by moved, whoever moved it. */
-    private val looked: () -> Unit = { model.familyScope.launch { model.here.look() } }
+    private val looked: () -> Unit = { model.familyScope.launch { model.here?.look() } }
     private var heardIn: com.hushos.app.data.families.NewestList? = null
 
     /*
@@ -2545,7 +2547,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* Sign-out, a lost session: nothing of the last account's families stays drawn. */
     fun reset() {
         gate.reset()
-        model.here.detach()
+        model.here?.detach()
         heardIn?.drop(looked); heardIn = null
         // The ended session's pass: nobody waits on it any longer (refreshFamilies), whatever it is still stuck on.
         passRunning?.second?.complete()

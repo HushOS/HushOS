@@ -638,7 +638,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Families (FamiliesModel.kt): each family's state, page and folders, beside the drive's. */
     val families = FamiliesModel(this)
     /* "I'm here" (Here.kt): only MainActivity's time on screen counts, and nothing while App lock or the phone's own lock is up. */
-    internal val here = com.hushos.app.data.families.Here(viewModelScope, Dispatchers.IO, android.os.SystemClock::elapsedRealtime) {
+    override val here: com.hushos.app.data.families.Here = com.hushos.app.data.families.Here(viewModelScope, Dispatchers.IO, android.os.SystemClock::elapsedRealtime) {
         foreground.stands(foreground.stay) && !com.hushos.app.data.account.AppLock.isLocked(context) &&
             context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked != true
     }
@@ -4655,7 +4655,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* The app's time on screen (MainActivity), and in which of them new words were asked for. */
-    internal val foreground = com.hushos.app.data.account.Foreground().also { it.onLeave { here.ended(); photos.keepNow(vault) } }
+    internal val foreground: com.hushos.app.data.account.Foreground = com.hushos.app.data.account.Foreground().also { it.onLeave { here.ended(); photos.keepNow(vault) } }
     private var phraseMade: com.hushos.app.data.account.Foreground.Stay? = null
 
     /*
