@@ -2026,6 +2026,32 @@ extension OnFakeDrive {
         #expect(here.system.sent == 1)
     }
 
+    /*
+     * All of a photo is sent, and iOS closes the app before it becomes a file. Somebody is let into the folder while it is closed.
+     * Fails if the next start makes the file without asking: they would see a photo that the person never agreed to show them.
+     * And if the yes costs its bytes again.
+     */
+    @Test func aShareWhileTheAppIsClosedIsAskedAboutFirst() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "a photo", 1)
+        await #expect(throws: CancellationError.self) {
+            try await here.run(rest: {
+                try await here.system.goesOn()
+                throw CancellationError()
+            })
+        }
+        #expect(here.system.sent == 1 && here.routes.held.count == 1)
+        here.share()
+        try await here.launch()
+        guard case .asks(let question?) = try await here.run().ends else { Issue.record("nobody is asked"); return }
+        #expect(try await here.there().isEmpty)
+        #expect(try await here.vault.answerBackup(question) == .saved)
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        #expect(try await here.there() == ["1"])
+        #expect(here.system.sent == 1)
+    }
+
     /* iOS closes the app while it sends. Fails if the next run doesn't take what was sent meanwhile, or sends any of it twice. */
     @Test func whatIOSSendsWhileTheAppIsClosedIsFinishedByTheNextRun() async throws {
         let here = try await Here()

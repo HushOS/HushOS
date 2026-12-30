@@ -219,6 +219,26 @@ class BackupRunTest {
         assertEquals("sent once", 1, puts.size)
     }
 
+    /*
+     * All of a photo is sent, and the app is closed before it becomes a file. Somebody is let into the folder while it is closed.
+     * Fails if the next start makes the file without asking: they would see a photo that the person never agreed to show them.
+     * And if the yes costs its bytes again.
+     */
+    @Test
+    fun aShareWhileTheAppIsClosedIsAskedAboutFirst() {
+        gallery.take("1", "a photo", 1)
+        assertThrows(JobStopped::class.java) { run(check = { if (puts.isNotEmpty()) throw JobStopped() }) }
+        assertEquals(1 to 1, puts.size to server.uploadsHeld.size)
+        share()
+        vault = launched()
+        val asks = run().ends as BackupEnds.Asks
+        assertEquals(emptyList<String>(), there())
+        assertEquals(BackupSaved.Saved, vault.backup.answer(asks.question!!))
+        assertEquals(setOf("1"), run().standing(BackupStands.IN_HUSHOS))
+        assertEquals(listOf("1"), there())
+        assertEquals("sent once", 1, puts.size)
+    }
+
     /* Fails if the app being closed before the last step costs the bytes again, or gives the photo a second file. */
     @Test
     fun aRunCutOffBeforeItsEndIsFinishedByTheNext() {
