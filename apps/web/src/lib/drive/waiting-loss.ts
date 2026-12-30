@@ -1,10 +1,10 @@
-import { waitingNow, type WaitingIn } from '@hushos/drive/api';
+import { waitingNow, type WaitingTold } from '@hushos/drive/api';
 import type { DriveClient } from '@hushos/drive/client';
+import { MAX_WAITING_LINKS } from '@hushos/drive/protocol';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import { driveClient, driveKeys, driveOpenQueryOptions } from '@/lib/drive/drive';
-import { byDrive } from '@/lib/drive/waiting-told';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import { GroupApiError, groupsApi } from '@/lib/groups/api';
 
@@ -18,11 +18,13 @@ export type WaitingCount = Awaited<ReturnType<DriveClient['waitingCounts']>>[num
 export type WaitingLoss =
     | { state: 'asking' }
     | { state: 'failed'; again: () => void }
+    /* From more links than one delete can name (MAX_WAITING_LINKS). */
+    | { state: 'many' }
     | {
           state: 'known';
           files: number;
-          /* The same by drive, as the delete sends it. */
-          told: WaitingIn[];
+          /* The same link by link, as every request of the delete sends it. */
+          told: WaitingTold[];
           /* Asked again: `since`, after a number was said that is no longer right. */
           again?: { since: boolean };
       };
@@ -45,7 +47,7 @@ export async function waitingInMyTrash(queryClient: QueryClient) {
     if (!userId) throw new Error('Unlock your account first.');
     const { workspaceId } = await queryClient.fetchQuery(driveOpenQueryOptions(userId));
     return (await waitingAnywhere()).filter(
-        (folder) => folder.workspaceId === workspaceId && folder.trashed.length > 0,
+        (link) => link.workspaceId === workspaceId && link.trashed.length > 0,
     );
 }
 /* Those an account's deletion takes: in its own drive, and in a family nobody else is in. */
@@ -69,10 +71,10 @@ export async function waitingWithAccount() {
 type Question = {
     open: boolean;
     count: number;
-    goes: (folder: WaitingCount) => boolean;
+    goes: (link: WaitingCount) => boolean;
     /* What the server refused with, in place of what was asked of it: for this question, or for the next. */
-    now?: WaitingIn[];
-    next?: WaitingIn[];
+    now?: WaitingTold[];
+    next?: WaitingTold[];
     /* The number last said. */
     said: number;
 };
@@ -86,7 +88,7 @@ type Question = {
  */
 export function useWaitingLoss(
     open: boolean,
-    goes: (folder: WaitingCount) => boolean = () => true,
+    goes: (link: WaitingCount) => boolean = () => true,
     ask: (queryClient: QueryClient) => Promise<WaitingCount[]> = waitingAnywhere,
 ): { loss: WaitingLoss; refused: (error: unknown) => boolean } {
     const queryClient = useQueryClient();
@@ -111,14 +113,21 @@ export function useWaitingLoss(
         gcTime: 0,
         retry: 1,
     });
-    const known = (told: WaitingIn[]) => ({
-        state: 'known' as const,
-        files: told.reduce((total, { files }) => total + files, 0),
-        told,
-    });
-    const found = () => byDrive(waiting.data!.filter(open ? goes : asked.goes));
+    const known = (told: WaitingTold[], again?: { since: boolean }): WaitingLoss =>
+        told.length > MAX_WAITING_LINKS
+            ? { state: 'many' }
+            : {
+                  state: 'known',
+                  files: told.reduce((sum, { files }) => sum + files, 0),
+                  told,
+                  again,
+              };
+    const found = () =>
+        waiting
+            .data!.filter(open ? goes : asked.goes)
+            .map(({ linkId, files, until }) => ({ linkId, files, until }));
     const loss: WaitingLoss = asked.now
-        ? { ...known(asked.now), again: { since: asked.said > 0 } }
+        ? known(asked.now, { since: asked.said > 0 })
         : none
           ? NO_LOSS
           : waiting.isFetching

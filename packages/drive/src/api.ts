@@ -1350,29 +1350,28 @@ export type WaitingFilesView = {
     after: string | null;
 };
 /*
- * How many files wait in a folder, sent through anybody's links, for the question before it is deleted for good.
- * `path` is that folder and those above it, and `trashed` those of them in the Trash.
+ * How many files wait that were sent through one link, anybody's, for the question before its folder is deleted
+ * for good. `path` is that folder and those above it, and `trashed` those of them in the Trash.
  */
-export type WaitingFolderView = {
+export type WaitingLinkView = {
     workspaceId: string;
     nodeId: string;
     path: string[];
     trashed: string[];
 } & WaitingTold;
 /*
- * What a person was told waits in what they delete, sent with the delete: how many, and when the last came, the
- * server's own text, to the microsecond. Of several folders the sum and the latest, which compares as text; of none,
- * 0 and null.
+ * What a person was told of one link, sent with the delete: how many wait, and when the last came, the server's own
+ * text, to the microsecond, never made into a date and back. They are told the sum; the delete carries every link of
+ * it, MAX_WAITING_LINKS at most, and every request of one answer carries all of them. None: an empty list.
  */
-export type WaitingTold = { files: number; until: string | null };
+export type WaitingTold = { linkId: string; files: number; until: string };
 /*
- * The data of a refusal `files-waiting`: what waits now, by drive, in what was to be deleted. `planStopped`: of an
+ * The data of a refusal `files-waiting`: what waits now, by link, in what was to be deleted. `planStopped`: of an
  * account's deletion that had stopped its plan by then, as its words say.
  */
-export type WaitingIn = WaitingTold & { workspaceId: string };
-export type WaitingNow = { waiting: WaitingIn[]; planStopped?: true };
+export type WaitingNow = { waiting: WaitingTold[]; planStopped?: true };
 /* That data, of any client's error; null for every other error. */
-export function waitingNow(error: unknown): WaitingIn[] | null {
+export function waitingNow(error: unknown): WaitingTold[] | null {
     const { code, data } = (error ?? {}) as { code?: unknown; data?: Partial<WaitingNow> | null };
     return code === 'files-waiting' && Array.isArray(data?.waiting) ? data.waiting : null;
 }
@@ -1873,19 +1872,23 @@ export interface DriveApi {
     purgeBatch(
         workspaceId: string,
         nodeIds: string[],
-        waiting?: WaitingTold,
+        waiting?: WaitingTold[],
     ): Promise<{ results: PurgeBatchItem[] }>;
     purgeMade(workspaceId: string, made: MadeNode[]): Promise<{ results: PurgeBatchItem[] }>;
     purgeFrozen(
         workspaceId: string,
         frozen: FrozenNode,
-        waiting?: WaitingTold,
+        waiting?: WaitingTold[],
     ): Promise<{ results: PurgeBatchItem[] }>;
     trashListing(workspaceId: string, after?: string): Promise<TrashListing>;
-    purge(workspaceId: string, nodeId: string, waiting?: WaitingTold): Promise<{ purged: boolean }>;
+    purge(
+        workspaceId: string,
+        nodeId: string,
+        waiting?: WaitingTold[],
+    ): Promise<{ purged: boolean }>;
     emptyTrash(
         workspaceId: string,
-        waiting?: WaitingTold,
+        waiting?: WaitingTold[],
     ): Promise<{ purged: number; remaining: number }>;
     storageBreakdown(workspaceId: string): Promise<StorageBreakdown>;
     /*
@@ -2149,8 +2152,8 @@ export interface DriveApi {
     ): Promise<{ trashed: number; deleted: number }>;
     /* What waits for this account in every drive, and taking it in, up to MAX_UPLOAD_BATCH at once. */
     waitingFiles(after?: string): Promise<WaitingFilesView>;
-    /* In every drive this account holds: the folders it may delete for good that have some. */
-    waitingCounts(): Promise<{ folders: WaitingFolderView[] }>;
+    /* In every drive this account holds: the links with some on folders it may delete for good. */
+    waitingCounts(): Promise<{ links: WaitingLinkView[] }>;
     takeIn(workspaceId: string, files: TakeInInput[]): Promise<{ results: TakenInView[] }>;
     deleteWaiting(workspaceId: string, linkId: string, id: string): Promise<{ deleted: boolean }>;
     /* Everything the caller shares out, by account and by link, with the nodes to name them. */

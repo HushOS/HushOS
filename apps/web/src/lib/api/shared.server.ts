@@ -22,6 +22,7 @@ import {
 import {
     CLIENT_HEADER,
     LINK_TOKEN_HEADER,
+    MAX_WAITING_LINKS,
     MAX_KEPT_CONFIRM,
     MAX_COPIES_CHECK,
     BATCH_PART_URLS,
@@ -288,6 +289,8 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
 function waitingWords({ told, planStopped, waiting }: waitingRepository.FilesWaitingError) {
     if (planStopped)
         return 'Your plan was stopped, but your account wasn’t deleted: more files came in.';
+    if (told && waiting.length > MAX_WAITING_LINKS)
+        return `Files sent through more than ${MAX_WAITING_LINKS} links are waiting here. Delete some of the folders first.`;
     if (told) return 'More files came in.';
     const files = waiting.reduce((sum, one) => sum + one.files, 0);
     return files === 1
@@ -411,21 +414,21 @@ export function requireCurrentClient(
 export const uuidSchema = t.String({
     pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
 });
-/* What the person was told waits in what they delete (@hushos/drive/api, WaitingTold). */
-const waitingFields = {
-    files: t.Integer({ minimum: 0, maximum: 2147483647 }),
-    until: t.Nullable(
-        t.String({ pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z$' }),
+/* What the person was told waits in what they delete, link by link (@hushos/drive/api, WaitingTold). */
+export const waitingSchema = t.Optional(
+    t.Array(
+        t.Object({
+            linkId: uuidSchema,
+            files: t.Integer({ minimum: 0, maximum: 2147483647 }),
+            until: t.String({
+                pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z$',
+            }),
+        }),
+        { maxItems: MAX_WAITING_LINKS },
     ),
-};
-export const waitingSchema = t.Optional(t.Object(waitingFields));
-/* The same by drive, for what ends several: a family, an account. `endLinks`: turn the links there off first. */
-export const waitingInFields = {
-    waiting: t.Optional(
-        t.Array(t.Object({ workspaceId: uuidSchema, ...waitingFields }), { maxItems: 1024 }),
-    ),
-    endLinks: t.Optional(t.Boolean()),
-};
+);
+/* For what ends a family or an account. `endLinks`: turn the links there off first. */
+export const endingFields = { waiting: waitingSchema, endLinks: t.Optional(t.Boolean()) };
 export const epochSchema = t.Integer({ minimum: 1, maximum: 2147483646 });
 /* The items of a batch trash or restore: drive.trashNodes checks the same again. */
 export const nodeBatchSchema = t.Array(uuidSchema, {

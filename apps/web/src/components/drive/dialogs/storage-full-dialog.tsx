@@ -131,12 +131,10 @@ export function StorageFullDialog() {
 
     async function emptyTrash() {
         if (lost.state !== 'known') return;
-        // One drive's, this person's own.
-        const [told = { files: 0, until: null }] = lost.told;
+        const { told } = lost;
         setWorking('trash');
         try {
-            const step = (check: () => void) =>
-                driveClient.emptyTrash(check, { files: told.files, until: told.until });
+            const step = (check: () => void) => driveClient.emptyTrash(check, told);
             // Signed out or locked meanwhile: nothing more is deleted, and nothing is said.
             if ((await drainTrash(step, sessionNow())) === null) return;
             cue('close');

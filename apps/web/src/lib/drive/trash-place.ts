@@ -1,10 +1,10 @@
-import { DriveApiError, waitingNow, type WaitingIn } from '@hushos/drive/api';
+import { DriveApiError, waitingNow, type WaitingTold } from '@hushos/drive/api';
 import type { DriveClient, DriveNode, TrashItem } from '@hushos/drive/client';
 import { MAX_TRASH_BATCH, TRASH_RETENTION_DAYS } from '@hushos/drive/protocol';
 import { asShown } from '@/lib/drive/as-shown';
 import { FOLDER_GONE, type createSpaceRegistry } from '@/lib/drive/space-registry';
 import { purgeBatch, restoreBatch, SESSION_OVER } from '@/lib/drive/trash-batch';
-import { refusedTogether, toldIn } from '@/lib/drive/waiting-told';
+import { refusedTogether } from '@/lib/drive/waiting-told';
 import { KEY_CHANGE_WAIT } from '@/lib/families/key-change-words';
 
 /*
@@ -55,7 +55,7 @@ export type TrashPlace = {
         run: TrashRun,
         going: TrashItem[],
         onGone: (gone: number) => void,
-        told: WaitingIn[],
+        told: WaitingTold[],
     ) => Promise<{ gone: number; error: unknown }>;
     words: TrashWords;
 };
@@ -111,13 +111,13 @@ export type TrashRun = {
     ) => Promise<{ failed: { key: string; error: unknown }[] }>;
     /*
      * Deletes forever, in batch requests (purgeBatch): `gone` holds what went, inside a folder too. `told`:
-     * what the person was told waits in them, sent through links. Where more does, `error` is the server's
+     * what the person was told waits in them, sent through links, every request with all of it. Where more does, `error` is the server's
      * refusal, of all the requests it refused for that together.
      */
     purge: (
         items: TrashItem[],
         onGone?: (keys: string[]) => void,
-        told?: WaitingIn[],
+        told?: WaitingTold[],
     ) => Promise<{ gone: string[]; error: unknown }>;
 };
 
@@ -155,7 +155,7 @@ export function trashRun(
         if (refused) throw new Error(refused);
         return spaces.clientFor(workspaceId);
     };
-    const parts = (items: TrashItem[], told: WaitingIn[] = []) => {
+    const parts = (items: TrashItem[], told: WaitingTold[] = []) => {
         // Rows carry their own folders: the catalogue leaves out what is in the Trash.
         const above = new Map(items.map((item) => [item.node.id, item.ancestors]));
         return {
@@ -164,19 +164,14 @@ export function trashRun(
             restore: (workspaceId: string, ids: string[], beforeSend?: () => void) =>
                 client(workspaceId).restoreMany(workspaceId, ids, beforeSend),
             purge: (workspaceId: string, ids: string[], beforeSend?: () => void) =>
-                client(workspaceId).purgeMany(
-                    workspaceId,
-                    ids,
-                    beforeSend,
-                    toldIn(told, workspaceId),
-                ),
+                client(workspaceId).purgeMany(workspaceId, ids, beforeSend, told),
             ancestorsOf: (node: DriveNode) => above.get(node.id) ?? [],
             refuse,
             pause,
         };
     };
     // One folder's rows at a time: within one, an id names one row.
-    const perFolder = (items: TrashItem[], told?: WaitingIn[]) =>
+    const perFolder = (items: TrashItem[], told?: WaitingTold[]) =>
         [...new Set(items.map((item) => item.node.workspaceId))].map((workspaceId) => {
             const rows = items.filter((item) => item.node.workspaceId === workspaceId);
             return {
@@ -232,7 +227,7 @@ export function trashRun(
             const { left: items, held } = await shown(picked);
             const gone: string[] = [];
             let why: unknown = null;
-            const refused: WaitingIn[] = [];
+            const refused: WaitingTold[] = [];
             for (const folder of perFolder(items, told)) {
                 const noting: typeof folder.parts = {
                     ...folder.parts,

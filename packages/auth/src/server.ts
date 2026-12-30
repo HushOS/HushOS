@@ -2274,11 +2274,12 @@ export async function finishAccountDeletion(
         finishLoginRequest: string;
         twoStep?: StepInput;
         /* What they were told waits where this deletes (authRepository.deleteAccount). */
-        waiting?: waitingRepository.WaitingIn[];
+        waiting?: waitingRepository.WaitingTold[];
         /* Asked again: the links go off first, so that no sender can put this off for ever. */
         endLinks?: boolean;
     },
-    beforeDelete?: (userId: string) => Promise<void>,
+    /* Says whether it stopped a plan. */
+    beforeDelete?: (userId: string) => Promise<boolean>,
 ) {
     const { user, token } = await requireSession(
         sessionToken,
@@ -2326,8 +2327,7 @@ export async function finishAccountDeletion(
                     const rehearsed = await authRepository.deleteAccount({ ...deletion, rehearse });
                     if (rehearsed !== true) return rehearsed;
                 }
-                await beforeDelete(user.id);
-                planStopped = true;
+                planStopped = await beforeDelete(user.id);
             }
             return authRepository.deleteAccount(deletion);
         },

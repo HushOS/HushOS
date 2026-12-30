@@ -2785,7 +2785,7 @@ export async function leave(
         endsLapsed?: string[];
         expect?: 'accepted';
         /* What they were told waits in its folders, where leaving ends the family (waitingRepository). */
-        waiting?: waitingRepository.WaitingIn[];
+        waiting?: waitingRepository.WaitingTold[];
         /* Asked again: its links go off first, so that no sender can put this off for ever. */
         endLinks?: boolean;
     } = {},
@@ -2959,7 +2959,7 @@ export async function deleteArea(
     userId: string,
     groupId: string,
     workspaceId: string,
-    { waiting, ...call }: RosterCall & { waiting?: waitingRepository.Waiting },
+    { waiting, ...call }: RosterCall & { waiting?: waitingRepository.WaitingTold[] },
 ) {
     if (
         (call.rotations?.length ?? 0) > 0 ||

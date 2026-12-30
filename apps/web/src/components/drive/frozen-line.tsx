@@ -20,7 +20,6 @@ import { toast } from '@/components/ui/toast';
 import { clientFor, clientHere, driveError, driveKeys } from '@/lib/drive/drive';
 import { tryAgain as tryItAgain } from '@/lib/drive/kept-items';
 import { NO_LOSS, useWaitingLoss, type WaitingLoss } from '@/lib/drive/waiting-loss';
-import { toldIn } from '@/lib/drive/waiting-told';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -54,7 +53,11 @@ export function FrozenLine({ id, className }: { id?: string; className?: string 
  * now; and Delete forever, offered only where this device's own look found that nothing opens it as it
  * is now. A server's word that it doesn't open is not enough to have something deleted for good.
  */
-export function FrozenNote({ node }: { node: DriveNode }) {
+export function FrozenNote({ node: listed }: { node: DriveNode }) {
+    // As a refused delete left it, until the page has it newer: what the next answer is about.
+    const [back, setBack] = useState<DriveNode | null>(null);
+    const newer = back?.id === listed.id && Number(back.changeSeq) > Number(listed.changeSeq);
+    const node = newer ? back : listed;
     const shown = useFrozen(node);
     const queryClient = useQueryClient();
     const [busy, setBusy] = useState<'trying' | 'deleting' | null>(null);
@@ -109,10 +112,7 @@ export function FrozenNote({ node }: { node: DriveNode }) {
         setAsking(false);
         setBusy('deleting');
         try {
-            const outcome = await clientFor(node.workspaceId).deleteShut(
-                node,
-                toldIn(lost.told, node.workspaceId),
-            );
+            const outcome = await clientFor(node.workspaceId).deleteShut(node, lost.told, setBack);
             cue(outcome === 'deleted' ? 'close' : 'success');
             toast.add({
                 type: 'success',

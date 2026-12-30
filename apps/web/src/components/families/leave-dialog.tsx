@@ -66,7 +66,13 @@ export function LeaveDialog({
     }).data;
     // Its folders go only with the last one in it, and what waits in them, sent through links, with them.
     // Refused because of those, they are the last one, whatever this page knew.
+    // Of this question alone: somebody may have joined by the next.
     const [last, setLast] = useState(false);
+    const [wasOpen, setWasOpen] = useState(open);
+    if (wasOpen !== open) {
+        setWasOpen(open);
+        if (open) setLast(false);
+    }
     const ends = alone || last;
     const { loss, refused } = useWaitingLoss(open && ends, undefined, () =>
         waitingInFamily(groupId),

@@ -64,7 +64,9 @@ describe('deleting a family folder', () => {
 
     test('its tombstone goes alone on the delete route, the folder leaves the family, and a later removal rotates only what is left', async () => {
         const { server, ctx, groupId, family, photos } = await withPhotos();
-        const waiting = { files: 2, until: '2026-12-30T09:00:00.123456Z' };
+        const waiting = [
+            { linkId: crypto.randomUUID(), files: 2, until: '2026-12-30T09:00:00.123456Z' },
+        ];
         const staged = await stageChange(
             ctx,
             groupId,

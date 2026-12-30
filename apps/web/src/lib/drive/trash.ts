@@ -1,4 +1,4 @@
-import { DriveApiError, type WaitingIn } from '@hushos/drive/api';
+import { DriveApiError, type WaitingTold } from '@hushos/drive/api';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
     driveClient,
@@ -12,7 +12,6 @@ import {
 import { sessionNow } from '@/lib/account/device-session';
 import { folderCapabilities } from '@/lib/drive/folder-capabilities';
 import { drainTrash, myTrashWords, type TrashPlace } from '@/lib/drive/trash-place';
-import { toldIn } from '@/lib/drive/waiting-told';
 import { KEY_CHANGE_WAIT } from '@/lib/families/key-change-words';
 
 /*
@@ -26,13 +25,13 @@ import { KEY_CHANGE_WAIT } from '@/lib/families/key-change-words';
 export async function emptyTrashAll(
     queryClient: QueryClient,
     userId: string,
-    told: WaitingIn[],
+    told: WaitingTold[],
     onProgress?: (purged: number) => void,
     stands = sessionNow(),
 ) {
-    const { workspaceId } = await queryClient.fetchQuery(driveOpenQueryOptions(userId));
+    await queryClient.fetchQuery(driveOpenQueryOptions(userId));
     const purged = await drainTrash(
-        (check) => driveClient.emptyTrash(check, toldIn(told, workspaceId)),
+        (check) => driveClient.emptyTrash(check, told),
         stands,
         (gone) => {
             onProgress?.(gone);

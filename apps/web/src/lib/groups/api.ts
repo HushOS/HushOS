@@ -1,5 +1,5 @@
 import type { CreateGroupBody, RosterCallBody, WorkspaceKeyEnvelope } from '@hushos/crypto';
-import type { WaitingIn } from '@hushos/drive/api';
+import type { WaitingTold } from '@hushos/drive/api';
 import type { GroupErrorCode } from '@hushos/groups/protocol';
 import { apiClient } from '@/lib/platform/api-client';
 
@@ -184,7 +184,7 @@ export function createGroupsApi(client = () => apiClient()) {
                 endsLapsed?: string[];
                 expect?: 'accepted';
                 /* Where it ends the family: what they were told waits in its folders. */
-                waiting?: WaitingIn[];
+                waiting?: WaitingTold[];
                 /* Turns the links there off first. */
                 endLinks?: boolean;
             } = {},

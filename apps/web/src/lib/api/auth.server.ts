@@ -33,7 +33,7 @@ import {
     twoStepChangeSchema,
     twoStepRemovalSchema,
     uuidSchema,
-    waitingInFields,
+    endingFields,
     workspaceKeySchema,
     workspaceSetupSchema,
 } from '@/lib/api/shared.server';
@@ -365,14 +365,14 @@ export const authApi = new Elysia()
                 finishLoginRequest: opaqueMessage,
                 // The second step, for an account that has it on (docs/two-step-design.md 4).
                 twoStep: t.Optional(stepAnswerSchema),
-                ...waitingInFields,
+                ...endingFields,
             }),
             response: { 200: successResponse },
         },
         async ({ sessionToken, body, set }) => {
             const stopBilling = async (userId: string) => {
                 try {
-                    await billing.revokeForDeletion(userId);
+                    return await billing.revokeForDeletion(userId);
                 } catch (error) {
                     // A family's payer is refused with a sentence that says what to do; the
                     // auth routes answer only AuthError with its message.

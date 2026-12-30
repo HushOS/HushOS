@@ -4796,11 +4796,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * a key that opens since it was listed, so it is looked at again in the Trash, and goes only as that
      * look found it. `opens`: nothing was deleted, and it is where it was; `in-trash`: the same, but it
      * is in the Trash. With more waiting in it than `waiting`, sent through links, it is where it was too,
-     * and the server's refusal is thrown.
+     * the server's refusal is thrown, and `back` hears of it as it is now, for the next answer to be about.
      */
     async function deleteShut(
         node: DriveNode,
-        waiting?: WaitingTold,
+        waiting?: WaitingTold[],
+        back: (node: DriveNode) => void = () => {},
     ): Promise<'deleted' | 'opens' | 'in-trash'> {
         const ws = node.workspaceId;
         const changed = () =>
@@ -4833,11 +4834,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 ).catch(async (error: unknown) => {
                     // Put in the Trash for this alone, so taken out again before they are asked again, and
                     // looked at where it is, or they couldn't answer.
-                    if (waitingNow(error) && trashedAt && now.row.trashedAt === trashedAt) {
-                        await restore(withPlace(node, now.row)).catch(() => {
-                            throw new DriveApiError('It’s in the Trash.', 'stale', 409);
-                        });
-                        await lookAtOne(node).catch(() => null);
+                    if (waitingNow(error)) {
+                        if (trashedAt && now.row.trashedAt === trashedAt)
+                            await restore(withPlace(node, now.row)).catch(() => {
+                                throw new DriveApiError('It’s in the Trash.', 'stale', 409);
+                            });
+                        const again = await lookAtOne(node).catch(() => null);
+                        if (again) back(withPlace(node, again.row));
                     }
                     throw error;
                 })
@@ -8756,7 +8759,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         workspaceId: string,
         nodeIds: string[],
         beforeSend?: () => void,
-        waiting?: WaitingTold,
+        waiting?: WaitingTold[],
     ) {
         return sendAdmitted(
             workspaceId,
@@ -8785,7 +8788,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
     /* One batch of the trash; returns how many roots are still waiting. */
     /* `beforeSend`: the caller's checks, asked where the request leaves (`sendAdmitted`). */
-    async function emptyTrash(beforeSend?: () => void, waiting?: WaitingTold) {
+    async function emptyTrash(beforeSend?: () => void, waiting?: WaitingTold[]) {
         const ws = ownDriveNow();
         return sendAdmitted(ws, undefined, () => server.emptyTrash(ws, waiting), {
             check: beforeSend,

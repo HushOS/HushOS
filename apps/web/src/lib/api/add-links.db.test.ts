@@ -1216,11 +1216,12 @@ test('whoever deletes for good is told how many wait there, and says so as they 
     const link = await inFamily(member, { document: documentOver(0) });
     await sentThrough(member, link);
     const counts = async (who: Person) =>
-        (await who.call('GET', '/add-links/waiting/counts')).body.folders;
+        (await who.call('GET', '/add-links/waiting/counts')).body.links;
     // Not even of their own link: they can't delete the family's folder.
     expect(await counts(member)).toEqual([]);
     const [told] = await counts(manager);
     expect(told).toEqual({
+        linkId: link.link.id,
         workspaceId: f.areaId,
         nodeId: f.root.id,
         path: [f.root.id],
@@ -1231,7 +1232,7 @@ test('whoever deletes for good is told how many wait there, and says so as they 
     });
     await sentThrough(member, link);
 
-    const { workspaceId, files, until } = told;
+    const { linkId, files, until } = told;
     const leaves = (who: Person, body: object) =>
         edge.call('POST', `/groups/${f.groupId}/leave`, body, {
             cookie: who.cookie,
@@ -1241,7 +1242,7 @@ test('whoever deletes for good is told how many wait there, and says so as they 
     const left = await leaves(member, {});
     expect(left.status, JSON.stringify(left.body)).toBe(200);
     // Whoever is the last one there takes the folder with them.
-    const waiting = [{ workspaceId, files: 2, until: expect.any(String) }];
+    const waiting = [{ linkId, files: 2, until: expect.any(String) }];
     expect(await leaves(manager, {})).toMatchObject({
         status: 409,
         body: {
@@ -1250,13 +1251,13 @@ test('whoever deletes for good is told how many wait there, and says so as they 
             data: { waiting },
         },
     });
-    const refused = await leaves(manager, { waiting: [{ workspaceId, files, until }] });
+    const refused = await leaves(manager, { waiting: [{ linkId, files, until }] });
     expect(refused).toMatchObject({
         status: 409,
         body: { message: 'More files came in.', data: { waiting } },
     });
     // Asked again, the links go off first: with a stale number too, from when on it can't grow.
-    const again = { waiting: [{ workspaceId, files, until }], endLinks: true };
+    const again = { waiting: [{ linkId, files, until }], endLinks: true };
     expect(await leaves(manager, again)).toMatchObject({
         status: 409,
         body: { data: { waiting } },

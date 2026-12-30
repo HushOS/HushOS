@@ -525,8 +525,8 @@ export interface AuthApi {
         attemptToken: string;
         finishLoginRequest: string;
         twoStep?: StepInput;
-        /* What they were told waits where this deletes, by drive (@hushos/drive/api, WaitingIn). */
-        waiting?: { workspaceId: string; files: number; until: string | null }[];
+        /* What they were told waits where this deletes, link by link (@hushos/drive/api, WaitingTold). */
+        waiting?: { linkId: string; files: number; until: string }[];
         /* Turns the links off first that let people add files there. */
         endLinks?: boolean;
     }): Promise<unknown>;

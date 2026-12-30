@@ -103,11 +103,9 @@ const space = async () => {
 const purge = async (who: Who, nodeId: string) => {
     await drive.trashNode({ workspaceId: f.areaId, nodeId, writer: f.creator.userId });
     // Told of all that waits there.
-    const { files, until } = (await waitingCounts(who.userId)).find(
-        ({ path }) => path[0] === nodeId,
-    ) ?? { files: 0, until: null };
-    const purged = { workspaceId: f.areaId, nodeId, writer: who.userId };
-    return (await drive.purgeNode({ ...purged, waiting: { files, until } })).status;
+    const waiting = await waitingCounts(who.userId);
+    return (await drive.purgeNode({ workspaceId: f.areaId, nodeId, writer: who.userId, waiting }))
+        .status;
 };
 /* A link of a member's whom no member list names (linksOf, joined), so that they can't make one themself. */
 async function madeAs(who: Who) {

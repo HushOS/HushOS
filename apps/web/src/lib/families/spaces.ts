@@ -951,7 +951,7 @@ export function deleteFamilyFolder(
     userId: string,
     groupId: string,
     workspaceId: string,
-    waiting: WaitingTold,
+    waiting: WaitingTold[],
 ) {
     return stageChange(
         familyContext(userId),

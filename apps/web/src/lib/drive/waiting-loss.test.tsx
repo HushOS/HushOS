@@ -1,3 +1,4 @@
+import { MAX_WAITING_LINKS } from '@hushos/drive/protocol';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
@@ -57,11 +58,21 @@ vi.mock('@/lib/groups/api', () => ({
 /* The latest of them came in the second there are files. */
 const until = (files: number) => `2026-12-30T09:00:0${files}.123456Z`;
 const link = (workspaceId: string, trashed: string[], files: number) =>
-    ({ workspaceId, trashed, files, until: until(files) }) as unknown as WaitingCount;
+    ({
+        linkId: `${workspaceId}-${files}`,
+        workspaceId,
+        trashed,
+        files,
+        until: until(files),
+    }) as unknown as WaitingCount;
 const known = (...told: [string, number][]) => ({
     state: 'known',
     files: told.reduce((sum, [, files]) => sum + files, 0),
-    told: told.map(([workspaceId, files]) => ({ workspaceId, files, until: until(files) })),
+    told: told.map(([at, files]) => ({
+        linkId: `${at}-${files}`,
+        files,
+        until: until(files),
+    })),
 });
 let client: QueryClient;
 beforeEach(() => {
@@ -105,6 +116,15 @@ test('not to be told is said, and tried again, whichever answer is missing', asy
         await waitFor(() => expect(result.current).toEqual(known(['mine', 4])));
         unmount();
     }
+});
+
+test('from more links than one delete can name, nothing can be answered', async () => {
+    server.waiting = Array.from({ length: MAX_WAITING_LINKS + 1 }, (_, n) => ({
+        ...link('mine', [], 1),
+        linkId: `${n}`,
+    }));
+    const { result } = ask();
+    await waitFor(() => expect(result.current).toEqual({ state: 'many' }));
 });
 
 test('a server without such links has none that wait', async () => {

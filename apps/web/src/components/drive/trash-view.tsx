@@ -1,4 +1,4 @@
-import type { WaitingIn } from '@hushos/drive/api';
+import type { WaitingTold } from '@hushos/drive/api';
 import type { TrashItem } from '@hushos/drive/client';
 import { useHotkey } from '@tanstack/react-hotkeys';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -398,7 +398,7 @@ export function TrashView({
      * folder goes with it, so it is not asked for twice. The count is of the rows
      * picked that are gone, those inside a deleted folder included.
      */
-    async function purgeMany(items: TrashItem[], told: WaitingIn[]) {
+    async function purgeMany(items: TrashItem[], told: WaitingTold[]) {
         if (working || items.length === 0) return;
         const run = place.begin();
         const total = items.length;
@@ -436,7 +436,7 @@ export function TrashView({
     }
 
     /* Empties what this device may delete, and says what is left. */
-    async function emptyAll(told: WaitingIn[]) {
+    async function emptyAll(told: WaitingTold[]) {
         if (working) return;
         setPartial(null);
         const run = place.begin();
@@ -506,7 +506,7 @@ export function TrashView({
     }
 
     /* Delete forever: the server purges the node now; anything inside follows in the background. */
-    async function purge(item: TrashItem, told: WaitingIn[]) {
+    async function purge(item: TrashItem, told: WaitingTold[]) {
         if (working) return;
         setActive({ key: trashKey(item.node), verb: 'deleting' });
         const run = place.begin();

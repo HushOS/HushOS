@@ -2,6 +2,7 @@ import { groupLogAction } from '@hushos/logging';
 import {
     CREATE_BODY_BYTES,
     GRANTS_BODY_BYTES,
+    LEAVE_BODY_BYTES,
     MAX_ROSTER_BODIES_IN_FLIGHT,
     SEALS_BODY_BYTES,
     SMALL_BODY_BYTES,
@@ -63,6 +64,7 @@ export function groupBodyCap(
 ): number | { roster: RosterDocuments; takeover?: true } {
     const tail = path.replace(/^\/api\//, '');
     if (method === 'POST' && tail === 'groups') return CREATE_BODY_BYTES;
+    if (method === 'POST' && /^groups\/[^/]+\/leave$/.test(tail)) return LEAVE_BODY_BYTES;
     if (/^groups\/[^/]+\/(key-seals|key-successions)$/.test(tail)) return SEALS_BODY_BYTES;
     if (/^groups\/[^/]+\/areas\/[^/]+\/grants$/.test(tail)) return GRANTS_BODY_BYTES;
     if (method === 'POST' && /^groups\/[^/]+\/(rosters|members\/[^/]+\/remove)$/.test(tail))

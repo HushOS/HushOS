@@ -1,3 +1,4 @@
+import { MAX_WAITING_LINKS } from '@hushos/drive/protocol';
 import { Button } from '@/components/ui/button';
 import type { WaitingLoss } from '@/lib/drive/waiting-loss';
 
@@ -13,6 +14,13 @@ export function WaitingLossLine({ loss }: { loss: WaitingLoss }) {
                 <Button variant="link" className="h-auto p-0" onClick={loss.again}>
                     Try again
                 </Button>
+            </p>
+        );
+    if (loss.state === 'many')
+        return (
+            <p role="alert" className="text-sm" data-waiting-loss="many">
+                Files sent through more than {MAX_WAITING_LINKS} links aren’t added yet. Delete some
+                of the folders first.
             </p>
         );
     if (loss.state !== 'known' || !loss.files) return null;

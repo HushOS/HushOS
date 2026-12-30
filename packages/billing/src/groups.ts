@@ -1965,10 +1965,11 @@ export async function endLapsedFamilyPlans(groupId: string, found: LapsedFamilyP
     await reconcileGroup(groupId);
 }
 
-/* Ends the lapsed plans of a family this person pays for, before they leave, are removed or delete their account. */
+/* Ends the lapsed plans of a family this person pays for, before they leave, are removed or delete their account; whether there were any. */
 export async function endLapsedPlansPaidBy(groupId: string, userId: string) {
     const { plans } = await lapsedPlansPaidBy(groupId, userId);
     await endLapsedPlansForDeparture(groupId, userId, plans);
+    return plans.length > 0;
 }
 
 /*

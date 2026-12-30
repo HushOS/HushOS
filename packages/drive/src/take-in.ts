@@ -6,7 +6,7 @@ import type {
     TakeInInput,
     WaitingFilesView,
     WaitingFileView,
-    WaitingFolderView,
+    WaitingLinkView,
 } from './api';
 import { DOWNLOAD_URL_TTL_SECONDS } from './protocol';
 import { addressesOf, untilFull } from './addresses';
@@ -111,9 +111,9 @@ export async function waitingFiles(
     return { links: [...links.values()], files, after: more ? rows.at(-1)!.objectId : null };
 }
 
-/* How many wait, by folder: DriveApi's `waitingCounts`. */
-export async function waitingCounts(userId: string): Promise<{ folders: WaitingFolderView[] }> {
-    return { folders: await waitingRepository.waitingCounts(userId) };
+/* How many wait, by link: DriveApi's `waitingCounts`. */
+export async function waitingCounts(userId: string): Promise<{ links: WaitingLinkView[] }> {
+    return { links: await waitingRepository.waitingCounts(userId) };
 }
 
 type Arriving = Unproven<Omit<TakeInInput, 'node'>, 'versionIdSeed'> & {

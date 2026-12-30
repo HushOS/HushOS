@@ -1253,7 +1253,7 @@ export async function purgeNodes(
         made,
         frozen,
         waiting,
-    }: { made?: MadeNode[]; frozen?: number; waiting?: waitingRepository.Waiting } = {},
+    }: { made?: MadeNode[]; frozen?: number; waiting?: waitingRepository.WaitingTold[] } = {},
 ) {
     await requireBatch(userId, nodeIds);
     await requireMember(userId, workspaceId);
@@ -1350,7 +1350,7 @@ export async function purgeNode(
     userId: string,
     workspaceId: string,
     nodeId: string,
-    waiting?: waitingRepository.Waiting,
+    waiting?: waitingRepository.WaitingTold[],
 ) {
     await requireMember(userId, workspaceId);
     const result = await driveRepository.purgeNode({
@@ -2271,7 +2271,7 @@ export async function discardSupersededVersions(
 export async function emptyTrash(
     userId: string,
     workspaceId: string,
-    waiting?: waitingRepository.Waiting,
+    waiting?: waitingRepository.WaitingTold[],
 ) {
     await requireHolder(userId, workspaceId, notWholeTrash);
     const result = await driveRepository.emptyTrash(workspaceId, 100, userId, waiting);

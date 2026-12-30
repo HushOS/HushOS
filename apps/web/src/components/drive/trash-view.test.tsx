@@ -67,8 +67,8 @@ const row = (id: string, workspaceId: string, name: string): TrashItem => {
 };
 
 let sent: string[];
-/* What each of those said waits there, and what does by then, by folder. */
-let told: WaitingTold[];
+/* What each of those said waits, and what does by then, by folder. */
+let told: WaitingTold[][];
 let moreCame: Record<string, WaitingTold>;
 let client: QueryClient;
 let spaces: ReturnType<typeof createSpaceRegistry<never>>;
@@ -113,15 +113,16 @@ beforeEach(() => {
                     at: string,
                     ids: string[],
                     _check: unknown,
-                    waiting: WaitingTold,
+                    waiting: WaitingTold[],
                 ) => {
                     sent.push(`${at} ${ids.join(',')}`);
                     told.push(waiting);
                     after();
                     const now = moreCame[at];
-                    if (now && waiting.files < now.files)
+                    const said = waiting.find(({ linkId }) => linkId === now?.linkId);
+                    if (now && (said?.files ?? 0) < now.files)
                         throw new DriveApiError('More files came in.', 'files-waiting', 409, {
-                            waiting: [{ workspaceId: at, ...now }],
+                            waiting: [now],
                         });
                     return { results: ids.map((id) => ({ id, status: 'purged' })) };
                 },
@@ -320,10 +321,13 @@ test('more that came by then is asked about with the new number, and only that a
     const user = await show(items);
     const at = (second: number) => `2026-12-30T09:00:0${second}.000001Z`;
     waits.counts = async () => [
-        { workspaceId: 'house', trashed: ['in-house'], files: 1, until: at(1) },
-        { workspaceId: 'photos', trashed: ['in-photos'], files: 2, until: at(2) },
+        { linkId: 'a', workspaceId: 'house', trashed: ['in-house'], files: 1, until: at(1) },
+        { linkId: 'b', workspaceId: 'photos', trashed: ['in-photos'], files: 2, until: at(2) },
     ];
-    moreCame = { house: { files: 4, until: at(5) }, photos: { files: 3, until: at(4) } };
+    moreCame = {
+        house: { linkId: 'a', files: 4, until: at(5) },
+        photos: { linkId: 'b', files: 3, until: at(4) },
+    };
     await user.click(screen.getByRole('checkbox', { name: /Summer house/ }));
     await user.click(screen.getByRole('checkbox', { name: /Summer photos/ }));
     await user.keyboard('{Delete}');
@@ -336,7 +340,9 @@ test('more that came by then is asked about with the new number, and only that a
     // Of both folders together, and nothing went meanwhile.
     await answer(/^7 files sent through links .*More files came in\.$/);
     await vi.waitFor(() => expect(told).toHaveLength(4));
-    expect(told.slice(2)).toEqual([moreCame.house, moreCame.photos]);
+    // Every request says all of it.
+    const all = [moreCame.house, moreCame.photos];
+    expect(told.slice(2)).toEqual([all, all]);
     await vi.waitFor(() =>
         expect(toasts).toEqual([
             { type: 'success', title: '2 items deleted forever', description: undefined },

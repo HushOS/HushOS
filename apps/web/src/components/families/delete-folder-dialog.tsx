@@ -14,7 +14,6 @@ import { Spinner } from '@/components/shared/motion';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { useWaitingLoss } from '@/lib/drive/waiting-loss';
-import { toldIn } from '@/lib/drive/waiting-told';
 import { afterFamilyChange } from '@/lib/families/families';
 import { errorCopy, outcomeCopy } from '@/lib/groups/copy';
 import { deleteFamilyFolder } from '@/lib/families/spaces';
@@ -56,12 +55,7 @@ export function DeleteFamilyFolderDialog({
         setBusy(true);
         setError('');
         try {
-            const staged = await deleteFamilyFolder(
-                userId,
-                groupId,
-                folder.workspaceId,
-                toldIn(lost.told, folder.workspaceId),
-            );
+            const staged = await deleteFamilyFolder(userId, groupId, folder.workspaceId, lost.told);
             if (staged.status === 'sent' && refused(staged.outcome)) return;
             const failed =
                 staged.status === 'sent'

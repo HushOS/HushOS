@@ -153,13 +153,13 @@ async function inboxFor(userId: string) {
     await db.delete(accountIdentities);
     const own = await db.query.personalWorkspaces.findFirst({ where: { userId } });
     const { workspaceId } = own!;
-    return { workspaceId, inbox: await inboxOf({ userId, workspaceId }) };
+    return inboxOf({ userId, workspaceId });
 }
 
 /* The deletion as the client runs it: the password proved again, then the request. */
 async function deleteWithPassword(
     sessionToken: string,
-    beforeDelete: (userId: string) => Promise<void>,
+    beforeDelete: (userId: string) => Promise<boolean>,
     twoStep?: Parameters<typeof auth.finishAccountDeletion>[1]['twoStep'],
     more: Pick<Parameters<typeof auth.finishAccountDeletion>[1], 'waiting' | 'endLinks'> = {},
 ) {
@@ -186,7 +186,7 @@ describe('deleting an account', () => {
     test('with two-step sign-in on, it is refused before anything billed to the account is touched', async () => {
         const maya = await account();
         await turnOnWithApp(maya.userId, maya.sessionToken);
-        const billing = vi.fn(async () => undefined);
+        const billing = vi.fn(async () => true);
         await expect(deleteWithPassword(maya.sessionToken, billing)).rejects.toMatchObject({
             name: 'AuthError',
             status: 403,
@@ -216,6 +216,7 @@ describe('deleting an account', () => {
             // The account is still there when billing is asked to stop.
             const rows = await db.select().from(users);
             order.push(rows.some((user) => user.id === userId) ? 'billing' : 'billing-late');
+            return true;
         });
         expect(await deleteWithPassword(sam.sessionToken, billing)).toEqual({ success: true });
         expect(billing).toHaveBeenCalledExactlyOnceWith(sam.userId);
@@ -226,7 +227,7 @@ describe('deleting an account', () => {
     test('a deletion the database refuses leaves the plan as it was, and the code unspent', async () => {
         const maya = await account();
         const secret = await turnOnWithApp(maya.userId, maya.sessionToken);
-        const billing = vi.fn(async () => undefined);
+        const billing = vi.fn(async () => true);
         const code = await totpCode(secret, totpStep());
         const remove = async () => {
             const step = await auth.startStepChallenge(maya.sessionToken, 'delete');
@@ -254,19 +255,16 @@ describe('deleting an account', () => {
 
     test('while more waits than they were told of, nothing is deleted or stopped, and no sender can keep it so', async () => {
         const sam = await account();
-        const { workspaceId, inbox } = await inboxFor(sam.userId);
+        const inbox = await inboxFor(sam.userId);
         const link = await inbox.link();
-        const billing = vi.fn(async () => undefined);
-        const told = async () =>
-            (await waitingRepository.waitingCounts(sam.userId)).map(
-                ({ workspaceId: at, files, until }) => ({ workspaceId: at, files, until }),
-            );
+        const billing = vi.fn(async () => true);
+        const told = () => waitingRepository.waitingCounts(sam.userId);
         const remove = (more?: Parameters<typeof deleteWithPassword>[3]) =>
             deleteWithPassword(sam.sessionToken, billing, undefined, more);
         const refused = (files: number) => ({
             name: 'FilesWaitingError',
             planStopped: false,
-            waiting: [{ workspaceId, files }],
+            waiting: [{ linkId: link.id, files }],
         });
 
         await inbox.waiting(link);
@@ -289,19 +287,27 @@ describe('deleting an account', () => {
         expect(await db.select().from(users)).toHaveLength(0);
     }, 60_000);
 
-    test('more files that come once the plan was stopped are said with that, and the account stays', async () => {
-        const sam = await account();
-        const { inbox } = await inboxFor(sam.userId);
-        const link = await inbox.link();
-        const billing = vi.fn(async () => {
-            await inbox.waiting(link);
-        });
-        await expect(deleteWithPassword(sam.sessionToken, billing)).rejects.toMatchObject({
-            planStopped: true,
-            waiting: [{ files: 1 }],
-        });
-        expect(await db.select().from(users)).toHaveLength(1);
-    }, 60_000);
+    test.each([
+        ['a plan was stopped', true],
+        ['there was no plan to stop', false],
+    ])(
+        'more files that come once %s are said with that, and the account stays',
+        async (_name, stopped) => {
+            const sam = await account();
+            const inbox = await inboxFor(sam.userId);
+            const link = await inbox.link();
+            const billing = vi.fn(async () => {
+                await inbox.waiting(link);
+                return stopped;
+            });
+            await expect(deleteWithPassword(sam.sessionToken, billing)).rejects.toMatchObject({
+                planStopped: stopped,
+                waiting: [{ files: 1 }],
+            });
+            expect(await db.select().from(users)).toHaveLength(1);
+        },
+        60_000,
+    );
 
     /*
      * `during` happens while the rehearsal is held at the account's workspace, past its checks:
@@ -341,7 +347,7 @@ describe('deleting an account', () => {
             expect(await authRepository.consumeRateLimit(budget, 10, 15 * 60_000)).toBe(true);
 
         vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
-        const billing = vi.fn(async () => undefined);
+        const billing = vi.fn(async () => true);
         const remove = async () => {
             const step = await auth.startStepChallenge(maya.sessionToken, 'delete');
             return deleteWithPassword(maya.sessionToken, billing, {
@@ -364,7 +370,7 @@ describe('deleting an account', () => {
 
     test('a session signed out during the rehearsal leaves the plan as it was', async () => {
         const sam = await account();
-        const billing = vi.fn(async () => undefined);
+        const billing = vi.fn(async () => true);
         await expect(
             whileRehearsing(
                 sam.userId,
@@ -382,13 +388,13 @@ describe('deleting an account', () => {
 
     test('a session signed out as it begins to turn the links off leaves them on', async () => {
         const sam = await account();
-        const { inbox } = await inboxFor(sam.userId);
+        const inbox = await inboxFor(sam.userId);
         const link = await inbox.link();
         await expect(
             whileRehearsing(
                 sam.userId,
                 () =>
-                    deleteWithPassword(sam.sessionToken, async () => undefined, undefined, {
+                    deleteWithPassword(sam.sessionToken, async () => true, undefined, {
                         waiting: [],
                         endLinks: true,
                     }),
@@ -408,7 +414,7 @@ describe('deleting an account', () => {
         // is still the app's current code.
         const code = await totpCode(secret, totpStep());
         const signedIn = await signInWithCode(maya.email, code);
-        const billing = vi.fn(async () => undefined);
+        const billing = vi.fn(async () => true);
         const replay = await auth.startStepChallenge(signedIn.sessionToken, 'delete');
         await expect(
             deleteWithPassword(signedIn.sessionToken, billing, {
@@ -461,7 +467,7 @@ describe('deleting an account', () => {
         expect(await db.select().from(users)).toHaveLength(1);
 
         // The tenth place is still there: the retry is checked, not refused as one code too many.
-        const billing = vi.fn(async () => undefined);
+        const billing = vi.fn(async () => true);
         const retry = await auth.startStepChallenge(maya.sessionToken, 'delete');
         expect(
             await deleteWithPassword(maya.sessionToken, billing, {
@@ -485,6 +491,7 @@ describe('deleting an account', () => {
         vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
         const slow = vi.fn(async () => {
             vi.setSystemTime(Date.now() + 6 * 60_000);
+            return true;
         });
         const first = await auth.startStepChallenge(maya.sessionToken, 'delete');
         await expect(
@@ -502,7 +509,7 @@ describe('deleting an account', () => {
         expect(await db.select().from(users)).toHaveLength(1);
         // Nothing was guessed: no wrong answer is counted, and the tenth place is still there.
         expect((await db.select().from(accountDevices))[0]!.twoStepFailures).toBe(0);
-        const billing = vi.fn(async () => undefined);
+        const billing = vi.fn(async () => true);
         const retry = await auth.startStepChallenge(maya.sessionToken, 'delete');
         expect(
             await deleteWithPassword(maya.sessionToken, billing, {

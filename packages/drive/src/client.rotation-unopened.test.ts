@@ -809,18 +809,21 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         expect(await changeKeys(client)).toMatchObject({ rotated: 1 });
         const row = async () =>
             (await client.listFolder(shared.id)).children.find((node) => node.id === planted)!;
-        const waiting = [{ workspaceId: owner.workspaceId, files: 1, until: null }];
+        const waiting = [{ linkId: 'link', files: 1, until: '2026-12-30T09:00:00.000001Z' }];
         hooks.beforePurge = async () => {
             throw new DriveApiError('More files came in.', 'files-waiting', 409, { waiting });
         };
-        await expect(client.deleteShut(await row())).rejects.toMatchObject({
+        let back: Parameters<typeof client.deleteShut>[0] | undefined;
+        await expect(
+            client.deleteShut(await row(), [], (node) => (back = node)),
+        ).rejects.toMatchObject({
             code: 'files-waiting',
             data: { waiting },
         });
-        const back = await row();
-        expect([back.trashedAt, client.opensNowhere(back)]).toEqual([null, true]);
+        expect((await row()).trashedAt).toBeNull();
+        expect(client.opensNowhere(back!)).toBe(true);
         hooks.beforePurge = async () => {};
-        expect(await client.deleteShut(back)).toBe('deleted');
+        expect(await client.deleteShut(back!, waiting)).toBe('deleted');
     });
 
     test('deletes one forever only as a look in the trash finds it', async () => {

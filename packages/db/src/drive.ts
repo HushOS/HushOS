@@ -25,7 +25,7 @@ import { dropSentFiles, endAddLinks, holdsAddLinks } from './add-links-end';
 import { copyWhenRetired } from './retire-objects';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
-import { asked, lookAtItems, settle, type Waiting } from './waiting';
+import { asked, lookAtFolders, settle, type WaitingTold } from './waiting';
 import {
     checkShareRecord,
     familySharing,
@@ -5927,12 +5927,13 @@ export async function purgeNode(input: {
     emptying?: boolean;
     /* The sweep's: refused where something in it is still to be compared (purgeExpiredTrash). */
     expired?: boolean;
-    /* What the person was told waits in it (waiting.ts). */
-    waiting?: Waiting;
+    /* What the person was told waits, in it at least (waiting.ts). */
+    waiting?: WaitingTold[];
 }) {
     return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
-        switch (purgeRefusal(await walk(tx, input.nodeId), input.workspaceId)) {
+        const chain = await walk(tx, input.nodeId);
+        switch (purgeRefusal(chain, input.workspaceId)) {
             case 'not-found':
                 return { status: 'not-found' as const };
             case 'root':
@@ -5952,22 +5953,25 @@ export async function purgeNode(input: {
                 return { status: 'waits' as const };
         }
         if (input.writer)
-            await askAboutWaiting(tx, input.workspaceId, [input.nodeId], input.waiting);
+            await askAboutWaiting(tx, input.workspaceId, foldersOf([chain]), input.waiting);
         await purgeOne(tx, input.workspaceId, input.nodeId, changeSeq);
         return { status: 'ok' as const };
     });
 }
 
-/* Throws where more waits in these items, sent through links, than the person was told of (waiting.ts). */
+/* Nothing is sent to a file. */
+const foldersOf = (chains: (Walk | null | undefined)[]) =>
+    new Set(chains.flatMap((chain) => (chain?.node.kind === 'folder' ? [chain.node.id] : [])));
+/* Throws where more waits in these folders, sent through links, than the person was told of (waiting.ts). */
 async function askAboutWaiting(
     tx: Tx,
     workspaceId: string,
-    which: string[] | 'trash',
-    told: Waiting | undefined,
+    which: ReadonlySet<string> | 'trash',
+    told: WaitingTold[] | undefined,
 ) {
-    const ask = asked(told && [{ ...told, workspaceId }]);
-    const items = which === 'trash' ? which : new Set(which.map((id) => id.toLowerCase()));
-    await lookAtItems(tx, ask, workspaceId, items);
+    if (which !== 'trash' && !which.size) return;
+    const ask = asked(told);
+    await lookAtFolders(tx, ask, workspaceId, which);
     settle(ask);
 }
 
@@ -6135,7 +6139,7 @@ export async function purgeNodes(input: {
     made?: ReadonlyMap<string, MadeAndTrashed>;
     frozen?: number;
     /* What the person was told waits in all they delete (waiting.ts): with more in these, none of them goes. */
-    waiting?: Waiting;
+    waiting?: WaitingTold[];
     /* How long it may keep purging once it holds the lock; tests set it low. */
     budgetMs?: number;
 }) {
@@ -6233,7 +6237,8 @@ export async function purgeNodes(input: {
                 else going.push(id);
             }
         }
-        await askAboutWaiting(tx, workspaceId, going, input.waiting);
+        const folders = foldersOf(going.map((id) => walks.get(id)));
+        await askAboutWaiting(tx, workspaceId, folders, input.waiting);
         inTime();
         const left = new Set<string>();
         let purged = 0;
@@ -6355,7 +6360,7 @@ export async function emptyTrash(
     workspaceId: string,
     limit = 100,
     writer?: string,
-    waiting?: Waiting,
+    waiting?: WaitingTold[],
 ) {
     if (writer) await db.transaction((tx) => askAboutWaiting(tx, workspaceId, 'trash', waiting));
     const roots = await liveTrashRoots(workspaceId, limit);

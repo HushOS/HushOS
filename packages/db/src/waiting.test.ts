@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { linksOf } from '../test/family-links';
 import { behindRow, closeDatabase, resetDatabase } from '../test/helpers';
@@ -19,7 +19,7 @@ import {
     workspaceStorage,
     workspaces,
 } from './schema';
-import { FilesWaitingError, waitingCounts, type WaitingIn } from './waiting';
+import { FilesWaitingError, waitingCounts, type WaitingLink, type WaitingTold } from './waiting';
 
 /*
  * What waits, sent through links, where somebody deletes for good: only what they were told of goes, and with
@@ -29,27 +29,20 @@ import { FilesWaitingError, waitingCounts, type WaitingIn } from './waiting';
 beforeEach(resetDatabase);
 afterAll(closeDatabase);
 
-/* The question's number for some of what `userId` is told of, as an app sends it back with the delete. */
-async function toldOf(userId: string, of: (at: { path: string[]; trashed: string[] }) => boolean) {
-    const at = (await waitingCounts(userId)).filter(of);
-    return {
-        files: at.reduce((sum, { files }) => sum + files, 0),
-        until: at.reduce<string | null>(
-            (last, { until }) => (last && last > until! ? last : until),
-            null,
-        ),
-    };
-}
-const everything = () => true;
-const inTrash = (at: { trashed: string[] }) => at.trashed.length > 0;
-/* What a refusal says there is; an error if it was none. */
+/* What `userId` is told of, as an app sends it back with the delete. */
+const toldOf = async (userId: string, of: (link: WaitingLink) => boolean = () => true) =>
+    (await waitingCounts(userId))
+        .filter(of)
+        .map(({ linkId, files, until }): WaitingTold => ({ linkId, files, until }));
+const inTrash = (link: WaitingLink) => link.trashed.length > 0;
+/* How many a refusal says there are, by link; an error if it was none. */
 async function refusal(work: Promise<unknown>) {
     const error = await work.then(
         () => new Error('It was not refused.'),
         (thrown: unknown) => thrown,
     );
     if (!(error instanceof FilesWaitingError)) throw error;
-    return error.waiting.map(({ workspaceId, files }) => ({ workspaceId, files }));
+    return Object.fromEntries(error.waiting.map(({ linkId, files }) => [linkId, files]));
 }
 const sentRows = async () => (await db.select().from(driveSentFiles)).map(({ id }) => id).sort();
 
@@ -61,9 +54,9 @@ describe('a family', () => {
         to = linksOf(f);
     });
     const sharing = [{ name: 'sharing', value: 'everyone' }];
-    const deletes = (waiting?: { files: number; until: string | null }) =>
+    const deletes = (waiting?: WaitingTold[]) =>
         f.next(sharing, { retire: { workspaceId: f.areaId, waiting } });
-    const told = () => toldOf(f.creator.userId, everything);
+    const told = () => toldOf(f.creator.userId);
     const live = async (workspaceId = f.areaId) =>
         (await db.select().from(workspaces).where(eq(workspaces.id, workspaceId)))[0]!.deletedAt ===
         null;
@@ -77,7 +70,7 @@ describe('a family', () => {
         await to.sent(theirs);
         await to.sent(own);
         const before = await told();
-        expect(before.files).toBe(2);
+        expect(before).toHaveLength(2);
         await to.sent(theirs);
         await db.insert(driveShares).values({
             id: randomUUID(),
@@ -91,13 +84,8 @@ describe('a family', () => {
         });
         const head = f.head();
         const files = await sentRows();
-        for (const waiting of [
-            undefined,
-            before,
-            { files: 3, until: before.until },
-            { ...(await told()), files: 2 },
-        ])
-            expect(await refusal(deletes(waiting))).toMatchObject([{ files: 3 }]);
+        for (const waiting of [undefined, before])
+            expect(await refusal(deletes(waiting))).toEqual({ [theirs.id]: 2, [own.id]: 1 });
 
         expect(await live()).toBe(true);
         expect(await sentRows()).toEqual(files);
@@ -110,24 +98,6 @@ describe('a family', () => {
         expect(await live()).toBe(false);
         expect(await sentRows()).toEqual([]);
         expect(await waitingCounts(f.creator.userId)).toEqual([]);
-    });
-
-    test('one taken in and another come leaves the number as it was, and is asked again', async () => {
-        const link = await to.made(f.member);
-        const first = await to.sent(link);
-        await to.sent(link);
-        // By a server whose clock was ahead.
-        await db
-            .update(driveSentFiles)
-            .set({ receivedAt: sql`${driveSentFiles.receivedAt} + interval '1 hour'` });
-        const before = await told();
-        await to.takenIn(f.member, first);
-        // Fewer than they were told of: nothing to ask again about.
-        expect((await told()).until).toBe(before.until);
-        await to.sent(await to.made(f.creator));
-        expect((await told()).files).toBe(before.files);
-        expect(await refusal(deletes(before))).toMatchObject([{ files: 2 }]);
-        expect(await live()).toBe(true);
     });
 
     test('one that comes as the folder is being deleted is counted', async () => {
@@ -147,7 +117,7 @@ describe('a family', () => {
                     [coming.input.id],
                 ),
         );
-        expect(await refusal(deleted)).toMatchObject([{ files: 2 }]);
+        expect(await refusal(deleted)).toEqual({ [link.id]: 2 });
     });
 
     test('one that is still coming as the folder goes finds its link gone', async () => {
@@ -180,21 +150,14 @@ describe('a family', () => {
         expect((await groups.leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
         expect(await sentRows()).toHaveLength(2);
 
-        const by = async (): Promise<WaitingIn[]> =>
-            (await waitingCounts(f.creator.userId)).map(({ workspaceId, files, until }) => ({
-                workspaceId,
-                files,
-                until,
-            }));
-        const leaves = (waiting?: WaitingIn[]) =>
+        const leaves = (waiting?: WaitingTold[]) =>
             groups.leaveGroup(f.groupId, f.creator.userId, { waiting });
-        const all = await by();
-        expect(all).toHaveLength(2);
-        for (const waiting of [undefined, [], all.slice(1), all.slice(0, 1)]) {
-            expect(await refusal(leaves(waiting))).toHaveLength(2);
-            expect(
-                await refusal(groups.previewLeave(f.groupId, f.creator.userId, { waiting })),
-            ).toHaveLength(2);
+        const all = await told();
+        const both = { [links[0].id]: 1, [links[1].id]: 1 };
+        for (const waiting of [undefined, all.slice(1), all.slice(0, 1)]) {
+            expect(await refusal(leaves(waiting))).toEqual(both);
+            const asking = groups.previewLeave(f.groupId, f.creator.userId, { waiting });
+            expect(await refusal(asking)).toEqual(both);
         }
         for (const id of [f.areaId, second.areaId]) expect(await live(id)).toBe(true);
         expect(await sentRows()).toHaveLength(2);
@@ -202,10 +165,10 @@ describe('a family', () => {
         // Still more comes: refused again, until the links are off, from when on nothing does.
         const coming = await to.sending(links[0]);
         await to.sent(links[0]);
-        expect(await refusal(leaves(all))).toHaveLength(2);
+        expect(await refusal(leaves(all))).toEqual({ ...both, [links[0].id]: 2 });
         await groups.endLinksIfAlone(f.groupId, f.creator.userId);
         expect((await coming.finish()).status).not.toBe('received');
-        expect((await leaves(await by())).status).toBe('dissolved');
+        expect((await leaves(await told())).status).toBe('dissolved');
         for (const id of [f.areaId, second.areaId]) expect(await live(id)).toBe(false);
         expect(await sentRows()).toEqual([]);
     });
@@ -245,6 +208,95 @@ describe('a family', () => {
     }
 });
 
+describe('what was told is compared link by link', () => {
+    let d: Awaited<ReturnType<typeof driveWithInbox>>;
+    let first: Awaited<ReturnType<typeof d.link>>;
+    let second: typeof first;
+    let one: Awaited<ReturnType<typeof d.waiting>>;
+    beforeEach(async () => {
+        d = await driveWithInbox();
+        [first, second] = [await d.link(), await d.link()];
+        one = await d.waiting(first);
+        await d.waiting(first);
+        await d.waiting(second);
+        // By a server whose clock was ahead: whatever comes now comes earlier by the clock.
+        await db.execute(
+            `update drive_add_links set last_used_at = last_used_at + interval '1 hour'`,
+        );
+        await db.execute(
+            `update drive_sent_files set received_at = received_at + interval '1 hour'`,
+        );
+    });
+    type Told = WaitingTold[] | undefined;
+    const of = (told: Told, link: { id: string }) =>
+        told!.filter(({ linkId }) => linkId === link.id);
+    const none = async () => {};
+    /* What happens between the question and the answer; what the answer says; how many are found then, or that it goes. */
+    test.each<
+        [
+            string,
+            () => Promise<unknown>,
+            (told: Told) => Told,
+            'goes' | [first: number, second: number],
+        ]
+    >([
+        ['all of them', none, (told) => told, 'goes'],
+        ['nothing, by an app that can’t say', none, () => undefined, [2, 1]],
+        ['one link alone', none, (told) => of(told, first), [2, 1]],
+        [
+            'fewer of one, and as many altogether',
+            none,
+            (told) => told!.map((link) => ({ ...link, files: link.linkId === first.id ? 1 : 2 })),
+            [2, 1],
+        ],
+        [
+            'a link of another folder too',
+            none,
+            (told) => [{ ...told![0]!, linkId: randomUUID() }, ...told!],
+            'goes',
+        ],
+        ['one that was taken in since', () => d.takenIn(one), (told) => told, 'goes'],
+        ['not another that came', () => d.waiting(second), (told) => told, [2, 2]],
+        [
+            'not another that came through the same link after one was taken in',
+            async () => {
+                await d.takenIn(one);
+                await d.waiting(first);
+            },
+            (told) => told,
+            [2, 1],
+        ],
+        [
+            'not another that came through the other link after one was taken in',
+            async () => {
+                await d.takenIn(one);
+                await d.waiting(second);
+            },
+            (told) => told,
+            [1, 2],
+        ],
+    ])('told of %s', async (_name, meanwhile, says, result) => {
+        const { workspaceId, userId } = d.owner;
+        const before = await toldOf(userId);
+        await meanwhile();
+        const told = says(before);
+        await drive.trashNode({ workspaceId, nodeId: d.inbox.id, writer: userId });
+        const rows = await sentRows();
+        const purging = drive.purgeNode({
+            workspaceId,
+            nodeId: d.inbox.id,
+            writer: userId,
+            waiting: told,
+        });
+        if (result === 'goes') expect((await purging).status).toBe('ok');
+        else {
+            const [a, b] = result;
+            expect(await refusal(purging)).toEqual({ [first.id]: a, [second.id]: b });
+            expect(await sentRows()).toEqual(rows);
+        }
+    });
+});
+
 describe('the Trash', () => {
     let d: Awaited<ReturnType<typeof driveWithInbox>>;
     let ws: { workspaceId: string; writer: string };
@@ -270,29 +322,31 @@ describe('the Trash', () => {
         await trash(d.inbox.id, other.id);
         const nodes = await remain();
         const both = [other.id, d.inbox.id];
-        const purge = (waiting?: { files: number; until: string | null }) =>
+        const said = { [link.id]: 1 };
+        const purge = (waiting?: WaitingTold[]) =>
             drive.purgeNodes({ ...ws, nodeIds: both, waiting });
-        expect(await refusal(purge())).toEqual([{ workspaceId: ws.workspaceId, files: 1 }]);
-        expect(await refusal(purge({ files: 0, until: null }))).toHaveLength(1);
-        expect(await refusal(drive.purgeNode({ ...ws, nodeId: d.inbox.id }))).toHaveLength(1);
+        expect(await refusal(purge())).toEqual(said);
+        expect(await refusal(purge([]))).toEqual(said);
+        expect(await refusal(drive.purgeNode({ ...ws, nodeId: d.inbox.id }))).toEqual(said);
         expect(await remain()).toBe(nodes);
         // Nothing waits in this one, so an app that says nothing deletes it as ever.
         expect((await drive.purgeNode({ ...ws, nodeId: other.id })).status).toBe('ok');
 
         const waiting = await toldOf(ws.writer, ({ path }) => path.includes(d.inbox.id));
-        expect(waiting.files).toBe(1);
+        expect(waiting).toHaveLength(1);
         expect((await drive.purgeNode({ ...ws, nodeId: d.inbox.id, waiting })).status).toBe('ok');
-        expect(await toldOf(ws.writer, inTrash)).toEqual({ files: 0, until: null });
+        expect(await toldOf(ws.writer, inTrash)).toEqual([]);
     });
 
     test('is emptied of nothing while more waits in it than was said', async () => {
-        await d.waiting(await d.link());
+        const link = await d.link();
+        await d.waiting(link);
         // The oldest goes first, and nothing waits in it.
         await trash(other.id, d.inbox.id);
         const nodes = await remain();
-        const empties = (waiting?: { files: number; until: string | null }) =>
+        const empties = (waiting?: WaitingTold[]) =>
             drive.emptyTrash(ws.workspaceId, 100, ws.writer, waiting);
-        expect(await refusal(empties())).toHaveLength(1);
+        expect(await refusal(empties())).toEqual({ [link.id]: 1 });
         expect(await remain()).toBe(nodes);
         expect(await empties(await toldOf(ws.writer, inTrash))).toMatchObject({ purged: 2 });
         // The clean-up after 30 days asks nobody.
@@ -300,5 +354,25 @@ describe('the Trash', () => {
         await d.waiting(await d.link({ nodeId: third.id }));
         await trash(third.id);
         expect((await drive.emptyTrash(ws.workspaceId)).purged).toBe(1);
+    });
+
+    test('a folder put in it between two requests of one answer goes with neither', async () => {
+        const link = await d.link({ nodeId: other.id });
+        await d.waiting(link);
+        await d.waiting(await d.link());
+        const third = await d.folder(d.top);
+        await trash(d.inbox.id);
+        const waiting = await toldOf(ws.writer, inTrash);
+        expect((await drive.purgeNodes({ ...ws, nodeIds: [d.inbox.id], waiting }))[0]!.status).toBe(
+            'purged',
+        );
+        await trash(third.id, other.id);
+        const said = { [link.id]: 1 };
+        const next = [third.id, other.id];
+        expect(await refusal(drive.purgeNodes({ ...ws, nodeIds: next, waiting }))).toEqual(said);
+        expect(await refusal(drive.emptyTrash(ws.workspaceId, 100, ws.writer, waiting))).toEqual(
+            said,
+        );
+        expect(await sentRows()).toHaveLength(1);
     });
 });

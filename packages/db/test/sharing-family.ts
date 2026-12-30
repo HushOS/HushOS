@@ -11,7 +11,7 @@ import type { AddLinkAnswers } from '../src/family-shares';
 import * as groups from '../src/groups';
 import { scopedId } from '../src/ids';
 import { workspaceKeys, type GroupRole } from '../src/schema';
-import type { Waiting } from '../src/waiting';
+import type { WaitingTold } from '../src/waiting';
 import { createTestAccount, createTestIdentity } from './helpers';
 import * as signed from './signed';
 
@@ -221,7 +221,7 @@ export async function familyOf(
             left?: true | 'removed';
             addLinks?: AddLinkAnswers;
             alsoLeft?: string[];
-            retire?: { workspaceId: string; waiting?: Waiting };
+            retire?: { workspaceId: string; waiting?: WaitingTold[] };
         } = {},
     ) => {
         const version = head.rosterVersion + 1;

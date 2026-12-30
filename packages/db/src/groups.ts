@@ -18,7 +18,7 @@ import {
 import { alias } from 'drizzle-orm/pg-core';
 import { keepFamilySpace } from './earlier-versions';
 import { dropSentFiles, endAddLinks } from './add-links-end';
-import { asked, lookAtDrives, settle, type Asked, type Waiting, type WaitingIn } from './waiting';
+import { asked, lookAtDrives, settle, type Asked, type WaitingTold } from './waiting';
 import { retireWorkspaceObjects } from './retire-objects';
 import { db } from './client';
 import {
@@ -301,7 +301,7 @@ export type ChainRoute =
     /* An area's key rotation, listed on the roster at the next version. */
     | { kind: 'rotation' }
     /* A family folder's deletion: its tombstone on the roster (docs/groups-design.md 2.10). */
-    | { kind: 'retire'; workspaceId: string; waiting?: Waiting }
+    | { kind: 'retire'; workspaceId: string; waiting?: WaitingTold[] }
     /* A succession on its own, no roster. */
     | { kind: 'succession' }
     /*
@@ -961,7 +961,12 @@ async function insertArea(
  * the area's row lock itself, after the group's, the order Drive writes
  * (nextChangeSeq) and departures take them in.
  */
-async function retireArea(tx: Tx, groupId: string, workspaceId: string, told: Waiting | undefined) {
+async function retireArea(
+    tx: Tx,
+    groupId: string,
+    workspaceId: string,
+    told: WaitingTold[] | undefined,
+) {
     const [area] = await tx
         .update(workspaces)
         .set({ deletedAt: new Date(), rotationDueAt: null })
@@ -974,7 +979,7 @@ async function retireArea(tx: Tx, groupId: string, workspaceId: string, told: Wa
         )
         .returning({ id: workspaces.id });
     if (!area) invalid('area');
-    const ask = asked(told && [{ ...told, workspaceId }]);
+    const ask = asked(told);
     await lookAtDrives(tx, ask, [workspaceId]);
     settle(ask);
     const now = new Date();
@@ -2395,7 +2400,7 @@ export async function leaveGroup(
      * Only a leave that dissolves the family (its last member's): the caller let a plan run on
      * that condition (the dissolved family's job ends it). Any other is rolled back, `not-last`.
      */
-    options: { mustDissolve?: boolean; onlyAccepted?: boolean; waiting?: WaitingIn[] } = {},
+    options: { mustDissolve?: boolean; onlyAccepted?: boolean; waiting?: WaitingTold[] } = {},
 ): Promise<LeaveResult> {
     return answering<LeaveResult>(
         () =>
@@ -2428,7 +2433,7 @@ export async function leaveGroup(
 export async function previewLeave(
     groupId: string,
     userId: string,
-    options: { onlyAccepted?: boolean; waiting?: WaitingIn[] | null } = {},
+    options: { onlyAccepted?: boolean; waiting?: WaitingTold[] | null } = {},
 ): Promise<LeaveResult> {
     const preview = Symbol('preview');
     let answer: LeaveResult = { status: 'unavailable' };

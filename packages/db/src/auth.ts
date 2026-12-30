@@ -37,7 +37,7 @@ import { ownStorage, poolName, storageFigures } from './pool';
 import { besideVersions } from './version-space';
 import { pgCode } from './readiness';
 import { retireWorkspaceObjects } from './retire-objects';
-import { asked, lookAtDrives, settle, type WaitingIn } from './waiting';
+import { asked, lookAtDrives, settle, type WaitingTold } from './waiting';
 import {
     driveAddLinks,
     driveFormerSealers,
@@ -1253,7 +1253,7 @@ export async function deleteAccount(input: {
      * What they were told waits, sent through links, in their own drive and the folders of a family that ends with
      * them: with more there, FilesWaitingError and nothing is deleted. Null asks nothing yet, for a rehearsal alone.
      */
-    waiting?: WaitingIn[] | null;
+    waiting?: WaitingTold[] | null;
 }): Promise<boolean | 'group-holder' | 'busy' | 'pays' | 'unavailable' | TwoStepRefusal> {
     class Holder extends Error {}
     // They pay for a family's plan: a change to it holds its claim, or it renews (payerHold).

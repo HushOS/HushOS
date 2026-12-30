@@ -1345,16 +1345,17 @@ export const waitingFilesResponse = t.Object({
     ),
     after: t.Nullable(t.String()),
 });
-/* GET /drive/add-links/waiting/counts: how many wait, by folder. */
+/* GET /drive/add-links/waiting/counts: how many wait, by link. */
 export const waitingCountsResponse = t.Object({
-    folders: t.Array(
+    links: t.Array(
         t.Object({
+            linkId: t.String(),
             workspaceId: t.String(),
             nodeId: t.String(),
             path: t.Array(t.String()),
             trashed: t.Array(t.String()),
             files: t.Integer(),
-            until: t.Nullable(t.String()),
+            until: t.String(),
         }),
     ),
 });

@@ -350,8 +350,8 @@ export type RosterCallBody = {
         root: AreaRootWire;
         selfGrant: WorkspaceKeyEnvelope;
     };
-    /* With a folder's deletion: what the manager was told waits in it, sent through links. */
-    waiting?: { files: number; until: string | null };
+    /* With a folder's deletion: what the manager was told waits in it, link by link (@hushos/drive/api, WaitingTold). */
+    waiting?: { linkId: string; files: number; until: string }[];
 };
 
 /* Route 5's page, as the caller gathered it from version 1 or after the cache. */
