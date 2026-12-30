@@ -175,8 +175,13 @@ async function mailed(whose: Record<keyof typeof MAILS, string>, send: () => Pro
 
 /* Taken back by whoever sent it. The same answer for one that isn't there and one that isn't theirs. */
 export async function takeBackInvitation(userId: string, id: string) {
-    if (!(await invitations.takeBackInvitation(id, userId)))
-        throw new BillingError('This invitation isn’t open any more.', 404);
+    if (!(await invitations.takeBackInvitation(id, userId))) throw notOpen();
+}
+const notOpen = () => new BillingError('This invitation isn’t open any more.', 404);
+
+/* Any of them, by an operator. */
+export async function takeBackForOperator(id: string) {
+    if (!(await invitations.takeBackInvitation(id, null))) throw notOpen();
 }
 
 /* An open invitation for the account it was sent to. */

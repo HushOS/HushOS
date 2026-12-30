@@ -51,6 +51,7 @@ const place = (people: AffiliatePerson[], more: Partial<AffiliatePlace> = {}): A
     state: 'working',
     mayBringIn: true,
     canAdd: true,
+    canLetAdd: true,
     addedBy: null,
     earnings: {},
     own: none,

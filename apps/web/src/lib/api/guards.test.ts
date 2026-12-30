@@ -51,6 +51,7 @@ const PUBLIC = new Map<string, string[]>([
     ['GET /health', []],
     ['GET /ready', []],
     ['GET /billing/catalogue', []],
+    ['POST /billing/affiliate-invite/decline', ['sameOrigin']], // whoever was written to, account or not; the link's token
     ['GET /drive/capabilities', []],
     ['GET /drive/reports/operators', []],
     ['POST /drive/reports', ['sameOrigin']], // a link holder or a sharer, session or not; filed reports are rate limited

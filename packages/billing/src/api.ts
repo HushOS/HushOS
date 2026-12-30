@@ -349,8 +349,9 @@ export type AffiliatePlace = {
     earns: boolean;
     state: AffiliateState;
     mayBringIn: boolean;
-    /* Whether they may add somebody now. */
+    /* Whether they may add somebody now, and let them add people too: not from the last level. */
     canAdd: boolean;
+    canLetAdd: boolean;
     addedBy: string | null;
     earnings: EarningTotals;
     /* By their own code, by people no longer below them, and by everybody together. */
@@ -431,8 +432,20 @@ export type NewAffiliate = Omit<AffiliateInput, 'percentOff' | 'duration'> &
     };
 export type AffiliatePatch = Partial<AffiliateInput> & { active?: boolean; mayBringIn?: boolean };
 
-/* Every affiliate, removed ones too, the newest first, with what each is owed as of `asOf`. */
-export type AffiliateList = { asOf: string; affiliates: AffiliateView[] };
+/* An open invitation to a place below `affiliateId`, whoever sent it. */
+export type AffiliateListedInvitation = Omit<AffiliateOpenInvitation, 'keepBps'> & {
+    affiliateId: string;
+};
+
+/*
+ * Every affiliate, removed ones too, the newest first, with what each is owed as of `asOf`, and the
+ * open invitations, the oldest first.
+ */
+export type AffiliateList = {
+    asOf: string;
+    affiliates: AffiliateView[];
+    invitations: AffiliateListedInvitation[];
+};
 
 /* What an operator was shown as ready, and paid: exactly that is marked, or nothing. */
 export type ShownReady = { asOf: string; ready: Record<string, number>; digest: string };
@@ -570,6 +583,20 @@ export interface GrowthApi {
     isAffiliate(): Promise<{ affiliate: boolean }>;
     changePerson(id: string, patch: AffiliatePersonPatch): Promise<{ success: true }>;
     removePerson(id: string): Promise<{ success: true }>;
+    /* Sends an invitation to a place below one of their own (`placeId`), and takes one back. */
+    invitePerson(
+        placeId: string,
+        input: AffiliateInviteInput,
+    ): Promise<{ id: string; expiresAt: string }>;
+    takeBackInvitation(id: string): Promise<{ success: true }>;
+    /* An invitation by its link: what it offers this account, their yes, and a no by anybody who has it. */
+    openInvite(token: string): Promise<AffiliateInviteView>;
+    acceptInvite(input: {
+        token: string;
+        name: string;
+        shown: AffiliateInviteTerms;
+    }): Promise<{ id: string }>;
+    declineInvite(token: string): Promise<{ success: true }>;
     listAffiliates(): Promise<AffiliateList>;
     createAffiliate(input: NewAffiliate): Promise<AffiliateView>;
     updateAffiliate(id: string, patch: AffiliatePatch): Promise<AffiliateView>;
@@ -583,6 +610,8 @@ export interface GrowthApi {
         id: string,
         options?: { stopEarning?: boolean },
     ): Promise<{ removed: 'deleted' | 'ended' }>;
+    /* Anybody's open invitation. */
+    takeBackAnyInvitation(id: string): Promise<{ success: true }>;
     /* Refused if what is ready isn't what was shown. */
     markAffiliatePaid(id: string, shown: ShownReady): Promise<{ paid: Record<string, number> }>;
     affiliateOrders(id: string, offset?: number): Promise<AffiliateOrders>;

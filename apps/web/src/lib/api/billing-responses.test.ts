@@ -2,6 +2,7 @@
 import { Elysia, type AnySchema } from 'elysia';
 import { describe, expect, test } from 'vitest';
 import type * as ownPage from '@hushos/billing/affiliate-own';
+import type * as invitations from '@hushos/billing/affiliate-invitations';
 import type * as growth from '@hushos/billing/growth';
 import type * as billing from '@hushos/billing/server';
 import {
@@ -11,6 +12,9 @@ import {
     affiliateRemovedResponse,
     affiliateResponse,
     affiliatesResponse,
+    affiliateInviteAcceptedResponse,
+    affiliateInvitedResponse,
+    affiliateInviteResponse,
     catalogueResponse,
     checkoutResponse,
     couponResponse,
@@ -22,7 +26,7 @@ import {
     handleResponse,
     isAffiliateResponse,
     myAffiliateResponse,
-    personChangedResponse,
+    doneResponse,
     referralsResponse,
     summaryResponse,
     urlResponse,
@@ -344,6 +348,7 @@ const place: Place = {
     state: 'working',
     mayBringIn: true,
     canAdd: true,
+    canLetAdd: true,
     addedBy: null,
     earnings: creator.stats.earnings,
     own: some,
@@ -625,10 +630,55 @@ const cases: Record<string, Case> = {
         required: ['no', (v) => delete v.affiliate],
     },
     'PATCH and DELETE /billing/my-affiliate/people/:id': {
-        schema: personChangedResponse,
+        schema: doneResponse,
         samples: { done: { success: true } },
         stray: (v) => v,
         required: ['done', (v) => delete v.success],
+    },
+    'POST /billing/my-affiliate/invitations': {
+        schema: affiliateInvitedResponse,
+        samples: {
+            sent: {
+                id: otherId,
+                expiresAt: '2027-01-13T12:00:00.000Z',
+            } satisfies Reply<typeof invitations.invitePerson>,
+        },
+        stray: (v) => v,
+        required: ['sent', (v) => delete v.expiresAt],
+    },
+    'POST /billing/affiliate-invite/open': {
+        schema: affiliateInviteResponse,
+        samples: {
+            open: {
+                state: 'open',
+                from: 'Ada Reviews',
+                terms: {
+                    code: 'MAYA20',
+                    commissionBps: 1200,
+                    mayBringIn: true,
+                    percentOff: 20,
+                    duration: 'repeating',
+                    durationMonths: 3,
+                    hasDiscount: true,
+                },
+                url: 'http://localhost:5173/go/maya20',
+                expiresAt: '2027-01-13T12:00:00.000Z',
+            } satisfies Reply<typeof invitations.openAffiliateInvite>,
+            another: { state: 'other-address' } satisfies Reply<
+                typeof invitations.openAffiliateInvite
+            >,
+            gone: { state: 'gone' } satisfies Reply<typeof invitations.openAffiliateInvite>,
+        },
+        stray: (v) => v.terms ?? v,
+        required: ['open', (v) => delete v.terms.commissionBps],
+    },
+    'POST /billing/affiliate-invite/accept': {
+        schema: affiliateInviteAcceptedResponse,
+        samples: {
+            yes: { id: affiliateId } satisfies Reply<typeof invitations.acceptAffiliateInvite>,
+        },
+        stray: (v) => v,
+        required: ['yes', (v) => delete v.id],
     },
     'GET /billing/affiliates': {
         schema: affiliatesResponse,
@@ -636,10 +686,22 @@ const cases: Record<string, Case> = {
             two: {
                 asOf: '2026-11-01T12:00:00.123Z',
                 affiliates: [creator, pending],
+                invitations: [
+                    {
+                        id: otherId,
+                        affiliateId,
+                        email: 'maya@example.com',
+                        code: 'MAYA20',
+                        commissionBps: 1200,
+                        mayBringIn: true,
+                        expiresAt: '2027-01-13T12:00:00.000Z',
+                    },
+                ],
             } satisfies Reply<typeof growth.listAffiliates>,
             none: {
                 asOf: '2026-11-01T12:00:00.123Z',
                 affiliates: [],
+                invitations: [],
             } satisfies Reply<typeof growth.listAffiliates>,
         },
         stray: (v) => v.affiliates[1].stats,
@@ -825,8 +887,14 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/billing/groups/:id/sync': groupBillingResponse,
     'GET /api/billing/my-affiliate': myAffiliateResponse,
     'GET /api/billing/my-affiliate/here': isAffiliateResponse,
-    'PATCH /api/billing/my-affiliate/people/:id': personChangedResponse,
-    'DELETE /api/billing/my-affiliate/people/:id': personChangedResponse,
+    'PATCH /api/billing/my-affiliate/people/:id': doneResponse,
+    'DELETE /api/billing/my-affiliate/people/:id': doneResponse,
+    'POST /api/billing/my-affiliate/invitations': affiliateInvitedResponse,
+    'DELETE /api/billing/my-affiliate/invitations/:id': doneResponse,
+    'POST /api/billing/affiliate-invite/open': affiliateInviteResponse,
+    'POST /api/billing/affiliate-invite/accept': affiliateInviteAcceptedResponse,
+    'POST /api/billing/affiliate-invite/decline': doneResponse,
+    'DELETE /api/billing/affiliates/invitations/:id': doneResponse,
     'GET /api/billing/affiliates': affiliatesResponse,
     'GET /api/billing/affiliates/handle': handleResponse,
     'POST /api/billing/affiliates': affiliateResponse,
