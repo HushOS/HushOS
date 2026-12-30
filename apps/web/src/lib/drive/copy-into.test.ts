@@ -27,7 +27,7 @@ test('nothing of a selection is copied while the last of it can’t be told; els
     const copying = (by?: typeof checked) =>
         copyInto(queryClient, picked, into, undefined, async (row) => now(row), by);
     await expect(copying()).rejects.toThrow(RECORD_UNSURE);
-    expect(ahead).toHaveBeenCalledWith(picked.map(now));
+    expect(ahead).toHaveBeenCalledWith(picked.map(now), undefined, expect.any(Function));
     expect(made).not.toHaveBeenCalled();
     ahead.mockClear().mockResolvedValue(checked);
     await copying();
@@ -54,4 +54,13 @@ test('nothing of a selection is copied while the last of it can’t be told; els
     await copying(checked);
     expect(ahead).not.toHaveBeenCalled();
     expect(made.mock.calls.map(([, , , , by]) => by)).toEqual([checked, checked]);
+    // Stopped while they were checked: nothing is made.
+    made.mockClear();
+    const stop = () => {
+        throw new Error('Stopped.');
+    };
+    await expect(copyInto(queryClient, picked, into, stop, async (row) => row)).rejects.toThrow(
+        'Stopped.',
+    );
+    expect(made).not.toHaveBeenCalled();
 });

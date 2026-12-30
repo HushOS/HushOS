@@ -79,6 +79,8 @@ pub use drive::shares_v3::*;
 pub use drive::signed_records::*;
 pub use drive::stored_file::*;
 pub use drive::stored_pieces::*;
+pub use drive::upload_sealing::*;
+pub use drive::upload_times::*;
 pub use drive::walk_looks::*;
 pub use groups::area_batch::*;
 pub use groups::area_ledger::*;
@@ -298,6 +300,15 @@ pub mod fuzzing {
         let aad = crate::drive::drive::version_context(&ctx, 4).ok()?;
         let envelope = crate::primitives::envelope::seal(&[7; 32], body, &aad).ok()?;
         crate::version_open(ctx, 4, vec![7; 32], envelope, None).ok()
+    }
+
+    /// An upload under a key and a nonce of the target's (upload_sealing.rs), which no app can choose.
+    pub fn upload_sealer(
+        key: Vec<u8>,
+        nonce: Vec<u8>,
+        file: crate::UploadFile,
+    ) -> crate::CoreResult<std::sync::Arc<crate::UploadSealer>> {
+        crate::UploadSealer::under(key, nonce, file)
     }
 
     /// What a photo index's bytes say, or none for one that is thrown away (photo_index.rs).

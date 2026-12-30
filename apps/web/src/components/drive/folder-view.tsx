@@ -121,8 +121,9 @@ import {
     type SortKey,
     type SortOrder,
 } from '@/lib/drive/drive';
+import { copyRun, whatIn } from '@/lib/drive/runs/copy-run';
 import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
-import { afterWait, copiesOf, roomNotice } from '@/lib/drive/room-wait';
+import { afterWait, copiesOf } from '@/lib/drive/room-wait';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { mayReport } from '@/lib/drive/sent-by';
 import { forgetUnshared, sayEnded, useSharedFolder } from '@/lib/drive/share-ended';
@@ -880,8 +881,15 @@ export function FolderView({
     async function saveToMyDrive(nodes: DriveNode[]) {
         if (!nodes.length) return;
         try {
-            const root = (await queryClient.fetchQuery(folderQueryOptions(drive.rootId))).folder;
-            const made = await saveCopy(queryClient, nodes, root, 'drive');
+            const made = await copyRun(
+                `Copying ${whatIn(nodes)}`,
+                async (went, room) => {
+                    const root = await queryClient.fetchQuery(folderQueryOptions(drive.rootId));
+                    return saveCopy(queryClient, nodes, root.folder, 'drive', went, room.signal);
+                },
+                'added',
+            );
+            if (made === null) return;
             cue('close');
             toast.add({
                 type: 'success',
@@ -1132,15 +1140,21 @@ export function FolderView({
         const here = sessionNow();
         try {
             if (copy) {
-                await copyInto(
-                    queryClient,
-                    nodes,
-                    destination,
-                    (done) => (moved = done),
-                    undefined,
-                    undefined,
-                    roomNotice(),
+                const made = await copyRun(`Copying ${whatIn(nodes)}`, (went, room) =>
+                    copyInto(
+                        queryClient,
+                        nodes,
+                        destination,
+                        (done) => {
+                            moved = done;
+                            went(done);
+                        },
+                        undefined,
+                        undefined,
+                        room,
+                    ),
                 );
+                if (made === null) return;
                 cue('close');
                 toast.add({
                     type: 'success',
