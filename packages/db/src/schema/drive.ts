@@ -565,6 +565,9 @@ export const driveOriginDrops = pgTable(
  * the folder is in the Trash, a manager paused its uploader, or the file or its keys changed.
  */
 export type UploadRefusal = 'audience' | 'parent-trashed' | 'held' | 'changed';
+/* How a store refuses a part whose bytes aren't those of its hash (docs/identity-v3-design.md 5); `off`: it doesn't. */
+export const PART_CHECKS = ['sha256-checksum', 'sha256-payload', 'md5', 'off'] as const;
+export type PartCheck = (typeof PART_CHECKS)[number];
 export const driveUploads = pgTable(
     'drive_uploads',
     {
@@ -654,6 +657,14 @@ export const driveUploads = pgTable(
         begunBy: uuid('begun_by'),
         refusedFor: text('refused_for').$type<UploadRefusal>(),
         refusedAt: timestamp('refused_at', { withTimezone: true }),
+        /*
+         * In content suite 4: how the store is made to check each part against its hash (PART_CHECKS), as the upload
+         * was opened there. Every address of its parts is made that way, whatever is found to work since. Null for
+         * every other upload.
+         */
+        partCheck: text('part_check').$type<PartCheck>(),
+        /* And how many of its parts have their hash written down (driveUploadHashes), or no request could end without counting them. */
+        hashedParts: integer('hashed_parts').notNull().default(0),
     },
     (table) => [
         index('drive_uploads_expiry_idx')
@@ -703,12 +714,41 @@ export const driveUploads = pgTable(
             sql`(${table.editSessionId} is null) = (${table.editedBy} is null) and (${table.amendsVersionId} is null or (${table.editSessionId} is not null and ${table.expectedVersionId} is not null and ${table.amendsVersionId} = ${table.expectedVersionId}))`,
         ),
         check(
+            'drive_uploads_part_check_valid',
+            sql`${table.partCheck} is null or ${table.partCheck} in (${sql.raw(PART_CHECKS.map((form) => `'${form}'`).join(', '))})`,
+        ),
+        check(
             'drive_uploads_status_valid',
             sql`${table.status} in ('open', 'completing', 'conflicted', 'completed', 'aborted')`,
         ),
         check(
             'drive_uploads_values_valid',
             sql`${table.keyEpoch} >= 1 and ${table.reservedBytes} >= 0 and (${table.status} <> 'completing' or ${table.completingAt} is not null) and (${table.status} in ('aborted', 'completed') or ${table.objectId} is not null)`,
+        ),
+    ],
+);
+
+/*
+ * The hash of each part of an upload in content suite 4, written down before the part's address is given, once: another
+ * for the same part is refused, so no two contents are taken under one key and nonce. They are the upload's until it is
+ * published, which makes them the stored file's list (drive_object_hashes), or let go of.
+ */
+export const driveUploadHashes = pgTable(
+    'drive_upload_hashes',
+    {
+        uploadId: uuid('upload_id')
+            .notNull()
+            .references(() => driveUploads.id, { onDelete: 'cascade' }),
+        part: integer().notNull(), // from 1, as the store numbers them
+        hash: bytea().notNull(),
+        /* Of the same bytes, where that is what the store checks the part by. */
+        md5: bytea(),
+    },
+    (table) => [
+        primaryKey({ columns: [table.uploadId, table.part] }),
+        check(
+            'drive_upload_hashes_valid',
+            sql`${table.part} >= 1 and octet_length(${table.hash}) = 32 and (${table.md5} is null or octet_length(${table.md5}) = 16)`,
         ),
     ],
 );
@@ -1184,11 +1224,12 @@ export const driveAddLinks = pgTable(
  * counted as reserved while it is uploaded and as used once it is here.
  *
  * `key_envelope` and `body` are what the sender's device sealed to the link's keys, which the server
- * never saw. The id is the sender's too: both are bound to it. It is one's own within its link, so
+ * never saw. They come with the end of the upload, in the step that makes it `completing`: what they hold
+ * may only be known once every byte was sent. The id is the sender's too: both are bound to it. It is one's own within its link, so
  * nobody learns from a refusal that an id is in use anywhere else. `visit_id` is the ticket's: only
  * that visit may go on with an upload or call it off, and once it is whole nobody who sends can. It
  * names no one, and no address is kept. The body's lengths are those of a drop (@hushos/crypto,
- * add-files.ts): 340 bytes, then steps of 256 up to 4,180.
+ * add-files.ts): 296 bytes, then steps of 256 up to 4,392.
  *
  * `open`, then `completing` while the store puts it together, then `waiting`, with no time limit. One
  * that is refused, called off, taken in or deleted leaves no row. `shut_at`: its link was shut meanwhile
@@ -1217,8 +1258,9 @@ export const driveSentFiles = pgTable(
             .unique()
             .references(() => driveObjects.id, { onDelete: 'cascade' }),
         multipartId: text('multipart_id'),
-        keyEnvelope: bytea('key_envelope').notNull(),
-        body: bytea().notNull(),
+        // None while it is `open`.
+        keyEnvelope: bytea('key_envelope'),
+        body: bytea(),
         status: text()
             .notNull()
             .$type<'open' | 'completing' | 'waiting' | 'taken'>()
@@ -1243,7 +1285,7 @@ export const driveSentFiles = pgTable(
             .where(sql`status in ('open', 'completing')`),
         check(
             'drive_sent_files_sealed',
-            sql`octet_length(${table.keyEnvelope}) = ${bytes(SIZES.addFiles.dropKey)} and octet_length(${table.body}) between 340 and 4180 and (octet_length(${table.body}) - 340) % 256 = 0`,
+            sql`case when ${table.status} = 'open' then num_nonnulls(${table.keyEnvelope}, ${table.body}) = 0 else num_nulls(${table.keyEnvelope}, ${table.body}) = 0 and octet_length(${table.keyEnvelope}) = ${bytes(SIZES.addFiles.dropKey)} and octet_length(${table.body}) between 296 and 4392 end`,
         ),
         check(
             'drive_sent_files_taken',

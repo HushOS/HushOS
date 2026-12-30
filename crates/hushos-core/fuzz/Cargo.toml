@@ -190,6 +190,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "sent_box"
+path = "fuzz_targets/sent_box.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "stored_v4"
 path = "fuzz_targets/stored_v4.rs"
 test = false

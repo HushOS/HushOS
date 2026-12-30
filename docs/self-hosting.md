@@ -1769,7 +1769,7 @@ Drive keeps file bytes in an S3-compatible bucket and the folder tree in Postgre
 Browsers upload to and download from the bucket directly, through presigned URLs. So:
 
 - the bucket's endpoint must be reachable from every browser, not only from the containers;
-- it needs a CORS rule allowing `PUT` and `GET` (with the `Range` header) from `APP_ORIGIN` and exposing `ETag`.
+- it needs a CORS rule allowing `PUT` and `GET` (with the `Range` header) from `APP_ORIGIN` and exposing `ETag`. Allow the headers `x-amz-checksum-sha256`, `x-amz-content-sha256` and `content-md5` as well, for [what is to come](#checking-uploads-at-the-store).
 
 ### The download service worker
 
@@ -1788,6 +1788,7 @@ Browsers upload to and download from the bucket directly, through presigned URLs
 | `STORAGE_BUCKET`                                                                                                                                                                         | One bucket per instance                                                                                                                                                                                               |
 | `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`                                                                                                                                     | Credentials scoped to that bucket                                                                                                                                                                                     |
 | `STORAGE_FORCE_PATH_STYLE`                                                                                                                                                               | `true` for Garage and most self-hosted stores, `false` for R2, B2 and S3                                                                                                                                              |
+| `STORAGE_PART_CHECK`                                                                                                                                                                     | Optional, `auto` by default. How the store checks what it is sent. See [Checking uploads at the store](#checking-uploads-at-the-store).                                                                               |
 | `DRIVE_MAX_FILE_BYTES`                                                                                                                                                                   | Per-file upload limit; default 32 GiB, at most just under 78 GiB                                                                                                                                                      |
 | `DRIVE_CLIENT_MINIMUMS`                                                                                                                                                                  | Optional. The oldest client version the Drive API still serves, per client name, as product versions. See [Client minimums](#client-minimums).                                                                        |
 | `DRIVE_PAST_KEYS_ENABLED`                                                                                                                                                                | Optional, off by default. Leave it off: not every app is ready for it, and it stays on once it was on. See [Earlier versions in a key change](#earlier-versions-in-a-key-change).                                     |
@@ -1826,6 +1827,28 @@ Without the settings nothing is copied any more, and new deletions only reach th
 update drive_object_deletions set done_at = now()
 where done_at is null and primary_deleted_at is not null;
 ```
+
+#### Checking uploads at the store
+
+An app sends a file in parts, straight to the store. For a file whose stored bytes are signed, it gives the server the hash of each part first, and the address it gets is good for a part with that hash alone: the hash is a header that is signed into the address, and a store that looks at it refuses any other bytes. A part that was damaged on its way is then sent again at once, instead of being found when somebody opens the file. The apps refuse such a file in any case.
+
+Nothing uploads this way yet, so this has no effect until a later version says so in its release notes. You can prepare the bucket's CORS rule before that.
+
+| `STORAGE_PART_CHECK` | The header that carries the hash                   |
+| -------------------- | -------------------------------------------------- |
+| `sha256-checksum`    | `x-amz-checksum-sha256`                            |
+| `sha256-payload`     | `x-amz-content-sha256`                             |
+| `md5`                | `content-md5`                                      |
+| `auto` (default)     | The first of these that the store is seen to check |
+| `off`                | None: the store takes whatever arrives             |
+
+- Stores differ in which header they look at, and some take one they never compare with the bytes. So the web server tries it when it starts, and once a day: it sends a few parts of 1 KB, right and wrong ones, to objects under `part-check/`, and deletes them again. What a stopped server leaves there, the worker deletes later.
+- The bundled Garage checks `sha256-checksum` and `md5`. Cloudflare R2 checks `sha256-payload` and `md5`. Other stores haven't been tried; `auto` finds out.
+- With a form set by hand, no other is used. If the store doesn't check it, the log says so as an error, and uploads go on without a check.
+- If the store checks none of them, uploads go on too, and the log says so at every start.
+- Until the store has answered once, such an upload is told to try again in a minute. After that, a store that can't be asked changes nothing. The log says each time why it gave no answer; if it never does, set a form by hand or `off`.
+- The bucket's CORS rule must allow the header, or uploads from the web fail; the log says so if it doesn't. The bundled Garage allows every header.
+- The web service's credentials need the same rights as for uploads, and no more.
 
 #### Client minimums
 
@@ -2837,6 +2860,18 @@ To roll back to the previous release:
 - `groups` and `drive_version_settings` are locked, reads included, and writes of `workspace_storage` wait, until the migration commits: milliseconds. It takes the three locks together or not at all and tries again for 30 seconds. Where something still reads or writes `groups`, requests that need that table wait behind each try, up to five seconds. Not had in time, the migration fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 
+#### A file sent through a link says what form it is in (`20261230160605_sent_file_box`)
+
+- Lets the sealed details of a file on its way in come with the end of its upload: `key_envelope` and `body` of `drive_sent_files` may be empty while a file is still being sent, and are emptied for those. The table is locked, reads included, for milliseconds. Nothing reads or writes it unless `DRIVE_ADD_LINKS_ENABLED=true`.
+- With that setting on, files sent before this and still waiting can't be opened after it: take them in first. One that is left shows in the folder as damaged, takes up its space, and can only be deleted. Pages for adding files that are open need a reload, and a file under way starts over. No release had the setting.
+- Rolling back can leave the schema, with `DRIVE_ADD_LINKS_ENABLED` unset: the previous release and this one can't open each other's sent files.
+
+#### Uploads in the new form of stored files (`20261230151224_upload_hashes`)
+
+- Adds the table `drive_upload_hashes` and the columns `part_check` and `hashed_parts` to `drive_uploads`, for uploads in the form that [the migration before it](#room-for-a-new-form-of-stored-files-20261230034905_content_suite_4) made room for. The server doesn't take them yet, so all of it stays empty.
+- No row is rewritten. `drive_uploads` alone is locked, reads included, while it is read once: 0.1 s with a million uploads, measured on a laptop. The migration waits at most five seconds for the lock (`lock_timeout`), and requests that need the table wait behind it. Not had by then, it fails with nothing applied. Run it again.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+
 #### Room for a new form of stored files (`20261230034905_content_suite_4`)
 
 - Lets the database hold files in a form whose writer signs the stored bytes as well. It adds the table `drive_object_hashes` and a column `content_root` to `drive_objects`, `drive_origin_drops` and `drive_report_items`. No app writes that form yet and the server takes no upload of it, so all of it stays empty.
@@ -3197,3 +3232,13 @@ SQL
 - The worker reads every refund and dispute there ever was on its first start. Commissions on orders refunded before are corrected then: look at the affiliates' pages before the next payout. A commission that an earlier version logged as paid out on an order refunded whole, for you to settle, counts as settled (`order_refunded_at`): nothing more comes off for it.
 - With a split-role setup, the default privileges cover the new table.
 - **Mark as paid** in a container of the previous release marks commissions whole, whatever was refunded. What is too much comes off the next payout. Don't use it during the rollout.
+
+#### Affiliates' own page release (`20261230151302_affiliate_own_page`)
+
+- Creates two tables; both start empty, and nothing is rewritten.
+    - `affiliate_former_handles`: the slugs and codes affiliates have given up, as hashes without a key. Codes are public while they are in use, and no account is named.
+    - `affiliate_invitations`: the open invitations affiliates have sent, with the address each went to. A row goes when it is answered or taken back, and the cleanup job deletes one 14 days after it was sent.
+- It holds `users` and `affiliates` against writes, trying for up to 5 seconds, until drizzle's transaction commits: milliseconds.
+- With a split-role setup, the default privileges cover the new tables.
+- A code changed through a container of the previous release isn't kept there, but it is in the record of changes, which is asked too. Such a container doesn't know that an open invitation holds a code: if an operator gives it to somebody there, whoever was invited needs a new invitation.
+- Without `OPAQUE_SERVER_SETUP`, the limits on invitations, and that nobody is invited again by the same person for a year after saying no, start over when the server restarts, as every rate limit does.

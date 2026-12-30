@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import sodium from 'libsodium-wrappers';
 import { encodeStatement, parseStatement } from '../src/primitives/canonical';
 import { deviceSessionStatement } from '../src/account/device-identity';
-import { CryptoError } from '../src/primitives/errors';
+import { CryptoError, UnknownSuiteError, UnopenedError } from '../src/primitives/errors';
 import {
     digestBase64url,
     digestHex,
@@ -52,9 +52,10 @@ import {
     type ServedKeys,
     type SuccessionLink,
 } from '../src/account/identity';
-import { readDetails } from '../src/drive/add-files';
+import { addFilesKeys, openDrop, readDetails } from '../src/drive/add-files';
 import { readAddLinks, writeAddLinks } from '../src/drive/add-links-document';
 import { decryptKey, encryptKey } from '../src/primitives/aead';
+import { sealAnonymousV3 } from '../src/primitives/sealing-v3';
 import { decode, encode } from '../src/primitives/keys';
 import { openRecovery } from '../src/account/recovery';
 import {
@@ -257,6 +258,7 @@ export const TARGETS = [
     'photo_index',
     'add_links_document',
     'drop_details',
+    'sent_box',
     'chunk',
     'look',
     'replaced',
@@ -2327,6 +2329,8 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
             return addLinksDocument(data);
         case 'drop_details':
             return dropDetails(data);
+        case 'sent_box':
+            return sentBox(data);
         case 'link_writer':
             return withJson(data, linkWriterVerdict);
         case 'signed_v2':
@@ -2591,6 +2595,71 @@ function dropDetails(data: Uint8Array): Verdict {
     } catch {
         return refused;
     }
+}
+
+/* A link of the target's own, and one key sealed to it for every box: only what is inside is of interest. */
+const DROPS = {
+    workspaceId: '11111111-1111-4111-8111-111111111111',
+    linkId: '22111111-1111-4111-8111-111111111111',
+    dropId: '33111111-1111-4111-8111-111111111111',
+    objectId: '44111111-1111-4111-8111-111111111111',
+};
+let sentTo: Promise<{ keys: AddFilesKeys; keyEnvelope: Uint8Array }> | undefined;
+type AddFilesKeys = Awaited<ReturnType<typeof addFilesKeys>>;
+const boundTo = (...fields: unknown[]) =>
+    new TextEncoder().encode(JSON.stringify([...fields, ...Object.values(DROPS)]));
+async function aLink() {
+    const keys = await addFilesKeys(new Uint8Array(32).fill(7), DROPS.linkId);
+    const recipient = {
+        encryptionPublicKey: keys.publicKeys.subarray(0, 32),
+        kemPublicKey: keys.publicKeys.subarray(32),
+    };
+    const keyEnvelope = await sealAnonymousV3(new Uint8Array(32).fill(7), recipient, {
+        info: 'hushos/drive/request-drop/v1',
+        fields: boundTo('hushos/drive/request-drop', 1, 'ml-kem-1024'),
+        invalid: '',
+        other: '',
+    });
+    return { keys, keyEnvelope };
+}
+
+/*
+ * A sent file's box as whoever made the link opens it (src/drive/add-files.ts), as targets.rs has it: the suite
+ * the server says, whether what follows is as long as it is (odd) or filled with spaces to a whole step, and what
+ * the box holds, sealed to the link. `later` for what only a later version knows. Nothing is skipped.
+ */
+async function sentBox(data: Uint8Array): Promise<Verdict> {
+    if (data.length < 2) return refused;
+    const said = data.subarray(2);
+    const length = data[1]! % 2 ? said.length : Math.ceil(said.length / 256) * 256;
+    const plain = new Uint8Array(length).fill(0x20);
+    plain.set(said);
+    const { keys, keyEnvelope } = await (sentTo ??= aLink());
+    const nonce = new Uint8Array(24);
+    const bound = boundTo('hushos/drive/request-drop/body', 2);
+    const sealed = await encryptKey(plain, new Uint8Array(32).fill(7), nonce, bound);
+    const drop = { keyEnvelope, bodyEnvelope: new Uint8Array([...nonce, ...sealed]) };
+    let opened;
+    try {
+        opened = await openDrop(drop, keys, DROPS, data[0]!);
+    } catch (error) {
+        if (error instanceof UnknownSuiteError) return ok('later');
+        if (error instanceof UnopenedError) return refused;
+        throw error;
+    }
+    const { file, details } = opened;
+    invariant(file.suite === data[0] && length > 0 && length % 256 === 0, 'a box of ours');
+    const [hash, root] = file.suite === 4 ? [file.record.thumbnailHash, file.root] : [null, null];
+    invariant((hash !== null) === (file.suite === 4 && file.record.thumbnailBytes > 0), 'its hash');
+    return ok({
+        suite: file.suite,
+        key: hexOf(file.record.contentKey),
+        size: file.record.plaintextSize,
+        thumbnail: file.record.thumbnailBytes,
+        hash: hash && hexOf(hash),
+        root: root && hexOf(root),
+        details,
+    });
 }
 
 /*

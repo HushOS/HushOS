@@ -4,7 +4,7 @@ import { createDeviceKey, rememberAccountKey } from './account/device';
 import { createIdentity, publicIdentity } from './account/identity';
 import { openMetadata, openNodeKey, openVersion } from './drive/drive';
 import { UNKNOWN_PHOTO } from './drive/photo';
-import { openMakerRecord } from './drive/add-files';
+import { addFilesKeys, openMakerRecord, sealDrop } from './drive/add-files';
 import { createAddLinksSession, type SentFile } from './drive/session-add-links';
 import { createWorkspaceGrant, openWorkspaceKey } from './drive/workspace';
 import { deriveId } from './primitives/ids';
@@ -350,13 +350,39 @@ describe('a link that lets people add files', () => {
         const [link, other] = [await make(who.call), await make(who.call, OTHER_LINK)];
         const page = worker();
         await openPage(page, link);
-        const [good, larger, moved, longer, garbled] = [
+        const [good, larger, moved, longer, garbled, later] = [
             await send(page, bytes(300), 1),
             await send(page, bytes(300), 2),
             await send(page, bytes(300), 3),
             await send(page, bytes(300), 4),
             await send(page, bytes(300), 5),
+            await send(page, bytes(300), 7),
         ];
+        // In a suite the box can say and nothing here takes in yet.
+        const at = { workspaceId: WS, linkId: LINK, dropId: uuid(108), objectId: uuid(208) };
+        const { seed } = await openMakerRecord(decode(recordOf(link).record), who.settingsKey, {
+            userId: USER,
+            workspaceId: WS,
+            nodeId: FOLDER,
+            linkId: LINK,
+            generation: 1,
+        });
+        const some = new Uint8Array(32).fill(7);
+        const next = await sealDrop(
+            {
+                suite: 4,
+                record: {
+                    contentKey: some,
+                    plaintextSize: 300,
+                    thumbnailBytes: 0,
+                    thumbnailHash: null,
+                },
+                root: some,
+            },
+            details,
+            (await addFilesKeys(seed, LINK)).publicKeys,
+            at,
+        );
         await openPage(page, other, PASSWORD, OTHER_LINK);
         const elsewhere = await send(page, bytes(300), 6, OTHER_LINK);
         const { files } = await who.call('driveSentOpen', {
@@ -374,6 +400,16 @@ describe('a link that lets people add files', () => {
                 { ...moved.waits, objectId: uuid(299) },
                 { ...longer.waits, chunkCount: 2 },
                 { ...garbled.waits, contentNonce: 'AA' },
+                // Its envelopes may be written as no version before it reads.
+                { ...later.waits, contentSuite: 5, keyEnvelope: 'no drop', body: 'nor this' },
+                {
+                    ...later.waits,
+                    id: at.dropId,
+                    objectId: at.objectId,
+                    contentSuite: 4,
+                    keyEnvelope: encode(next.keyEnvelope),
+                    body: encode(next.bodyEnvelope),
+                },
                 elsewhere.waits,
                 good.waits,
             ],
@@ -383,6 +419,8 @@ describe('a link that lets people add files', () => {
             'file',
             'file',
             'file',
+            'later',
+            'later',
             'link',
             details.name,
         ]);

@@ -16,6 +16,7 @@ import {
     tierObjects,
 } from '@hushos/drive/jobs';
 import { halvesRepository } from '@hushos/db';
+import { sweepTrials } from '@hushos/drive/part-check';
 import { evidenceStore, primaryStore, replicaStore } from '@hushos/drive/storage';
 import { endExpiredEditLinks } from '@hushos/db';
 import { storageEnv } from '@hushos/env/storage';
@@ -105,6 +106,7 @@ export const driveOrphanSweep = (job: Job<unknown>) =>
             copies: await sweepCopies(stores(), { pausedUntil }),
             hidden: await sweepHidden(stores(), { pausedUntil }),
             leftAtReplica: await countLeftAtReplica(stores(), { pausedUntil }),
+            trials: await sweepTrials(stores()),
         };
     });
 export const driveTier = (job: Job<unknown>) =>

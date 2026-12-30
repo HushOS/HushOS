@@ -1704,6 +1704,16 @@ object UploadOutput {
     const val NODE = "node"
 }
 
+/*
+ * The node a new file's upload has just begun, told to the app open in this process at once. The job's progress says it too, but
+ * the watch of the queue may hear that after the file is drawn. One nobody hears is still in the progress.
+ */
+object BegunUploads {
+    private val told = kotlinx.coroutines.flow.MutableSharedFlow<Pair<UUID, String>>(extraBufferCapacity = 256)
+    val nodes: kotlinx.coroutines.flow.SharedFlow<Pair<UUID, String>> get() = told
+    fun began(job: UUID, node: String) { told.tryEmit(job to node) }
+}
+
 class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     private val name get() = jobName()
 
@@ -1941,7 +1951,11 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                     if (family != null && familyWorkspace != null) TransferQueue.Family(family, familyWorkspace) else null, SaveRecord.beside(file),
                     pause = { ms -> var left = ms; while (left > 0) { checkStop(); Thread.sleep(minOf(left, 1_000L)); left -= 1_000L } },
                     waiting = { setProgressAsync(workDataOf("fraction" to 0f)) }, progress = progress,
-                    onBegun = { node -> begun = node; setProgressAsync(workDataOf("fraction" to 0f, UploadOutput.NODE to node)) },
+                    onBegun = { node ->
+                        begun = node
+                        if (TransferQueue.ADDING in tags) BegunUploads.began(this@UploadWorker.id, node)
+                        setProgressAsync(workDataOf("fraction" to 0f, UploadOutput.NODE to node))
+                    },
                     keeping = { write -> forItsAccount(generation, write) })
             }
             when (end) {

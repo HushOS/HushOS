@@ -40,6 +40,7 @@ export const photo = plain('photo');
 export const photo_index = plain('photo_index');
 export const add_links_document = plain('add_links_document');
 export const drop_details = plain('drop_details');
+export const sent_box = plain('sent_box');
 export const chunk = plain('chunk');
 export const look = plain('look');
 export const replaced = plain('replaced');

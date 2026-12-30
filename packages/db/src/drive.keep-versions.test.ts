@@ -506,6 +506,61 @@ test('a page of the list after a version whose row is gone is refused, not empty
     expect(await drive.listHistory({ ...asked, after: second })).toBeNull();
 });
 
+/* The next transaction reads its versions, and then `meanwhile` happens before it reads anything else. */
+function onceVersionsAreRead(meanwhile: () => Promise<unknown>) {
+    const begin = db.transaction.bind(db);
+    return vi.spyOn(db, 'transaction').mockImplementationOnce(((work: Function, config: never) =>
+        begin((tx) => {
+            const select = tx.select.bind(tx) as Function;
+            tx.select = ((fields: object) => {
+                const query = select(fields);
+                if (!('versionChanges' in fields)) return query;
+                const from = query.from.bind(query);
+                query.from = (table: unknown) => {
+                    const rows = from(table);
+                    const then = rows.then.bind(rows);
+                    const later = async (read: unknown) => {
+                        await meanwhile();
+                        return read;
+                    };
+                    // As it is awaited, which is when it is sent.
+                    vi.spyOn(rows, 'then').mockImplementation(((done: never, failed: never) =>
+                        then(later).then(done, failed)) as never);
+                    return rows;
+                };
+                return query;
+            }) as never;
+            return work(tx);
+        }, config)) as never);
+}
+
+test('a page is as of one moment: a save while it is read is in none of what it says', async () => {
+    for (let i = 0; i < 2; i++) await save();
+    const read = () =>
+        drive.listHistory({
+            workspaceId: family.workspaceId,
+            nodeId: file.id,
+            userId: manager.userId,
+            pastKeys: true,
+            after: null,
+        });
+    const before = (await read())!;
+    onceVersionsAreRead(() => save());
+    const during = (await read())!;
+    // The present one is among its rows: a restore is held to that one, and so is refused over the new save.
+    expect(during.currentVersionId).toBe(during.versions[0]!.id);
+    expect(during).toMatchObject({
+        currentVersionId: before.currentVersionId,
+        versionChanges: before.versionChanges,
+        earlier: before.earlier,
+        nextCursor: before.nextCursor,
+    });
+    expect(during.versions.map(({ id }) => id)).toEqual(before.versions.map(({ id }) => id));
+    // Each earlier one has a time, and the present one none, as they stood then.
+    expect(during.versions.map(({ kept }) => kept!.stays !== null)).toEqual([false, true, true]);
+    expect((await read())!.versions).toHaveLength(4);
+});
+
 test('and of one whose row goes while the page is read, the page is whole', async () => {
     const first = await currentOf(file);
     for (let i = 0; i < 3; i++) await save();
@@ -570,7 +625,7 @@ async function takenIn(over: Parameters<typeof addLinkInput>[1] = {}) {
     const drop = sentFileInput(link);
     const object = { ...drop.object, contentSuite: 2 };
     expect(await sent.beginSentFile({ ...drop, object })).toEqual({ status: 'ok' });
-    const started = await sent.startReceiving(drop.visit, drop.id);
+    const started = await sent.startReceiving(drop.visit, drop.id, drop.object.id, drop.box);
     if (started.status !== 'ok') throw new Error(started.status);
     await sent.finishReceiving(started.row, SIZE);
 
@@ -671,7 +726,7 @@ test('what a link brought counts once however often it was restored: in its limi
     const more = sentFileInput(link);
     expect(await sent.beginSentFile(more)).toEqual({ status: 'ok' });
     expect(await sent.beginSentFile(sentFileInput(link))).toEqual({ status: 'full' });
-    const started = await sent.startReceiving(more.visit, more.id);
+    const started = await sent.startReceiving(more.visit, more.id, more.object.id, more.box);
     if (started.status !== 'ok') throw new Error(started.status);
     expect(await sent.finishReceiving(started.row, SIZE)).toEqual({ status: 'received' });
     const [undo] = await listUndo(own.workspaceId, inbox.id, own.owner);

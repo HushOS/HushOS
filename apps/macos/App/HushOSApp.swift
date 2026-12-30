@@ -94,6 +94,7 @@ private struct MenuBarItems: View {
             Divider()
         }
         Button(model.state == .signedIn ? "Account" : "Sign in") {
+            model.here.pressed()
             openWindow(id: "main")
             NSApp.activate()
         }

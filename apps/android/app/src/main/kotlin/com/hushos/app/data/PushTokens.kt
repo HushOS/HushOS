@@ -11,8 +11,7 @@ import com.hushos.app.BuildConfig
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.platform.PushNotices
 import com.hushos.app.data.platform.PushNotifications
-import com.hushos.core.PushNotice
-import com.hushos.core.pushNoticeFallback
+import com.hushos.app.data.platform.PushShown
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -95,7 +94,7 @@ object PushTokens {
     @Synchronized
     fun catchUp(context: Context) {
         if (!configured || !allowed(context)) return
-        PushNotifications.catchUp(context).forEach { (id, notice, opening) -> PushNotices.post(context, notice, id, opening) }
+        PushNotifications.catchUp(context) { id, shown -> PushNotices.post(context, shown, id, pushed = false) }
     }
 
     /* Whether Android lets HushOS post notifications now. */
@@ -116,12 +115,12 @@ class PushService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         val context = applicationContext
         val data = HashMap(message.data)
-        val notice = AtomicReference<Pair<PushNotice, com.hushos.app.data.platform.PushOpening>?>(null)
+        val notice = AtomicReference<PushShown?>(null)
         val work = Thread({ notice.set(PushNotifications.notice(context, data)) }, "HushOSPush")
         work.start()
         work.join(DEADLINE_MS)
-        val (shown, opening) = notice.get() ?: pushNoticeFallback().let { it to com.hushos.app.data.platform.PushOpening.of(it, null) }
-        PushNotices.post(context, shown, data["id"]?.takeIf(PushNotifications::isEventId), opening)
+        val shown = notice.get() ?: PushShown.fallback
+        PushNotices.post(context, shown, data["id"]?.takeIf(PushNotifications::isEventId), pushed = true)
     }
 
     /* A new token for an account that turned notifications on here: registered again at once. */
