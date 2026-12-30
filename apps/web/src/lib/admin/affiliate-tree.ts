@@ -1,4 +1,5 @@
 import type { AffiliateView } from '@hushos/billing/api';
+import { NOTHING, owed } from '@/lib/billing/earnings';
 import { describeCommission } from '@/lib/billing/growth';
 
 /*
@@ -60,30 +61,57 @@ export function stateWords(one: AffiliateView, all: AffiliateView[]) {
     return pausedBy ? `Paused with ${nameOf(pausedBy)}` : 'Paused';
 }
 
-export type AffiliateRow = { affiliate: AffiliateView; depth: number };
+export type AffiliateRow = {
+    affiliate: AffiliateView;
+    depth: number;
+    /* For each level down to theirs: whether somebody comes after them, or after the one above there. */
+    more: boolean[];
+    /* How many are below, at any depth, and whether they follow. */
+    below: number;
+    open: boolean;
+};
 
 /*
- * The rows of the tree, each followed by those below. Somebody whose place above isn't shown (it
- * was removed) comes under the nearest one that is, or at the top: nobody is ever left out.
+ * The rows of a tree, each followed by those below unless their branch is closed. Somebody whose
+ * place above isn't shown comes under the nearest one that is, or at the top.
  */
-export function treeRows(all: AffiliateView[], shown: (one: AffiliateView) => boolean) {
+export function treeRows(
+    all: AffiliateView[],
+    shown: (one: AffiliateView) => boolean,
+    isOpen: (id: string) => boolean = () => true,
+) {
     const under = new Map<string | null, AffiliateView[]>();
     for (const one of all.filter(shown)) {
         const above = chainAbove(one, all).find(shown)?.id ?? null;
         under.set(above, [...(under.get(above) ?? []), one]);
     }
+    const count = (id: string): number =>
+        (under.get(id) ?? []).reduce((sum, one) => sum + 1 + count(one.id), 0);
     const rows: AffiliateRow[] = [];
-    const add = (above: string | null, depth: number) => {
-        for (const affiliate of under.get(above) ?? []) {
-            rows.push({ affiliate, depth });
-            add(affiliate.id, depth + 1);
+    const add = (above: string | null, before: boolean[]) => {
+        const here = under.get(above) ?? [];
+        for (const [index, affiliate] of here.entries()) {
+            const more = above === null ? [] : [...before, index < here.length - 1];
+            const open = isOpen(affiliate.id);
+            rows.push({ affiliate, depth: more.length, more, below: count(affiliate.id), open });
+            if (open) add(affiliate.id, more);
         }
     };
-    add(null, 0);
+    add(null, []);
     return rows;
 }
 
-export type Place = { above: AffiliateView | null; depth: number; refused: string | null };
+/* Everybody but those removed who are owed nothing any more. */
+export const inSight = (some: AffiliateView[]) =>
+    some.filter(({ endedAt, stats }) => !endedAt || owed(stats.earnings) !== NOTHING);
+
+/* Those who were removed, one after the other. */
+export const removedRows = (some: AffiliateView[]): AffiliateRow[] =>
+    some
+        .filter(({ endedAt }) => endedAt)
+        .map((affiliate) => ({ affiliate, depth: 0, more: [], below: 0, open: false }));
+
+export type Place = { above: AffiliateRow | null; refused: string | null };
 
 /* Where one can be moved, with why not where they can't. */
 export function placesFor(one: AffiliateView, all: AffiliateView[]): Place[] {
@@ -115,10 +143,9 @@ export function placesFor(one: AffiliateView, all: AffiliateView[]): Place[] {
         return same ? `${same.name} is in this tree with the same account.` : null;
     };
     return [
-        { above: null, depth: 0, refused: one.parentId ? null : 'They are here now.' },
+        { above: null, refused: one.parentId ? null : 'They are here now.' },
         ...treeRows(all, (other) => !other.endedAt && other.id !== one.id).map((row) => ({
-            above: row.affiliate,
-            depth: row.depth,
+            above: row,
             refused: refusal(row.affiliate),
         })),
     ];

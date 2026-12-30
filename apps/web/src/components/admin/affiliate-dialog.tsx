@@ -121,8 +121,8 @@ export function AffiliateDialog({
         try {
             if (affiliate) {
                 if (Object.keys(patch).length) {
-                    await growthApi.updateAffiliate(affiliate.id, patch);
-                    toast.add({ type: 'success', title: `${form.name} updated` });
+                    const saved = await growthApi.updateAffiliate(affiliate.id, patch);
+                    toast.add({ type: 'success', title: `${saved.name} updated` });
                 }
             } else {
                 const { percentOff, duration, durationMonths, ...rest } = reading.input;
@@ -208,7 +208,7 @@ export function AffiliateDialog({
                             Cancel
                         </Button>
                         <Button type="submit" disabled={pending}>
-                            {affiliate ? (saving ? 'Saving…' : 'Save') : saving ? 'Adding…' : 'Add'}
+                            {affiliate ? (saving ? 'Saving' : 'Save') : saving ? 'Adding' : 'Add'}
                         </Button>
                     </DialogFooter>
                 </form>
@@ -440,7 +440,7 @@ function AccountUnlink({
                             disabled={busy}
                             onClick={() => void unlink()}
                         >
-                            {busy ? 'Unlinking…' : 'Unlink'}
+                            {busy ? 'Unlinking' : 'Unlink'}
                         </AlertDialogAction>
                     </AlertDialogFooter>
                 </AlertDialogContent>

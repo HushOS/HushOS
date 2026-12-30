@@ -4,6 +4,7 @@ import { cn } from 'cn';
 import { EllipsisIcon } from 'lucide-react';
 import { useId, useState } from 'react';
 import { AffiliateDialog, failure } from '@/components/admin/affiliate-dialog';
+import { TreeLines } from '@/components/admin/affiliate-lines';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -226,16 +227,19 @@ export function AffiliateMenu({
 export function MarkAsPaid({
     affiliate,
     actions,
+    large = false,
 }: {
     affiliate: AffiliateView;
     actions: AffiliateActions;
+    /* As the page's own button, not a row's. */
+    large?: boolean;
 }) {
     const ready = money(affiliate.stats.earnings, 'ready');
     if (ready === NOTHING) return null;
     return (
         <Button
             variant="outline"
-            size="sm"
+            size={large ? 'default' : 'sm'}
             className="pointer-coarse:h-11"
             aria-label={`Mark ${ready} as paid to ${affiliate.name}`}
             disabled={actions.busy === affiliate.id || !actions.payable}
@@ -510,17 +514,18 @@ function MoveDialog({
     const [moving, setMoving] = useState(false);
     const [error, setError] = useState('');
     const places = placesFor(affiliate, all);
-    const place = places.find(({ above }) => (above?.id ?? TOP) === chosen);
+    const place = places.find(({ above }) => (above?.affiliate.id ?? TOP) === chosen);
+    const target = place?.above?.affiliate ?? null;
     async function move() {
         if (!place) return;
         setMoving(true);
         setError('');
         try {
-            await growthApi.moveAffiliate(affiliate.id, place.above?.id ?? null);
+            await growthApi.moveAffiliate(affiliate.id, target?.id ?? null);
             toast.add({
                 type: 'success',
-                title: place.above
-                    ? `${affiliate.name} is below ${place.above.name}`
+                title: target
+                    ? `${affiliate.name} is below ${target.name}`
                     : `${affiliate.name} is directly under HushOS`,
             });
             await onMoved();
@@ -548,18 +553,21 @@ function MoveDialog({
                     onValueChange={(value) => setChosen(value as string)}
                     className="-mx-2 flex max-h-[45vh] flex-col items-stretch gap-0 overflow-y-auto"
                 >
-                    {places.map(({ above, depth, refused: why }) => {
-                        const value = above?.id ?? TOP;
+                    {places.map(({ above, refused: why }) => {
+                        const value = above?.affiliate.id ?? TOP;
+                        const over = above?.depth ? chainAbove(above.affiliate, all)[0] : undefined;
                         return (
                             <label
                                 key={value}
                                 htmlFor={`${id}-${value}`}
-                                style={{ paddingInlineStart: `${8 + depth * 20}px` }}
+                                style={{ '--depth': above?.depth ?? 0 } as React.CSSProperties}
                                 className={cn(
-                                    'flex min-h-11 items-center gap-3 rounded-md py-1.5 pr-2',
+                                    'relative flex min-h-11 items-center gap-3 rounded-md py-1.5 pr-2 [--base:8px] [--mark:9px] [--mid:50%] [--step:26px]',
+                                    'ps-[calc(var(--base)+var(--depth)*var(--step))]',
                                     why ? 'cursor-default' : 'cursor-pointer hover:bg-hover',
                                 )}
                             >
+                                {above && <TreeLines row={above} marked />}
                                 <RadioGroupItem
                                     id={`${id}-${value}`}
                                     value={value}
@@ -573,8 +581,9 @@ function MoveDialog({
                                             why && 'text-muted-foreground',
                                         )}
                                     >
-                                        {above?.name ?? 'Directly under HushOS'}
+                                        {above?.affiliate.name ?? 'Directly under HushOS'}
                                     </span>
+                                    {over && <span className="sr-only">below {over.name}</span>}
                                     {why && (
                                         <span className="text-[13px] text-muted-foreground">
                                             {why}
@@ -587,7 +596,7 @@ function MoveDialog({
                 </RadioGroup>
                 {place && (
                     <p className="text-sm" aria-live="polite">
-                        {moveWords(affiliate, place.above, all)}
+                        {moveWords(affiliate, target, all)}
                     </p>
                 )}
                 {error && (
@@ -600,7 +609,7 @@ function MoveDialog({
                         Cancel
                     </Button>
                     <Button disabled={!place || moving} onClick={() => void move()}>
-                        {moving ? 'Moving…' : 'Move'}
+                        {moving ? 'Moving' : 'Move'}
                     </Button>
                 </DialogFooter>
             </DialogContent>

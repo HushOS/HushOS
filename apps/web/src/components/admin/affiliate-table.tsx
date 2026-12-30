@@ -1,13 +1,27 @@
 import type { AffiliateView } from '@hushos/billing/api';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { cn } from 'cn';
+import { ChevronRightIcon, RotateCcwIcon } from 'lucide-react';
 import {
     AffiliateMenu,
     type AffiliateActions,
     MarkAsPaid,
 } from '@/components/admin/affiliate-actions';
+import { AffiliateCode } from '@/components/admin/affiliate-code';
+import { TreeLines } from '@/components/admin/affiliate-lines';
 import { OperatorTable, td, th } from '@/components/app/operator';
-import { CopyValue } from '@/components/shared/copy-value';
-import { type AffiliateRow, chainAbove, keeps, stateWords } from '@/lib/admin/affiliate-tree';
+import { Spinner } from '@/components/shared/motion';
+import { Button } from '@/components/ui/button';
+import { setBranchOpen, useOpenBranches } from '@/lib/admin/affiliate-open';
+import {
+    type AffiliateRow,
+    chainAbove,
+    inSight,
+    keeps,
+    removedRows,
+    stateWords,
+    treeRows,
+} from '@/lib/admin/affiliate-tree';
 import { describeCommission } from '@/lib/billing/growth';
 import { amountsOf, NOTHING, sumEarnings, waitingAmounts } from '@/lib/billing/earnings';
 
@@ -15,29 +29,70 @@ import { amountsOf, NOTHING, sumEarnings, waitingAmounts } from '@/lib/billing/e
  * Affiliates as the tree they are: one table on a wide screen. On a narrower one the same cells lie
  * in lines under the name, with only the money that is there, so nothing scrolls sideways.
  */
-const lines =
+export const lines =
     'max-xl:grid max-xl:grid-cols-[auto_minmax(0,1fr)_auto] max-xl:items-center max-xl:gap-x-3 max-xl:border-b max-xl:border-rule max-xl:px-2 max-xl:py-2';
-const cell = cn(td, 'max-xl:h-auto max-xl:border-0 max-xl:p-0 xl:h-14');
-const wide = 'max-xl:hidden';
-const number = 'text-right font-mono whitespace-nowrap tabular-nums max-xl:text-left';
+export const cell = cn(td, 'max-xl:h-auto max-xl:border-0 max-xl:p-0 xl:h-14 xl:py-2.5');
+export const wide = 'max-xl:hidden';
+const number = 'text-right whitespace-nowrap tabular-nums max-xl:text-left';
 /* What a column's heading says on a wide screen. */
-const said = 'font-sans text-muted-foreground xl:hidden';
+export const said = 'font-normal text-muted-foreground xl:hidden';
+
+// Where the marks, the names and the lines between them are; see TreeLines.
+const places =
+    '[--base:4px] [--mark:12px] [--slot:26px] [--step:20px] xl:[--step:28px] [--mid:26px] pointer-coarse:[--mid:30px] xl:[--mid:50%]';
+const flat = '[--base:8px] [--slot:0px]';
+
+/*
+ * `people` as a tree, those removed who are still owed after everybody who works, and what all of
+ * them are owed and were paid together: whoever's branch is closed, and whoever was removed.
+ */
+export function AffiliateTree({
+    people,
+    total,
+    all,
+    actions,
+}: {
+    people: AffiliateView[];
+    total: string;
+    all: AffiliateView[];
+    actions: AffiliateActions;
+}) {
+    const seen = inSight(people);
+    const working = seen.filter(({ endedAt }) => !endedAt);
+    const isOpen = useOpenBranches(working.length);
+    const ids = new Set(working.map(({ id }) => id));
+    return (
+        <AffiliateTable
+            rows={[...treeRows(all, ({ id }) => ids.has(id), isOpen), ...removedRows(seen)]}
+            total={total}
+            of={people}
+            all={all}
+            actions={actions}
+        />
+    );
+}
 
 export function AffiliateTable({
     rows,
+    total,
+    of,
     all,
     actions,
 }: {
     rows: AffiliateRow[];
+    /* What to call the last row, and whose money it is. */
+    total: string;
+    of: AffiliateView[];
     all: AffiliateView[];
     actions: AffiliateActions;
 }) {
-    const total = sumEarnings(rows.map(({ affiliate }) => affiliate.stats.earnings));
+    const sum = sumEarnings(of.map(({ stats }) => stats.earnings));
+    const tree = rows.some(({ below }) => below > 0);
     return (
         <OperatorTable>
             <thead className={wide}>
-                <tr>
-                    <th className={th}>Affiliate</th>
+                <tr className={cn(places, !tree && flat)}>
+                    <th className={cn(th, 'ps-[calc(var(--base)+var(--slot))]')}>Affiliate</th>
                     <th className={th}>Code</th>
                     <th className={th}>Commission</th>
                     <th className={cn(th, 'text-right')}>Paid orders</th>
@@ -50,39 +105,47 @@ export function AffiliateTable({
                 </tr>
             </thead>
             <tbody className="max-xl:block">
-                {rows.map(({ affiliate, depth }) => (
+                {rows.map((row, index) => (
                     <Row
-                        key={affiliate.id}
-                        affiliate={affiliate}
-                        depth={depth}
+                        key={row.affiliate.id}
+                        row={row}
+                        ends={!rows[index + 1]?.depth}
+                        className={cn(places, !tree && flat)}
                         all={all}
                         actions={actions}
                     />
                 ))}
             </tbody>
-            {rows.length > 1 && (
+            {of.length > 1 && (
                 <tfoot className="max-xl:block">
-                    <tr className={cn(lines, 'border-0 font-semibold')}>
+                    <tr
+                        className={cn(
+                            lines,
+                            'font-semibold max-xl:border-b-0',
+                            places,
+                            !tree && flat,
+                            'max-xl:ps-[calc(var(--base)+var(--slot))]',
+                        )}
+                    >
                         <th
                             scope="row"
                             colSpan={4}
-                            className={cn(cell, 'border-0 text-left max-xl:col-span-3')}
+                            className={cn(
+                                cell,
+                                'border-0 text-left max-xl:col-span-3',
+                                'xl:ps-[calc(var(--base)+var(--slot))]',
+                            )}
                         >
-                            Total
+                            {total}
                         </th>
                         <Amounts
-                            earnings={total}
+                            earnings={sum}
                             side="waiting"
                             label="Waiting"
                             className="border-0"
                         />
-                        <Amounts earnings={total} side="ready" label="Ready" className="border-0" />
-                        <Amounts
-                            earnings={total}
-                            side="paid"
-                            label="Paid out"
-                            className="border-0"
-                        />
+                        <Amounts earnings={sum} side="ready" label="Ready" className="border-0" />
+                        <Amounts earnings={sum} side="paid" label="Paid out" className="border-0" />
                     </tr>
                 </tfoot>
             )}
@@ -90,44 +153,98 @@ export function AffiliateTable({
     );
 }
 
+/*
+ * One person. The name is the link to their page, and a click anywhere in the row that isn't on a
+ * control of its own goes there too.
+ */
 function Row({
-    affiliate,
-    depth,
+    row,
+    ends,
+    className,
     all,
     actions,
-}: AffiliateRow & { all: AffiliateView[]; actions: AffiliateActions }) {
+}: {
+    row: AffiliateRow;
+    /* Whether the branch ends here: only there does a divider follow. */
+    ends: boolean;
+    className: string;
+    all: AffiliateView[];
+    actions: AffiliateActions;
+}) {
+    const navigate = useNavigate();
+    const { affiliate, depth, below, open } = row;
     const state = stateWords(affiliate, all);
-    const kept = affiliate.earningEndedAt
-        ? null
-        : keeps(chainAbove(affiliate, all)[0], affiliate.commissionBps);
+    const trouble = codeTrouble(affiliate);
+    const above = chainAbove(affiliate, all)[0];
+    const kept = affiliate.earningEndedAt ? null : keeps(above, affiliate.commissionBps);
+    const to = {
+        to: '/app/admin/affiliates/$affiliateId',
+        params: { affiliateId: affiliate.id },
+    } as const;
     return (
         <tr
             data-affiliate={affiliate.slug}
             style={{ '--depth': depth } as React.CSSProperties}
-            className={cn('hover:bg-hover', lines, 'max-xl:ps-[calc(8px+var(--depth)*12px)]')}
+            className={cn(
+                'cursor-pointer hover:bg-hover',
+                lines,
+                className,
+                'max-xl:relative max-xl:ps-[calc(var(--base)+var(--depth)*var(--step)+var(--slot))]',
+                !ends && 'max-xl:border-b-0 xl:[&>td]:border-b-0',
+            )}
+            onClick={(event) => {
+                const { target, currentTarget } = event;
+                // Also not from a menu or a question, which are the row's in React alone.
+                if (!(target instanceof Element) || !currentTarget.contains(target)) return;
+                if (target.closest('a, button') || getSelection()?.toString()) return;
+                void navigate(to);
+            }}
         >
             <td
                 className={cn(
                     cell,
-                    'max-xl:col-span-2 max-xl:row-start-1 xl:max-w-[280px] xl:ps-[calc(8px+var(--depth)*24px)]',
+                    'max-xl:col-span-2 max-xl:row-start-1 xl:relative xl:max-w-[340px]',
+                    'xl:ps-[calc(var(--base)+var(--depth)*var(--step)+var(--slot))]',
                 )}
             >
-                <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="shrink truncate font-semibold max-xl:text-[15px]">
+                <TreeLines row={row} marked={below > 0} />
+                <span className="flex min-w-0 items-center gap-2 max-xl:min-h-9 max-xl:pointer-coarse:min-h-11">
+                    {below > 0 && (
+                        <button
+                            type="button"
+                            aria-expanded={open}
+                            aria-label={`Show those below ${affiliate.name}`}
+                            className="absolute start-[calc(var(--base)+var(--depth)*var(--step))] top-[calc(var(--mid)-12px)] flex size-6 items-center justify-center rounded-sm text-muted-foreground outline-none after:absolute after:-inset-1.5 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:after:-inset-y-2.5 pointer-coarse:after:-start-1 pointer-coarse:after:-end-4"
+                            onClick={() => setBranchOpen(affiliate.id, !open)}
+                        >
+                            <ChevronRightIcon
+                                aria-hidden="true"
+                                className={cn(
+                                    'size-4 transition-transform duration-150 motion-reduce:transition-none',
+                                    open && 'rotate-90',
+                                )}
+                            />
+                        </button>
+                    )}
+                    <Link
+                        {...to}
+                        className="shrink truncate font-semibold hover:underline max-xl:text-[15px]"
+                    >
                         {affiliate.name}
-                    </span>
-                    {state && (
+                    </Link>
+                    {depth > 0 && above && <span className="sr-only">below {above.name}</span>}
+                    {(state || (below > 0 && !open)) && (
                         <span className="max-w-[60%] shrink-0 truncate text-xs text-muted-foreground">
-                            {state}
+                            {[state, below > 0 && !open && `${below} below`]
+                                .filter(Boolean)
+                                .join(' · ')}
                         </span>
                     )}
                 </span>
             </td>
             <td className={cn(cell, 'max-xl:row-start-2')}>
-                <span className="font-mono">
-                    <CopyValue value={affiliate.code} label="Code" />
-                </span>
-                <CodeTrouble affiliate={affiliate} />
+                <AffiliateCode affiliate={affiliate} />
+                {trouble && <span className="block text-xs text-destructive">{trouble}</span>}
             </td>
             <td className={cn(cell, 'max-xl:col-span-2 max-xl:row-start-2 xl:max-w-[240px]')}>
                 {affiliate.earningEndedAt ? (
@@ -174,17 +291,44 @@ function Actions({ affiliate, actions }: { affiliate: AffiliateView; actions: Af
 }
 
 /* What Polar has of their code where that isn't what the row says. */
-function CodeTrouble({ affiliate }: { affiliate: AffiliateView }) {
-    const words = !affiliate.providerDiscountId
-        ? !affiliate.endedAt && 'No discount at Polar'
-        : !affiliate.codeSettled &&
-          (affiliate.live ? 'Not back at Polar yet' : 'Still works at Polar');
-    return words && <span className="block text-xs text-destructive">{words}</span>;
+export function codeTrouble(affiliate: AffiliateView) {
+    if (!affiliate.providerDiscountId) return affiliate.endedAt ? null : 'No discount at Polar';
+    if (affiliate.codeSettled) return null;
+    return affiliate.live ? 'Not back at Polar yet' : 'Still works at Polar';
+}
+
+/* Where the list would be: that it couldn't be read, or read again, or that it is coming. */
+export function NotRead({ actions: { list, unread } }: { actions: AffiliateActions }) {
+    if (!unread)
+        return (
+            !list.data && (
+                <div className="flex items-center justify-center py-10 text-muted-foreground">
+                    <Spinner />
+                </div>
+            )
+        );
+    return (
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md bg-destructive-soft px-4 py-2">
+            <p role="alert" className="text-sm text-destructive">
+                {list.data
+                    ? 'This list couldn’t be updated. Amounts may be paid already.'
+                    : 'The affiliates didn’t load.'}
+            </p>
+            <Button
+                variant="outline"
+                disabled={list.isFetching}
+                onClick={() => void list.refetch()}
+            >
+                <RotateCcwIcon />
+                Try again
+            </Button>
+        </div>
+    );
 }
 
 type Earnings = AffiliateView['stats']['earnings'];
 
-/* One kind of money, each currency on a line of its own. */
+/* One kind of money: each currency on a line of its own, or beside the other on a narrow screen. */
 function Amounts({
     earnings,
     side,
@@ -213,14 +357,18 @@ function Amounts({
                 className,
             )}
         >
-            {amounts.length === 0
-                ? NOTHING
-                : amounts.map(({ currency, amount }) => (
-                      <span key={currency} className="block">
-                          <span className={said}>{label} </span>
-                          {amount}
-                      </span>
-                  ))}
+            <span className={said}>{label} </span>
+            {amounts.length === 0 && NOTHING}
+            <span>
+                {amounts.map(({ currency, amount }) => (
+                    <span
+                        key={currency}
+                        className="max-xl:not-first:before:content-['_·_'] xl:block"
+                    >
+                        {amount}
+                    </span>
+                ))}
+            </span>
         </td>
     );
 }
@@ -241,8 +389,7 @@ function Waiting({ earnings }: { earnings: Earnings }) {
             {waits.map(({ currency, amount, from }) => (
                 <span key={currency} className="block xl:py-0.5">
                     <span className={said}>Waiting </span>
-                    {amount}{' '}
-                    <span className="font-sans text-xs text-muted-foreground xl:block">{from}</span>
+                    {amount} <span className="text-xs text-muted-foreground xl:block">{from}</span>
                 </span>
             ))}
         </td>
