@@ -830,6 +830,20 @@ extension OnFakeDrive {
         }
     }
 
+    /* The photo was replaced, and the phone has read the new version since. Fails if HushOS's word on the one that was sent shuts that one too. */
+    @Test func aWordOnTheVersionThatWasSentIsNotOnTheNext() async throws {
+        try await keeping { here in
+            here.phone.take("1", "a|home", "7")
+            let copy = try await here.back(.send)
+            try here.replace(copy.id)
+            _ = try await here.vault.sync()
+            let mirror = try #require(Mirror(url: here.file))
+            #expect(try await here.finder().there([copy]) == [copy: false])
+            let row = try #require(mirror.chain(here.server.workspace, copy.id)?.first)
+            #expect(row.currentVersion.map { $0.id != copy.versionId } == true)
+        }
+    }
+
     /* A phone that keeps files for when there is no network. */
     private func keeping(_ body: (Here) async throws -> Void) async throws {
         let home = AppGroup.temporary.appendingPathComponent("kept-\(UUID().uuidString)", isDirectory: true)
@@ -859,29 +873,31 @@ extension OnFakeDrive {
             here.said[copy.id] = (state, state != "gone")
             try #require(mirror.exec("CREATE TRIGGER full BEFORE INSERT ON documents WHEN NEW.key LIKE 'files-shown:%' BEGIN SELECT RAISE(ABORT, 'full'); END"))
             here.asked = []
+            // One for all of it, as a run has.
+            let finder = try await here.finder()
             switch how {
             case "month":
                 here.clock += 31 * 24 * 60 * 60
-                _ = try await here.finder().recheck(most: 1, more: { here.asked.count < 5 })
+                _ = try await finder.recheck(most: 1, more: { here.asked.count < 5 })
                 #expect(here.asked.count == 1)
-            case "found": #expect(try await here.finder().find([Self.one]) == [.settled(Self.one)])
+            case "found": #expect(try await finder.find([Self.one]) == [.settled(Self.one)])
             case "undecided":
                 here.feed.refusal = 503
-                _ = try await here.finder().kept([Self.one])
+                _ = try await finder.kept([Self.one])
                 here.feed.refusal = nil
-            default: _ = try await here.finder().kept([Self.one])
+            default: _ = try await finder.kept([Self.one])
             }
             #expect(mirror.chain(drive, copy.id) != nil, "nothing stood in its way")
             try #require(mirror.exec("DROP TRIGGER full"))
             here.asked = []
             // The feed, read to its end, would say how the file is by now.
             here.feed.refusal = 503
-            _ = try await here.finder().recheck()
+            _ = try await finder.recheck()
             #expect(here.asked.count == 1)
             #expect(mirror.chain(drive, copy.id) == nil)
             here.asked = []
             if state != "replaced" {
-                _ = try await here.finder().recheck()
+                _ = try await finder.recheck()
                 #expect(here.asked.isEmpty, "asked about twice in a month")
             }
         }
