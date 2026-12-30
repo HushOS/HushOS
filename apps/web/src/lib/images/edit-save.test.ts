@@ -429,7 +429,7 @@ describe('no save leaves behind what its edit removes with nobody asked', () => 
 });
 
 type Version = { id: string; bytes: number[]; thumbnail: number[] | null; mime: string | null };
-type Stored = { id: string; name: string; versions: Version[]; changes?: number };
+type Stored = { id: string; name: string; versions: Version[]; changes: number };
 
 /* A folder as the server keeps it, and its versions client (look, delete). */
 function bench() {
@@ -444,6 +444,7 @@ function bench() {
             id,
             name,
             versions: [{ id: `v${++ids}`, bytes, thumbnail: null, mime: 'image/jpeg' }],
+            changes: 0,
         });
         return id;
     };
@@ -484,6 +485,7 @@ function bench() {
                             mime: result.mime,
                         },
                     ],
+                    changes: 0,
                 });
                 result.onVersion?.(minted, name);
                 return view(id);
@@ -499,6 +501,7 @@ function bench() {
                     thumbnail: result.thumbnail ? [...result.thumbnail] : null,
                     mime: result.mime ?? null,
                 });
+                stored.changes += 1;
                 return { status: 'saved', node: view(stored.id), versionId: current(stored.id) };
             },
             finish: async () => {},
@@ -528,7 +531,7 @@ function bench() {
         asked: [],
         async historyNow(node) {
             if (versions.whole-- <= 0) return null;
-            const { versions: list, changes = 0 } = files.get(node.id)!;
+            const { versions: list, changes } = files.get(node.id)!;
             return {
                 currentVersionId: list.at(-1)!.id,
                 versionChanges: changes,
@@ -543,10 +546,7 @@ function bench() {
                 throw Object.assign(new Error('Please try again.'), versions.fromBefore);
             versions.onDelete?.();
             const stored = files.get(node.id)!;
-            if (
-                stored.versions.at(-1)!.id !== currentId ||
-                (stored.changes ?? 0) !== seen.versionChanges
-            )
+            if (stored.versions.at(-1)!.id !== currentId || stored.changes !== seen.versionChanges)
                 throw Object.assign(new Error('moved'), { code: 'stale' });
             const beneath = stored.versions.slice(0, -1).map(({ id }) => id);
             if (beneath.some((id) => versions.refuse.has(id))) throw new Error('refused');
@@ -628,7 +628,7 @@ describe('Replace and delete the original', () => {
             bytes: Uint8Array.from([0]),
         });
         if (saved.status !== 'saved' || !saved.versionId) throw new Error('saved');
-        const purged = await purgeEarlierVersions(b.versions, file, saved.versionId, here);
+        const purged = await purgeEarlierVersions(b.versions, file, saved.versionId, 0, here);
         expect(purged).toEqual({ status: 'purged' });
         expect(b.versions.asked).toEqual([saved.versionId]);
         expect(b.files.get(id)!.versions.map((version) => version.bytes)).toEqual([[0]]);
@@ -653,7 +653,7 @@ describe('Replace and delete the original', () => {
             if (behind) throw new Error('This folder changed on another device.');
             await discard(...args);
         };
-        expect(await purgeEarlierVersions(b.versions, file, saved.versionId, here)).toEqual({
+        expect(await purgeEarlierVersions(b.versions, file, saved.versionId, 0, here)).toEqual({
             status: 'purged',
         });
         expect(b.files.get(id)!.versions.map((version) => version.bytes)).toEqual([[0]]);
@@ -674,7 +674,8 @@ describe('Replace and delete the original', () => {
         b.files
             .get(id)!
             .versions.push({ id: 'theirs', bytes: [8], thumbnail: null, mime: 'image/jpeg' });
-        expect(await purgeEarlierVersions(b.versions, file, saved.versionId, here)).toEqual({
+        b.files.get(id)!.changes += 1;
+        expect(await purgeEarlierVersions(b.versions, file, saved.versionId, 0, here)).toEqual({
             status: 'not-current',
         });
         expect(b.deleted).toEqual([]);
@@ -688,8 +689,9 @@ describe('Replace and delete the original', () => {
         const { versions } = b.files.get(id)!;
         versions.push({ id: 'v-stuck', bytes: [2], thumbnail: null, mime: 'image/jpeg' });
         versions.push({ id: 'v-new', bytes: [3], thumbnail: null, mime: 'image/jpeg' });
+        b.files.get(id)!.changes = 1;
         b.versions.refuse.add('v-stuck');
-        expect(await purgeEarlierVersions(b.versions, file, 'v-new', here)).toEqual({
+        expect(await purgeEarlierVersions(b.versions, file, 'v-new', 0, here)).toEqual({
             status: 'left',
         });
         expect(b.files.get(id)!.versions).toHaveLength(3);
@@ -705,15 +707,60 @@ describe('Replace and delete the original', () => {
         const file = b.asNode(id);
         const stored = b.files.get(id)!;
         stored.versions.push({ id: 'v-saved', bytes: [4], thumbnail: null, mime: 'image/jpeg' });
+        stored.changes = 1;
         b.versions.onDelete = () => {
-            stored.changes = (stored.changes ?? 0) + 1;
+            stored.changes += 1;
             if (on)
                 stored.versions.push({ ...on, bytes: [9], thumbnail: null, mime: 'image/jpeg' });
         };
-        expect(await purgeEarlierVersions(b.versions, file, 'v-saved', here)).toEqual({
+        expect(await purgeEarlierVersions(b.versions, file, 'v-saved', 0, here)).toEqual({
             status: 'not-current',
         });
         expect(b.deleted).toEqual([]);
+    });
+});
+
+describe('Replace and delete deletes only the versions its question counted', () => {
+    /* Asked about one version; `meanwhile` happens while the question is up; then the save. */
+    async function asked(meanwhile: (stored: Stored, original: Version) => void) {
+        const b = bench();
+        const id = b.add('photo.jpg', [1]);
+        const file = b.asNode(id);
+        const stored = b.files.get(id)!;
+        const { versionChanges } = (await b.versions.historyNow(file))!;
+        meanwhile(stored, stored.versions[0]!);
+        const saved = await saveVersion(b.start, {
+            file,
+            folder: b.folder,
+            startedFrom: file.currentVersion!.id,
+            bytes: Uint8Array.from([0]),
+        });
+        if (saved.status !== 'saved' || !saved.versionId) throw new Error('saved');
+        return { b, stored, file, saved: saved.versionId, counted: versionChanges };
+    }
+
+    test('one saved and put back over while it was asked keeps them all', async () => {
+        const { b, stored, file, saved, counted } = await asked((stored, original) => {
+            stored.versions = [
+                { id: 'theirs', bytes: [8], thumbnail: null, mime: 'image/jpeg' },
+                original,
+            ];
+            stored.changes += 2;
+        });
+        expect(await purgeEarlierVersions(b.versions, file, saved, counted, here)).toEqual({
+            status: 'not-current',
+        });
+        expect(b.versions.asked).toEqual([]);
+        expect(stored.versions.map(({ bytes }) => bytes)).toEqual([[8], [1], [0]]);
+    });
+
+    test('with no answer to the count nothing is deleted', async () => {
+        const { b, stored, file, saved } = await asked(() => {});
+        expect(await purgeEarlierVersions(b.versions, file, saved, null, here)).toEqual({
+            status: 'unknown',
+        });
+        expect(b.versions.asked).toEqual([]);
+        expect(stored.versions).toHaveLength(2);
     });
 });
 
@@ -729,6 +776,8 @@ describe('Replace and delete against what the server does', () => {
             b.files
                 .get(id)!
                 .versions.push({ id: version, bytes: [byte], thumbnail: null, mime: 'image/jpeg' });
+        // Two were there as the question opened; the save is the one change since.
+        b.files.get(id)!.changes = 1;
         return { b, id, file };
     }
 
@@ -740,7 +789,7 @@ describe('Replace and delete against what the server does', () => {
         async (answer) => {
             const { b, id, file } = threeVersions();
             b.versions.fromBefore = answer;
-            expect(await purgeEarlierVersions(b.versions, file, 'v-saved', here)).toEqual({
+            expect(await purgeEarlierVersions(b.versions, file, 'v-saved', 0, here)).toEqual({
                 status: 'unsupported',
             });
             expect(b.versions.asked).toHaveLength(1);
@@ -756,7 +805,7 @@ describe('Replace and delete against what the server does', () => {
         // Its answer lost too, which otherwise has the history read again.
         b.versions.loseAnswer = true;
         const read = vi.spyOn(b.versions, 'historyNow');
-        const purge = () => purgeEarlierVersions(b.versions, file, 'v-saved', () => signedIn);
+        const purge = () => purgeEarlierVersions(b.versions, file, 'v-saved', 0, () => signedIn);
         expect(await purge()).toEqual({ status: 'over' });
         expect(read).toHaveBeenCalledTimes(1);
         // Over before it begins (the save landed as the sign-out started): nothing is asked at all.
@@ -773,7 +822,7 @@ describe('Replace and delete against what the server does', () => {
                 code: 'forbidden',
             });
         };
-        expect(await purgeEarlierVersions(b.versions, file, 'v-saved', here)).toEqual({
+        expect(await purgeEarlierVersions(b.versions, file, 'v-saved', 0, here)).toEqual({
             status: 'not-yours',
         });
         expect(b.files.get(id)!.versions).toHaveLength(3);
@@ -783,7 +832,9 @@ describe('Replace and delete against what the server does', () => {
         const { b, id, file } = threeVersions();
         const stop = new AbortController();
         b.versions.admitQueued = async () => stop.abort();
-        expect(await purgeEarlierVersions(b.versions, file, 'v-saved', here, stop.signal)).toEqual({
+        expect(
+            await purgeEarlierVersions(b.versions, file, 'v-saved', 0, here, stop.signal),
+        ).toEqual({
             status: 'left',
         });
         expect(b.versions.asked).toEqual([]);
@@ -793,7 +844,7 @@ describe('Replace and delete against what the server does', () => {
     test('nothing is called deleted by somebody who isn’t told of every version', async () => {
         const { b, id, file } = threeVersions();
         b.versions.whole = 0;
-        const purge = () => purgeEarlierVersions(b.versions, file, 'v-saved', here);
+        const purge = () => purgeEarlierVersions(b.versions, file, 'v-saved', 0, here);
         expect(await purge()).toEqual({ status: 'unknown' });
         expect(b.versions.asked).toEqual([]);
         // Nor once that is so half way: the delete has no answer, and what is left can't be told.
@@ -806,9 +857,11 @@ describe('Replace and delete against what the server does', () => {
     test('a delete that landed but lost its answer counts, once the history shows them gone', async () => {
         const { b, id, file } = threeVersions();
         b.versions.loseAnswer = true;
-        expect(await purgeEarlierVersions(b.versions, file, 'v-saved', here)).toEqual({
+        expect(await purgeEarlierVersions(b.versions, file, 'v-saved', 0, here)).toEqual({
             status: 'purged',
         });
+        // Asked for once: a second request could take what was saved since.
+        expect(b.versions.asked).toHaveLength(1);
         expect(b.files.get(id)!.versions.map((version) => version.id)).toEqual(['v-saved']);
     });
 });
