@@ -479,6 +479,8 @@ describe('attributes when a record is sealed again', () => {
         'a record that reads as %s, of %i bytes: whether its rename and its copy are refused is %s',
         async (verdict, length, refused) => {
             const h = harness();
+            // It has nothing of whoever is named, which is an answer.
+            Object.assign(h.api, { writers: async () => ({ people: [] }) });
             const forms: unknown[] = [];
             const client = createDriveClient(
                 (async (operation: string, input: Record<string, unknown>) => {

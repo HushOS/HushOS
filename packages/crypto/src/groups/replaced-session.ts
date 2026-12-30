@@ -11,6 +11,7 @@ import {
     type ReplacedPart,
     type ReplacedVerdict,
 } from '../drive/replaced';
+import { halfId, hasHalf } from '../drive/half-id';
 import { longerSignature } from '../drive/row-verdict';
 import { recordOfRow } from '../drive/signed-records';
 import { whichOpens } from '../drive/stored-file';
@@ -103,6 +104,26 @@ export type PutBack = PutBackRecords & {
 const HOLDS: ReadonlySet<GroupIntegrity> = new Set(['verified', 'seen', 'saved-from-link']);
 const UNTOLD: ReadonlySet<GroupIntegrity> = new Set(['unchecked', 'newer-app', 'untold']);
 
+/*
+ * Whether something is missing of what a record in version 2 is checked with: a half, or an answer about somebody.
+ * Nothing is of one that isn't signed so by its form: no half is ever kept of it, and what it is can be told as it is.
+ */
+function missingIn({ halves, unanswered = [] }: GroupRotationTrust) {
+    const here = new Set(halves?.records.map(({ id }) => id));
+    const silent = new Set(unanswered.map((id) => id.toLowerCase()));
+    return ({ signer, signature, rekey }: SignedBy) => {
+        const longer = (rekey ? [rekey.signature, rekey.origin.signature] : [signature]).filter(
+            (each) => each !== null && hasHalf(each),
+        );
+        const people = [signer, rekey?.origin.signerId ?? null];
+        return (
+            longer.length > 0 &&
+            (longer.some((each) => !here.has(halfId(each)!)) ||
+                people.some((id) => id !== null && silent.has(id.toLowerCase())))
+        );
+    };
+}
+
 export function createReplacedSession(host: {
     /* The folder's keys here, for a page (session.ts, pageKeys). */
     pageKeys: (workspaceId: string) => Omit<ReplacedInput, 'workspaceId' | 'page'>;
@@ -162,15 +183,22 @@ export function createReplacedSession(host: {
      * Whose record it is, and whether their signature holds on it: the writer's own, which is the
      * origin's on a record a key change sealed again, and only while that is what the record says.
      * `untold`: it is signed in version 2, or after it, and that can't be checked now. In version 1 what
-     * can't be checked is settled as a signature that doesn't hold.
+     * can't be checked is settled as a signature that doesn't hold. `missing`: something to check it with was left
+     * out, or never came, so it can't be, whoever wrote it: what is asked at the next look never says whom this
+     * account knows.
      */
     async function writerOf(
         verdicts: RecordVerdicts,
         at: { statement: MetadataStatement | VersionStatement; keyEpoch: number; envelope: string },
         by: SignedBy,
         key: Uint8Array,
+        missing: (by: SignedBy) => boolean,
     ): Promise<{ writer: string | null; integrity: GroupIntegrity; untold: boolean }> {
         const { statement, keyEpoch, envelope } = at;
+        if (missing(by)) {
+            const writer = by.rekey ? by.rekey.origin.signerId : by.signer;
+            return { writer, integrity: 'unchecked', untold: true };
+        }
         const named = 'versionId' in statement;
         if (by.rekey) {
             const { signerId } = by.rekey.origin;
@@ -206,6 +234,7 @@ export function createReplacedSession(host: {
         ask: ReplacedAsk,
         held: ReplacedHeld,
         item: ReplacedPage['items'][number],
+        missing: (by: SignedBy) => boolean,
     ): Promise<Pick<Asking, 'answers' | 'signAs'>> {
         const { verdicts, active } = host.writers(input.workspaceId, input.group);
         const { node } = item;
@@ -220,6 +249,7 @@ export function createReplacedSession(host: {
                 { statement, keyEpoch: part.keyEpoch, envelope: part.envelope },
                 part,
                 held.name.key,
+                missing,
             );
             if (kept.integrity === 'saved-from-link') signAs = 'saved';
             else if (HOLDS.has(kept.integrity)) signAs = 'ordinary';
@@ -233,6 +263,7 @@ export function createReplacedSession(host: {
                         { statement, keyEpoch: node.keyEpoch, envelope: node.metadataEnvelope },
                         item.name,
                         key,
+                        missing,
                     );
                     // Somebody who has left wrote it all the same. Without its writer's own record
                     // beside it, only the writer of the kept one can have signed it.
@@ -267,6 +298,7 @@ export function createReplacedSession(host: {
                 },
                 part as SignedPart,
                 key,
+                missing,
             );
             if (integrity === 'verified' && writer && active(writer)) versions[asked.id] = 'signed';
         }
@@ -343,8 +375,11 @@ export function createReplacedSession(host: {
     }
 
     /* `stands` refuses once the session was locked, or another began, since the look did. */
-    async function judge(input: JudgeReplaced, stands: () => void): Promise<ReplacedLook[]> {
+    async function judge(handed: JudgeReplaced, stands: () => void): Promise<ReplacedLook[]> {
+        // What is missing and who wrote what are judged of one state of it, as it was handed over.
+        const input = structuredClone(handed);
         const { workspaceId, page, grants, group } = input;
+        const missing = missingIn(group);
         const keys = host.pageKeys(workspaceId);
         const here = new Set(keys.workspaceKeys.map(({ version }) => version));
         const earlier = await host.earlierKeys(
@@ -383,7 +418,7 @@ export function createReplacedSession(host: {
                     ask,
                     held,
                     item,
-                    ...(await answersTo(input, ask, held, item)),
+                    ...(await answersTo(input, ask, held, item, missing)),
                 };
                 stands();
                 judged.held.delete(id);

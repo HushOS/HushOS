@@ -114,6 +114,7 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     putDocument: ['w', 'tags', {} as never],
     shareChanges: ['s'],
     startRotation: ['w', 'n'],
+    signatureHalves: ['w', ['h']],
     writers: ['w', { nodeIds: ['n'], versionIds: [] }],
     rekeysDue: ['w'],
     workspaceGrants: ['w'],
@@ -143,6 +144,7 @@ const READS_BY_POST = new Set<keyof DriveApi>([
     'lookAt',
     'replaced',
     'rotationItems',
+    'signatureHalves',
     'writers',
 ]);
 

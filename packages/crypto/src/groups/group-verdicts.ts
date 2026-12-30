@@ -11,6 +11,7 @@ import {
 } from './group-trust';
 import { groupKeptIntegrity, isKeptInVersion2, type NamedPerson } from './kept-records';
 import { edHalf, isLonger, type ProofOf } from '../drive/row-verdict';
+import type { HeldHalves } from '../drive/held-halves';
 import type { SignedRecord } from '../drive/signed-records';
 import { keysOfPin, type PersonKeys } from '../trust/writer-keys';
 import { listSignerOf, type ListSigner } from '../drive/history';
@@ -52,6 +53,8 @@ export type VerdictInput = {
     own?: PersonKeys;
     /* The lattice halves at hand. None is at hand by itself: a version 2 record is unchecked without. */
     proofOf?: ProofOf;
+    /* Those that were good before in this session. */
+    held?: HeldHalves;
     /*
      * Something is signed by what this says. A record in version 1 is then signed again as it was before the keys of
      * people who are gone were kept, whatever is said of it on screen since.
@@ -66,7 +69,7 @@ export type VerdictInput = {
  */
 export function recordVerdicts(input: VerdictInput) {
     const { groupId, workspaceId, reading, writers, trusted, areas, verified, own } = input;
-    const { proofOf = () => null, signs = false } = input;
+    const { proofOf = () => null, held: halves, signs = false } = input;
     const me = input.me.toLowerCase();
     const byId = new Map(writers.map((writer) => [writer.userId.toLowerCase(), writer]));
     const trust = new Map<string, Promise<GroupWriterTrust | null>>();
@@ -163,6 +166,7 @@ export function recordVerdicts(input: VerdictInput) {
                     rekeyer?.toLowerCase() ?? null,
                     { origin, rekeyer: by },
                     proofOf,
+                    halves,
                 );
             }
             const origin = await rekeyedTrustOf(record.origin.signerId);
@@ -215,6 +219,7 @@ export function recordVerdicts(input: VerdictInput) {
                     { signed, signerId: id, signature: bytes, proof: proofOf(edHalf(bytes)) },
                     writerTrust,
                     personal,
+                    halves,
                 );
             }
             if (!id || id === me)
