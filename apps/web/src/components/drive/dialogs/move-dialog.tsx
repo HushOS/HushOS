@@ -1,4 +1,5 @@
 import type { BackupPlace } from '@hushos/crypto/backup-record';
+import type { BackupSaid } from '@hushos/drive/backup';
 import type { DriveNode } from '@hushos/drive/client';
 import { MAKING_ROOM } from '@hushos/drive/making-room';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -17,7 +18,15 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
-import { backsUp, backupRecord, seen, seersOf, soon } from '@/lib/drive/backup-here';
+import {
+    backsUp,
+    backupRecord,
+    seen,
+    seersOf,
+    somebodyNew,
+    soon,
+    type Seer,
+} from '@/lib/drive/backup-here';
 import {
     clientFor,
     clientHere,
@@ -164,6 +173,11 @@ function MovePicker({
     const [pending, setPending] = useState(false);
     const [progress, setProgress] = useState(0);
     const [error, setError] = useState('');
+    /* Somewhere else in the picker: what stopped a move to the folder before says nothing of this one. */
+    function go(to: At) {
+        setError('');
+        setAt(to);
+    }
     // My files and the family's folders, for a move by someone in a family: loaded with the
     // families layer, and only then.
     const families = useQuery({
@@ -230,8 +244,9 @@ function MovePicker({
         ? (reachable?.find((place) => place.workspaceId === destination.workspaceId)?.family ??
           null)
         : null;
+    const seersKey = (folderId?: string) => ['backup-moves', opening, folderId];
     const seers = useQuery({
-        queryKey: ['backup-moves', opening, destination?.id],
+        queryKey: seersKey(destination?.id),
         queryFn: () => soon(seersOf(queryClient, userId, destination!, family)),
         enabled: Boolean(backup.data) && destination !== undefined && !toShare && !disabled,
         staleTime: Infinity,
@@ -246,9 +261,11 @@ function MovePicker({
         setPending(true);
         setProgress(0);
         setError('');
-        // What was said by the press. Written down once the move is done, for as much of it as was.
-        const said = seers.data ? (backup.data ?? null) : null;
-        const open = seers.data ?? [];
+        // What was said by the press, and who can open the folder at it. Written down once the move is done, for
+        // as much of it as was.
+        let said: BackupSaid | null = null;
+        let open: Seer[] = [];
+        let asking = false;
         const record = backupRecord(userId);
         let copied = 0;
         const here = sessionNow();
@@ -278,6 +295,37 @@ function MovePicker({
                     nodes.map((node) => refuseChange(node.workspaceId)).find(Boolean) ??
                     null;
                 if (refused) throw new Error(refused);
+                if (backup.data && !toShare) {
+                    /*
+                     * Asked again right before it moves: somebody may have been let in since the names were
+                     * read. Whoever is let in between this answer and the move is not caught: the server holds
+                     * a move against nobody's names, and that short moment is accepted. A move to another place
+                     * goes on for as long as its files take, and isn't asked about again. Either way the yes
+                     * names only those of this answer, so the phone asks about anybody later.
+                     */
+                    asking = true;
+                    const now = await soon(seersOf(queryClient, userId, destination, family)).catch(
+                        () => null,
+                    );
+                    if (!here()) return onOpenChange(false);
+                    if (now && somebodyNew(seers.data ?? [], now)) {
+                        queryClient.setQueryData(seersKey(destination.id), now);
+                        // The folder it is about, wherever the person has gone in the picker meanwhile.
+                        setAt({ folderId: destination.id, workspaceId: destination.workspaceId });
+                        throw new Error(
+                            seers.data
+                                ? 'Who can see this folder has just changed. Check it and try again.'
+                                : 'Check who can see this folder and try again.',
+                        );
+                    }
+                    // Never on names that couldn't be confirmed. With none said, the phone asks, as ever.
+                    if (!now && seers.data?.length)
+                        throw new Error(
+                            `Couldn’t check who can open ${displayName(destination)}. Try again in a moment.`,
+                        );
+                    asking = false;
+                    if (now) [said, open] = [backup.data, now];
+                }
                 if (across) {
                     const { moveAcross } = await import('@/lib/drive/move-across');
                     await moveAcross(queryClient, nodes, destination, {
@@ -313,8 +361,12 @@ function MovePicker({
             cue('error');
             const message = ended ?? driveError(error);
             setError(message);
-            if (mode === 'copy' && room.closed() && here())
-                toast.add({ type: 'error', title: 'Couldn’t copy', description: message });
+            if ((mode === 'copy' || asking) && room.closed() && here())
+                toast.add({
+                    type: 'error',
+                    title: mode === 'copy' ? 'Couldn’t copy' : 'Couldn’t move',
+                    description: message,
+                });
             await invalidateFolders(queryClient, currentParent, destination.id);
         } finally {
             setPending(false);
@@ -368,7 +420,7 @@ function MovePicker({
                                 <button
                                     type="button"
                                     className="cursor-pointer font-semibold text-primary underline underline-offset-2 hover:text-primary-hover"
-                                    onClick={() => setAt(null)}
+                                    onClick={() => go(null)}
                                 >
                                     Places
                                 </button>
@@ -391,7 +443,7 @@ function MovePicker({
                                         type="button"
                                         className="cursor-pointer font-semibold text-primary underline underline-offset-2 hover:text-primary-hover"
                                         onClick={() =>
-                                            setAt({
+                                            go({
                                                 folderId: crumb.id,
                                                 workspaceId: crumb.workspaceId,
                                             })
@@ -412,7 +464,7 @@ function MovePicker({
                             key={place.workspaceId}
                             type="button"
                             onClick={() =>
-                                setAt({ folderId: place.rootId, workspaceId: place.workspaceId })
+                                go({ folderId: place.rootId, workspaceId: place.workspaceId })
                             }
                             className="flex h-14 w-full shrink-0 cursor-pointer items-center gap-3 border-b border-rule px-3 text-left last:border-0 hover:bg-hover"
                         >
@@ -461,7 +513,7 @@ function MovePicker({
                                             : undefined
                                     }
                                     onClick={() =>
-                                        setAt({
+                                        go({
                                             folderId: folder.id,
                                             workspaceId: folder.workspaceId,
                                         })
@@ -505,7 +557,7 @@ function MovePicker({
                 </div>
             )}
             {error && (
-                <p role="alert" className="text-[13px] text-destructive">
+                <p role="alert" className="text-[13px] text-destructive wrap-anywhere">
                     {error}
                 </p>
             )}

@@ -175,6 +175,16 @@ export function seen(seers: readonly Seer[], firstName: (name: string) => string
         : list.charAt(0).toUpperCase() + list.slice(1);
 }
 
+/*
+ * Whether `now` has somebody a dialog that named `said` didn't: by account, not by name. All links are one there,
+ * "anyone with the link". Those who are gone leave fewer than were said, which nobody has to be asked about.
+ */
+export function somebodyNew(said: readonly Seer[], now: readonly Seer[]) {
+    const as = ({ kind, who }: Seer) => (kind === 'link' ? kind : who);
+    const named = new Set(said.map(as));
+    return now.some((seer) => !named.has(as(seer)));
+}
+
 const both = (names: string[], many: string) =>
     names.length > 2 ? `${names.length} ${many}` : names.join(' and ');
 
