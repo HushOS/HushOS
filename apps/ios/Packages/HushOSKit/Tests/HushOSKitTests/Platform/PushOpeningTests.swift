@@ -56,6 +56,19 @@ import Testing
         #expect(PushOpening(userInfo: [:]) == .app)
     }
 
+    /* News of a stand-in opens its family's page and nobody's Let them in. Fails if the family is lost on the way to the tap. */
+    @Test func aStandInsNoticeOpensItsFamilysPage() throws {
+        let data = #"{"groupId":"\#(Self.family)","standInUserId":"\#(Self.sam)","readyAt":"2027-01-27T14:05:00.000Z"}"#
+        let event = try pushEventRead(json: #"{"notification":{"id":"\#(Self.id)","kind":"takeover-asked","createdAt":"2026-12-28T14:05:00.000Z","data":\#(data)}}"#, expectedId: Self.id)
+        let family = PushFamily(id: Self.family, name: "Walker", members: [PushFamilyMember(userId: Self.sam, name: "Sam", manages: false)],
+                                takeover: PushTakeover(userId: Self.sam, readyAt: event.readyAt ?? 0))
+        let from = TakeoverTime.moment(Date(timeIntervalSince1970: Double(event.readyAt ?? 0) / 1000), in: TimeZone(identifier: "UTC")!)
+        let notice = pushTakeoverNotice(event: event, me: Self.ada, family: family, from: from, named: true)
+        #expect(notice.body.contains("27 January, 14:05"))
+        #expect(Self.tapped(PushOpening(notice, event: event)) == .family(groupId: Self.family))
+        #expect(PushOpening(userInfo: ["push": "family", "group": "../etc"]) == .families)
+    }
+
     /* A link's notice opens the folder it names. Fails on a tap that opens another place, or one whose userInfo names no folder. */
     @Test func aLinksNoticeOpensItsFolder() throws {
         for kind in ["link-files", "link-quarter", "link-half", "link-full"] {

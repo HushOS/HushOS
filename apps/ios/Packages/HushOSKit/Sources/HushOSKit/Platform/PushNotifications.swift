@@ -584,6 +584,22 @@ public enum PushNotifications {
         return PushContactNames.name(of: granter, session: session)
     }
 
+    /*
+     * The core's words for an event. A stand-in's need their family as the server has it now (a push can come a day late): read
+     * over the session the event was read over, never with keys, since the phone may be locked. With App lock on nobody is
+     * named. Without an answer the words are the fallback, by the core.
+     */
+    static func words(for event: PushEvent, session: SharedKeychain.Session, over registrar: PushRegistrar) async -> PushNotice {
+        guard pushNeedsFamily(kind: event.kind) else { return pushNotice(event: event, checkedSender: sender(of: event, session: session)) }
+        var family: PushFamily?
+        if let id = event.groupId?.lowercased(), FamilyRecords.valid(id),
+           let reply = try? await registrar.request(session, "/api/groups/" + id, timeout: 10), reply.status == 200 {
+            family = try? pushFamilyRead(json: String(decoding: reply.data, as: UTF8.self), expectedId: id)
+        }
+        let from = family?.takeover.map { TakeoverTime.moment(Date(timeIntervalSince1970: Double($0.readyAt) / 1000)) }
+        return pushTakeoverNotice(event: event, me: session.userId.lowercased(), family: family, from: from, named: !AppLock.shared.isOn)
+    }
+
     /* A notice and what a tap on it opens. */
     public struct Shown: Sendable {
         public let notice: PushNotice
@@ -614,7 +630,7 @@ public enum PushNotifications {
             guard reply.status == 200 else { return .fallback }
             let event = try pushEventRead(json: String(decoding: reply.data, as: UTF8.self), expectedId: id)
             markSeen([id])
-            return Shown(pushNotice(event: event, checkedSender: sender(of: event, session: session)), event: event)
+            return Shown(await words(for: event, session: session, over: registrar), event: event)
         } catch {
             return .fallback
         }
@@ -646,10 +662,12 @@ public enum PushNotifications {
         let seen = seen()
         let unseen = events.filter { !seen.contains($0.id) }
         markSeen(events.map(\.id))
-        return unseen.suffix(10).map { event in
-            let notice = pushNotice(event: event, checkedSender: sender(of: event, session: session))
-            return Pending(id: event.id, notice: notice, opening: PushOpening(notice, event: event))
+        var found: [Pending] = []
+        for event in unseen.suffix(10) {
+            let notice = await words(for: event, session: session, over: registrar)
+            found.append(Pending(id: event.id, notice: notice, opening: PushOpening(notice, event: event)))
         }
+        return found
     }
 }
 

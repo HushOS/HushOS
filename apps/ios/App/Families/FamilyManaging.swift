@@ -774,6 +774,17 @@ extension DriveStore {
         }
     }
 
+    /* A tapped notice about a family's stand-in: its page, or, no longer in that family, the account's own (as openLetIn). */
+    func openFamilyPage(_ groupId: String) {
+        Task {
+            if familyList == nil { await refreshFamilies() }
+            switch FamilySync.waitingLanding(groupId, families: familyList ?? []) {
+            case .letIn(let id), .family(let id): familyToOpen = .people(id)
+            case .account: break
+            }
+        }
+    }
+
     /* The waiting list just read answers a notice's ask once: their Let them in, or (gone meanwhile) the page as it is. */
     private func openLetIn(from people: [PendingPerson], groupId: String) {
         guard let opening = letInOpening, opening.groupId == groupId else { return }

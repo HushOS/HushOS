@@ -133,6 +133,7 @@ final class PhonePush {
         for pending in await PushNotifications.catchUp() {
             let content = UNMutableNotificationContent()
             PushNotifications.write(pending.notice, opening: pending.opening, into: content)
+            await PushNotifications.makeRoom(for: pending.notice)
             try? await center.add(UNNotificationRequest(identifier: "push-" + pending.id, content: content, trigger: nil))
         }
     }
@@ -226,6 +227,7 @@ final class PhonePush {
     /* A tapped notice, from the notification centre's delegate, as its userInfo said. */
     func tapped(_ open: PushOpening) {
         opening = open
+        if case .family(let groupId) = open { Here.shared.news(of: groupId) }
         Here.personCame()
     }
 }

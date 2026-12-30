@@ -29,6 +29,7 @@ final class NotificationService: UNNotificationServiceExtension {
         let info = request.content.userInfo
         work = Task { [weak self] in
             let shown = await PushNotifications.notice(for: info)
+            await PushNotifications.makeRoom(for: shown.notice)
             self?.finish(with: shown)
         }
     }
