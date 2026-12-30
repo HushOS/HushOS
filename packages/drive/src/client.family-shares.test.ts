@@ -1,7 +1,7 @@
 import {
     OLDER_LIST,
     UNLINKED_LIST,
-    endsFamilyEntry,
+    endedEntries,
     shareRecordStatement,
     type FamilyEnd,
     type FamilySharesMark,
@@ -135,11 +135,7 @@ function harness(
                         ),
                     },
                     kept: options.repairs!.kept,
-                    ended: stored.entries
-                        .filter((at) =>
-                            (input.ended as FamilyEnd[]).some((end) => endsFamilyEntry(end, at)),
-                        )
-                        .map((at) => at.digest),
+                    ended: endedEntries(input.ended as FamilyEnd[], stored.entries),
                     mark: { seen: [[1, 1, 'repaired', []]] },
                 };
             case 'familySharesCheck': {
