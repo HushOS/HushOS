@@ -3,11 +3,11 @@ import { copyOf, decode } from '../primitives/keys';
 import { proofCopy, sameWriter, type BatchProof } from '../primitives/signature-batch';
 import type { Integrity } from '../primitives/signatures';
 import { SIZES } from '../primitives/sizes';
-import { SIGNED_CONTENT_SUITE } from './content-v4';
 import { halfIdOf, isHalfOver, isPlace } from './half-id';
 import type { HeldHalves } from './held-halves';
 import { readRecordSignature, rowWriter } from './record-signature';
 import {
+    saysMore,
     wholeIntegrity,
     type SignedRecord,
     type SignedVerdict,
@@ -95,12 +95,7 @@ export async function versionTwoIntegrity(
     try {
         const by = readRecordSignature(signature);
         if (by.is === 'v1') throw new CryptoError('Invalid signature.');
-        // A file in suite 4 says what its bytes are, and no row brings that yet.
-        if (
-            by.is === 'newer' ||
-            (signed.record === 'version' && signed.statement.contentSuite >= SIGNED_CONTENT_SUITE)
-        )
-            return 'newer-app';
+        if (by.is === 'newer' || saysMore(signed)) return 'newer-app';
         if (by.form === 'rekeyed') return 'unchecked';
         const writer = rowWriter(by, signerId);
         // Nobody serves a link's keys, so its word can't be told from anybody else's.

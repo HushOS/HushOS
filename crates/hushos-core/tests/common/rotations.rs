@@ -1035,6 +1035,7 @@ fn served_record(value: &Value) -> ServedRecord {
                 object_id: text(&s["objectId"]).unwrap(),
                 content_suite: s["contentSuite"].as_u64().unwrap() as u32,
             },
+            content_root: None,
         }
     };
     ServedRecord {

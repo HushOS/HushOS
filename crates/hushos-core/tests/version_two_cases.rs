@@ -120,6 +120,7 @@ fn record_of(row: &Value) -> ServedRecord {
                 object_id: id("objectId"),
                 content_suite: at["contentSuite"].as_u64().unwrap() as u32,
             },
+            content_root: maybe(&row["contentRoot"]),
         }
     };
     ServedRecord {
@@ -183,7 +184,7 @@ fn given(cases: &Value, row: &Value) -> (Vec<DrivePerson>, ServedRecord, Arc<Sig
     (person.into_iter().collect(), record, halves)
 }
 
-fn judged(cases: &Value, row: &Value) -> RecordVerdict {
+fn judged(cases: &Value, row: &Value) -> JudgedRecord {
     let (people, record, halves) = given(cases, row);
     drive_record_verdicts(reader(), people, vec![record], Some(halves)).remove(0)
 }
@@ -192,7 +193,12 @@ fn judged(cases: &Value, row: &Value) -> RecordVerdict {
 fn a_row_is_judged_as_the_shared_answer() {
     let cases = cases();
     for row in cases["rows"].as_array().unwrap() {
-        assert_eq!(word(&judged(&cases, row)), row["expected"].as_str().unwrap(), "{}", row["name"]);
+        let found = judged(&cases, row);
+        assert_eq!(word(&found.verdict), row["expected"].as_str().unwrap(), "{}", row["name"]);
+        // What a file in suite 4 is opened by comes with every verdict, a bad one too, and with no other file.
+        let is_in_suite_4 = row["record"]["statement"]["contentSuite"] == 4;
+        let opens = is_in_suite_4 && row["contentRoot"].is_string();
+        assert_eq!(found.root.is_some(), opens, "{}", row["name"]);
     }
 }
 
@@ -201,7 +207,7 @@ fn a_row_is_judged_as_the_shared_answer() {
 fn a_row_that_cant_be_told_is_not_signed_again_as_somebodys() {
     let cases = cases();
     for row in cases["rows"].as_array().unwrap() {
-        let prior = match word(&judged(&cases, row)) {
+        let prior = match word(&judged(&cases, row).verdict) {
             "verified" => Some(Integrity::Verified),
             "seen" => Some(Integrity::Seen),
             "saved-from-link" => Some(Integrity::SavedFromLink),
@@ -269,7 +275,10 @@ fn what_is_missing_is_what_the_verdict_goes_by() {
     own.add(ids, answer_of(&cases, &rows[0])).unwrap();
     assert!(own.missing(vec![record.clone()], false).is_empty());
     let maya = person_of(&cases, &cases["people"]["maya"]);
-    assert_eq!(word(&drive_record_verdicts(reader(), vec![maya], vec![record], Some(own))[0]), "verified");
+    assert_eq!(
+        word(&drive_record_verdicts(reader(), vec![maya], vec![record], Some(own))[0].verdict),
+        "verified"
+    );
 }
 
 /* Whose keys are asked for goes by the records alone too: nobody of one in version 1, else everybody it names. */

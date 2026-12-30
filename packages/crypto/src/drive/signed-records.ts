@@ -71,15 +71,24 @@ export type SignedRecord =
           bytes: StoredBytes;
       };
 
-/* A row's record as version 2 signs it. What a file's bytes are no row brings yet, and nothing here says it. */
+/* A row's record as version 2 signs it. `contentRoot`: what the row says a file in suite 4 is. No other suite has one. */
 export const recordOfRow = (
     record: SignedRecord['record'],
     statement: MetadataStatement | VersionStatement,
     envelope: Uint8Array,
-): SignedRecord =>
-    record === 'metadata'
-        ? { record, statement: statement as MetadataStatement, envelope }
-        : { record, statement: statement as VersionStatement, envelope, bytes: 'unread' };
+    contentRoot?: string | null,
+): SignedRecord => {
+    if (record === 'metadata')
+        return { record, statement: statement as MetadataStatement, envelope };
+    const version = statement as VersionStatement;
+    const root = version.contentSuite === SIGNED_CONTENT_SUITE ? contentRoot : null;
+    return { record, statement: version, envelope, bytes: root ? { root } : 'unread' };
+};
+/* Whether version 2 signs more of a file than its row brings here: one in suite 4 without its root, or in a later suite. */
+export const saysMore = (signed: SignedRecord) =>
+    signed.record === 'version' &&
+    signed.statement.contentSuite >= SIGNED_CONTENT_SUITE &&
+    signed.bytes === 'unread';
 
 /* The writer's record a key change kept, as the device that made the change names it. */
 export type KeptOrigin = {

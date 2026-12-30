@@ -7,7 +7,9 @@ use crate::account::identity_v3::IdentityLink;
 use crate::drive::row_verdict::{version_two_integrity, RowVerdict};
 use crate::drive::signature_halves::{is_longer, signatures_of, word_on, SignatureHalves};
 use crate::groups::group_trust::{GroupIntegrity, GroupVerdict};
-use crate::groups::group_verdicts::{copy_prior, RecordReader, RecordStatement, RecordVerdict, ServedRecord};
+use crate::groups::group_verdicts::{
+    copy_prior, JudgedRecord, RecordReader, RecordStatement, RecordVerdict, ServedRecord,
+};
 use crate::primitives::error::{input, CoreResult};
 use crate::primitives::signatures::{metadata_integrity, version_integrity, Integrity, TrustedKeys};
 use crate::trust::only_version2::only_version2_noted;
@@ -93,7 +95,7 @@ impl Known {
             RecordStatement::Metadata { statement } => {
                 metadata_integrity(trusted, statement.clone(), envelope, signature)
             }
-            RecordStatement::Version { statement } => {
+            RecordStatement::Version { statement, .. } => {
                 version_integrity(trusted, statement.clone(), envelope, signature)
             }
         })
@@ -105,7 +107,8 @@ impl Known {
 /// the app was given of [`crate::signature_half_ids`]: a record in version 2
 /// whose half isn't there is unchecked. Each is read by its own signature: a
 /// key change here signs it again as the owner's device found it, so `rekey`
-/// isn't looked at. In a family folder,
+/// isn't looked at. With each comes what a file in content suite 4 is opened by
+/// ([`crate::content_checked`]). In a family folder,
 /// [`crate::AreaLedger::record_verdicts`].
 ///
 /// ```
@@ -124,7 +127,7 @@ impl Known {
 /// let reader = RecordReader { user_id: me, keys, identities: vec![] };
 /// let found = drive_record_verdicts(reader.clone(), vec![], vec![record.clone()], None);
 /// let verified = GroupIntegrity { verdict: GroupVerdict::Verified, via: None };
-/// assert_eq!(found, [RecordVerdict::Signed { verdict: verified }]);
+/// assert_eq!(found, [JudgedRecord { verdict: RecordVerdict::Signed { verdict: verified }, root: None }]);
 /// // What signs it again judges it itself.
 /// assert_eq!(record_prior(reader.clone(), vec![], record.clone(), None)?, Integrity::Verified);
 /// assert_eq!(key_change_priors(reader, vec![], vec![record], None), [Integrity::Verified]);
@@ -136,9 +139,9 @@ pub fn drive_record_verdicts(
     people: Vec<DrivePerson>,
     records: Vec<ServedRecord>,
     halves: Option<Arc<SignatureHalves>>,
-) -> Vec<RecordVerdict> {
+) -> Vec<JudgedRecord> {
     let known = Known::new(reader, people, halves);
-    records.iter().map(|record| known.record(record)).collect()
+    records.iter().map(|record| JudgedRecord::of(record, known.record(record))).collect()
 }
 
 /// Whom each of `records` names in version 2, in their order, whose keys the

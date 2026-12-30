@@ -346,7 +346,7 @@ const name = (fill: number): SignedRecord => ({
     statement: { workspaceId, nodeId, kind: 'file', metadataVersion: fill },
     envelope: new Uint8Array(80).fill(fill),
 });
-const file = (contentSuite: number): SignedRecord => ({
+const file = (contentSuite: number, fileRoot?: string): SignedRecord => ({
     record: 'version',
     statement: {
         workspaceId,
@@ -356,7 +356,7 @@ const file = (contentSuite: number): SignedRecord => ({
         contentSuite,
     },
     envelope: new Uint8Array(100).fill(1),
-    bytes: 'unread',
+    bytes: fileRoot ? { root: fileRoot } : 'unread',
 });
 
 type Served = { count: number; signature: string; index: number; path: string };
@@ -429,15 +429,22 @@ const lockedAgain: SignedAs = {
 };
 const link: Writer = { kind: 'link', linkId: LINK, generation: 1 };
 
-/* `half` null: the server left it out. `by`: whom the reader knows, one of `people`; null for nobody. */
+/*
+ * `half` null: the server left it out. `by`: whom the reader knows, one of `people`; null for nobody. `contentRoot`:
+ * what the row says a file's root is.
+ */
 type RowCase = Omit<Row, 'half'> & {
     name: string;
     half?: Served | null;
     by: keyof typeof people | null;
     seen?: true;
+    contentRoot?: string;
     expected: string;
 };
 const known = { by: 'maya' as const };
+/* A file in suite 4, whose signature covers what its bytes are. */
+const [fileRoot, otherRoot] = [11, 12].map((fill) => encode(new Uint8Array(32).fill(fill)));
+const whole4 = await signed(file(4, fileRoot));
 const rows: RowCase[] = [
     { name: 'good by both halves', ...one, ...known, expected: 'verified' },
     { name: 'good of a file', ...(await signed(file(3))), ...known, expected: 'verified' },
@@ -564,11 +571,46 @@ const rows: RowCase[] = [
         expected: 'newer-app',
     },
     {
-        name: 'of a file whose bytes it covers',
-        ...one,
-        signed: file(4),
+        name: 'a file in suite 4',
+        ...whole4,
+        contentRoot: fileRoot,
+        ...known,
+        expected: 'verified',
+    },
+    {
+        name: 'a file in suite 4 with another root on its row',
+        ...whole4,
+        contentRoot: otherRoot,
+        ...known,
+        expected: 'bad-signature',
+    },
+    {
+        name: 'a file in suite 4 with something on its row that is no root',
+        ...whole4,
+        contentRoot: 'AAAA',
+        ...known,
+        expected: 'bad-signature',
+    },
+    {
+        name: 'a file in suite 4 whose row brings no root',
+        ...whole4,
         ...known,
         expected: 'newer-app',
+    },
+    {
+        name: 'a file in a later suite, whatever its row brings',
+        ...one,
+        signed: file(5),
+        contentRoot: fileRoot,
+        ...known,
+        expected: 'newer-app',
+    },
+    {
+        name: 'a file from before suite 4, whatever its row brings',
+        ...(await signed(file(3))),
+        contentRoot: fileRoot,
+        ...known,
+        expected: 'verified',
     },
     {
         name: 'cut short',

@@ -107,6 +107,7 @@ import {
 } from '../src/drive/history';
 import {
     mixedIntegrity,
+    recordOfRow,
     type SignedRecord,
     type StoredBytes,
     type TrustedWriter,
@@ -2686,9 +2687,11 @@ async function signedRow(value: Doc): Promise<Verdict | undefined> {
     );
     const [envelope, signature] = [bytes(signed, 'envelope'), bytes(value, 'signature')];
     const signer = optionalText(value, 'signer');
+    const contentRoot = kind === 'version' ? optionalText(value, 'contentRoot') : null;
     // Version 1 is `record_integrity`'s.
     if (!statement || !envelope || !signature || !isLonger(signature) || signer === undefined)
         return undefined;
+    if (contentRoot === undefined) return undefined;
     let halves: ServedHalves | null = null;
     if (answer) {
         const said = all({
@@ -2716,7 +2719,7 @@ async function signedRow(value: Doc): Promise<Verdict | undefined> {
     }
     if (signer?.toLowerCase() === 'no account') return undefined;
     const row = {
-        signed: { record: kind, statement, envelope, bytes: 'unread' } as SignedRecord,
+        signed: recordOfRow(kind, statement, envelope, contentRoot),
         signerId: signer && signer.toLowerCase(),
         signature,
         proof: proofsIn(halves)(edHalf(signature)),

@@ -65,8 +65,8 @@ use crate::groups::family_shares::{EndedShare, FamilyCarry};
 use crate::groups::group_trust::{AcceptedRosters, GroupPin};
 use crate::groups::group_trust::{GroupReading, GroupVerdict, SuccessionCache};
 use crate::groups::group_verdicts::{
-    copy_prior, Closers, GroupWriter, Judge, PastSigners, RecordReader, RecordStatement, RecordVerdict,
-    ServedRecord,
+    copy_prior, Closers, GroupWriter, Judge, JudgedRecord, PastSigners, RecordReader, RecordStatement,
+    RecordVerdict, ServedRecord,
 };
 use crate::groups::groups::{area_key_commitment, area_root_check, area_write_version};
 use crate::groups::replaced_look::{Asking, Ground, PutBack, Waiting};
@@ -1570,7 +1570,7 @@ impl State {
 fn record_node(statement: &RecordStatement) -> (&str, &str) {
     match statement {
         RecordStatement::Metadata { statement } => (&statement.workspace_id, &statement.node_id),
-        RecordStatement::Version { statement } => (&statement.workspace_id, &statement.node_id),
+        RecordStatement::Version { statement, .. } => (&statement.workspace_id, &statement.node_id),
     }
 }
 
@@ -2267,13 +2267,14 @@ impl AreaLedger {
         halves: Option<Arc<SignatureHalves>>,
     ) -> CoreResult<RecordVerdict> {
         let mut found = self.record_verdicts(group_id, reader, writers, vec![record], cache, halves)?;
-        Ok(found.remove(0))
+        Ok(found.remove(0).verdict)
     }
 
     /// [`AreaLedger::record_verdict`] of every record of a page, in their
     /// order, each writer's trust looked up once. All of them are of the
     /// family's folder the first one names; `writers` has everybody any of
-    /// them names.
+    /// them names. With each comes what a file in content suite 4 is opened
+    /// by ([`crate::content_checked`]).
     pub fn record_verdicts(
         &self,
         group_id: String,
@@ -2282,7 +2283,7 @@ impl AreaLedger {
         records: Vec<ServedRecord>,
         cache: Option<Arc<SuccessionCache>>,
         halves: Option<Arc<SignatureHalves>>,
-    ) -> CoreResult<Vec<RecordVerdict>> {
+    ) -> CoreResult<Vec<JudgedRecord>> {
         let (judge, node_keys) = {
             let state = self.lock();
             state.check_reader(&reader)?;
@@ -2301,7 +2302,8 @@ impl AreaLedger {
             (state.judge(&group_id, folder, reader, writers, halves, cache), node_keys)
         };
         // Outside the lock: a page of signatures takes its time.
-        Ok(records.iter().zip(node_keys).map(|(record, key)| judge.record(record, key)).collect())
+        let judged = |(record, key)| JudgedRecord::of(record, judge.record(record, key));
+        Ok(records.iter().zip(node_keys).map(judged).collect())
     }
 
     /// Who may close a past key in this family folder, before a walk that
@@ -2373,7 +2375,7 @@ impl AreaLedger {
         let of = &version.version;
         let verdict = |judge: &Judge, key: Option<&Zeroizing<Vec<u8>>>, epoch: Option<u64>| {
             let record = ServedRecord {
-                statement: RecordStatement::Version { statement: version.statement() },
+                statement: version.record_statement(),
                 key_epoch: Some(epoch.unwrap_or(key_epoch)),
                 envelope: of.envelope.clone(),
                 signer: of.signer.clone(),
@@ -5005,7 +5007,7 @@ pub(crate) mod tests {
         for (index, version) in rotated.versions.iter().enumerate() {
             let n = u32::from_str_radix(&version.version_id[24..], 16).unwrap();
             out.push(served(
-                RecordStatement::Version { statement: version_statement(n) },
+                RecordStatement::Version { statement: version_statement(n), content_root: None },
                 &version.record,
                 &origins[index + 1],
             ));
@@ -5038,7 +5040,8 @@ pub(crate) mod tests {
         records: Vec<ServedRecord>,
         reader: usize,
     ) -> Vec<RecordVerdict> {
-        ledger.record_verdicts(GROUP.into(), f.reader(reader), f.writers(), records, None, None).unwrap()
+        let found = ledger.record_verdicts(GROUP.into(), f.reader(reader), f.writers(), records, None, None);
+        found.unwrap().into_iter().map(|judged| judged.verdict).collect()
     }
     fn side(verdict: GroupVerdict, via: bool) -> GroupIntegrity {
         GroupIntegrity { verdict, via: via.then(|| GROUP.to_string()) }
@@ -5068,7 +5071,7 @@ pub(crate) mod tests {
     fn plain(f: &Family, n: u32, signer: Option<usize>, signed_by: Option<usize>) -> ServedRecord {
         let version = version_by(f, n, &key(1), signed_by);
         ServedRecord {
-            statement: RecordStatement::Version { statement: version_statement(n) },
+            statement: RecordStatement::Version { statement: version_statement(n), content_root: None },
             key_epoch: Some(1),
             envelope: version.envelope,
             signer: signer.map(|who| f.id(who)),
@@ -5149,7 +5152,7 @@ pub(crate) mod tests {
         ledger.rotate_commit(AREA.into(), vec![node(FILE)]);
         // A row not yet walked is read with the node's key at its own epoch (the previous one now).
         let before = ServedRecord {
-            statement: RecordStatement::Version { statement: version_statement(2) },
+            statement: RecordStatement::Version { statement: version_statement(2), content_root: None },
             key_epoch: Some(2),
             envelope: carried.envelope.clone(),
             signer: carried.signer.clone(),

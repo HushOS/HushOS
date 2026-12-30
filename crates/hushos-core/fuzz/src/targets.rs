@@ -1922,6 +1922,29 @@ pub fn signed_v2(value: &Value) -> Option<Value> {
     }
 }
 
+/* `root` as the judging of the version it is on gives it: whatever the verdict, here that nobody signed it. */
+fn judged_root(content: &Content, root: String) -> Arc<JudgedRoot> {
+    let statement = VersionStatement {
+        workspace_id: content.workspace_id.clone(),
+        node_id: "22222222-2222-4222-8222-222222222222".into(),
+        version_id: "33333333-3333-4333-8333-333333333333".into(),
+        object_id: content.object_id.clone(),
+        content_suite: content.suite,
+    };
+    let record = ServedRecord {
+        statement: RecordStatement::Version { statement, content_root: Some(root) },
+        key_epoch: None,
+        envelope: vec![1],
+        signer: None,
+        signature: None,
+        rekey: None,
+    };
+    let keys = TrustedKeys { current: vec![1; 32], retired: vec![], seen: false, only_version2: vec![] };
+    let reader = RecordReader { user_id: "no account".into(), keys, identities: vec![] };
+    let judged = drive_record_verdicts(reader, vec![], vec![record], None).remove(0);
+    judged.root.expect("its row has one")
+}
+
 fn stored_bytes(value: &Value) -> Option<StoredBytes> {
     match value.get("bytes")? {
         Value::String(said) if said == "unread" => Some(StoredBytes::Unread),
@@ -1939,7 +1962,10 @@ fn signed_row(value: &Value) -> Option<Value> {
     let record = ServedRecord {
         statement: match text(signed, "record")?.as_str() {
             "metadata" => RecordStatement::Metadata { statement: shape::metadata_statement(statement)? },
-            "version" => RecordStatement::Version { statement: shape::version_statement(statement)? },
+            "version" => RecordStatement::Version {
+                statement: shape::version_statement(statement)?,
+                content_root: shape::optional_text(value, "contentRoot")?,
+            },
             _ => return None,
         },
         key_epoch: None,
@@ -1973,7 +1999,7 @@ fn signed_row(value: &Value) -> Option<Value> {
         return None;
     }
     let found = drive_record_verdicts(reader, people, vec![record], Some(halves));
-    let RecordVerdict::Signed { verdict } = &found[0] else { panic!("read by a key change") };
+    let RecordVerdict::Signed { verdict } = &found[0].verdict else { panic!("read by a key change") };
     let said = match verdict.verdict {
         GroupVerdict::Verified => "verified",
         GroupVerdict::Seen => "seen",
@@ -2423,7 +2449,7 @@ pub fn stored_v4(data: &[u8]) -> Value {
         object_bytes: whole.len() as u64,
     };
     let list = chunk_hash(whole.clone());
-    let root = content_root(object, list.clone()).expect("the object is one");
+    let root = judged_root(&content, content_root(object, list.clone()).expect("the object is one"));
     for change in changes.as_chunks::<3>().0.iter().take(16) {
         let at = u16::from_le_bytes([change[1], change[2]]) as usize % sealed.len().max(1);
         match change[0] % 3 {

@@ -420,6 +420,8 @@ fn answers_to(
                 object_id: version.object_id.clone(),
                 content_suite: version.content_suite,
             },
+            // What becomes of a file in suite 4 is told nowhere yet (`judged_suite` in look.rs).
+            content_root: None,
         };
         let by = signed_by(&part.signer, &part.signature, &part.rekey)?;
         let envelope = decode("envelope", &part.envelope, None)?;

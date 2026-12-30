@@ -857,6 +857,7 @@ mod tests {
                 signer_key_version: 1,
                 signature: ring.closes[0].signature.clone(),
             }),
+            content_root: None,
         };
         let drive =
             DriveOwner { user_id: ME.into(), keys: Some(keys.clone()), whole: true, identities: vec![] };
@@ -1187,8 +1188,8 @@ mod tests {
 
     /* Its record is sealed again and opens; who has it now can't say so in a version 1 signature. */
     #[test]
-    fn a_version_in_suite_4_is_not_restored_with_a_version_1_signature() {
-        let (walker, _) = me();
+    fn a_version_in_suite_4_opens_but_is_not_restored_with_a_version_1_signature() {
+        let (walker, keys) = me();
         let key = random(32);
         let content = crate::ContentKey {
             key: random(32).into(),
@@ -1203,6 +1204,7 @@ mod tests {
             version: RotatingVersion { content_suite, envelope, ..version(1, &key, &walker.signing_seed) },
             plaintext_size: None,
             past_key: None,
+            content_root: None,
         };
         let restore = |version: VersionToRead| {
             version_restore(
@@ -1215,7 +1217,21 @@ mod tests {
         };
         let ordinary = version(1, &key, &walker.signing_seed).envelope;
         assert!(restore(served(3, ordinary)).is_ok());
-        assert!(matches!(restore(served(4, envelope)), Err(CoreError::UpgradeFirst(_))));
+        assert!(matches!(restore(served(4, envelope.clone())), Err(CoreError::UpgradeFirst(_))));
+
+        // Version 1 says nothing of what the bytes are. It opens all the same, by what its row says they are.
+        let content_root = Some(base64url_encode(random(32)));
+        let drive =
+            DriveOwner { user_id: ME.into(), keys: Some(keys.clone()), whole: true, identities: vec![] };
+        let bare = served(4, envelope);
+        let whole = VersionToRead { content_root: content_root.clone(), ..bare.clone() };
+        let read = |version| version_read(version, key.clone().into(), Some(keys.clone()), drive.clone());
+        let found = read(whole);
+        let unchecked = GroupIntegrity { verdict: GroupVerdict::Unchecked, via: None };
+        assert_eq!(found.verdict, RecordVerdict::Signed { verdict: unchecked });
+        assert_eq!((found.content.is_some(), found.restore_as), (true, None));
+        assert_eq!(found.root.map(|root| root.root.clone()), content_root);
+        assert_eq!(read(bare).root, None);
     }
 
     /* A file saved by a later release: this one can't say what opens it, and must not write down that nothing does. */
@@ -1232,13 +1248,15 @@ mod tests {
                 rotate_past_keys(change(&present, 1, &fresh, history), owner(&keys), walker.clone());
             assert!(matches!(refused, Err(CoreError::UnknownSuite(_))));
 
-            let drive = DriveOwner { user_id: ME.into(), keys: Some(keys.clone()), whole: true };
+            let drive =
+                DriveOwner { user_id: ME.into(), keys: Some(keys.clone()), whole: true, identities: vec![] };
             let served = VersionToRead {
                 workspace_id: DRIVE.into(),
                 node_id: FILE.into(),
                 version: later.clone(),
                 plaintext_size: None,
                 past_key: None,
+                content_root: None,
             };
             let read = version_read(served.clone(), present.clone().into(), Some(keys.clone()), drive);
             assert!(read.unknown_suite && read.content.is_none());

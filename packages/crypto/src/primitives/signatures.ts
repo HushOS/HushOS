@@ -716,6 +716,8 @@ export type RekeyedRecord =
     | {
           record: 'version';
           statement: VersionStatement;
+          /* Of a file in suite 4, as its row brings it; version 1 has no word for it. */
+          contentRoot?: string | null;
           keyEpoch: number;
           envelope: Uint8Array;
           origin: ServedOrigin;

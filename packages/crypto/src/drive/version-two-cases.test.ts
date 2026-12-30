@@ -12,7 +12,7 @@ import {
     type SignerPin,
 } from '../trust/writer-keys';
 import { edHalf, isLonger, proofsIn, versionTwoIntegrity } from './row-verdict';
-import type { SignedRecord } from './signed-records';
+import { recordOfRow, type SignedRecord } from './signed-records';
 
 /*
  * Who wrote a row signed in version 2, as both languages are held to it (scripts/version-two-cases.ts writes the cases,
@@ -69,12 +69,8 @@ test.each(named(cases.rows))('a row is judged: %s', async (_, row) => {
         ],
         records: [{ id: row.id!, batch: 0, index: row.half.index, path: row.half.path }],
     };
-    const signed = {
-        record: row.record.record,
-        statement,
-        envelope,
-        ...(row.record.record === 'version' ? { bytes: 'unread' } : {}),
-    } as SignedRecord;
+    const kind = row.record.record as SignedRecord['record'];
+    const signed = recordOfRow(kind, statement, envelope, row.contentRoot);
     const proof = proofsIn(halves)(edHalf(signature));
     const known = person && { writer: keys && pairsIn(person.userId, keys, seen) };
     expect(

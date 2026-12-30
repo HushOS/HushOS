@@ -113,6 +113,7 @@ fn first_version(
             signature: ring.closes.iter().find(|close| close.key_id == key_id).unwrap().signature.clone(),
             key_id,
         }),
+        content_root: None,
     }
 }
 

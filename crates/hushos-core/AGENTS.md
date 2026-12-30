@@ -495,7 +495,8 @@ Design: docs/identity-pq-design.md.
 ### Reading content suite 4 (`content_reading.rs`, `hash_reader.rs`, `stored_pieces.rs`)
 
 - A chunk opens only by the checked list in `Content::hashes`. A new reader takes it from `list_of`, which refuses a file without one: there is no other way to the bytes, `unlisted_chunk_open` being for `FileProof` alone, which only tells two records apart.
-- `content_checked` and `HashReader::finish` take the root **the version's signature was checked with**, never the one in the server's view of the file.
+- `content_checked` and `HashReader::finish` take a `JudgedRoot`: the root out of the statement the version's record was judged by. Only that judging makes one, and a kept file's card, which holds it for its own version. Never export another way to one.
+- A `JudgedRoot` comes with every verdict, a bad one too: it doesn't say that the root is good, and opening is never refused for want of a good verdict. A row in suite 4 without its root reads `NewerApp` in version 2, and gives none.
 - No list from the server: `HashReader` reads the whole file and opens nothing. The file is then read again, and each chunk held to the list that was made.
 - The thumbnail opens by the hash in the version record, without the list.
 - `CoreError::Changed` is bytes other than the writer's, `CoreError::UnknownSuite` a file nothing is known of. Neither is "no whole copy here". Where an error becomes words on the way (the tools, archives, PDFs), `RunControl::file_trouble` still has the kind; past versions say `unknown_suite`, and a kept card is `Newer`.

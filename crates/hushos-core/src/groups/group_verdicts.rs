@@ -19,6 +19,7 @@
 
 use crate::account::identity::ServedKeys;
 use crate::account::identity_v3::IdentityLink;
+use crate::drive::content_reading::JudgedRoot;
 use crate::drive::history::ListSigner;
 use crate::drive::signature_halves::{is_longer, word_on, RecordWord, SignatureHalves};
 use crate::groups::group_trust::{
@@ -119,8 +120,16 @@ impl RecordReader {
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RecordStatement {
-    Metadata { statement: MetadataStatement },
-    Version { statement: VersionStatement },
+    Metadata {
+        statement: MetadataStatement,
+    },
+    /// `content_root` as the version's row brings it, for a file in content suite 4: a signature in version 2 covers
+    /// it, and without it such a record reads [`GroupVerdict::NewerApp`]. It counts for no other suite.
+    Version {
+        statement: VersionStatement,
+        #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+        content_root: Option<String>,
+    },
 }
 
 /// One record as a listing serves it: its envelope, who signed it and how,
@@ -146,6 +155,23 @@ pub struct ServedRecord {
 pub enum RecordVerdict {
     Signed { verdict: GroupIntegrity },
     Rekeyed { verdict: GroupRekeyedVerdict },
+}
+
+/// A record's verdict, and what its file is opened by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct JudgedRecord {
+    pub verdict: RecordVerdict,
+    /// Of a version of a file in content suite 4, whatever the verdict: opening one is never refused for want of a good
+    /// one. None for every other record, and where its row brought no root.
+    pub root: Option<Arc<JudgedRoot>>,
+}
+
+impl JudgedRecord {
+    /* `verdict` is what `record`, this very one, was judged as. */
+    pub(crate) fn of(record: &ServedRecord, verdict: RecordVerdict) -> JudgedRecord {
+        JudgedRecord { verdict, root: JudgedRoot::of(&record.statement) }
+    }
 }
 
 /* What a verdict is judged against: the family's reading and areas, the reader, the writers. */
@@ -407,7 +433,7 @@ impl Judge {
                         envelope.to_vec(),
                         signature,
                     ),
-                    RecordStatement::Version { statement } => group_version_integrity(
+                    RecordStatement::Version { statement, .. } => group_version_integrity(
                         trust,
                         personal,
                         statement.clone(),
@@ -421,7 +447,7 @@ impl Judge {
                     RecordStatement::Metadata { statement } => {
                         metadata_integrity(personal, statement.clone(), envelope.to_vec(), signature)
                     }
-                    RecordStatement::Version { statement } => {
+                    RecordStatement::Version { statement, .. } => {
                         version_integrity(personal, statement.clone(), envelope.to_vec(), signature)
                     }
                 };
@@ -498,7 +524,7 @@ impl Judge {
                     rekey_signature: Some(rekey.signature.clone()),
                 },
             ),
-            RecordStatement::Version { statement } => group_version_rekeyed_integrity(
+            RecordStatement::Version { statement, .. } => group_version_rekeyed_integrity(
                 node_key,
                 trust,
                 RekeyedVersion {

@@ -9,7 +9,7 @@
 //! `fixtures/past-cases.json` hold the twins to one answer. Change neither
 //! alone.
 
-use crate::drive::content_reading::content_suite_known;
+use crate::drive::content_reading::{content_suite_known, JudgedRoot};
 use crate::drive::drive::{version_envelope_len, version_open, version_reseal, ContentKey, VersionContext};
 use crate::drive::history::{
     key_id_of, list_by, HistoryEntry, ListHeld, ListSigner, KEY_ID_BYTES, LISTED_BYTES,
@@ -538,6 +538,9 @@ pub struct VersionToRead {
     pub plaintext_size: Option<u64>,
     /// The past key an earlier version is under.
     pub past_key: Option<PastKey>,
+    /// As in [`RecordStatement::Version`].
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub content_root: Option<String>,
 }
 
 /// A version opened and checked.
@@ -548,6 +551,9 @@ pub struct VersionRead {
     pub content: Option<ContentKey>,
     /// What its own signature says.
     pub verdict: RecordVerdict,
+    /// As in [`crate::JudgedRecord`].
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub root: Option<Arc<JudgedRoot>>,
     /// Of one under a past key.
     pub listed: Option<Listed>,
     /// Whether the verdict counts. One under a past key that isn't on its list
@@ -576,6 +582,11 @@ impl VersionToRead {
             object_id: self.version.object_id.clone(),
             content_suite: self.version.content_suite,
         }
+    }
+
+    /* What its record is judged by, and its root taken from. */
+    pub(crate) fn record_statement(&self) -> RecordStatement {
+        RecordStatement::Version { statement: self.statement(), content_root: self.content_root.clone() }
     }
 
     /* Under the file's present key, or the past one it is served with. */
@@ -646,6 +657,7 @@ impl VersionToRead {
         VersionRead {
             content: opened.and_then(Result::ok),
             verdict,
+            root: JudgedRoot::of(&self.record_statement()),
             listed,
             confirmed: listed.is_none_or(|listed| listed == Listed::Listed),
             restore_as,
@@ -697,6 +709,7 @@ pub struct DriveOwner {
 /// };
 /// let file = VersionToRead {
 ///     workspace_id: workspace_id.into(), node_id: node_id.into(), version, plaintext_size: None, past_key: None,
+///     content_root: None,
 /// };
 /// let keys = TrustedKeys { current: signing_public_key(seed)?, retired: vec![], seen: false, only_version2: vec![] };
 /// let owner = DriveOwner { user_id: me.into(), keys: Some(keys.clone()), whole: true, identities: vec![] };
@@ -730,7 +743,7 @@ pub fn version_read(
     let signed = |verdict| RecordVerdict::Signed { verdict: GroupIntegrity { verdict, via: None } };
     // Neither the pair of keys nor the half that one in version 2 needs is given here, so nothing goes back as its writer's.
     if let Some(signature) = of.signature.as_deref().filter(|signature| is_longer(signature)) {
-        let statement = RecordStatement::Version { statement: version.statement() };
+        let statement = version.record_statement();
         let known = signer.map(|_| None);
         let found =
             version_two_integrity(&statement, &of.envelope, of.signer.as_deref(), signature, None, known);

@@ -30,22 +30,39 @@ impl From<SignedVerdict> for RowVerdict {
     }
 }
 
-/* A row's record as version 2 signs it. Of a file in suite 4 it would have to name the root, which no row brings yet. */
-pub(crate) fn signed_record(statement: &RecordStatement, envelope: &[u8]) -> SignedRecord {
-    let envelope = envelope.to_vec();
-    match statement {
-        RecordStatement::Metadata { statement } => {
-            SignedRecord::Metadata { statement: statement.clone(), envelope }
-        }
-        RecordStatement::Version { statement } => {
-            SignedRecord::Version { statement: statement.clone(), envelope, bytes: StoredBytes::Unread }
+impl RecordStatement {
+    /* The root its row brings, for a file in suite 4 alone. */
+    pub(crate) fn root(&self) -> Option<&str> {
+        match self {
+            RecordStatement::Version { statement, content_root }
+                if statement.content_suite == SIGNED_CONTENT_SUITE =>
+            {
+                content_root.as_deref()
+            }
+            _ => None,
         }
     }
 }
 
-/* Whether what its bytes are would have to be known first. */
-pub(crate) fn names_its_bytes(statement: &RecordStatement) -> bool {
-    matches!(statement, RecordStatement::Version { statement } if statement.content_suite >= SIGNED_CONTENT_SUITE)
+/*
+ * A row's record as version 2 signs it. None for one that says more than the row brings here: a file in suite 4 without
+ * its root, or in a later suite.
+ */
+pub(crate) fn signed_record(of: &RecordStatement, envelope: &[u8]) -> Option<SignedRecord> {
+    let envelope = envelope.to_vec();
+    Some(match of {
+        RecordStatement::Metadata { statement } => {
+            SignedRecord::Metadata { statement: statement.clone(), envelope }
+        }
+        RecordStatement::Version { statement, .. } => {
+            let bytes = match of.root() {
+                Some(root) => StoredBytes::Root { root: root.to_string() },
+                None if statement.content_suite < SIGNED_CONTENT_SUITE => StoredBytes::Unread,
+                None => return None,
+            };
+            SignedRecord::Version { statement: statement.clone(), envelope, bytes }
+        }
+    })
 }
 
 /* Whoever a row's version 2 signature names: the account in the row's own column, or the link it has itself. */
@@ -92,9 +109,9 @@ pub(crate) fn version_two_integrity(
             return of(if known.is_some() { Integrity::BadSignature } else { Integrity::UnknownSigner })
         }
     };
-    if names_its_bytes(statement) {
+    let Some(record) = signed_record(statement, envelope) else {
         return RowVerdict::NewerApp;
-    }
+    };
     let form = match by.form {
         SignatureForm::Written => RecordForm::Written,
         SignatureForm::Saved => RecordForm::Saved,
@@ -112,6 +129,5 @@ pub(crate) fn version_two_integrity(
     let Some(trusted) = trusted.filter(has_pair) else {
         return of(Integrity::Unchecked);
     };
-    let record = signed_record(statement, envelope);
     whole_integrity(record, form, writer.clone(), Some(by.signature), proof, Some(trusted.clone())).into()
 }

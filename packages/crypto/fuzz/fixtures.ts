@@ -75,7 +75,16 @@ export function versionTwoRows(): { name: string; expected: string; row: object 
                 links: by.links.map((link: string) => links[link]),
             };
             const { record: signed, signer, signature, half: answer, seen = false } = k;
-            const row = { signed, signer, signature, answer, person: person ?? null, seen };
+            const { contentRoot } = k;
+            const row = {
+                signed,
+                contentRoot,
+                signer,
+                signature,
+                answer,
+                person: person ?? null,
+                seen,
+            };
             return { name: k.name, expected: k.expected, row };
         });
 }

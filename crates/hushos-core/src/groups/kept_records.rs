@@ -6,7 +6,7 @@
 use crate::drive::record_signature::{
     record_signature_read, RecordSignature, ServedSignature, SignatureForm, WriterKind,
 };
-use crate::drive::row_verdict::{named_version, names_its_bytes, row_writer, signed_record, RowVerdict};
+use crate::drive::row_verdict::{named_version, row_writer, signed_record, RowVerdict};
 use crate::drive::signature_halves::{is_longer, SignatureHalves};
 use crate::drive::signed_records::{
     kept_integrity, mixed_integrity, Asked, KeptForm, KeptOrigin, KeptProofs, KeptTrust, MixedRow,
@@ -124,15 +124,14 @@ fn joined(
     people: &Named,
     proof: &dyn Fn(&[u8]) -> Option<BatchProof>,
 ) -> OriginVerdicts {
-    if names_its_bytes(row.statement) {
+    let Some(record) = signed_record(row.statement, row.envelope) else {
         return nothing(SignedVerdict::NewerApp);
-    }
+    };
     let ServedRekey { origin, signature: rekey_signature } = row.rekey;
     // Moved, not copied: whoever takes it wipes it.
     let given = |key: Option<Zeroizing<Vec<u8>>>| key.map(|mut key| std::mem::take(&mut *key));
     let Some(signature) = origin.signature.clone() else { return nothing(UNCHECKED) };
     let signer_id = origin.signer_id.as_deref();
-    let record = signed_record(row.statement, row.envelope);
     if !is_longer(rekey_signature) {
         // Nobody's keys are asked about for a change of keys: it is no record a writer made, whoever signed it.
         let own = record_signature_read(signature.clone());
