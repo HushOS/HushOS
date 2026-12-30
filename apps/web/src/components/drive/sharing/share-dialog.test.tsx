@@ -5,6 +5,7 @@ import { act, fireEvent, render, renderHook, screen, within } from '@testing-lib
 import type { ReactNode } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
+import { appQueryClient } from '@/lib/platform/query-client';
 import type { Pin } from '@/lib/trust/contacts';
 
 /*
@@ -69,6 +70,9 @@ const familyKnown = () => {
 };
 /* What the server says of the photo's versions: whether each is this person's to delete. */
 const versionsNow = vi.fn(async () => [{ mayDelete: true }]);
+/* The photo's changes, as the Replace question reads them when it opens. */
+const COUNTED = { currentVersionId: 'v-original', versionChanges: 4, alone: false };
+const historyNow = vi.fn(async (): Promise<unknown> => COUNTED);
 const familyAccess = vi.fn((): { writable: boolean; waiting: boolean } | null => ({
     writable: true,
     waiting: false,
@@ -241,6 +245,7 @@ vi.mock('@/lib/drive/drive', () => {
         createLink: (...args: unknown[]) => createLink(...(args as [DriveNode, unknown, Bound])),
         upgradeShares: async () => ({ resealed: 0, refused: 0 }),
         versionsNow: async () => versionsNow(),
+        historyNow: async () => historyNow(),
         addLinks: () => addLinks(),
         addLinkTitles: async (own: unknown[]) => own.map(() => 'Photos from the lake'),
         createAddLink: (...args: unknown[]) => createAddLink(...args),
@@ -324,8 +329,11 @@ vi.mock('@/lib/platform/sounds', () => ({ cue: vi.fn() }));
 const { alreadyOpened, ShareDialog } = await import('./share-dialog');
 const { useFolderAddLinks, useMyAddLinks } = await import('./add-link');
 
-function open(node: DriveNode = item, onOpenChange = vi.fn()) {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function open(
+    node: DriveNode = item,
+    onOpenChange = vi.fn(),
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
     const sheet = render(
         <QueryClientProvider client={client}>
             <ShareDialog node={node} open onOpenChange={onOpenChange} />
@@ -641,6 +649,7 @@ describe('Remove location and camera details', () => {
         cleanForSharing.mockClear();
         cleaned.remove.mockReset().mockResolvedValue('gone');
         mayShareNow.mockReset().mockResolvedValue(true);
+        historyNow.mockReset().mockResolvedValue(COUNTED);
     });
     async function pickSam() {
         const field = await screen.findByRole('combobox', { name: 'Add people' });
@@ -791,6 +800,57 @@ describe('Remove location and camera details', () => {
         expect(share.mock.calls[0]![3]).toMatchObject({ versionId: 'v-clean' });
         // On top of the version the sheet opened, never one a refresh brought in.
         expect(cleanForSharing.mock.calls[0]![1].startedFrom).toBe('v-original');
+    });
+
+    test('replacing hands on the count its question opened with, whatever is saved while it is up', async () => {
+        const { client } = open(photo, vi.fn(), appQueryClient());
+        fireEvent.click(
+            await screen.findByRole('checkbox', { name: 'Remove location and camera details' }),
+        );
+        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        await pickSam();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        const replace = await screen.findByRole('button', { name: 'Replace and delete' });
+        await vi.waitFor(() => expect(replace).toBeEnabled());
+        // Somebody saves, and every open question is told to ask again.
+        historyNow.mockResolvedValue({
+            currentVersionId: 'v-theirs',
+            versionChanges: 5,
+            alone: false,
+        });
+        await act(async () => {
+            await client.invalidateQueries();
+            // Told to the page a moment after.
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        });
+        fireEvent.click(replace);
+        await vi.waitFor(() => expect(cleanForSharing).toHaveBeenCalledTimes(1));
+        expect(cleanForSharing.mock.calls[0]![1]).toMatchObject({ mode: 'replace', counted: 4 });
+    });
+
+    test.each([
+        ['fails', () => Promise.reject(new Error('No network.'))],
+        ['doesn’t tell this account of every version', () => Promise.resolve(null)],
+    ])('a count that %s replaces nothing until it is asked again', async (_, answer) => {
+        historyNow.mockImplementationOnce(answer);
+        // As the app asks: a second try of its own would count later than the question opened.
+        open(photo, vi.fn(), appQueryClient());
+        fireEvent.click(
+            await screen.findByRole('checkbox', { name: 'Remove location and camera details' }),
+        );
+        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        await pickSam();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        expect(await screen.findByText('Couldn’t check its earlier versions.')).toBeVisible();
+        const replace = () => screen.getByRole('button', { name: 'Replace and delete' });
+        expect(replace()).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        await vi.waitFor(() => expect(replace()).toBeEnabled());
+        expect(screen.queryByText('Couldn’t check its earlier versions.')).toBeNull();
+        expect(cleanForSharing).not.toHaveBeenCalled();
+        fireEvent.click(replace());
+        await vi.waitFor(() => expect(cleanForSharing).toHaveBeenCalledTimes(1));
+        expect(cleanForSharing.mock.calls[0]![1]).toMatchObject({ mode: 'replace', counted: 4 });
     });
 
     test('the question waits for who has it, and says so when that can’t be told', async () => {

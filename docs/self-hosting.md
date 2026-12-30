@@ -761,12 +761,13 @@ Optionally, the worker also copies every reported object to a separate evidence 
 
 - within five minutes of the report;
 - under `reports/<reportId>/<objectId>`;
-- and deletes the copies of every released report, however it closed.
+- and deletes the copies of every released report, however it closed, unfinished ones too.
 
 A report released before the worker reached it is never copied.
 
 - Give that bucket its own credentials and set them on the worker only, so a compromised web container cannot reach it.
 - Turn on object lock or a retention rule there where the provider offers one.
+- If its credentials may not list unfinished uploads, add a rule to the bucket that ends them after a day: a worker that is stopped in the middle of a copy leaves its parts.
 - Without these settings, every report shows "no evidence store configured" and the hold is the only preservation.
 
 The operator reads the evidence copy from the report page ("Fetch from the evidence store"):
@@ -844,7 +845,7 @@ Commissions:
 
 An affiliate can be placed below another one, three levels deep. An order then pays everyone from the seller up out of the top one's commission, never more than that. The menu of each affiliate at `/app/admin/affiliates` has **Add below** and **Move**, and their page shows their orders and every change made to them. The discount of somebody added below is that of the one at the top unless another is given.
 
-A creator whose HushOS account is linked sees their code and earnings on their own Invite friends page.
+An affiliate whose HushOS account is linked has a page of their own, **Affiliate** in the sidebar, with their link, their earnings and whoever is below them. There they change the commission and code of those directly below, pause and remove them, and say who may add people. What an operator turned off, only an operator turns on again.
 
 - The operator links the account by email.
 - An email with no account yet is kept, and linked once an account signs up with it.
@@ -2860,6 +2861,12 @@ To roll back to the previous release:
 - `groups` and `drive_version_settings` are locked, reads included, and writes of `workspace_storage` wait, until the migration commits: milliseconds. It takes the three locks together or not at all and tries again for 30 seconds. Where something still reads or writes `groups`, requests that need that table wait behind each try, up to five seconds. Not had in time, the migration fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 
+#### A file sent through a link says what form it is in (`20261230160605_sent_file_box`)
+
+- Lets the sealed details of a file on its way in come with the end of its upload: `key_envelope` and `body` of `drive_sent_files` may be empty while a file is still being sent, and are emptied for those. The table is locked, reads included, for milliseconds. Nothing reads or writes it unless `DRIVE_ADD_LINKS_ENABLED=true`.
+- With that setting on, files sent before this and still waiting can't be opened after it: take them in first. One that is left shows in the folder as damaged, takes up its space, and can only be deleted. Pages for adding files that are open need a reload, and a file under way starts over. No release had the setting.
+- Rolling back can leave the schema, with `DRIVE_ADD_LINKS_ENABLED` unset: the previous release and this one can't open each other's sent files.
+
 #### Uploads in the new form of stored files (`20261230151224_upload_hashes`)
 
 - Adds the table `drive_upload_hashes` and the columns `part_check` and `hashed_parts` to `drive_uploads`, for uploads in the form that [the migration before it](#room-for-a-new-form-of-stored-files-20261230034905_content_suite_4) made room for. The server doesn't take them yet, so all of it stays empty.
@@ -3226,3 +3233,13 @@ SQL
 - The worker reads every refund and dispute there ever was on its first start. Commissions on orders refunded before are corrected then: look at the affiliates' pages before the next payout. A commission that an earlier version logged as paid out on an order refunded whole, for you to settle, counts as settled (`order_refunded_at`): nothing more comes off for it.
 - With a split-role setup, the default privileges cover the new table.
 - **Mark as paid** in a container of the previous release marks commissions whole, whatever was refunded. What is too much comes off the next payout. Don't use it during the rollout.
+
+#### Affiliates' own page release (`20261230151302_affiliate_own_page`)
+
+- Creates two tables; both start empty, and nothing is rewritten.
+    - `affiliate_former_handles`: the slugs and codes affiliates have given up, as hashes without a key. Codes are public while they are in use, and no account is named.
+    - `affiliate_invitations`: the open invitations affiliates have sent, with the address each went to. A row goes when it is answered or taken back, and the cleanup job deletes one 14 days after it was sent.
+- It holds `users` and `affiliates` against writes, trying for up to 5 seconds, until drizzle's transaction commits: milliseconds.
+- With a split-role setup, the default privileges cover the new tables.
+- A code changed through a container of the previous release isn't kept there, but it is in the record of changes, which is asked too. Such a container doesn't know that an open invitation holds a code: if an operator gives it to somebody there, whoever was invited needs a new invitation.
+- Without `OPAQUE_SERVER_SETUP`, the limits on invitations, and that nobody is invited again by the same person for a year after saying no, start over when the server restarts, as every rate limit does.

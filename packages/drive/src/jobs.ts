@@ -73,10 +73,10 @@ function failing(counts: Failures) {
 /*
  * Uploads past their expiry are aborted and their reservations released. One
  * stuck completing for an hour is resolved by asking the store: an object present
- * at the reserved size is published as complete's last step would have, anything
- * else is aborted, but for one that is kept for its uploader (settleCompletion): that waits its
- * time. One the store gives no answer about stays as it is for the next run and holds up no other, and
- * so does one that somebody went on with while the store was asked. A name record an older server left
+ * at the reserved size is published as complete's last step would have; anything else is aborted, but for one that is kept
+ * for its uploader, and one whose phone will ask for its end again (settleCompletion): those wait their time. One the store
+ * gives no answer about stays as it is for the next run and holds up no other, and so does one that somebody went on with
+ * while the store was asked. A name record an older server left
  * on an ended upload goes with the next run.
  */
 export async function expireUploads({ primary }: Stores, limit = 200) {
@@ -124,7 +124,7 @@ export async function expireUploads({ primary }: Stores, limit = 200) {
                 counts.finalised++;
                 continue;
             }
-            // No longer as it was listed, so what the store said is not about it.
+            // No longer as it was listed, so what the store said is not about it. Or its phone will ask again.
             if (result.status === 'not-completing') continue;
             if ('keptUntil' in result && result.keptUntil.getTime() > Date.now()) continue;
             // Let go of there (nothing at the store, its folder gone, its uploader's access ended, its move's file
@@ -810,7 +810,8 @@ export async function tierObjects(
  * Copies what each new report names into the evidence store, by report, and
  * deletes the copies of released reports, however they closed; a released
  * report is never copied, and one released mid-copy is purged on the same or
- * the next run. Without an evidence store every new report is marked skipped
+ * the next run, with whatever a run that was cut off had copied and not
+ * written down. Without an evidence store every new report is marked skipped
  * and the hold on the primary bucket is the only preservation. A copy that
  * fails leaves the report failed for the operator to see, with the reason in
  * the run's log; the next run tries the remaining objects again. The copy is
@@ -861,13 +862,34 @@ export async function copyEvidence(
     }
     if (evidence)
         for (const report of await reportsRepository.listReportsForEvidencePurge(limit)) {
-            for (const object of await reportsRepository.listReportObjectsCopied(report.id))
-                await evidence.deleteLatest(evidenceKey(report.id, object.objectId!));
+            for (const objectId of await reportsRepository.listReportObjects(report.id))
+                await evidence.deleteLatest(evidenceKey(report.id, objectId));
+            await endEvidenceUploads(evidence, report.id);
             await reportsRepository.clearReportItemCopies(report.id);
             await reportsRepository.setEvidenceStatus(report.id, 'purged');
             counts.purged++;
         }
     return counts;
+}
+
+/*
+ * Copies of a report's objects that were begun and never finished: a worker that was stopped leaves its parts, which are
+ * the file's bytes as well. Where the store doesn't let these credentials list them, its own rule has to end them. One
+ * that is listed and can't be ended leaves the report to the next run.
+ */
+async function endEvidenceUploads(evidence: ObjectStore, reportId: string) {
+    let marker: Awaited<ReturnType<ObjectStore['listUploads']>>['next'];
+    do {
+        const page = await evidence
+            .listUploads(evidenceKey(reportId, ''), marker)
+            .catch((error: unknown) => {
+                if (isNotAllowed(error)) return null;
+                throw error;
+            });
+        if (!page) return;
+        for (const { key, uploadId } of page.uploads) await evidence.abortMultipart(key, uploadId);
+        marker = page.next;
+    } while (marker);
 }
 
 /*

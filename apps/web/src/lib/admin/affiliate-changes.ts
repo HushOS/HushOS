@@ -1,5 +1,5 @@
 import type { AffiliateChange, AffiliateChangeValue } from '@hushos/billing/api';
-import { describeCommission } from '@/lib/billing/growth';
+import { describeCommission } from '@/lib/billing/percent';
 import { formatMoney } from '@/lib/platform/format';
 
 /* The record of changes in words: what was done to an affiliate, and who did it. */

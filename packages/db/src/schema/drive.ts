@@ -1224,11 +1224,12 @@ export const driveAddLinks = pgTable(
  * counted as reserved while it is uploaded and as used once it is here.
  *
  * `key_envelope` and `body` are what the sender's device sealed to the link's keys, which the server
- * never saw. The id is the sender's too: both are bound to it. It is one's own within its link, so
+ * never saw. They come with the end of the upload, in the step that makes it `completing`: what they hold
+ * may only be known once every byte was sent. The id is the sender's too: both are bound to it. It is one's own within its link, so
  * nobody learns from a refusal that an id is in use anywhere else. `visit_id` is the ticket's: only
  * that visit may go on with an upload or call it off, and once it is whole nobody who sends can. It
  * names no one, and no address is kept. The body's lengths are those of a drop (@hushos/crypto,
- * add-files.ts): 340 bytes, then steps of 256 up to 4,180.
+ * add-files.ts): 296 bytes, then steps of 256 up to 4,392.
  *
  * `open`, then `completing` while the store puts it together, then `waiting`, with no time limit. One
  * that is refused, called off, taken in or deleted leaves no row. `shut_at`: its link was shut meanwhile
@@ -1257,8 +1258,9 @@ export const driveSentFiles = pgTable(
             .unique()
             .references(() => driveObjects.id, { onDelete: 'cascade' }),
         multipartId: text('multipart_id'),
-        keyEnvelope: bytea('key_envelope').notNull(),
-        body: bytea().notNull(),
+        // None while it is `open`.
+        keyEnvelope: bytea('key_envelope'),
+        body: bytea(),
         status: text()
             .notNull()
             .$type<'open' | 'completing' | 'waiting' | 'taken'>()
@@ -1283,7 +1285,7 @@ export const driveSentFiles = pgTable(
             .where(sql`status in ('open', 'completing')`),
         check(
             'drive_sent_files_sealed',
-            sql`octet_length(${table.keyEnvelope}) = ${bytes(SIZES.addFiles.dropKey)} and octet_length(${table.body}) between 340 and 4180 and (octet_length(${table.body}) - 340) % 256 = 0`,
+            sql`case when ${table.status} = 'open' then num_nonnulls(${table.keyEnvelope}, ${table.body}) = 0 else num_nulls(${table.keyEnvelope}, ${table.body}) = 0 and octet_length(${table.keyEnvelope}) = ${bytes(SIZES.addFiles.dropKey)} and octet_length(${table.body}) between 296 and 4392 end`,
         ),
         check(
             'drive_sent_files_taken',

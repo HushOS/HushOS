@@ -402,7 +402,8 @@ export type FamilyListEntry = Omit<FamilyShareEntry, 'addedAt'> & { addedAt?: nu
  * recipient, only the record `digest` where it names one, and only those added up to the version
  * `addedAt` where it names one, never the record `except`. One listed later stays, whoever listed
  * it, also for the very same record: sharing again lists it at a new version. With no `addedAt` it
- * is closed at the first version read for it, by whoever keeps it.
+ * is closed at the first version read for it, by whoever keeps it. One at version 0 takes nothing
+ * off: a look its device still owes the list, `look` its name (@hushos/drive).
  */
 export type FamilyEnd = {
     nodeId: string;
@@ -410,6 +411,7 @@ export type FamilyEnd = {
     digest?: string;
     addedAt?: number;
     except?: string;
+    look?: string;
 };
 export function endsFamilyEntry(end: FamilyEnd, entry: FamilyListEntry) {
     if (end.nodeId !== entry.nodeId || end.grantee !== entry.grantee) return false;
@@ -419,6 +421,26 @@ export function endsFamilyEntry(end: FamilyEnd, entry: FamilyListEntry) {
     return (
         end.addedAt === undefined || (isListVersion(entry.addedAt) && entry.addedAt <= end.addedAt)
     );
+}
+/* Ends or entries by the item and recipient they are for. */
+type FamilyPair = { nodeId: string; grantee: string };
+export const pairOf = (at: FamilyPair) => `${at.nodeId}|${at.grantee}`;
+export function byPair<T extends FamilyPair>(rows: readonly T[]) {
+    const pairs = new Map<string, T[]>();
+    for (const at of rows) {
+        const same = pairs.get(pairOf(at));
+        if (same) same.push(at);
+        else pairs.set(pairOf(at), [at]);
+    }
+    return pairs;
+}
+/* The entries that `ends` take off, each looked for among the ends of its own item and recipient only. */
+export function endedEntries<T extends FamilyListEntry>(
+    ends: readonly FamilyEnd[],
+    entries: readonly T[],
+): T[] {
+    const owed = byPair(ends);
+    return entries.filter((at) => owed.get(pairOf(at))?.some((end) => endsFamilyEntry(end, at)));
 }
 export const isListVersion = (value: unknown): value is number =>
     Number.isSafeInteger(value) && (value as number) >= 1;
@@ -994,8 +1016,8 @@ function freshness(
  *   saw one has nothing to hold it to, and takes the served list's, as it always did);
  * - the family's live shares and links do (`live`, their records' digests): a share the server has
  *   ended is left out, though the mark may be older than its end and someone listed it again.
- * Less what this device ended and still owes the list (`ended`, by endsFamilyEntry). So it carries nothing that serving
- * this device the list it last saw would not.
+ * Less what this device ended and still owes the list (`ended`, by endsFamilyEntry). So it carries
+ * nothing that serving this device the list it last saw would not.
  *
  * Its version is one past the largest of the document's number, the newest version seen and the
  * served list's, the last two only where in reach of that number: so it is in reach of its own. It
@@ -1018,6 +1040,8 @@ export async function repairFamilyShares(input: {
     document: FamilySharesDocument;
     verified: VerifiedFamilyShares;
     mark: FamilySharesMark;
+    /* The served list's entries that `ended` takes off. */
+    ended: FamilyShareEntry[];
 } | null> {
     requireAccepted(input.chain);
     const [served, mark] = [input.served, markCopy(input.mark)];
@@ -1037,11 +1061,11 @@ export async function repairFamilyShares(input: {
     const records = seen && recordsOf(mark, seen);
     if (seen && !records) return null;
     const held = records && new Set(records);
+    // Copied before anything is awaited: what the caller does with its list meanwhile changes neither.
+    const ended = endedEntries(input.ended ?? [], served.list.entries).map((at) => ({ ...at }));
+    const off = new Set(ended.map((at) => at.digest));
     const entries = served.list.entries.filter(
-        (at) =>
-            (!held || held.has(at.digest)) &&
-            input.live.has(at.digest) &&
-            !input.ended?.some((end) => endsFamilyEntry(end, at)),
+        (at) => (!held || held.has(at.digest)) && input.live.has(at.digest) && !off.has(at.digest),
     );
     const at = served.documentVersion;
     const newest = newestSeen(mark, at);
@@ -1064,7 +1088,12 @@ export async function repairFamilyShares(input: {
         signerMlDsaPublicKey: input.signerMlDsaPublicKey,
     });
     // Taken over the mark's rows in reach: those beyond it go, as they would for any list it takes.
-    return { document, verified, mark: markAfterRead(markInReach(mark, at), head, verified) };
+    return {
+        document,
+        verified,
+        mark: markAfterRead(markInReach(mark, at), head, verified),
+        ended,
+    };
 }
 
 /* The key change (design 3, 4) ---------------------------------------------- */

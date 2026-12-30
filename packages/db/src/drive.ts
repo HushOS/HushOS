@@ -3924,7 +3924,9 @@ async function settleMove(tx: Tx, { id: uploadId, versionId }: UploadRow, move: 
  *
  * `attempt`: when the upload began completing, as the expiry job listed it, or as the route's own request set it where
  * the store has nothing whole. What the store answered since counts for that attempt alone, so in any other state
- * nothing is done; only, whoever asks is told of the file that another request has made of it.
+ * nothing is done; only, whoever asks is told of the file that another request has made of it. Where the job finds
+ * nothing at the store, the attempt is over, not the upload: its parts are still there, and it has the rest of its time
+ * (settleCompletion).
  */
 export async function finishCompleting(
     workspaceId: string,
@@ -3977,7 +3979,9 @@ async function finishCompletingOnce(
             };
         const chain = await walk(tx, row.nodeId);
         const asks = asker ? await standing(tx, asker, chain) : null;
-        const settled = await settleCompletion(tx, row, chain, storedSize, move, sourceThere);
+        const settled = await settleCompletion(tx, row, chain, storedSize, move, sourceThere, {
+            fromJob: !!attempt && !asker,
+        });
         const answer = () => {
             if (asks?.refused)
                 return settled.status === 'held' && asks.refused === 'held'
@@ -4002,6 +4006,7 @@ async function settleCompletion(
     storedSize: bigint | null,
     move: MoveRecord | null,
     sourceThere: boolean,
+    { fromJob }: { fromJob: boolean },
 ) {
     const { workspaceId, id: uploadId } = row;
     const released = async <T extends { status: string }>(answer: T) => {
@@ -4037,6 +4042,22 @@ async function settleCompletion(
         .from(workspaces)
         .where(eq(workspaces.id, workspaceId));
     if (space?.deletedAt) return released({ status: 'purged' as const });
+    // The job found nothing at the store, for one of a phone's backup: whoever asked for its end was cut off, or the store
+    // was away. Its phone keeps what it sent and asks once more, which may be days later, so it stays as it is for the
+    // rest of its time. No other app does that: they start over. Not one that was kept: its object was there, and it has
+    // no parts to go on with. Nor one whose uploader is no member any more, and so can't end it (startCompleting), whatever
+    // was shared with them since: it would only hold the owner's space.
+    if (
+        fromJob &&
+        storedSize === null &&
+        row.audience &&
+        !row.refusedAt &&
+        row.expiresAt.getTime() > Date.now()
+    ) {
+        const by = await uploaderOf(tx, row.versionId);
+        if (by && chain && !chain.purged && (await holdsWorkspace(tx, by, workspaceId)))
+            return { status: 'not-completing' as const, uploadStatus: row.status };
+    }
     if (storedSize === null || row.ciphertextSize === null || storedSize !== row.ciphertextSize)
         return released({ status: 'size-mismatch' as const, storedSize });
     // Completing asks it first (startCompleting). Here for whatever else may finish one: unsigned, it is no file.
@@ -4749,6 +4770,7 @@ async function dropOldestKept(uploadId: string) {
  * For the worker's sweep: uploads past their expiry, and then those that have been completing for over
  * an hour, up to `limit` of each. The store is asked about the second kind, so they never take the room
  * of the first, and come in any order: a few it never answers about must not stand before the others.
+ * Nor may a phone's backup, which may wait there for days (settleCompletion): `limit` of those as well, and last.
  */
 export async function listExpiredUploads(limit = 100) {
     const page = (where: SQL, order: SQL) =>
@@ -4763,11 +4785,14 @@ export async function listExpiredUploads(limit = 100) {
         sql`${driveUploads.status} in ('open', 'conflicted') and ${driveUploads.expiresAt} <= now()`,
         asc(driveUploads.expiresAt),
     );
-    const stuck = await page(
-        sql`${driveUploads.status} = 'completing' and ${driveUploads.completingAt} <= now() - interval '1 hour'`,
-        sql`random()`,
-    );
-    return [...due, ...stuck] as UploadRow[];
+    const stuck = (whose: SQL) =>
+        page(
+            sql`${driveUploads.status} = 'completing' and ${driveUploads.completingAt} <= now() - interval '1 hour' and ${whose}`,
+            sql`random()`,
+        );
+    const others = await stuck(isNull(driveUploads.audience));
+    const backups = await stuck(isNotNull(driveUploads.audience));
+    return [...due, ...others, ...backups] as UploadRow[];
 }
 
 /*
@@ -4948,7 +4973,7 @@ export async function checkCopies(input: {
                         : 'gone';
             return { id, state, placed };
         });
-    }, FEED_SNAPSHOT);
+    }, SNAPSHOT);
 }
 /* Which of these items are frozen themselves (kept.ts, isFrozen). */
 async function frozenAmong(tx: Tx, nodeIds: string[]) {
@@ -5009,7 +5034,7 @@ export async function audienceOf(workspaceId: string, nodeId: string) {
         const chain = await walk(tx, nodeId);
         if (!chain || chain.purged || chain.node.workspace_id !== workspaceId) return null;
         return audienceAt(tx, workspaceId, pathOf(chain));
-    }, FEED_SNAPSHOT);
+    }, SNAPSHOT);
 }
 /*
  * What a client sends of it: SHA-256 over the label and the entries, sorted, each on a line of its
@@ -5337,11 +5362,15 @@ const earlierThan = (nodeId: string) => sql`(
 const earlierOf = (nodeId: string, which: SQL = sql`true`) =>
     sql<number>`(select count(*)::int from file_versions v where ${earlierThan(nodeId)} and ${which})`;
 
+/* Every read of an answer sees the same moment. It locks nothing and never has to retry. */
+const SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
 /* How many versions a page of a file's history has. */
 export const HISTORY_PAGE = 50;
 /*
  * A page of a file's versions, newest first, with the past keys those are under; `after` is the last version of
  * the page before. Someone who may only view the file is given its present version alone.
+ * All of it is as of one moment: what is done to a version is held to the present one and the number given here, so a
+ * save between two of these reads would let somebody act over one that isn't in their list.
  */
 export async function listHistory(input: {
     workspaceId: string;
@@ -5391,7 +5420,6 @@ export async function listHistory(input: {
                 keyId: fileVersions.keyId,
                 keyEpoch: fileVersions.keyEpoch,
                 restoredFromAt: fileVersions.restoredFromAt,
-                // In the versions' own statement: a save right after it isn't in any of these.
                 versionChanges: driveNodes.versionChanges,
                 earlier: keeps ? earlierOf(nodeId) : sql<number>`0`,
                 others: keeps
@@ -5474,7 +5502,7 @@ export async function listHistory(input: {
                       }
                     : null,
         };
-    });
+    }, SNAPSHOT);
 }
 
 /*
@@ -8358,9 +8386,6 @@ export async function authorizeLinkVersions(tokenHash: Buffer, versionIds: strin
 /* Change feeds                                                               */
 /* ------------------------------------------------------------------------- */
 
-/* Every read of a page of a feed sees the same moment. It locks nothing and never has to retry. */
-const FEED_SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
-
 export type Change =
     | { kind: 'node'; changeSeq: number; node: NodeRow & { currentVersion: VersionRow | null } }
     | { kind: 'tombstone'; changeSeq: number; nodeId: string; parentId: string | null }
@@ -8377,7 +8402,7 @@ export type Change =
  * ending between two that did would have the next one, asking for what follows,
  * skip the other.
  *
- * All of it is read from one snapshot (FEED_SNAPSHOT). A tombstone dropped
+ * All of it is read from one snapshot (SNAPSHOT). A tombstone dropped
  * between reading the workspace and its nodes would be in neither: not on the
  * page, and not what `resync` was judged by. Whether `userId` is a member is
  * part of it: asked before the snapshot, someone removed in between would be
@@ -8444,7 +8469,7 @@ export async function listChanges(input: {
             head: workspace?.changeSeq ?? 0,
             droppedThrough: workspace?.dropped ?? 0,
         };
-    }, FEED_SNAPSHOT);
+    }, SNAPSHOT);
 }
 
 /* A change as a grantee sees it: in order, but without the owner's sequence numbers. */
@@ -8614,7 +8639,7 @@ export async function listShareChanges(input: {
             hasMore: more !== undefined,
             resync: since > 0 && since < (workspace?.dropped ?? 0),
         };
-    }, FEED_SNAPSHOT);
+    }, SNAPSHOT);
 }
 
 /*

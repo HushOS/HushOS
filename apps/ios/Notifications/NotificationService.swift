@@ -29,7 +29,9 @@ final class NotificationService: UNNotificationServiceExtension {
         let info = request.content.userInfo
         work = Task { [weak self] in
             let shown = await PushNotifications.notice(for: info)
-            self?.finish(with: shown)
+            await PushNotifications.makeRoom(for: shown)
+            // The account may be gone since it was read, or App lock on: the fallback stays then.
+            self?.finish(with: shown.now())
         }
     }
 

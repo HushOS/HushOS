@@ -21,6 +21,8 @@ public struct WaitingFile: Sendable {
         case said(Said)
         /* The link's keys don't open on this phone, which says nothing of the file. */
         case link
+        /* Nor does this: only a later HushOS can open it. */
+        case later
         case damaged
     }
 
@@ -122,6 +124,7 @@ extension Vault {
             for (index, file) in files.enumerated() {
                 let said: WaitingFile.Opened = switch opened?[index] {
                 case .opened(let content, let details, let node, let version): .said(.init(details: details, content: content, node: node, version: version))
+                case .unknownSuite: .later
                 case .damaged: .damaged
                 case nil: .link
                 }

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { Elysia, type AnySchema } from 'elysia';
 import { describe, expect, test } from 'vitest';
+import type * as ownPage from '@hushos/billing/affiliate-own';
 import type * as growth from '@hushos/billing/growth';
 import type * as billing from '@hushos/billing/server';
 import {
@@ -19,6 +20,9 @@ import {
     groupPlanResponse,
     groupUnitsResponse,
     handleResponse,
+    isAffiliateResponse,
+    myAffiliateResponse,
+    personChangedResponse,
     referralsResponse,
     summaryResponse,
     urlResponse,
@@ -318,7 +322,15 @@ const pending: Affiliate = {
 };
 
 /* The first one, as its own creator gets it. */
-const own: Reply<typeof growth.getReferralSummary>['affiliates'][number] = {
+const nothing = { brought: 0, orders: 0, earned: {} };
+const none = { week: nothing, month: nothing, all: nothing };
+const some = {
+    week: nothing,
+    month: { brought: 1, orders: 0, earned: {} },
+    all: { brought: 4, orders: 2, earned: { usd: 240, eur: 114 } },
+};
+type Place = Reply<typeof ownPage.ownAffiliate>['places'][number];
+const place: Place = {
     id: affiliateId,
     name: 'Ada Reviews',
     code: 'ADA20',
@@ -326,11 +338,62 @@ const own: Reply<typeof growth.getReferralSummary>['affiliates'][number] = {
     percentOff: 20,
     duration: 'repeating',
     durationMonths: 3,
-    commissionBps: 2500,
-    live: true,
-    ended: false,
     hasDiscount: true,
-    stats: creator.stats,
+    commissionBps: 3000,
+    earns: true,
+    state: 'working',
+    mayBringIn: true,
+    canAdd: true,
+    addedBy: null,
+    earnings: creator.stats.earnings,
+    own: some,
+    elsewhere: some,
+    total: some,
+    people: [
+        {
+            id: otherId,
+            parentId: affiliateId,
+            name: 'Ben Okri',
+            code: 'BEN20',
+            url: 'http://localhost:5173/go/ben',
+            commissionBps: 2000,
+            earns: true,
+            keepBps: 1000,
+            mayBringIn: true,
+            state: 'held',
+            canChange: true,
+            canLetAdd: true,
+            canPause: true,
+            figures: some,
+        },
+        {
+            id: userId,
+            parentId: otherId,
+            name: null,
+            code: null,
+            url: null,
+            commissionBps: 1500,
+            earns: false,
+            keepBps: 1000,
+            mayBringIn: false,
+            state: 'removed',
+            canChange: false,
+            canLetAdd: false,
+            canPause: false,
+            figures: some,
+        },
+    ],
+    invitations: [
+        {
+            id: userId,
+            email: 'kris@example.com',
+            code: 'KRIS20',
+            commissionBps: 1000,
+            keepBps: 2000,
+            mayBringIn: false,
+            expiresAt: '2027-01-13T12:00:00.000Z',
+        },
+    ],
 };
 
 /*
@@ -508,13 +571,13 @@ const cases: Record<string, Case> = {
     'GET /billing/referrals': {
         schema: referralsResponse,
         samples: {
-            'runs a creator': {
+            'some joined': {
                 code: 'k3x9q2',
                 url: 'http://localhost:5173/r/k3x9q2',
                 joined: 4,
                 signup: { count: 3, bytes: GiB(3), bonusBytes: GiB(1), capBytes: GiB(10) },
                 paid: { count: 1, bytes: GiB(5), bonusBytes: GiB(5), capBytes: GiB(50) },
-                affiliates: [own],
+                affiliates: [],
             } satisfies Reply<typeof growth.getReferralSummary>,
             'nothing yet': {
                 code: 'k3x9q2',
@@ -525,8 +588,47 @@ const cases: Record<string, Case> = {
                 affiliates: [],
             } satisfies Reply<typeof growth.getReferralSummary>,
         },
-        stray: (v) => v.affiliates[0]?.stats ?? v.signup,
-        required: ['runs a creator', (v) => delete v.affiliates[0].hasDiscount],
+        stray: (v) => v.signup,
+        required: ['some joined', (v) => delete v.paid.capBytes],
+    },
+    'GET /billing/my-affiliate': {
+        schema: myAffiliateResponse,
+        samples: {
+            'with people below': {
+                asOf: '2026-12-30T12:00:00.123Z',
+                places: [
+                    place,
+                    {
+                        ...place,
+                        state: 'paused',
+                        addedBy: 'Ben Okri',
+                        durationMonths: null,
+                        duration: 'forever',
+                        earnings: {},
+                        own: none,
+                        elsewhere: null,
+                        total: none,
+                        people: [],
+                        invitations: [],
+                    },
+                ],
+            } satisfies Reply<typeof ownPage.ownAffiliate>,
+        },
+        // Where a column of the table would come through: what is said of somebody else.
+        stray: (v) => v.places[0].people[0],
+        required: ['with people below', (v) => delete v.places[0].people[0].canChange],
+    },
+    'GET /billing/my-affiliate/here': {
+        schema: isAffiliateResponse,
+        samples: { yes: { affiliate: true }, no: { affiliate: false } },
+        stray: (v) => v,
+        required: ['no', (v) => delete v.affiliate],
+    },
+    'PATCH and DELETE /billing/my-affiliate/people/:id': {
+        schema: personChangedResponse,
+        samples: { done: { success: true } },
+        stray: (v) => v,
+        required: ['done', (v) => delete v.success],
     },
     'GET /billing/affiliates': {
         schema: affiliatesResponse,
@@ -640,13 +742,6 @@ test("a lapsed plan's ids reach only the member who pays", async () => {
     expect((await serve(groupBillingResponse, missing)).status).toBe(500);
 });
 
-/* A creator's own page is sent what it shows, whatever else of the operator's row is handed on. */
-test("a creator's page never carries the operator's fields", async () => {
-    const sample = cases['GET /billing/referrals']!.samples['runs a creator'] as any;
-    const planted = { ...clone(sample), affiliates: [{ ...creator, ...own }] };
-    expect(await serve(referralsResponse, planted)).toEqual({ status: 200, body: sample });
-});
-
 /* Prices and earnings are keyed by currency: a field planted inside one is dropped too. */
 test('drops a field planted inside a per-currency price or earning', async () => {
     const prices = clone(catalogue) as any;
@@ -728,6 +823,10 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/billing/groups/:id/cancel': groupBillingChangedResponse,
     'POST /api/billing/groups/:id/resume': groupBillingChangedResponse,
     'POST /api/billing/groups/:id/sync': groupBillingResponse,
+    'GET /api/billing/my-affiliate': myAffiliateResponse,
+    'GET /api/billing/my-affiliate/here': isAffiliateResponse,
+    'PATCH /api/billing/my-affiliate/people/:id': personChangedResponse,
+    'DELETE /api/billing/my-affiliate/people/:id': personChangedResponse,
     'GET /api/billing/affiliates': affiliatesResponse,
     'GET /api/billing/affiliates/handle': handleResponse,
     'POST /api/billing/affiliates': affiliateResponse,

@@ -27,10 +27,10 @@ import type { SettingsPath } from '@/lib/account/settings-address';
 import { useAuthView } from '@/lib/auth/auth-view';
 import { twoStepQueryOptions } from '@/lib/auth/two-step';
 import {
-    formatQuota,
     formatSpace,
     storageQueryOptions,
     useBillingEnabled,
+    roomTaken,
 } from '@/lib/billing/queries';
 import { helpContactQueryOptions } from '@/lib/site/social';
 
@@ -200,7 +200,9 @@ function StorageNow() {
     const { data } = useQuery(storageQueryOptions);
     return (
         <Value>
-            {data ? `${formatSpace(data.usedBytes)} of ${formatQuota(data.quotaBytes)}` : ''}
+            {data
+                ? `${formatSpace(roomTaken(data).toString())} of ${formatSpace(data.quotaBytes)}`
+                : ''}
         </Value>
     );
 }

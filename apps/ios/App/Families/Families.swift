@@ -86,6 +86,7 @@ extension DriveStore {
     func resetFamilies() {
         // Nothing of the ended session's sync reaches the screens or the scheduler again.
         listenedFamilies?.detach()
+        if let listenedFamilies { Here.shared.detach(listenedFamilies) }
         listenedFamilies = nil
         sessionGate.reset()
         // What was coming in through links, and what was said of it.
@@ -108,6 +109,7 @@ extension DriveStore {
         removing = nil
         lettingIn = nil
         letInOpening = nil
+        familyStopKeys = [:]
         roleChanges.reset()
         for groupId in familyStates.keys { familyGenerations.published(groupId) }
         familyRevisions = FamilyRevisions()
@@ -132,6 +134,7 @@ extension DriveStore {
         familySyncing = []
         familySyncTurn.over()
         familyListAsked = nil
+        familyListLastAsked = nil
         familyListTurn.over()
         dueRunning = []
         accountsChanged = [:]
@@ -343,6 +346,7 @@ extension DriveStore {
         guard let session = session ?? beginSession(), current(session) else { return }
         if !force, let at = familiesSyncedAt, Date().timeIntervalSince(at) < 60, familyList != nil, !familyListStanding.refused { return }
         let listed = await listFamilies(session)
+        if listed != nil, current(session) { familiesSyncedAt = Date() }
         // Each family checked in turn; a caller that stopped waiting starts no more checks (none of whose outcome is lost).
         // One pass: route 25 asked once for every family listed, by this task's own syncs only (FamilySync.inPass).
         await FamilySync.inPass {
@@ -353,10 +357,21 @@ extension DriveStore {
         }
     }
 
+    /*
+     * While HushOS is on screen: refreshFamilies, and the list asked for anew where that reused a pass from before the app came
+     * back. Whether a stand-in takes over goes by a list asked for since (Here).
+     */
+    func refreshFamiliesOnScreen() async {
+        guard let session = beginSession() else { return }
+        await refreshFamilies(session: session)
+        if current(session), familyListLastAsked.map({ $0 < Foreground.shared.since }) ?? true { _ = await listFamilies(session) }
+    }
+
     /* Route 2, and what became of a family it stopped listing: the families it listed, nil without an answer. None is checked. */
     func listFamilies(_ session: Session) async -> [GroupSummary]? {
         let asked = ContinuousClock.now
         familyListAsked = asked
+        familyListLastAsked = asked
         defer { if familyListAsked == asked { familyListAsked = nil; familyListTurn.over() } }
         // A family this phone holds that the list no longer names is asked about, and wiped only on the server's
         // not-member, so an open family page or folder leaves at once rather than at the next launch. What the list and
@@ -373,7 +388,6 @@ extension DriveStore {
                 self.familyList = found.listed
                 self.familiesServed = true
                 self.familyListStanding.came()
-                self.familiesSyncedAt = Date()
                 for groupId in found.removed { self.removed(groupId) }
                 for (groupId, words) in found.failed { self.couldntRemove(groupId, words) }
             case .failure(let error):
@@ -381,6 +395,22 @@ extension DriveStore {
             }
         })
         return found?.0.listed
+    }
+
+    /*
+     * After a stop, or news of a take-over (FamilySync outdated the lists asked for before): the list and the family are read
+     * again and say themselves what is so. A read already on its way ends first, since somebody may wait for it.
+     */
+    func readTakeoverAgain(_ groupId: String) async {
+        guard let session = beginSession() else { return }
+        while familyListAsked != nil, current(session) { await familyListTurn.wait() }
+        guard current(session) else { return }
+        let listed = await listFamilies(session)
+        // Without an answer now, the next tick asks.
+        if listed == nil, current(session) { familiesSyncedAt = nil }
+        guard let summary = listed?.first(where: { $0.id == groupId }) else { return }
+        while familySyncing.contains(groupId), current(session) { await familySyncTurn.wait() }
+        await refreshFamily(summary, session: session)
     }
 
     private func listFailed(_ error: Error, asked: ContinuousClock.Instant, states: [String: FamilyState]) {
@@ -531,6 +561,7 @@ extension DriveStore {
             let groupId = summary.id
             guard let detail = await sessionGate.run(session, { await FamilySync.shared(for: $0)?.detail(groupId) }), stillShown() else { return }
             familyDetails[summary.id] = (try? detail.get()) ?? nil
+            await noteStopKeys(groupId, session: session)
             // Listed again, not only judged again: a walk since may have re-keyed every row on screen.
             let areas = Set(familyAreaGroups.filter { $0.value == summary.id }.map(\.key))
             let roots = Set(view.areas.compactMap { $0.root?.id })
@@ -855,6 +886,10 @@ extension DriveStore {
         families.familyWork.set { wanted in Task { @MainActor in FamilyWalkTasks.wanted(wanted, session: session) } }
         families.standing.listen { [weak self, weak vault] in Task { @MainActor [weak self] in if let self, let vault, self.vault === vault { self.familyStandings += 1 } } }
         vault.familyEnds.listen { [weak self, weak vault] in Task { @MainActor [weak self] in if let self, let vault, self.vault === vault { self.followEnds() } } }
+        families.looks.listen { Task { @MainActor in Here.shared.look() } }
+        Here.shared.attach(families, lost: { [weak self, weak vault] error in
+            if let self, let vault, self.vault === vault { self.report(error) }
+        }, readAgain: { [weak self] groupId in Task { await self?.readTakeoverAgain(groupId) } })
         // Anything posted before the store listened (a background pass that ran first).
         applyReleases(families)
         followEnds()
@@ -1510,7 +1545,10 @@ struct FamilyPage: View {
         .task(id: "\(summary?.state ?? "")-\(state == nil)") {
             guard summary?.state == "active", state != nil, store.familyDetails[groupId] == nil else { return }
             let groupId = groupId
-            if let detail = try? await store.inFamily(nil, { try await $0.members(groupId) }) { store.familyDetails[groupId] = detail }
+            if let detail = try? await store.inFamily(nil, { try await $0.members(groupId) }) {
+                store.familyDetails[groupId] = detail
+                await store.noteStopKeys(groupId)
+            }
         }
         // A tapped "waiting to join" notice, with the page already open at another part.
         .onChange(of: store.letInOpening) { _, opening in if opening?.groupId == groupId { part = .people } }
@@ -1883,6 +1921,10 @@ struct FamilyPage: View {
                                         store.askRole(RoleAsk(groupId: groupId, member: ref, kind: .organizer))
                                     }
                                 }
+                                // The app ends it by itself as a manager opens it: this is for one that got no answer.
+                                if takesOver(member.userId) != nil, store.familyStopKeys[groupId] == .held {
+                                    Button("Stop the takeover", systemImage: "hand.raised") { store.stopTakeover(groupId, member: ref) }
+                                }
                                 if let blocked = RemovalWords.blocker(member.userId, who: firstName(ref.name), members: named) {
                                     Section { Text(blocked) }
                                 } else {
@@ -1928,21 +1970,32 @@ struct FamilyPage: View {
         memberStanding(member.userId, read: labels?.label(of: member, in: view, trust: store.trustGeneration), waiting: store.accountsChanged[groupId])
     }
 
+    private func takesOver(_ userId: String) -> Date? {
+        guard let takeover = store.familyDetails[groupId]?.takeover, takeover.userId.lowercased() == userId.lowercased() else { return nil }
+        return takeover.ready
+    }
+
+    private func roleLine(_ member: FamilyMember) -> some View {
+        HStack(spacing: Alpine.Space.s1) {
+            Text(DriveStore.rolesLine(member.roles)).foregroundStyle(Alpine.inkMuted).lineLimit(1).fixedSize()
+            if view?.standIn?.lowercased() == member.userId.lowercased() { WordBadge(text: "Stand-in") }
+        }
+    }
+
     private func memberRow(_ member: FamilyMember, you: Bool) -> some View {
         let served = served(member.userId)
         let name = served?.name ?? "Someone"
-        let role = DriveStore.rolesLine(member.roles)
         return HStack(spacing: Alpine.Space.s3) {
             PersonAvatar(name: name, seed: member.userId)
             // The role at the row's end while the name fits beside it whole, else under it.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Alpine.Space.s2) {
                     about(you ? "\(name) (you)" : name, member, email: served?.email, you: you, whole: true)
-                    Text(role).foregroundStyle(Alpine.inkMuted).lineLimit(1).fixedSize()
+                    roleLine(member)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     about(you ? "\(name) (you)" : name, member, email: served?.email, you: you, whole: false)
-                    Text(role).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                    roleLine(member).font(Theme.Text.footnote)
                 }
             }
             if !you { Image(systemName: "ellipsis").dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Alpine.inkMuted).accessibilityHidden(true) }
@@ -1963,6 +2016,9 @@ struct FamilyPage: View {
             if let email, !email.isEmpty {
                 Text(email).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1).truncationMode(.middle)
                     .frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
+            }
+            if let ready = takesOver(member.userId) {
+                Text("Takes over on \(TakeoverTime.day(ready))").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
             }
             if !you {
                 if standing == .changed {

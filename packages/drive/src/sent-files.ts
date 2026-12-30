@@ -110,12 +110,12 @@ export function requireOpen(status: string) {
 /*
  * One the visit began already, asked for again because the answer was lost: it goes on with that, whatever
  * room or tries are left, since it is counted. Another file under the same id is refused, and so is
- * the same one sealed another way: its parts wouldn't open under what is kept here. And so is one whose link
+ * the same one sealed another way, which its nonce says: its parts wouldn't be of one file. And so is one whose link
  * was shut meanwhile, which can't land any more: the page starts that file over.
  */
 async function goOn(
     row: sentFilesRepository.SentFileRow,
-    asked: Pick<sentFilesRepository.BeginSentFile, 'id' | 'object' | 'keyEnvelope' | 'body'>,
+    asked: Pick<sentFilesRepository.BeginSentFile, 'id' | 'object'>,
 ) {
     const { multipartId, expiresAt, status, shutAt } = row;
     const { object } = asked;
@@ -124,8 +124,6 @@ async function goOn(
         row.chunkCount !== object.chunkCount ||
         row.ciphertextSize !== object.ciphertextSize ||
         !row.contentNonce.equals(object.contentNonce) ||
-        !row.keyEnvelope.equals(asked.keyEnvelope) ||
-        !row.body.equals(asked.body) ||
         status !== 'open' ||
         shutAt ||
         !multipartId ||
@@ -162,11 +160,7 @@ export async function beginSentFile(
         contentNonce: decodeEnvelope(input.contentNonce, 16),
         ciphertextSize: parseCiphertextSize(input.ciphertextSize, input.chunkCount),
     };
-    const sealed = {
-        keyEnvelope: decodeEnvelope(input.keyEnvelope, SIZES.addFiles.dropKey),
-        body: dropBody(input.body),
-    };
-    const asked = { id: input.id, ...sealed, object };
+    const asked = { id: input.id, object };
     const before = await sentFilesRepository.getSentFile(visit, input.id);
     requireOpen(before.status);
     if (before.status === 'ok') return goOn(before.row, asked);
@@ -226,8 +220,8 @@ function dropBody(value: string) {
         throw new DriveError('invalid', 'Invalid envelope: its contents must be padded.');
     return body;
 }
-/* As add-files.ts in @hushos/crypto lays it out; the table checks the same. */
-export const DROP_BODY = { min: 340, max: 4180, step: 256 };
+/* As add-files.ts in @hushos/crypto lays it out. The table checks the shortest and the longest. */
+export const DROP_BODY = { min: 296, max: 4392, step: 256 };
 
 /* More addresses for its parts, which run out after an hour. */
 export async function sentFilePartUrls(
@@ -252,8 +246,8 @@ export async function sentFilePartUrls(
 }
 
 /*
- * All its parts are there: the store puts them together, and it waits to be taken in. The link is
- * asked before that and after, so nothing lands through one that stopped meanwhile.
+ * All its parts are there, and with this comes its box: the store puts them together, and it waits to be
+ * taken in. The link is asked before that and after, so nothing lands through one that stopped meanwhile.
  */
 export async function completeSentFile(
     token: string,
@@ -262,12 +256,19 @@ export async function completeSentFile(
         ticket: string;
         id: string;
         objectId: string;
+        keyEnvelope: string;
+        body: string;
         parts: { partNumber: number; etag: string }[];
     },
 ) {
     const visit = await visiting(token, address, input.ticket);
-    const started = await sentFilesRepository.startReceiving(visit, input.id);
+    const box = {
+        keyEnvelope: decodeEnvelope(input.keyEnvelope, SIZES.addFiles.dropKey),
+        body: dropBody(input.body),
+    };
+    const started = await sentFilesRepository.startReceiving(visit, input.id, input.objectId, box);
     requireOpen(started.status);
+    if (started.status === 'another') throw idTaken();
     // Asked again, the answer lost, after a device took it in: received, or it is sent twice.
     if (
         started.status === 'not-found' &&
