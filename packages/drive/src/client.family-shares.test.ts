@@ -1,7 +1,9 @@
 import {
     OLDER_LIST,
     UNLINKED_LIST,
+    endsFamilyEntry,
     shareRecordStatement,
+    type FamilyEnd,
     type FamilySharesMark,
 } from '@hushos/crypto/family-shares';
 import { describe, expect, test } from 'vitest';
@@ -75,6 +77,8 @@ function harness(
         linkEnded?: boolean;
         /* The list is one written out of turn until a repair is stored: then what the repair kept. */
         repairs?: { live: FamilyLive[]; kept: string[] };
+        /* What this device still owes the list. */
+        owes?: FamilyEnd[];
         /* The answer for the list's document, in place of the one stored. */
         answer?: unknown;
         /* What else the server answers, and a list the check refuses. */
@@ -127,6 +131,11 @@ function harness(
                         ),
                     },
                     kept: options.repairs!.kept,
+                    ended: stored.entries
+                        .filter((at) =>
+                            (input.ended as FamilyEnd[]).some((end) => endsFamilyEntry(end, at)),
+                        )
+                        .map((at) => at.digest),
                     mark: { seen: [[1, 1, 'repaired', []]] },
                 };
             case 'familySharesCheck': {
@@ -231,6 +240,7 @@ function harness(
             refreshed++;
         },
         ...(options.repairs ? { live: async () => options.repairs!.live } : {}),
+        ...(options.owes ? { readPending: () => options.owes!, writePending: () => {} } : {}),
         onRepaired: (_ws, pairs) => void ending.push(pairs),
     };
     const client = createDriveClient(rpc, api, {
@@ -360,6 +370,22 @@ describe('a list write that meets a key change', () => {
         });
         expect(h.sentKeyVersions).toEqual([1, 2]);
         expect(ended.listed).toBe(false);
+    });
+});
+
+describe('a share a repair leaves off', () => {
+    test('is told to end, unless it is what this device ended itself', async () => {
+        const pair = { nodeId: N1, grantee: GRANTEE };
+        const live = [{ ...pair, statement: SHARE.record.statement }];
+        const ending = async (owed: FamilyEnd) => {
+            const h = harness({ repairs: { live, kept: [] }, owes: [owed] });
+            await h.client.retryFamilyRemovals(WS);
+            return h.ending;
+        };
+        expect(await ending({ ...pair, addedAt: 1 })).toEqual([]);
+        // Owed for the same item and person, but for some other record: this one is news.
+        expect(await ending({ ...pair, addedAt: 1, digest: 'other' })).toEqual([[pair]]);
+        expect(await ending({ ...pair, addedAt: 1, except: MINE.digest })).toEqual([[pair]]);
     });
 });
 

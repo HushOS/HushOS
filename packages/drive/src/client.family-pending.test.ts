@@ -610,6 +610,17 @@ describe('what an end takes off the list', () => {
         expect(h.stored()).toEqual([]);
     });
 
+    test('is left to a later edit where another tab shared its record again while the list was read', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([a.entry]);
+        await h.client.open(USER);
+        const end = { nodeId: N1, grantee: GRANTEE, addedAt: 1 };
+        h.owes([end]);
+        h.duringNextRead(() => h.owes([{ ...end, except: a.digest }]));
+        await h.client.retryFamilyRemovals(WS);
+        expect(h.stored()).toEqual([a.digest]);
+    });
+
     test('is owed no more once the list is found without it, whoever took it off', async () => {
         const [a, other] = [
             await recordOf('viewer'),
