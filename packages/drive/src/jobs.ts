@@ -600,46 +600,142 @@ function inAnyOrder<T>(rows: readonly T[]) {
 }
 
 /*
- * A primary copy that is lost copied back from the replica, by one worker at a time. `over` one of the wrong size: not
- * where a report holds that, asked again right before it would be replaced.
+ * The replica's copy put at the primary, by one worker at a time. `wanted` is asked right before it is there, and
+ * `written` writes it down.
  */
-async function bringBack(
+async function putBack(
     { primary, replica }: { primary: ObjectStore; replica: ObjectStore },
     row: { objectId: string; objectKey: string; ciphertextSize: bigint },
-    options: {
-        signal?: AbortSignal;
-        partSize?: number;
-        hashes?: Uint8Array | null;
-        over: boolean;
-    },
+    options: Pick<CopyOptions, 'signal' | 'partSize' | 'hashes' | 'wanted'>,
+    written: () => Promise<unknown>,
 ) {
-    const isThere = () => driveRepository.primaryIsWanted(row.objectId);
     const locked = await withReplicaLock('primary', async (lost) => {
         const signal = options.signal ? AbortSignal.any([options.signal, lost]) : lost;
-        const { status, size } = await copyObject(replica, primary, row.objectKey, {
+        const copy = await copyObject(replica, primary, row.objectKey, {
+            ...options,
             size: row.ciphertextSize,
             signal,
-            partSize: options.partSize,
-            hashes: options.hashes,
-            wanted: async () =>
-                (await isThere()) &&
-                !(options.over && (await reportsRepository.isObjectHeld(row.objectId))),
         });
-        if (status === 'lost') throw new Error('The replica holds no such object.');
-        if (status === 'wrong-size')
-            throw new Error(`The replica holds ${size} bytes of ${row.ciphertextSize}.`);
-        if (status !== 'copied') return status;
-        await driveRepository.recordObjectAudit(
+        if (copy.status !== 'copied') return copy;
+        await written();
+        // Deleted meanwhile, and its deletion had been here already.
+        if (!(await driveRepository.primaryIsWanted(row.objectId)))
+            await primary.delete(row.objectKey);
+        await endUploads(primary, row.objectKey, signal);
+        return copy;
+    });
+    return locked.held ? locked.result : { status: 'elsewhere' as const };
+}
+
+/*
+ * A primary copy that is lost, from the replica. `over` one of the wrong size: not where a report holds that, asked
+ * again right before it would be replaced.
+ */
+async function bringBack(
+    stores: { primary: ObjectStore; replica: ObjectStore },
+    row: { objectId: string; objectKey: string; ciphertextSize: bigint },
+    { over, ...options }: Pick<CopyOptions, 'signal' | 'partSize' | 'hashes'> & { over: boolean },
+) {
+    const wanted = async () =>
+        (await driveRepository.primaryIsWanted(row.objectId)) &&
+        !(over && (await reportsRepository.isObjectHeld(row.objectId)));
+    const back = await putBack(stores, row, { ...options, wanted }, () =>
+        driveRepository.recordObjectAudit(
             row.objectId,
             'recovered',
             options.hashes ? true : undefined,
-        );
-        // Deleted meanwhile, and its deletion had been here already.
-        if (!(await isThere())) await primary.delete(row.objectKey);
-        await endUploads(primary, row.objectKey, signal);
-        return status;
-    });
-    return locked.held ? locked.result : 'elsewhere';
+        ),
+    );
+    if (back.status === 'lost') throw new Error('The replica holds no such object.');
+    if (back.status === 'wrong-size')
+        throw new Error(`The replica holds ${back.size} bytes of ${row.ciphertextSize}.`);
+    return back.status;
+}
+
+/*
+ * Marked files (markDamaged) put right from the replica, where its copy is what their writer signed: each part is
+ * compared before the primary's is replaced, at once and whole. The mark goes with that, so the event names them. A
+ * replica copy that doesn't fit is never read again. One that a report holds stays as it is until the report lets go.
+ */
+export async function repairObjects(
+    { primary, replica }: Stores,
+    { limit = 200, signal }: { limit?: number; signal?: AbortSignal } = {},
+) {
+    if (!replica) return { skipped: 'no replica' as const };
+    const counts = {
+        examined: 0,
+        repaired: 0,
+        repairedObjects: [] as string[],
+        // The replica's isn't what was signed either: these are the operator's.
+        unfit: 0,
+        unfitObjects: [] as string[],
+        absent: 0,
+        // The store won't say whether it has one, as AWS does without the right to list.
+        refused: 0,
+        // Reported, deleted, or changed otherwise while it was copied. Or another worker is at it.
+        leftAlone: 0,
+        listsLost: 0,
+        lostLists: [] as string[],
+        failed: 0,
+        gaveUp: false,
+        stopped: false,
+        failures: [] as Failures['failures'],
+    };
+    const run = failing(counts);
+    for (const row of await damagedObjectsRepository.listToRepair(limit)) {
+        if (signal?.aborted) return { ...counts, stopped: true };
+        counts.examined++;
+        try {
+            const list = await signedList(row.objectId);
+            if (!list?.hashes) {
+                counts.listsLost++;
+                few(counts.lostLists, row.objectId);
+                continue;
+            }
+            // Listed a while ago, by now, and the replica's is read whole.
+            const wanted = () => damagedObjectsRepository.mayBeReplaced(row);
+            if (!(await wanted())) {
+                counts.leftAlone++;
+                continue;
+            }
+            const found = await ask(replica, row.objectKey, signal).catch((error: unknown) => {
+                if (isNotAllowed(error)) return 'refused' as const;
+                throw error;
+            });
+            if (found === 'refused') {
+                counts.refused++;
+                continue;
+            }
+            let written = false;
+            const { status } = found
+                ? await putBack(
+                      { primary, replica },
+                      row,
+                      { signal, hashes: list.hashes, wanted },
+                      async () => {
+                          written = await damagedObjectsRepository.markRepaired(row);
+                      },
+                  )
+                : { status: 'lost' as const };
+            if (status === 'stopped') return { ...counts, stopped: true };
+            if (status === 'copied' && written) {
+                counts.repaired++;
+                few(counts.repairedObjects, row.objectId);
+            } else if (status === 'unfit' || status === 'wrong-size') {
+                await damagedObjectsRepository.markNoGoodCopy(row, false);
+                counts.unfit++;
+                few(counts.unfitObjects, row.objectId);
+            } else if (status === 'lost') {
+                await damagedObjectsRepository.markNoGoodCopy(row, null);
+                counts.absent++;
+            } else counts.leftAlone++;
+            run.went();
+        } catch (error) {
+            if (signal?.aborted) return { ...counts, stopped: true };
+            if (run.failed(row.objectId, error)) break;
+        }
+    }
+    return counts;
 }
 
 type Listed = { key: string; modifiedAt: Date | null };
