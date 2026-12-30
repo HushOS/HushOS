@@ -237,7 +237,8 @@ type Over =
           entry?: TitledAddLink;
           from: 'sheet' | 'options';
       }
-    | { kind: 'replace'; act: ReplaceAct }
+    /* `opening`: asked again, it is another question, with answers of its own. */
+    | { kind: 'replace'; act: ReplaceAct; opening: number }
     /* A phone backs up here, and this lets somebody see what arrives: asked where no name was picked. */
     | { kind: 'backup'; act: Extract<ReplaceAct, { kind: 'new' | 'link' }> };
 
@@ -462,7 +463,7 @@ function ShareForm({
      * replacement only once "Replace and delete the original?" was answered, which brings `counted`: another
      * question's yes isn't that one's.
      */
-    function submit(act: ReplaceAct, confirmed?: { counted?: number | null }) {
+    function submit(act: ReplaceAct, confirmed?: { counted?: number }) {
         if (busy && !confirmed) return;
         if (backup && act.kind !== 'share' && !confirmed) {
             setOver({ kind: 'backup', act });
@@ -475,7 +476,7 @@ function ShareForm({
         }
         const counted = confirmed?.counted;
         if (act.choice === 'replace' && counted === undefined) {
-            setOver({ kind: 'replace', act });
+            setOver({ kind: 'replace', act, opening: ++openings });
             return;
         }
         if (act.kind === 'share') void share(act.pin, act.role, act.choice, counted);
@@ -565,7 +566,7 @@ function ShareForm({
         await queryClient.invalidateQueries({ queryKey: driveKeys.folder(node.parentId!) });
         return cleaned.node;
     }
-    function replaceConfirmed(act: ReplaceAct, counted: number | null) {
+    function replaceConfirmed(act: ReplaceAct, counted: number) {
         setOver(null);
         submit(act, { counted });
     }
@@ -997,18 +998,23 @@ function ShareForm({
         );
     }
     if (over?.kind === 'replace') {
-        const { act } = over;
+        const { act, opening } = over;
+        const again = () => setOver({ kind: 'replace', act, opening: ++openings });
         return inFamily ? (
             <FamilyReplaceQuestion
+                key={opening}
                 node={node}
                 family={area?.family ?? familySpaceOf(node)?.family ?? null}
                 onCancel={() => setOver(null)}
+                onAgain={again}
                 onReplace={(counted) => replaceConfirmed(act, counted)}
             />
         ) : (
             <MyReplaceQuestion
+                key={opening}
                 node={node}
                 onCancel={() => setOver(null)}
+                onAgain={again}
                 onReplace={(counted) => replaceConfirmed(act, counted)}
             />
         );
@@ -1645,11 +1651,13 @@ function PeopleField({
 function MyReplaceQuestion({
     node,
     onCancel,
+    onAgain,
     onReplace,
 }: {
     node: DriveNode;
     onCancel: () => void;
-    onReplace: (counted: number | null) => void;
+    onAgain: () => void;
+    onReplace: (counted: number) => void;
 }) {
     // As of when Replace was asked for: another of this person's devices may have shared it since the
     // sheet, or the list behind it, last read who has it.
@@ -1695,6 +1703,7 @@ function MyReplaceQuestion({
             unknown={unknown}
             already={alreadyOpened(names, linked)}
             onCancel={onCancel}
+            onAgain={onAgain}
             onReplace={onReplace}
         />
     );
@@ -1709,13 +1718,15 @@ function FamilyReplaceQuestion({
     node,
     family,
     onCancel,
+    onAgain,
     onReplace,
 }: {
     node: DriveNode;
     /* The family's name; null where the page doesn't know it (a share opened from Shared by me). */
     family: string | null;
     onCancel: () => void;
-    onReplace: (counted: number | null) => void;
+    onAgain: () => void;
+    onReplace: (counted: number) => void;
 }) {
     // As of when Replace was asked for, never what Info or the sheet read before.
     const [asked] = useState(() => Date.now());
@@ -1735,6 +1746,7 @@ function FamilyReplaceQuestion({
             unknown={grants.missing}
             already={alreadyOpened(names, merged.kind === 'known' && merged.links > 0, everyone)}
             onCancel={onCancel}
+            onAgain={onAgain}
             onReplace={onReplace}
         />
     );
@@ -1751,6 +1763,7 @@ function ReplaceQuestion({
     unknown,
     already,
     onCancel,
+    onAgain,
     onReplace,
 }: {
     node: DriveNode;
@@ -1761,17 +1774,21 @@ function ReplaceQuestion({
     /* Those it knows of, in a sentence (alreadyOpened); empty for nobody. */
     already: string;
     onCancel: () => void;
-    onReplace: (counted: number | null) => void;
+    onAgain: () => void;
+    onReplace: (counted: number) => void;
 }) {
-    // What may be deleted is what is there as this opens: read once, and never again while it is up.
+    // What may be deleted is what is there as this opens: read once, and never again while it is up. Without an
+    // answer nothing could be deleted, so nothing is replaced either.
     const [opening] = useState(() => ++openings);
     const history = useQuery({
         queryKey: ['replace-counted', node.id, opening],
         queryFn: () => clientFor(node.workspaceId).historyNow(node),
         staleTime: 'static',
         gcTime: 0,
+        retry: false,
         networkMode: 'always',
     });
+    const counted = history.data?.versionChanges;
     const who = loading
         ? 'Checking who could already have it.'
         : unknown
@@ -1788,14 +1805,24 @@ function ReplaceQuestion({
                     {who ? ` ${who}` : ''}
                 </DialogDescription>
             </DialogHeader>
+            {!history.isPending && counted === undefined && (
+                <div className="flex flex-wrap items-center gap-3" role="alert">
+                    <p className="text-[13px] text-destructive">
+                        Couldn’t check its earlier versions.
+                    </p>
+                    <Button variant="outline" size="sm" onClick={onAgain}>
+                        Try again
+                    </Button>
+                </div>
+            )}
             <DialogFooter>
                 <Button variant="outline" onClick={onCancel}>
                     Cancel
                 </Button>
                 <Button
                     variant="destructive"
-                    disabled={loading || history.isPending}
-                    onClick={() => onReplace(history.data?.versionChanges ?? null)}
+                    disabled={loading || counted === undefined}
+                    onClick={() => counted !== undefined && onReplace(counted)}
                 >
                     Replace and delete
                 </Button>
