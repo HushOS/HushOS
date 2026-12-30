@@ -57,6 +57,8 @@ const server = vi.hoisted(() => ({
     versions: [] as { id: string; current: boolean; mayDelete: boolean }[],
     // Versions that refuse to go (the server answered an error for them).
     stuck: new Set<string>(),
+    /* How often another version became the file's. */
+    changes: 0,
     /* This account isn't told of every version any more. */
     untold: false,
     discarded: [] as string[],
@@ -88,20 +90,27 @@ vi.mock('@/lib/drive/drive', () => ({
                 ? null
                 : {
                       currentVersionId: server.versions.find((v) => v.current)?.id ?? null,
-                      versionChanges: 1,
+                      versionChanges: server.changes,
                       alone: server.versions.length === 1,
                   },
         removeUnsharedCopy: async (...asked: unknown[]) => {
             server.removed.push(asked);
             return server.removal;
         },
-        discardHistory: async (_node: unknown, currentId: string) => {
+        discardHistory: async (
+            _node: unknown,
+            currentId: string,
+            seen: { versionChanges: number },
+        ) => {
             server.discarded.push(currentId);
             if (server.fromBefore)
                 throw Object.assign(new Error('Please try again.'), server.fromBefore);
             server.onDiscard?.();
             // As the server does: refused stale once `currentId` isn't current, all of them or none.
-            if (server.versions.find((v) => v.current)?.id !== currentId)
+            if (
+                server.versions.find((v) => v.current)?.id !== currentId ||
+                server.changes !== seen.versionChanges
+            )
                 throw Object.assign(new Error('stale'), { code: 'stale' });
             if (server.versions.some((v) => server.stuck.has(v.id))) throw new Error('refused');
             server.versions = server.versions.filter((version) => version.current);
@@ -216,6 +225,7 @@ const job = (node: DriveNode, mode: 'copy' | 'replace', signal = new AbortContro
     node,
     mode,
     startedFrom: 'v-original',
+    counted: 0,
     signal,
     allowed,
 });
@@ -229,6 +239,7 @@ beforeEach(() => {
     // Publishing the cleaned version makes it the file's current one, in the listing and the list.
     run.version.mockImplementation(async () => {
         server.children = [photo('IMG.jpg', null, 'v-clean')];
+        server.changes += 1;
         server.versions = [
             { id: 'v-clean', current: true, mayDelete: true },
             ...server.versions.map((v) => ({ ...v, current: false })),
@@ -243,6 +254,7 @@ beforeEach(() => {
     gate.hold = false;
     server.children = [photo('IMG.jpg')];
     server.versions = versions('v-original');
+    server.changes = 0;
     server.stuck = new Set();
     server.discarded = [];
     server.onDiscard = null;
@@ -588,6 +600,16 @@ describe('replace and delete the original', () => {
             cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'replace')),
         ).rejects.toThrow(PURGE_INCOMPLETE('IMG.jpg'));
         expect(server.discarded).toEqual([]);
+    });
+
+    test('a version saved and put back over while the question was up keeps them all, and nothing is shared', async () => {
+        server.versions = versions('v-original', 'v-theirs');
+        server.changes = 2;
+        await expect(
+            cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'replace')),
+        ).rejects.toThrow(PURGE_INCOMPLETE('IMG.jpg'));
+        expect(server.discarded).toEqual([]);
+        expect(server.versions).toHaveLength(3);
     });
 
     test('an earlier version that won’t go stops it: nothing is shared', async () => {
