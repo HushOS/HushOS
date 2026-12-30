@@ -53,6 +53,8 @@ public struct StorageParts: Sendable, Equatable {
     public let files: Int64
     public let versions: Int64
     public let trash: Int64
+
+    public init(files: Int64, versions: Int64, trash: Int64) { (self.files, self.versions, self.trash) = (files, versions, trash) }
 }
 
 public enum EarlierVersions {
