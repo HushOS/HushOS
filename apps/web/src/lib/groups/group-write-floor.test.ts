@@ -1,6 +1,7 @@
 import { checkClient, parseMinimums } from '@hushos/drive/protocol';
 import {
     GROUP_WRITE_HEADER,
+    GROUP_WRITE_CHANGES,
     GROUP_WRITE_HERE,
     GROUP_WRITE_PROTOCOL,
 } from '@hushos/groups/protocol';
@@ -32,10 +33,12 @@ describe('the family-write number', () => {
         expect(followsGroupWrites('web', null)).toBe(false);
         expect(followsGroupWrites('web', undefined)).toBe(false);
         expect(followsGroupWrites('web', '')).toBe(false);
-        expect(followsGroupWrites('web', String(GROUP_WRITE_PROTOCOL - 1))).toBe(false);
+        expect(followsGroupWrites('web', String(GROUP_WRITE_CHANGES - 1))).toBe(false);
         expect(followsGroupWrites('web', 'two')).toBe(false);
         expect(followsGroupWrites('web', '2.5')).toBe(false);
         expect(followsGroupWrites('web', String(GROUP_WRITE_PROTOCOL))).toBe(true);
+        // One open since the release before, which changes a family as this one does.
+        expect(followsGroupWrites('web', '4')).toBe(true);
         // A later tab against this server (a rollback): served, as a newer release is.
         expect(followsGroupWrites('web', String(GROUP_WRITE_PROTOCOL + 1))).toBe(true);
     });
@@ -91,6 +94,8 @@ test('too old to say “I’m here” is a tab with a number from before it, or 
     expect(tooOld('web/1.18.0')).toBe(true);
     expect(tooOld('web/99.0.0', GROUP_WRITE_HERE - 1)).toBe(true);
     expect(tooOld('web/1.18.0', GROUP_WRITE_HERE)).toBe(false);
+    // This version says it itself: its requests alone count for nothing.
+    expect(tooOld('web/1.18.0', GROUP_WRITE_PROTOCOL)).toBe(false);
     expect(tooOld('ios/1.17.9')).toBe(true);
     expect(tooOld('android/1.17.9')).toBe(true);
     expect(tooOld('ios/1.18.0')).toBe(false);

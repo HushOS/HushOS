@@ -2031,7 +2031,7 @@ A deployment that turns it off keeps existing family data, but does not stop ser
 Servers that run families refuse family changes from web tabs that follow older family-write rules. They answer 426 and "Update HushOS to do this. Reload the page to get the latest version."
 
 - A tab opened before an upgrade that changed those rules keeps opening files and sharing until it reloads. It can't let anyone in or change roles (docs/optional-verification.md 7.3).
-- The web sends the rules it follows as a number in the `HushOS-Group-Write` header. It is bumped only when they change (`GROUP_WRITE_PROTOCOL` in `packages/groups/src/protocol.ts`).
+- The web sends the rules it follows as a number in the `HushOS-Group-Write` header. The lowest one served goes up only when an older tab would change a family wrongly (`GROUP_WRITE_CHANGES` in `packages/groups/src/protocol.ts`).
 - So an upgrade that leaves them alone refuses no open tab, whatever the release version says.
 - A tab that sends no number counts as old. Phones aren't asked for it.
 - Once a stand-in has taken over a family, a tab from before 2.0.0 isn't sent its member lists either, since it can't read them. It gets the same answer. Phones that old are held back by `DRIVE_CLIENT_MINIMUMS`.

@@ -90,6 +90,33 @@ test('the stand-in asks, the family reads it, and a manager stops it', async () 
     expect((await ask('GET', at, sam)).body.takeover).toBeUndefined();
 });
 
+test('two tabs of a manager that both say it end it once, and once is told', async () => {
+    const { fam, maya, sam, at } = await walker();
+    await ask('POST', `${at}/takeover`, sam);
+    const stop = () => ask('POST', `${at}/takeover/stop`, maya);
+    const answers = await Promise.all([stop(), stop()]);
+    expect(answers.map(({ status }) => status)).toEqual([200, 200]);
+    expect(answers.filter(({ body }) => body.stopped)).toHaveLength(1);
+    const { rows } = await edge.db.$client.query(
+        "select user_id from group_takeover_notices where group_id = $1 and kind = 'stopped' order by user_id",
+        [fam.groupId],
+    );
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map((row) => row.user_id))).toEqual(new Set([maya.userId, sam.userId]));
+});
+
+test('the hour of a deploy: a tab from before ends one by itself and goes on changing the family, the new tab beside it finds nothing left', async () => {
+    const { fam, maya, sam, at } = await walker();
+    await ask('POST', `${at}/takeover`, sam);
+    const { call } = await kit.nextRoster(fam, maya, kit.entries(fam.h));
+    expect((await ask('POST', `${at}/rosters`, maya, OLD, call)).status).toBe(200);
+    expect(await runs(fam.groupId)).toBe(false);
+    expect(await ask('POST', `${at}/takeover/stop`, maya)).toMatchObject({
+        status: 200,
+        body: { stopped: false },
+    });
+});
+
 test('a manager’s old app ends it with any request, Drive’s too, and nothing else that arrives does', async () => {
     const { fam, maya, sam, at } = await walker();
     await ask('POST', `${at}/takeover`, sam);

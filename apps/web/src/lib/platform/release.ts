@@ -1,5 +1,6 @@
 import { createServerFn } from '@tanstack/react-start';
 import { useSyncExternalStore } from 'react';
+import { markOwnReload } from '@/lib/platform/own-reload';
 import { routePath } from '@/lib/site/analytics-paths';
 
 /*
@@ -79,6 +80,7 @@ export function mayReloadPublicPage(page: {
 /* Reloads now when the page is stale and nothing would be lost; says whether it did. */
 export function reloadIfStale(busy: boolean) {
     if (!stale || busy || typeof window === 'undefined') return false;
+    markOwnReload();
     window.location.reload();
     return true;
 }
