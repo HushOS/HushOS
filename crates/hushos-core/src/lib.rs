@@ -329,6 +329,11 @@ pub mod fuzzing {
         crate::drive::add_files::read_details(bytes)
     }
 
+    /// What a link's maker reads of a box that holds these bytes, sealed as a visitor's page could (add_files.rs).
+    pub fn sent_box(plain: &[u8], content_suite: u32) -> crate::CoreResult<crate::OpenedDrop> {
+        crate::drive::add_files::open_for_fuzzing(plain, content_suite)
+    }
+
     /// A `photo` value's body, or none when it doesn't open or is a later app's.
     pub fn photo_open_body(value: &str, content_key: &[u8], ctx: &crate::PhotoContext) -> Option<Vec<u8>> {
         crate::drive::photo::body_of(value, content_key, ctx)

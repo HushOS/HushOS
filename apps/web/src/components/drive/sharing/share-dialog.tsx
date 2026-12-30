@@ -237,14 +237,15 @@ type Over =
           entry?: TitledAddLink;
           from: 'sheet' | 'options';
       }
-    | { kind: 'replace'; act: ReplaceAct }
+    /* `opening`: asked again, it is another question, with answers of its own. */
+    | { kind: 'replace'; act: ReplaceAct; opening: number }
     /* A phone backs up here, and this lets somebody see what arrives: asked where no name was picked. */
     | { kind: 'backup'; act: Extract<ReplaceAct, { kind: 'new' | 'link' }> };
 
 /* The steps there are only while the server offers links that let people add files. */
 const ADDING: readonly Over['kind'][] = ['new-link', 'add-link-options', 'add-link-off'];
 
-/* Counts the sheet's openings, each with its own answer on what may be replaced (ShareForm). */
+/* Counts the openings of the sheet and of its Replace question, each with its own answers (ShareForm, ReplaceQuestion). */
 let openings = 0;
 
 function ShareForm({
@@ -459,9 +460,10 @@ function ShareForm({
 
     /*
      * Share, Share with someone new and New link: the cleaning choice frozen as pressed, and a
-     * replacement only once "Replace and delete the original?" was answered.
+     * replacement only once "Replace and delete the original?" was answered, which brings `counted`: another
+     * question's yes isn't that one's.
      */
-    function submit(act: ReplaceAct, confirmed = false) {
+    function submit(act: ReplaceAct, confirmed?: { counted?: number }) {
         if (busy && !confirmed) return;
         if (backup && act.kind !== 'share' && !confirmed) {
             setOver({ kind: 'backup', act });
@@ -472,13 +474,14 @@ function ShareForm({
             setError(CLEAN_GONE(node.name));
             return;
         }
-        if (act.choice === 'replace' && !confirmed) {
-            setOver({ kind: 'replace', act });
+        const counted = confirmed?.counted;
+        if (act.choice === 'replace' && counted === undefined) {
+            setOver({ kind: 'replace', act, opening: ++openings });
             return;
         }
-        if (act.kind === 'share') void share(act.pin, act.role, act.choice);
-        else if (act.kind === 'new') void shareWithNew(act.email, act.role, act.choice);
-        else void createLink(act.choice, act.asked);
+        if (act.kind === 'share') void share(act.pin, act.role, act.choice, counted);
+        else if (act.kind === 'new') void shareWithNew(act.email, act.role, act.choice, counted);
+        else void createLink(act.choice, act.asked, counted);
     }
 
     /*
@@ -489,6 +492,7 @@ function ShareForm({
      */
     async function onTarget(
         choice: CleanChoice,
+        counted: number | null,
         operation: Operation,
         grant: (
             target: DriveNode,
@@ -519,6 +523,7 @@ function ShareForm({
                 node,
                 mode: choice,
                 startedFrom: openedVersion,
+                counted,
                 signal: operation.signal,
                 allowed,
             });
@@ -561,9 +566,9 @@ function ShareForm({
         await queryClient.invalidateQueries({ queryKey: driveKeys.folder(node.parentId!) });
         return cleaned.node;
     }
-    function replaceConfirmed(act: ReplaceAct) {
+    function replaceConfirmed(act: ReplaceAct, counted: number) {
         setOver(null);
-        submit(act, true);
+        submit(act, { counted });
     }
     /* A clean stopped by the sheet closing says nothing; any other failure is the sheet's error. */
     const quiet = (cause: unknown) => cause instanceof ToolCancelled;
@@ -609,7 +614,12 @@ function ShareForm({
         keys.trustChanged ||= now.trustChanged;
         return now;
     }
-    async function share(pin: Pin, as: ShareRole, choice: CleanChoice) {
+    async function share(
+        pin: Pin,
+        as: ShareRole,
+        choice: CleanChoice,
+        counted: number | null = null,
+    ) {
         const operation = begin(choice);
         setPending('share');
         setError('');
@@ -619,7 +629,7 @@ function ShareForm({
             operation.check();
             // A fresh node, also when this runs again after Review.
             let result: Granted = { note: null, listed: true };
-            const target = await onTarget(choice, operation, async (item, bound) => {
+            const target = await onTarget(choice, counted, operation, async (item, bound) => {
                 const current = await currentNode(queryClient, item);
                 operation.check();
                 const done = await granted(
@@ -658,7 +668,12 @@ function ShareForm({
         }
     }
     /* Someone new by their email (6.3): added as 6.2 adds them, and shared with, in one step. */
-    async function shareWithNew(email: string, as: ShareRole, choice: CleanChoice) {
+    async function shareWithNew(
+        email: string,
+        as: ShareRole,
+        choice: CleanChoice,
+        counted: number | null = null,
+    ) {
         const operation = begin(choice);
         setPending('share');
         setError('');
@@ -678,7 +693,7 @@ function ShareForm({
             const keys = await granteeKeys(userId, pin);
             operation.check();
             let result: Granted = { note: null, listed: true };
-            const target = await onTarget(choice, operation, async (item, bound) => {
+            const target = await onTarget(choice, counted, operation, async (item, bound) => {
                 const current = await currentNode(queryClient, item);
                 operation.check();
                 const done = await granted(
@@ -793,6 +808,7 @@ function ShareForm({
     async function createLink(
         choice: CleanChoice,
         asked: ViewLinkChoices = { password: null, expiresAt: null },
+        counted: number | null = null,
     ) {
         const operation = begin(choice);
         setCreating(true);
@@ -801,7 +817,7 @@ function ShareForm({
             let address: Made = {};
             let note: GrantUnrecordedError | null = null;
             let listed = true;
-            const target = await onTarget(choice, operation, async (item, bound) => {
+            const target = await onTarget(choice, counted, operation, async (item, bound) => {
                 const current = await currentNode(queryClient, item);
                 operation.check();
                 let made: Awaited<ReturnType<DriveClient['createLink']>>;
@@ -982,19 +998,24 @@ function ShareForm({
         );
     }
     if (over?.kind === 'replace') {
-        const { act } = over;
+        const { act, opening } = over;
+        const again = () => setOver({ kind: 'replace', act, opening: ++openings });
         return inFamily ? (
             <FamilyReplaceQuestion
+                key={opening}
                 node={node}
                 family={area?.family ?? familySpaceOf(node)?.family ?? null}
                 onCancel={() => setOver(null)}
-                onReplace={() => replaceConfirmed(act)}
+                onAgain={again}
+                onReplace={(counted) => replaceConfirmed(act, counted)}
             />
         ) : (
             <MyReplaceQuestion
+                key={opening}
                 node={node}
                 onCancel={() => setOver(null)}
-                onReplace={() => replaceConfirmed(act)}
+                onAgain={again}
+                onReplace={(counted) => replaceConfirmed(act, counted)}
             />
         );
     }
@@ -1021,7 +1042,7 @@ function ShareForm({
                     <Button
                         onClick={() => {
                             setOver(null);
-                            submit(act, true);
+                            submit(act, {});
                         }}
                     >
                         {link ? 'Make link' : 'Share'}
@@ -1630,11 +1651,13 @@ function PeopleField({
 function MyReplaceQuestion({
     node,
     onCancel,
+    onAgain,
     onReplace,
 }: {
     node: DriveNode;
     onCancel: () => void;
-    onReplace: () => void;
+    onAgain: () => void;
+    onReplace: (counted: number) => void;
 }) {
     // As of when Replace was asked for: another of this person's devices may have shared it since the
     // sheet, or the list behind it, last read who has it.
@@ -1680,6 +1703,7 @@ function MyReplaceQuestion({
             unknown={unknown}
             already={alreadyOpened(names, linked)}
             onCancel={onCancel}
+            onAgain={onAgain}
             onReplace={onReplace}
         />
     );
@@ -1694,13 +1718,15 @@ function FamilyReplaceQuestion({
     node,
     family,
     onCancel,
+    onAgain,
     onReplace,
 }: {
     node: DriveNode;
     /* The family's name; null where the page doesn't know it (a share opened from Shared by me). */
     family: string | null;
     onCancel: () => void;
-    onReplace: () => void;
+    onAgain: () => void;
+    onReplace: (counted: number) => void;
 }) {
     // As of when Replace was asked for, never what Info or the sheet read before.
     const [asked] = useState(() => Date.now());
@@ -1720,6 +1746,7 @@ function FamilyReplaceQuestion({
             unknown={grants.missing}
             already={alreadyOpened(names, merged.kind === 'known' && merged.links > 0, everyone)}
             onCancel={onCancel}
+            onAgain={onAgain}
             onReplace={onReplace}
         />
     );
@@ -1736,6 +1763,7 @@ function ReplaceQuestion({
     unknown,
     already,
     onCancel,
+    onAgain,
     onReplace,
 }: {
     node: DriveNode;
@@ -1746,8 +1774,21 @@ function ReplaceQuestion({
     /* Those it knows of, in a sentence (alreadyOpened); empty for nobody. */
     already: string;
     onCancel: () => void;
-    onReplace: () => void;
+    onAgain: () => void;
+    onReplace: (counted: number) => void;
 }) {
+    // What may be deleted is what is there as this opens: read once, and never again while it is up. Without an
+    // answer nothing could be deleted, so nothing is replaced either.
+    const [opening] = useState(() => ++openings);
+    const history = useQuery({
+        queryKey: ['replace-counted', node.id, opening],
+        queryFn: () => clientFor(node.workspaceId).historyNow(node),
+        staleTime: 'static',
+        gcTime: 0,
+        retry: false,
+        networkMode: 'always',
+    });
+    const counted = history.data?.versionChanges;
     const who = loading
         ? 'Checking who could already have it.'
         : unknown
@@ -1764,11 +1805,25 @@ function ReplaceQuestion({
                     {who ? ` ${who}` : ''}
                 </DialogDescription>
             </DialogHeader>
+            {!history.isPending && counted === undefined && (
+                <div className="flex flex-wrap items-center gap-3" role="alert">
+                    <p className="text-[13px] text-destructive">
+                        Couldn’t check its earlier versions.
+                    </p>
+                    <Button variant="outline" size="sm" onClick={onAgain}>
+                        Try again
+                    </Button>
+                </div>
+            )}
             <DialogFooter>
                 <Button variant="outline" onClick={onCancel}>
                     Cancel
                 </Button>
-                <Button variant="destructive" disabled={loading} onClick={onReplace}>
+                <Button
+                    variant="destructive"
+                    disabled={loading || counted === undefined}
+                    onClick={() => counted !== undefined && onReplace(counted)}
+                >
                     Replace and delete
                 </Button>
             </DialogFooter>

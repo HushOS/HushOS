@@ -64,6 +64,8 @@ data class WaitingFile internal constructor(internal val file: WaitingPage.File,
         data class Said(val details: DropDetails, internal val content: ContentKey, internal val node: NewId, internal val version: NewId) : Opened { val size get() = content.plaintextSize.toLong() }
         /* The link's keys don't open on this phone, which says nothing of the file. */
         data object Link : Opened
+        /* Nor does this: only a later HushOS can open it. */
+        data object Later : Opened
         data object Damaged : Opened
     }
 
@@ -144,6 +146,7 @@ internal fun Vault.waitingFiles(after: String?): Pair<WaitingPage, List<WaitingF
         files.forEachIndexed { index, file ->
             found[file.objectId] = WaitingFile(file, link.workspaceId.lowercase(), when (val one = opened?.get(index)) {
                 is OpenedSentFile.Opened -> WaitingFile.Opened.Said(one.details, one.content, one.node, one.version)
+                is OpenedSentFile.UnknownSuite -> WaitingFile.Opened.Later
                 is OpenedSentFile.Damaged -> WaitingFile.Opened.Damaged
                 null -> WaitingFile.Opened.Link
             })

@@ -43,6 +43,7 @@ pub const TARGETS: &[&str] = &[
     "photo_index",
     "add_links_document",
     "drop_details",
+    "sent_box",
     "chunk",
     "look",
     "replaced",
@@ -80,6 +81,7 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "photo_index" => photo_index(data),
         "add_links_document" => add_links_document(data),
         "drop_details" => drop_details(data),
+        "sent_box" => sent_box(data),
         "chunk" => chunk(data),
         "look" => with_json(data, look),
         "replaced" => with_json(data, replaced),
@@ -2196,6 +2198,44 @@ pub fn drop_details(data: &[u8]) -> Value {
     })
 }
 
+/// A sent file's box as whoever made the link opens it (add_files.rs): the suite the server says, whether what
+/// follows is as long as it is (odd) or filled with spaces to a whole step, and what the box holds, sealed to the
+/// link. `later` for what only a later version knows. Nothing is skipped. Invariants: what opens is of the suite
+/// the server said, in a whole number of steps, and a thumbnail has its hash.
+pub fn sent_box(data: &[u8]) -> Value {
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let Some((&[served, exact], plain)) = data.split_first_chunk::<2>() else { return refused() };
+    let mut plain = plain.to_vec();
+    if exact % 2 == 0 {
+        plain.resize(plain.len().next_multiple_of(256), b' ');
+    }
+    let opened = match fuzzing::sent_box(&plain, u32::from(served)) {
+        Err(CoreError::UnknownSuite(_)) => return ok("later".into()),
+        Err(CoreError::Sealed(_)) => return refused(),
+        opened => opened.expect("the ids and keys are ours"),
+    };
+    let (suite, content, root) = match opened.file {
+        DropFile::Padded(content) => (3, content, None),
+        DropFile::Signed { content, root } => (4, content, Some(root)),
+    };
+    assert!(
+        suite == served && !plain.is_empty() && plain.len().is_multiple_of(256),
+        "a box no page of ours makes"
+    );
+    assert_eq!(
+        content.thumbnail_hash.is_some(),
+        suite == 4 && content.thumbnail_bytes > 0,
+        "a thumbnail without its hash"
+    );
+    let DropDetails { name, mime, modified, from } = opened.details;
+    ok(json!({
+        "suite": suite, "key": hex(&content.key), "size": content.plaintext_size,
+        "thumbnail": content.thumbnail_bytes, "hash": content.thumbnail_hash.as_deref().map(hex),
+        "root": root.as_deref().map(hex),
+        "details": { "name": name, "mime": mime, "modified": modified, "from": from },
+    }))
+}
+
 /// A stored chunk sealed and opened in pieces (chunk_sealing.rs, chunk_opening.rs), held to `chunk_encrypt` and
 /// `chunk_decrypt`, and both to the web's `encryptChunk` and `decryptChunk`: the sealed bytes are in the verdict.
 /// The suite's bit, the file's size, how long the pieces are, then changes of three bytes each: one bit, a cut, a
@@ -3661,6 +3701,32 @@ mod tests {
                 let got = verdict["out"].as_array().unwrap().iter().find(|got| got["id"] == wanted["id"]);
                 assert_eq!(got.unwrap()["do"], wanted["do"], "{}", case["name"]);
             }
+        }
+    }
+
+    /* Every shared case of a sent file's box through its target, its answer as stated by hand. */
+    #[test]
+    fn the_verdict_on_boxes_holds_to_every_case() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/sent-box-cases.json");
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let bytes = |value: &Value| base64url_decode(value.as_str().unwrap().into()).unwrap();
+        let hex = |value: &Value| {
+            value.as_str().map(|_| bytes(value).iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+        };
+        let asked = |suite: &Value, plain: &Value| {
+            sent_box(&[&[suite.as_u64().unwrap() as u8, 1], &bytes(plain)[..]].concat())
+        };
+        for case in fixture["boxes"].as_array().unwrap() {
+            let expected = json!({
+                "suite": case["suite"], "key": hex(&case["contentKey"]), "size": case["plaintextSize"],
+                "thumbnail": case["thumbnailBytes"], "hash": hex(&case["thumbnailHash"]), "root": hex(&case["root"]),
+                "details": case["details"],
+            });
+            assert_eq!(asked(&case["suite"], &case["plain"]), ok(expected), "{}", case["name"]);
+        }
+        for case in fixture["read"].as_array().unwrap() {
+            let expected = if case["outcome"] == "later" { ok("later".into()) } else { refused() };
+            assert_eq!(asked(&case["served"], &case["plain"]), expected, "{}", case["name"]);
         }
     }
 

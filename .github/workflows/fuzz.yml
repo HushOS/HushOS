@@ -204,6 +204,7 @@ jobs:
                     - photo_index
                     - add_links_document
                     - drop_details
+                    - sent_box
                     - chunk
                     - look
                     - replaced

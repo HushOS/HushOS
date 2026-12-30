@@ -3503,6 +3503,42 @@ describe('the write version (F9)', () => {
         ).rejects.toThrow('could not be checked');
     });
 
+    test('a list written out of turn is repaired less what this device ended, which the answer names', async () => {
+        const { alice, ws } = await family();
+        const entry = (at: number) => ({
+            digest: encode(new Uint8Array(32).fill(at)),
+            nodeId: `99999999-9999-4999-8999-99999999999${at}`,
+            grantee: 'c1c1c1c1-0000-4000-8000-000000000009',
+        });
+        const [ended, kept, planted] = [entry(1), entry(2), entry(3)];
+        const list = (entries: (typeof ended)[]) =>
+            alice.call('familySharesSign', {
+                workspaceId: ws,
+                current: null,
+                documentVersion: null,
+                rosters: [],
+                entries,
+                mark: null,
+            });
+        const one = await list([ended, kept]);
+        // Another version 1, stored over it as document 2.
+        const rival = await list([ended, kept, planted]);
+        const pair = ({ nodeId, grantee }: typeof ended) => ({ nodeId, grantee });
+        const repaired = await alice.call('familySharesRepair', {
+            workspaceId: ws,
+            current: rival.document,
+            documentVersion: 2,
+            rosters: [],
+            mark: one.mark,
+            live: [ended, kept].map((at) => at.digest),
+            ended: [pair(ended), { ...pair(kept), digest: planted.digest }],
+        });
+        expect(repaired).toMatchObject({
+            kept: [kept.digest],
+            ended: [{ ...ended, addedAt: 1 }],
+        });
+    });
+
     test('design 2.10 (F11): deleting a folder stages its tombstone alone, and the folder is written and opened no more', async () => {
         const f = await family();
         const staged = await f.alice.call('groupStage', {
@@ -7674,7 +7710,7 @@ describe('a link that lets people add files, on a family folder', () => {
         const [contentKey, contentNonce] = [generateKey(), generateContentNonce()];
         const said = { name: 'beach.jpg', mime: null, modified: null, from: 'Erik' };
         const drop = await sealDrop(
-            { contentKey, plaintextSize: 5, thumbnailBytes: 0 },
+            { suite: 3, record: { contentKey, plaintextSize: 5, thumbnailBytes: 0 } },
             said,
             keys,
             { ...ctx, dropId: DROP, objectId: OBJECT },
