@@ -359,7 +359,8 @@ class ItemsSaidTest {
         for (status in listOf(408, 429, 500, 502, 503, 504)) assertTrue("$status", noAnswer(said(status, words("busy"))))
         // A page of something in between, whatever its number.
         for (status in listOf(403, 404, 410, 451)) assertTrue("$status without words", noAnswer(said(status, JSONObject())))
-        for ((status, code) in listOf(400 to null, 401 to null, 403 to "forbidden", 404 to "not-found", 409 to "trashed", 410 to "gone", 418 to "new-to-this-app", 423 to "locked", 426 to "upgrade", 501 to "unsupported"))
+        assertTrue("words alone are somebody else's", noAnswer(said(400, words(null))))
+        for ((status, code) in listOf(400 to "invalid", 401 to null, 403 to "forbidden", 404 to "not-found", 409 to "trashed", 410 to "gone", 418 to "new-to-this-app", 423 to "locked", 426 to "upgrade", 501 to "unsupported"))
             assertTrue("$status is an answer", !noAnswer(said(status, words(code))))
         server.beforeAnswer = { _, _ -> throw java.io.IOException("offline") }
         assertTrue(noAnswer(assertThrows(Exception::class.java) { phone.api.versionUrl(version, ws) }))
