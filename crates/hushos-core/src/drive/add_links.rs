@@ -156,6 +156,9 @@ pub enum OpenedSentFile {
     /// Its sizes are the object's as far as the server lists it. Only its last chunk, opened, proves them.
     /// `node` and `version` are the ids it has in the drive, whoever takes it in.
     Opened { content: ContentKey, details: DropDetails, node: NewId, version: NewId },
+    /// Only a later version of the app can open it, which says nothing of the file: never deleted by itself, and never
+    /// closed as taken in.
+    UnknownSuite,
     /// It is no file its link's page sent, or it is damaged.
     Damaged,
 }
@@ -518,7 +521,11 @@ fn files_open(ctx: AddFilesContext, seed: &[u8], files: Vec<SentFile>) -> CoreRe
     let keys = add_files_keys(seed.to_vec(), ctx.link_id.clone())?;
     Ok(files
         .iter()
-        .map(|file| sent_open(&ctx, seed, &keys, file).unwrap_or(OpenedSentFile::Damaged))
+        .map(|file| match sent_open(&ctx, seed, &keys, file) {
+            Ok(opened) => opened,
+            Err(CoreError::UnknownSuite(_)) => OpenedSentFile::UnknownSuite,
+            Err(_) => OpenedSentFile::Damaged,
+        })
         .collect())
 }
 
@@ -577,6 +584,7 @@ pub fn name_can_run(name: String) -> bool {
 mod tests {
     use super::*;
     use crate::drive::add_files::{add_files_box_open, drop_seal};
+    use crate::drive::content_v4::SignedVersionRecord;
 
     const USER: &str = "0190a8c0-3333-4333-8333-333333333333";
     const SPACE: &str = "0190a8c0-1111-4111-8111-111111111111";
@@ -755,6 +763,37 @@ mod tests {
         let whole: Vec<bool> =
             opened.iter().map(|one| matches!(one, OpenedSentFile::Opened { .. })).collect();
         assert_eq!(whole, [true, false, false, false, false, false, false, true]);
+        // Nor does one only a later version can open, and it isn't called damaged: a suite the server names, and
+        // one that is known and not taken in yet.
+        let record = SignedVersionRecord {
+            key: random(32).into(),
+            plaintext_size: 5,
+            thumbnail_bytes: 0,
+            thumbnail_hash: None,
+        };
+        let sealed = drop_seal(
+            DropContext {
+                workspace_id: SPACE.into(),
+                link_id: LINK.into(),
+                drop_id: good.id.clone(),
+                object_id: good.object_id.clone(),
+            },
+            keys.clone(),
+            DropFile::Signed { record, root: random(32) },
+            DropDetails { name: Some("a".into()), mime: None, modified: None, from: None },
+        )
+        .unwrap();
+        let next = SentFile {
+            content_suite: 4,
+            key_envelope: encode(&sealed.key_envelope),
+            body: encode(&sealed.body_envelope),
+            ..good.clone()
+        };
+        let later = vec![SentFile { content_suite: 5, ..good.clone() }, next, good.clone()];
+        assert!(matches!(
+            sent_files_open(link.clone(), key.clone(), later).unwrap()[..],
+            [OpenedSentFile::UnknownSuite, OpenedSentFile::UnknownSuite, OpenedSentFile::Opened { .. }]
+        ));
         // A link whose record doesn't open here says nothing of its files.
         assert!(unopened(sent_files_open(link, random(32), vec![good])));
     }
@@ -830,7 +869,7 @@ mod tests {
                     OpenedSentFile::Opened { details, node, version, .. } => {
                         (details.name.as_deref(), &*node.id, &*version.id)
                     }
-                    OpenedSentFile::Damaged => (None, "", ""),
+                    OpenedSentFile::UnknownSuite | OpenedSentFile::Damaged => (None, "", ""),
                 })
                 .collect()
         }

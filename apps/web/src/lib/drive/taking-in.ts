@@ -24,9 +24,10 @@ export type AsideFile = Aside &
         | {
               /*
                * `unopened`: the link's keys don't open on this device, which says nothing of the file.
-               * `damaged`: the file itself. `folder`: it is fine, and the folder can't take it.
+               * `later`: nor does it that only a later version of HushOS can open it. `damaged`: the file
+               * itself. `folder`: it is fine, and the folder can't take it.
                */
-              why: 'unopened' | 'damaged' | 'folder';
+              why: 'unopened' | 'later' | 'damaged' | 'folder';
           }
         /* Somebody can open the folder whom none of this account's devices noted: asked about first. */
         | { why: 'seen'; by: Opener[] }
@@ -72,6 +73,9 @@ const PROVEN_AT_ONCE = 3;
 
 /* What the folder can't take, now or later; the rest is worth another try by itself. */
 const NOT_THERE = new Set(['not-found', 'frozen', 'too-deep', 'policy']);
+
+/* Why one that wasn't opened is set aside. */
+const WHY = { link: 'unopened', file: 'damaged', later: 'later' } as const;
 
 const objectOf = ({ file }: Pick<Aside, 'file'>) => file.file.objectId;
 /*
@@ -193,7 +197,7 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
             setAside(
                 broken.map((one) => ({
                     ...one,
-                    why: one.file.error === 'link' ? 'unopened' : 'damaged',
+                    why: WHY[one.file.error!],
                 })),
             );
         const sound = files.filter(

@@ -162,6 +162,7 @@ function AsideGroup({ files }: { files: AsideFile[] }) {
     const reason = {
         damaged: one ? 'It’s damaged.' : 'They’re damaged.',
         unopened: `This device can’t open ${one ? 'it' : 'them'}.`,
+        later: `Update HushOS to add ${one ? 'this file' : 'these files'}.`,
         folder: `This folder can’t take ${one ? 'it' : 'them'}.`,
         seen: seenBy,
     }[first.why];

@@ -133,6 +133,7 @@ private fun AsideGroup(model: DriveViewModel, state: DriveState, group: AsideFil
     val reason = when (first.why) {
         AsideFile.Why.Damaged -> if (one) "It’s damaged." else "They’re damaged."
         AsideFile.Why.Unopened -> "This device can’t open ${if (one) "it" else "them"}."
+        AsideFile.Why.Later -> "Update HushOS to add ${if (one) "this file" else "these files"}."
         AsideFile.Why.Folder -> "This folder can’t take ${if (one) "it" else "them"}."
         is AsideFile.Why.Seen -> {
             // A contact by the name this person keeps, anyone else by address.

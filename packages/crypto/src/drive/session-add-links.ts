@@ -223,7 +223,8 @@ export type AddLinkResults = {
     };
     driveSealPageReport: { envelopes: { userId: string; keyEnvelope: string }[] };
     /* In the order given. `link`: nothing here opens its link, which says nothing of the file. */
-    driveSentOpen: { files: (OpenedSentFile | { error: 'link' | 'file' })[] };
+    /* `later`: only a later version of HushOS can open it, which says nothing of the file. */
+    driveSentOpen: { files: (OpenedSentFile | { error: 'link' | 'file' | 'later' })[] };
     /* `proven`: its last chunk opened already, and it was listed as it was since. */
     driveSentRead: { chunkCount: number; proven: boolean };
     driveSentForget: { forgotten: number };
@@ -725,7 +726,7 @@ export function createAddLinksSession(session: {
                     out.push(await openOne(file, from.link, from.own));
                 } catch (error) {
                     if (!(error instanceof CryptoError)) throw error;
-                    out.push({ error: 'file' });
+                    out.push({ error: error instanceof UnknownSuiteError ? 'later' : 'file' });
                 }
             }
             return { files: out };

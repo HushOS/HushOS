@@ -140,6 +140,7 @@ test('a damaged file stays out, one that doesn’t open too, and the rest go in'
         file('cut'),
         file('shut', { opened: undefined, error: 'file' }),
         file('key', { opened: undefined, error: 'link' }),
+        file('new', { opened: undefined, error: 'later' }),
         file('b', { opened: { name: null, mime: null, modified: null, from: null, size: 1 } }),
     ];
     server.damaged = ['cut'];
@@ -148,8 +149,14 @@ test('a damaged file stays out, one that doesn’t open too, and the rest go in'
     expect(aside()).toEqual([
         ['shut', 'damaged'],
         ['key', 'unopened'],
+        ['new', 'later'],
         ['cut', 'damaged'],
     ]);
+    // HushOS was updated meanwhile: nobody has to ask for it again.
+    server.files = [file('new')];
+    await round();
+    expect(server.sent.at(-1)!.names).toEqual(['new.pdf']);
+    expect(aside()).toEqual([]);
 });
 
 test('a folder that can’t take them: said, tried again, and another one takes them', async () => {

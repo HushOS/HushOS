@@ -48,6 +48,8 @@ class AsideFile(val file: WaitingFile, val at: FolderAt, val linkFolderId: Strin
     sealed interface Why {
         /* The link's keys don't open on this phone, which says nothing of the file. */
         data object Unopened : Why
+        /* Only a later HushOS can open it, which says nothing of the file either. */
+        data object Later : Why
         data object Damaged : Why
         /* The file is fine, and the folder can't take it. */
         data object Folder : Why
@@ -66,7 +68,7 @@ class AsideFile(val file: WaitingFile, val at: FolderAt, val linkFolderId: Strin
 
     companion object {
         fun groups(aside: List<AsideFile>): List<Group> = aside.groupBy { one ->
-            val why = when (one.why) { Why.Unopened -> "unopened"; Why.Damaged -> "damaged"; Why.Folder -> "folder"; is Why.Seen -> "seen" }
+            val why = when (one.why) { Why.Unopened -> "unopened"; Why.Later -> "later"; Why.Damaged -> "damaged"; Why.Folder -> "folder"; is Why.Seen -> "seen" }
             (listOf(why, one.at.folderId) + one.by.map { it.who }.sorted()).joinToString(" ")
         }.map { (key, files) -> Group(key, files) }
     }
@@ -203,6 +205,7 @@ class TakingIn {
             when (one.file.opened) {
                 is WaitingFile.Opened.Said -> null
                 WaitingFile.Opened.Link -> one.aside(AsideFile.Why.Unopened)
+                WaitingFile.Opened.Later -> one.aside(AsideFile.Why.Later)
                 WaitingFile.Opened.Damaged -> one.aside(AsideFile.Why.Damaged)
             }
         })
