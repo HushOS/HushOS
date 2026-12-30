@@ -2,8 +2,6 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { log } from '@hushos/logging';
 import { watchPartCheck, type Asks } from './part-check-watch';
 
-vi.mock('@hushos/env/app', () => ({ appEnv: { APP_ORIGIN: 'https://drive.test' } }));
-
 /* When the store is asked, what stands until it answers, and what the operator is told. */
 type Found = Awaited<ReturnType<Asks['tryForms']>>;
 const said = {
