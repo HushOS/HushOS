@@ -325,6 +325,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         private set
     private val verdicts = FamilyVerdicts { folders.groupOfWorkspace(it) }
     private val checkedAt = HashMap<String, Long>()
+    /* When the last pass over every family began checking them. A list read alone doesn't move it. */
     private var syncedAt = 0L
     /* When the server was asked for the families it last listed (System.nanoTime), and whether one this phone knows is left that it neither listed nor said is over. */
     private class Listing(val asked: Long, val unsettled: Boolean)
@@ -756,8 +757,10 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /* Whether the menu offers it, for the take-over the page shows: the same answer as the app's own stop goes by (Here). */
     private suspend fun noteStopKeys(groupId: String, s: FamilySession) {
+        val shownAs = shownRevision[groupId]
         val keys = if (details[groupId]?.takeover == null) null else gate.run(s) { s.owner.families.ownKeys(groupId) }?.getOrNull()
-        if (!gate.current(s)) return
+        // A later check of the family says it for itself.
+        if (!gate.current(s) || shownRevision[groupId] != shownAs) return
         if (keys == null) stopKeys.remove(groupId) else stopKeys[groupId] = keys
     }
 
@@ -2000,6 +2003,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     private suspend fun runFamilyPass(s: FamilySession) {
         val listed = listFamilies(s) ?: return
+        if (gate.current(s)) syncedAt = now()
         // One pass: route 25 asked once for every family listed, in this coroutine only (FamilySync.pass).
         withContext(FamilySync.pass()) {
             for (summary in listed) {
@@ -2032,7 +2036,6 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             list = listed
             served = true
             listRefused = false
-            syncedAt = now()
             // A family this account is in has its due work checked in the background too, the app closed or not; so does
             // one this phone still keeps whose removal isn't settled (only a confirmed not-member lets it go).
             model.familyWork(listed.any { it.state == "active" } || unsettled.isNotEmpty() || gone.any { it.state != FamilyState.Wiped })
@@ -2405,9 +2408,10 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val s = begin() ?: return
         while (gate.current(s)) (listRun?.done ?: break).join()
         if (!gate.current(s)) return
+        val listed = listFamilies(s)
         // Without an answer now, the next tick asks.
-        syncedAt = 0L
-        val summary = listFamilies(s)?.firstOrNull { it.id == groupId } ?: return
+        if (listed == null && gate.current(s)) syncedAt = 0L
+        val summary = listed?.firstOrNull { it.id == groupId } ?: return
         while (gate.current(s)) (syncDone[groupId] ?: break).join()
         refreshFamily(summary, session = s)
     }

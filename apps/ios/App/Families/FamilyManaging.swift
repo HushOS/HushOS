@@ -294,8 +294,10 @@ extension DriveStore {
     /* Whether the menu offers it, for the take-over the page shows: the same answer as the app's own stop goes by (Here). */
     func noteStopKeys(_ groupId: String, session: Session? = nil) async {
         guard let session = session ?? beginSession() else { return }
+        let shownAs = familyGenerations.current(groupId)
         let keys = familyDetails[groupId]?.takeover == nil ? nil : try? await inFamily(session, { await $0.ownKeys(groupId) })
-        if current(session) { familyStopKeys[groupId] = keys }
+        // A later check of the family says it for itself.
+        if current(session), familyGenerations.current(groupId) == shownAs { familyStopKeys[groupId] = keys }
     }
 
     /* A stand-in's takeover ended by hand, in one tap: it takes nothing from anybody. The family is read again whatever came of it. */

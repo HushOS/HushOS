@@ -649,6 +649,7 @@ final class DriveStore {
     var familyStopKeys: [String: OwnKeys] = [:]
     /* Moved by every trust reload (refreshSigners): pins saved or changed on another device are read again on it. */
     var trustGeneration = 0
+    /* When the last pass over every family began checking them. A list read alone doesn't move it. */
     @ObservationIgnored var familiesSyncedAt: Date?
     var mounts: [ShareMount] = [] {
         didSet {

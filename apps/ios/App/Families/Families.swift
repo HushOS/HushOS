@@ -346,6 +346,7 @@ extension DriveStore {
         guard let session = session ?? beginSession(), current(session) else { return }
         if !force, let at = familiesSyncedAt, Date().timeIntervalSince(at) < 60, familyList != nil, !familyListStanding.refused { return }
         let listed = await listFamilies(session)
+        if listed != nil, current(session) { familiesSyncedAt = Date() }
         // Each family checked in turn; a caller that stopped waiting starts no more checks (none of whose outcome is lost).
         // One pass: route 25 asked once for every family listed, by this task's own syncs only (FamilySync.inPass).
         await FamilySync.inPass {
@@ -387,7 +388,6 @@ extension DriveStore {
                 self.familyList = found.listed
                 self.familiesServed = true
                 self.familyListStanding.came()
-                self.familiesSyncedAt = Date()
                 for groupId in found.removed { self.removed(groupId) }
                 for (groupId, words) in found.failed { self.couldntRemove(groupId, words) }
             case .failure(let error):
@@ -405,9 +405,10 @@ extension DriveStore {
         guard let session = beginSession() else { return }
         while familyListAsked != nil, current(session) { await familyListTurn.wait() }
         guard current(session) else { return }
+        let listed = await listFamilies(session)
         // Without an answer now, the next tick asks.
-        familiesSyncedAt = nil
-        guard let summary = await listFamilies(session)?.first(where: { $0.id == groupId }) else { return }
+        if listed == nil, current(session) { familiesSyncedAt = nil }
+        guard let summary = listed?.first(where: { $0.id == groupId }) else { return }
         while familySyncing.contains(groupId), current(session) { await familySyncTurn.wait() }
         await refreshFamily(summary, session: session)
     }
