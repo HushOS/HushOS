@@ -578,7 +578,7 @@ class FamilySharingTest {
             record = older, granteeId = server.grace.id))
         assertTrue("done", ended.listed)
         assertEquals(emptyList<String>(), listed(phone))
-        assertTrue("nothing owed", FamilySharesStore.of(org.robolectric.RuntimeEnvironment.getApplication()).read(family.member.id, family.workspaceId).pending.isEmpty())
+        assertTrue("nothing owed", FamilySharesStore.of(org.robolectric.RuntimeEnvironment.getApplication()).read(family.member.id, family.workspaceId).owed.isEmpty)
     }
 
     /*
@@ -616,7 +616,7 @@ class FamilySharingTest {
         val ended = phone.vault.endOutside(OutsideShare(shared.share.id, family.workspaceId, family.fileId, "", "Maya", "Grace", link = false, granteeId = server.grace.id))
         assertTrue(ended.listed)
         assertEquals("no write", written, family.documents.getValue(FAMILY_SHARES_KIND).first)
-        assertTrue(FamilySharesStore.of(org.robolectric.RuntimeEnvironment.getApplication()).read(family.member.id, family.workspaceId).pending.isEmpty())
+        assertTrue(FamilySharesStore.of(org.robolectric.RuntimeEnvironment.getApplication()).read(family.member.id, family.workspaceId).owed.isEmpty)
     }
 
     /*
