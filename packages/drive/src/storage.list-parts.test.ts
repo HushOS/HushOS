@@ -14,7 +14,7 @@ const server = createServer((request, response) => {
         (part) =>
             `<Part><PartNumber>${part}</PartNumber><ETag>"e"</ETag><Size>${part}</Size></Part>`,
     );
-    const more = marker + 2 < 5 || asked > 20;
+    const more = marker + 2 < 5 && asked < 20;
     const where = `<IsTruncated>${more}</IsTruncated>${more ? next(marker) : ''}`;
     response.end(`<ListPartsResult>${where}${page.join('')}</ListPartsResult>`);
 });

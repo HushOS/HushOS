@@ -518,6 +518,20 @@ describe('in a batch', () => {
             upload: { id: first.upload.id },
             parts: [addressOf(1), addressOf(2, 4096)],
         });
+        // Shared with one more since: that is asked at its end, and what has begun goes on.
+        const lee = await signedIn(edge);
+        await helpers.insertLegacyShare({
+            workspaceId: owner.workspaceId,
+            nodeId: top.id,
+            granterUserId: owner.userId,
+            granteeUserId: lee.userId,
+            role: 'editor',
+            keyEpoch: top.keyEpoch,
+            shareEnvelope: randomBytes(4565),
+        });
+        const [more] = (await begin(await file.body([1]), await (await send(1)).body([]))).body
+            .results;
+        expect(more).toMatchObject({ status: 'begun', upload: { id: first.upload.id } });
         // Cancelled since: no address.
         await post(`/uploads/${first.upload.id}/abort`, {});
         const [over] = (await begin(await file.body([1]))).body.results;
