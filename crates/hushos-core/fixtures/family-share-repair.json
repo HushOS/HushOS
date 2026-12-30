@@ -129,9 +129,7 @@
             ],
             "ended": [],
             "expected": {
-                "entries": [
-                    "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"
-                ],
+                "entries": ["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"],
                 "listVersion": 4,
                 "previous": "served"
             }
@@ -173,9 +171,7 @@
                 }
             ],
             "expected": {
-                "entries": [
-                    "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"
-                ],
+                "entries": ["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"],
                 "listVersion": 4,
                 "previous": "served"
             }
@@ -223,9 +219,7 @@
                 }
             ],
             "expected": {
-                "entries": [
-                    "TZbi5IlYJAYcOsV3TYxeD1Xx2MwT1YZf70s2ocnhp4Y"
-                ],
+                "entries": ["TZbi5IlYJAYcOsV3TYxeD1Xx2MwT1YZf70s2ocnhp4Y"],
                 "listVersion": 4,
                 "previous": "served"
             }
@@ -533,9 +527,7 @@
                         3,
                         4503599627370495,
                         "9WWZd__UM6Y3pf8C-W4PXPDY_KZ_ZKvHR5s4_W5WfT8",
-                        [
-                            "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"
-                        ]
+                        ["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"]
                     ]
                 ]
             },
@@ -568,9 +560,7 @@
                         3,
                         4294967299,
                         "rtjIoqIJv2ckJTBhwv3QOKkW2fRXqTo3aNk4dXCTjKs",
-                        [
-                            "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"
-                        ]
+                        ["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"]
                     ]
                 ],
                 "documentVersion": 3
@@ -604,9 +594,7 @@
                         3,
                         4294967299,
                         "rtjIoqIJv2ckJTBhwv3QOKkW2fRXqTo3aNk4dXCTjKs",
-                        [
-                            "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"
-                        ]
+                        ["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"]
                     ]
                 ]
             },
@@ -771,9 +759,7 @@
             ],
             "ended": [],
             "expected": {
-                "entries": [
-                    "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"
-                ],
+                "entries": ["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"],
                 "listVersion": 4,
                 "previous": "served"
             }
@@ -810,9 +796,7 @@
             ],
             "ended": [],
             "expected": {
-                "entries": [
-                    "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"
-                ],
+                "entries": ["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"],
                 "listVersion": 4,
                 "previous": "served"
             }
@@ -834,9 +818,7 @@
                         3,
                         4503599627370495,
                         "9WWZd__UM6Y3pf8C-W4PXPDY_KZ_ZKvHR5s4_W5WfT8",
-                        [
-                            "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"
-                        ]
+                        ["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"]
                     ]
                 ]
             },
@@ -847,9 +829,7 @@
             ],
             "ended": [],
             "expected": {
-                "entries": [
-                    "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"
-                ],
+                "entries": ["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"],
                 "listVersion": 4,
                 "previous": "served"
             }
@@ -867,12 +847,7 @@
             "documentVersion": 3,
             "mark": {
                 "seen": [
-                    [
-                        2,
-                        2,
-                        "j3kN5eRkv2o8v7cPOqu6ZEO4UAnLTFWaiEGXF_3mjmY",
-                        null
-                    ],
+                    [2, 2, "j3kN5eRkv2o8v7cPOqu6ZEO4UAnLTFWaiEGXF_3mjmY", null],
                     [
                         3,
                         2,
@@ -917,9 +892,7 @@
                         2,
                         2,
                         "j3kN5eRkv2o8v7cPOqu6ZEO4UAnLTFWaiEGXF_3mjmY",
-                        [
-                            "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"
-                        ]
+                        ["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"]
                     ],
                     [
                         3,
@@ -958,9 +931,7 @@
                         3,
                         8,
                         "Scq41ZvnSusZqKZAM_YDzQx76mmNs8qf2CuNNZgP62I",
-                        [
-                            "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"
-                        ]
+                        ["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"]
                     ]
                 ],
                 "documentVersion": 8
@@ -981,9 +952,7 @@
                         3,
                         4503599627370495,
                         "9WWZd__UM6Y3pf8C-W4PXPDY_KZ_ZKvHR5s4_W5WfT8",
-                        [
-                            "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"
-                        ]
+                        ["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"]
                     ]
                 ]
             },
@@ -1005,14 +974,7 @@
             },
             "documentVersion": 7,
             "mark": {
-                "seen": [
-                    [
-                        3,
-                        9,
-                        "PsDIXp6EMS-QZSYpBGGWzIMM-_AxgCmfONh8onbVqPI",
-                        []
-                    ]
-                ],
+                "seen": [[3, 9, "PsDIXp6EMS-QZSYpBGGWzIMM-_AxgCmfONh8onbVqPI", []]],
                 "documentVersion": 8
             },
             "live": [
@@ -1256,12 +1218,7 @@
                     "expected": {
                         "listVersion": 1,
                         "digest": "4tDbwE-iEzsYzc5Fkc3bxMVYU9UDDrPWDBrYFkTYDAk",
-                        "entries": [
-                            [
-                                "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE",
-                                1
-                            ]
-                        ]
+                        "entries": [["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE", 1]]
                     }
                 },
                 {
@@ -1282,12 +1239,7 @@
                     "expected": {
                         "listVersion": 2,
                         "digest": "LrXytNS9nwsg9g8ulU1xyDPYWYdBKsPMB5nJ6zswtKs",
-                        "entries": [
-                            [
-                                "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE",
-                                2
-                            ]
-                        ]
+                        "entries": [["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE", 2]]
                     }
                 },
                 {
@@ -1303,12 +1255,7 @@
                     "expected": {
                         "listVersion": 2,
                         "digest": "LrXytNS9nwsg9g8ulU1xyDPYWYdBKsPMB5nJ6zswtKs",
-                        "entries": [
-                            [
-                                "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE",
-                                2
-                            ]
-                        ]
+                        "entries": [["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE", 2]]
                     }
                 }
             ]
@@ -1327,12 +1274,7 @@
                     "expected": {
                         "listVersion": 1,
                         "digest": "4tDbwE-iEzsYzc5Fkc3bxMVYU9UDDrPWDBrYFkTYDAk",
-                        "entries": [
-                            [
-                                "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE",
-                                1
-                            ]
-                        ]
+                        "entries": [["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE", 1]]
                     }
                 },
                 {
@@ -1353,12 +1295,7 @@
                     "expected": {
                         "listVersion": 2,
                         "digest": "LrXytNS9nwsg9g8ulU1xyDPYWYdBKsPMB5nJ6zswtKs",
-                        "entries": [
-                            [
-                                "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE",
-                                2
-                            ]
-                        ]
+                        "entries": [["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE", 2]]
                     }
                 },
                 {
@@ -1379,12 +1316,7 @@
                     "expected": {
                         "listVersion": 3,
                         "digest": "K01udxDLyVSi6Ofl-9SANr_Huxu5LN2T2D3AIaKKaF4",
-                        "entries": [
-                            [
-                                "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE",
-                                3
-                            ]
-                        ]
+                        "entries": [["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE", 3]]
                     }
                 }
             ]
@@ -1403,12 +1335,7 @@
                     "expected": {
                         "listVersion": 1,
                         "digest": "B3hDQ15R8ak9xhJaeV0uUv3t6HD6jXH-T0itDi6mG9U",
-                        "entries": [
-                            [
-                                "TZbi5IlYJAYcOsV3TYxeD1Xx2MwT1YZf70s2ocnhp4Y",
-                                1
-                            ]
-                        ]
+                        "entries": [["TZbi5IlYJAYcOsV3TYxeD1Xx2MwT1YZf70s2ocnhp4Y", 1]]
                     }
                 },
                 {
@@ -1423,14 +1350,8 @@
                         "listVersion": 2,
                         "digest": "i3yn7u78dJEMv--rOzGDBAMWrLRQA3BuNWUUWrHcOdI",
                         "entries": [
-                            [
-                                "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE",
-                                2
-                            ],
-                            [
-                                "TZbi5IlYJAYcOsV3TYxeD1Xx2MwT1YZf70s2ocnhp4Y",
-                                1
-                            ]
+                            ["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE", 2],
+                            ["TZbi5IlYJAYcOsV3TYxeD1Xx2MwT1YZf70s2ocnhp4Y", 1]
                         ]
                     }
                 },
@@ -1446,18 +1367,9 @@
                         "listVersion": 3,
                         "digest": "2zQ_8OVwnO0Af2CtZ8zHTD0WmGwaKyqw1iXCK1794E0",
                         "entries": [
-                            [
-                                "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE",
-                                2
-                            ],
-                            [
-                                "TZbi5IlYJAYcOsV3TYxeD1Xx2MwT1YZf70s2ocnhp4Y",
-                                1
-                            ],
-                            [
-                                "Y4wkSXb5YbFJnRzV4nNJ9tpBrMkqCMLkw17LJ_835Do",
-                                3
-                            ]
+                            ["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE", 2],
+                            ["TZbi5IlYJAYcOsV3TYxeD1Xx2MwT1YZf70s2ocnhp4Y", 1],
+                            ["Y4wkSXb5YbFJnRzV4nNJ9tpBrMkqCMLkw17LJ_835Do", 3]
                         ]
                     }
                 },
@@ -1480,18 +1392,9 @@
                         "listVersion": 4,
                         "digest": "87sReECUbBTj0yBeabyruesPE7rkRyICSEyTlCwU4jU",
                         "entries": [
-                            [
-                                "BnLVlTcTh7asGCFQ0Hd7gIPZfVoo0JmlH_WVz7TlUTU",
-                                4
-                            ],
-                            [
-                                "TZbi5IlYJAYcOsV3TYxeD1Xx2MwT1YZf70s2ocnhp4Y",
-                                1
-                            ],
-                            [
-                                "Y4wkSXb5YbFJnRzV4nNJ9tpBrMkqCMLkw17LJ_835Do",
-                                3
-                            ]
+                            ["BnLVlTcTh7asGCFQ0Hd7gIPZfVoo0JmlH_WVz7TlUTU", 4],
+                            ["TZbi5IlYJAYcOsV3TYxeD1Xx2MwT1YZf70s2ocnhp4Y", 1],
+                            ["Y4wkSXb5YbFJnRzV4nNJ9tpBrMkqCMLkw17LJ_835Do", 3]
                         ]
                     }
                 }
@@ -1511,12 +1414,7 @@
                     "expected": {
                         "listVersion": 1,
                         "digest": "4tDbwE-iEzsYzc5Fkc3bxMVYU9UDDrPWDBrYFkTYDAk",
-                        "entries": [
-                            [
-                                "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE",
-                                1
-                            ]
-                        ]
+                        "entries": [["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE", 1]]
                     }
                 },
                 {
@@ -1537,12 +1435,7 @@
                     "expected": {
                         "listVersion": 2,
                         "digest": "LrXytNS9nwsg9g8ulU1xyDPYWYdBKsPMB5nJ6zswtKs",
-                        "entries": [
-                            [
-                                "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE",
-                                2
-                            ]
-                        ]
+                        "entries": [["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE", 2]]
                     }
                 },
                 {
@@ -1559,12 +1452,7 @@
                     "expected": {
                         "listVersion": 2,
                         "digest": "LrXytNS9nwsg9g8ulU1xyDPYWYdBKsPMB5nJ6zswtKs",
-                        "entries": [
-                            [
-                                "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE",
-                                2
-                            ]
-                        ]
+                        "entries": [["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE", 2]]
                     }
                 },
                 {
