@@ -1174,6 +1174,7 @@ export async function getStorageAllowance(userId: string) {
         : [figures.free, figures.shown?.free];
     const name = figures.pool ? await poolName(db, figures.pool.groupId) : null;
     const own = figures.pool ? await ownStorage(db, personal.workspaceId, { files }) : null;
+    const makeRoom = files ? { versionsMakeRoom: beside !== null } : {};
     const filesBytes = (stored: { files?: bigint }) =>
         stored.files === undefined ? {} : { filesBytes: stored.files.toString() };
     // A pool's exact figures never leave here (they would give away another member's usage):
@@ -1189,6 +1190,7 @@ export async function getStorageAllowance(userId: string) {
             quotaBytes: figures.allowance.toString(),
             usedBytes: figures.shown.used.toString(),
             ...filesBytes(figures.shown),
+            ...makeRoom,
             reservedBytes: '0',
             availableBytes: (shownFree && shownFree > 0n ? shownFree : 0n).toString(),
             pool: { groupId: figures.pool.groupId, name },
@@ -1208,6 +1210,7 @@ export async function getStorageAllowance(userId: string) {
         quotaBytes: figures.allowance.toString(),
         usedBytes: figures.used.toString(),
         ...filesBytes(figures),
+        ...makeRoom,
         reservedBytes: figures.reserved.toString(),
         availableBytes: (free > 0n ? free : 0n).toString(),
         pool: null,
