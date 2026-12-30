@@ -219,6 +219,8 @@ data class TransferItem(
     val waitsForUpdate: Boolean = false,
     /* How much a failed upload would take, by the copy it kept; null where that can't be told. */
     val size: Long? = null,
+    /* An upload into somebody else's drive (FailedTransfer.intoShare): sent again only when the person presses it. */
+    val intoShare: Boolean = false,
 ) {
     /* Refused for want of room: the sheet offers Make room, not Retry. */
     val noRoom: Boolean get() = failed && com.hushos.app.data.TransferQueue.isNoRoom(message)
@@ -581,6 +583,8 @@ data class RestoreProblem(
  */
 /* A write that didn't happen for want of a connection. */
 private const val APP_LOCK_NOT_ON = "App lock couldn’t be turned on. Free up some space, then try again."
+private const val TRASH_EMPTIED = "Trash emptied"
+private const val TRASH_LEFT = "Some items are still in the Trash. Try again."
 private const val OFFLINE_WRITE = "You’re offline. Try again once you’re connected."
 
 /* How many folders a family tag's view lists, at most, to find items this session hasn't opened yet. */
@@ -1156,7 +1160,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                         message = if (gone && failed.reason != com.hushos.app.data.families.FamilyWords.NOT_IN_FAMILY) "The file isn’t there any more. Pick it again." else failed.reason,
                         dismiss = { viewModelScope.launch(Dispatchers.IO) { com.hushos.app.data.TransferQueue.dismiss(context, failed); failedChanged.value++ } },
                         retry = if (gone || failed.cancelled) null else ({ retryRecorded(failed) }),
-                        node = failed.node, folder = failed.isFolder, waitsForUpdate = (failed.waits || failed.intoShare) && !gone, size = size,
+                        node = failed.node, folder = failed.isFolder, waitsForUpdate = (failed.waits || failed.intoShare) && !gone, size = size, intoShare = failed.intoShare,
                     )
                 }
                 val shown = infos.filter { it.state != androidx.work.WorkInfo.State.CANCELLED && it.state != androidx.work.WorkInfo.State.FAILED && it.id !in hidden }
@@ -4700,9 +4704,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * Every earlier version that was `shown`, one such run at a time. It goes on when its screen turns or closes, and how it went is
-     * said over whatever is open. `forRoom`: what didn't fit goes again once none is left, which says it then.
+     * said over whatever is open. `forRoom`: the uploads that waited for room as it was pressed, which go again once none is left, and
+     * say it then.
      */
-    fun removeEarlierVersions(shown: RemovalShown, forRoom: Boolean = false): Job? {
+    fun removeEarlierVersions(shown: RemovalShown, forRoom: Set<String>? = null): Job? {
         if (state.value.removingVersions) return null
         val session = families.begin() ?: return null
         val run = Any()
@@ -4710,7 +4715,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         _state.update { it.copy(removingVersions = true) }
         return viewModelScope.launch {
             try {
-                if (discardEarlierVersions(shown, session)) if (forRoom) roomMade() else notify(EarlierVersions.REMOVED)
+                if (discardEarlierVersions(shown, session)) if (forRoom != null) roomMade(forRoom) else notify(EarlierVersions.REMOVED)
             } finally {
                 // Not another session's, begun since.
                 if (removal === run) _state.update { it.copy(removingVersions = false) }
@@ -4758,19 +4763,33 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /*
-     * Not enough room: empties the Trash. Over as soon as that is, and what didn't fit goes again then, as on the iPhone: the server says what fits, so no upload waits for Settings' figures or the invite,
-     * which are only read again. It goes on when the sheet closes.
+     * Not enough room: empties My files' Trash in the server's batches, all of it, as its question said. Over as soon as that is, and
+     * what didn't fit then (`waiting`) goes again, as on the iPhone: the server says what fits, so no upload waits for Settings'
+     * figures or the invite, which are only read again. It goes on when the sheet closes.
      */
-    fun makeRoom() = viewModelScope.launch {
-        val session = families.begin() ?: return@launch
-        emptyTrash().join()
-        if (!families.current(session)) return@launch
+    fun makeRoom(waiting: Set<String>) = viewModelScope.launch {
+        val place = TrashPlace.Mine
+        if (state.value.trashes[place]?.emptying != null) return@launch
+        val run = beginTrash(place) ?: return@launch
+        updateTrash(place) { it.copy(emptying = 0 to TrashRuns.tops(it.list.rows).size) }
+        val left = families.drainOwnTrash(run.session) { requestFailed(it, null) }
+        // Said by the server, so it stands before anything is read again, and if that fails.
+        if (!left && stands(run)) families.ownTrashEmptied()
+        settleTrash(run)
+        if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(emptying = null) }
+        if (!stands(run)) return@launch
+        if (!left) notify(TRASH_EMPTIED) else if (!state.value.unreachable) notify(TRASH_LEFT)
         refreshAccount()
-        roomMade()
+        roomMade(waiting)
     }
 
-    /* What didn't fit goes again. */
-    private fun roomMade() = state.value.let { it.queued + it.transfers }.filter { it.noRoom }.forEach { it.retry?.invoke() }
+    /* What didn't fit as room was asked for, and still waits, goes again. Never by itself into somebody else's drive. */
+    private fun roomMade(waiting: Set<String>) = noRoom(waiting).filter { !it.intoShare }.forEach { it.retry?.invoke() }
+
+    /* The same, pressed: nothing is deleted for it, and all of them go. */
+    fun sendAgain(waiting: Set<String>) = noRoom(waiting).forEach { it.retry?.invoke() }
+
+    private fun noRoom(ids: Set<String>) = state.value.let { it.queued + it.transfers }.filter { it.noRoom && it.id in ids }
 
     fun refreshStorage() = viewModelScope.launch {
         load { ofDrive { it.api.storage(it.workspaceId) } }?.let { storage -> _state.update { it.copy(storage = storage) } }
@@ -6460,7 +6479,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
      * bar can say "3 of 12". In My files the server's batches then take whatever the list didn't show, again until nothing
      * is left or nothing moves; in the family's nothing is asked for that isn't listed here, nor that the question didn't
-     * count (`counted`). Before My files' list was read (the storage-full sheet asks too), the server's batches take all of it:
+     * count (`counted`). Before My files' list was read, the server's batches take all of it:
      * this phone's copy says nothing of what to delete.
      */
     fun emptyTrash(place: TrashPlace = TrashPlace.Mine, counted: List<TrashItem>? = null) = viewModelScope.launch {
@@ -6485,8 +6504,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (result.stopped || !stands(run)) return@launch
         when {
             place != TrashPlace.Mine -> if (!left || !state.value.unreachable) notify(TrashWords.emptied(plan, result.gone))
-            !left -> notify("Trash emptied")
-            !state.value.unreachable -> notify("Some items are still in the Trash. Try again.")
+            !left -> notify(TRASH_EMPTIED)
+            !state.value.unreachable -> notify(TRASH_LEFT)
         }
     }
     fun restoreVersion(version: VersionListView, item: Opened) = viewModelScope.launch { restoreVersionNow(version, item) }

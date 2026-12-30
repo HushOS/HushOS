@@ -975,6 +975,8 @@ internal fun StorageFull(model: DriveViewModel, state: DriveState, waiting: List
     val removal = state.allowance?.takeIf { !it.versionsMakeRoom }?.let { RemovalShown.of(state.storage, it.own, false) }?.takeUnless { it.removable.all && it.removable.bytes == 0L }
     // What the server checks uploads against (StorageAllowance.free), never quota less used.
     val free = state.allowance?.let { formatSpace(it.free) + (if (it.pool != null) " in the family’s storage" else "") } ?: "little room"
+    // As they are when a button is pressed: only these go again.
+    fun ids() = waiting.mapTo(HashSet()) { it.id }
     val what = when (waiting.size) { 0 -> "This upload doesn’t fit"; 1 -> "“${waiting[0].name}” doesn’t fit"; else -> "These ${waiting.size} files don’t fit" }
     Column(Modifier.fillMaxWidth().padding(bottom = AlpineSpace.S4)) {
         Text("Not enough room", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
@@ -993,18 +995,23 @@ internal fun StorageFull(model: DriveViewModel, state: DriveState, waiting: List
             if (busy == "versions") "Removing…" else if (removal.removable.bytes > 0) "Frees ${if (removal.removable.all) "" else "at least "}${formatSpace(removal.removable.bytes)}" else null, enabled = busy == null) {
             removing = removal
         }
-        if (trash == 0L && removal == null && state.storage != null && state.allowance != null) Text("Move files you don’t need to the Trash, empty it, then try again.",
+        val nothing = trash == 0L && removal == null && state.storage != null && state.allowance != null
+        if (nothing) Text("Move files you don’t need to the Trash, empty it, then try again.",
             style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp, vertical = AlpineSpace.S2))
-        TextButton(onClick = dismiss, modifier = Modifier.align(Alignment.End).padding(end = 16.dp)) { Text("Not now") }
+        Row(Modifier.align(Alignment.End).padding(end = 16.dp)) {
+            TextButton(onClick = dismiss) { Text("Not now") }
+            // There may be room by now, and nothing here is left to delete for it.
+            if (nothing) TextButton(enabled = busy == null, onClick = { model.sendAgain(ids()) }) { Text("Try again") }
+        }
     }
     // Some left: the sheet stays, with what is said of it.
-    removing?.let { shown -> com.hushos.app.ui.account.RemoveVersionsQuestion(shown, cancel = { removing = null }) { removing = null; model.removeEarlierVersions(shown, forRoom = true) } }
+    removing?.let { shown -> com.hushos.app.ui.account.RemoveVersionsQuestion(shown, cancel = { removing = null }) { removing = null; model.removeEarlierVersions(shown, forRoom = ids()) } }
     if (emptying) {
         // Both read for this question, each time it opens. What waits from links after the list, so that a folder trashed meanwhile counts too.
         var counted by remember { mutableStateOf<com.hushos.app.ui.drive.EmptyTrashPlan?>(null) }
         val loss = com.hushos.app.ui.sharing.rememberLoss(Unit) { counted = model.trashToEmpty(); model.addLinks.lossOfTrash(null) }
         // Not counted, it says that everything goes, which is so.
-        EmptyTrashQuestion(counted ?: com.hushos.app.ui.drive.EmptyTrashPlan.of(com.hushos.app.data.vault.TrashList()) { null }, com.hushos.app.ui.drive.TrashPlace.Mine, inFamily = model.families.trashFamily != null, loss, cancel = { emptying = false }) { emptying = false; model.makeRoom() }
+        EmptyTrashQuestion(counted ?: com.hushos.app.ui.drive.EmptyTrashPlan.of(com.hushos.app.data.vault.TrashList()) { null }, com.hushos.app.ui.drive.TrashPlace.Mine, inFamily = model.families.trashFamily != null, loss, cancel = { emptying = false }) { emptying = false; model.makeRoom(ids()) }
     }
 }
 

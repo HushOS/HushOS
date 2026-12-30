@@ -95,8 +95,8 @@ object EarlierVersions {
         if (!stands()) return Removed.Over
         if (now?.removable?.any == false) return Removed.All
         val untold = now == null || later(now.removableUpTo, shown.upTo)
-        // A refusal took nothing; anything else may have landed.
-        val unanswered = why != null && why !is NotAuthenticated && (why as? ApiError)?.status !in 400..499
+        // A refusal took nothing. Without an answer, or with one that can't be read, it may have landed.
+        val unanswered = noAnswer(why) || why is UnreadAnswer
         if (unanswered && untold) return Removed.Unsure
         return Removed.Left(now?.removable?.bytes?.takeIf { gone > 0 && it > 0 && !untold }, why)
     }

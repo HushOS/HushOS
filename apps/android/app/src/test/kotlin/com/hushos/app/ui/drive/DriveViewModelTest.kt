@@ -455,7 +455,7 @@ class DriveViewModelTest {
      * Remove earlier versions. The last batch lands and its answer is lost: the figures are read again, and nothing is left, so it is
      * done, and shown so. Then a sign-out while a batch is out: nothing more of it is asked, and nothing said. Fails if a batch is
      * sent again without an answer, asks for more than the question counted, or goes on after the session. For what didn't fit, it goes
-     * again once none is left, and only then.
+     * again once none is left, and only then: what waited as it was asked, not what failed since, and nothing into somebody else's drive.
      */
     @Test
     fun removingEarlierVersionsEndsWithThemOrWithTheSession() {
@@ -477,7 +477,7 @@ class DriveViewModelTest {
             }
         }
         server.dropReply = { _, path -> path.endsWith("discard-superseded") && there.get() == 0 }
-        fun remove(forRoom: Boolean = false): Job {
+        fun remove(forRoom: Set<String>? = null): Job {
             model.refreshStorage()
             eventually("the figures") { model.state.value.storage?.removableBytes == there.get() * 10L }
             val shown = RemovalShown.of(model.state.value.storage, 0, false)!!
@@ -491,15 +491,17 @@ class DriveViewModelTest {
         assertEquals("Earlier versions removed" to false, model.state.value.let { it.notice?.text to it.removingVersions })
         assertEquals(List(3) { upTo }, sent.toList())
         assertEquals(0L, model.state.value.storage?.removableBytes)
-        var again = 0
-        val waiting = TransferItem("waiting", "upload", "film.mov", 0f, failed = true, message = com.hushos.app.data.TransferQueue.NO_ROOM, retry = { again++ })
-        model.updateState { it.copy(transfers = listOf(waiting)) }
-        for ((left, sentAgain) in listOf(true to 0, false to 1)) {
+        val again = ArrayList<String>()
+        val waiting = listOf("waiting", "since", "theirs").map { id ->
+            TransferItem(id, "upload", "film.mov", 0f, failed = true, message = com.hushos.app.data.TransferQueue.NO_ROOM, retry = { again += id }, intoShare = id == "theirs")
+        }
+        model.updateState { it.copy(transfers = waiting) }
+        for ((left, sentAgain) in listOf(true to emptyList<String>(), false to listOf("waiting"))) {
             there.set(3)
             stuck.set(left)
-            val room = remove(forRoom = true)
+            val room = remove(forRoom = setOf("waiting", "theirs"))
             eventually("over") { room.isCompleted }
-            assertEquals("$left", sentAgain, again)
+            assertEquals("$left", sentAgain, again.toList())
         }
         there.set(3)
         sent.clear()
@@ -607,7 +609,8 @@ class DriveViewModelTest {
     /*
      * Not enough room, "Empty trash": the question says what the Trash holds and what waits there from links as it opens, not as the
      * page did. Fails if something trashed on another device since isn't counted, if a list from before is counted once the
-     * server doesn't answer, if a number of waiting files from before is, or if it can be answered without one.
+     * server doesn't answer, if a number of waiting files from before is, if it can be answered without one, or if what is listed is
+     * then deleted one by one.
      */
     @Test
     fun emptyingAsksAboutTheTrashAsItIsThen() {
@@ -669,7 +672,8 @@ class DriveViewModelTest {
         assertEquals("nothing went yet", 0, emptied.get())
         assertEquals("nothing went yet", emptyList<String>(), server.requests.filter { it.startsWith("DELETE") })
         page.press("Empty Trash")
-        eventually("emptied") { emptied.get() > 0 }
+        eventually("emptied") { emptied.get() > 0 && model.state.value.trashes[TrashPlace.Mine]?.emptying == null }
+        assertEquals("the server's batches alone, whatever was listed", emptyList<String>(), server.requests.filter { it.startsWith("DELETE") })
     }
 
     /*
@@ -1212,7 +1216,7 @@ class DriveViewModelTest {
         val answers = java.util.concurrent.CountDownLatch(1)
         val asked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         server.beforeAnswer = { _, path -> if (path.startsWith("billing") || path == "auth/devices") { asked.add(path); answers.await(60, java.util.concurrent.TimeUnit.SECONDS) } }
-        val room = model.makeRoom()
+        val room = model.makeRoom(emptySet())
         eventually("the invite is being read") { asked.any { it.endsWith("/referrals") } }
         eventually("there is room") { room.isCompleted }
         answers.countDown()

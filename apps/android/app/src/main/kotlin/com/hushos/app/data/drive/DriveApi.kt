@@ -388,12 +388,12 @@ data class VersionListView(
     private fun said(vararg names: String) = JSONObject(served).let { row -> names.map { row.opt(it)?.toString() } }
 
     companion object {
-        fun from(row: JSONObject, pastKey: JSONObject? = null) =
+        fun from(row: JSONObject, pastKey: String? = null) =
             VersionListView(row.rowId("id"), row.getString("objectId"), row.getString("contentKeyEnvelope"), row.getString("status"),
                 row.getInt("contentSuite").toUInt(), row.getString("contentNonce"),
                 row.optString("plaintextSize").takeIf { !row.isNull("plaintextSize") }, row.getBoolean("current"), row.getString("createdAt"),
                 if (row.isNull("supersededAt")) null else row.optString("supersededAt").takeIf { it.isNotEmpty() }, row.optBoolean("unopened"), row.optBoolean("mayDelete", true),
-                row.optJSONObject("signer")?.optString("id")?.ifEmpty { null }, row.toString(), pastKey?.toString())
+                row.optJSONObject("signer")?.optString("id")?.ifEmpty { null }, row.toString(), pastKey)
     }
 }
 data class StorageBreakdown(
@@ -697,6 +697,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
         // Each past key's list is served once, on the first page that needs it. By its signature, which says if it is that one.
         val lists = HashMap<String, String>()
         fun at(key: JSONObject) = key.getString("keyId") + "." + key.getString("signature")
+        // A past key's record as text, the same one for each version under it, over every page: its list names them all.
+        val texts = HashMap<String, String>()
         fun page(once: String?) = historyPage(nodeId, workspaceId, after, once)
         var changes: Int? = null
         while (true) {
@@ -713,7 +715,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
             val versions = page.getJSONArray("versions").objects()
             val pastKeys = page.getJSONArray("pastKeys").objects().associateBy { it.getString("keyId") }
             for (key in pastKeys.values) if (key.isNull("listed")) lists[at(key)]?.let { key.put("listed", it) } else lists[at(key)] = key.getString("listed")
-            for (version in versions) listed.add(VersionListView.from(version, if (version.isNull("keyId")) null else pastKeys[version.getString("keyId")]))
+            val records = pastKeys.mapValues { (_, key) -> key.toString().let { texts.getOrPut(it) { it } } }
+            for (version in versions) listed.add(VersionListView.from(version, if (version.isNull("keyId")) null else records[version.getString("keyId")]))
             whole = whole && page.getBoolean("whole")
             val next = if (page.isNull("nextCursor")) return FileVersions(shown(listed), whole, changes) else page.getString("nextCursor")
             // It gets no further, or goes round: never taken for the end of the list.
@@ -1310,7 +1313,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
     /* Every file's earlier versions deleted now, a batch at a time, as the trash is emptied: only those that were `shown`. */
     fun discardSuperseded(workspaceId: String, shown: RemovalShown, onSend: () -> Unit): EmptyTrashResult =
         write(workspaceId, "/workspaces/$workspaceId/versions/discard-superseded", JSONObject().apply { if (shown.upTo != null) put("upTo", shown.upTo) }, onSend = onSend)
-            .let { EmptyTrashResult(it.getInt("purged"), it.getInt("remaining"), if (it.isNull("removable")) null else it.getInt("removable")) }
+            .let { reading { EmptyTrashResult(it.getInt("purged"), it.getInt("remaining"), if (it.isNull("removable")) null else it.getInt("removable")) } }
 
     fun restoreVersion(versionId: String, workspaceId: String): NodeView =
         NodeView.from(write(workspaceId, "/versions/$versionId/restore", JSONObject().put("workspaceId", workspaceId)).getJSONObject("node"))

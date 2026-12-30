@@ -80,6 +80,20 @@ class EarlierVersionsTest {
         assertNull((refused.remove() as EarlierVersions.Removed.Left).bytes)
     }
 
+    /*
+     * The same with what each server and what is in between can say. Fails if a busy server's or a proxy's number is taken for a
+     * refusal, if an answer nobody can read is, or if "not found" or "not supported" leaves it open whether anything went.
+     */
+    @Test
+    fun onlyAServersNoIsARefusal() {
+        fun ends(with: Exception) = Drive(1, 2, 3).apply { losesAnswer = 2; failure = with; beforeFigures = { there.add(9) } }.remove()
+        for (none in listOf(ApiError(408, "Later").apply { silent = true }, ApiError(429, "Later").apply { silent = true }, ApiError(403, "Sign in to the Wi-Fi").apply { silent = true },
+            ApiError(503, "Later").apply { silent = true }, UnreadAnswer(org.json.JSONException("No value for purged"))))
+            assertEquals("$none", EarlierVersions.Removed.Unsure, ends(none))
+        for (no in listOf(NotFound("Not found.", said = true), ApiError(501, "Not supported.", "unsupported"), ApiError(403, "No.", "forbidden")))
+            assertEquals("$no", no, (ends(no) as? EarlierVersions.Removed.Left)?.why)
+    }
+
     /* Signed out while it goes: no further batch, and nothing to say. */
     @Test
     fun nothingMoreIsAskedOnceTheSessionIsOver() {
