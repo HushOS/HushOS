@@ -199,8 +199,21 @@ impl PersonKeys {
         })
     }
 
+    pub(crate) fn all(&self) -> impl Iterator<Item = &KnownIdentity> {
+        std::iter::once(&self.current).chain(&self.retired)
+    }
+
     /*
-     * The pairs that sign version 2, as such a signature is checked with; none while the present one isn't known to.
+     * Whether that this version of theirs signed something rests on what others say. A signature that fails under it is
+     * then no sign of a wrong record: they may have signed with other keys, of the version that was really theirs.
+     */
+    pub(crate) fn is_claimed(&self, key_version: Option<u64>) -> bool {
+        self.all().any(|one| one.claimed && Some(one.keys.key_version) == key_version)
+    }
+
+    /*
+     * The pairs that sign version 2, as such a signature is checked with; none while the present one isn't known to. A
+     * kept version 1 signature is checked with `version_one`'s.
      */
     pub(crate) fn writer(&self, user_id: &str, seen: bool) -> Option<TrustedWriter> {
         let pair = |KnownIdentity { keys, .. }: &KnownIdentity| {
@@ -215,6 +228,36 @@ impl PersonKeys {
             retired: self.retired.iter().filter_map(pair).collect(),
             seen,
             only_version2: vec![],
+        })
+    }
+
+    /*
+     * The keys a kept version 1 signature is checked with: those of the key version the change names, whichever version
+     * that identity is. An upgrade keeps the Ed25519 key, so one from before it is under the present key still. None
+     * where nobody of that version is known.
+     */
+    pub(crate) fn version_one(
+        &self,
+        writer: &RecordWriter,
+        seen: bool,
+        only_version2: Vec<Vec<u8>>,
+    ) -> Option<TrustedWriter> {
+        let RecordWriter::Account { user_id, key_version } = writer else { return None };
+        let at = self.all().find(|one| one.keys.key_version == *key_version)?;
+        let pair = |one: &KnownIdentity| {
+            Some(WriterKeys {
+                writer: RecordWriter::Account { user_id: user_id.clone(), key_version: one.keys.key_version },
+                signing_public_key: decode("signing key", &one.keys.signing_public_key, Some(32)).ok()?,
+                // Version 1 has no such half.
+                ml_dsa_public_key: vec![],
+            })
+        };
+        let is_present = at.keys.signing_public_key == self.current.keys.signing_public_key;
+        Some(TrustedWriter {
+            current: pair(if is_present { at } else { &self.current })?,
+            retired: if is_present { vec![] } else { vec![pair(at)?] },
+            seen,
+            only_version2,
         })
     }
 }

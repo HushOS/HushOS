@@ -24,7 +24,7 @@ fn half_id(signature: &[u8]) -> Option<String> {
 }
 
 /* A record's signatures: its own, a key change's over it, and the one its writer gave it before that. */
-fn signatures_of(record: &ServedRecord) -> [Option<&[u8]>; 3] {
+pub(crate) fn signatures_of(record: &ServedRecord) -> [Option<&[u8]>; 3] {
     let rekey = record.rekey.as_ref();
     [
         record.signature.as_deref(),
@@ -62,7 +62,7 @@ impl<'a> RecordWord<'a> {
 }
 
 /* Whether it is a signature of version 2, by its form: of nothing else is a half kept. */
-fn has_half(signature: &[u8]) -> bool {
+pub(crate) fn has_half(signature: &[u8]) -> bool {
     matches!(record_signature_read(signature.to_vec()), Ok(ServedSignature::V2 { .. }))
 }
 
@@ -72,7 +72,7 @@ fn once(ids: impl Iterator<Item = String>) -> Vec<String> {
 }
 
 /// What the halves of these records' signatures are asked for by, each once and
-/// at most 64 to a request. None for records in version 1, which have none.
+/// at most [`EvidenceLimits::halves_asked`] to a request. None for records in version 1, which have none.
 ///
 /// It goes by the records and nothing else. Ask for all of them before anything
 /// is said of any, whoever wrote it.
@@ -92,6 +92,41 @@ fn once(ids: impl Iterator<Item = String>) -> Vec<String> {
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn signature_half_ids(records: Vec<ServedRecord>) -> Vec<String> {
     once(records.iter().flat_map(signatures_of).flatten().filter_map(half_id))
+}
+
+/// How an app asks for what version 2 records are judged with, the same on
+/// every client (`packages/drive`'s `evidence.ts`, `record-writers.ts` and
+/// `act-wait.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct EvidenceLimits {
+    /// The most halves one request asks for.
+    pub halves_asked: u32,
+    /// The most records one request for people's keys names.
+    pub records_asked: u32,
+    /// The most items an act over many asks about together.
+    pub items_together: u32,
+    /// How long an act waits for the answers about those, all of them.
+    pub longest_wait_ms: u32,
+    /// How often a request that fails is sent in all, and how long after the
+    /// first time.
+    pub tries: u32,
+    pub once_more_after_ms: u32,
+}
+
+/// ```
+/// assert_eq!(hushos_core::evidence_limits().halves_asked, 64);
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn evidence_limits() -> EvidenceLimits {
+    EvidenceLimits {
+        halves_asked: 64,
+        records_asked: 64,
+        items_together: 128,
+        longest_wait_ms: 10_000,
+        tries: 2,
+        once_more_after_ms: 1000,
+    }
 }
 
 /// What there is of one half.

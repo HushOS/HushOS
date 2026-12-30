@@ -135,7 +135,7 @@ fn what_one_member_s_walk_closes_another_reads_with_its_writer() {
 
     let reading = reading_ledger(&f, &rotated, 3, 4);
     let read = |served: VersionToRead, writers: Vec<GroupWriter>| -> VersionRead {
-        reading.version_read(GROUP.into(), f.reader(4), writers, served, 3, None).unwrap()
+        reading.version_read(GROUP.into(), f.reader(4), writers, served, 3, None, None).unwrap()
     };
     let served = first_version(&ring, &earlier, listed.clone(), f.id(1));
     let found = read(served.clone(), f.writers());
@@ -172,7 +172,7 @@ fn what_one_member_s_walk_closes_another_reads_with_its_writer() {
     renewed.keys.retired.push(current);
     let own = reading_ledger(&f, &rotated, 3, 1);
     own.open_account(f.id(1), renewed.keys.current.clone(), vec![9; 32]).unwrap();
-    let found = own.version_read(GROUP.into(), renewed, f.writers(), served.clone(), 3, None).unwrap();
+    let found = own.version_read(GROUP.into(), renewed, f.writers(), served.clone(), 3, None, None).unwrap();
     assert_eq!(found.listed, Some(Listed::Listed));
 
     // The present version is under the file's own key: no list is asked for.
@@ -267,6 +267,7 @@ fn judged(
         grantees,
         page.to_string(),
         false,
+        None,
         None,
     );
     match looks.unwrap().remove(0) {
@@ -718,7 +719,7 @@ fn what_the_server_kept_of_somebody_gone_is_for_the_screen_and_a_copy_is_signed_
     let rotated = ready(&f, 2).rotate_node(AREA.into(), work, 3, f.seed(2)).unwrap();
     let reading = reading_ledger(&f, &rotated, 3, 4);
     let read = |served: &VersionToRead, writers: Vec<GroupWriter>| -> VersionRead {
-        reading.version_read(GROUP.into(), f.reader(4), writers, served.clone(), 3, None).unwrap()
+        reading.version_read(GROUP.into(), f.reader(4), writers, served.clone(), 3, None, None).unwrap()
     };
     let nothing = || {
         let mut writers = f.writers();

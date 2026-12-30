@@ -50,6 +50,9 @@ fn writer(of: &Person, pin: Option<&Person>) -> FamilyPerson {
         links: Some(vec![]),
         personal: None,
         gone: false,
+        kept: None,
+        keys_signature: None,
+        pin: None,
     };
     let name = Some(format!("Person {}", of.n));
     FamilyPerson { writer, name, email: Some("someone@example.com".into()), contact: None }
@@ -107,7 +110,14 @@ impl Launch {
         let writers: Vec<_> = people.people.iter().map(|person| person.writer.clone()).collect();
         let group = s(&self.shared, "groupId");
         let one = |record| {
-            self.session.record_verdict(group.clone(), people.reader.clone(), writers.clone(), record, None)
+            self.session.record_verdict(
+                group.clone(),
+                people.reader.clone(),
+                writers.clone(),
+                record,
+                None,
+                None,
+            )
         };
         records.into_iter().map(|record| one(record).unwrap()).collect()
     }
@@ -388,8 +398,14 @@ fn the_checks_answer_replaces_the_devices_word_whichever_way_it_goes() {
         .open_area(group.clone(), FILES.into(), s(area, "idSeed"), 2, area_key_at(FILES, 2), 2)
         .unwrap();
     let online = |writer: GroupWriter| {
-        let verdict =
-            launch.ledger.record_verdict(group.clone(), people.reader.clone(), vec![writer], record(), None);
+        let verdict = launch.ledger.record_verdict(
+            group.clone(),
+            people.reader.clone(),
+            vec![writer],
+            record(),
+            None,
+            None,
+        );
         said(&[verdict.unwrap()])[0]
     };
     let as_kept = people.people[1].writer.clone();

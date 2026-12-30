@@ -100,6 +100,16 @@ import {
     type StoredBytes,
     type TrustedWriter,
 } from '../src/drive/signed-records';
+import {
+    edHalf,
+    isLonger,
+    proofsIn,
+    versionTwoIntegrity,
+    type ServedHalves,
+} from '../src/drive/row-verdict';
+import { halfIdOf } from '../src/drive/half-id';
+import type { MemberLink } from '../src/account/identity-v3';
+import { keysOfPin, pairsIn, type SignerPin } from '../src/trust/writer-keys';
 import type { BatchProof } from '../src/primitives/signature-batch';
 import { judgeKept, keptRef, type KeptInput } from '../src/drive/kept';
 import { judgeLook, type LookInput } from '../src/drive/look';
@@ -205,6 +215,7 @@ import {
     photoCases,
     shareGrantee,
     signed,
+    versionTwoHalves,
     web,
     type Json,
 } from './fixtures';
@@ -2466,11 +2477,14 @@ function dropDetails(data: Uint8Array): Verdict {
  * a shared case with its `op`. `list`: a list by the pair and the lattice half that come with it, which holds only as a
  * fixture signed it. `stored`: which version of a list a stored signature is over. `line`: a version's place on a list.
  * `mixed`: a version 2 record locked again in version 1, which says nothing of who wrote it unless it is bound.
+ * `row`: a row outside a family folder, by a contact's pin, the links served with their keys and the answer about its
+ * half.
  */
 async function signedV2(value: Doc): Promise<Verdict | undefined> {
     const op = text(value, 'op');
     if (op === 'list') return signedList(value);
     if (op === 'mixed') return mixedRecord(value);
+    if (op === 'row') return signedRow(value);
     if (op === 'stored') {
         const [stored, keyVersion] = [bytes(value, 'stored'), number(value, 'keyVersion')];
         if (!stored || keyVersion === undefined) return undefined;
@@ -2528,6 +2542,92 @@ function halfOf(
         index: small(proof, 'index'),
         path: bytes(proof, 'path'),
     });
+}
+
+async function signedRow(value: Doc): Promise<Verdict | undefined> {
+    const { signed, answer, person, seen } = value;
+    if (!isObject(signed) || (answer !== null && !isObject(answer))) return undefined;
+    const kind = text(signed, 'record');
+    if (kind !== 'metadata' && kind !== 'version') return undefined;
+    const statement = { metadata: metadataStatementOf, version: versionStatementOf }[kind](
+        signed.statement,
+    );
+    const [envelope, signature] = [bytes(signed, 'envelope'), bytes(value, 'signature')];
+    const signer = optionalText(value, 'signer');
+    // Version 1 is `record_integrity`'s.
+    if (!statement || !envelope || !signature || !isLonger(signature) || signer === undefined)
+        return undefined;
+    let halves: ServedHalves | null = null;
+    if (answer) {
+        const said = all({
+            count: small(answer, 'count'),
+            signature: versionTwoHalves()[number(answer, 'signature') ?? -1],
+            index: small(answer, 'index'),
+            path: text(answer, 'path'),
+        });
+        if (!said) return undefined;
+        const { count, signature: over, index, path } = said;
+        const id = halfIdOf(edHalf(signature));
+        halves = {
+            batches: [{ count, signature: over }],
+            records: [{ id, batch: 0, index, path }],
+        };
+    }
+    let known: Parameters<typeof versionTwoIntegrity>[1] = null;
+    if (person !== null) {
+        const of = isObject(person) && typeof seen === 'boolean' ? personKnown(person) : undefined;
+        if (!of) return undefined;
+        const keys = await keysOfPin(of.userId, of.pin, of);
+        // Somebody else's pin says nothing of who signed it.
+        if (signer?.toLowerCase() === of.userId)
+            known = { writer: keys && pairsIn(of.userId, keys, seen as boolean) };
+    }
+    if (signer?.toLowerCase() === 'no account') return undefined;
+    const row = {
+        signed: { record: kind, statement, envelope, bytes: 'unread' } as SignedRecord,
+        signerId: signer && signer.toLowerCase(),
+        signature,
+        proof: proofsIn(halves)(edHalf(signature)),
+    };
+    const said = await versionTwoIntegrity(row, known);
+    if (!known || !answer)
+        invariant(
+            ['unchecked', 'newer-app', 'unknown-signer', 'bad-signature'].includes(said),
+            'a writer is named without their keys or the half',
+        );
+    return ok(said);
+}
+/* Somebody this account has a pin of, with what is served of their keys. */
+function personKnown(person: Doc) {
+    const { pin, links } = person;
+    if (!isObject(pin) || !Array.isArray(pin.replacedKeys) || !Array.isArray(links))
+        return undefined;
+    const replacedKeys = pin.replacedKeys.map((one) =>
+        isObject(one)
+            ? all({
+                  keyVersion: number(one, 'keyVersion'),
+                  signingPublicKey: text(one, 'signingPublicKey'),
+                  mlDsaPublicKeyHash: text(one, 'mlDsaPublicKeyHash'),
+              })
+            : undefined,
+    );
+    const pinned = all({
+        encryptionPublicKey: text(pin, 'encryptionPublicKey'),
+        signingPublicKey: text(pin, 'signingPublicKey'),
+        mlDsaPublicKeyHash: optionalText(pin, 'mlDsaPublicKeyHash'),
+        kemPublicKeyHash: optionalText(pin, 'kemPublicKeyHash'),
+        fingerprint: text(pin, 'fingerprint'),
+    });
+    const [keyVersion, userId] = [optionalNumber(pin, 'keyVersion'), text(person, 'userId')];
+    const mlDsaPublicKey = optionalText(person, 'mlDsaPublicKey');
+    if (!pinned || keyVersion === undefined || userId === undefined) return undefined;
+    if (mlDsaPublicKey === undefined || replacedKeys.includes(undefined)) return undefined;
+    return {
+        userId: userId.toLowerCase(),
+        pin: { ...pinned, keyVersion: keyVersion ?? undefined, replacedKeys } as SignerPin,
+        mlDsaPublicKey,
+        links: links as MemberLink[],
+    };
 }
 
 async function signedList(value: Doc): Promise<Verdict | undefined> {
@@ -3458,10 +3558,11 @@ async function replaced(value: Doc): Promise<Verdict | undefined> {
     };
     const files = ['present', 'kept', 'neither', 'unreachable', 'signed'] as const;
     const names = [
-        [false, false],
-        [false, true],
-        [true, false],
-        [true, true],
+        [false, false, false],
+        [false, true, false],
+        [true, false, false],
+        [true, true, false],
+        [false, true, true],
     ] as const;
     return either(
         () =>
@@ -3478,9 +3579,9 @@ async function replaced(value: Doc): Promise<Verdict | undefined> {
             asks: asks.map((ask) => {
                 const had = held.get(ask.id)!;
                 const settled = files.flatMap((file) =>
-                    names.map(([attested, holds]) => {
+                    names.map(([attested, holds, unsure]) => {
                         const verdict = settleReplaced(ask, {
-                            name: { attested, holds },
+                            name: { attested, holds, unsure },
                             versions: Object.fromEntries(ask.versions.map(({ id }) => [id, file])),
                         });
                         invariant(
@@ -3497,6 +3598,10 @@ async function replaced(value: Doc): Promise<Verdict | undefined> {
                             invariant(
                                 verdict.name === null || !attested,
                                 'put back a name over its writer’s own',
+                            );
+                            invariant(
+                                verdict.name === null || !unsure,
+                                'put back a name nobody can tell of',
                             );
                         }
                         return verdict;

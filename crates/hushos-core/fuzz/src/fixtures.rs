@@ -86,6 +86,12 @@ pub fn files_v4() -> &'static Value {
     FILES.get_or_init(|| read("crates/hushos-core/fixtures/files-v4-cases.json"))
 }
 
+/// `crates/hushos-core/fixtures/version-two-cases.json`: rows signed in version 2, with the pins and links they are read by.
+pub fn version_two() -> &'static Value {
+    static ROWS: OnceLock<Value> = OnceLock::new();
+    ROWS.get_or_init(|| read("crates/hushos-core/fixtures/version-two-cases.json"))
+}
+
 /// The four people of the group fixtures, derived from the shared seeds.
 pub fn people() -> &'static [Person] {
     static PEOPLE: OnceLock<Vec<Person>> = OnceLock::new();

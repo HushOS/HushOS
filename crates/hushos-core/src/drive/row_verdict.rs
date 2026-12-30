@@ -59,6 +59,14 @@ pub(crate) fn row_writer(by: &RecordSignature, signer_id: Option<&str>) -> Optio
     }
 }
 
+/* The key version a row's signature names; none for one in version 1, which names none, and one that can't be read. */
+pub(crate) fn named_version(signature: &[u8]) -> Option<u64> {
+    match record_signature_read(signature.to_vec()) {
+        Ok(ServedSignature::V2 { signed }) => Some(signed.version.into()),
+        _ => None,
+    }
+}
+
 /*
  * `known`: what this person trusts for the account the row names, none for nobody they know, and within it none where
  * they know the account and its pair of keys isn't here.

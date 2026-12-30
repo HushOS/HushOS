@@ -9,7 +9,7 @@ use super::family_shares::{sign_share_record, ShareGrantee, ShareRole};
 use super::group_trust::tests::verified_pin;
 use super::group_trust::{
     accept_rosters, fold_in_entry, pin_after, roster_entry_new, roster_entry_own, trust_as_group_does,
-    writer_trust, AcceptedRosters, GroupAnchor, GroupChainCache, GroupReading, GroupWriterTrust, RosterChain,
+    writer_word, AcceptedRosters, GroupAnchor, GroupChainCache, GroupReading, GroupWriterTrust, RosterChain,
     ServedWriter, VerifiedPin,
 };
 use super::groups::tests::{
@@ -273,16 +273,23 @@ fn keys_start_a_family_or_join_it_by_a_pin_only_if_they_belong_together() {
 fn a_record_is_by_the_writer_s_present_key_before_and_after_an_upgrade_never_by_a_replaced_one() {
     let f = Family::new();
     let trust_of = |version: usize, who: &Person, links: Vec<IdentityLink>| {
-        let trust = writer_trust(
+        let word = writer_word(
             GROUP,
             &HashMap::from([(AREA.to_string(), 1)]),
             GroupReading::Accepted { chain: f.up_to(version) },
             AREA,
             &who.user_id,
-            ServedWriter { pinned: None, served: Some(who.served_keys()), links: Some(links), gone: false },
+            ServedWriter {
+                pinned: None,
+                served: Some(who.served_keys()),
+                links: Some(links),
+                keys_signature: None,
+                only_version2: vec![],
+                gone: false,
+            },
             None,
         );
-        match trust {
+        match word.trust {
             GroupWriterTrust::Roster { signer, .. } => (signer.current, signer.retired),
             other => panic!("expected the member list's key, got {other:?}"),
         }

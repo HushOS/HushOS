@@ -45,7 +45,7 @@ test.each(named(Object.values(cases.people)))('a contact’s pairs are %s', asyn
 test.each(named(cases.rows))('a row is judged: %s', async (_, row) => {
     const person = row.by ? cases.people[row.by as keyof typeof cases.people] : null;
     const seen = 'seen' in row;
-    const pin = person?.pin as SignerPin;
+    const pin = person?.pin as SignerPin & { onlyVersion2?: string[] };
     const served = person && servedOf(person);
     const keys = person && (await keysOfPin(person.userId, pin, served!));
     const [signature, envelope] = [decode(row.signature), decode(row.record.envelope)];
@@ -55,7 +55,9 @@ test.each(named(cases.rows))('a row is judged: %s', async (_, row) => {
         const signer: TrustedSigner = {
             current: decode(pin.signingPublicKey),
             retired: pin.replacedKeys!.map((one) => decode(one.signingPublicKey)),
-            onlyVersion2: onlyVersion2(pairs).map((key) => decode(key)),
+            onlyVersion2: [...onlyVersion2(pairs), ...(pin.onlyVersion2 ?? [])].map((key) =>
+                decode(key),
+            ),
         };
         const statements = () => metadataStatements(statement, envelope);
         expect(await integrityOf(statements, signature, signer)).toBe(row.expected);

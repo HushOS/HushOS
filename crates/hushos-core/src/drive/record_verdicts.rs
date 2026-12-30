@@ -1,12 +1,15 @@
-//! Who wrote the records of a drive that is no family's, many in one call: twin of `driveVerify` in packages/crypto's
-//! `session.ts`.
+//! Who wrote the records of a drive that is no family's, many in one call, and what a record's verdict lets a person
+//! do with it, there and in a family folder ([`crate::AreaLedger::record_verdicts`]). The web's twins are
+//! `driveVerify` and `personalJudge` in packages/crypto's `session.ts` and `formToSignAgain` in packages/drive's
+//! `trust.ts`.
 
 use crate::account::identity_v3::IdentityLink;
 use crate::drive::row_verdict::{version_two_integrity, RowVerdict};
-use crate::drive::signature_halves::{is_longer, word_on, SignatureHalves};
-use crate::groups::group_trust::GroupIntegrity;
-use crate::groups::group_verdicts::{RecordReader, RecordStatement, RecordVerdict, ServedRecord};
-use crate::primitives::signatures::{metadata_integrity, version_integrity, TrustedKeys};
+use crate::drive::signature_halves::{is_longer, signatures_of, word_on, SignatureHalves};
+use crate::groups::group_trust::{GroupIntegrity, GroupVerdict};
+use crate::groups::group_verdicts::{copy_prior, RecordReader, RecordStatement, RecordVerdict, ServedRecord};
+use crate::primitives::error::{input, CoreResult};
+use crate::primitives::signatures::{metadata_integrity, version_integrity, Integrity, TrustedKeys};
 use crate::trust::only_version2::{only_version2_keys, only_version2_noted};
 use crate::trust::writer_keys::{pairs_of, PersonKeys, SignerPin};
 use std::collections::HashMap;
@@ -97,7 +100,8 @@ impl Known {
 /// the app was given of [`crate::signature_half_ids`]: a record in version 2
 /// whose half isn't there is unchecked. Each is read by its own signature: a
 /// key change here signs it again as the owner's device found it, so `rekey`
-/// isn't looked at.
+/// isn't looked at. In a family folder,
+/// [`crate::AreaLedger::record_verdicts`].
 ///
 /// ```
 /// use hushos_core::*;
@@ -113,9 +117,10 @@ impl Known {
 /// };
 /// let keys = TrustedKeys { current: signing_public_key(seed)?, retired: vec![], seen: false, only_version2: vec![] };
 /// let reader = RecordReader { user_id: me, keys, identities: vec![] };
-/// let found = drive_record_verdicts(reader, vec![], vec![record], None);
+/// let found = drive_record_verdicts(reader, vec![], vec![record.clone()], None);
 /// let verified = GroupIntegrity { verdict: GroupVerdict::Verified, via: None };
 /// assert_eq!(found, [RecordVerdict::Signed { verdict: verified }]);
+/// assert_eq!(record_prior(record, found[0].clone())?, Integrity::Verified);
 /// # Ok::<(), hushos_core::CoreError>(())
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -132,4 +137,96 @@ pub fn drive_record_verdicts(
         RecordVerdict::Signed { verdict: GroupIntegrity { verdict: found.into(), via: None } }
     };
     records.iter().map(verdict).collect()
+}
+
+/// Whom each of `records` names in version 2, in their order, whose keys the
+/// app asks the server for (`POST /drive/workspaces/:id/writers`): who signed
+/// it, and who wrote it before a key change. Empty for a record in version 1.
+/// As [`crate::signature_half_ids`] it goes by the records alone. Leave out
+/// this account, and nobody else.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn version_two_people(records: Vec<ServedRecord>) -> Vec<Vec<String>> {
+    let people = |record: &ServedRecord| {
+        if !signatures_of(record).into_iter().flatten().any(is_longer) {
+            return vec![];
+        }
+        let writer = record.rekey.as_ref().and_then(|rekey| rekey.origin.signer_id.as_ref());
+        let mut named: Vec<String> = record.signer.iter().chain(writer).map(|id| id.to_lowercase()).collect();
+        named.dedup();
+        named
+    };
+    records.iter().map(people).collect()
+}
+
+/// Why a record that can't be told isn't signed again ([`record_prior`]).
+pub const RECORD_UNSURE: &str = "HushOS couldn’t check who wrote this. Try again later.";
+
+impl RecordVerdict {
+    /* Who wrote it, whoever locked it again. */
+    pub(crate) fn writer(&self) -> GroupVerdict {
+        match self {
+            RecordVerdict::Signed { verdict } => verdict.verdict,
+            RecordVerdict::Rekeyed { verdict } => verdict.origin.verdict,
+        }
+    }
+}
+
+/* Whether a verdict is no word on the record at all. It may be had later. */
+pub(crate) fn is_untold(verdict: GroupVerdict) -> bool {
+    matches!(verdict, GroupVerdict::Unchecked | GroupVerdict::NewerApp | GroupVerdict::Untold)
+}
+
+/* Whether what this verdict on it goes by is signed in version 2, or after it. */
+fn is_in_version2(record: &ServedRecord, verdict: &RecordVerdict) -> bool {
+    let is_family = matches!(verdict, RecordVerdict::Rekeyed { .. });
+    word_on(record, is_family).signatures().into_iter().flatten().any(is_longer)
+}
+
+/// How something a person asks for (a rename, a copy, an earlier version put
+/// back) signs a record again that read as `verdict`: the prior for a
+/// `*_copy_sign` or `*_reseal_sign` call. A record nobody can be vouched for
+/// is `Resealed`.
+///
+/// Refused ([`RECORD_UNSURE`]) where the record is signed in version 2, or
+/// after it, and can't be told now: re-sealed, it would keep the mark for good.
+/// Opening and downloading never ask this. A copy out of a family folder is
+/// [`crate::AreaLedger::copy_form`]'s to say, and a key change
+/// [`key_change_prior`]'s.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn record_prior(record: ServedRecord, verdict: RecordVerdict) -> CoreResult<Integrity> {
+    let said = verdict.writer();
+    if is_in_version2(&record, &verdict) && is_untold(said) {
+        return Err(input(RECORD_UNSURE));
+    }
+    Ok(match said {
+        GroupVerdict::Verified => Integrity::Verified,
+        GroupVerdict::Seen => Integrity::Seen,
+        GroupVerdict::SavedFromLink => Integrity::SavedFromLink,
+        _ => Integrity::Resealed,
+    })
+}
+
+/// The same in a key change. One in version 2 that can't be told is `Resealed`
+/// there, as where nobody can be vouched for. One in version 1 is as in a copy.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn key_change_prior(record: ServedRecord, verdict: RecordVerdict) -> CoreResult<Integrity> {
+    let said = verdict.writer();
+    if is_in_version2(&record, &verdict) && is_untold(said) {
+        return Ok(Integrity::Resealed);
+    }
+    copy_prior(said)
+}
+
+/*
+ * How a copy out of a family folder signs it. Bytes that do not bind to the writer's record are re-sealed, never
+ * vouched for. But one kept in version 2 that couldn't be told is refused: that may be for want of a half.
+ */
+pub(crate) fn family_copy_prior(record: &ServedRecord, verdict: &RecordVerdict) -> CoreResult<Integrity> {
+    let (said, in_version2) = (verdict.writer(), is_in_version2(record, verdict));
+    if let RecordVerdict::Rekeyed { verdict } = verdict {
+        if verdict.bound != Some(true) && !(in_version2 && is_untold(said)) {
+            return Ok(Integrity::Resealed);
+        }
+    }
+    copy_prior(said)
 }

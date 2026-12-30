@@ -95,7 +95,7 @@ pub(crate) struct DevicePeople {
  */
 fn from_device(verdict: GroupIntegrity, listed: bool) -> GroupIntegrity {
     match verdict.verdict {
-        GroupVerdict::Unsigned => verdict,
+        GroupVerdict::Unsigned | GroupVerdict::NewerApp => verdict,
         GroupVerdict::BadSignature | GroupVerdict::UnknownSigner => UNCHECKED,
         _ if !listed => UNCHECKED,
         _ => verdict,

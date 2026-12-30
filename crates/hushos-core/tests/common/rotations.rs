@@ -1109,6 +1109,9 @@ pub fn read_back(
             links: Some(vec![]),
             personal: Some(keys_of(p)),
             gone: false,
+            kept: None,
+            keys_signature: None,
+            pin: None,
         })
         .collect();
     let verdicts = served
@@ -1127,6 +1130,7 @@ pub fn read_back(
                             },
                             writers.clone(),
                             served_record(record),
+                            None,
                             None,
                         )
                         .expect("the family the folder was opened under")

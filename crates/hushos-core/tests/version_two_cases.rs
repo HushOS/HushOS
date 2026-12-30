@@ -28,7 +28,7 @@ fn pin_of(pin: &Value) -> SignerPin {
             ml_dsa_public_key_hash: maybe(&pin["mlDsaPublicKeyHash"]),
             kem_public_key_hash: maybe(&pin["kemPublicKeyHash"]),
             fingerprint: text(&pin["fingerprint"]),
-            only_version2: vec![],
+            only_version2: pin["onlyVersion2"].as_array().into_iter().flatten().map(text).collect(),
         },
         replaced_keys: pin["replacedKeys"]
             .as_array()
@@ -167,22 +167,49 @@ fn word(verdict: &RecordVerdict) -> &'static str {
     }
 }
 
+/* What an app reads of a row, with the server's answer about its half given in. */
+fn judged(cases: &Value, row: &Value) -> (ServedRecord, RecordVerdict) {
+    let record = record_of(row);
+    let halves = SignatureHalves::new();
+    let ids = signature_half_ids(vec![record.clone()]);
+    assert_eq!(ids, maybe(&row["id"]).into_iter().collect::<Vec<_>>(), "{}", row["name"]);
+    halves.add(ids, answer_of(cases, row)).unwrap();
+    let person = row["by"].as_str().map(|name| {
+        let mut person = person_of(cases, &cases["people"][name]);
+        person.keys.seen = row["seen"] == true;
+        person
+    });
+    let people = person.into_iter().collect();
+    let mut found = drive_record_verdicts(reader(), people, vec![record.clone()], Some(halves));
+    (record, found.remove(0))
+}
+
 #[test]
 fn a_row_is_judged_as_the_shared_answer() {
     let cases = cases();
     for row in cases["rows"].as_array().unwrap() {
-        let record = record_of(row);
-        let halves = SignatureHalves::new();
-        let ids = signature_half_ids(vec![record.clone()]);
-        assert_eq!(ids, maybe(&row["id"]).into_iter().collect::<Vec<_>>(), "{}", row["name"]);
-        halves.add(ids, answer_of(&cases, row)).unwrap();
-        let person = row["by"].as_str().map(|name| {
-            let mut person = person_of(&cases, &cases["people"][name]);
-            person.keys.seen = row["seen"] == true;
-            person
-        });
-        let found = drive_record_verdicts(reader(), person.into_iter().collect(), vec![record], Some(halves));
-        assert_eq!(word(&found[0]), row["expected"].as_str().unwrap(), "{}", row["name"]);
+        let (_, found) = judged(&cases, row);
+        assert_eq!(word(&found), row["expected"].as_str().unwrap(), "{}", row["name"]);
+    }
+}
+
+/* What a person does with a record that can't be told is refused, and a key change signs it as nobody's. */
+#[test]
+fn a_row_that_cant_be_told_is_not_signed_again_as_somebodys() {
+    let cases = cases();
+    for row in cases["rows"].as_array().unwrap() {
+        let (record, found) = judged(&cases, row);
+        let prior = match word(&found) {
+            "verified" => Some(Integrity::Verified),
+            "seen" => Some(Integrity::Seen),
+            "saved-from-link" => Some(Integrity::SavedFromLink),
+            "unchecked" | "newer-app" => None,
+            _ => Some(Integrity::Resealed),
+        };
+        let again = record_prior(record.clone(), found.clone());
+        assert_eq!(again.ok(), prior, "{}", row["name"]);
+        let change = key_change_prior(record, found);
+        assert_eq!(change, Ok(prior.unwrap_or(Integrity::Resealed)), "{}", row["name"]);
     }
 }
 
@@ -240,4 +267,29 @@ fn what_is_missing_is_what_the_verdict_goes_by() {
     assert!(own.missing(vec![record.clone()], false).is_empty());
     let maya = person_of(&cases, &cases["people"]["maya"]);
     assert_eq!(word(&drive_record_verdicts(reader(), vec![maya], vec![record], Some(own))[0]), "verified");
+}
+
+/* Whose keys are asked for goes by the records alone too: nobody of one in version 1, else everybody it names. */
+#[test]
+fn everybody_a_record_in_version_2_names_is_asked_about() {
+    let cases = cases();
+    let rows = cases["rows"].as_array().unwrap();
+    let [first, one] = [rows.iter().find(|row| row["id"].is_null()).unwrap(), &rows[0]].map(record_of);
+    let origin = ServedOrigin {
+        envelope: vec![2; 80],
+        signer_id: Some("ABCDEF00-0000-4000-8000-000000000007".into()),
+        signature: Some(vec![4; 64]),
+        key_envelope: vec![3; 72],
+    };
+    let rekey = |signature| Some(ServedRekey { signature, origin: origin.clone() });
+    let change = one.signature.clone().unwrap();
+    let records = vec![
+        first.clone(),
+        one.clone(),
+        ServedRecord { rekey: rekey(vec![5; 64]), ..first.clone() },
+        ServedRecord { rekey: rekey(change), signature: None, ..first },
+    ];
+    let maya = text(&cases["maya"]);
+    let both = vec![maya.clone(), "abcdef00-0000-4000-8000-000000000007".to_string()];
+    assert_eq!(version_two_people(records), [vec![], vec![maya], vec![], both]);
 }

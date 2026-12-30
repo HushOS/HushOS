@@ -135,7 +135,10 @@ const own = (name: Name): Pair => ({
 type Person = {
     name: string;
     userId?: string;
-    pin: Omit<Awaited<ReturnType<typeof pinOf>>, 'keyVersion'> & { keyVersion?: number | null };
+    pin: Omit<Awaited<ReturnType<typeof pinOf>>, 'keyVersion'> & {
+        keyVersion?: number | null;
+        onlyVersion2?: string[];
+    };
     /* Whose ML-DSA key the server brings; null for none. */
     served: Name | null;
     links: (keyof typeof links)[];
@@ -275,6 +278,16 @@ const people = {
         served: 'third',
         links: [],
         // The pin knows whose version 2 was, so the third keys took the place of version 3 ones only as far as is known.
+        pairs: { current: own('third'), retired: [] },
+    },
+    noted: {
+        name: 'the same of a pin that says which keys never signed version 1',
+        pin: {
+            ...(await pinOf('third', 'second')),
+            onlyVersion2: [identities.third.signingPublicKey],
+        },
+        served: 'third',
+        links: [],
         pairs: { current: own('third'), retired: [] },
     },
     misnoted: {
@@ -591,6 +604,22 @@ const rows: RowCase[] = [
         signer: MAYA,
         signature: await inVersionOne('third'),
         ...known,
+        expected: 'bad-signature',
+    },
+    {
+        name: 'in version 1 by a key whose past the reader can’t tell',
+        signed: name(1),
+        signer: MAYA,
+        signature: await inVersionOne('third'),
+        by: 'unbrought',
+        expected: 'verified',
+    },
+    {
+        name: 'in version 1 by a key the pin says never signed it',
+        signed: name(1),
+        signer: MAYA,
+        signature: await inVersionOne('third'),
+        by: 'noted',
         expected: 'bad-signature',
     },
     {
