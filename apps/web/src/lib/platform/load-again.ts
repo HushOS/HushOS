@@ -78,19 +78,20 @@ export const loadAgainScript = `(function () {
         };
         request.send();
     }
-    /* The only place that reloads. Not under the fingers of somebody typing: they get the words. */
+    /* The only place that reloads. Not once somebody typed or chose something: they get the words. */
     function again() {
         if (drawn) return;
         if (typed) say();
         else location.reload();
     }
+    /* In place of the page, or in front of it when it holds what somebody typed, to read or copy. */
     function say() {
         if (drawn) return;
         if (document.readyState === "loading") return document.addEventListener("DOMContentLoaded", say);
-        var root = document.documentElement, page = document.createElement("main");
+        var root = document.documentElement, page = document.createElement(typed ? "div" : "main");
         var dark = root.classList.contains("dark"), light = root.classList.contains("light");
         root.style.colorScheme = dark ? "dark" : light ? "light" : "light dark";
-        page.className = "mx-auto flex min-h-svh w-full max-w-md flex-col justify-center px-4 py-16";
+        page.className = "mx-auto w-full max-w-md " + (typed ? "sticky top-0 z-50 p-4" : "flex min-h-svh flex-col justify-center px-4 py-16");
         var panel = page.appendChild(document.createElement("div"));
         panel.className = "rounded-2xl border border-rule bg-popover px-6 py-8 shadow-sm sm:px-8";
         panel.setAttribute("role", "alert");
@@ -100,21 +101,23 @@ export const loadAgainScript = `(function () {
             element.textContent = part[2];
             if (part[0] === "button") element.onclick = function () { location.reload(); };
         });
-        document.body.textContent = "";
-        document.body.appendChild(page);
+        if (!typed) document.body.textContent = "";
+        document.body.insertBefore(page, document.body.firstChild);
     }
     function missing() {
         if (drawn || trying) return;
         trying = true;
         next();
     }
+    function own(url) { return url.indexOf(location.origin + "/assets/") === 0; }
     /* The page's start script or a file it imports (the browser then runs none of it), or its stylesheet. */
     document.addEventListener("error", function (event) {
         var from = event.target;
-        var file = from.tagName === "SCRIPT" && from.type === "module" ? from.src : from.tagName === "LINK" && from.rel === "stylesheet" ? from.href : "";
-        if (file.indexOf(location.origin + "/assets/") === 0) missing();
+        if (from.tagName === "SCRIPT" ? from.type === "module" && own(from.src) : from.tagName === "LINK" && from.rel === "stylesheet" && own(from.href)) missing();
     }, true);
-    document.addEventListener("beforeinput", function () { typed = true; }, true);
+    ["beforeinput", "input", "change"].forEach(function (kind) {
+        document.addEventListener(kind, function () { typed = true; }, true);
+    });
     window.hushosFirstPage = {
         missing: missing,
         trying: function () { return trying; },
@@ -124,6 +127,15 @@ export const loadAgainScript = `(function () {
             try { sessionStorage.removeItem(key); } catch (refused) {}
         }
     };
+    /*
+     * React puts the stylesheet ahead of this script, which waits for it: one that failed has said so
+     * already. Its sheet is then there with no rules in it, or can't be read.
+     */
+    [].forEach.call(document.querySelectorAll("link[rel=stylesheet]"), function (link) {
+        var failed = false;
+        try { failed = link.sheet && !link.sheet.cssRules.length; } catch (unread) { failed = true; }
+        if (failed && own(link.href)) missing();
+    });
 })()`;
 
 /* One of the page's own files didn't load, where the browser's own error doesn't come through. */
