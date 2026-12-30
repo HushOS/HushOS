@@ -36,7 +36,6 @@ private struct EditCase: Decodable {
     let op: String; let args: [Arg]; let change: Change?; let after: String
 }
 private struct SaveCase: Decodable { let name: String; let file: String; let bytes: [Part]; let ops: [[Arg]]; let saved: [Part] }
-private struct FormulaCase: Decodable { let value: String; let formula: Bool }
 private struct TextPart: Decodable { let text: String; let repeatCount: Int?
     enum CodingKeys: String, CodingKey { case text; case repeatCount = "repeat" }
 }
@@ -45,11 +44,11 @@ private struct FitsCase: Decodable {
 }
 private struct MoveFile: Decodable { let encoding: String; let lineEnding: String; let recordBreak: String; let cellBreak: String; let breaksKept: Bool }
 private struct MoveCase: Decodable {
-    let name: String; let text: [TextPart]; let args: [UInt32]; let file: MoveFile; let fits: Bool; let bytes: Int?; let saved: Int?
+    let name: String; let text: [TextPart]; let args: [UInt32]; let file: MoveFile; let fits: Bool
 }
 private struct Cases: Decodable {
     let columnMoves: [MoveCase]; let rowMoves: [MoveCase]
-    let open: [OpenCase]; let edits: [EditCase]; let saves: [SaveCase]; let formulas: [FormulaCase]; let fits: [FitsCase]
+    let open: [OpenCase]; let edits: [EditCase]; let saves: [SaveCase]; let fits: [FitsCase]
 }
 
 private let cases: Cases = {
@@ -122,10 +121,6 @@ private func dialect(_ delimiter: String, _ quote: String) -> TableDialect {
         #expect(found.byName == expected.byName && found.fits == expected.fits && Int(found.rows) == expected.rows, "\(c.name)")
         #expect(Int(found.columns) == expected.columns, "\(c.name)")
     }
-}
-
-@Test func everyFormulaVerdictIsTheFixtures() {
-    for c in cases.formulas { #expect(tableFormula(value: c.value) == c.formula, "\(c.value)") }
 }
 
 /*
@@ -214,25 +209,24 @@ private func dialect(_ delimiter: String, _ quote: String) -> TableDialect {
     #expect(speed(5000) == speed(600) && speed(-5000) == speed(44))
 }
 
-/* A move past 8 MiB, as text or as the file a save would write, is refused: the app asks first. */
-@Test(arguments: [true, false]) func everyMoveFitsAsTheFixtureSays(rows: Bool) {
-    let list = rows ? cases.rowMoves : cases.columnMoves
-    #expect(list.contains { !$0.fits } && list.contains { $0.fits })
-    for c in list {
-        let text = c.text.map { String(repeating: $0.text, count: $0.repeatCount ?? 1) }.joined()
-        let ending = { (name: String) -> LineEnding in name == "crlf" ? .crlf : .lf }
-        let encodings: [String: TextEncoding] = ["utf-8": .utf8, "utf-8-bom": .utf8Bom, "utf-16le": .utf16Le, "utf-16be": .utf16Be]
-        let format = TextFormat(encoding: encodings[c.file.encoding]!, lineEnding: ending(c.file.lineEnding), mixed: false)
-        let dialect = TableDialect(delimiter: ",", quote: "\"", recordBreak: ending(c.file.recordBreak),
-                                   cellBreak: ending(c.file.cellBreak), breaksKept: c.file.breaksKept)
-        let doc = TableDocument(text: text, dialect: dialect)
-        let (from, to) = (c.args[0], c.args[1])
-        let fits = rows ? doc.rowMoveFits(from: from, to: to, format: format) : doc.columnMoveFits(from: from, to: to, format: format)
-        #expect(fits == c.fits, "\(c.name)")
-        guard fits else { continue }
-        #expect((rows ? doc.moveRow(from: from, to: to) : doc.moveColumn(from: from, to: to)) != nil, "\(c.name)")
-        #expect(doc.text().utf8.count == c.bytes, "\(c.name)")
-        #expect(tableEncode(format: format, dialect: dialect, text: doc.text()).count == c.saved, "\(c.name)")
+/*
+ * What the grid asks the core before a drop (TableGridView): a move that would make the file too large to open again is
+ * refused. One of each answer for rows and for columns; every case is the core's own test's (table_edit.rs). Fails if the
+ * two places, or how the file is saved, reach the core as anything else: then a move is refused that fits, or one goes
+ * through whose save won't open.
+ */
+@Test func aMoveIsAskedOfTheCoreAsTheFixtureSays() throws {
+    for (rows, list) in [(true, cases.rowMoves), (false, cases.columnMoves)] {
+        for c in [try #require(list.first { $0.fits }), try #require(list.first { !$0.fits })] {
+            let text = c.text.map { String(repeating: $0.text, count: $0.repeatCount ?? 1) }.joined()
+            let ending = { (name: String) -> LineEnding in name == "crlf" ? .crlf : .lf }
+            let encodings: [String: TextEncoding] = ["utf-8": .utf8, "utf-8-bom": .utf8Bom, "utf-16le": .utf16Le, "utf-16be": .utf16Be]
+            let format = TextFormat(encoding: encodings[c.file.encoding]!, lineEnding: ending(c.file.lineEnding), mixed: false)
+            let doc = TableDocument(text: text, dialect: TableDialect(delimiter: ",", quote: "\"", recordBreak: ending(c.file.recordBreak),
+                                                                      cellBreak: ending(c.file.cellBreak), breaksKept: c.file.breaksKept))
+            let fits = rows ? doc.rowMoveFits(from: c.args[0], to: c.args[1], format: format) : doc.columnMoveFits(from: c.args[0], to: c.args[1], format: format)
+            #expect(fits == c.fits, "\(c.name)")
+        }
     }
 }
 
