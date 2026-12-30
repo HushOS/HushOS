@@ -1,0 +1,69 @@
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_14c1dbc14be7f6 424,427,429,526,528-531
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_37a5741e1dd69a 3394,3396-3397,3405,3643-3667,3855,3857-3870,3872
+apps/ios/App/Viewers/ImageEditorView.swift
+  s_4677cab5ae2f49::t_95e2136d4a3373 55,869-870,881-882
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_a1161950748b4e 21,734-736,743-744,746
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveModels.swift
+  s_4677cab5ae2f49::t_568aa4c05a2fd2 314-323,328-342,348-351
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/EarlierVersions.swift
+  s_4677cab5ae2f49::t_7bbcb0d42c6a82 1-64
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageEditing.swift
+  s_4677cab5ae2f49::t_06946e9e505309 551-558,669,680,686-687,764,768-769,776-777
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ImageClean.swift
+  s_4677cab5ae2f49::t_6f77d3391ca778 280-284,402,489,496,539,550-552,554-556,558-564,602
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveRuns.swift
+  s_4677cab5ae2f49::t_0307beac88ca2a 2276
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Looks.swift
+  s_4677cab5ae2f49::t_bc20d82c5bf9b1 312,314,342
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_20fe555fb52db9 844,856,869-883,900-902
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/VersionPages.swift
+  s_4677cab5ae2f49::t_6b4bf0c49d931d 1-138
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Versions.swift
+  s_4677cab5ae2f49::t_7cafa1c24be551 156-164
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_4677cab5ae2f49::t_80d60623c7087d 545,1198
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/EarlierVersionsTests.swift
+  s_4677cab5ae2f49::t_0d52a93bc44d83 1-88
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageEditingTests.swift
+  s_4677cab5ae2f49::t_d7a34b881510d5 371-372,375-379,382-387,586-587,601-603,653-654,666,669-670,791,870,1276-1277
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/PictureDraftsTests.swift
+  s_4677cab5ae2f49::t_1122f8987eccfb 103
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/TextEditingTests.swift
+  s_4677cab5ae2f49::t_859337170ebdf5 281-283,288-289
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySharingTests.swift
+  s_4677cab5ae2f49::t_7223ae79992ca9 2813,3175,3180
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_36361c7e5a4335 2146-2147,2312-2323,2814-2828,2836,2864-2865
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyTrashTests.swift
+  s_4677cab5ae2f49::t_80a75682f8a731 87,181,202,225,244,247,249,277,296-308,396
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyWriteTests.swift
+  s_4677cab5ae2f49::t_213a7ed6753186 1412,1453,1460-1462,1475-1476,1483-1484,1486-1487,1497
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ImageCleanTests.swift
+  s_4677cab5ae2f49::t_7b21e01c9024fa 25,27-28,30-32,103-115,196,335,340,382,402,416,448,465,502,519,530,540,548,553,557-559,561-562,565-566,569-577,586,588,591,594-595,600,617,624
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/VersionGrantTests.swift
+  s_4677cab5ae2f49::t_1deb3e76db88ad 65,71-74,78,144
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/LooksTests.swift
+  s_4677cab5ae2f49::t_ae35a894a928a7 531,537,567,572,599,622,648,654
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/VersionPagesTests.swift
+  s_4677cab5ae2f49::t_84e86e5ff26064 1-66
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5a2fd81699b03ab85c64dcfcb3482854a279d9f8",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
