@@ -403,7 +403,7 @@ export async function startCheckout(
  */
 export async function discountFor(userId: string, productId?: string) {
     const affiliate = await growthRepository.findAffiliateForCustomer(userId);
-    if (affiliate?.active && affiliate.providerDiscountId) return affiliate.providerDiscountId;
+    if (affiliate?.live && affiliate.providerDiscountId) return affiliate.providerDiscountId;
     const code = await growthRepository.pendingReferralCode(userId);
     if (!code) return null;
     const resolved = await growthRepository.resolveCode(code);
@@ -641,8 +641,9 @@ export async function deleteProviderDiscount(id: string) {
 export async function grantOrderRewards(
     userId: string,
     order: Parameters<typeof recordAffiliateEarning>[0],
+    paidAt: Date,
 ) {
-    await recordAffiliateEarning({ ...order, customer: { external_id: userId } });
+    await recordAffiliateEarning({ ...order, customer: { external_id: userId } }, paidAt);
     await rewardPaidReferral(userId);
 }
 
@@ -659,13 +660,17 @@ export async function grantFamilyOrderRewards(
     order: Parameters<typeof recordAffiliateEarning>[0] & {
         metadata?: Record<string, unknown> | null;
     },
+    paidAt: Date | null = null,
 ) {
     const recorded = order.metadata?.hushos_payer;
     const payer =
         typeof recorded === 'string' && USER_ID_PATTERN.test(recorded)
             ? recorded
             : ((await billingRepository.getGroupCustomer(groupId))?.payerUserId ?? null);
-    await recordAffiliateEarning({ ...order, customer: payer ? { external_id: payer } : null });
+    await recordAffiliateEarning(
+        { ...order, customer: payer ? { external_id: payer } : null },
+        paidAt,
+    );
     if (payer) await rewardPaidReferral(payer);
 }
 
@@ -682,15 +687,19 @@ async function rewardPaidReferral(userId: string) {
 
 /*
  * Commission for a paid order: to the affiliate whose discount the order used,
- * else the one the customer signed up through. Recorded once per order.
+ * else the one the customer signed up through, and to whoever is above them.
+ * Recorded once per order, as it stood at `paidAt`: when Polar says it was paid.
  */
-async function recordAffiliateEarning(order: {
-    id: string;
-    discount_id?: string | null;
-    net_amount?: number;
-    currency?: string;
-    customer?: { external_id?: string | null } | null;
-}) {
+async function recordAffiliateEarning(
+    order: {
+        id: string;
+        discount_id?: string | null;
+        net_amount?: number;
+        currency?: string;
+        customer?: { external_id?: string | null } | null;
+    },
+    paidAt: Date | null = null,
+) {
     const externalId = order.customer?.external_id ?? null;
     const userId = externalId && USER_ID_PATTERN.test(externalId) ? externalId : null;
     const affiliate =
@@ -698,33 +707,32 @@ async function recordAffiliateEarning(order: {
             ? await growthRepository.findAffiliateByDiscount(order.discount_id)
             : null) ?? (userId ? await growthRepository.findAffiliateForCustomer(userId) : null);
     if (!affiliate || typeof order.net_amount !== 'number' || !order.currency) return;
-    try {
-        await growthRepository.recordEarning({
+    await growthRepository.recordEarning(
+        {
             affiliateId: affiliate.id,
             orderId: order.id,
             userId,
             currency: order.currency,
             netAmount: order.net_amount,
-            commissionBps: affiliate.commissionBps,
-        });
-    } catch (error) {
+            paidAt,
+        },
         // The affiliate was removed while this order was on its way: its earning has nowhere
-        // to go, and no retry could rebuild it, since the removal takes the affiliate's terms
-        // and attributions with it. What was owed is logged for the operator to pay by hand.
-        if (!(error instanceof growthRepository.AffiliateGoneError)) throw error;
-        log.error({
-            message:
-                'Commission not recorded: its affiliate was removed while the order was paid. Pay it by hand if it is owed',
-            billing: {
-                order: order.id,
-                discount: order.discount_id ?? null,
-                affiliate: affiliate.id,
-                code: affiliate.code,
-                amount: growthRepository.commissionFor(order.net_amount, affiliate.commissionBps),
-                currency: order.currency,
-            },
-        });
-    }
+        // to go, and no retry could rebuild it, since the removal takes the affiliate's
+        // attributions with it. Everybody's part as of the payment, for the operator to pay.
+        (owed) =>
+            log.error({
+                message:
+                    'Commission not recorded: its affiliate was removed while the order was paid. Pay it by hand if it is owed',
+                billing: {
+                    order: order.id,
+                    discount: order.discount_id ?? null,
+                    affiliate: affiliate.id,
+                    code: affiliate.code,
+                    currency: order.currency,
+                    owed,
+                },
+            }),
+    );
 }
 
 function rejectsEmail(error: unknown) {
@@ -981,6 +989,12 @@ function subscriptionOf(event: webhooks.WebhookPayload) {
     return typeof id === 'string' && id.length > 0 && id.length <= 100 ? id : undefined;
 }
 
+/* When Polar says it happened: the same on a delivery made again days later. Null when it says nothing readable. */
+function paidAtOf(event: webhooks.WebhookPayload) {
+    const at = new Date((event as { timestamp?: string }).timestamp ?? '');
+    return Number.isNaN(at.getTime()) ? null : at;
+}
+
 /* Whom a delivery concerns: a person (their user id) or a group (`group:<groupId>`). */
 function ownerOf(event: webhooks.WebhookPayload) {
     const data = event.data as {
@@ -1048,14 +1062,16 @@ export async function handleWebhook(request: Request): Promise<Response> {
             // A payment for a lapsed plan HushOS revoked is refunded whole, so it earns no
             // commission and no referral reward. (A pooled member's renewal refunded by the
             // plan-ending job below still does: an existing gap.)
+            const paidAt = paidAtOf(event);
             const refunded = await notePaidAfterRevoke(
                 event.data as Parameters<typeof notePaidAfterRevoke>[0],
+                paidAt,
             );
             if (!refunded) {
                 const order = event.data as Parameters<typeof recordAffiliateEarning>[0];
-                if (owner?.kind === 'group') await grantFamilyOrderRewards(owner.id, order);
+                if (owner?.kind === 'group') await grantFamilyOrderRewards(owner.id, order, paidAt);
                 else {
-                    await recordAffiliateEarning(order);
+                    await recordAffiliateEarning(order, paidAt);
                     if (userId) await rewardPaidReferral(userId);
                 }
             }

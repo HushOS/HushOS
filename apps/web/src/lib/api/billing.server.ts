@@ -252,11 +252,11 @@ export const billingApi = new Elysia()
                     }),
                     response: { 200: affiliateResponse },
                 },
-                async ({ body }) => {
-                    return growth.createAffiliate({
-                        ...body,
-                        userEmail: affiliateEmail(body.userEmail),
-                    });
+                async ({ body, operator }) => {
+                    return growth.createAffiliate(
+                        { ...body, userEmail: affiliateEmail(body.userEmail) },
+                        { role: 'operator', userId: operator.id },
+                    );
                 },
             )
             .patch(
@@ -285,13 +285,17 @@ export const billingApi = new Elysia()
                     }),
                     response: { 200: affiliateResponse },
                 },
-                async ({ params, body }) => {
-                    return growth.updateAffiliate(params.id, {
-                        ...body,
-                        ...(body.userEmail !== undefined
-                            ? { userEmail: affiliateEmail(body.userEmail) }
-                            : {}),
-                    });
+                async ({ params, body, operator }) => {
+                    return growth.updateAffiliate(
+                        params.id,
+                        {
+                            ...body,
+                            ...(body.userEmail !== undefined
+                                ? { userEmail: affiliateEmail(body.userEmail) }
+                                : {}),
+                        },
+                        { role: 'operator', userId: operator.id },
+                    );
                 },
             )
             .delete(
@@ -301,8 +305,11 @@ export const billingApi = new Elysia()
                     body: t.Object({}),
                     response: { 200: affiliateDeletedResponse },
                 },
-                async ({ params }) => {
-                    return growth.deleteAffiliate(params.id);
+                async ({ params, operator }) => {
+                    return growth.deleteAffiliate(params.id, {
+                        role: 'operator',
+                        userId: operator.id,
+                    });
                 },
             )
             .post(
