@@ -1,0 +1,139 @@
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_f298389921c24c 25-26
+packages/crypto/src/primitives/sizes.ts
+  s_4677cab5ae2f49::t_b5206ae9bfaada 167
+packages/db/drizzle/20261230034905_content_suite_4/migration.sql
+  s_4677cab5ae2f49::t_148f7763b896af 1-46
+packages/db/drizzle/20261230034905_content_suite_4/snapshot.json
+  s_4677cab5ae2f49::t_b91686b28bd77f 1
+  s_4677cab5ae2f49::t_1e18f9d5b7cd73 2-384
+packages/db/src/content-suite-4.test.ts
+  s_4677cab5ae2f49::t_734d74a9a0362d 1-312,351-492
+  s_4677cab5ae2f49::t_30b3ef42abc3bb 313-350
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_850fefc7304e11 40,113,126,908,1028-1029,1105-1109,1273,1287,1295,1343-1344,1348-1349,1352-1357,2495-2502,2504-2506,4974,4982-4984,5149,6548-6550,6557-6583,6585-6595
+  s_1b158ec39ec006::t_3f08a1239be79b 83-90,94-95,145,2606,2609-2614,2843,2863-2864,2867-2868,2888,2924,2952-2954,2956-2975,2996-2999,3065-3068,3087,3092-3113,3145-3147,3191,3225,3240-3246,3260,3289-3291,3299-3301,3325-3327,3342-3345,3358,3370,3485-3486,3553-3557,3559,3562,3613,3950-3951,4158-4172,4189-4191,4323-4326,4352,4359-4360,5695
+packages/db/src/history.ts
+  s_4677cab5ae2f49::t_05653c074cf2f2 13,34,101,174-177
+packages/db/src/kept-repair.ts
+  s_4677cab5ae2f49::t_d9b68a62417c71 329,498,700,789-790
+packages/db/src/record-signatures.ts
+  s_4677cab5ae2f49::t_1deaaeccab7b1e 250-262,447-448
+packages/db/src/reports.ts
+  s_4677cab5ae2f49::t_892e725b865492 317,690
+packages/db/src/restore.ts
+  s_4677cab5ae2f49::t_226a1ce30d1c5f 135,155
+packages/db/src/rotations.ts
+  s_4677cab5ae2f49::t_1ed82faacc2a4d 284-285,398,522,1344,1608-1613,1799,1813,1837
+  s_4677cab5ae2f49::t_526e37182e5c83 15,922-923,1593-1594
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_1a7f8e532fe8bf 44-50,243-246,284-309,437,449,544-545,558,1752,1755,1813,1822
+  s_1b158ec39ec006::t_dbe108c68ec9d9 568-570,660-665,714-717,727-749
+packages/db/src/signatures.ts
+  s_4677cab5ae2f49::t_e1d979df488263 3,167-181
+packages/db/src/sizes.test.ts
+  s_4677cab5ae2f49::t_62472883a6aa41 29
+packages/db/src/take-in.ts
+  s_4677cab5ae2f49::t_de5e9dc6e2f6e4 73,147,226
+packages/db/test/files-v4.ts
+  s_4677cab5ae2f49::t_91ed154b7f9aaf 1-93
+packages/db/test/history-device.ts
+  s_4677cab5ae2f49::t_9cbeaf7208fe97 22-28,418-420,425,428
+packages/db/test/kept-device.ts
+  s_4677cab5ae2f49::t_5727684ccf6321 2,485-491,500,502-505,509
+packages/db/test/signed.ts
+  s_4677cab5ae2f49::t_b125775fe388cb 19,78-82,462,573,582
+packages/db/test/writing.ts
+  s_4677cab5ae2f49::t_40cf2bace5a862 60-61,101-107
+apps/web/src/lib/api/add-links.server.ts
+  s_4677cab5ae2f49::t_5267ff28163ee0 35,56,369,374-377,397
+apps/web/src/lib/api/admin.server.ts
+  s_4677cab5ae2f49::t_be2507905aa14a 30,102-105,109,116,119-120
+apps/web/src/lib/api/content-suite-4.db.test.ts
+  s_4677cab5ae2f49::t_6140bdacfb8521 1-322
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_fcb8eaf969f4c2 52-53,500,568,720,1097-1107,1113,1122,1130,1320,1329
+  s_1b158ec39ec006::t_4d915820ef58a7 1004-1014,1016-1017,1030-1037
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_595b97dce9c630 174,234-245,309-315,452,468,1745-1753,1757-1760,1778-1784
+apps/web/src/lib/api/drive.server.ts
+  s_4677cab5ae2f49::t_702b80fd67b107 19,256,259,265,273-276,285,1383,1388,1394,1398
+  s_1b158ec39ec006::t_9cfb370fc2054d 11,47,51,104,600,707-725,732-733
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_9b636ada108b75 226-229,502-503,511,514
+  s_1b158ec39ec006::t_513d546052b02f 22,506-510,654-665,696,708
+apps/web/src/lib/api/stored-files.db.test.ts
+  s_4677cab5ae2f49::t_2e4e30df5c8aff 1-93,97-98,104,108,112-119,123,127-130,137-138,142-143,147-171,184-197,201-214,218-221,225
+  s_4677cab5ae2f49::t_4d672a0967e0f0 94-96,99-103,105-107,109-111,120-122,124-126,131-136,139-141,144-146,172-183,198-200,215-217,222-224
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_d3cc8c39971190 19-32,34-35,213-216,232,243-245,381-386,490,492,494-500,537,539,550-555
+packages/drive/src/addresses.ts
+  s_4677cab5ae2f49::t_c94c778b77348e 1-75
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_ebe9b60eeadfe3 23,28-32,366,435,543,1352,1577-1598
+  s_1b158ec39ec006::t_7a0486cd7800ba 1615-1628,1647-1653,1681-1682
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_ce4a077bd101fc 241-245
+  s_1b158ec39ec006::t_99edae8af27a5c 246-254
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_0c2f4968fc9682 57,173-174,303-304,314,530-538,778-780,1627,3177-3178,3390-3391,3404,3406-3409,3417-3422,3428,3431-3432,3443-3448,3451-3452,3456-3461,3472-3476,3479-3480,3902-3907,3914,3922-3927,3934,4053,4332,4338-4341,4344-4345,4348-4354,4356,4363-4367,4369-4370,4571,5242,5351
+  s_4677cab5ae2f49::t_e6d7894723aabe 4972
+  s_1b158ec39ec006::t_65b697ba7116ee 12,36,39,41,141,527-529,2287-2290,2431-2433,2435-2436,2463-2465,2468,2472,2506-2528,2530-2555,2632,2643-2644,2681-2683,2700-2752,2803-2804,2818,2834-2853,2866-2872,2896-2897,2910,2912,2916-2923,2957-2958,3043,3057,3113-3114,3226-3227,3312
+packages/drive/src/take-in.ts
+  s_4677cab5ae2f49::t_fb981538135f18 2-9,11,13,33,51-53,58-66,85-109,162
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_e3f1f204a37506 488-493,495-512
+  s_4677cab5ae2f49::t_fa007777aaaef8 494
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_dcc134f04083dd 2816-2821
+packages/db/src/drive.rotations.test.ts
+  s_4677cab5ae2f49::t_c1288c8a90abbc 443,696-698,863-865
+packages/db/src/groups.test.ts
+  s_4677cab5ae2f49::t_fd120105c0c122 1311,1376,1408,3039,3171,3574,3589,3622
+packages/db/test/sharing-family.ts
+  s_4677cab5ae2f49::t_9e6b768269f742 327
+apps/web/src/lib/api/signed-uploads.db.test.ts
+  s_1b158ec39ec006::t_62dbd1e54a935b 1-253
+packages/db/drizzle/20261230052736_upload_hashes/migration.sql
+  s_1b158ec39ec006::t_b3bbcac7229bf6 1-16
+packages/db/drizzle/20261230052736_upload_hashes/snapshot.json
+  s_1b158ec39ec006::t_10687a316ef917 1-219
+packages/db/src/index.ts
+  s_1b158ec39ec006::t_b9721fb0be3c18 33
+packages/db/src/readiness.ts
+  s_1b158ec39ec006::t_3cfeba14029b89 14
+packages/db/src/upload-parts.test.ts
+  s_1b158ec39ec006::t_97502a5706d820 1-497
+packages/db/src/upload-parts.ts
+  s_1b158ec39ec006::t_7090b447fd973f 1-263
+packages/db/test/uploads-v4.ts
+  s_1b158ec39ec006::t_01d7056b63fbaf 1-160
+packages/drive/src/signed-uploads.store.test.ts
+  s_1b158ec39ec006::t_9f93a618715ac9 1-150
+packages/env/src/identity-v3.ts
+  s_1b158ec39ec006::t_1a5b99099d3317 11-19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b6f58156f75ad4f990b818e4ad2d2cfd9d65abdd",
+  "prompts": {},
+  "sessions": {
+    "s_1b158ec39ec006": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ab90818f7b7157d11",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
