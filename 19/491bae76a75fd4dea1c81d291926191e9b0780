@@ -1,0 +1,85 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyShares.kt
+  s_4677cab5ae2f49::t_54505464e08894 488
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyShares.swift
+  s_4677cab5ae2f49::t_4d0c3ec96b7de1 809
+apps/web/src/components/drive/dialogs/move-backup.test.tsx
+  s_4677cab5ae2f49::t_2189daa958b9b2 175-267
+apps/web/src/components/drive/dialogs/move-dialog.tsx
+  s_4677cab5ae2f49::t_2b99e2fa7668c9 2,21-29,137-139,179-183,238-243,245-247,256,258,260,273-277,307-351,387-392,446,469,490,539,559,561-562,583
+apps/web/src/components/drive/sharing/share-dialog.test.tsx
+  s_4677cab5ae2f49::t_0f960e67efa3d3 8,73-75,248,332-336,652,805-855
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_4677cab5ae2f49::t_126a8fb86d31e6 240-241,248,463-464,466,477-479,482-484,495,526,569,571,617-622,632,671-676,696,811,820,1001-1002,1005,1009-1010,1014,1017-1018,1045,1654,1659-1660,1706,1721,1728-1729,1749,1766,1777-1778,1780-1791,1808-1817,1822-1826
+apps/web/src/components/drive/viewers/image-editor.tsx
+  s_4677cab5ae2f49::t_ed886b11d90eae 900,912-917,1054,1152-1153,1167,1174-1175,1881,1998-1999
+apps/web/src/lib/drive/backup-here.ts
+  s_4677cab5ae2f49::t_cf8a1ec66523e1 178-187
+apps/web/src/lib/families/family-sharing.test.ts
+  s_4677cab5ae2f49::t_4486efae380edd 268,291-292
+apps/web/src/lib/families/family-sharing.ts
+  s_4677cab5ae2f49::t_f124b9ecbc7b88 248,251-254
+apps/web/src/lib/images/clean-copy.test.ts
+  s_4677cab5ae2f49::t_720baecca57270 60-61,93,100-104,110-113,228,242,257,605-614
+apps/web/src/lib/images/clean-copy.ts
+  s_4677cab5ae2f49::t_15c5d641d865ef 93-97,309-316,332-333,342,355
+apps/web/src/lib/images/edit-save.test.ts
+  s_4677cab5ae2f49::t_78e8209fbb6273 432,447,488,504,534,549,631,656,677-678,692,694,710,712,716,723-766,779-780,792,808,825,835-837,847,860,863-864
+apps/web/src/lib/images/edit-save.ts
+  s_4677cab5ae2f49::t_8739602fd848e0 154-157,159,169-173,184,193-195,203
+crates/hushos-core/fixtures/family-share-repair.json
+  s_4677cab5ae2f49::t_3b5e6c84f52662 14,16,22,24,30,32,50,79,108,134-135,145,177-185,195,233-241,251,286,320,349,379-380,389,418,448-449,458,485,512,539,563,597,631,711,740,756,783-784,794,821-822,832,855-856,866,897-898,908,944-945,996,1013-1014
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_5752f32333394e 5963-6004
+crates/hushos-core/src/groups/family_shares.rs
+  s_4677cab5ae2f49::t_a6e3afc236d8da 624-638,1195-1204,1227,1252-1253,1259-1261,1284,1528-1529,1536,1817,1843-1847
+crates/hushos-core/tests/family_share_repair.rs
+  s_4677cab5ae2f49::t_d458b6b4ae9e23 171,190-195
+docs/editing-design.md
+  s_4677cab5ae2f49::t_f4f7409755e5dc 138
+docs/family-sharing-design.md
+  s_4677cab5ae2f49::t_65e6888f97f8c5 193,195-199
+docs/photos-design.md
+  s_4677cab5ae2f49::t_dd652e3722bdb5 122
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_74e90ce75c674d 764,770
+packages/crypto/scripts/family-share-repair-fixtures.ts
+  s_4677cab5ae2f49::t_d6a9aac2049571 135-141,220,231-236,250-255,300,324,427,438,449,464,480,507
+packages/crypto/src/asked.test.ts
+  s_4677cab5ae2f49::t_9fd5035bb1761e 933-937,941,943-944,947-952
+packages/crypto/src/groups/family-share-repair-testkit.ts
+  s_4677cab5ae2f49::t_779e134e662d0b 21,59-65,216
+packages/crypto/src/groups/family-shares.ts
+  s_4677cab5ae2f49::t_d11d97ed451188 405-406,414,425-444,1019-1020,1043-1044,1064-1066,1068,1091-1096
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_b3e3ce4fae5a51 3508-3543
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_92b01bc5ac56b1 1362-1363,4281
+packages/db/src/reports.ts
+  s_4677cab5ae2f49::t_d9611c298f357e 1003-1014
+packages/drive/src/client.family-pending.test.ts
+  s_4677cab5ae2f49::t_f905957457993b 2-7,37-41,63-68,70,84-85,87,97-109,113-116,121-123,127-131,141-143,151-167,169-170,172-174,181,199,201,206-209,220,230,240,249,263-284,291-292,297-304,308-310,326-337,339-342,353-356,358-361,632-633,680-701,837-1311
+packages/drive/src/client.family-shares.test.ts
+  s_4677cab5ae2f49::t_928655e51fbe8e 4,138
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_a2b4a2026d840e 25,28-29,31,818,820,831-835,840-841,843-867,1012-1015,1017-1018,4477,5442,5792,5797-5802,5814-5818,5959,5961,5988,6010-6011,6026,6031,6041-6042,6044,6076,6080,6104,6107,6117-6125,6128-6131,6133,6144-6145,6147,6150,6161-6206,6208-6212,6281-6282,6286,6334-6339,6352,6363-6371,6385-6393,6414-6415,6421,6464,6468,6470-6474,6476,6482-6545,6558-6564,6566-6570,6578-6579,6581,6584,6588-6591,6594-6599,6601-6611,6621,6628-6629,6640-6642,6648,6715-6724,6815,6817,6834,9100
+packages/drive/src/evidence-copies.store.test.ts
+  s_4677cab5ae2f49::t_d89452f37b28d6 1-112
+packages/drive/src/jobs.ts
+  s_4677cab5ae2f49::t_aecdf1c5e78da4 813-814,865-867,875-894
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "19491bae76a75fd4dea1c81d291926191e9b0780",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
