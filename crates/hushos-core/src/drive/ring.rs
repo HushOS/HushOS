@@ -742,6 +742,8 @@ mod tests {
     use super::*;
     use crate::drive::drive::{version_open, version_seal};
     use crate::drive::past::{version_read, version_restore, DriveOwner, Listed, PastKey, VersionToRead};
+    use crate::groups::group_trust::GroupIntegrity;
+    use crate::groups::group_verdicts::RecordVerdict;
     use crate::primitives::bytes::random;
     use crate::primitives::error::CoreError;
     use crate::primitives::signatures::{
@@ -1212,7 +1214,12 @@ mod tests {
                 plaintext_size: None,
                 past_key: None,
             };
-            let read = version_read(served, present.clone().into(), Some(keys.clone()), drive);
+            let read = version_read(served.clone(), present.clone().into(), Some(keys.clone()), drive);
+            assert!(read.unknown_suite && read.content.is_none());
+            // Without a key of the file here either: a newer app is what it takes, not another key.
+            let verdict = GroupIntegrity { verdict: Integrity::Unchecked.into(), via: None };
+            let nobody = |_: &str| ListSigner::Nobody;
+            let read = served.read(None, &nobody, |_, _| RecordVerdict::Signed { verdict }, |_| None);
             assert!(read.unknown_suite && read.content.is_none());
 
             let kept = looked(&present, &random(300), (1, &fresh));

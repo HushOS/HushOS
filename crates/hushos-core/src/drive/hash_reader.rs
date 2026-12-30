@@ -137,6 +137,12 @@ mod tests {
         for stored in [&stored[..stored.len() - 1], &stored[..CHUNK + 16], &longer] {
             assert!(matches!(read(&file, stored, 1 << 20), Err(CoreError::Changed(_))));
         }
+        // More than the file has is refused as it comes: a server that never stops sending is not read for ever.
+        let reader = HashReader::new(file.content.clone()).unwrap();
+        reader.take(stored.clone()).unwrap();
+        assert!(matches!(reader.take(vec![0]), Err(CoreError::Changed(_))));
+        assert_eq!(reader.taken(), stored.len() as u64);
+        assert!(reader.finish(file.root.clone()).is_ok());
         // It was whole when it was read; what comes the second time isn't.
         let content = read(&file, &stored, 1 << 20).unwrap();
         let mut parts = file.parts.clone();
