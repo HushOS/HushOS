@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, isNotNull, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import { db } from './client';
+import { LIVE_STATUSES } from './plan-status';
 import { memberUsage, poolUsage, pooledFamilyOf, takePoolLock } from './pool';
 
 export { wholeGibUp } from './pool';
@@ -21,8 +22,6 @@ import {
     storageEntitlements,
 } from './schema';
 
-// past_due keeps its allowance through the retry window; the entitlement's own expiry bounds it.
-const LIVE_STATUSES = new Set(['active', 'trialing', 'past_due']);
 /*
  * Polar still holds the plan, but it gives nothing: its retries ran out, its first payment
  * never went through, or it is paused. Named, so a status Polar adds later is never revoked.
@@ -1855,12 +1854,21 @@ export async function applyGroupState(input: {
         // Under the pool lock, as every upload's check takes it, even for a group whose first
         // plan this is (no row to lock yet).
         await takePoolLock(tx, input.groupId);
+        // Until when it gave something: now, or as its time ran out if that was before. Not `served_until`,
+        // which is about refunds: a plan that is `past_due` gives storage and never moves that. One
+        // whose time was over as it was written here gave nothing.
+        const was = groupStorage.expiresAt;
         await tx
             .insert(groupStorage)
             .values({ groupId: input.groupId, ...pool })
             .onConflictDoUpdate({
                 target: groupStorage.groupId,
-                set: { ...pool, updatedAt: now },
+                set: {
+                    ...pool,
+                    gaveUntil: sql`case when ${was} is null or ${was} <= ${groupStorage.updatedAt} then ${groupStorage.gaveUntil}
+                        else greatest(${groupStorage.gaveUntil}, least(${was}, clock_timestamp())) end`,
+                    updatedAt: now,
+                },
             });
         return { outcome: 'applied', ...cured };
     });

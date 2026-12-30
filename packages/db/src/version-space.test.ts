@@ -487,6 +487,7 @@ describe('who left a family', () => {
         // Over for 40 days, and beside another plan it counts for 30.
         for (const [table, at] of [
             ['group_storage', 'expires_at'],
+            ['group_storage', 'gave_until'],
             ['group_billing_subscriptions', 'ended_at'],
             ['group_billing_subscriptions', 'served_until'],
         ])

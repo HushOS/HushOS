@@ -33,10 +33,19 @@ export const emailEnv = createEnv({
     emptyStringAsUndefined: true,
 });
 
+/*
+ * Whether mail is only written to a log, on a server that isn't said to be somebody's own trial of it. Said by
+ * NODE_ENV: the images have `production`, and a server started from its source has none.
+ */
+export const logsMailInUse = () =>
+    emailEnv.EMAIL_ADAPTER === 'log' &&
+    process.env.NODE_ENV !== 'development' &&
+    process.env.NODE_ENV !== 'test';
+
 export function validateEmailAdapter() {
     // Every verification and recovery link lands in the log: whoever reads it can finish
     // another person's sign-up. Fine for a first run on one's own machine, so said, not refused.
-    if (emailEnv.EMAIL_ADAPTER === 'log' && process.env.NODE_ENV === 'production')
+    if (logsMailInUse())
         console.warn(
             'EMAIL_ADAPTER=log writes every verification and recovery link to this log. Switch to smtp, resend or ses before anyone else uses this instance.',
         );

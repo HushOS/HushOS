@@ -579,6 +579,10 @@ export const groupChainCaches = pgTable(
  * row first. A group without a row keeps each area's own allowance, as with
  * BILLING_PROVIDER=none. `expires_at` is the plan's period end plus the grace
  * days; past it the pool reads as empty until billing writes it again.
+ * `gave_until` is until when it is known to have given something, which each
+ * write of the pool brings up to date (applyGroupState), for how long older
+ * versions stay after a plan (earlier-versions.ts). Of the plan there is now,
+ * `expires_at` says more.
  */
 export const groupStorage = pgTable(
     'group_storage',
@@ -588,6 +592,7 @@ export const groupStorage = pgTable(
             .references(() => groups.id, { onDelete: 'cascade' }),
         quotaBytes: bigint('quota_bytes', { mode: 'bigint' }).notNull().default(0n),
         expiresAt: timestamp('expires_at', { withTimezone: true }),
+        gaveUntil: timestamp('gave_until', { withTimezone: true }),
         updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
     },
     (table) => [check('group_storage_quota_valid', sql`${table.quotaBytes} >= 0`)],

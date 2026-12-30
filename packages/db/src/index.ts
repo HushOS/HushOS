@@ -43,6 +43,7 @@ export * as rotationsRepository from './rotations';
 export * as twoStepRepository from './two-step';
 export * as versionsRepository from './clear-versions';
 export * as versionTimeRepository from './version-time';
+export * as versionNoticesRepository from './version-notices';
 export { makeRoom } from './make-room';
 export type { NameBefore, NodeRow, UploadRow, VersionRow } from './drive';
 export type { PastPage } from './history';

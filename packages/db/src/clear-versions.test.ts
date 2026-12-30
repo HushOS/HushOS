@@ -27,6 +27,7 @@ import {
 } from '../test/helpers';
 import {
     ago,
+    billingHears,
     currentOf,
     earlierOf,
     familyPays,
@@ -42,6 +43,7 @@ import { clearEarlierVersions, removeEmptied } from './clear-versions';
 import { db } from './client';
 import * as drive from './drive';
 import { drivePlans, setVersionTime, type VersionTime } from './earlier-versions';
+import { tellOfEndedPlans } from './version-notices';
 import {
     driveObjectDeletions,
     driveOriginDrops,
@@ -88,7 +90,10 @@ afterAll(async () => {
     await closeDatabase();
 });
 
+/* Billing's delivery and the worker's two jobs: whoever is owed an email gets it (version-notices.test.ts), then what may go does. */
 const clear = async () => {
+    await billingHears();
+    await tellOfEndedPlans({ send: async () => {} });
     const { purged, failed } = await clearEarlierVersions(60_000);
     expect(failed).toBe(0);
     return purged;
@@ -437,8 +442,9 @@ describe('a family', () => {
             await starts('2025-07-15');
             await ends('2025-07-15');
             expect(await counts('2025-07-25')).toEqual([1, 1]);
-            expect(await counts('2025-08-13')).toEqual([1, 1]);
-            expect(await counts('2025-08-16')).toEqual([0, 0]);
+            // Its email went out then, late.
+            expect(await counts('2025-08-23')).toEqual([1, 1]);
+            expect(await counts('2025-08-25')).toEqual([0, 0]);
         });
     });
 

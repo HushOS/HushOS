@@ -62,7 +62,7 @@ const SETTINGS = {
     EMAIL_FROM: 'HushOS <hushos@hushos.test>',
 };
 /* A worker that has just started, with these settings. */
-async function worker(settings: Partial<Record<keyof typeof SETTINGS, string>>) {
+async function worker(settings: Partial<Record<keyof typeof SETTINGS, string | undefined>>) {
     vi.resetModules();
     for (const name of Object.keys(SETTINGS) as (keyof typeof SETTINGS)[])
         vi.stubEnv(name, settings[name]);
@@ -99,6 +99,11 @@ describe('without its settings', () => {
             { ...SETTINGS, NODE_ENV: 'production' },
             APP_ORIGIN,
         ],
+        [
+            'one started from its source that only logs its mail',
+            { ...SETTINGS, NODE_ENV: undefined },
+            APP_ORIGIN,
+        ],
         ['no APP_ORIGIN', mail, null],
     ])('%s: no reminder is written, the devices are pinged, and it runs on', async (...given) => {
         const run = await worker(given[1]);
@@ -109,6 +114,12 @@ describe('without its settings', () => {
         const complete = await worker(SETTINGS);
         await complete();
         // What is over by now is settled before anything goes, so that nobody hears a date that is past.
+        expect(repository.steps).toEqual(['remind', 'pass', 'push', 'mail', 'pass']);
+    });
+
+    test('in development a log is where a developer reads it: the reminders are written', async () => {
+        const run = await worker({ ...SETTINGS, NODE_ENV: 'development' });
+        await run();
         expect(repository.steps).toEqual(['remind', 'pass', 'push', 'mail', 'pass']);
     });
 
