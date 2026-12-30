@@ -10,13 +10,7 @@ import type {
     AffiliatePlace,
     AffiliateState,
 } from './api';
-import {
-    affiliateUrl,
-    changeAffiliate,
-    earningsView,
-    removeAffiliate,
-    settleBranch,
-} from './growth';
+import { affiliateUrl, changeAffiliate, earningsView, endAffiliate, settleBranch } from './growth';
 import { BillingError, offeredDiscount } from './server';
 
 /*
@@ -122,8 +116,8 @@ export async function changePerson(userId: string, id: string, patch: AffiliateP
     };
     await counted(userId, id, async (by) => {
         const done = await changeAffiliate(id, wanted, by);
-        if (active !== undefined) await settleBranch(id);
-        if (done) await tellOfChange(done);
+        if (active !== undefined) await after(() => settleBranch(id));
+        if (done) await after(() => tellOfChange(done));
     });
 }
 
@@ -133,13 +127,26 @@ export async function changePerson(userId: string, id: string, patch: AffiliateP
  */
 export async function removePerson(userId: string, id: string) {
     await counted(userId, id, async (by) => {
-        const row = await growthRepository.getAffiliate(id);
-        await removeAffiliate(id, by);
-        if (row)
-            await tell([
+        const { row, clearUp } = await endAffiliate(id, by);
+        await after(clearUp);
+        await after(async () =>
+            tell([
                 [row.userId, { kind: 'removed', name: await nameOf(row.parentId), code: row.code }],
-            ]);
+            ]),
+        );
     });
+}
+
+/* The change is made, and counted: what follows it may fail, and nobody is told that it wasn't made. */
+async function after(follows: () => Promise<unknown>) {
+    try {
+        await follows();
+    } catch (error) {
+        log.warn({
+            message: 'What follows a change by the affiliate above was not done',
+            failure: sanitizeFailure(error),
+        });
+    }
 }
 
 type Change = DistributiveOmit<AffiliateChangeMail, 'appOrigin'>;

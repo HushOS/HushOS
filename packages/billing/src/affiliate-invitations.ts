@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { readEmail } from '@hushos/auth/email';
 import { affiliateInvitationsRepository as invitations, authRepository, db } from '@hushos/db';
 import type { AffiliateInvitationMail } from '@hushos/emails/affiliates';
 import { appEnv } from '@hushos/env/app';
@@ -76,13 +77,6 @@ function explained(error: unknown) {
     }
 }
 
-function readEmail(raw: string) {
-    const email = raw.trim().toLowerCase();
-    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
-        throw new BillingError('Enter a valid email address.');
-    return email;
-}
-
 /* Each may ask Polar, so also one that is refused counts. */
 async function countTry(key: string) {
     if (!(await authRepository.consumeRateLimit(bucket(key), TRIES_AN_HOUR, HOUR_MS)))
@@ -91,10 +85,12 @@ async function countTry(key: string) {
 
 /* Sends an invitation to a place below the account's own, `placeId`. */
 export async function invitePerson(userId: string, placeId: string, input: AffiliateInviteInput) {
+    const normalizedEmail = readEmail(input.email);
+    if (!normalizedEmail) throw new BillingError('Enter a valid email address.');
     const wanted = {
         affiliateId: placeId,
         userId,
-        normalizedEmail: readEmail(input.email),
+        normalizedEmail,
         code: readCode(input.code),
         commissionBps: input.commissionBps,
         mayBringIn: input.mayBringIn,
@@ -204,9 +200,8 @@ export async function openAffiliateInvite(
         return {
             state: 'open',
             from: place.name,
-            terms,
+            terms: { ...terms, hasDiscount: billingEnabled() },
             url: affiliateUrl(terms.code.toLowerCase()),
-            hasDiscount: billingEnabled(),
             expiresAt: invitation.expiresAt.toISOString(),
         };
     } catch (error) {
@@ -242,8 +237,17 @@ export async function acceptAffiliateInvite(
         const row = await withNewDiscount((make) =>
             invitations.acceptInvitation(
                 { tokenHash: hashOf(input.token), userId, name, shown: input.shown },
-                ({ code, percentOff, duration, durationMonths }) =>
-                    make({ name: `${name} (${code})`, code, percentOff, duration, durationMonths }),
+                async ({ code, percentOff, duration, durationMonths }) => {
+                    if (input.shown.hasDiscount !== billingEnabled())
+                        throw new invitations.AffiliateInvitationError('changed');
+                    return make({
+                        name: `${name} (${code})`,
+                        code,
+                        percentOff,
+                        duration,
+                        durationMonths,
+                    });
+                },
             ),
         );
         return { id: row.id };

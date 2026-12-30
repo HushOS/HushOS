@@ -1,4 +1,4 @@
-import { affiliateInvitationsRepository, growthRepository } from '@hushos/db';
+import { growthRepository } from '@hushos/db';
 import { appEnv } from '@hushos/env/app';
 import { log, sanitizeFailure } from '@hushos/logging';
 import type {
@@ -559,36 +559,26 @@ async function dropDiscountOf(discount: string) {
  * types; saving asks again, and that answer is the one that counts.
  */
 export async function isHandleFree(handle: string, except?: string) {
-    return (await holderOf(handle, except)) === null;
+    return (await growthRepository.handleHolder(handle, { affiliate: except })) === null;
 }
 
 /* The same rule, inside the affiliate's lock: through its transaction. */
-/* Whose a slug or code is, if not `except`'s: another affiliate's, or held for somebody invited. */
-async function holderOf(
-    handle: string,
-    except: string | undefined,
-    executor?: growthRepository.Executor,
-) {
-    if (await growthRepository.findAffiliateByHandle(handle, except, executor)) return 'affiliate';
-    const invited = await affiliateInvitationsRepository.isHandleInvited(handle, executor);
-    return invited ? 'invitation' : null;
-}
-
 async function assertHandleFree(
     handle: string,
     except: string | undefined,
     what: 'slug' | 'code',
     executor?: growthRepository.Executor,
 ) {
-    const holder = await holderOf(handle, except, executor);
-    if (holder)
-        throw new BillingError(
-            holder === 'affiliate'
-                ? `That ${what} belongs to another affiliate.`
-                : `That ${what} is held for somebody invited. Take the invitation back first.`,
-            400,
-            { cause: new growthRepository.AffiliateRuleError('taken') },
-        );
+    const holder = await growthRepository.handleHolder(handle, { affiliate: except }, executor);
+    if (!holder) return;
+    const words = {
+        affiliate: `That ${what} belongs to another affiliate.`,
+        invitation: `That ${what} is held for somebody invited. Take the invitation back first.`,
+        person: `That ${what} is somebody’s own invite code.`,
+    };
+    throw new BillingError(words[holder], 400, {
+        cause: new growthRepository.AffiliateRuleError('taken'),
+    });
 }
 
 /* What the enrolment form sets about the offer; a patch naming none of them leaves them alone. */
@@ -791,17 +781,30 @@ export async function moveAffiliate(
 export async function removeAffiliate(
     id: string,
     by: growthRepository.ChangedBy,
-    { stopEarning = false }: { stopEarning?: boolean } = {},
+    options: { stopEarning?: boolean } = {},
 ): Promise<{ removed: 'deleted' | 'ended' }> {
+    const { clearUp } = await endAffiliate(id, by, options);
+    return { removed: await clearUp() };
+}
+
+/* The first half of it: the row as it ended, and what is left to do then. */
+export async function endAffiliate(
+    id: string,
+    by: growthRepository.ChangedBy,
+    { stopEarning = false }: { stopEarning?: boolean } = {},
+) {
     // Whoever was below somebody paused may work again under the one above.
     const branch = await growthRepository.branchIds(id);
-    const ended = await underAffiliateLock(id, (tx) =>
+    const row = await underAffiliateLock(id, (tx) =>
         growthRepository.endAffiliate(id, by, { stopEarning }, tx),
     );
-    if (!ended) throw missing();
-    const deleted = await deleteUnused(id, by);
-    await settleNow(branch);
-    return { removed: deleted ? 'deleted' : 'ended' };
+    if (!row) throw missing();
+    const clearUp = async () => {
+        const deleted = await deleteUnused(id, by);
+        await settleNow(branch);
+        return deleted ? 'deleted' : 'ended';
+    };
+    return { row, clearUp };
 }
 
 /*

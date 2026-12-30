@@ -190,6 +190,17 @@ test('somebody enrolled by email before they had an account has a page once they
     await person('ada', 3000, null, { userId: null, pendingEmail: email });
     expect(await hasPlace(userId)).toBe(true);
     expect(await hasPlace((await createTestAccount()).userId)).toBe(false);
+
+    // Two reads at once: this one waits for the other's link and changes nothing itself.
+    const late = await createTestAccount();
+    const { id } = await person('ben', 2000, null, { userId: null, pendingEmail: late.email });
+    const lock = { text: 'select 1 from affiliates where id = $1 for update', values: [id] };
+    const linked = (held: { query: (text: string, values: unknown[]) => Promise<unknown> }) =>
+        held.query('update affiliates set user_id = $1, pending_email = null where id = $2', [
+            late.userId,
+            id,
+        ]);
+    expect(await behindRow(lock, () => hasPlace(late.userId), linked)).toBe(true);
 });
 
 describe('what the one above may change', () => {

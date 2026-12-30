@@ -5,7 +5,7 @@ import {
     AffiliateRuleError,
     createAffiliate,
     type Executor,
-    findAffiliateByHandle,
+    handleHolder,
     holdHandles,
     live,
     lockTree,
@@ -74,15 +74,6 @@ async function holdAccount(tx: Tx, userId: string) {
     return account ?? null;
 }
 
-/* An open invitation keeps its code from everybody else, operators included. */
-export async function isHandleInvited(handle: string, executor: Executor = db) {
-    const [row] = await executor
-        .select({ id: affiliateInvitations.id })
-        .from(affiliateInvitations)
-        .where(and(eq(affiliateInvitations.code, normalizeAffiliateCode(handle)), open));
-    return row !== undefined;
-}
-
 export type NewInvitation = {
     affiliateId: string;
     userId: string;
@@ -122,8 +113,7 @@ async function assertMayInvite(input: NewInvitation, executor: Executor) {
         .where(and(eq(affiliates.parentId, place.id), isNull(affiliates.endedAt)));
     if (below!.people + invited.length >= DIRECTLY_BELOW) throw refuse('too-many-below');
     if (
-        (await findAffiliateByHandle(input.code, undefined, executor)) ||
-        (await isHandleInvited(input.code, executor)) ||
+        (await handleHolder(input.code, {}, executor)) ||
         (await wasSomebodyElses(input.code, null, executor))
     )
         throw refuse('taken');
@@ -264,7 +254,7 @@ export async function acceptInvitation(
         );
         if (!sameTerms(terms, input.shown)) throw refuse('changed');
         if (
-            (await findAffiliateByHandle(terms.code, undefined, tx)) ||
+            (await handleHolder(terms.code, { invitation: invitation.id }, tx)) ||
             (await wasSomebodyElses(terms.code, null, tx))
         )
             throw refuse('code-gone');

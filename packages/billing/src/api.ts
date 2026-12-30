@@ -395,6 +395,8 @@ export type AffiliateInviteTerms = {
     percentOff: number;
     duration: 'once' | 'forever' | 'repeating';
     durationMonths: number | null;
+    /* Whether a checkout will take that off. */
+    hasDiscount: boolean;
 };
 export type AffiliateInviteView =
     | {
@@ -402,7 +404,6 @@ export type AffiliateInviteView =
           from: string;
           terms: AffiliateInviteTerms;
           url: string;
-          hasDiscount: boolean;
           expiresAt: string;
       }
     | { state: 'other-address' | 'gone' };

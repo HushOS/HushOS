@@ -495,9 +495,9 @@ export async function askProviderDiscount(
         if (!(await authRepository.consumeRateLimit(bucket, count, windowMs)))
             throw new BillingError('Too many tries. Wait a few minutes, then try again.', 429);
     }
-    let page: { items: PolarDiscount[] };
+    let match: PolarDiscount | undefined;
     try {
-        page = await polar().discounts.list({ query: code, limit: 100 });
+        match = await discountWithCode(code);
     } catch (error) {
         // Most often a token without `discounts:read`: the page is missing and the checkout carries nothing.
         log.warn({
@@ -507,7 +507,6 @@ export async function askProviderDiscount(
         return 'unreachable';
     }
     const now = Date.now();
-    const match = page.items.find((discount) => discount.code?.toUpperCase() === code);
     const live =
         match &&
         (!match.starts_at || Date.parse(match.starts_at) <= now) &&
@@ -516,38 +515,56 @@ export async function askProviderDiscount(
         // An affiliate's own is only ever offered through them. Found here under a code they had
         // before, as a deleted account's is until Polar has the neutral one.
         !(await growthRepository.findAffiliateByDiscount(match.id));
-    const value: ProviderDiscount | null = live
-        ? {
-              id: match.id,
-              code,
-              name: match.name,
-              terms:
-                  'basis_points' in match
-                      ? {
-                            type: 'percentage',
-                            percentOff: match.basis_points / 100,
-                            duration: match.duration,
-                            durationMonths:
-                                'duration_in_months' in match
-                                    ? (match.duration_in_months ?? null)
-                                    : null,
-                        }
-                      : {
-                            type: 'fixed',
-                            amount: match.amount,
-                            currency: match.currency,
-                            duration: match.duration,
-                            durationMonths:
-                                'duration_in_months' in match
-                                    ? (match.duration_in_months ?? null)
-                                    : null,
-                        },
-              endsAt: match.ends_at,
-              productIds: (match.products ?? []).map((product) => product.id),
-          }
-        : null;
+    const value: ProviderDiscount | null =
+        match && live
+            ? {
+                  id: match.id,
+                  code,
+                  name: match.name,
+                  terms:
+                      'basis_points' in match
+                          ? {
+                                type: 'percentage',
+                                percentOff: match.basis_points / 100,
+                                duration: match.duration,
+                                durationMonths:
+                                    'duration_in_months' in match
+                                        ? (match.duration_in_months ?? null)
+                                        : null,
+                            }
+                          : {
+                                type: 'fixed',
+                                amount: match.amount,
+                                currency: match.currency,
+                                duration: match.duration,
+                                durationMonths:
+                                    'duration_in_months' in match
+                                        ? (match.duration_in_months ?? null)
+                                        : null,
+                            },
+                  endsAt: match.ends_at,
+                  productIds: (match.products ?? []).map((product) => product.id),
+              }
+            : null;
     rememberDiscount(code, value);
     return value;
+}
+
+/*
+ * The provider's discount with exactly this code. Its search finds every code and name with this one
+ * in it, a page at a time: after ten of them it can't be told, which isn't that there is none.
+ */
+async function discountWithCode(code: string) {
+    for (let page = 1; page <= 10; page += 1) {
+        const { items, pagination } = await polar().discounts.list({
+            query: code,
+            limit: 100,
+            page,
+        });
+        const match = items.find((discount) => discount.code?.toUpperCase() === code);
+        if (match || page >= pagination.max_page) return match;
+    }
+    throw new Error('Too many discounts at Polar have this code in theirs.');
 }
 
 /*
@@ -557,8 +574,7 @@ export async function askProviderDiscount(
 export async function discountCodeTaken(code: string) {
     if (!billingEnabled()) return false;
     try {
-        const { items } = await polar().discounts.list({ query: code, limit: 100 });
-        return items.some((discount) => discount.code?.toUpperCase() === code);
+        return (await discountWithCode(code)) !== undefined;
     } catch (error) {
         throw unavailable(error);
     }

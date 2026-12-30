@@ -1,3 +1,4 @@
+import type * as Db from '@hushos/db';
 import type * as AffiliateMails from '@hushos/emails/affiliates';
 import { afterAll, beforeEach, expect, test, vi } from 'vitest';
 import type { AffiliatePersonPatch } from './api';
@@ -30,8 +31,19 @@ vi.mock('@hushos/emails/affiliates', async (importOriginal) => {
     };
 });
 
+/* The read of the name for a mail, which comes after the change and by itself. */
+const lookup = { fails: false };
+vi.mock('@hushos/db', async (importOriginal) => {
+    const real = await importOriginal<typeof Db>();
+    const getAffiliate: typeof real.growthRepository.getAffiliate = async (...asked) => {
+        if (lookup.fails && asked.length === 1) throw new Error('The database is away.');
+        return real.growthRepository.getAffiliate(...asked);
+    };
+    return { ...real, growthRepository: { ...real.growthRepository, getAffiliate } };
+});
+
 const { closeDatabase, createTestAccount, resetDatabase } = await import('../../db/test/helpers');
-const { authRepository, growthRepository } = await import('@hushos/db');
+const { authRepository, db, growthRepository } = await import('@hushos/db');
 const { registered, signedIn } = await import('../../db/test/accounts');
 const { changePerson, ownAffiliate, removePerson } = await import('./affiliate-own');
 const {
@@ -47,6 +59,7 @@ beforeEach(async () => {
     await resetDatabase();
     sent.length = 0;
     mailer.down = false;
+    lookup.fails = false;
 });
 afterAll(closeDatabase);
 
@@ -327,6 +340,19 @@ test('what is taken from somebody is told to them, and to those it is lowered al
     expect((await growthRepository.getAffiliate(cleo.id))!.active).toBe(false);
 });
 
+test('a change that was made is made and counted, whatever becomes of the mail about it', async () => {
+    const { ada, ben, cleo } = await three();
+    lookup.fails = true;
+    const change = (commissionBps: number) =>
+        refusal(changePerson(ada.userId, ben.id, { commissionBps }));
+    for (let n = 1; n <= 9; n++) expect(await change(2000 - n)).toBe('done');
+    expect(await refusal(removePerson(ada.userId, ben.id))).toBe('done');
+    const { rows } = await db.$client.query('select max(count) as changes from auth_rate_limits');
+    expect(rows).toEqual([{ changes: 10 }]);
+    expect(await growthRepository.isAbove(ada.userId, cleo.id)).toBe(true);
+    expect(sent).toEqual([]);
+});
+
 const MAYA = 'maya@hushos.test';
 const asked = {
     email: ' Maya@HushOS.test ',
@@ -379,9 +405,9 @@ test('an invitation goes by mail and says whose, what for and until when; its ye
             percentOff: 20,
             duration: 'forever',
             durationMonths: null,
+            hasDiscount: false,
         },
         url: 'http://localhost:5173/go/maya20',
-        hasDiscount: false,
         expiresAt,
     });
     expect(await openAffiliateInvite(ada.userId, token)).toStrictEqual({ state: 'other-address' });
@@ -402,10 +428,25 @@ test('an invitation goes by mail and says whose, what for and until when; its ye
         409,
         'Something changed. Look again before you accept.',
     ]);
+    // Shown while there was a provider, and there is none now.
+    expect(await accept('Maya', { ...terms, hasDiscount: true })).toEqual([
+        409,
+        'Something changed. Look again before you accept.',
+    ]);
     expect(await accept('Maya St. John')).toBe('done');
     expect(await accept('Maya')).toEqual([409, 'This invitation isn’t open any more.']);
     const [place] = (await ownAffiliate(userId)).places;
     expect(place).toMatchObject({ name: 'Maya St. John', addedBy: 'Ada', canAdd: true });
+    expect(await invited(ada.userId, ada.id)).toEqual([]);
+});
+
+test('an address no account can have is asked for nothing', async () => {
+    const { ada } = await three();
+    for (const email of ['Maya<maya@hushos.test>', 'ma..ya@hushos.test', 'maya', ''])
+        expect(await refusal(invitePerson(ada.userId, ada.id, { ...asked, email }))).toEqual([
+            400,
+            'Enter a valid email address.',
+        ]);
     expect(await invited(ada.userId, ada.id)).toEqual([]);
 });
 
@@ -499,11 +540,13 @@ test('nobody is told whether an address has an account, or whose a place is', as
     ]);
 });
 
-test('an operator can’t give somebody a code that is held for an invitation', async () => {
+test('an operator can’t give somebody a code that is held for an invitation, or a person’s own', async () => {
     const { ada } = await three();
     await invitePerson(ada.userId, ada.id, asked);
     const message = 'is held for somebody invited. Take the invitation back first.';
     await expect(affiliate('Maya20', 1000)).rejects.toThrow(message);
     await expect(growth.updateAffiliate(ada.id, { slug: 'maya20' })).rejects.toThrow(message);
     expect(await growth.isHandleFree('maya20')).toBe(false);
+    const own = await growthRepository.ensureReferralCode((await createTestAccount()).userId);
+    await expect(growth.updateAffiliate(ada.id, { code: own })).rejects.toThrow('own invite code');
 });

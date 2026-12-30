@@ -70,7 +70,11 @@ export function normalizeSlug(raw: string) {
     return raw.trim().toLowerCase();
 }
 
-/* A person's invite code, minted on first use. */
+/*
+ * A person's invite code, minted on first use. One that is somebody's code already, or was, or is
+ * held for somebody invited, isn't given out. No lock keeps it so until it is written: of 31^8
+ * codes, one picked in the same moment is no case.
+ */
 export async function ensureReferralCode(userId: string) {
     const [existing] = await db
         .select({ code: referralCodes.code })
@@ -78,9 +82,11 @@ export async function ensureReferralCode(userId: string) {
         .where(eq(referralCodes.userId, userId));
     if (existing) return existing.code;
     for (let attempt = 0; attempt < 5; attempt++) {
+        const code = randomCode();
+        if ((await handleHolder(code)) || (await wasSomebodyElses(code, null, db))) continue;
         const [row] = await db
             .insert(referralCodes)
-            .values({ userId, code: randomCode() })
+            .values({ userId, code })
             .onConflictDoNothing()
             .returning({ code: referralCodes.code });
         if (row) return row.code;
@@ -1358,6 +1364,35 @@ export async function findAffiliateByHandle(
         )
         .limit(1);
     return row ?? null;
+}
+
+/*
+ * Whose a slug or code is now: another affiliate's, held for somebody invited, or a person's own
+ * invite code, which `resolveCode` finds first. Everything that gives an affiliate one asks this, with
+ * every handle held; `except` leaves out the affiliate being changed, or the invitation answered.
+ */
+export async function handleHolder(
+    handle: string,
+    except: { affiliate?: string; invitation?: string } = {},
+    executor: Executor = db,
+): Promise<'affiliate' | 'invitation' | 'person' | null> {
+    if (await findAffiliateByHandle(handle, except.affiliate, executor)) return 'affiliate';
+    const [invited] = await executor
+        .select({ id: affiliateInvitations.id })
+        .from(affiliateInvitations)
+        .where(
+            and(
+                eq(affiliateInvitations.code, normalizeAffiliateCode(handle)),
+                sql`${affiliateInvitations.expiresAt} > clock_timestamp()`,
+                except.invitation ? ne(affiliateInvitations.id, except.invitation) : undefined,
+            ),
+        );
+    if (invited) return 'invitation';
+    const [person] = await executor
+        .select({ userId: referralCodes.userId })
+        .from(referralCodes)
+        .where(eq(referralCodes.code, normalizeReferralCode(handle)));
+    return person ? 'person' : null;
 }
 
 /*

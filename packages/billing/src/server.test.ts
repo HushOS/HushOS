@@ -816,25 +816,28 @@ const fakeClient = {
             return { redemptions_count: 0, ...discount };
         },
         // Polar's search matches name or code loosely; the caller must pick the exact code.
-        async list(query: { query?: string | null }) {
+        async list(query: { query?: string | null; page?: number; limit?: number }) {
             polar.calls.push(`discounts.list:${query.query}`);
             if (polar.discountsFail) throw new Error('Polar is down');
             const needle = (query.query ?? '').toUpperCase();
+            const [page, limit] = [query.page ?? 1, query.limit ?? 10];
+            const found = polar.discounts.filter((d) => d.code.toUpperCase().includes(needle));
             return {
-                items: polar.discounts
-                    .filter((d) => d.code.toUpperCase().includes(needle))
-                    .map((d) => ({
-                        id: `disc_${d.code.toLowerCase()}`,
-                        type: 'basis_points' in d ? 'percentage' : 'fixed',
-                        name: d.code,
-                        starts_at: null,
-                        ends_at: null,
-                        max_redemptions: null,
-                        redemptions_count: 0,
-                        products: [],
-                        ...d,
-                    })),
-                pagination: { total_count: 0, max_page: 1 },
+                items: found.slice((page - 1) * limit, page * limit).map((d) => ({
+                    id: `disc_${d.code.toLowerCase()}`,
+                    type: 'basis_points' in d ? 'percentage' : 'fixed',
+                    name: d.code,
+                    starts_at: null,
+                    ends_at: null,
+                    max_redemptions: null,
+                    redemptions_count: 0,
+                    products: [],
+                    ...d,
+                })),
+                pagination: {
+                    total_count: found.length,
+                    max_page: Math.ceil(found.length / limit),
+                },
             };
         },
     },
@@ -2964,7 +2967,19 @@ describe('affiliates', () => {
             message: 'That couldn’t be changed. Try again later.',
         });
         polar.discountsFail = false;
-        expect([await open(), polar.discounts.length]).toEqual([0, 2]);
+        // Its search finds every code with this one in it, a hundred a page.
+        const alike = (count: number, code: string) =>
+            Array.from({ length: count }, (_, n) => ({
+                code: `${code}${n}`,
+                duration: 'forever',
+                basis_points: 1000,
+            }));
+        polar.discounts.push(...alike(150, 'FALL'), { code: 'FALL', duration: 'forever' });
+        expect(await invite('fall')).toMatchObject({ message: 'That code is taken.' });
+        polar.discounts.push(...alike(1001, 'MAYA20X'));
+        expect(await invite('maya20')).toMatchObject({ status: 503 });
+        polar.discounts.length = 2;
+        expect(await open()).toBe(0);
 
         expect(await invite('maya20')).toMatchObject({ id: expect.any(String) });
         const mail = affiliateMail.at(-1)!;
@@ -2975,7 +2990,7 @@ describe('affiliates', () => {
         const token = mail.inviteUrl!.split('#invite=')[1]!;
         const view = await openAffiliateInvite(maya.userId, token);
         if (view.state !== 'open') throw new Error('The invitation isn’t open.');
-        expect(view.hasDiscount).toBe(true);
+        expect(view.terms.hasDiscount).toBe(true);
         const accept = () =>
             acceptAffiliateInvite(maya.userId, { token, name: 'Maya', shown: view.terms }).catch(
                 (error: unknown) => error,

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { registered, signedIn } from '../test/accounts';
 import { behindRow, closeDatabase, createTestAccount, resetDatabase } from '../test/helpers';
 import * as invitations from './affiliate-invitations';
@@ -8,7 +8,7 @@ import { ownPlaces } from './affiliate-own';
 import { cleanupExpired, deleteAccount } from './auth';
 import { db } from './client';
 import * as growth from './growth';
-import { affiliateChanges, affiliateInvitations, affiliates, users } from './schema';
+import { affiliateChanges, affiliateInvitations, affiliates, referralCodes, users } from './schema';
 
 /* Who may invite whom to a place below them, and what a yes gives: asked at both ends. */
 
@@ -102,20 +102,41 @@ describe('inviting', () => {
         const ada = await place('ada', 3000);
         const ben = await place('ben', 2000);
         await growth.updateAffiliate(ben.id, { code: 'later', slug: 'later' });
-        for (const code of ['ADA', 'later', 'BEN'])
+        // `resolveCode` would credit whoever has it as their own invite code.
+        await db.insert(referralCodes).values({ userId: ben.userId, code: 'k3x9q2mp' });
+        for (const code of ['ADA', 'later', 'BEN', 'K3X9Q2MP'])
             await expect(invite(ada, { code })).rejects.toMatchObject(rule('taken'));
         const { id } = await invite(ada);
         await expect(
             invite(ben, { normalizedEmail: 'kris@hushos.test', code: 'maya20' }),
         ).rejects.toMatchObject(rule('taken'));
         await expect(invite(ada, { code: 'OTHER' })).rejects.toMatchObject(rule('invited-already'));
-        expect(await invitations.isHandleInvited('maya20')).toBe(true);
+        expect(await growth.handleHolder('maya20')).toBe('invitation');
         // Run out, though nothing swept it yet: the code and the address are free again.
         await db.update(affiliateInvitations).set({ expiresAt: sql`now() - interval '1 second'` });
-        expect(await invitations.isHandleInvited('maya20')).toBe(false);
+        expect(await growth.handleHolder('maya20')).toBeNull();
         const again = await invite(ada);
         expect(again.id).not.toBe(id);
         expect(await left()).toBe(1);
+    });
+
+    test('and nobody’s own invite code is one of an affiliate, now or before, or of somebody invited', async () => {
+        const [now, before, held] = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc'];
+        const ada = await place('ada', 3000, null, { code: before });
+        await growth.updateAffiliate(ada.id, { code: now });
+        await invite(ada, { code: held });
+        // The letters of the alphabet such a code is made of, by their place in it.
+        const picked = [now, before, held, 'dddddddd'].map((code) => 'abcd'.indexOf(code[0]!));
+        const random = vi.spyOn(crypto, 'getRandomValues').mockImplementation((bytes) => {
+            (bytes as unknown as Uint8Array).fill(picked.shift()!);
+            return bytes;
+        });
+        try {
+            const { userId } = await createTestAccount();
+            expect(await growth.ensureReferralCode(userId)).toBe('dddddddd');
+        } finally {
+            random.mockRestore();
+        }
     });
 
     test('stops at ten open ones, also with two sent at once', async () => {
@@ -292,7 +313,11 @@ describe('the yes', () => {
         const { tokenHash } = await invite(ada);
         // By a server from before codes were held.
         await db.update(affiliates).set({ code: 'MAYA20' }).where(eq(affiliates.id, ben.id));
-        await expect(accept(tokenHash, await maya())).rejects.toMatchObject(rule('code-gone'));
+        const userId = await maya();
+        await expect(accept(tokenHash, userId)).rejects.toMatchObject(rule('code-gone'));
+        await db.update(affiliates).set({ code: 'BEN' }).where(eq(affiliates.id, ben.id));
+        await db.insert(referralCodes).values({ userId, code: 'maya20' });
+        await expect(accept(tokenHash, userId)).rejects.toMatchObject(rule('code-gone'));
         expect(await left()).toBe(2);
     });
 

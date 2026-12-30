@@ -170,6 +170,7 @@
       "name": "@hushos/billing",
       "version": "0.0.0",
       "dependencies": {
+        "@hushos/auth": "workspace:*",
         "@hushos/db": "workspace:*",
         "@hushos/emails": "workspace:*",
         "@hushos/env": "workspace:*",
@@ -177,7 +178,6 @@
         "@polar-sh/sdk": "1.3.3",
       },
       "devDependencies": {
-        "@hushos/auth": "workspace:*",
         "@hushos/config": "workspace:*",
         "@types/bun": "1.4.5",
         "typescript": "7.0.2",

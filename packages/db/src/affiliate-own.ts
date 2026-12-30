@@ -306,5 +306,13 @@ export async function hasPlace(userId: string) {
             ),
         );
     if (rows.some((row) => row.userId !== null)) return true;
-    return rows.length > 0 && (await linkPendingAffiliates(userId)) > 0;
+    if (!rows.length) return false;
+    if (await linkPendingAffiliates(userId)) return true;
+    // Another read linked them in between, or there is something in the way of it.
+    const [now] = await db
+        .select({ id: affiliates.id })
+        .from(affiliates)
+        .where(eq(affiliates.userId, userId))
+        .limit(1);
+    return now !== undefined;
 }
