@@ -17,8 +17,8 @@ type Listed = {
 };
 let newest: Listed | null = null;
 let asked = 0;
-/* Asked for and not answered yet. */
-const waiting = new Set<number>();
+/* Asked for and not answered yet, and for which account. */
+const waiting = new Map<number, string>();
 /*
  * Up to which one a list says nothing any more: asked for before a take-over was stopped, or before news of
  * one, it may still name what ended, or not name yet what began. It lies here and not with whoever heard of
@@ -28,8 +28,15 @@ let outdated = 0;
 export function outdateLists() {
     outdated = asked;
 }
-/* One asked for since is on its way. */
-export const listComing = () => [...waiting].some((nth) => nth > outdated);
+/* One asked for since is on its way: for this account, as another one's is not kept. */
+export const listComing = (userId: string) =>
+    [...waiting].some(([nth, by]) => nth > outdated && by === userId);
+/* When a list was last asked for only because somebody was here (families/here.ts), with an answer or without. */
+let askedAlone = 0;
+export const lastAskedAlone = () => askedAlone;
+export function askingAlone() {
+    askedAlone = Date.now();
+}
 /* How often what was known was forgotten: an answer asked for before that is nobody's any more. */
 let session = 0;
 export const listSession = () => session;
@@ -44,7 +51,7 @@ export async function listed<T extends readonly GroupSummary[]>(
     const nth = ++asked;
     const from = session;
     const askedAt = Date.now();
-    waiting.add(nth);
+    waiting.set(nth, userId);
     const groups = await ask().finally(() => waiting.delete(nth));
     // On the server every account shares this module.
     if (typeof window === 'undefined') return groups;
@@ -71,6 +78,7 @@ export function forgetList() {
     session++;
     newest = null;
     outdated = 0;
+    askedAlone = 0;
     waiting.clear();
 }
 /* Locked (null) or unlocked. An unlock ends nothing: a list read while it was locked is this account's too. */
