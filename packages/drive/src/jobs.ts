@@ -515,6 +515,12 @@ export async function auditObjects(
                 replica: null as Head,
             };
             const verdictOf = () => judgeObject(target, row, heads);
+            const missing = async (copyFits?: boolean) => {
+                const { objectId, known } = row;
+                const about = { copyFits, known };
+                if (await driveRepository.recordObjectAudit(objectId, 'missing', about))
+                    counts.missing++;
+            };
             const signed = row.contentSuite === SIGNED_CONTENT_SUITE;
             if (
                 signed &&
@@ -523,7 +529,8 @@ export async function auditObjects(
             ) {
                 heads.primary = await ask(primary, row.objectKey, signal);
                 if (isAnotherSize(heads.primary, Number(row.ciphertextSize))) {
-                    await damagedObjectsRepository.markDamaged(row.objectId);
+                    row.known =
+                        (await damagedObjectsRepository.markDamaged(row.objectId)) ?? row.known;
                     counts.damaged++;
                     few(counts.damagedObjects, row.objectId);
                 }
@@ -544,16 +551,14 @@ export async function auditObjects(
                     );
                     break;
                 case 'missing':
-                    counts.missing++;
-                    await driveRepository.recordObjectAudit(row.objectId, 'missing');
+                    await missing();
                     break;
                 case 'recoverable': {
                     const list = signed ? await signedList(row.objectId) : null;
                     if (signed && !list?.hashes) {
                         counts.listsLost++;
                         few(counts.lostLists, row.objectId);
-                        counts.missing++;
-                        await driveRepository.recordObjectAudit(row.objectId, 'missing');
+                        await missing();
                         break;
                     }
                     const back = {
@@ -569,8 +574,7 @@ export async function auditObjects(
                         case 'unfit':
                             counts.damaged++;
                             few(counts.damagedObjects, row.objectId);
-                            counts.missing++;
-                            await driveRepository.recordObjectAudit(row.objectId, 'missing', false);
+                            await missing(false);
                             break;
                         // Not recorded, so it is among the first in the next run, which goes on from there.
                         case 'stopped':
@@ -633,18 +637,17 @@ async function putBack(
  */
 async function bringBack(
     stores: { primary: ObjectStore; replica: ObjectStore },
-    row: { objectId: string; objectKey: string; ciphertextSize: bigint },
+    row: { objectId: string; objectKey: string; ciphertextSize: bigint; known: string },
     { over, ...options }: Pick<CopyOptions, 'signal' | 'partSize' | 'hashes'> & { over: boolean },
 ) {
     const wanted = async () =>
         (await driveRepository.primaryIsWanted(row.objectId)) &&
         !(over && (await reportsRepository.isObjectHeld(row.objectId)));
     const back = await putBack(stores, row, { ...options, wanted }, () =>
-        driveRepository.recordObjectAudit(
-            row.objectId,
-            'recovered',
-            options.hashes ? true : undefined,
-        ),
+        driveRepository.recordObjectAudit(row.objectId, 'recovered', {
+            copyFits: options.hashes ? true : undefined,
+            known: row.known,
+        }),
     );
     if (back.status === 'lost') throw new Error('The replica holds no such object.');
     if (back.status === 'wrong-size')
@@ -721,10 +724,16 @@ export async function repairObjects(
             if (status === 'copied' && written) {
                 counts.repaired++;
                 few(counts.repairedObjects, row.objectId);
-            } else if (status === 'unfit' || status === 'wrong-size') {
+            } else if (
+                status === 'unfit' ||
+                (status === 'wrong-size' && isAnotherSize(found, Number(row.ciphertextSize)))
+            ) {
                 await damagedObjectsRepository.markNoGoodCopy(row, false);
                 counts.unfit++;
                 few(counts.unfitObjects, row.objectId);
+            } else if (status === 'wrong-size') {
+                // Of the right size a moment before.
+                throw new Error('The replica gave two sizes of the object.');
             } else if (status === 'lost') {
                 await damagedObjectsRepository.markNoGoodCopy(row, null);
                 counts.absent++;

@@ -1,6 +1,6 @@
-import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { db } from './client';
-import { stopWaitingForCopy } from './drive';
+import { knownOfCopies, stopWaitingForCopy } from './drive';
 import { heldObjectCondition } from './reports';
 import { driveObjectDeletions, driveObjectHashes, driveObjects } from './schema';
 
@@ -37,26 +37,31 @@ export async function signedObject(objectId: string) {
 /*
  * The primary copy isn't what its writer signed. No job copies it from here on, and its deletion waits for no copy
  * (liveCopyOwed, publishedWhenRetired). Only a repair writes over it (listToRepair). Deleted in the meantime, there is
- * no row to mark, and its deletion waits no more.
+ * no row to mark, and its deletion waits no more. Returns what is known of its copies now.
  */
 export async function markDamaged(objectId: string) {
     const live = await db
         .update(driveObjects)
         .set({ damagedAt: sql`coalesce(${driveObjects.damagedAt}, now())` })
         .where(eq(driveObjects.id, objectId))
-        .returning({ id: driveObjects.id });
+        .returning({ known: knownOfCopies });
     if (!live.length) await stopWaitingForCopy(objectId);
+    return live[0]?.known;
 }
 
-/* What was known of both copies as an object was listed: a repair counts only while that still stands. */
-const known = sql<string>`jsonb_build_array(${driveObjects.damagedAt}, ${driveObjects.replicatedAt}, ${driveObjects.copyFits})::text`;
+/* `known` as it was listed: a repair counts only while that still stands. */
 type Listed = { objectId: string; known: string };
 const asListed = (row: Listed) =>
-    and(eq(driveObjects.id, row.objectId), isNotNull(driveObjects.damagedAt), eq(known, row.known));
+    and(
+        eq(driveObjects.id, row.objectId),
+        isNotNull(driveObjects.damagedAt),
+        eq(knownOfCopies, row.known),
+    );
 
 /*
- * Marked objects whose copy at the replica may be a good one, written down or not, but for those a report holds as they
- * are. In any order: a few that fail every time must not stand before the others.
+ * Marked objects, but for those whose copy at the replica isn't good either, and those a report holds as they are. Also
+ * where no copy is written down: a database that was restored doesn't know of the later ones. In any order: a few that
+ * fail every time must not stand before the others.
  */
 export async function listToRepair(limit: number) {
     return db
@@ -64,7 +69,7 @@ export async function listToRepair(limit: number) {
             objectId: driveObjects.id,
             objectKey: driveObjects.objectKey,
             ciphertextSize: driveObjects.ciphertextSize,
-            known,
+            known: knownOfCopies,
         })
         .from(driveObjects)
         .where(
@@ -72,7 +77,6 @@ export async function listToRepair(limit: number) {
                 isNotNull(driveObjects.damagedAt),
                 inArray(driveObjects.status, ['ready', 'missing']),
                 sql`${driveObjects.copyFits} is distinct from false`,
-                or(isNotNull(driveObjects.replicatedAt), driveObjects.copyBegun),
                 heldObjectCondition(driveObjects.objectKey),
             ),
         )

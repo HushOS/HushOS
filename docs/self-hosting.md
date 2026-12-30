@@ -1844,16 +1844,17 @@ A file whose primary copy doesn't fit, or has another size, is marked, and liste
 - No other job copies it, writes over it or changes its storage class, and deleting it waits for no copy.
 - **Replica** says what is known of the other copy: `good` was compared when it was made, `present` never was, `damaged` was compared and doesn't fit, `absent` is none that HushOS knows of. **Repair** never reads a `damaged` one again.
 
-What is left after a night is yours. To put such a file right, stop the worker and copy a good object from a backup to the primary bucket. It has the same key everywhere:
+What is left after a night is yours. To put such a file right, stop the worker and copy a good object from a backup to the primary bucket. It has the same key and the same size everywhere:
 
 ```sql
 select object_key, ciphertext_size from drive_objects where id = '<object id>';
 ```
 
-Then take the mark off and start the worker. It compares the file as it copies it to the replica, and marks it again if it still doesn't fit:
+Compare the size of the object with that. Then say that the file is there again, take the mark off, and start the worker. It compares each part as it copies the file to the replica, and marks it again if it still doesn't fit:
 
 ```sql
-update drive_objects set damaged_at = null, replicated_at = null, copy_fits = null where id = '<object id>';
+update drive_objects set status = 'ready', damaged_at = null, replicated_at = null, copy_fits = null
+where id = '<object id>';
 ```
 
 A file whose primary copy is gone comes back from the replica in the nightly audit, compared in the same way. If the replica's doesn't fit, it stays under **Missing objects** with `damaged`. Put a good object in the replica bucket, and have the worker try it again. This goes for a file under **Damaged objects** as well:

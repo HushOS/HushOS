@@ -434,11 +434,11 @@ describe('a damaged file whose replica is good', () => {
         ['damaged', damaged, ''],
         ['cut off', (bytes: Buffer) => bytes.subarray(1), ''],
         ['gone', () => null, `status = 'missing'`],
-        // By a worker that was stopped before it could.
+        // By a worker that was stopped before it could, or by a database that was restored since.
         [
-            'damaged, and the copy never written down',
+            'damaged, and no copy written down',
             damaged,
-            'replicated_at = null, copy_fits = null',
+            'replicated_at = null, copy_fits = null, copy_begun = false',
         ],
     ])(
         'is put right where the primary’s is %s, and named, as its mark goes',
@@ -509,6 +509,32 @@ describe('a damaged file whose replica is good', () => {
         expect((await bytesAt(primary, object.key)).equals(object.bad!)).toBe(true);
     });
 
+    test('and heard of with another size once: it isn’t given up for that', async () => {
+        const object = await marked();
+        const before = await rowOf(object);
+        let asked = 0;
+        const head: ObjectStore['head'] = async (...at) => {
+            const found = await replica.store.head(...at);
+            return found && ++asked === 2 ? { ...found, size: found.size - 1 } : found;
+        };
+        const from = { ...replica.store, head };
+        expect(await repair({ replica: from })).toMatchObject({ unfit: 0, failed: 1 });
+        expect(asked).toBe(2);
+        expect(await rowOf(object)).toEqual(before);
+        expect(await repair({ replica: from })).toMatchObject({ repaired: 1 });
+    });
+
+    test('as the audit looks at it: what the audit saw before is written down no more', async () => {
+        const object = await marked({ as: (bytes) => bytes.subarray(1) });
+        const head: ObjectStore['head'] = async (...at) => {
+            const found = await primary.store.head(...at);
+            expect(await repair()).toMatchObject({ repaired: 1 });
+            return found;
+        };
+        expect(await audit({ primary: { ...primary.store, head } })).toMatchObject({ missing: 0 });
+        expect(await rowOf(object)).toEqual(whole);
+    });
+
     test('goes on after a restart from the parts that arrived', async () => {
         const object = await marked({ parts: 3 });
         const stop = new AbortController();
@@ -554,7 +580,9 @@ describe('a damaged file whose replica is good', () => {
         async (when) => {
             const object = await marked();
             const byHand = async () => {
-                await change('damaged_at = null, replicated_at = null, copy_fits = null');
+                await change(
+                    `status = 'ready', damaged_at = null, replicated_at = null, copy_fits = null`,
+                );
             };
             const from = watched(replica.store, {
                 first: when === 'as it is copied' ? byHand : undefined,
