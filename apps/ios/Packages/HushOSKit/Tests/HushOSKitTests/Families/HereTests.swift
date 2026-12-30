@@ -5,9 +5,9 @@ import Testing
 /* Who stops a take-over by opening HushOS, and when nobody does (Here.swift, NewestList.swift). */
 @MainActor
 @Suite struct HereTests {
-    static let maya = "6c1f0a3e-2b4d-4c5e-9f60-718293a4b5c6"
-    static let sam = "8e3f2c50-4d6f-4e70-9182-93a4b5c6d7e8"
-    static let walker = "7d2e1b4f-3c5e-4d6f-8071-8293a4b5c6d7"
+    nonisolated static let maya = "6c1f0a3e-2b4d-4c5e-9f60-718293a4b5c6"
+    nonisolated static let sam = "8e3f2c50-4d6f-4e70-9182-93a4b5c6d7e8"
+    nonisolated static let walker = "7d2e1b4f-3c5e-4d6f-8071-8293a4b5c6d7"
 
     /* The session's families, with an answer to every question held by the test. */
     actor Families: HereFamilies {
