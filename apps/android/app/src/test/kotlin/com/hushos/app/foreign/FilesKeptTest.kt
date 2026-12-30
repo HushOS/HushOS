@@ -397,6 +397,20 @@ class FilesKeptTest {
         online()
     }
 
+    /* The answer with the address is an answer whatever is missing in it: what it says of the file counts, and one nobody can read opens nothing. */
+    @Test
+    fun anAnswerWithoutTheAddressIsNoSilence() {
+        for ((id, text) in both) {
+            val node = server.node(id).json()
+            for (said in listOf(JSONObject(), JSONObject().put("url", "https://store.test/x"), JSONObject().put("node", node.put("trashedAt", "2026-12-30T00:00:00.000Z")))) {
+                server.falseReply = { _, path -> if (path.endsWith("/url")) 200 to said else null }
+                shut("$said", id)
+                online()
+                assertEquals("asked again", text, open(id))
+            }
+        }
+    }
+
     /* The same of a file that isn't on this phone, right after its drive was looked at: read anew once, and what is over by then goes to no other app. */
     @Test
     fun theAddressSaysWhatAFileToDownloadIsByNow() {

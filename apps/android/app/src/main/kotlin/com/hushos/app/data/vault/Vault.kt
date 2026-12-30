@@ -3404,7 +3404,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val served = api.versionServed(version, item.node.workspaceId)
         val now = served.node
         if (now.trashedAt != null) throw java.io.FileNotFoundException("This item no longer exists.")
-        return served.url.takeIf { now.id.equals(item.id, ignoreCase = true) && now.currentVersion?.id.equals(version, ignoreCase = true) && now.parentId.equals(item.node.parentId, ignoreCase = true) }
+        val same = now.id.equals(item.id, ignoreCase = true) && now.currentVersion?.id.equals(version, ignoreCase = true) && now.parentId.equals(item.node.parentId, ignoreCase = true)
+        return if (same) served.url else null
     }
 
     /*

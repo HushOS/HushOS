@@ -166,7 +166,7 @@ class StatusHeardTest {
         class Way(val whose: String, val broken: String, val good: String, vararg val passed: String, val ask: () -> Any?)
         for (way in listOf(
             Way(ws, """{"changes":[{}],"nextCursor":1,"hasMore":false,"resync":false}""", """{"changes":[],"nextCursor":1,"hasMore":false,"resync":false}""",
-                """{"changes":[{"kind":"node","changeSeq":1}],"nextCursor":1,"hasMore":false,"resync":false}""") { DriveApi(session).changes(ws, 0) },
+                *listOf("node", "tombstone", "from-later").map { """{"changes":[{"kind":"$it","changeSeq":1}],"nextCursor":1,"hasMore":false,"resync":false}""" }.toTypedArray()) { DriveApi(session).changes(ws, 0) },
             Way(StandingNoes.FAMILIES, """{"groups":[{}]}""", """{"groups":[]}""", """{"groups":["a family"]}""") { families.listGroups() },
             Way(StandingNoes.FAMILIES, """{"spaces":[{}]}""", """{"spaces":[{"space":{"kind":"personal"}},{"space":{"kind":"group","groupId":"$group"},"areas":[]}]}""",
                 """{"spaces":["a family"]}""", """{"spaces":[{"space":{"kind":"group"},"areas":[]}]}""", """{"spaces":[{"space":{"groupId":"$group"},"areas":[]}]}""",

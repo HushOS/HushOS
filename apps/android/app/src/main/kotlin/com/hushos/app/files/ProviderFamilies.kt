@@ -530,7 +530,8 @@ class ProviderFamilies internal constructor(
     private fun copyAt(workspaceId: String, id: String, version: String): File =
         WithoutAnswer.place(vault.context, workspaceId, id, "", version) ?: throw FileNotFoundException(FamilyWords.COULDNT_CHECK_KEYS)
 
-    fun readCopy(doc: FamilyDoc.Node): File = readable(asked(doc))
+    /* One that changed before its download began is looked at anew, once. */
+    fun readCopy(doc: FamilyDoc.Node): File = try { readable(asked(doc)) } catch (_: com.hushos.app.data.drive.ReplacedSince) { readable(asked(doc, again = false)) }
 
     /*
      * The version's plaintext: the copy kept on this phone, else one under the family folder's copies

@@ -316,7 +316,14 @@ data class Listing(val folder: NodeView, val ancestors: List<NodeView>, val chil
 data class TrashEntry(val node: NodeView, val ancestors: List<NodeView>, val parentTrashed: Boolean, val mayDelete: Boolean = true)
 data class EmptyTrashResult(val purged: Int, val remaining: Int)
 data class TrashListing(val items: List<TrashEntry>, val nextCursor: String?)
-data class NodeChange(val kind: String, val changeSeq: Int, val node: NodeView?, val nodeId: String?)
+data class NodeChange(val kind: String, val changeSeq: Int, val node: NodeView?, val nodeId: String?) {
+    /* Whether it says what changed: a kind from after this app says nothing to it. */
+    val told: Boolean get() = when (kind) {
+        "node" -> node != null
+        "tombstone", "entered", "left" -> nodeId != null
+        else -> false
+    }
+}
 /*
  * `kept`: something a move or a rename replaced waits for this account's device (vault/Kept.kt); from a server that keeps it, to a
  * drive's owner or a family's manager. `replaced`: something a member's batch of a key change replaced waits to be compared
@@ -632,11 +639,12 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     /*
      * The same with the file the version is of, as it is now: an address is given of an earlier version too, and of a file in the
-     * Trash. An answer that doesn't say it is none.
+     * Trash. One that doesn't say it is an answer nobody can read.
      */
     fun versionServed(versionId: String, workspaceId: String): ServedVersion =
-        address(versionId, workspaceId) { _, request -> request() }.let { said -> try { ServedVersion(said.getString("url"), NodeView.from(said.getJSONObject("node"))) } catch (_: JSONException) { throw Unreachable() } }
-    class ServedVersion(val url: String, val node: NodeView)
+        address(versionId, workspaceId) { _, request -> request() }.let { said -> ServedVersion(reading { NodeView.from(said.getJSONObject("node")) }, said) }
+    /* What the file is counts whether or not an address came with it. */
+    class ServedVersion(val node: NodeView, private val said: JSONObject) { val url: String get() = reading { said.getString("url") } }
 
     private fun address(versionId: String, workspaceId: String, guard: com.hushos.app.data.platform.Guard): JSONObject {
         val sent = open("/versions/$versionId/url" + q("workspaceId" to workspaceId), "GET")
@@ -709,8 +717,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
         val body = changesBody(sent)
         return reading { JSONObject(body).let { page ->
             ChangeFeed.from(page).also { read ->
-                // Not by a page with a change in it that doesn't say to what.
-                if (read.changes.none { it.kind == "node" && it.node == null }) standing.took(sent.asked)
+                // Not by a page with a change in it that nothing can be made of.
+                if (read.changes.all { it.told }) standing.took(sent.asked)
             }
         } }.also { if (!mirrored) calls.ear?.heardPage(sent.asked, it) }
     }

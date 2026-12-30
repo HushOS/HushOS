@@ -941,12 +941,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             afterEditMade?.invoke()
             if (WriteModes.keepsContents(mode)) {
                 if (forItsAccount { WriteBacks.copyNewestTo(ctx, WriteBacks.slotOf(opened.node.workspaceId, id), edit) }) return edit
-                var item = currentVersion(vault, id)
-                if (!mayRead(vault, item, null)) {
-                    item = currentVersion(vault, id)
-                    if (!mayRead(vault, item, null)) throw ReplacedSince()
-                }
-                val file = cached(vault, id, item)
+                val file = currentCopy(vault, id)
                 forItsAccount { file.copyTo(edit, overwrite = true) }
             }
             return edit
@@ -990,6 +985,13 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         } catch (failure: Throwable) {
             android.util.Log.w("HushOSFiles", "a family save couldn't be kept: ${failure.javaClass.name}")
         }
+    }
+
+    /* The bytes an edit starts from: what the file is now, looked at anew once where it changed meanwhile (`read`). */
+    private fun currentCopy(vault: Vault, id: String, again: Boolean = true): File {
+        val item = currentVersion(vault, id)
+        if (mayRead(vault, item, null)) try { return cached(vault, id, item) } catch (changed: ReplacedSince) { if (!again) throw changed }
+        return if (again) currentCopy(vault, id, again = false) else throw ReplacedSince()
     }
 
     /*

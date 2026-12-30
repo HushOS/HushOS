@@ -7,6 +7,7 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.drive.busy
+import com.hushos.app.data.drive.text
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.trust.CHAIN_FROM
 import com.hushos.app.data.trust.Contact
@@ -1022,7 +1023,14 @@ object Auth {
         connection.connectTimeout = 20_000
         connection.readTimeout = 20_000
         val status = connection.responseCode
-        val text = bodyOf(session, connection, status, "/api/auth/session")
+        // What else came than a 200 has nothing to read but a refusal of this version: a page in the way may never end.
+        val text = com.hushos.app.data.drive.StandingNoes.of(session).answer(status, com.hushos.app.data.drive.Asked("/api/auth/session")) {
+            when (status) {
+                200 -> connection.inputStream.bufferedReader().use { it.readText() }
+                426 -> try { connection.errorStream?.use { it.text(status, com.hushos.app.data.drive.DriveApi.CUT_BODY_MAX) { null } }.orEmpty() } catch (_: ApiError) { "" }
+                else -> ""
+            }
+        }
         if (status != 200) throw SessionUnavailable(status)
         // This route answers a session that is over as well, in words of its own.
         return SessionCheck.from(JSONObject(text)).also { said ->
