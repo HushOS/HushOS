@@ -1,0 +1,29 @@
+packages/drive/src/part-check.test.ts
+  s_01f69efdba56ca::t_43b81feb281f72 34-46,96,171-175
+packages/drive/src/part-check.ts
+  s_fa1422da6b84d0::t_68b3878faded40 109,113,115-119,133-136,156
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b8cf70f5a0e30253af2c6ab5138830729fd69866",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fa1422da6b84d0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a8c816f8144302432",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
