@@ -1,0 +1,298 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "c9b57005-e487-445b-8789-0ee2965a12de",
+    "prevIds": ["d7236cd6-05ce-4dfb-a659-7bf6c18c4eaa"],
+    "footprints": [
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "affiliate_customers"],
+            "writes": [
+                "s|tbl|public.affiliate_customers",
+                "n|tbl|public.affiliate_customers",
+                "e|tbl|public.affiliate_customers",
+                "n|rel|public.affiliate_customers",
+                "n|type|public.affiliate_customers",
+                "n|rel|public.affiliate_customers_pkey"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "affiliate_earnings", "seller_id"],
+            "writes": [
+                "s|col|public.affiliate_earnings.seller_id",
+                "n|col|public.affiliate_earnings.seller_id",
+                "e|col|public.affiliate_earnings.seller_id"
+            ],
+            "reads": ["n|tbl|public.affiliate_earnings", "n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "affiliate_customers",
+                "affiliate_customers_user_idx"
+            ],
+            "writes": [
+                "s|idx|public.affiliate_customers_user_idx",
+                "n|idx|public.affiliate_customers_user_idx",
+                "e|idx|public.affiliate_customers_user_idx",
+                "n|rel|public.affiliate_customers_user_idx"
+            ],
+            "reads": [
+                "n|tbl|public.affiliate_customers",
+                "n|sch|public",
+                "n|col|public.affiliate_customers.user_id",
+                "n|col|public.affiliate_customers.order_paid_at"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "affiliate_customers",
+                "affiliate_customers_affiliate_idx"
+            ],
+            "writes": [
+                "s|idx|public.affiliate_customers_affiliate_idx",
+                "n|idx|public.affiliate_customers_affiliate_idx",
+                "e|idx|public.affiliate_customers_affiliate_idx",
+                "n|rel|public.affiliate_customers_affiliate_idx"
+            ],
+            "reads": [
+                "n|tbl|public.affiliate_customers",
+                "n|sch|public",
+                "n|col|public.affiliate_customers.affiliate_id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "affiliate_customers"],
+            "writes": [
+                "s|fk|public.affiliate_customers.affiliate_customers_user_id_users_id_fkey",
+                "n|fk|public.affiliate_customers.affiliate_customers_user_id_users_id_fkey",
+                "e|fk|public.affiliate_customers.affiliate_customers_user_id_users_id_fkey",
+                "n|con|public.affiliate_customers.affiliate_customers_user_id_users_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.affiliate_customers",
+                "n|sch|public",
+                "n|tbl|public.users",
+                "n|sch|public",
+                "n|col|public.affiliate_customers.user_id",
+                "n|col|public.users.id",
+                "e|uniqueness|public.users.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "affiliate_customers"],
+            "writes": [
+                "s|fk|public.affiliate_customers.affiliate_customers_affiliate_id_affiliates_id_fkey",
+                "n|fk|public.affiliate_customers.affiliate_customers_affiliate_id_affiliates_id_fkey",
+                "e|fk|public.affiliate_customers.affiliate_customers_affiliate_id_affiliates_id_fkey",
+                "n|con|public.affiliate_customers.affiliate_customers_affiliate_id_affiliates_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.affiliate_customers",
+                "n|sch|public",
+                "n|tbl|public.affiliates",
+                "n|sch|public",
+                "n|col|public.affiliate_customers.affiliate_id",
+                "n|col|public.affiliates.id",
+                "e|uniqueness|public.affiliates.id"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "affiliate_customers",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_customers",
+                "name": "order_id",
+                "type": "text",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_customers",
+                "name": "user_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_customers",
+                "name": "affiliate_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_customers",
+                "name": "order_paid_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_earnings",
+                "name": "seller_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_customers",
+                "name": "affiliate_customers_user_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "user_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    },
+                    {
+                        "value": "order_paid_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_customers",
+                "name": "affiliate_customers_affiliate_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "affiliate_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_customers",
+                "name": "affiliate_customers_user_id_users_id_fkey",
+                "nameExplicit": false,
+                "columns": ["user_id"],
+                "schemaTo": "public",
+                "tableTo": "users",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_customers",
+                "name": "affiliate_customers_affiliate_id_affiliates_id_fkey",
+                "nameExplicit": false,
+                "columns": ["affiliate_id"],
+                "schemaTo": "public",
+                "tableTo": "affiliates",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_customers",
+                "name": "affiliate_customers_pkey",
+                "columns": ["order_id"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        }
+    ]
+}
