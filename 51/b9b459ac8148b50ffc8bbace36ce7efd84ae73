@@ -1,0 +1,19 @@
+crates/hushos-core/src/drive/backup_waiting.rs
+  s_01f69efdba56ca::t_b3e1ca24a23081 21,69,73,77,86,89-90,101-102,227-251
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "51b9b459ac8148b50ffc8bbace36ce7efd84ae73",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
