@@ -64,7 +64,7 @@ struct ShareItemSheet: View {
     /* The share or link waiting for "Replace and delete the original?", and who could already have the photo, read as it was asked. */
     @State private var replacing: ReplaceAct?
     @State private var audience: FamilyWhoCanOpen.Reach?
-    /* The photo's changes as they were for that question: a version since then is none it told of. */
+    /* The photo's changes as they were for that question, which its answer is held to; nil: nothing can be replaced. */
     @State private var askedAt: Int?
     /* Reading who could already have it: nothing is replaced until it is in. */
     @State private var checkingWho = false
@@ -357,6 +357,8 @@ struct ShareItemSheet: View {
                     case .link: newLink(choice: .replace, confirmed: true)
                     }
                 }
+                .disabled(askedAt == nil)
+                if askedAt == nil { Button("Try again") { replacing = nil; askReplace(act) } }
             } message: { _ in
                 Text(replaceMessage)
             }
@@ -438,7 +440,8 @@ struct ShareItemSheet: View {
     private var replaceMessage: String {
         let who = audience.map(ImageClean.whoHadIt) ?? ImageClean.couldNotCheck
         let lost = "The original and its earlier versions are deleted for good."
-        return who.isEmpty ? lost : "\(lost) \(who)"
+        let said = who.isEmpty ? lost : "\(lost) \(who)"
+        return askedAt == nil ? "\(said)\n\n\(ImageClean.uncounted)" : said
     }
 
     /*

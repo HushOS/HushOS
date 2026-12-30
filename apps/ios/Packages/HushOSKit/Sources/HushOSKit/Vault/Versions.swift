@@ -195,6 +195,8 @@ extension DriveAPI {
             do {
                 let once = query + [URLQueryItem(name: "lists", value: "once")]
                 page = try await performPublic(try requestPublic("/nodes/\(nodeId)/history", query: once), as: HistoryPage.self, certain: true)
+                // By the first answer of all: a save while the rest is read, or a page again, is one more than this list was asked with.
+                if after == nil { changes = page.versionChanges }
                 // Signed again since the page that had it: this one whole, then.
                 if page.pastKeys.contains(where: lists.misses) {
                     page = try await performPublic(try requestPublic("/nodes/\(nodeId)/history", query: query), as: HistoryPage.self, certain: true)
@@ -204,8 +206,6 @@ extension DriveAPI {
                 // A server from before it, which tells everybody who may see the file of every version.
                 return FileVersions(versions: try await versions(of: nodeId, workspaceId: workspaceId), whole: true)
             }
-            // By the first page: a save while the rest is read is one more than this list was asked with.
-            if after == nil { changes = page.versionChanges }
             listed += page.listed
             whole = whole && page.whole
             guard let next = page.nextCursor else { return FileVersions(versions: listed, whole: whole, changes: changes) }

@@ -418,16 +418,24 @@ public enum ImageClean {
 
     /*
      * Before "Replace and delete the original?" is asked: `ready`, every version this person's to delete, and the file's changes as
-     * they are then. The answer is good for those alone (`make`).
+     * they are then. The answer is good for those alone (`make`). No changes without an answer, or where the server doesn't say: nothing
+     * can be replaced then (`uncounted`), and asked again it is another question.
      */
     public static func asks(vault: Vault, item: Opened) async throws -> (item: Opened, changes: Int?) { try await asks(VaultCleanDrive(vault: vault), item: item) }
 
     static func asks(_ drive: some Drive, item: Opened) async throws -> (item: Opened, changes: Int?) {
         let now = try await ready(drive, item: item)
-        let listed = try await drive.versionsNow(of: now)
-        guard mayReplaceOriginal(listed?.versions) else { throw ImageConvertRefused(notYoursToReplaceWords(now.name)) }
-        return (now, listed?.changes)
+        let listed: FileVersions?
+        do { listed = try await drive.versionsNow(of: now) } catch {
+            if endsSession(error) || ErrorWords.isCancellation(error) { throw error }
+            listed = nil
+        }
+        guard let found = listed else { return (now, nil) }
+        guard mayReplaceOriginal(found.versions) else { throw ImageConvertRefused(notYoursToReplaceWords(now.name)) }
+        return (now, found.changes)
     }
+
+    public static let uncounted = "Couldn’t check its earlier versions."
 
     /*
      * One share or link with the option on, whole: the photo and the family checked (`ready`), who it is for (`before`),
@@ -491,6 +499,7 @@ public enum ImageClean {
         }
         // Before anything is saved: a replacement whose original can't be deleted is never made.
         if mode == .replace {
+            guard let asked else { throw ImageConvertRefused(uncounted) }
             let listed = try await drive.versionsNow(of: file)
             guard mayReplaceOriginal(listed?.versions) else { throw ImageConvertRefused(notYoursToReplaceWords(item.name)) }
             // Held to the file as it was when they were asked.

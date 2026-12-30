@@ -30,6 +30,9 @@ import Testing
         /* The delete lands, its answer lost on the way back. */
         var losesAnswer = false
         var changes = 1
+        /* The list of versions gives no count: no answer, or a server that doesn't say one. */
+        var uncounted: Uncounted?
+        enum Uncounted: CaseIterable { case noAnswer, notTold, unsaid }
         /* What the cleaning made, as it went to the save path; whether the file's bytes were read at all. */
         var made: Data?
         var read = false
@@ -96,11 +99,13 @@ import Testing
             return try await SaveRun.start(writer: writer, targets: targets, results: results, journal: rows)
         }
         func versionsNow(of item: Opened) async throws -> FileVersions? {
-            FileVersions(versions: versions.enumerated().map { index, id in
+            if uncounted == .noAnswer { throw DriveAPIError.transport("No answer.") }
+            if uncounted == .notTold { return nil }
+            return FileVersions(versions: versions.enumerated().map { index, id in
                 VersionListView(id: id, objectId: "o-\(id)", contentKeyEnvelope: "", status: "ready", contentSuite: 3, contentNonce: "",
                                 plaintextSize: nil, ciphertextSize: nil, current: index == 0, supersededAt: index == 0 ? nil : "2026-12-01",
                                 createdAt: "2026-12-01", mayDelete: !others.contains(id))
-            }, whole: true, changes: changes)
+            }, whole: true, changes: uncounted == nil ? changes : nil)
         }
         /* As the server: all beneath the current version or none, held to the file's changes as they were read. */
         func history(of item: Opened) -> VersionHistory {
@@ -586,6 +591,24 @@ import Testing
         await late.writer.set(uploading: { late.changes += 2 })
         await #expect(throws: ImageConvertRefused(ImageClean.purgeWords("quadrants.jpg"))) { _ = try await Self.clean(late, .replace) }
         #expect(late.namedCurrent.isEmpty && late.versions == ["ver-1", "v-theirs", "v-original"])
+    }
+
+    /*
+     * No count, no replacement: the question opens without one, and even answered nothing is read, saved or deleted. Asked again it has
+     * the count of then. Fails if a missing count passes for one that hasn't changed.
+     */
+    @Test(arguments: FakeDrive.Uncounted.allCases) func withoutACountNothingIsReplaced(_ why: FakeDrive.Uncounted) async throws {
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["v-original", "v-older"])
+        drive.uncounted = why
+        let asked = try await ImageClean.asks(drive, item: drive.file)
+        #expect(asked.changes == nil)
+        await #expect(throws: ImageConvertRefused(ImageClean.uncounted)) {
+            _ = try await ImageClean.act(drive, item: asked.item, mode: .replace, asked: asked.changes, before: {}) { _, _, _ in Issue.record("shared") }
+        }
+        #expect(!drive.read && drive.namedCurrent.isEmpty)
+        #expect(await drive.writer.uploads.isEmpty)
+        drive.uncounted = nil
+        #expect(try await ImageClean.asks(drive, item: drive.file).changes == drive.changes)
     }
 
     /* Not every version is this person's to delete. Fails if they are asked about a deletion that can't be. */
