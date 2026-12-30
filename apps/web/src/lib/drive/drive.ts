@@ -594,7 +594,7 @@ export const fileNow = (node: DriveNode) =>
 
 /*
  * Copies `nodes` into `destination`, each under a name free in that folder, and
- * refreshes the folders that changed. Reports items made so far. `rowOf`: which
+ * refreshes the folders that changed. Reports items made so far, and 0 right before the first. `rowOf`: which
  * version of each goes in, asked right before it does; as a rule the one there is now. `checked`: they were, with
  * others of the same act (checkedAhead), as `rowOf` has them.
  */
@@ -624,6 +624,7 @@ export async function copyInto(
     const ahead = checked ?? (await client.checkAhead(rows));
     let done = 0;
     try {
+        if (!checked) onProgress?.(0);
         for (const [at, node] of rows.entries()) {
             const before = done;
             await client.copyTree(

@@ -120,6 +120,7 @@ import {
     type SortKey,
     type SortOrder,
 } from '@/lib/drive/drive';
+import { copyRun, whatIn } from '@/lib/drive/runs/copy-run';
 import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { mayReport } from '@/lib/drive/sent-by';
@@ -879,7 +880,10 @@ export function FolderView({
         if (!nodes.length) return;
         try {
             const root = (await queryClient.fetchQuery(folderQueryOptions(drive.rootId))).folder;
-            const made = await saveCopy(queryClient, nodes, root, 'drive');
+            const made = await copyRun(`Copying ${whatIn(nodes)}`, (went) =>
+                saveCopy(queryClient, nodes, root, 'drive', went),
+            );
+            if (made === null) return;
             cue('close');
             toast.add({
                 type: 'success',
@@ -1129,7 +1133,11 @@ export function FolderView({
         let moved = 0;
         try {
             if (copy) {
-                moved = await copyInto(queryClient, nodes, destination);
+                const made = await copyRun(`Copying ${whatIn(nodes)}`, (went) =>
+                    copyInto(queryClient, nodes, destination, went),
+                );
+                if (made === null) return;
+                moved = made;
                 cue('close');
                 toast.add({
                     type: 'success',

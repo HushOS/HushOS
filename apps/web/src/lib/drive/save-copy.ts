@@ -210,6 +210,8 @@ export async function saveCopy(
     for (const node of nodes) rows.push(source === 'drive' ? await fileNow(node) : node);
     const ahead = source === 'drive' ? await checkedAhead(rows) : null;
     try {
+        // Checked, and none made yet: whoever stopped it meanwhile ends it here.
+        onProgress?.(0);
         for (const node of rows) {
             const name = free.next(node.name);
             await saveTree(node, destination, name);
