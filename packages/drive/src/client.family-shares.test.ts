@@ -389,9 +389,13 @@ describe('ending a family share from the managers’ list', () => {
         expect(h.signedOver).toEqual([{ seen: [[1, 1, 'x']] }]);
         // Once stored, the version this device signed is its mark: the list before the edit,
         // replayed to the next key change, is then refused as older.
-        expect(h.marks).toEqual([{ seen: [[1, 1, 'x']] }, { seen: [[1, 2, 'signed-1', []]] }]);
+        expect(h.marks).toEqual([
+            { seen: [[1, 1, 'x']] },
+            { seen: [[1, 1, 'x']] },
+            { seen: [[1, 2, 'signed-1', []]] },
+        ]);
         // An edit may read a list someone who left still writes to: it never counts as seen.
-        expect(h.seen).toEqual([undefined, undefined]);
+        expect(h.seen).toEqual([undefined, undefined, undefined]);
     });
 
     test('keeps another member’s entry when they wrote the list meanwhile', async () => {
@@ -420,6 +424,25 @@ describe('ending a family share from the managers’ list', () => {
         expect(h.calls).not.toContain('putDocument');
         expect(h.calls).toContain(`startRotation:${N1}`);
         expect(h.stored().version).toBe(1);
+    });
+
+    test('is refused by a client that keeps no list, before anything is sent', async () => {
+        const sent: string[] = [];
+        const api = new Proxy({} as DriveApi, {
+            get: (_, name) => async () => void sent.push(String(name)),
+        });
+        const client = createDriveClient((async () => ({})) as unknown as Rpc, api, {});
+        for (const kind of ['share', 'link'] as const)
+            await expect(
+                client.endFamilyGrant(WS, {
+                    kind,
+                    id: L1,
+                    nodeId: N1,
+                    granteeUserId: GRANTEE,
+                    record: null,
+                }),
+            ).rejects.toThrow('isn’t open here');
+        expect(sent).toEqual([]);
     });
 
     test('a server that serves the row without its record cannot keep its entry listed', async () => {

@@ -1015,7 +1015,7 @@ describe('a list written out of turn', () => {
         await expect(repair(rival, mark, [], { by: member })).rejects.toThrow(ONLY_MANAGERS_REPAIR);
         // `stopped` the server has ended since; `owed` this device ended and still owes the list.
         const repaired = (await repair(rival, mark, [kept.digest, owed.digest, added.digest], {
-            ended: [{ nodeId: owed.nodeId, grantee: owed.grantee, digest: '' }],
+            ended: [{ nodeId: owed.nodeId, grantee: owed.grantee }],
         }))!;
         expect(digests(repaired.verified)).toEqual([kept.digest]);
         // Past the refused one and named after it, so every device goes on from it.

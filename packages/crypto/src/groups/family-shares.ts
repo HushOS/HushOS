@@ -398,20 +398,27 @@ export type FamilyShareEntry = { digest: string; addedAt: number; nodeId: string
  */
 export type FamilyListEntry = Omit<FamilyShareEntry, 'addedAt'> & { addedAt?: number };
 /*
- * What an end takes off the list, for its item and recipient: every entry added up to the version
- * `addedAt`, the newest this device knew of when it ended the share, and the one with this `digest`,
- * the ended record's own where that version wasn't seen to hold it. An entry added later stays,
- * whoever listed it, also for a record with the very same digest: sharing again lists it at a new
- * version. One with neither is an end kept by an earlier release, which takes off all there are.
+ * What an end, or a share made in place of others, takes off the list: the entries of its item and
+ * recipient, only the record `digest` where it names one, and only those added up to the version
+ * `addedAt` where it names one, never the record `except`. One listed later stays, whoever listed
+ * it, also for the very same record: sharing again lists it at a new version. With no `addedAt` it
+ * is closed at the first version read for it, by whoever keeps it.
  */
-export type FamilyEnd = FamilyListEntry;
+export type FamilyEnd = {
+    nodeId: string;
+    grantee: string;
+    digest?: string;
+    addedAt?: number;
+    except?: string;
+};
 export function endsFamilyEntry(end: FamilyEnd, entry: FamilyListEntry) {
     if (end.nodeId !== entry.nodeId || end.grantee !== entry.grantee) return false;
-    const through = end.addedAt ?? 0;
-    if (!end.digest && !through) return true;
-    if (end.digest && end.digest === entry.digest) return true;
-    // A version that isn't one is no reason to take an entry off.
-    return isListVersion(entry.addedAt) && entry.addedAt <= through;
+    if (end.except === entry.digest) return false;
+    if (end.digest !== undefined && end.digest !== entry.digest) return false;
+    // An entry whose version isn't one stays, unless the end asks for none.
+    return (
+        end.addedAt === undefined || (isListVersion(entry.addedAt) && entry.addedAt <= end.addedAt)
+    );
 }
 export const isListVersion = (value: unknown): value is number =>
     Number.isSafeInteger(value) && (value as number) >= 1;

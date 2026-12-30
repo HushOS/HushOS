@@ -80,6 +80,7 @@ function harness(start: Entry[]) {
     const seen: string[] = [];
     let loseWrite = false;
     let beaten: (() => void) | null = null;
+    let reading: (() => void) | null = null;
     // Each write the server refuses as if the network dropped it, while above zero.
     let failWrites = 0;
     const pending = new Map<string, FamilyEnd[]>();
@@ -142,6 +143,8 @@ function harness(start: Entry[]) {
             seen.push('list');
             if (read === 'fails') throw new TypeError('Failed to fetch');
             if (read === 'hangs') return new Promise<never>(() => {});
+            reading?.();
+            reading = null;
             return {
                 document: {
                     kind,
@@ -253,6 +256,8 @@ function harness(start: Entry[]) {
         loseNextWriteAnswer: () => void (loseWrite = true),
         /* Another device writes just before this one's next write lands. */
         beatNextWrite: (write: () => void) => void (beaten = write),
+        /* Something else happens on this device while its next read is on its way. */
+        duringNextRead: (what: () => void) => void (reading = what),
         owes: (ends: FamilyEnd[]) => void pending.set(WS, ends),
         pending: () => pending.get(WS) ?? [],
         failNextWrites: (n: number) => void (failWrites = n),
@@ -387,7 +392,7 @@ describe('an ended share whose list write fails', () => {
         expect(await h.end()).toEqual({ listed: false });
         expect(h.stored()).toEqual([a.digest]);
         // The list at version 2 held its record: nothing listed later is its.
-        expect(h.pending()).toEqual([{ nodeId: N1, grantee: GRANTEE, addedAt: 2, digest: '' }]);
+        expect(h.pending()).toEqual([{ nodeId: N1, grantee: GRANTEE, addedAt: 2 }]);
         // The next share in the folder writes the list: it takes the kept record off too.
         expect(await h.share(b)).toMatchObject({ listed: true });
         expect(h.stored()).toEqual([b.digest]);
@@ -498,6 +503,39 @@ describe('a share listed after the end it follows', () => {
         expect(h.stored()).toEqual([editor.digest]);
     });
 
+    test('a share made again here stays though the list is not written, also after an end still owed', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.failNextWrites(1);
+        expect(await h.share(a)).toMatchObject({ listed: false });
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([a.digest]);
+        h.failNextWrites(2);
+        await h.end();
+        expect(await h.share(a)).toMatchObject({ listed: false });
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([a.digest]);
+    });
+
+    test('the same record listed again stays once the end that named it has read the list', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        // Nothing to go by before the end but its record; then the list reads, and isn't written.
+        h.mark(null);
+        h.listAnswers('fails');
+        expect(await h.end()).toEqual({ listed: false });
+        h.listAnswers('served');
+        h.failNextWrites(1);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(1);
+        h.replaceList([a.entry]);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([a.digest]);
+    });
+
     test('two devices that list the same record at once leave one entry for it', async () => {
         const a = await recordOf('viewer');
         const h = harness([a.entry]);
@@ -537,6 +575,41 @@ describe('what an end takes off the list', () => {
         expect(h.pending()).toEqual([]);
     });
 
+    test('is the role a new one replaced, also when the list could not be read then', async () => {
+        const [viewer, editor] = [await recordOf('viewer'), await recordOf('editor')];
+        // With this device's mark to go by, and with none.
+        for (const seen of [markAt(2, [editor.digest]), null]) {
+            const h = harness([]);
+            await h.client.open(USER);
+            await h.share(editor);
+            h.mark(seen);
+            h.listAnswers('fails');
+            expect(await h.share(viewer)).toMatchObject({ listed: false });
+            h.listAnswers('served');
+            // Never the record it put in its place, however that came on the list.
+            h.replaceList([...h.entries(), viewer.entry]);
+            expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+            expect(h.stored()).toEqual([viewer.digest]);
+        }
+    });
+
+    test('stays owed when it came to be owed after the list was asked for', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([a.entry]);
+        await h.client.open(USER);
+        h.owes([{ nodeId: 'elsewhere', grantee: GRANTEE, addedAt: 1 }]);
+        // Another tab ends a share listed after the version this read brings.
+        const theirs = { nodeId: N1, grantee: GRANTEE, addedAt: 5 };
+        const ahead = { ...a.entry, addedAt: 5 };
+        h.replaceList([]);
+        h.duringNextRead(() => h.owes([...h.pending(), theirs]));
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(1);
+        expect(h.pending()).toEqual([theirs]);
+        h.replaceList([ahead]);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
+    });
+
     test('is owed no more once the list is found without it, whoever took it off', async () => {
         const [a, other] = [
             await recordOf('viewer'),
@@ -559,11 +632,11 @@ describe('what an end takes off the list', () => {
         const [a, since] = [await recordOf('viewer'), await recordOf('viewer', 3)];
         for (const [mark, owed] of [
             // Seen on it: everything up to that version is what was ended, and nothing later.
-            [markAt(2, [a.digest]), { addedAt: 2, digest: '' }],
+            [markAt(2, [a.digest]), [{ addedAt: 2 }]],
             // Listed since this device last looked: the record itself too.
-            [markAt(1, []), { addedAt: 1, digest: a.digest }],
+            [markAt(1, []), [{ addedAt: 1 }, { digest: a.digest }]],
             // Nothing seen: the record alone, never whatever the pair has.
-            [null, { addedAt: 0, digest: a.digest }],
+            [null, [{ digest: a.digest }]],
         ] as const) {
             const h = harness([]);
             await h.client.open(USER);
@@ -572,7 +645,9 @@ describe('what an end takes off the list', () => {
             h.listAnswers('fails');
             expect(await h.end()).toEqual({ listed: false });
             expect(h.asked).toContain('end');
-            expect(h.pending()).toEqual([{ nodeId: N1, grantee: GRANTEE, ...owed }]);
+            expect(h.pending()).toEqual(
+                owed.map((at) => ({ nodeId: N1, grantee: GRANTEE, ...at })),
+            );
             h.listAnswers('served');
             h.replaceList([...h.entries(), since.entry]);
             expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
@@ -599,7 +674,7 @@ describe('what an end takes off the list', () => {
         const [a, since] = [await recordOf('viewer'), await recordOf('viewer', 3)];
         const h = harness([a.entry]);
         await h.client.open(USER);
-        h.owes([{ nodeId: N1, grantee: GRANTEE, digest: '', addedAt: 0 }]);
+        h.owes([{ nodeId: N1, grantee: GRANTEE }]);
         expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
         expect(h.stored()).toEqual([]);
         h.replaceList([since.entry]);
@@ -611,7 +686,7 @@ describe('what an end takes off the list', () => {
         const [a, since] = [await recordOf('viewer'), await recordOf('viewer', 3)];
         const h = harness([a.entry]);
         await h.client.open(USER);
-        h.owes([{ nodeId: N1, grantee: GRANTEE, digest: '', addedAt: 0 }]);
+        h.owes([{ nodeId: N1, grantee: GRANTEE }]);
         h.failNextWrites(1);
         expect(await h.client.retryFamilyRemovals(WS)).toBe(1);
         h.replaceList([...h.entries(), since.entry]);

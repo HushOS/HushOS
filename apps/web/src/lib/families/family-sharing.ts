@@ -226,11 +226,11 @@ export function mergeMarks(
 }
 
 /*
- * What this account ended in a family folder and its list may still hold (FamilyEnd: the item and
- * recipient, the list version it goes back to, and the record's digest where one is needed): kept
- * here, per account and folder, until a later write or the family's next check finds or leaves the
- * list without it (packages/drive client `listedOnce`). One an earlier release kept names only the
- * item and recipient. A field that doesn't read names nothing, and never makes a newer one of those.
+ * What this account ended or replaced in a family folder and its list may still hold (FamilyEnd):
+ * kept here, per account and folder, until a later write or the family's next check finds or leaves
+ * the list without it (packages/drive client `listedOnce`). One an earlier release kept names only
+ * the item and recipient, and is written back so. One with a field that doesn't read is no end, and
+ * never passes for one of those.
  */
 export function readPending(userId: string, workspaceId: string): FamilyEnd[] {
     try {
@@ -245,16 +245,12 @@ export function readPending(userId: string, workspaceId: string): FamilyEnd[] {
 }
 function endOf(kept: unknown): FamilyEnd[] {
     if (typeof kept !== 'object' || kept === null) return [];
-    const { nodeId, grantee, digest, addedAt } = kept as Record<string, unknown>;
+    const { nodeId, grantee, digest, addedAt, except } = kept as Record<string, unknown>;
     if (typeof nodeId !== 'string' || typeof grantee !== 'string') return [];
-    const end = {
-        nodeId,
-        grantee,
-        digest: typeof digest === 'string' ? digest : '',
-        addedAt: isListVersion(addedAt) ? addedAt : 0,
-    };
-    const earlier = digest === undefined && addedAt === undefined;
-    return earlier || end.digest || end.addedAt ? [end] : [];
+    const reads = (value: unknown) => value === undefined || (typeof value === 'string' && !!value);
+    if (!reads(digest) || !reads(except) || !(addedAt === undefined || isListVersion(addedAt)))
+        return [];
+    return [{ nodeId, grantee, digest, addedAt, except } as FamilyEnd];
 }
 export function writePending(
     userId: string,
