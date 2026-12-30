@@ -930,17 +930,26 @@ const TABLE: Record<string, Record<string, Asked>> = {
         },
         repairFamilyShares: async () => {
             const entry = await onList(await share(), friend.userId);
-            const first = (await listWith([entry])).verified;
+            // Ended here: off the list, and named in the answer.
+            const grantee = linkGrantee(at.linkId);
+            const off = await onList(await linkRecord(), grantee);
+            const entries = [entry, off];
+            const first = (await listWith(entries)).verified;
             const mark = markOf(first);
             // The second version of a list that isn't the one this device saw.
             const other = (await listWith([])).verified;
-            const next = await writeFamilyShares({ ...writer(), current: other, entries: [entry] });
+            const next = await writeFamilyShares({ ...writer(), current: other, entries });
             const rival = { ...next.verified, documentVersion: 2 };
-            const live = new Set([entry.digest]);
+            const live = new Set(entries.map((one) => one.digest));
+            const ended = [{ nodeId: NODE, grantee }];
             await ask(
                 repairFamilyShares,
-                [{ ...writer(), served: rival, mark, live, ended: [] }],
-                (repaired) => repaired && repaired.verified.list.entries.length === 1 && repaired,
+                [{ ...writer(), served: rival, mark, live, ended }],
+                (repaired) =>
+                    repaired &&
+                    repaired.verified.list.entries.length === 1 &&
+                    repaired.ended.length === 1 &&
+                    repaired,
             );
         },
         carryShares: async () => {
