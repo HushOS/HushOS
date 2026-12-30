@@ -101,9 +101,12 @@ export function treeRows(
     return rows;
 }
 
-/* Everybody but those removed who are owed nothing any more. */
+/* Everybody but those removed with whom all is done: nothing owed, and their code ended at Polar. */
 export const inSight = (some: AffiliateView[]) =>
-    some.filter(({ endedAt, stats }) => !endedAt || owed(stats.earnings) !== NOTHING);
+    some.filter(
+        ({ endedAt, codeSettled, stats }) =>
+            !endedAt || !codeSettled || owed(stats.earnings) !== NOTHING,
+    );
 
 /* Those who were removed, one after the other. */
 export const removedRows = (some: AffiliateView[]): AffiliateRow[] =>

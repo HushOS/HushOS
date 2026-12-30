@@ -43,7 +43,7 @@ const places =
 const flat = '[--base:8px] [--slot:0px]';
 
 /*
- * `people` as a tree, those removed who are still owed after everybody who works, and what all of
+ * `people` as a tree, those removed who still need something after everybody who works, and what all of
  * them are owed and were paid together: whoever's branch is closed, and whoever was removed.
  */
 export function AffiliateTree({

@@ -105,13 +105,26 @@ export type DraftReading =
     | { ok: true; input: ReadInput; errors: Partial<Record<DraftField, string>> }
     | { ok: false; input: null; errors: Partial<Record<DraftField, string>> };
 
-/* What the server wants: numbers read, optionals trimmed to null, months only for a repeating discount. */
+/* Each field by itself: a number that can't be read is null, optionals are trimmed to null. */
+const valuesOf = (draft: AffiliateDraft) => ({
+    name: draft.name,
+    slug: draft.slug,
+    code: draft.code,
+    percentOff: whole(draft.percentOff, 1, 100),
+    duration: draft.duration,
+    // Months only for a repeating discount.
+    durationMonths: draft.duration === 'repeating' ? whole(draft.durationMonths, 1, 36) : null,
+    commissionBps: basisPoints(draft.commission),
+    mayBringIn: draft.mayBringIn,
+    userEmail: draft.userEmail.trim() || null,
+    notes: draft.notes.trim() || null,
+});
+
+/* What the server wants, or what is wrong with it. */
 export function readDraft(draft: AffiliateDraft): DraftReading {
-    const percentOff = whole(draft.percentOff, 1, 100);
-    const commissionBps = basisPoints(draft.commission);
+    const values = valuesOf(draft);
+    const { percentOff, commissionBps, durationMonths, userEmail } = values;
     const repeating = draft.duration === 'repeating';
-    const durationMonths = repeating ? whole(draft.durationMonths, 1, 36) : null;
-    const userEmail = draft.userEmail.trim() || null;
     const errors: Partial<Record<DraftField, string>> = {};
     if (percentOff === null) errors.percentOff = MESSAGES.percentOff;
     if (commissionBps === null) errors.commission = MESSAGES.commission;
@@ -119,34 +132,20 @@ export function readDraft(draft: AffiliateDraft): DraftReading {
     if (userEmail && !EMAIL.test(userEmail)) errors.userEmail = MESSAGES.userEmail;
     if (percentOff === null || commissionBps === null || Object.keys(errors).length > 0)
         return { ok: false, input: null, errors };
-    return {
-        ok: true,
-        errors,
-        input: {
-            name: draft.name,
-            slug: draft.slug,
-            code: draft.code,
-            percentOff,
-            duration: draft.duration,
-            durationMonths,
-            commissionBps,
-            mayBringIn: draft.mayBringIn,
-            userEmail,
-            notes: draft.notes.trim() || null,
-        },
-    };
+    return { ok: true, errors, input: { ...values, percentOff, commissionBps } };
 }
 
 /*
  * What of a form was changed since it was opened, and nothing else: the rest may have been changed
  * by another operator meanwhile, and sending it again would undo that. How long a discount lasts is
  * one thing, its months included. The account field starts empty, which means "keep the linked
- * account"; the server reads a null email as "unlink", so none is sent.
+ * account"; the server reads a null email as "unlink", so none is sent. Each field is compared by
+ * itself: a form for somebody new opens without a rate, and its discount is still the one it had.
  */
 export function editPatch(input: ReadInput, opened: AffiliateDraft): Partial<ReadInput> {
-    const before = readDraft(opened).input;
+    const before = valuesOf(opened);
     const changed = Object.entries(input).filter(
-        ([key, value]) => value !== before?.[key as keyof ReadInput],
+        ([key, value]) => value !== before[key as keyof ReadInput],
     );
     const patch: Partial<ReadInput> = Object.fromEntries(changed);
     if ('duration' in patch || 'durationMonths' in patch) {

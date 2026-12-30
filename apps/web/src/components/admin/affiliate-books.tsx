@@ -19,6 +19,23 @@ import { formatMoney } from '@/lib/platform/format';
  * made, and the orders an affiliate earned from.
  */
 
+/* Which page is open. One that is gone, as there are fewer by now, gives way to the last there is. */
+function usePage() {
+    const [offset, setOffset] = useState(0);
+    const settle = ({
+        data,
+        isPlaceholderData,
+    }: {
+        data?: { total: number; pageSize: number };
+        isPlaceholderData: boolean;
+    }) => {
+        if (!data || isPlaceholderData) return;
+        const last = Math.max(0, Math.ceil(data.total / data.pageSize) - 1) * data.pageSize;
+        if (offset > last) setOffset(last);
+    };
+    return { offset, setOffset, settle };
+}
+
 /* A list while it loads, when it couldn't, when it is empty, and its pages. */
 function Pages({
     query,
@@ -77,11 +94,12 @@ function Pages({
 
 /* Everybody's changes, or one affiliate's. Somebody deleted since keeps theirs. */
 export function AffiliateChanges({ affiliateId }: { affiliateId?: string }) {
-    const [offset, setOffset] = useState(0);
+    const { offset, setOffset, settle } = usePage();
     const changes = useQuery({
         ...affiliateChangesQueryOptions(affiliateId, offset),
         placeholderData: keepPreviousData,
     });
+    settle(changes);
     return (
         <Pages query={changes} empty="No changes yet." offset={offset} onOffset={setOffset}>
             <OperatorTable>
@@ -139,11 +157,12 @@ function stands({ state, readyAt, paidAt, orderRefundedAt }: AffiliateOrder) {
 
 /* Every order they earned from, their own sales and those of whoever is below, with each one's part. */
 export function AffiliateOrders({ affiliate }: { affiliate: AffiliateView }) {
-    const [offset, setOffset] = useState(0);
+    const { offset, setOffset, settle } = usePage();
     const orders = useQuery({
         ...affiliateOrdersQueryOptions(affiliate.id, offset),
         placeholderData: keepPreviousData,
     });
+    settle(orders);
     return (
         <Pages query={orders} empty="No orders yet." offset={offset} onOffset={setOffset}>
             <OperatorTable>

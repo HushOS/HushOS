@@ -1,5 +1,6 @@
 import type { AffiliateList, AffiliateView, ShownReady } from '@hushos/billing/api';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { EllipsisIcon } from 'lucide-react';
 import { useId, useState } from 'react';
@@ -64,6 +65,7 @@ const refused = (error: unknown, unknown: string) =>
 
 export function useAffiliateActions() {
     const queryClient = useQueryClient();
+    const navigate = useNavigate();
     const list = useQuery(affiliatesQueryOptions);
     const [asked, setAsked] = useState<Asked | null>(null);
     const [open, setOpen] = useState(false);
@@ -148,6 +150,11 @@ export function useAffiliateActions() {
             readAgain,
             pay: pay.mutate,
             act,
+            openPage: (id: string) =>
+                void navigate({
+                    to: '/app/admin/affiliates/$affiliateId',
+                    params: { affiliateId: id },
+                }),
             // Unlinking an account happens inside the open form, which then has to say so.
             now: list.data?.affiliates.find(({ id }) => id === asked.affiliate?.id),
         },
@@ -258,7 +265,8 @@ export function AffiliateQuestions({ actions }: { actions: AffiliateActions }) {
     if (question && question.open !== asks.open)
         setAsks({ turn: asks.turn + (question.open ? 1 : 0), open: question.open });
     if (!question) return null;
-    const { what, affiliate, list, now, open, onOpenChange, readAgain, pay, act } = question;
+    const { what, affiliate, list, now, open, onOpenChange, readAgain, pay, act, openPage } =
+        question;
     const all = list.affiliates;
     const shared = { open, onOpenChange };
     const key = asks.turn;
@@ -318,17 +326,23 @@ export function AffiliateQuestions({ actions }: { actions: AffiliateActions }) {
                     affiliate.id,
                     () => growthApi.removeAffiliate(affiliate.id, { stopEarning }),
                     ({ removed }) =>
-                        toast.add({
-                            type: 'success',
-                            title: `${affiliate.name} ${removed === 'deleted' ? 'deleted' : 'removed'}`,
-                            // The provider had a use of it that nothing here knew of.
-                            ...(removed === 'ended' && !affiliate.used
+                        toast.add(
+                            removed === 'ended' && !affiliate.used
                                 ? {
-                                      description:
-                                          'Their code may have been used, so it stays taken.',
+                                      // Polar knew of a use that nothing here did, or didn't answer.
+                                      type: 'warning',
+                                      title: `${affiliate.name} is removed, not deleted: their code may have been used.`,
+                                      timeout: 8_000,
+                                      actionProps: {
+                                          children: 'Open',
+                                          onClick: () => openPage(affiliate.id),
+                                      },
                                   }
-                                : {}),
-                        }),
+                                : {
+                                      type: 'success',
+                                      title: `${affiliate.name} ${removed === 'deleted' ? 'deleted' : 'removed'}`,
+                                  },
+                        ),
                 )
             }
         />

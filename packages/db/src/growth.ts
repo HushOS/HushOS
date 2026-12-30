@@ -1808,10 +1808,12 @@ export async function recordEarning(
                 // late delivery): the commission is still the affiliate's, recorded with nobody named, as a
                 // deletion leaves an earning already recorded. An affiliate removed meanwhile: the chain is
                 // read again, as their removal left it, and it ends there if they were the seller. Each
-                // of the three can go once and the account once: a fifth refusal is something else.
+                // of the three can go once and the account once: a fifth refusal, whichever it is, is
+                // something else, and the order is delivered again.
                 const key = violatedForeignKey(error);
+                if (turn >= 5) throw error;
                 if (key === EARNING_ACCOUNT_KEY && userId) userId = null;
-                else if (key !== EARNING_AFFILIATE_KEY || turn === 5) throw error;
+                else if (key !== EARNING_AFFILIATE_KEY) throw error;
             }
         }
     });

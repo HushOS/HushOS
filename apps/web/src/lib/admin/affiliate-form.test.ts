@@ -1,6 +1,7 @@
 import type { AffiliateView } from '@hushos/billing/api';
 import { describe, expect, test } from 'vitest';
 import {
+    draftBelow,
     draftFrom,
     editPatch,
     emptyDraft,
@@ -124,5 +125,22 @@ describe('reading the affiliate form', () => {
         // An empty account field keeps the linked account; a null email would unlink it.
         expect(patch({ userEmail: ' ' })).toEqual({});
         expect(patch({ userEmail: 'new@hushos.test' })).toEqual({ userEmail: 'new@hushos.test' });
+    });
+
+    test('somebody added below another one takes the top one’s discount as it is when saved, unless it was changed', () => {
+        const top = { percentOff: 15, duration: 'repeating', durationMonths: 6 } as AffiliateView;
+        const opened = draftBelow(top);
+        const patch = (changes: Partial<AffiliateDraft>) =>
+            editPatch(
+                readDraft({ ...opened, name: 'Ben', commission: '10', ...changes }).input!,
+                opened,
+            );
+        // The form opens without a rate; its discount is untouched all the same.
+        expect(patch({})).toEqual({ name: 'Ben', commissionBps: 1000 });
+        expect(patch({ percentOff: '25' })).toEqual({
+            name: 'Ben',
+            commissionBps: 1000,
+            percentOff: 25,
+        });
     });
 });
