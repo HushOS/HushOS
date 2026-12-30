@@ -59,7 +59,7 @@ async function account(name: string) {
     return id;
 }
 
-test('each order of before is kept for whoever sold it, but for one they signed up through', async () => {
+test('each order of before is kept for whoever sold it, but for one they signed up through or who has been in a family', async () => {
     const all = readMigrationFiles({ migrationsFolder });
     const own = all.find((migration) => migration.name?.endsWith('affiliate_customers'))!.name!;
     await migrate(
@@ -72,10 +72,11 @@ test('each order of before is kept for whoever sold it, but for one they signed 
         await enrolled('BEN20'),
         await enrolled('TOP20'),
     ];
-    const [moved, joined, both] = [
+    const [moved, joined, both, family] = [
         await account('moved'),
         await account('joined'),
         await account('both'),
+        await account('family'),
     ];
     const sold = (orderId: string, by: string, to: string | null, on: number, depth = 0) =>
         client.query(
@@ -96,6 +97,20 @@ test('each order of before is kept for whoever sold it, but for one they signed 
     await sold('o4', ada, joined, 4);
     await sold('o5', ben, both, 5);
     await sold('o6', ada, both, 6);
+    // They may only have paid for the family when its order came, not used the code.
+    await sold('o7', ada, family, 7);
+    const { rows: made } = await client.query(
+        `insert into groups (id, id_seed, kind, name, creator_user_id, first_ed25519_public_key,
+            first_ml_dsa_public_key, roster_version, roster_digest, group_key_version)
+         values (gen_random_uuid(), repeat('a', 22), 'family', 'Family', $1, decode(repeat('00', 32), 'hex'),
+            decode(repeat('00', 1952), 'hex'), 1, decode(repeat('00', 32), 'hex'), 1) returning id`,
+        [family],
+    );
+    await client.query(
+        `insert into group_memberships (group_id, group_kind, user_id, state, left_at)
+         values ($1, 'family', $2, 'left', now())`,
+        [made[0]!.id, family],
+    );
     await migrate(all, scratch, { migrationsFolder });
 
     const { rows } = await client.query(

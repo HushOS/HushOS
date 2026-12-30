@@ -1115,7 +1115,7 @@ export async function handleWebhook(request: Request): Promise<Response> {
         return Response.json({ message: 'Invalid signature.' }, { status: 403 });
     }
     if (!id || id.length > 200) return Response.json({ message: 'Missing id.' }, { status: 400 });
-    const { pending } = await billingRepository.recordWebhookEvent({
+    const { pending, receivedAt } = await billingRepository.recordWebhookEvent({
         id,
         provider: PROVIDER,
         type: event.type,
@@ -1146,9 +1146,11 @@ export async function handleWebhook(request: Request): Promise<Response> {
             );
             if (!refunded) {
                 const order = event.data as Parameters<typeof recordAffiliateEarning>[0];
-                if (owner?.kind === 'group') await grantFamilyOrderRewards(owner.id, order, paidAt);
+                // Without a time of its own, when it first got here: the same on every try.
+                const at = paidAt ?? receivedAt;
+                if (owner?.kind === 'group') await grantFamilyOrderRewards(owner.id, order, at);
                 else {
-                    await recordAffiliateEarning(order, paidAt);
+                    await recordAffiliateEarning(order, at);
                     if (userId) await rewardPaidReferral(userId);
                 }
             }

@@ -503,10 +503,12 @@ describe('a personal plan Polar holds but that gives nothing', () => {
 describe('recordWebhookEvent', () => {
     test('a new delivery is pending, a processed one is not, a failed one is retried', async () => {
         const event = { id: 'msg_1', provider: 'polar', type: 'subscription.active' };
-        expect(await billing.recordWebhookEvent(event)).toEqual({ pending: true });
-        expect(await billing.recordWebhookEvent(event)).toEqual({ pending: true });
+        const first = await billing.recordWebhookEvent(event);
+        expect(first).toEqual({ pending: true, receivedAt: expect.any(Date) });
+        // Every try has the time of the first.
+        expect(await billing.recordWebhookEvent(event)).toEqual(first);
         await billing.markWebhookProcessed('msg_1');
-        expect(await billing.recordWebhookEvent(event)).toEqual({ pending: false });
+        expect(await billing.recordWebhookEvent(event)).toEqual({ ...first, pending: false });
     });
 });
 
