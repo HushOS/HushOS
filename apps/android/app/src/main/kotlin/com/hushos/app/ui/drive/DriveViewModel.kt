@@ -7197,12 +7197,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (item.isFolder) {
             if (keep && family != null) com.hushos.app.data.TransferQueue.keep(context, item.id, item.name, folder = true, family = family)
             else if (keep) {
-                // Out of a share: the share's root, found among the shares received, so the job can reach it.
-                val shareRoot = if (item.node.workspaceId == item(state.value.rootId ?: "")?.node?.workspaceId) null else {
-                    val mounts = state.value.shares ?: quietly { it.mountShares() }.orEmpty()
-                    mounts.mapNotNull { it.root }.firstOrNull { root -> root.id == item.id || descends(item.id, root.id) }?.id
-                }
-                com.hushos.app.data.TransferQueue.keep(context, item.id, item.name, folder = true, shareRoot = shareRoot, workspaceId = item.node.workspaceId)
+                // Out of a share: its top too, so the job can reach it. One that doesn't open now says why, and nothing is queued.
+                val shares = state.value.shares
+                val top = io { vault -> vault.shareTop(item, shares).orEmpty() } ?: return@launch
+                com.hushos.app.data.TransferQueue.keep(context, item.id, item.name, folder = true, shareRoot = top.ifEmpty { null }, workspaceId = item.node.workspaceId)
             }
             else {
                 com.hushos.app.data.TransferQueue.stopKeep(context, item.id, family)

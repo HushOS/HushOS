@@ -7,6 +7,8 @@ import com.hushos.app.data.drive.CLIENT_HEADER
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.drive.busy
+import com.hushos.app.data.drive.text
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.trust.CHAIN_FROM
 import com.hushos.app.data.trust.Contact
@@ -1014,6 +1016,7 @@ object Auth {
         session?.let { sessionCheckAt(it) } ?: SessionCheck.Ended
 
     internal fun sessionCheckAt(session: Shared.Session): SessionCheck {
+        val asked = com.hushos.app.data.drive.ItemsSaid.now()
         val connection = URL(session.origin + "/api/auth/session").openConnection() as HttpURLConnection
         val cookieName = if (session.origin.startsWith("https:")) "__Host-hushos-session" else "hushos-session"
         connection.setRequestProperty("Cookie", "$cookieName=${session.token}")
@@ -1022,8 +1025,19 @@ object Auth {
         connection.connectTimeout = 20_000
         connection.readTimeout = 20_000
         val status = connection.responseCode
+        // What else came than a 200 has nothing to read but a refusal of this version: a page in the way may never end.
+        val text = com.hushos.app.data.drive.StandingNoes.of(session).answer(status, com.hushos.app.data.drive.Asked("/api/auth/session")) {
+            when (status) {
+                200 -> connection.inputStream.bufferedReader().use { it.readText() }
+                426 -> try { connection.errorStream?.use { it.text(status, com.hushos.app.data.drive.DriveApi.CUT_BODY_MAX) { null } }.orEmpty() } catch (_: ApiError) { "" }
+                else -> ""
+            }
+        }
         if (status != 200) throw SessionUnavailable(status)
-        return SessionCheck.from(JSONObject(connection.inputStream.bufferedReader().use { it.readText() }))
+        // This route answers a session that is over as well, in words of its own.
+        return SessionCheck.from(JSONObject(text)).also { said ->
+            com.hushos.app.data.drive.StandingNoes.of(session).let { if (said is SessionCheck.SignedIn) it.accepted(asked) else it.ended() }
+        }
     }
 
     /* Who the stored session belongs to, null when it is gone; throws when HushOS is unreachable. */
@@ -1062,11 +1076,17 @@ object Auth {
                 connection.outputStream.use { it.write(body.toByteArray()) }
             }
             val status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            return ApprovalWire.Reply(status, stream?.bufferedReader()?.use { it.readText() } ?: "")
+            return ApprovalWire.Reply(status, bodyOf(session, connection, status, path))
         } catch (error: java.io.IOException) {
             throw AuthUnreachable()
         }
+    }
+
+    /* What came with `status`, under `session` where there is one: its refusals are heard there (StandingNoes). */
+    private fun bodyOf(session: Shared.Session?, connection: HttpURLConnection, status: Int, path: String): String {
+        fun text() = (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+        if (session == null) return com.hushos.app.data.drive.bodyOf(status, ::text)
+        return com.hushos.app.data.drive.StandingNoes.of(session).answer(status, com.hushos.app.data.drive.Asked(path, connection.requestMethod), ::text)
     }
 
     /* Sends under `session` and returns whatever came back, any status; throws only when nothing did. */
@@ -1087,8 +1107,7 @@ object Auth {
                 connection.outputStream.use { it.write(body.toString().toByteArray()) }
             }
             status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            text = bodyOf(session, connection, status, path)
         } catch (error: java.io.IOException) {
             throw AuthUnreachable()
         }

@@ -9,6 +9,7 @@ import android.provider.DocumentsContract.Root
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.drive.FamilyCopies
+import com.hushos.app.data.drive.indexAreas
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyState
@@ -71,6 +72,8 @@ class ProviderFamiliesTest {
     fun signIn() {
         // A completion whose answer is lost is asked for again at once here: how long it waits is UploadFinishTest's.
         Resumable.pause = {}
+        // The mirror is this test's own, on its own disk.
+        com.hushos.app.data.drive.Mirror::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
         FamilyFixture.signIn(server, "provider-families-test")
         family = FamilyFixture(server)
         family.storePin(family.pin(listOf(family.r1, family.r2)))
@@ -320,9 +323,10 @@ class ProviderFamiliesTest {
     }
 
     /*
-     * A family file kept on this phone is read from that copy: while the family opens (nothing of it downloaded again), and by
-     * a provider started without a network, whose family has no root yet. Once Files finds the removal itself, the kept copy
-     * is gone and the document opens nothing. Fails if Files reads past a kept copy, or a removal it finds leaves one.
+     * A family file kept on this phone is read from that copy: while the family opens (the server is asked for that version, and
+     * nothing of it is downloaded again), and by a provider started without a network, whose family has no root yet. Once Files
+     * finds the removal itself, the kept copy is gone and the document opens nothing. Fails if Files reads past a kept copy or
+     * without asking, or a removal it finds leaves one.
      */
     @Test
     fun aFileKeptOnThisPhoneOpensFromItsCopyUntilTheFamilyIsLeft() {
@@ -331,9 +335,10 @@ class ProviderFamiliesTest {
         val provider = provider()
         familyRoots(provider)
         rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
-        val fetched = server.requests.count { it.contains("/store/") || it.contains("/versions/") }
+        val before = server.requests.size
         assertEquals("marker-family", read(provider, file))
-        assertEquals("a kept file was fetched again", fetched, server.requests.count { it.contains("/store/") || it.contains("/versions/") })
+        assertEquals("a kept file was fetched again", 0, server.requests.drop(before).count { it.contains("/store/") })
+        assertEquals("the server wasn't asked for it", 1, server.requests.drop(before).count { it.endsWith("/versions/${server.node(family.fileId).version!!.id}/url") })
 
         Vault.fromShared(app)!!.close()
         server.beforeAnswer = { _, _ -> throw java.io.IOException("offline") }
@@ -375,11 +380,409 @@ class ProviderFamiliesTest {
         rows(online.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
         assertEquals("version 2", read(online, file))
         assertEquals(null, WriteBacks.landing(app, slot))
+        // What that read fetched is version 2; once it is gone from the cache, the kept copy doesn't stand in for it.
+        com.hushos.app.data.drive.DecryptedCopies.dropOpened(app.cacheDir, Long.MAX_VALUE)
         assertThrows(FileNotFoundException::class.java) { read(offlineStart(), file) }
         server.beforeAnswer = null
         keep()
         assertEquals("version 2", read(offlineStart(), file))
         server.beforeAnswer = null
+    }
+
+    // A family file whose bytes are here, kept or read by another app before (FilesKeptTest has this account's own)
+
+    private val both = listOf(true, false)
+    /* The file is on this phone, kept or only read before, and nothing of the family is in memory (`restart`). */
+    private fun fileHere(kept: Boolean): HushOSDocumentsProvider {
+        com.hushos.app.data.account.AccountStore.of(app).adopt(Shared.session(app)!!.userId)
+        val vault = Vault.fromShared(app)!!
+        // Neither copy from a round before.
+        val key = com.hushos.app.data.drive.Offline.Key(family.fileId, family.workspaceId, family.groupId)
+        com.hushos.app.data.drive.Offline.forget(app, key)
+        FamilyCopies.folder(app.cacheDir, family.workspaceId)!!.deleteRecursively()
+        if (kept) com.hushos.app.data.drive.FamilyKeeps.run(vault, TransferQueue.Family(family.groupId, family.workspaceId), family.fileId, folder = false) { _, _, _ -> }
+        else {
+            // The app reads the folder's feed once the family is accepted there; Files' own vault never does. First, since its
+            // first check clears what was read of a family before.
+            appLooks()
+            assertEquals("marker-family", read(provider(), file))
+        }
+        assertEquals("the copies here", kept to !kept, com.hushos.app.data.drive.Offline.isKept(app, key) to copies.any { it.isFile })
+        return restart()
+    }
+    /* The app accepts the family and reads its folder's feed to the end. */
+    private fun appLooks() {
+        val phone = family.phone(File(app.noBackupFilesDir, com.hushos.app.data.families.FamilyRecords.FOLDER))
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        phone.vault.indexAreas(mapOf(family.workspaceId to family.groupId))
+    }
+    private val copies get() = FamilyCopies.folder(app.cacheDir, family.workspaceId)!!.walkTopDown()
+
+    /* The next process: nothing in memory, all of the disk. */
+    private fun restart(): HushOSDocumentsProvider {
+        com.hushos.app.data.LiveVaults.app = null
+        com.hushos.app.data.drive.Mirror::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+        com.hushos.app.data.drive.KeptRemovals.clear()
+        com.hushos.app.data.drive.KeptLists.clear()
+        com.hushos.app.data.drive.Silence.over()
+        com.hushos.app.data.drive.StandingNoes.clear()
+        return provider()
+    }
+    private fun offline() { server.beforeAnswer = { _, _ -> throw java.io.IOException("offline") } }
+    private fun online() { server.beforeAnswer = null; server.falseReply = null; com.hushos.app.data.drive.Silence.over() }
+    private fun words(code: String) = org.json.JSONObject().put("code", code).put("message", "No.")
+    private fun shut(what: String, provider: HushOSDocumentsProvider) { assertThrows("$what: it opened", Exception::class.java) { read(provider, file) } }
+
+    /* Whichever request gets no answer, of the family, its folder or the version, the copy opens; whichever gets a no, it doesn't. */
+    @Test
+    fun aFamilyFileHereOpensOnNoAnswerAlone() {
+        for (kept in both) {
+            fileHere(kept)
+            // The list of families, this one, its folder, the version.
+            val one = "groups/${family.groupId}"
+            for (route in listOf("groups", one, "/children", "/url")) {
+                fun says(status: Int, code: String): HushOSDocumentsProvider {
+                    online()
+                    return restart().also { server.falseReply = { _, path -> if (path.contains(route, ignoreCase = true) && (route == "groups" || route == one || path.endsWith(route))) status to words(code) else null } }
+                }
+                for (status in listOf(408, 429, 500, 503)) assertEquals("$route $status, kept $kept", "marker-family", read(says(status, "busy"), file))
+                for ((status, code) in if (route == "groups") listOf(501 to "unsupported") else if (route == one) emptyList() else listOf(403 to "forbidden", 404 to "not-found", 423 to "locked", 426 to "upgrade", 501 to "unsupported", 418 to "new-to-this-app")) {
+                    shut("$route $status", says(status, code))
+                    // What a no is noted of opens again once the app read the feed: none of these stands for the next one.
+                    online()
+                    appLooks()
+                    if (!kept) assertEquals("marker-family", read(restart(), file))
+                }
+                online()
+                assertEquals("asked again after $route, kept $kept", "marker-family", read(restart(), file))
+            }
+            offline()
+            assertEquals("no connection, kept $kept", "marker-family", read(restart(), file))
+            online()
+        }
+    }
+
+    /* What the server said no to stays shut without an answer, in the next process too, until it gives it again. */
+    @Test
+    fun aFamilyFileRefusedStaysShut() {
+        for (kept in both) {
+            for ((route, status, code) in listOf(Triple("/url", 403, "forbidden"), Triple("/children", 404, "not-found"), Triple("/url", 410, "gone"))) {
+                val provider = fileHere(kept)
+                server.falseReply = { _, path -> if (path.endsWith(route)) status to words(code) else null }
+                shut("$route $status", provider)
+                offline()
+                shut("offline after $route $status", provider)
+                shut("offline after $route $status, in the next process", restart())
+                online()
+                assertEquals("kept $kept", "marker-family", read(restart(), file))
+                // The file given again says nothing of the folders above it: the app reads the folder's changes first.
+                offline()
+                shut("offline, before the app looked", restart())
+                online()
+                appLooks()
+                if (!kept) assertEquals("marker-family", read(restart(), file))
+                offline()
+                assertEquals("offline once the app looked, kept $kept", "marker-family", read(restart(), file))
+                online()
+            }
+        }
+    }
+
+    @Test
+    fun aFamilyFileInTheTrashIsNotOpened() {
+        for (kept in both) {
+            val provider = fileHere(kept)
+            server.trash(family.fileId)
+            shut("in the Trash", provider)
+            offline()
+            shut("in the Trash, offline", provider)
+            shut("in the Trash, in the next process", restart())
+            online()
+            server.putBack(family.fileId)
+            assertEquals("put back, kept $kept", "marker-family", read(restart(), file))
+        }
+    }
+
+    /*
+     * This account isn't in the family any more, and Files finds it out itself after a restart: nothing opens, and what was
+     * decrypted for other apps goes with the family as a kept copy does. Fails if a copy of either kind is still there.
+     */
+    @Test
+    fun aFamilysEndTakesItsCopiesAfterARestartToo() {
+        for (kept in both) {
+            offline()
+            online()
+            val provider = fileHere(kept)
+            family.notMember = true
+            family.listed = false
+            shut("not in the family", provider)
+            assertEquals("a decrypted copy stayed", emptyList<File>(), copies.filter { it.isFile }.toList())
+            assertEquals(emptyList<com.hushos.app.data.drive.Offline.Entry>(), com.hushos.app.data.drive.Offline.entries(app))
+            offline()
+            shut("offline since", provider)
+            shut("offline since, in the next process", restart())
+            online()
+            family.notMember = false
+            family.listed = true
+            FamilyFixture.signIn(server, "provider-families-test-$kept")
+            family.storePin(family.pin(listOf(family.r1, family.r2)))
+        }
+    }
+
+    /* The app was refused the list of its families, or this one's: a copy doesn't open where nobody answers since, until that is answered. */
+    @Test
+    fun aNoToAllFamilyFilesStandsUntilItsAnswer() {
+        val api = com.hushos.app.data.families.GroupsApi(Shared.session(app)!!)
+        for (kept in both) for (ask in listOf<() -> Unit>({ api.listGroups() }, { api.identities(family.groupId, null) })) {
+            val provider = fileHere(kept)
+            server.falseReply = { _, path -> if ("groups" in path) 423 to words("locked") else null }
+            assertTrue(runCatching(ask).isFailure)
+            offline()
+            shut("refused", provider)
+            online()
+            api.group(family.groupId)
+            offline()
+            shut("refused, and another question answered", provider)
+            online()
+            ask()
+            offline()
+            assertEquals("answered, kept $kept", "marker-family", read(provider, file))
+            online()
+        }
+    }
+
+    /* The server won't take a family's change from this version of the app: no copy opens where nobody answers since, until it answers a question of all files. */
+    @Test
+    fun aFamilyChangeRefusedAsTooOldShutsItsCopies() {
+        val api = com.hushos.app.data.families.GroupsApi(Shared.session(app)!!)
+        for (kept in both) {
+            val provider = fileHere(kept)
+            server.falseReply = { method, path -> if (method == "POST" && "groups" in path) 426 to words("unsupported") else null }
+            assertEquals(426, api.postGrants(family.groupId, family.workspaceId, "{}").status)
+            offline()
+            shut("too old", provider)
+            online()
+            api.listGroups()
+            offline()
+            assertEquals("answered, kept $kept", "marker-family", read(provider, file))
+            online()
+        }
+    }
+
+    /* An end of the family this phone hasn't finished, or a folder it no longer has by this phone's own record: nothing opens without an answer. */
+    @Test
+    fun whatIsLeftToFinishOfAFamilyShutsItsCopies() {
+        val user = Shared.session(app)!!.userId
+        val records = com.hushos.app.data.families.FamilyRecords.of(app)
+        for (kept in both) {
+            fileHere(kept)
+            offline()
+            assertEquals("kept $kept", "marker-family", read(restart(), file))
+            records.putEnd(user, family.groupId, listOf(family.workspaceId))
+            shut("an end not finished", restart())
+            records.deleteEnd(user, family.groupId)
+            assertEquals("kept $kept", "marker-family", read(restart(), file))
+            // The mirror didn't take a refusal of the folder yet.
+            val provider = restart()
+            assertEquals("kept $kept", "marker-family", read(provider, file))
+            val owed = familiesOf(provider).vault.familyState.refusalsOwed
+            owed.add(family.workspaceId.lowercase())
+            shut("a refusal not written down", provider)
+            owed.clear()
+            // Nor its rows, by this process's families alone.
+            val rows = familiesOf(provider).vault.rowsOwed
+            rows.add(family.workspaceId.lowercase())
+            shut("rows still to go", provider)
+            rows.clear()
+            // A removal whose files are still being taken away.
+            val note = com.hushos.app.data.drive.KeptRemovals.note(app, user, Reservations.generation, family.groupId, family.workspaceId, null, tell = false)!!
+            shut("a removal under way", provider)
+            com.hushos.app.data.drive.KeptRemovals.drop(app, note)
+            assertEquals("kept $kept", "marker-family", read(provider, file))
+            val record = records.read(user, family.groupId)!!
+            records.put(user, family.groupId, record.copy(areas = emptyList()))
+            shut("a folder the family no longer has", restart())
+            records.put(user, family.groupId, record)
+            assertEquals("kept $kept", "marker-family", read(restart(), file))
+            online()
+        }
+    }
+
+    /* The app heard that this account isn't in the family, and the phone couldn't finish letting go of it: Files opens nothing of it meanwhile. */
+    @Test
+    fun aRemovalThePhoneCouldntFinishShutsTheCopies() {
+        fileHere(kept = true)
+        val phone = family.phone(File(app.noBackupFilesDir, com.hushos.app.data.families.FamilyRecords.FOLDER))
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        family.notMember = true
+        family.listed = false
+        phone.sync.beforeForget = { throw java.io.IOException("no room") }
+        assertFalse(phone.sync.sync(family.summary) is FamilyState.Wiped)
+        offline()
+        shut("a removal not finished", restart())
+        online()
+        shut("and with an answer", restart())
+    }
+
+    /* The family is shown differently than this phone accepted it (a fork), as the app found out: Files opens nothing of it. */
+    @Test
+    fun aForkTheAppFoundShutsTheFamilysCopies() {
+        family.chain = listOf(family.r1, family.r2, family.r3)
+        for (kept in both) {
+            fileHere(kept)
+            family.chain = listOf(family.r1, family.r2, family.r3Fork, family.r4Fork)
+            val phone = family.phone(com.hushos.app.data.families.FamilyRecords.of(app).let { File(app.noBackupFilesDir, com.hushos.app.data.families.FamilyRecords.FOLDER) })
+            assertFalse(phone.sync.sync(family.summary) is FamilyState.Accepted)
+            offline()
+            shut("the app found a fork", restart())
+            online()
+            shut("the server shows the fork", restart())
+            family.chain = listOf(family.r1, family.r2, family.r3)
+            FamilyFixture.signIn(server, "provider-families-fork-$kept")
+            family.storePin(family.pin(listOf(family.r1, family.r2)))
+        }
+    }
+
+    @Test
+    fun aNewerVersionOfAFamilyFileIsNeverPassedOver() {
+        for (kept in both) {
+            val provider = fileHere(kept)
+            server.newVersion(family.fileId, "newer".toByteArray())
+            offline()
+            assertEquals("nobody told this phone, kept $kept", "marker-family", read(provider, file))
+            online()
+            rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+            offline()
+            shut("a version this phone heard of and doesn't have", provider)
+            shut("in the next process", restart())
+            online()
+            assertEquals("newer", read(provider, file))
+            server.newVersion(family.fileId, "marker-family".toByteArray())
+        }
+    }
+
+    /* The file changed right after its folder was listed: the answer that gives the address says so. */
+    @Test
+    fun theAddressSaysWhatAFamilyFileIsByNow() {
+        for (kept in both) {
+            val provider = fileHere(kept)
+            fun meanwhile(change: () -> Unit) {
+                val once = java.util.concurrent.atomic.AtomicBoolean()
+                server.beforeAnswer = { _, path -> if (path.endsWith("/url") && once.compareAndSet(false, true)) change() }
+            }
+            meanwhile { server.trash(family.fileId) }
+            shut("put in the Trash", provider)
+            online()
+            server.putBack(family.fileId)
+            assertEquals("put back, kept $kept", "marker-family", read(provider, file))
+            meanwhile { server.newVersion(family.fileId, "newer".toByteArray()) }
+            assertEquals("a newer version, kept $kept", "newer", read(provider, file))
+            online()
+            server.newVersion(family.fileId, "marker-family".toByteArray())
+            assertEquals("marker-family", read(provider, file))
+            val later = server.folder(family.rootId, "Later $kept")
+            meanwhile { server.moveAs(family.fileId, later) }
+            assertEquals("moved, kept $kept", "marker-family", read(provider, file))
+            val times = java.util.concurrent.atomic.AtomicInteger()
+            server.beforeAnswer = { _, path -> if (path.endsWith("/url")) server.moveAs(family.fileId, if (times.getAndIncrement() % 2 == 0) family.rootId else later) }
+            shut("moved each time it is asked about", provider)
+            online()
+            server.moveAs(family.fileId, family.rootId)
+        }
+    }
+
+    /* The same of one that isn't on this phone: read anew once, and what is over by then goes to no other app. */
+    @Test
+    fun theAddressSaysWhatAFamilyFileToDownloadIsByNow() {
+        val provider = fileHere(kept = false)
+        val later = server.folder(family.rootId, "Later")
+        fun meanwhile(change: () -> Unit) {
+            // A version that isn't here.
+            server.newVersion(family.fileId, "not here".toByteArray())
+            val once = java.util.concurrent.atomic.AtomicBoolean()
+            server.beforeAnswer = { _, path -> if (path.endsWith("/url") && once.compareAndSet(false, true)) change() }
+        }
+        meanwhile { server.moveAs(family.fileId, later) }
+        assertEquals("moved elsewhere", "not here", read(provider, file))
+        meanwhile { server.newVersion(family.fileId, "newer".toByteArray()) }
+        assertEquals("a newer version", "newer", read(provider, file))
+        val times = java.util.concurrent.atomic.AtomicInteger()
+        server.newVersion(family.fileId, "not here".toByteArray())
+        server.beforeAnswer = { _, path -> if (path.endsWith("/url")) { times.incrementAndGet(); server.newVersion(family.fileId, "again".toByteArray()) } }
+        shut("another each time it is asked about", provider)
+        assertEquals("asked for ever", 2, times.get())
+        meanwhile { server.trash(family.fileId) }
+        shut("put in the Trash", provider)
+        online()
+    }
+
+    /* The app was refused the changes of the family's folder: a copy doesn't open where nobody answers since, until they are read. */
+    @Test
+    fun aNoToAFamilysFeedStandsUntilItIsRead() {
+        for (kept in both) {
+            val provider = fileHere(kept)
+            fun says(status: Int, reply: org.json.JSONObject) {
+                server.falseReply = { _, path -> if (path.endsWith("/${family.workspaceId}/changes", ignoreCase = true)) status to reply else null }
+                runCatching { appLooks() }
+                online()
+                offline()
+            }
+            fun opens(what: String) {
+                online()
+                appLooks()
+                // The app's first check of a family clears what Files read of it before.
+                if (!kept) assertEquals("marker-family", read(provider, file))
+                offline()
+                assertEquals("$what, kept $kept", "marker-family", read(provider, file))
+                online()
+            }
+            says(423, words("locked"))
+            shut("refused", provider)
+            opens("read after the refusal")
+            says(423, words("locked"))
+            says(200, org.json.JSONObject())
+            shut("refused, and an answer nothing can be made of", provider)
+            opens("read after both")
+        }
+    }
+
+    /* A page of the folder's feed that this phone couldn't take in: what it said isn't known here, until the feed is read again. */
+    @Test
+    fun aPageOfAFamilysFeedThatIsntWrittenShutsItsCopies() {
+        for (kept in both) {
+            val provider = fileHere(kept)
+            offline()
+            assertEquals("kept $kept", "marker-family", read(provider, file))
+            online()
+            server.touch(family.fileId)
+            val mirror = com.hushos.app.data.drive.Mirror.shared(app)
+            mirror.write { it.execSQL("CREATE TRIGGER full BEFORE INSERT ON feed_rows BEGIN SELECT RAISE(ABORT, 'full'); END") }
+            runCatching { appLooks() }
+            mirror.write { it.execSQL("DROP TRIGGER full") }
+            offline()
+            shut("a page came and isn't here", provider)
+            online()
+            appLooks()
+            if (!kept) assertEquals("marker-family", read(provider, file))
+            offline()
+            assertEquals("the feed was read since, kept $kept", "marker-family", read(provider, file))
+            online()
+        }
+    }
+
+    /* App lock on: nothing of a family is read or asked. */
+    @Test
+    fun withAppLockOnNoFamilyCopyOpens() {
+        val provider = fileHere(kept = true)
+        try {
+            assertTrue(com.hushos.app.data.account.AppLock.turnOn(app, Shared.session(app)!!,
+                com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"), com.hushos.core.randomBytes(32u)))
+            val before = server.requests.size
+            shut("locked", provider)
+            assertEquals("asked the server", before, server.requests.size)
+            offline()
+            shut("locked, offline", provider)
+        } finally { com.hushos.app.data.account.AppLock.forget(); online() }
     }
 
     /*

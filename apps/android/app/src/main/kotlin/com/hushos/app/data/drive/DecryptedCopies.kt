@@ -78,6 +78,26 @@ object DecryptedCopies {
 }
 
 /*
+ * What lies on this phone of the files another app could be given: kept here, or read by one before and still in the cache (this
+ * account's own under files/<node>, a family's under its folder's copies).
+ */
+object CopiesHere {
+    private fun folder(context: android.content.Context, workspaceId: String, drive: Boolean): File? =
+        if (drive) File(context.cacheDir, "files") else FamilyCopies.folder(context.cacheDir, workspaceId)?.let { File(it, "files") }
+
+    fun any(context: android.content.Context): Boolean = Offline.entries(context).isNotEmpty() ||
+        listOf("files", "opened/family").any { name -> File(context.cacheDir, name).walkTopDown().any { it.isFile } }
+
+    /* The ids of those of one drive or family folder. */
+    fun of(context: android.content.Context, workspaceId: String, drive: Boolean): Set<String> =
+        folder(context, workspaceId, drive)?.list().orEmpty().toSet() +
+            Offline.entries(context).filter { it.workspaceId.equals(workspaceId, ignoreCase = true) || (drive && it.workspaceId == null) }.map { it.id }
+
+    fun read(context: android.content.Context, workspaceId: String, id: String, drive: Boolean): Boolean =
+        folder(context, workspaceId, drive)?.let { File(it, if (drive) id else id.lowercase()).listFiles() }.orEmpty().any { it.isFile }
+}
+
+/*
  * Where a family file opened on this phone is copied: one folder per family workspace, under opened/ (the provider's
  * path and the sweep cover it, a sign-out clears it with the cache). A workspace id that isn't a UUID gets no folder.
  */
