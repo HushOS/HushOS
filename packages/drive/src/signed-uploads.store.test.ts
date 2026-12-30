@@ -235,6 +235,8 @@ describe('an upload whose parts are asked for', () => {
         await vi.waitFor(async () => {
             expect((await store.listUploads('ws/')).uploads).toHaveLength(1);
         });
+        // A phone's backup as well, which waits where only the job finds it so: this answer is about its own request.
+        await db.update(driveUploads).set({ audience: randomBytes(32), begunBy: owner.userId });
         const said = await complete().catch((error: unknown) => error);
         expect(said).toMatchObject({ code: 'start-over', status: 409 });
         expect(await db.$count(driveUploads)).toBe(0);
