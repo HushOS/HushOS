@@ -858,10 +858,11 @@ extension OnFakeDrive {
 
     /*
      * The same, and it can't be written down for Files: in the month's question, as a photo is found that nobody sent from here, as a Live
-     * Photo's halves are looked for, and there where HushOS can't say which version the file has by now. Fails if backup stops for it, if it
-     * asks without end, if the next question isn't about that photo again, or if Files doesn't know it after that.
+     * Photo's halves are looked for, there where HushOS can't say which version the file has by now, and as the video of a Live Photo asks
+     * for its picture and the app is closed right after. Fails if backup stops for it, if it asks without end, if the next question isn't
+     * about that photo again, or if Files doesn't know it after that.
      */
-    @Test(arguments: ["trashed", "gone", "replaced"], ["month", "found", "halves", "undecided"]) func whatFilesCouldNotBeToldIsAskedAgain(state: String, how: String) async throws {
+    @Test(arguments: ["trashed", "gone", "replaced"], ["month", "found", "halves", "undecided", "closed"]) func whatFilesCouldNotBeToldIsAskedAgain(state: String, how: String) async throws {
         // Found again and not in the Trash, it goes up as another file, and nothing here is of the first.
         if how == "found", state != "trashed" { return }
         try await keeping { here in
@@ -874,7 +875,7 @@ extension OnFakeDrive {
             try #require(mirror.exec("CREATE TRIGGER full BEFORE INSERT ON documents WHEN NEW.key LIKE 'files-shown:%' BEGIN SELECT RAISE(ABORT, 'full'); END"))
             here.asked = []
             // One for all of it, as a run has.
-            let finder = try await here.finder()
+            var finder = try await here.finder()
             switch how {
             case "month":
                 here.clock += 31 * 24 * 60 * 60
@@ -885,10 +886,16 @@ extension OnFakeDrive {
                 here.feed.refusal = 503
                 _ = try await finder.kept([Self.one])
                 here.feed.refusal = nil
+            case "closed": #expect(try await finder.there([copy]) == [copy: false])
             default: _ = try await finder.kept([Self.one])
             }
             #expect(mirror.chain(drive, copy.id) != nil, "nothing stood in its way")
             try #require(mirror.exec("DROP TRIGGER full"))
+            if how == "closed" {
+                here.feed.refusal = 503
+                try await here.launch(whole: false)
+                finder = try await here.finder()
+            }
             here.asked = []
             // The feed, read to its end, would say how the file is by now.
             here.feed.refusal = 503
