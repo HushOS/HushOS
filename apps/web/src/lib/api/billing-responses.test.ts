@@ -165,7 +165,7 @@ const managerLive: GroupBilling = {
     },
     lastPlan: null,
     lapsedPlan: null,
-    storage: { usedBytes: GiB(310), quotaBytes: GiB(6144) },
+    storage: { usedBytes: GiB(310), filesBytes: GiB(250), quotaBytes: GiB(6144) },
     usage: {
         ownBytes: '123456789',
         foldersBytes: GiB(12),

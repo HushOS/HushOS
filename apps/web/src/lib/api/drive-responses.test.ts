@@ -33,6 +33,7 @@ import {
     downloadUrlResponse,
     drainResponse,
     versionsDiscardedResponse,
+    shorterTimeResponse,
     versionTimeResponse,
     epochsResponse,
     rekeysDueResponse,
@@ -879,6 +880,20 @@ const cases: Record<string, Case> = {
                         mayDelete: false,
                         keyId: null,
                         keyEpoch: null,
+                        restoredFromAt: iso(7),
+                        stays: { until: iso(9), atLeast: true },
+                    },
+                    {
+                        ...nodes.legacyFile.currentVersion!,
+                        id: linkId,
+                        current: false,
+                        supersededAt: iso(9),
+                        createdAt: iso(7),
+                        mayDelete: false,
+                        keyId: null,
+                        keyEpoch: null,
+                        restoredFromAt: null,
+                        stays: null,
                     },
                 ],
                 pastKeys: [
@@ -902,6 +917,7 @@ const cases: Record<string, Case> = {
                 nextCursor: shareId,
                 whole: true,
                 versionChanges: 3,
+                earlier: { versions: 2, mayDelete: false },
             } satisfies Reply<typeof drive.listHistory>,
         },
         stray: (v) =>
@@ -1877,6 +1893,17 @@ const cases: Record<string, Case> = {
         stray: () => [],
         required: ['plan', (v) => delete v.mayChoose],
     },
+    'GET /drive/workspaces/:id/version-time/shorter': {
+        schema: shorterTimeResponse,
+        samples: {
+            counted: {
+                goes: { versions: 40, bytes: '3221225472' },
+            } satisfies Reply<typeof drive.shorterVersionTime>,
+            'not in time': { goes: null } satisfies Reply<typeof drive.shorterVersionTime>,
+        },
+        stray: (v) => [v.goes ?? v],
+        required: ['counted', (v) => delete v.goes.bytes],
+    },
     'POST /drive/workspaces/:id/versions/discard-superseded': {
         schema: versionsDiscardedResponse,
         samples: {
@@ -2156,6 +2183,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'GET /api/drive/versions/:id/url': downloadUrlResponse,
     'GET /api/drive/workspaces/:id/trash': trashResponse,
     'GET /api/drive/workspaces/:id/version-time': versionTimeResponse,
+    'GET /api/drive/workspaces/:id/version-time/shorter': shorterTimeResponse,
     'PUT /api/drive/workspaces/:id/version-time': versionTimeResponse,
 };
 const retired = new Set([

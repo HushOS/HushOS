@@ -556,10 +556,14 @@ export async function setTestMember(input: {
 }
 
 /* What a workspace holds, as finished uploads leave it. */
-export async function setTestUsedBytes(workspaceId: string, usedBytes: bigint) {
+export async function setTestUsedBytes(workspaceId: string, usedBytes: bigint, files?: bigint) {
     await db
         .update(workspaceStorage)
-        .set({ usedBytes })
+        // `files`: of these, what isn't earlier versions, as if every file had just been counted.
+        .set({
+            usedBytes,
+            ...(files !== undefined && { presentBytes: files, countedAt: new Date() }),
+        })
         .where(eq(workspaceStorage.workspaceId, workspaceId));
 }
 

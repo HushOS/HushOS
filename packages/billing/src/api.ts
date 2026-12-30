@@ -84,6 +84,13 @@ export type FamilyLapsedGlance = {
 );
 
 /*
+ * What the family stores against what its plan holds. `filesBytes` is that without earlier
+ * versions of files, which a plan needs no room for: what a smaller or a first one is held to.
+ * Left out by a server that doesn't keep them, where that is all it stores.
+ */
+export type FamilyPool = { usedBytes: string; filesBytes?: string; quotaBytes: string };
+
+/*
  * A member's view: the plan's name, the storage used and the pool's size,
  * and whether a plan is live at all, which is what keeps inviting, letting
  * people in and new family folders shut (the server refuses them anyway). No
@@ -96,7 +103,7 @@ export type FamilyPlanGlance = {
     planName: string | null;
     /* While no plan is live: one Polar still holds whose payment failed, or that is paused. */
     lapsedPlan?: FamilyLapsedGlance | null;
-    storage: { usedBytes: string; quotaBytes: string } | null;
+    storage: FamilyPool | null;
     /* Absent with billing off. */
     usage?: FamilyUsage;
 };
@@ -169,7 +176,7 @@ export type FamilyBillingDetail = {
      * with no pool, made before this server sold plans and never on one: its
      * folders keep their own allowance.
      */
-    storage: { usedBytes: string; quotaBytes: string } | null;
+    storage: FamilyPool | null;
     /* Absent with billing off. */
     usage?: FamilyUsage;
     seats: { used: number; limit: number };

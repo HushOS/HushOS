@@ -409,6 +409,13 @@ export type TierMove = {
     over: bigint;
 };
 
+/*
+ * What a plan has to have room for: files. Earlier versions make room by themselves where the server
+ * keeps them, and then it says how much is files (`filesBytes`).
+ */
+export const planMustHold = (storage: { usedBytes: string; filesBytes?: string }) =>
+    BigInt(storage.filesBytes ?? storage.usedBytes);
+
 export function tierMoves(summary: FamilyBillingFull, now = new Date()): TierMove[] {
     const live = summary.subscription;
     const current = currentPlan(summary);
@@ -418,7 +425,7 @@ export function tierMoves(summary: FamilyBillingFull, now = new Date()): TierMov
     if (!list) return [];
     // Proration credits the base the family pays now, not today's list price for its tier.
     const from = { ...list, base: paidPrice(summary)?.base ?? list.base };
-    const used = BigInt(summary.storage?.usedBytes ?? '0');
+    const used = summary.storage ? planMustHold(summary.storage) : 0n;
     const renewalUnits = live.pendingUnits ?? live.units;
     return summary.plans
         .filter(
@@ -586,13 +593,13 @@ export { familyPrice } from '@/lib/billing/plans';
  * refused here. `tiers` is the family plans on offer.
  */
 export function tierTooSmall(
-    storage: { usedBytes: string; pool: unknown } | null | undefined,
+    storage: { usedBytes: string; filesBytes?: string; pool: unknown } | null | undefined,
     plan: Pick<FamilyPlan, 'name' | 'quotaBytes'>,
     tiers: readonly Pick<FamilyPlan, 'quotaBytes'>[],
 ) {
     if (!storage || storage.pool) return null;
     return firstPlanTooSmall({
-        countedBytes: countedPool([BigInt(storage.usedBytes)]),
+        countedBytes: countedPool([planMustHold(storage)]),
         plan,
         tiers,
         family: false,

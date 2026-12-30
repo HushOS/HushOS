@@ -7,7 +7,10 @@ import {
     driveTime,
     earlierVersions,
     EVERY_VERSION_DAYS,
+    goesBy,
     isEarlier,
+    isPresent,
+    oldBy,
     pastSize,
     timeOf,
     waits,
@@ -32,28 +35,18 @@ import { driveNodes, fileVersions } from './schema';
 /* A file's earlier versions take a tenth of its drive's space at most, and never more than this. */
 const MOST_BYTES = 50n * 1024n ** 3n;
 const LONG_AGO = sql`now() - make_interval(days => ${EVERY_VERSION_DAYS})`;
-const isPresent = (version: SQL) => sql`exists (
-    select 1 from drive_nodes n where n.id = ${version}.node_id and n.current_version_id = ${version}.id)`;
 
 /*
  * By age. The monthly one is judged anew each time: the version replaced on the 1st is the last of its month for as
- * long as the one of the 20th is under 30 days old. One that waits for a manager's device neither goes nor makes
- * another go. Null (`keep`): the drive can't be judged, and only what never kept more goes.
+ * long as the one of the 20th is under 30 days old. Null (`keep`): the drive can't be judged, and only what never
+ * kept more goes.
  */
 async function clearByAge(tx: Tx, workspaceId: string, nodeId: string, keep: VersionTime | null) {
-    const { rows } = await tx.execute<{ id: string; goes: boolean; month_kept: boolean }>(sql`
-        select id, month_kept, not retained or (${keep !== null} and (
-                   superseded_at < now() - ${keep}::interval or last > 1)) as goes
-        from (
-            select v.id, v.month_kept, v.retained, v.superseded_at,
-                   row_number() over (
-                       partition by v.retained, date_trunc('month', v.superseded_at at time zone 'UTC')
-                       order by v.superseded_at desc, v.id desc) as last
-            from file_versions v
-            where v.node_id = ${nodeId} and ${isEarlier(sql`v`)} and v.superseded_at < ${LONG_AGO}
-              and coalesce(v.guard_until <= now(), true)
-              and not ${isPresent(sql`v`)} and not ${waits(sql`v`)}
-        ) past`);
+    const goes = keep === null ? sql`not retained` : goesBy(keep, sql`now()`);
+    const old = oldBy(sql`v.node_id = ${nodeId}`, sql`now()`);
+    const { rows } = await tx.execute<{ id: string; goes: boolean; month_kept: boolean }>(
+        sql`select id, month_kept, ${goes} as goes from ${old} past`,
+    );
     const ids = (goes: boolean) => rows.filter((row) => row.goes === goes);
     const stays = ids(false).filter((row) => !row.month_kept);
     if (keep !== null && stays.length)

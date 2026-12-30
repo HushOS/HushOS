@@ -227,8 +227,20 @@ const serverApi: DriveApi = {
         unwrapDrive(api().nodes({ id: nodeId }).delete({ workspaceId })),
     storageBreakdown: (workspaceId) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).storage.get()),
-    discardSupersededVersions: (workspaceId) =>
-        unwrapDrive(api().workspaces({ id: workspaceId }).versions['discard-superseded'].post({})),
+    discardSupersededVersions: (workspaceId, upTo) =>
+        unwrapDrive(
+            api()
+                .workspaces({ id: workspaceId })
+                .versions['discard-superseded'].post(upTo === undefined ? {} : { upTo }),
+        ),
+    versionTime: (workspaceId) =>
+        unwrapDrive(api().workspaces({ id: workspaceId })['version-time'].get()),
+    shorterVersionTime: (workspaceId, keep) =>
+        unwrapDrive(
+            api().workspaces({ id: workspaceId })['version-time'].shorter.get({ query: { keep } }),
+        ),
+    chooseVersionTime: (workspaceId, keep) =>
+        unwrapDrive(api().workspaces({ id: workspaceId })['version-time'].put({ keep })),
     emptyTrash: (workspaceId) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).trash.empty.post({})),
     copy: (workspaceId, sourceNodeId, input) =>
@@ -252,6 +264,13 @@ const serverApi: DriveApi = {
                         ...(listsOnce ? { lists: 'once' as const } : {}),
                     },
                 }),
+        ),
+    discardHistory: (workspaceId, nodeId, currentId, seen) =>
+        unwrapDrive(
+            api()
+                .nodes({ id: nodeId })
+                .history.beneath({ currentId })
+                .delete({ workspaceId, ...seen }),
         ),
     restoreVersions: (workspaceId, files) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).versions.restore.post({ files })),

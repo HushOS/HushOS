@@ -45,6 +45,8 @@ import { recordDissolveNotices } from './dissolve-notices';
 import { oweDone, takeoverReadyAt } from './takeover-notices';
 import { madeFor } from './ids';
 import { admissionFits, lockPool } from './pool';
+import { setRight } from './counted';
+import { drivesOf } from './version-space';
 import { pgCode } from './readiness';
 import type { RequestHalves } from './record-signatures';
 import { unheldWorkspaceCondition } from './reports';
@@ -98,6 +100,7 @@ import {
     ONE_FAMILY_INDEX,
     type GroupKind,
     type GroupRole,
+    personalWorkspaces,
 } from './schema';
 
 /*
@@ -632,7 +635,15 @@ export async function admissionFitsNow(groupId: string, userId: string) {
         .from(groupMemberships)
         .where(and(eq(groupMemberships.groupId, groupId), eq(groupMemberships.userId, userId)));
     if (row?.state !== 'accepted' || row.kind !== 'family') return true;
-    return admissionFits(db, groupId, userId, { lock: false });
+    const fits = () => admissionFits(db, groupId, userId, { lock: false });
+    if (await fits()) return true;
+    // Before anybody is kept out: a drive that was counted wrongly is set right, as before an upload is refused.
+    const [own] = await db
+        .select({ id: personalWorkspaces.workspaceId })
+        .from(personalWorkspaces)
+        .where(eq(personalWorkspaces.userId, userId));
+    const drives = [...(await drivesOf(db, { groupId })), ...(own ? [own.id] : [])];
+    return (await setRight(drives)) && fits();
 }
 
 /* The account's family (one at most), with its name: for route checks and the join page. */
