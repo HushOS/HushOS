@@ -50,6 +50,9 @@ export const CLEAN_STALE = (name: string) => `“${name}” changed, so nothing 
 /* The cleaned version landed but an earlier one is still there: sharing it would hand that one over. */
 export const PURGE_INCOMPLETE = (name: string) =>
     `“${name}” was cleaned but not shared: earlier versions are still there. Delete them in Versions, then try again.`;
+/* The same for whoever may not delete them there either. */
+export const PURGE_NOT_YOURS = (name: string) =>
+    `“${name}” was cleaned but not shared: earlier versions are still there.`;
 export const PURGE_UNSUPPORTED = (name: string) =>
     `“${name}” was cleaned but not shared: this server can’t delete its earlier versions until it’s updated.`;
 /* The save landed but which version it made can't be told: nothing is deleted or shared on a guess. */
@@ -340,6 +343,8 @@ async function purgeEarlier(
     );
     if (signal.aborted || !stands()) throw new ToolCancelled();
     if (purged.status === 'unsupported') throw new Error(PURGE_UNSUPPORTED(node.name));
+    if (purged.status === 'not-yours' || purged.status === 'unknown')
+        throw new Error(PURGE_NOT_YOURS(node.name));
     if (purged.status !== 'purged') throw new Error(PURGE_INCOMPLETE(node.name));
     const left = await client.historyNow(node);
     if (!stands()) throw new ToolCancelled();

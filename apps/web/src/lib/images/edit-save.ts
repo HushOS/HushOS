@@ -147,6 +147,8 @@ export type Purged =
     | { status: 'purged' }
     /* None is: refused, or no answer; they are still in the file's history. */
     | { status: 'left' }
+    /* None is: one is by somebody else, and only the owner or a family's manager may delete those. */
+    | { status: 'not-yours' }
     /* What the file's history holds can't be told, by somebody who may only read it by now: nothing was deleted. */
     | { status: 'unknown' }
     /* The current version isn't the one this save made: nothing was deleted. */
@@ -189,6 +191,7 @@ export async function purgeEarlierVersions(
     } catch (error) {
         if (isStale(error)) return { status: 'not-current' };
         if (isTooOld(error)) return { status: 'unsupported' };
+        if ((error as { status?: unknown } | null)?.status === 403) return { status: 'not-yours' };
     }
     if (!stands()) return { status: 'over' };
     // A failure may be a delete that landed and lost its answer: what the history holds now decides.

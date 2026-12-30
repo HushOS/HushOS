@@ -765,6 +765,20 @@ describe('Replace and delete against what the server does', () => {
         expect(b.versions.asked).toHaveLength(1);
     });
 
+    test('says so when one of them isn’t this person’s to delete', async () => {
+        const { b, id, file } = threeVersions();
+        b.versions.discardHistory = async () => {
+            throw Object.assign(new Error('Only the owner can.'), {
+                status: 403,
+                code: 'forbidden',
+            });
+        };
+        expect(await purgeEarlierVersions(b.versions, file, 'v-saved', here)).toEqual({
+            status: 'not-yours',
+        });
+        expect(b.files.get(id)!.versions).toHaveLength(3);
+    });
+
     test('nothing is called deleted by somebody who isn’t told of every version', async () => {
         const { b, id, file } = threeVersions();
         b.versions.whole = 0;
