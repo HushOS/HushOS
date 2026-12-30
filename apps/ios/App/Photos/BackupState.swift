@@ -288,8 +288,8 @@ enum BackupWords {
     private static func opener(_ one: BackupOpener, _ family: String) -> String {
         if one.isFamily { return "everyone in \(family)" }
         if one.isLink { return "anyone with the link" }
-        // Theirs to choose, and shown as every name is.
-        return one.name.flatMap { shownName(name: $0) } ?? one.email.flatMap { shownAddress(address: $0) } ?? somebody
+        // By the name the person keeps of them, and nobody else by one: as the web says it (`calledBy`).
+        return one.contact.flatMap { shownName(name: $0) } ?? one.email.flatMap { shownAddress(address: $0) } ?? somebody
     }
     private static func joined(_ all: [String]) -> String { all.count < 2 ? all.joined() : all.dropLast().joined(separator: ", ") + " and " + all.last! }
     private static func capital(_ words: String) -> String { words.prefix(1).uppercased() + words.dropFirst() }

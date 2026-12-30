@@ -241,17 +241,25 @@ object PhotoBackup {
             own.dropLeft(::check)
         }
         var again = false
-        val places = try {
+        var places = emptyList<BackupPlace>()
+        try {
             // Here, and not left to a run: the folder in HushOS they were for may open no more.
             BackupRun.alone(::settle) ?: return Outcome.RETRY
-            own.backup.places(noting = false)
+            // Twice at once where it was changed meanwhile; then it is for the next pass, as ever.
+            for (attempt in 0..2) {
+                // Read before the record, and compared after, with no run beside it: one reads what was left out as it goes.
+                val was = list.goesTo()
+                places = own.backup.places(noting = false)
+                // Of several nobody could say which one was moved; this app chooses one.
+                val place = places.singleOrNull() ?: break
+                if (BackupRun.alone { list.follows(PhotoTarget(place.space, place.folder, open = false), was) } ?: return Outcome.RETRY) break
+                if (attempt == 2) return Outcome.DONE
+            }
         } catch (error: Exception) {
             error.rethrowIfCancelled()
             return if (endsBackup(error)) ended(context) else Outcome.RETRY
         }
         if (places.isEmpty()) return letGo(own, checkStop) { own.backup.places().isEmpty() }
-        // Of several nobody could say which one was moved; this app chooses one.
-        places.singleOrNull()?.let { list.follows(PhotoTarget(it.space, it.folder, open = false)) }
         // Every folder's new photos go before any folder's large videos and before anything is compared, which may take days: a
         // round for those alone, and then one for the rest. Not where there is only one: a run keeps to that order by itself.
         // Each round begins after the folder that was taken up last in one of its kind, or one that takes all the time a job has would have every
@@ -286,7 +294,7 @@ object PhotoBackup {
                     unread = false
                     // Null: another one goes on still, perhaps the one this took the place of.
                     val ran = BackupRun(vault, from, place, phone(said)).run({
-                        val all = from.photos(checkStop)
+                        val all = from.photos(::check)
                         // Nothing is asked about one the person left out, nor is it one its app only fetches anew.
                         list.wanted(target, all, standing().videos).also { its -> list.notAsked(target, all.map { it.photo } - its.mapTo(HashSet()) { it.photo }); watch.listed(its) }
                     }, seldom { from.changed() }, watch::told,

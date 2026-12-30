@@ -11,17 +11,17 @@ enum PhotoParts {
 
     /*
      * `parts`: none past the end of its `size` bytes. `each` gets less than a part where the library has less of it by now; with
-     * more of it, the photo is another (SourceChanged). What `each` throws is thrown on.
+     * more of it, the photo is another (SourceChanged). What `each` throws is thrown on. `asking`: before each part is read
+     * (`BackupMay`), and not only before it is sealed, for the one before may have taken a while.
      */
-    static func read(_ photo: PhotoRef, of library: any PhotoLibrary, _ parts: Range<Int>, size: UInt64, _ each: @escaping @Sendable (Int, Data) throws -> Void) async throws {
+    static func read(_ photo: PhotoRef, of library: any PhotoLibrary, _ parts: Range<Int>, size: UInt64, asking: @Sendable () throws -> Void, _ each: @escaping @Sendable (Int, Data) throws -> Void) async throws {
         if parts.isEmpty { return }
         if let file = try await library.file(of: photo), let handle = try? FileHandle(forReadingFrom: file.url) {
             defer { try? handle.close() }
             try withExtendedLifetime(file) {
                 for part in parts {
                     try Task.checkCancellation()
-                    // Before it is read, not only before it is sealed: the one before may have taken a while.
-                    try BackupTurn.current?.mayWork()
+                    try asking()
                     // In its own pool: FileHandle hands back autoreleased data, which would pile up to the whole wave.
                     try autoreleasepool {
                         let from = UInt64(part) * bytes, count = min(bytes, size - from)

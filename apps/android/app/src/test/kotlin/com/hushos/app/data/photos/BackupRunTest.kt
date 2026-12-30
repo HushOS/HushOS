@@ -103,6 +103,9 @@ class BackupRunTest {
         /* It says how large each is. */
         var sizes = true
         var opened: () -> Unit = {}
+        /* Before each piece that is taken of one, and how many were. */
+        var given: (Int) -> Unit = {}
+        var pieces = 0
         override fun whole() = true
         override fun mark(photo: PhotoRef) = photos.also { looked += photo.id }[photo.id]?.second?.takeUnless { unmarked && photo.id in vanished }
         override fun open(photo: PhotoRef): ByteArrayInputStream {
@@ -114,7 +117,7 @@ class BackupRunTest {
             opened()
             // A few bytes less at a time than are asked for, as a pipe hands them over.
             return object : ByteArrayInputStream(if (tears(reads)) bytes.copyOf(bytes.size / 2) else if (short(reads) > 0) bytes.copyOf(bytes.size - short(reads)) else bytes) {
-                override fun read(into: ByteArray, at: Int, length: Int) = super.read(into, at, minOf(length, 999_983))
+                override fun read(into: ByteArray, at: Int, length: Int): Int { given(++pieces); return super.read(into, at, minOf(length, 999_983)) }
             }
         }
         /* `day`: when it was taken, the newest having the highest. */
@@ -889,12 +892,14 @@ class BackupRunTest {
     fun aLongLookSeldomAsksWhetherToStop() {
         for (n in 1..300) gallery.take("$n", "photo $n", n)
         run()
-        gallery.exact = false
+        val reads = gallery.reads
         var asked = 0
         clock += 40L * 86_400_000
         phone.charging = true
         run(check = { asked++ })
         assertTrue("$asked", asked in 1..100)
+        // Before one is read it is, each time.
+        assertEquals(reads, gallery.reads)
     }
 
     /* A run was still sending a photo as the folder was taken out and chosen again, and wrote it down only then. Fails if a later one finishes it. */
@@ -1068,14 +1073,140 @@ class BackupRunTest {
         fun at(folder: String) = PhotoTarget(place.space, folder, open = false)
         val list = PhotoList(app, vault.mirror, server.userId)
         list.keepOlder(at("one"), listOf(PhotoRef("1")), off = true)
-        list.follows(at("one"))
-        list.follows(at("two"))
+        fun follows(folder: String) = assertTrue(list.follows(at(folder), list.goesTo()))
+        follows("one")
+        follows("two")
         assertEquals(emptyMap<PhotoRef, Boolean>() to mapOf(PhotoRef("1") to true), list.older(at("one")) to list.older(at("two")))
         list.keepOlder(at("three"), emptyList(), off = false)
-        list.follows(at("three"))
+        follows("three")
         assertEquals(emptyMap<PhotoRef, Boolean>(), list.older(at("three")))
-        list.follows(at("one"))
+        follows("one")
         assertEquals("back again, by the last word", emptyMap<PhotoRef, Boolean>(), list.older(at("one")))
+    }
+
+    /*
+     * One choice got no answer, and another device moved the folder to a third place. Fails if anything that was left out in
+     * either goes up there, if "ask me" takes the place of "leave it out", or if one the first choice was about stays for ever.
+     */
+    @Test
+    fun whatWasLeftOutInEitherStaysOut() {
+        fun at(folder: String) = PhotoTarget(place.space, folder, open = false)
+        val list = PhotoList(app, vault.mirror, server.userId)
+        val (one, two, three) = listOf("1", "2", "3").map { PhotoRef(it) }
+        val none = emptyMap<PhotoRef, Boolean>()
+        list.keepOlder(at("a"), listOf(one, two), off = true)
+        list.chose(at("a"))
+        list.keepOlder(at("b"), listOf(two, three), off = false)
+        // The record says "a" yet: nothing is touched.
+        assertTrue(list.follows(at("a"), list.goesTo()))
+        assertEquals(mapOf(one to true, two to true) to mapOf(two to false, three to false), list.older(at("a")) to list.older(at("b")))
+        assertTrue(list.follows(at("c"), list.goesTo()))
+        assertEquals(mapOf(one to true, two to true, three to false), list.older(at("c")))
+        assertEquals(none to none, list.older(at("a")) to list.older(at("b")))
+        // Another choice takes the place of one that never came to be.
+        list.keepOlder(at("b"), listOf(one), off = false)
+        list.keepOlder(at("d"), listOf(two), off = false)
+        assertEquals(none, list.older(at("b")))
+        list.chose(at("c"))
+        assertEquals(none to 3, list.older(at("d")) to list.older(at("c")).size)
+        // Off, there is none.
+        list.keepOlder(at("d"), listOf(two), off = false)
+        list.turnsOff()
+        assertEquals(none, list.older(at("d")))
+    }
+
+    /*
+     * What was read of the record is older than a choice the person made meanwhile. Fails if what she said of the new folder is
+     * moved back to the old one.
+     */
+    @Test
+    fun aRecordReadTooEarlyMovesNothing() {
+        fun at(folder: String) = PhotoTarget(place.space, folder, open = false)
+        val list = PhotoList(app, vault.mirror, server.userId)
+        list.chose(at("a"))
+        val was = list.goesTo()
+        list.keepOlder(at("b"), listOf(PhotoRef("1")), off = true)
+        list.chose(at("b"))
+        assertTrue(!list.follows(at("a"), was))
+        assertEquals(mapOf(PhotoRef("1") to true) to "${place.space.lowercase()} b", list.older(at("b")) to list.goesTo())
+    }
+
+    /*
+     * The person takes it back in the middle of a photo: as it is read, as it is copied, as it gets its room at the server, or while an address is
+     * waited for. Fails if the next step is taken all the same, whichever it is: it is read on, the server hears of it, or gets its
+     * bytes.
+     */
+    @Test
+    fun eachStepOfAPhotoIsAskedAbout() {
+        val steps = listOf("read" to "a video".toByteArray(), "copied" to "a third".toByteArray(), "begun" to "another".toByteArray(), "address" to video(3))
+        for ((step, bytes) in steps) for (no in listOf("off", "mobile data", "locked", "signed out", "videos")) {
+            val how = "$step, $no"
+            film(how, bytes + how.toByteArray(), 1)
+            var (said, locked, on) = Triple(false, false, true)
+            fun take() = BackupRun(vault, gallery, place, phone, now = { clock }).run({ gallery.listed() }, check = { if (locked) throw JobStopped() }, videosToo = { on })
+            if (step == "address") {
+                // Its addresses are asked for only as it goes on.
+                onStore = { method -> if (method == "PUT") locked = true; null }
+                assertThrows(how, JobStopped::class.java) { take() }
+                onStore = { null }
+                locked = false
+                vault = launched()
+            }
+            phone.state = phone.state.copy(costly = true)
+            phone.mobileData = true
+            val other = launched()
+            fun takenBack() {
+                if (said) return
+                said = true
+                when (no) {
+                    "off" -> for (some in listOf(emptyList(), listOf(place))) assertEquals(BackupSaved.Saved, other.backup.choose("Phone") { some })
+                    "mobile data" -> phone.mobileData = false
+                    "locked" -> locked = true
+                    "signed out" -> vault.close()
+                    "videos" -> on = false
+                }
+            }
+            val (begins, reads, sent) = Triple(server.begins.size, gallery.reads, puts.size)
+            if (step == "read" || step == "copied") gallery.opened = { if (gallery.reads == reads + if (step == "read") 1 else 2) takenBack() }
+            server.beforeAnswer = { method, path -> if (step == "begun" && path.endsWith("begin-batch") || step == "address" && method == "GET" && path.endsWith("/parts")) takenBack() }
+            runCatching { take() }
+            assertTrue(how, said)
+            // A sign-out ends the request, and the server goes on with it by itself.
+            if (step == "begun") (System.nanoTime() + 20_000_000_000).let { end -> while (server.begins.size == begins && System.nanoTime() < end) Thread.sleep(5) }
+            if (step == "read") assertEquals(how, reads + 1, gallery.reads)
+            assertEquals(how, begins + if (step == "begun") 1 else 0, server.begins.size)
+            assertEquals(how, sent, puts.size)
+            // What it left is for the next one.
+            server.beforeAnswer = null
+            gallery.opened = {}
+            locked = false
+            on = true
+            phone.state = phone.state.copy(costly = false)
+            phone.mobileData = false
+            vault = launched()
+            assertEquals(how, setOf(how), take()!!.standing(BackupStands.IN_HUSHOS))
+            // One that nobody heard of holds its room until the server lets go of it by itself.
+            if (how == "begun, signed out") server.uploadsHeld.forEach { vault.api.abortUpload(it, server.workspace) }
+            assertEquals(how, emptySet<String>(), server.uploadsHeld)
+            gallery.photos.clear()
+            server.forgetBytes()
+        }
+    }
+
+    /* The app is locked in the middle of reading a photo. Fails if it is read to its end, whichever reading that is. */
+    @Test
+    fun nothingIsReadOnBehindTheLock() {
+        var locked = false
+        gallery.take("1", ByteArray(6 shl 20) { (it * 7 + (it ushr 9)).toByte() }, 1)
+        // Its hash is taken first, and then it is copied: seven pieces each, and the end.
+        for (first in listOf(2, 10)) {
+            gallery.pieces = 0
+            gallery.given = { if (it == first) locked = true }
+            assertThrows(JobStopped::class.java) { run(check = { if (locked) throw JobStopped() }) }
+            assertTrue("${gallery.pieces} after $first", gallery.pieces <= first + 1)
+            locked = false
+        }
+        assertEquals(0, server.begins.size)
     }
 
     // Large videos: sent in parts, straight from the phone's library.
@@ -1609,7 +1740,7 @@ class BackupRunTest {
         fun run(tree: String): Pair<Int, Int> {
             val folder = PickedFolder(app.contentResolver, DocumentsContract.buildTreeDocumentUri("photos.test", tree), list::keyed)
             val (opened, sent) = storage.opened to puts.size
-            assertEquals(BackupEnds.Through, BackupRun(vault, folder, place, phone, now = { clock }).run({ folder.photos() })!!.ends)
+            assertEquals(BackupEnds.Through, BackupRun(vault, folder, place, phone, now = { clock }).run({ folder.photos {} })!!.ends)
             return storage.opened - opened to puts.size - sent
         }
         assertEquals(2, run("dcim").second)

@@ -92,9 +92,9 @@ extension Vault {
      * begins is in the caller's hands before anything more is asked for. `audience`: who may open the folder as the person agreed
      * to it (`BackupDecision.go`). What is `ready` goes on the caller's list before its bytes are sealed: nothing else knows of it.
      * So where some were begun they are answered whatever stopped the others, also a cancelled task or a lock, and it is the
-     * caller's next step that is stopped.
+     * caller's next step that is stopped. `asking`: the word on them (`BackupMay`), right before each request.
      */
-    func beginBackup(in place: BackupPlace, audience: [String], _ files: [BackupFile]) async throws -> [BackupBegun] {
+    func beginBackup(in place: BackupPlace, audience: [String], _ files: [BackupFile], asking: @Sendable () throws -> Void) async throws -> [BackupBegun] {
         let some = Array(files.prefix(Int(backupBatch(parts: files.map { _ in 1 }))))
         if some.isEmpty { return [] }
         // Read whole for their hashes, before the write's turn is taken. Not one that can't go up: that is hours of reading.
@@ -106,9 +106,10 @@ extension Vault {
         var begun: [BackupBegun?] = read.map { $0 == nil ? .stopped(.tooLarge) : nil }
         if !begun.contains(where: { $0 == nil }) { return begun.compactMap(\.self) }
         do {
-            try await writing { try await beginSome(some, read, in: place, digest: uploadAudienceDigest(audience: audience), &begun) }
+            try await writing { try await beginSome(some, read, in: place, digest: uploadAudienceDigest(audience: audience), asking, &begun) }
         } catch {
             let some = begun.contains { if case .ready? = $0 { true } else { false } }
+            if !some, let stop = error as? NotAgreed { throw stop.why }
             let why = try some ? (try? stopsAll(error)) ?? .later : stopsAll(error)
             return begun.map { $0 ?? .stopped(why) }
         }
@@ -122,7 +123,7 @@ extension Vault {
     }
 
     /* Each answer goes into `begun` as it comes, so none that holds room is lost to what fails after it. */
-    private func beginSome(_ files: [BackupFile], _ read: [PhotoSaid?], in place: BackupPlace, digest: String, _ begun: inout [BackupBegun?]) async throws {
+    private func beginSome(_ files: [BackupFile], _ read: [PhotoSaid?], in place: BackupPlace, digest: String, _ asking: @Sendable () throws -> Void, _ begun: inout [BackupBegun?]) async throws {
         let space = place.space.lowercased()
         let family = try await backupTarget(space)
         guard let parent = opened[NodeRef(workspaceId: space, nodeId: place.folder)] else {
@@ -159,6 +160,7 @@ extension Vault {
             // Without an answer to the end, the server may hold room for them that nobody here knows of, until it expires there.
             let answers = try await untilAnswered {
                 try await sendingIntoFamily(space)
+                do { try asking() } catch { throw NotAgreed(why: error) }
                 return try await api.beginUploads(request, these)
             }
             tries += 1
@@ -241,13 +243,14 @@ extension Vault {
 
     /*
      * Seals one's bytes into `directory`, a `part-N` each, and answers with every part's address. Whatever stops it, the caller
-     * lets go of the upload (`dropBackup`): also a photo that changed since it was begun (SourceChanged).
+     * lets go of the upload (`dropBackup`): also a photo that changed since it was begun (SourceChanged). `asking`: the word on it
+     * (`BackupMay`), before its bytes are read and again before they are sealed.
      */
-    func sealBackup(_ photo: BackupBegun.Ready, into directory: URL) async throws -> BackupUpload {
+    func sealBackup(_ photo: BackupBegun.Ready, into directory: URL, asking: @Sendable () throws -> Void) async throws -> BackupUpload {
         try standing()
         var upload = photo.upload
         upload.urls = try await sealParts(of: photo.file.url, fingerprint: photo.fingerprint, as: photo.content, chunks: photo.chunks, thumbnail: photo.file.thumbnail,
-                                          into: directory, uploadId: upload.id, urls: upload.urls)
+                                          into: directory, uploadId: upload.id, urls: upload.urls, asking: asking)
         // A long video takes its time, and the server isn't asked for a thing: the session may have ended meanwhile.
         try standing()
         return upload
@@ -272,9 +275,9 @@ extension Vault {
      * Seals the `count` parts of a large video after the first `sent` into `directory`, a `part-N` each, and answers their addresses.
      * None but the very bytes it was found to have: others are SourceChanged, and nothing of them is sealed. `read`: hands over
      * those of them that aren't behind its last byte. The server is asked first: that gives the upload more time. Only its own word
-     * that it has it no longer is UploadOver.
+     * that it has it no longer is UploadOver. `asking`: the word on it (`BackupMay`), before each part is sealed.
      */
-    func sealLarge(_ upload: BackupUpload, _ its: LargeWaiting, _ count: Int, of size: UInt64, into directory: URL,
+    func sealLarge(_ upload: BackupUpload, _ its: LargeWaiting, _ count: Int, of size: UInt64, into directory: URL, asking: @escaping @Sendable () throws -> Void,
                    read: (Range<Int>, @escaping @Sendable (Int, Data) throws -> Void) async throws -> Void) async throws -> [Int: String] {
         try standing()
         let key = try unlockAccount()
@@ -291,16 +294,14 @@ extension Vault {
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let seal: @Sendable (Int, Data) throws -> Void = { index, bytes in
+            try asking()
             guard let sealed = try video.part(index: UInt64(index), plaintext: bytes) else { throw SourceChanged() }
             try sealed.write(to: directory.appendingPathComponent("part-\(index + 1)"), options: .atomic)
         }
         // What is behind its last byte only hides how long it is.
         let own = Int((size + PhotoParts.bytes - 1) / PhotoParts.bytes)
         try await read(parts.clamped(to: 0 ..< own), seal)
-        for index in parts where index >= own {
-            try BackupTurn.current?.mayWork()
-            try seal(index, Data())
-        }
+        for index in parts where index >= own { try seal(index, Data()) }
         try standing()
         return urls
     }
@@ -326,7 +327,8 @@ extension Vault {
      * Makes files of these, all of one drive, and answers for each, in order, and at once (`ended`). `audience`: as the person
      * agreed to it now, which may be more than as they were begun. Asked before every request that makes files of any, also one
      * that is repeated: what it throws ends this, with nothing more asked for. `refused` is asked at the same moment, of the very
-     * uploads of that request: those that can't be files now, by their ids, and why. One whose folder changed its keys meanwhile is
+     * uploads of that request: those that can't be files now, by their ids, and why. `asking`, after both, for they wait for the
+     * server: whether any may become a file at all (`BackupMay`). One whose folder changed its keys meanwhile is
      * given new ones, by `attach-batch`, and no byte of it is sent again; that needs the folder as it is now, so the drive is
      * brought up to date before. `keep`: takes the place of what the caller's list has of that upload before it is asked, since
      * with no answer the file may be there.
@@ -334,9 +336,13 @@ extension Vault {
      * What lands isn't filed here: the drive's own feed brings it, as it does on the person's other devices.
      */
     func finishBackup(_ photos: [BackupSent], audience: @Sendable () async throws -> [String], refused: @Sendable ([BackupSent]) async throws -> [String: BackupRefused] = { _ in [:] },
-                      ended: @Sendable (BackupSent, BackupEnd) async throws -> Void = { _, _ in }, keep: @Sendable (BackupSent) async throws -> Void) async throws -> [BackupEnd] {
+                      asking: @Sendable () throws -> Void, ended: @Sendable (BackupSent, BackupEnd) async throws -> Void = { _, _ in }, keep: @Sendable (BackupSent) async throws -> Void) async throws -> [BackupEnd] {
         func gate(_ some: [BackupSent]) async throws -> Gate {
-            do { return Gate(audience: uploadAudienceDigest(audience: try await audience()), refused: try await refused(some)) } catch { throw NotAgreed(why: error) }
+            do {
+                let its = Gate(audience: uploadAudienceDigest(audience: try await audience()), refused: try await refused(some))
+                try asking()
+                return its
+            } catch { throw NotAgreed(why: error) }
         }
         var ends: [BackupEnd] = []
         while ends.count < photos.count {

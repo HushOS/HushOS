@@ -152,10 +152,11 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     public func directory(for uploadId: String) -> URL { root.appendingPathComponent(uploadId, isDirectory: true) }
     private static func list(_ directory: URL) -> URL { directory.appendingPathComponent("carried.json") }
 
-    public func carry(_ uploadId: String, in space: String, urls: [Int: String], mobileData: Bool, for tag: String) async throws {
+    public func carry(_ uploadId: String, in space: String, urls: [Int: String], mobileData: Bool, for tag: String, asking: @Sendable () throws -> Void) async throws {
         try lock.withLock {
             // In one step with taking it: a session that ended isn't in use any more, and then `end` comes. It is refused, or let go of.
             guard signedIn() == tag else { throw SessionOver() }
+            try asking()
             // Taken back while this was on its way here, it counts too.
             let row = Row(session: tag, space: space, mobileData: mobileData && mayUseMobileData != false, turn: UUID(), urls: urls)
             try write(row, uploadId)

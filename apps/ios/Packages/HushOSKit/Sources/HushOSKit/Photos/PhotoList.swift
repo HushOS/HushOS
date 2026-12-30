@@ -230,10 +230,17 @@ struct PhotoList {
     /* Of these alone: a run asks for each few it takes up, of a list that may have 50,000. */
     func older(_ some: [PhotoRef], at place: PhotoTarget) throws -> [PhotoRef: Bool] { try mirror.photosOlder(some, at: place) }
     /*
-     * The place a pass goes to now. One nobody chose on this phone is the folder it went to before, which another device moved to
-     * another drive: what was said of the older photos there goes with it, or they would all go up.
+     * The place a pass goes to now, by the record it just read. One nobody chose on this phone is the folder it went to before,
+     * which another device moved to another drive: what was said of the older photos there goes with it, or they would all go up.
+     *
+     * `was`: what `goesTo` said before the record was read. False where it no longer is: a choice, or another pass, came between,
+     * and what was read may be older than that. Nothing is sent by it then; the record is read anew.
      */
-    func follows(_ place: PhotoTarget) throws { try mirror.photosFollow(to: place, gate: gate) }
+    func follows(_ place: PhotoTarget, was: String?) throws -> Bool { try mirror.photosFollow(to: place, was: was, gate: gate) }
+    func goesTo() throws -> String? { try mirror.photosGoTo() }
+    /* The person's choice, once the record has it. */
+    func choose(_ choice: BackupChoice, at place: PhotoTarget) throws { try mirror.photosChoose(String(decoding: JSONEncoder().encode(choice), as: UTF8.self), at: place, gate: gate) }
+    /* Before the record is asked to take that choice: with no answer to that, a later pass finds what it was about (`follows`). */
     func keepOlder(_ photos: [PhotoRef], off: Bool, at place: PhotoTarget) throws { try mirror.putPhotosOlder(photos, off: off, at: place, gate: gate) }
     /* Those that are in HushOS, or were: nobody left them out. */
     /* Whether the backup record may still name this phone though backup is off here. */
@@ -299,4 +306,17 @@ struct PhotoList {
     func keyed(_ fingerprint: String) -> String {
         base64urlEncode(bytes: Data(HMAC<SHA256>.authenticationCode(for: Data(fingerprint.utf8), using: key)))
     }
+}
+
+/* The choice as the disk has it now, for whoever asks from any thread, over a connection of its own. */
+final class KeptChoice: @unchecked Sendable {
+    private let lock = NSLock()
+    private let list: PhotoList
+    init(_ list: sending PhotoList) { self.list = list }
+    func now() throws -> BackupChoice? { try lock.withLock { try list.chosen() } }
+    func choice(of place: PhotoTarget) throws -> Int { try lock.withLock { try list.choice(of: place) } }
+    /* From now on, and not from the first pass: another device may move the folder before one can begin. */
+    func choose(_ choice: BackupChoice, at place: PhotoTarget) throws { try lock.withLock { try list.choose(choice, at: place) } }
+    /* The record is written. Chosen again meanwhile, it owes nothing either. */
+    func told() throws { try lock.withLock { try list.owes(false) } }
 }

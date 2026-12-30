@@ -14,7 +14,12 @@ enum PhotoBackup {
 
     @MainActor static func desk(_ vault: Vault) -> BackupDesk {
         let here = ThisPhone(mobileData: { false })
-        return BackupDesk(vault, library, photos: { try await library.photos() }, carrier: PhotoCarrier.shared, phone: { here.running(mobileData: $0, asked: $1) }) {
+        return BackupDesk(vault, library, photos: { asking in
+            try await library.photos {
+                try AppLock.shared.requireOpen()
+                try asking()
+            }
+        }, carrier: PhotoCarrier.shared, phone: { here.running(mobileData: $0, asked: $1) }) {
             await Thumbnails.make(for: $0, name: $1, mime: $2)
         }
     }
@@ -59,6 +64,8 @@ enum PhotoBackup {
     @MainActor static func use(_ vault: Vault?) { passes.use(vault) }
     /* Something was chosen or answered. `asked`: by the person, so a low battery doesn't hold it up. */
     @MainActor static func go(asked: Bool = false) { if asked { passes.ask() } else { passes.changed() } }
+    /* Turned off: what goes on ends here. */
+    @MainActor static func stop() { passes.stop() }
 }
 
 @MainActor @Observable
@@ -172,9 +179,10 @@ final class BackupModel {
         draft.fromToday = today
         measure()
     }
-    /* `anew`: the person said yes to a new record. */
-    func turnOn(today: Bool, anew: Bool = false) {
-        guard let to = goal else { return }
+    /* `anew`: the person said yes to a new record. `to`: the folder, with who can open it, as the page had it. */
+    func turnOn(_ to: BackupGoal?, today: Bool, anew: Bool = false) {
+        guard let to else { return }
+        guard to == goal else { return changed() }
         act({ [self] in if !self.anew { choosing = false; PhotoBackup.go() } }) { [self] in
             var now = to
             if anew {
@@ -206,20 +214,34 @@ final class BackupModel {
 
     // MARK: While it is on
 
-    func turnOff() { act({ [self] in PhotoBackup.go(asked: true) }) { [self] in try await desk.turnOff(); return nil } }
+    /*
+     * A press answers what was on the page it was pressed on: each hands on what it was drawn with. The page is looked at anew
+     * every few seconds, and may be about another question or folder by then: that one is shown, and nothing is saved.
+     */
+    private func changed() { problem = Self.words(.askAgain) }
+
+    func turnOff() {
+        act({ PhotoBackup.go(asked: true) }) { [self] in
+            try await desk.turnOff { await PhotoBackup.stop() }
+            return nil
+        }
+    }
     func change(_ to: @escaping @Sendable (inout BackupChoice) -> Void) {
         if view == nil {
             to(&draft.choice)
             measure()
         } else { act({ [self] in PhotoBackup.go() }) { [self] in try await desk.change(to); return nil } }
     }
-    func answer() {
-        guard case .question(let question) = view?.asks else { return }
+    func answer(_ drawn: BackupView) {
+        guard case .question(let question) = drawn.asks else { return }
+        guard drawn.asks == view?.asks, drawn.place == view?.place else { return changed() }
         act({ [self] in PhotoBackup.go() }) { [self] in Self.words(try await desk.answer(question)) }
     }
     func again() { act({ [self] in PhotoBackup.go() }) { [self] in Self.words(try await desk.startAgain()) } }
-    func anyway(_ which: BackupWait) {
-        guard let found = view?.found, let place = view?.place else { return }
+    /* Just the photos it was said of, each as it was then. */
+    func anyway(_ which: BackupWait, _ drawn: BackupView) {
+        guard let found = drawn.found, let place = drawn.place else { return }
+        guard place == view?.place else { return changed() }
         act({ [self] in PhotoBackup.go(asked: true) }) { [self] in
             switch which {
             case .maybe: try await vault.backUpAnyway(found.asked, to: place)
@@ -230,8 +252,9 @@ final class BackupModel {
             return nil
         }
     }
-    func older(all: Bool) {
-        guard let place = view?.place else { return }
+    func older(all: Bool, _ drawn: BackupView) {
+        guard let place = drawn.place else { return }
+        guard place == view?.place else { return changed() }
         putAway = true
         act({ [self] in PhotoBackup.go(asked: all) }) { [self] in try await desk.older(all: all, at: place); return nil }
     }
@@ -381,18 +404,19 @@ struct BackupPages: View {
     private func status(_ view: BackupView) -> some View {
         let its = BackupModel.status(view, family: family(view.group))
         var older: Int? { if case .older(let photos, _, _) = its { photos } else { nil } }
-        return BackupStatusView(card: BackupWords.card(its), rows: rows, press: press, actions: actions(its, view)) { model.anyway($0) }
+        return BackupStatusView(card: BackupWords.card(its), rows: rows, press: press, actions: actions(its, view)) { model.anyway($0, view) }
             .navigationDestination(item: $page, destination: opened)
             .sheet(isPresented: Binding { older != nil && !model.putAway } set: { if !$0 { model.putAway = true } }) {
-                BackupOlderView(photos: older ?? 0, onAll: { model.older(all: true) }, onNew: { model.older(all: false) })
+                BackupOlderView(photos: older ?? 0, onAll: { model.older(all: true, view) }, onNew: { model.older(all: false, view) })
             }
     }
 
     private var turnsOnToday: Bool { model.fromToday || !size.fits }
     private var choices: some View {
-        BackupChoicesView(rows: rows, size: size, press: press, onTurnOn: { model.turnOn(today: turnsOnToday) }, onPlan: onPlan)
+        let goal = model.goal, today = turnsOnToday
+        return BackupChoicesView(rows: rows, size: size, press: press, onTurnOn: { model.turnOn(goal, today: today) }, onPlan: onPlan)
             .alert("Set up photo backup again?", isPresented: $model.anew) {
-                Button("Set up again") { model.turnOn(today: turnsOnToday, anew: true) }
+                Button("Set up again") { model.turnOn(goal, today: today, anew: true) }
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("HushOS can’t use what your devices chose before. Your other devices will ask you again.")
@@ -438,15 +462,15 @@ struct BackupPages: View {
     private func actions(_ status: BackupStatus, _ view: BackupView) -> [BackupAction] {
         let another = BackupAction(label: "Choose another folder") { page = .folder }
         switch status {
-        case .older: return [BackupAction(label: "Back up all") { model.older(all: true) }, BackupAction(label: "Only new ones") { model.older(all: false) }]
+        case .older: return [BackupAction(label: "Back up all") { model.older(all: true, view) }, BackupAction(label: "Only new ones") { model.older(all: false, view) }]
         case .full: return [BackupAction(label: "Storage and plan", act: onPlan)]
         case .held(.battery, _, _, _): return [BackupAction(label: "Back up now", quiet: true) { model.once() }]
         case .somePhotos: return [BackupAction(label: "Allow all photos", act: phoneSettings)]
         case .unseen: return [BackupAction(label: "Open Settings", act: phoneSettings)]
         case .folder(_, let matter):
             switch matter {
-            case .morePeople: return [BackupAction(label: "Keep backing up here") { model.answer() }, another]
-            case .newPhone: return [BackupAction(label: "Keep backing up") { model.answer() }]
+            case .morePeople: return [BackupAction(label: "Keep backing up here") { model.answer(view) }, another]
+            case .newPhone: return [BackupAction(label: "Keep backing up") { model.answer(view) }]
             case .inTrash: return [BackupAction(label: "Put it back") { model.putBack(onTrash) }, another]
             case .gone, .cannotAdd, .cannotOpen: return [another]
             case .unchecked: return view.asks == .again ? [BackupAction(label: "Choose again") { model.again() }] : []

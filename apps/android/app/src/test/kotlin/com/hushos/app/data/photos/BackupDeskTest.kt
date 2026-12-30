@@ -16,6 +16,7 @@ import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.vault.BackupSaved
+import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.ui.photos.BackupModel
 import com.hushos.core.BackupHold
@@ -225,6 +226,114 @@ class BackupDeskTest {
         assertTrue("${says()}", says() is BackupSays.Older)
     }
 
+    /*
+     * The person chooses another folder from today, and no answer comes to that. Fails if what she said goes to the folder photos
+     * still go to, or if it is forgotten by the time the record names the new one: the server had taken it, or takes it late.
+     */
+    @Test
+    fun aChoiceWithoutAnAnswerKeepsWhatItWasAbout() {
+        for (it in listOf("taken", "late")) {
+            val (first, other) = listOf("$it, first", "$it, other").map { BackupPlace(server.workspace, server.folder(server.root, it)) }
+            turnOn(first)
+            pass()
+            take(it)
+            val inner = server.extraRoutes!!
+            server.extraRoutes = { method, path, query, body ->
+                val write = method != "GET" && path.takeLast(2) == listOf("documents", "backup")
+                if (!write) inner(method, path, query, body) else {
+                    if (it == "taken") inner(method, path, query, body)
+                    503 to JSONObject().put("message", "Down.")
+                }
+            }
+            assertTrue(runCatching { desk.choose(choice, other, null, null, fromToday = true) }.getOrNull() != BackupSaved.Saved)
+            server.extraRoutes = inner
+            if (it == "late") {
+                // Photos go on to the folder they go to, by its own list.
+                pass()
+                assertEquals(setOf("$it.jpg"), there(first))
+                assertEquals(BackupSaved.Saved, launched().backup.choose("Phone") { listOf(other) })
+            }
+            pass()
+            assertEquals(it, emptySet<String>(), there(other))
+            assertEquals(it, true, PhotoList(app, launched().mirror, server.userId).older(PhotoTarget(other.space, other.folder, open = false)).values.toSet().singleOrNull())
+            take("$it, new")
+            pass()
+            assertEquals(it, setOf("$it, new.jpg"), there(other))
+            desk.turnOff()
+            storage.entries.keys.removeAll { name -> name != FOLDER }
+            pass()
+        }
+    }
+
+    /*
+     * Another folder is chosen whenever a pass has just read where photos go. Fails if any goes up by what it read, if it reads on for
+     * ever, or if the next pass, with nobody choosing, sends nothing.
+     */
+    @Test
+    fun aPassThatReadTheRecordTooEarlyReadsItAgain() {
+        take("one")
+        val place = turnOn()
+        val list = PhotoList(app, launched().mirror, server.userId)
+        var reads = 0
+        val inner = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body -> inner(method, path, query, body).also { if (method == "GET" && path.takeLast(2) == listOf("documents", "backup")) list.chose(PhotoTarget(place.space, "${++reads}", open = false)) } }
+        pass()
+        assertEquals(3 to 0, reads to server.begins.size)
+        server.extraRoutes = inner
+        pass()
+        assertEquals(setOf("one.jpg"), there(place))
+    }
+
+    /* The session ends while the phone's photos are gone through for Turn on. Fails if they are gone through to the end: names, sizes and dates, behind the lock. */
+    @Test
+    fun whatItWouldTakeIsNotCountedOnceItIsOver() {
+        take("one", "two")
+        val vault = launched().also { it.close() }
+        assertThrows(SessionEnded::class.java) { BackupDesk(app, ::phone) { vault }.takes(listOf(tree), videos = true) }
+    }
+
+    /*
+     * A press on what the page showed a moment ago: it has looked anew since, and is about another question, folder or person now.
+     * Fails if the press is taken for a yes to what nobody had read yet.
+     */
+    @Test
+    fun aPressAnswersWhatWasDrawn() {
+        take("one")
+        val place = turnOn()
+        pass()
+        fun share(id: Int, name: String) {
+            shares += JSONObject().put("id", "33333333-0000-4000-8000-00000000000$id").put("role", "viewer").put("keyEpoch", 1).put("createdAt", "2026-12-01T00:00:00.000Z").put("suite", 4)
+                .put("grantee", JSONObject().put("id", "44444444-0000-4000-8000-00000000000$id").put("name", name).put("email", "$name@example.org"))
+            server.audiences[place.folder] = (1..id).map { "person:44444444-0000-4000-8000-00000000000$it" }
+        }
+        val before = "Who can see this folder has just changed. Check it and try again."
+        share(1, "maya")
+        // The page asks what a run met.
+        pass()
+        val model = opened()
+        settled { model.view?.asks is BackupAsks.Question }
+        val drawn = model.view!!
+        share(2, "erik")
+        kotlinx.coroutines.runBlocking { model.look() }
+        model.answer(drawn)
+        settled { !model.busy }
+        assertEquals(before, model.problem)
+        assertEquals(2, ((desk.look()!!.asks as BackupAsks.Question).question.folders.single().who.size))
+        model.problem = null
+        // The same for the photos it was asked about, and for a folder chosen on the first page.
+        val other = BackupPlace(server.workspace, server.folder(server.root, "Other"))
+        assertEquals(BackupSaved.Saved, desk.choose(choice, other, null, null, fromToday = false))
+        kotlinx.coroutines.runBlocking { model.look() }
+        for (press in listOf({ model.older(all = true, drawn) }, { model.anyway(drawn) }, { model.turnOn(BackupGoal("Photos", place), today = false) })) {
+            press()
+            settled { !model.busy }
+            assertEquals(before, model.problem)
+            model.problem = null
+        }
+        assertEquals(listOf(other), launched().backup.places())
+        assertFalse("put away unanswered", model.putAway)
+    }
+
     /* Fails if a recording whose kind only its app names goes up as a photo although videos are off, or if a question about it stays. */
     @Test
     fun everyVideoIsLeftOut() {
@@ -306,8 +415,8 @@ class BackupDeskTest {
         val view = desk.look()!!
         assertEquals(setOf("one.jpg"), there(place))
         val question = (view.asks as BackupAsks.Question).question
-        assertEquals(listOf("Maya"), question.folders.single().who.map { it.name })
-        assertEquals(listOf("Maya"), (view.audience as BackupAudience.Others).who.map { it.name })
+        assertEquals(listOf("maya@example.org"), question.folders.single().who.map { it.email })
+        assertEquals(listOf("maya@example.org"), (view.audience as BackupAudience.Others).who.map { it.email })
         assertEquals(BackupSaved.Saved, desk.answer(question, null))
         pass()
         assertEquals(setOf("one.jpg", "two.jpg"), there(place))
@@ -372,11 +481,11 @@ class BackupDeskTest {
         val model = opened()
         model.picked(tree)
         settled { model.goal != null }
-        model.turnOn(today = false)
+        model.turnOn(model.goal, today = false)
         settled { model.anew }
         assertNull("$model", model.view)
         model.anew = false
-        model.turnOn(today = false, anew = true)
+        model.turnOn(model.goal, today = false, anew = true)
         settled { model.view != null }
         assertEquals(null, model.problem)
         assertEquals(BackupModel.At.STATUS, model.pages.last())
@@ -407,7 +516,7 @@ class BackupDeskTest {
         model = opened()
         model.picked(tree)
         settled { model.goal != null }
-        model.turnOn(today = false)
+        model.turnOn(model.goal, today = false)
         settled { model.view != null }
         model.picked(other)
         settled { model.view!!.choice.folders == listOf(tree, other) }

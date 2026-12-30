@@ -137,9 +137,10 @@ private class Sealing(val parentId: String, val nodeId: String, val versionId: S
  * Begins the first of `files` in one folder, as many as one request takes, and answers for each of those in order: what it
  * begins is in the caller's hands before anything more is asked for. `audience`: who may open the folder as the person agreed
  * to it (`BackupDecision.Go`). The folder is taken as this phone has it, so the drive is brought up to date before. `choice`: of
- * that folder, as the caller took it up.
+ * that folder, as the caller took it up. `asking`: the word on them (`BackupRun.may`), before each is read for this and right before
+ * each request. It throws to stop.
  */
-internal fun Vault.beginBackup(place: BackupPlace, audience: List<String>, files: List<BackupFile>, choice: Int = waitingPhotos().choice(place)): List<BackupBegun> {
+internal fun Vault.beginBackup(place: BackupPlace, audience: List<String>, files: List<BackupFile>, choice: Int = waitingPhotos().choice(place), asking: () -> Unit): List<BackupBegun> {
     val some = files.take(backupBatch(files.map { 1uL }).toInt())
     if (some.isEmpty()) return emptyList()
     val ws = place.space.lowercase()
@@ -150,9 +151,11 @@ internal fun Vault.beginBackup(place: BackupPlace, audience: List<String>, files
             val parent = item(ws, place.folder) ?: return@writing some.indices.forEach { begun[it] = BackupBegun.Stopped(BackupStop.KEYS) }
             // Nothing is reserved that couldn't be put on record.
             Reservations.requireReadable(context)
-            beginSome(some, parent, family, uploadAudienceDigest(audience), choice, begun)
+            beginSome(some, parent, family, uploadAudienceDigest(audience), choice, begun) { try { asking() } catch (error: Exception) { throw NotAgreed(error) } }
         }
     } catch (error: Exception) {
+        // What was begun by then is the caller's, whose next step is stopped.
+        if (error is NotAgreed && begun.none { it is BackupBegun.Ready }) throw error.why
         // Nobody hears of these: the next start lets go of them, or an upload before it.
         fun nobodys() {
             for (one in begun) if (one is BackupBegun.Ready) {
@@ -167,7 +170,7 @@ internal fun Vault.beginBackup(place: BackupPlace, audience: List<String>, files
 }
 
 /* Each answer goes into `begun` as it comes, so none that holds room is lost to what fails after it. */
-private fun Vault.beginSome(some: List<BackupFile>, parent: Opened, family: Boolean, digest: String, choice: Int, begun: Array<BackupBegun?>) {
+private fun Vault.beginSome(some: List<BackupFile>, parent: Opened, family: Boolean, digest: String, choice: Int, begun: Array<BackupBegun?>, asking: () -> Unit) {
     val ws = parent.node.workspaceId.lowercase()
     val sealed = arrayOfNulls<Sealing>(some.size)
     try {
@@ -176,11 +179,11 @@ private fun Vault.beginSome(some: List<BackupFile>, parent: Opened, family: Bool
         val from = if (ws == this.workspaceId.lowercase()) null else api.allocateEpochs(ws, some.size)
         var failure: Exception? = null
         some.forEachIndexed { at, file ->
-            if (begun[at] == null) try { sealed[at] = sealPhoto(file, parent, from?.plus(at.toULong()) ?: Vault.OWN_DRIVE_EPOCH, family) } catch (_: SourceChanged) {
+            if (begun[at] == null) try { asking(); sealed[at] = sealPhoto(file, parent, from?.plus(at.toULong()) ?: Vault.OWN_DRIVE_EPOCH, family) } catch (_: SourceChanged) {
                 begun[at] = BackupBegun.Stopped(BackupStop.AGAIN)
             } catch (error: Exception) {
                 error.rethrowIfCancelled()
-                if (error is NotAuthenticated || error is SessionEnded) throw error
+                if (error is NotAuthenticated || error is SessionEnded || error is NotAgreed) throw error
                 failure = error
             }
         }
@@ -192,7 +195,7 @@ private fun Vault.beginSome(some: List<BackupFile>, parent: Opened, family: Bool
         while (asked.isNotEmpty()) {
             // Without an answer to the end, the server may hold room for them that nobody here knows of, until it expires there.
             val began = Reservations.now()
-            val answers = untilAnswered { api.beginUploads(ws, parent.id, digest, asked.map { sealed[it]!!.body }) }
+            val answers = untilAnswered { asking(); api.beginUploads(ws, parent.id, digest, asked.map { sealed[it]!!.body }) }
             tries++
             // The store failed for some. They go as they were sealed: under new ids the server might hold room for both.
             val again = asked.zip(answers).filter { (_, answer) -> tries < 3 && answer is UploadSaid.Refused && answer.code == "unavailable" }.map { it.first }
@@ -282,11 +285,11 @@ private fun Vault.sealFile(photo: WaitingPhoto, node: ScopedId, versionId: Strin
 }
 
 /*
- * Sends one's bytes, and has it on the phone's list of those to finish from then on (`keptBackups`). `before`: asked before each
- * part, and throws to stop (`backupHeld`: the phone may leave its Wi-Fi halfway). Whatever stops it, the upload is let go of; a
+ * Sends one's bytes, and has it on the phone's list of those to finish from then on (`keptBackups`). `before`: the word on it
+ * (`BackupRun.may`), as `sendParts` asks it, and throws to stop. Whatever stops it, the upload is let go of; a
  * photo that changed since it was begun as well (SourceChanged). `letGo`: how, for a caller that asks no more once nobody answers.
  */
-internal fun Vault.sendBackup(photo: BackupBegun.Ready, before: () -> Unit = {}, letGo: (BackupBegun.Ready) -> Unit = { dropBackup(it) }, progress: (Float) -> Unit = {}): BackupSent = try {
+internal fun Vault.sendBackup(photo: BackupBegun.Ready, before: () -> Unit, letGo: (BackupBegun.Ready) -> Unit = { dropBackup(it) }, progress: (Float) -> Unit = {}): BackupSent = try {
     val etags = sendParts(photo.file.plain, photo.fingerprint, photo.space, photo.upload, photo.layout, photo.content, photo.file.thumbnail, before, progress)
     val list = waitingPhotos()
     BackupSent(photo.upload.uploadId, photo.space, photo.folder, photo.copy, (0 until etags.length()).map { etags.getJSONObject(it).getString("etag") },
@@ -327,7 +330,7 @@ internal class UploadOver : Exception()
 /*
  * Sends what is still missing of a large video, a part at a time, straight from `plain`: none but the very bytes it was found to
  * have (SourceChanged for others, and nothing of them is sealed). Each part that is there is noted before the next, so whatever
- * stops it (`before`, asked before each, by its place) costs no more than one. The answer is the row as it waits to be finished.
+ * stops it (`before`, asked by its place as `sendParts` does) costs no more than one. The answer is the row as it waits to be finished.
  * `urls`: what the server gave as it was begun; asked for again, they give the upload more time.
  */
 internal fun Vault.sendLarge(row: BackupSent, plain: Plain, urls: MutableMap<Int, String>, before: (Int) -> Unit): BackupSent {
@@ -341,7 +344,9 @@ internal fun Vault.sendLarge(row: BackupSent, plain: Plain, urls: MutableMap<Int
         plain.open().use { reader ->
             for (index in row.etags.size until video.count().toInt()) {
                 before(index)
-                val sealed = video.part(index.toULong(), plain.chunk(reader, index * PART_BYTES, chunkLength(large.size.toULong(), index.toULong()).toInt())) ?: throw SourceChanged()
+                val piece = plain.chunk(reader, index * PART_BYTES, chunkLength(large.size.toULong(), index.toULong()).toInt())
+                before(index)
+                val sealed = video.part(index.toULong(), piece) ?: throw SourceChanged()
                 val etag = try { sendPart(row.uploadId, row.space, index + 1, sealed, urls) { before(index) } } catch (error: ApiError) {
                     throw if (error.status == 409 && error.code in listOf("expired", "conflict")) UploadOver() else error
                 } catch (error: NotFound) {

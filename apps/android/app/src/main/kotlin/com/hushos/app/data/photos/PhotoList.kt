@@ -246,35 +246,82 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
     fun older(place: PhotoTarget): Map<PhotoRef, Boolean> = mirror.photosRead { older(it, place) }
     /* Of these alone: a run asks for each few it takes up, of a list that may have 50,000. */
     fun older(place: PhotoTarget, some: Collection<PhotoRef>): Map<PhotoRef, Boolean> = mirror.photosRead { db ->
-        some.mapNotNull { photo -> db.rawQuery("SELECT off FROM photos_older WHERE $ONE", one(place, photo)).use { if (it.moveToFirst()) photo to it.flag("off") else null } }.toMap()
+        some.mapNotNull { photo -> older(db, place, photo)?.let { photo to it } }.toMap()
     }
+    private fun older(db: SQLiteDatabase, place: PhotoTarget, photo: PhotoRef): Boolean? = db.rawQuery("SELECT off FROM photos_older WHERE $ONE", one(place, photo)).use { if (it.moveToFirst()) it.flag("off") else null }
     private fun older(db: SQLiteDatabase, place: PhotoTarget) = db.rawQuery("SELECT * FROM photos_older WHERE space = ? AND folder = ?", arrayOf(place.space.lowercase(), place.folder.lowercase())).use { rows ->
         generateSequence { if (rows.moveToNext()) photo(rows) to rows.flag("off") else null }.toMap()
     }
+    /*
+     * The person is about to choose this place, and these are the photos it is about. That it may be the next is written with them,
+     * before the record is asked to take it: the server may, and the app end before it hears so. Then a later pass finds what it was
+     * about (`follows`). One that was to be the next before that never came to be.
+     */
     fun keepOlder(place: PhotoTarget, photos: Collection<PhotoRef>, off: Boolean) = mirror.photoRows { db ->
+        notNext(db, but = named(place))
+        say(db, NEXT, named(place))
         db.delete("photos_older", "space = ? AND folder = ?", arrayOf(place.space.lowercase(), place.folder.lowercase()))
-        for (one in photos) db.insertWithOnConflict("photos_older", null, ContentValues().apply {
+        for (one in photos) keepOlder(db, place, one, off)
+        say(db, olderAt(named(place)), "1")
+    }
+    private fun keepOlder(db: SQLiteDatabase, place: PhotoTarget, one: PhotoRef, off: Boolean) {
+        db.insertWithOnConflict("photos_older", null, ContentValues().apply {
             put("space", place.space.lowercase()); put("folder", place.folder.lowercase()); put("photo", one.id); put("role", one.role); put("off", off)
         }, SQLiteDatabase.CONFLICT_REPLACE)
-        say(db, olderAt(place), "1")
     }
     /*
-     * The place a pass goes to now. One nobody chose on this phone is the folder it went to before, which another device moved to
-     * another drive: what was said of the older photos there goes with it, or they would all go up.
+     * The place a pass goes to now, by the record it just read. One nobody chose on this phone is the folder it went to before,
+     * which another device moved to another drive: what was said of the older photos there goes with it, or they would all go up.
+     *
+     * `was`: what `goesTo` said before the record was read. False where it no longer is: a choice, or another pass, came between,
+     * and what was read may be older than that. Nothing is sent by it then; the record is read anew.
      */
-    fun follows(place: PhotoTarget) = mirror.photoRows { db ->
-        val now = "${place.space.lowercase()} ${place.folder.lowercase()}"
-        val last = said(db, "goes to")
-        if (last != null && last != now && said(db, olderAt(place)) == null) {
-            val (space, folder) = last.split(' ')
-            db.delete("photos_older", "space = ? AND folder = ?", arrayOf(place.space.lowercase(), place.folder.lowercase()))
-            db.update("photos_older", ContentValues().apply { put("space", place.space.lowercase()); put("folder", place.folder.lowercase()) }, "space = ? AND folder = ?", arrayOf(space, folder))
-            put(db, olderAt(PhotoTarget(space, folder, open = false)), null)
-            say(db, olderAt(place), "1")
+    fun follows(place: PhotoTarget, was: String?): Boolean = mirror.photoRows { db ->
+        val now = named(place)
+        val last = said(db, GOES_TO)
+        val next = said(db, NEXT)
+        if (last != was) return@photoRows false
+        // A choice that is on its way there stays what it was.
+        if (last == now) return@photoRows true
+        // Another device moved it. What was left out, or is still asked about, comes along, of a choice nobody heard the end of too.
+        if (next != now) {
+            // Chosen here once, it has answers of its own, and what they don't name may have had a yes: asked, and not left out.
+            val answered = said(db, olderAt(now)) != null
+            for (from in listOfNotNull(last, next)) {
+                for ((photo, off) in older(db, target(from))) {
+                    val before = older(db, place, photo)
+                    keepOlder(db, place, photo, before == true || off && (before != null || !answered))
+                }
+                forgetOlder(db, from)
+            }
+            say(db, olderAt(now), "1")
         }
-        if (last != now) say(db, "goes to", now)
+        put(db, NEXT, null)
+        say(db, GOES_TO, now)
+        true
     }
-    private fun olderAt(place: PhotoTarget) = "older ${place.space.lowercase()} ${place.folder.lowercase()}"
+    fun goesTo(): String? = mirror.photosRead { said(it, GOES_TO) }
+    /* The person's choice, once the record has it: from now on, and not from the first pass, for another device may move the folder before one can begin. */
+    fun chose(place: PhotoTarget) = mirror.photoRows { db ->
+        notNext(db, but = named(place))
+        put(db, NEXT, null)
+        say(db, GOES_TO, named(place))
+        put(db, OWES, null)
+    }
+    /* Backup is turned off: the record has to hear of it, and a choice that was never through is over with it. */
+    fun turnsOff() = mirror.photoRows { db ->
+        notNext(db, but = null)
+        put(db, NEXT, null)
+        say(db, OWES, "1")
+    }
+    private fun notNext(db: SQLiteDatabase, but: String?) { said(db, NEXT)?.takeIf { it != but && it != said(db, GOES_TO) }?.let { forgetOlder(db, it) } }
+    private fun forgetOlder(db: SQLiteDatabase, place: String) {
+        target(place).let { db.delete("photos_older", "space = ? AND folder = ?", arrayOf(it.space, it.folder)) }
+        put(db, olderAt(place), null)
+    }
+    private fun named(place: PhotoTarget) = "${place.space.lowercase()} ${place.folder.lowercase()}"
+    private fun target(named: String) = named.split(' ').let { (space, folder) -> PhotoTarget(space, folder, open = false) }
+    private fun olderAt(place: String) = "older $place"
     /* Whether the backup record may still name this phone though backup is off here. */
     fun owes(): Boolean = mirror.photosRead { said(it, OWES) } != null
     fun owes(record: Boolean) = mirror.photoRows { put(it, OWES, if (record) "1" else null) }
@@ -427,6 +474,9 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         /* Whether anything is on its way or still to be let go of, or the backup record has to hear that this phone is out. */
         fun anyWaiting(context: Context): Boolean = Mirror.shared(context).photosRead { db -> db.rawQuery("SELECT 1 FROM photos_waiting UNION ALL SELECT 1 FROM photos_state WHERE name = '$OWES' LIMIT 1", null).use { it.moveToFirst() } }
         private const val OWES = "owes the record"
+        /* The place the last pass went to, or the last choice; and the one the person chose, until the record is known to say so. */
+        private const val GOES_TO = "goes to"
+        private const val NEXT = "goes to next"
 
         /* The uploads of `waiting` that are still to be finished, whoever asks; throws where the phone can't say. */
         fun waitingUploads(context: Context): Set<String> = Mirror.shared(context).photosRead { db ->

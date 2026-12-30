@@ -85,6 +85,7 @@ _Written on both phones 2026-12-26 and still closed: nothing in the apps leads t
 - Who can open the folder is read again if it couldn't be read before Turn on. If it can't be read then either, backup stays off.
 - **The question about older photos** comes only where the account has backed up before, or when another folder is chosen. On the first phone of an account they simply go up.
 - "Only new ones" and Today are remembered as a list of the photos that were on the phone then, by their ids. If the phone loses the key of that list, it can't tell any more which those were, and they are treated as new.
+- **That list goes with the folder it was said for.** It is written with "this folder is next" before the server is asked, so it still holds where no answer came and the choice went through all the same. If another device moves the folder, the list goes along, also that of a choice nobody heard the end of. "Leave it out" then wins over "ask me", and Photos in Settings goes on saying how many older photos aren't in HushOS. A pass that read the record before the person chose reads it again, twice at most, and then leaves it to the next one.
 - A phone turned off without a connection takes itself out of the record as soon as it has one.
 
 > **Back up photos**
@@ -168,6 +169,8 @@ Each yes is written into the sealed `backup` record: the people, the links, and 
 - It also covers **the person's own older app**, which shares without saying that backup goes there. This is why the rule doesn't ask "was it somebody else?". It asks whether there was a yes. A share made in an up-to-date app has one, so normally it never asks. (If that app ends before it has noted the share, the phone asks once.) The phone needn't believe the server about who did it.
 - **A phone that has just met the record asks once,** whatever the record says: a new phone, one that signed in again, or one whose record was started again elsewhere. It can't tell yet whether the server showed it an old version, with a yes that was taken back since. It is one question for all its folders that others can open, and names everyone who can. Folders only the person can open go on at once.
 - "Erik" can be named for a share or a link in a family folder, since its maker signs a record. Otherwise the card names only who was added.
+- **People are named by their e-mail address,** a contact by the name the person keeps for them. A name somebody gave themselves isn't shown: it could be another's name or address, and this is where the person says yes to them.
+- **A press answers what was on the screen.** If the folder or who can open it has changed since it was drawn, nothing is saved: "Who can see this folder has just changed. Check it and try again."
 - Only that folder waits. Albums that go elsewhere go on. The phone shows a notification once.
 - **On a computer,** that phone's row under the cloud in Photos says "New photos are waiting". The browser needs no word from the phone: it reads the sealed record and compares it with who can open the folder now, and whether the folder is still there. It can't know about Wi-Fi, battery or a full phone, and says nothing of them.
 - Fewer people, another role, a new end date for a link or someone new in the family never asks.
@@ -357,7 +360,14 @@ Asking the person "do you use a Shared Library?" would rest other people's photo
 - **Once a month a large video is read again like every other photo of a picked folder,** also one that is partly there, whose first reading then no longer counts. They come after the photos, one at a time, only while the phone charges, and the reading goes on from the last one that was read to its end. The month begins before the first of them is sent, since a first round can take many runs.
 - **What doesn't go this way:** the two halves of a Live Photo, and on the iPhone a video Photos gives the app no file for. Each needs room for a copy.
 
-**Videos turned off** holds for what isn't encrypted yet, and a video of over 64 MB that is partly there is let go of. A smaller one that is already with the system still arrives: it was chosen as it was handed over, and taking it back would send it a second time once Videos is on again.
+**Every step of a photo is asked about right before it is taken:** before it is opened and before each piece of it is read, once it is read and before it is encrypted, before each part is sent, also where an address had to be waited for, and before it becomes a file, each time that is tried. The questions: does the session go on, is HushOS unlocked (App lock), was the folder chosen all the while, is Videos on for a video, and do the network and the battery allow it. Whoever takes the step asks, so none can be taken without. Making the file of what is already there sends no photo, so it doesn't ask about videos, the network or the battery.
+
+- **What is under way when the answer changes** is one request. On Android that is a part of 8 MB at most; on the iPhone, what the system already has (above).
+- **Turning backup off, and signing out, stop what goes on at once,** before the server has heard of it.
+- **On Android the small picture of a large video** is made by the system's own reader, which can't be stopped. It gets nothing more of the video once the answer is no, or once nobody waits for the picture.
+- **Counting what backup would take** asks the same about the session and App lock: it goes through every name, size and date.
+
+**Videos turned off** holds for what isn't encrypted yet, and a video of over 64 MB that isn't a file yet is let go of. A smaller one that is already with the system still arrives: it was chosen as it was handed over, and taking it back would send it a second time once Videos is on again.
 
 A new phone that already holds the old one's photos (Quick Start, iCloud) finds their fingerprints and sends only what is missing, into the folder the person's other phones use unless they pick another.
 

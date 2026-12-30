@@ -215,8 +215,8 @@ object BackupWords {
     private fun opener(one: BackupOpener, family: String) = when {
         one.who.startsWith("family:") -> "everyone in $family"
         one.who.startsWith("link:") -> "anyone with the link"
-        // Theirs to choose, and shown as every name is.
-        else -> one.name?.let(::shownName) ?: one.email?.let(::shownAddress) ?: SOMEBODY
+        // By the name the person keeps of them, and nobody else by one: as the web says it (`calledBy`).
+        else -> one.contact?.let(::shownName) ?: one.email?.let(::shownAddress) ?: SOMEBODY
     }
     private fun joined(all: List<String>) = if (all.size < 2) all.joinToString("") else all.dropLast(1).joinToString(", ") + " and " + all.last()
 

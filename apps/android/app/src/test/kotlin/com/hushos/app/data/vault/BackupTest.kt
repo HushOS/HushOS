@@ -333,6 +333,42 @@ class BackupTest {
         assertEquals(BackupDecision.Go(listOf(who)), decision())
     }
 
+    /*
+     * The tablet chose again, and this phone's own entry didn't get through as it put it back. Fails if it asks about the folder
+     * all the same, or if an answer to that takes the folder out: backup would be off, and nobody turned it off.
+     */
+    @Test
+    fun anAnswerNeverTakesTheFolderOut() {
+        chosen()
+        share(a, one)
+        val question = question()!!
+        elsewhere { listOf(BackupChange.DropDevice(phone), BackupChange.Device("Tablet", listOf(summer))) }
+        val routes = server.extraRoutes!!
+        // No answer, and another device that is first each time.
+        for ((status, code, thrown) in listOf(Triple(503, "down", com.hushos.app.data.drive.ApiError::class.java), Triple(409, "stale", BackupUntold::class.java))) {
+            server.extraRoutes = { method, path, query, body -> if (method == "PUT") status to JSONObject().put("code", code).put("message", "No.") else routes(method, path, query, body) }
+            assertThrows(thrown) { decision() }
+        }
+        server.extraRoutes = routes
+        assertEquals(BackupSaved.Saved, vault.backup.answer(question))
+        assertEquals(listOf(summer), vault.backup.lastPlaces())
+        assertEquals(BackupDecision.Go(listOf(who)), decision())
+        assertEquals(listOf(summer), reading().devices().first { it.id == phone }.to)
+    }
+
+    /*
+     * Who can open the folder is named before the yes. Fails if somebody goes by a name that they gave themselves, which may be
+     * another's address, or if the account's own contact isn't called what the person calls them.
+     */
+    @Test
+    fun onlyAContactGoesByAName() {
+        chosen()
+        share(a, one)
+        share(a, two, erik)
+        vault.updateSettings { it.pin(com.hushos.app.data.trust.ContactPin(maya, "maya@example.org", "Maya from work", "enc", "sig", "f", "2026-10-01T00:00:00Z", null, null)) }
+        assertEquals(listOf("Maya from work", null), question()!!.folders.single().who.sortedBy { it.who != who }.map { it.contact })
+    }
+
     /* The folder was moved on the web, which wrote `moved`. Fails if this phone puts the old one back, or goes on there. */
     @Test
     fun aMovedFolderIsFollowed() {

@@ -130,7 +130,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
     @Test func whatWasSentIsSaidByItsParts() async throws {
         let store = Store(), carrier = store.carrier()
         try store.seal("a", 9 ... 12, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(9 ... 12), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(9 ... 12), mobileData: false, for: "me", asking: {})
         try await until("sent") { await carrier.carried()?["a"] == .sent((9 ... 12).map { "etag \($0)" }) }
         #expect(store.parts == ["10", "11", "12", "9"])
         #expect(try FileManager.default.contentsOfDirectory(atPath: carrier.directory(for: "a").path).filter { $0.hasPrefix("part-") }.isEmpty)
@@ -147,7 +147,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), first = store.carrier()
         store.answers = { $0.lastPathComponent == "1" ? 200 : nil }
         try store.seal("a", 1 ... 3, first)
-        try await first.carry("a", in: "s", urls: store.urls(1 ... 3), mobileData: true, for: "me")
+        try await first.carry("a", in: "s", urls: store.urls(1 ... 3), mobileData: true, for: "me", asking: {})
         try await until("one there") { !FileManager.default.fileExists(atPath: first.directory(for: "a").appendingPathComponent("part-1").path) }
         store.answers = { _ in 200 }
         let next = store.carrier()
@@ -163,7 +163,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), first = store.carrier()
         store.answers = { _ in nil }
         try store.seal("a", 1 ... 2, first)
-        try await first.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
+        try await first.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me", asking: {})
         try await until("on their way") { store.requests.count == 2 }
         store.answers = { _ in 200 }
         let turn = try #require(await first.named().first?.split(separator: "|").dropFirst().first), wake = PhotoCarrier.Wake()
@@ -192,7 +192,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), first = store.carrier()
         store.answers = { _ in nil }
         try store.seal("a", 1 ... 1, first)
-        try await first.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await first.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
         try await until("on its way") { store.requests.count == 1 }
         store.answers = { _ in 200 }
         let turn = try #require(await first.named().first?.split(separator: "|").dropFirst().first)
@@ -212,13 +212,13 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), first = store.carrier()
         store.answers = { _ in nil }
         try store.seal("a", 1 ... 1, first)
-        try await first.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await first.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
         try await until("on its way") { store.requests.count == 1 }
         let next = store.carrier(quiet: 100)
         #expect(await next.carried() == ["a": .going])
         await next.forget("a")
         try store.seal("a", 2 ... 3, next)
-        try await next.carry("a", in: "s", urls: store.urls(2 ... 3), mobileData: false, for: "me")
+        try await next.carry("a", in: "s", urls: store.urls(2 ... 3), mobileData: false, for: "me", asking: {})
         try await until("the next") { store.parts == ["1", "2", "3"] }
     }
 
@@ -232,7 +232,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         store.answers = { _ in nil }
         for id in 1 ... 40 {
             try store.seal("n\(id)", 1 ... 1, first)
-            try await first.carry("n\(id)", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+            try await first.carry("n\(id)", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
         }
         try await until("on their way") { store.requests.count == 40 }
         let names = await first.named(), wake = PhotoCarrier.Wake(), through = Kept<Date?>(nil), until = Kept<Date?>(nil)
@@ -262,7 +262,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
             return Dictionary(uniqueKeysWithValues: parts.map { ($0, store.url($0, "new/")) })
         }
         try store.seal("a", 1 ... 2, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me", asking: {})
         try await until("refused") { store.requests.count == 2 }
         for _ in 1 ... 50 {
             clock.change { $0 += 1000 }
@@ -291,7 +291,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
             return answer == "fresh" ? Dictionary(uniqueKeysWithValues: parts.map { ($0, store.url($0, "new/")) }) : nil
         }
         try store.seal("a", 1 ... 40, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 40), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 40), mobileData: false, for: "me", asking: {})
         switch answer {
         case "fresh": try await until("sent") { if case .sent(let etags) = await carrier.carried()?["a"] { etags.count == 40 } else { false } }
         case "gone": try await until("lost") { await carrier.carried()?["a"] == .lost }
@@ -322,7 +322,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         store.answers = { _ in 403 }
         store.renews = { parts in Dictionary(uniqueKeysWithValues: parts.map { ($0, store.url($0)) }) }
         try store.seal("a", 1 ... 1, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
         try await until("lost") { await carrier.carried()?["a"] == .lost }
         #expect(store.requests.count <= QueuePause.limit + 1)
     }
@@ -335,7 +335,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), carrier = store.carrier()
         store.answers = { $0.lastPathComponent == "1" ? 200 : nil }
         try store.seal("a", 1 ... 2, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: true, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: true, for: "me", asking: {})
         try await until("on its way") { store.requests.count == 2 && !FileManager.default.fileExists(atPath: carrier.directory(for: "a").appendingPathComponent("part-1").path) }
         #expect(store.requests.allSatisfy { $0.allowsCellularAccess && $0.allowsExpensiveNetworkAccess && $0.allowsConstrainedNetworkAccess })
         await carrier.use(mobileData: false)
@@ -356,20 +356,20 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), carrier = store.carrier()
         store.answers = { _ in nil }
         for id in ["a", "b"] { try store.seal(id, 1 ... 1, carrier) }
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
         // Her session is no longer in use from the moment she signs out.
         store.who = nil
         await carrier.end()
         #expect(!store.left("a"))
         #expect(!store.left("b"), "sealed, and never given")
         try store.seal("b", 1 ... 1, carrier)
-        await #expect(throws: SessionOver.self) { try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me") }
+        await #expect(throws: SessionOver.self) { try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {}) }
         store.who = "her"
         // The app clears the queue once more as another account comes in, which is signed in by then.
         await carrier.end()
         try store.seal("b", 1 ... 1, carrier)
-        await #expect(throws: SessionOver.self) { try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "another") }
-        try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "her")
+        await #expect(throws: SessionOver.self) { try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "another", asking: {}) }
+        try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "her", asking: {})
         #expect(await carrier.carried() == ["b": .going])
 
         // Her sign-out came while the app wasn't running.
@@ -389,7 +389,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         store.answers = { _ in nil }
         store.renews = { _ in questions.change { $0 += 1 }; return nil }
         try store.seal("a", 1 ... 2, first)
-        try await first.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
+        try await first.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me", asking: {})
         try await until("on its way") { store.requests.count == 2 }
         store.who = nil
         // One is on its way for days without an end to hear of, and the other's is heard.
@@ -414,7 +414,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), carrier = store.carrier()
         store.answers = { _ in nil }
         try store.seal("a", 1 ... 2, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me", asking: {})
         try await until("on its way") { store.requests.count == 2 }
         carrier.forgetRows()
         try FileManager.default.removeItem(at: store.root)
@@ -428,7 +428,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), carrier = store.carrier()
         store.answers = { _ in nil }
         try store.seal("a", 1 ... 2, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me", asking: {})
         try await until("on its way") { store.requests.count == 2 }
         let first = try #require(await carrier.named().first { $0.hasSuffix("|1") })
         store.who = who
@@ -450,12 +450,12 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         store.answers = { $0.path.contains("old") ? 403 : 200 }
         store.renews = { _ in asked.change { $0 += 1 }; throw UploadOver() }
         try store.seal("a", 1 ... 1, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1, "old/"), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1, "old/"), mobileData: false, for: "me", asking: {})
         try await until("refused") { store.requests.count == 1 }
         try await Task.sleep(for: .milliseconds(100))
         await carrier.forget("a")
         try store.seal("a", 1 ... 1, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
         try await until("sent") { await carrier.carried()?["a"] == .sent(["etag 1"]) }
         store.slow = false
         try await until("answered") { asked.value == 1 }
@@ -468,13 +468,13 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), carrier = store.carrier()
         try store.seal("a", 1 ... 1, carrier)
         await carrier.use(mobileData: false)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me", asking: {})
         // Heard of, not only asked for: what is still on its way as the word changes goes again, and would be counted here.
         try await until("sent") { await carrier.carried()?["a"] == .sent(["etag 1"]) }
         #expect(!store.requests[0].allowsCellularAccess)
         await carrier.use(mobileData: true)
         try store.seal("b", 1 ... 1, carrier)
-        try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me")
+        try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me", asking: {})
         try await until("sent") { await carrier.carried()?["b"] == .sent(["etag 1"]) }
         #expect(store.requests.count == 2 && store.requests[1].allowsCellularAccess)
 
@@ -483,7 +483,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         await carrier.end()
         store.who = "her"
         try store.seal("c", 1 ... 1, carrier)
-        try await carrier.carry("c", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "her")
+        try await carrier.carry("c", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "her", asking: {})
         try await until("on its way") { store.requests.count == 3 }
         #expect(store.requests[2].allowsCellularAccess)
     }
@@ -493,7 +493,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), carrier = store.carrier()
         store.answers = { _ in nil }
         try store.seal("a", 1 ... 1, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me", asking: {})
         try await until("on its way") { store.requests.count == 1 }
         carrier.forgetRows()
         await carrier.use(mobileData: false)
@@ -515,7 +515,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try store.seal("a", 1 ... 10, carrier)
         // One look as they are taken, one before the first is given, one for each.
         store.moves = Store.Moves(after: looks)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 10), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 10), mobileData: false, for: "me", asking: {})
         try await until("stopped") { await carrier.named().isEmpty }
         #expect(store.requests.count <= looks - 2)
         store.moves = nil
@@ -527,7 +527,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), carrier = store.carrier()
         store.answers = { _ in nil }
         try store.seal("a", 1 ... 1, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
         try await until("on its way") { store.requests.count == 1 }
         store.moves = Store.Moves(after: looks)
         _ = await carrier.carried()
@@ -539,7 +539,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), carrier = store.carrier()
         store.answers = { _ in nil }
         try store.seal("a", 1 ... 1, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me", asking: {})
         try await until("on its way") { store.requests.count == 1 }
         carrier.forgetRows()
         let list = carrier.directory(for: "a").appendingPathComponent("carried.json").path
@@ -567,7 +567,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         store.answers = { _ in nil }
         if said { await carrier.use(mobileData: true) }
         try store.seal("a", 1 ... 1, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me", asking: {})
         try await until("on its way") { store.requests.count == 1 }
         let next = store.carrier()
         #expect(await next.carried() == ["a": .going])
@@ -581,7 +581,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
     @Test(arguments: [true, false]) func whatCantBeReadIsNotLost(its: Bool) async throws {
         let store = Store(), carrier = store.carrier()
         try store.seal("a", 1 ... 1, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
         try await until("sent") { await carrier.carried()?["a"] == .sent(["etag 1"]) }
         let path = its ? carrier.directory(for: "a").appendingPathComponent("carried.json").path : store.root.path
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
@@ -596,7 +596,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), carrier = store.carrier()
         store.answers = { _ in nil }
         try store.seal("a", 1 ... 1, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
         try await until("on its way") { store.requests.count == 1 }
         if readable {
             carrier.whileListed = { store.who = "her" }
@@ -626,7 +626,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
             return Dictionary(uniqueKeysWithValues: parts.prefix(2).map { ($0, store.url($0, "new/")) })
         }
         try store.seal("a", 1 ... 5, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 5, "old/"), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 5, "old/"), mobileData: false, for: "me", asking: {})
         if it == "all" {
             try await until("sent") { await carrier.carried()?["a"] == .sent((1 ... 5).map { "etag \($0)" }) }
             #expect(asked.value == [1, 3, 5])
@@ -649,7 +649,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), carrier = store.carrier()
         store.answers = { _ in nil }
         try store.seal("a", 1 ... 1, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me", asking: {})
         #expect(await carrier.named().isEmpty || store.stopped == 1)
         try await until("stopped") { await carrier.named().isEmpty }
         #expect(await carrier.carried() == ["a": .lost])
@@ -663,7 +663,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         store.renews = { parts in asked.change { $0.append(parts) }; return Dictionary(uniqueKeysWithValues: parts.map { ($0, store.url($0)) }) }
         for (n, id) in [(1, "a"), (2, "b"), (3, "c")] {
             try store.seal(id, n ... n, carrier)
-            try await carrier.carry(id, in: "s", urls: store.urls(n ... n, "old/"), mobileData: false, for: "me")
+            try await carrier.carry(id, in: "s", urls: store.urls(n ... n, "old/"), mobileData: false, for: "me", asking: {})
             try await until("refused") { store.requests.count == n }
             try await Task.sleep(for: .milliseconds(50))
         }
@@ -679,9 +679,9 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         store.answers = { $0.path.contains("old") ? 403 : nil }
         store.renews = { _ in store.who = nil; return nil }
         for id in ["a", "b"] { try store.seal(id, 1 ... 1, carrier) }
-        try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
         try await until("on its way") { store.requests.count == 1 }
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1, "old/"), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1, "old/"), mobileData: false, for: "me", asking: {})
         try await until("stopped") { store.stopped == 1 }
         #expect(await carrier.carried() == ["a": .going, "b": .going])
     }
@@ -696,10 +696,10 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         store.answers = { $0.path.contains("old") ? 403 : 200 }
         store.renews = { parts in Dictionary(uniqueKeysWithValues: parts.map { ($0, store.url($0)) }) }
         for id in ["a", "b"] { try store.seal(id, 1 ... 1, carrier) }
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1, "old/"), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1, "old/"), mobileData: false, for: "me", asking: {})
         try await until("refused") { store.requests.count == 1 }
         try await Task.sleep(for: .milliseconds(100))
-        try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
         try await until("b sent") { await carrier.carried() == ["a": .going, "b": .sent(["etag 1"])] }
         let said = Kept(0)
         wake.put { said.change { $0 += 1 } }
@@ -714,7 +714,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try store.seal("c", 1 ... 1, carrier)
         store.slow = true
         carrier.patience = 0.2
-        try await carrier.carry("c", in: "s", urls: store.urls(1 ... 1, "old/"), mobileData: false, for: "me")
+        try await carrier.carry("c", in: "s", urls: store.urls(1 ... 1, "old/"), mobileData: false, for: "me", asking: {})
         try await until("refused") { store.requests.count == 4 }
         try await Task.sleep(for: .milliseconds(100))
         wake.put { said.change { $0 += 1 } }
@@ -728,7 +728,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), carrier = store.carrier()
         try store.seal("a", 1 ... 1, carrier)
         store.answers = { _ in nil }
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
         try await until("on its way") { store.requests.count == 1 }
         carrier.store = { _, _ in throw CocoaError(.fileWriteOutOfSpace) }
         store.release()
@@ -746,7 +746,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         for n in 0 ..< 40 {
             let id = "\(n)"
             try store.seal(id, 1 ... 3, carrier)
-            try await carrier.carry(id, in: "s", urls: store.urls(1 ... 3), mobileData: false, for: "me")
+            try await carrier.carry(id, in: "s", urls: store.urls(1 ... 3), mobileData: false, for: "me", asking: {})
             async let asked = carrier.carried()
             async let gone: Void = carrier.forget(id)
             _ = await (asked, gone)
@@ -760,7 +760,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), carrier = store.carrier()
         store.answers = { _ in nil }
         try store.seal("a", 1 ... 2, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: true, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: true, for: "me", asking: {})
         try await until("on its way") { store.requests.count == 2 }
         carrier.store = { _, _ in throw CocoaError(.fileWriteOutOfSpace) }
         await carrier.use(mobileData: false)
@@ -775,12 +775,12 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), carrier = store.carrier()
         store.answers = { _ in nil }
         try store.seal("a", 1 ... 1, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
         try await until("on its way") { store.requests.count == 1 }
         let old = try #require(await carrier.named().first)
         await carrier.forget("a")
         try store.seal("a", 1 ... 1, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
         await carrier.finished(old, from: store.url(1), status: 200, etag: "old", error: nil)
         #expect(await carrier.carried()?["a"] == .going)
     }
@@ -855,7 +855,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
             return online.value ? store.urls(parts[0] ... parts[parts.count - 1], "new/") : nil
         }
         try store.seal("a", 1 ... 2, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me", asking: {})
         try await until("nobody answered") { asked.value == 1 }
         try await Task.sleep(for: .milliseconds(100))
         // Asked once more by a pass that wants to know what became of them.
@@ -875,11 +875,11 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         store.answers = { _ in nil }
         carrier.whenHeard = { _ in heard.change { $0 += 1 } }
         try store.seal("a", 1 ... 2, carrier)
-        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me", asking: {})
         try await until("on their way") { store.requests.count == 2 }
         store.answers = { _ in 200 }
         try store.seal("b", 3 ... 3, carrier)
-        try await carrier.carry("b", in: "s", urls: store.urls(3 ... 3), mobileData: false, for: "me")
+        try await carrier.carry("b", in: "s", urls: store.urls(3 ... 3), mobileData: false, for: "me", asking: {})
         try await until("one through") { await carrier.carried()?["b"] == .sent(["etag 3"]) }
         try await Task.sleep(for: .milliseconds(100))
         #expect(heard.value == 0)
@@ -895,7 +895,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         store.answers = { _ in nil }
         for id in 1 ... 40 {
             try store.seal("n\(id)", 1 ... 1, carrier)
-            try await carrier.carry("n\(id)", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+            try await carrier.carry("n\(id)", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me", asking: {})
         }
         try await until("on their way") { store.requests.count == 40 }
         var before = carrier.asked.withLock { $0 }

@@ -28,8 +28,11 @@ public struct BackupOpener: Hashable, Sendable {
     public var shares: [String] = []
     /* A person's address, by the server's word; nil for somebody only this phone's list has. */
     public var email: String?
-    /* The same of their name. */
-    public var name: String?
+    /*
+     * The name this account keeps of them, where they are its contact. What somebody calls themselves is never said: it would
+     * read like a contact's, and it may be another's address.
+     */
+    public var contact: String?
     /* The server lets them in as well, so an upload has to name them. */
     public var served = false
     /* One of this account's devices let them in: its own sealed list has them. */
@@ -116,6 +119,8 @@ struct FolderSharing: Sendable {
     let noted: [Noted]
     /* The family whose folder it is. */
     let family: String?
+    /* The account's contacts, each by the name it keeps of them. */
+    var contacts: [String: String] = [:]
 
     /*
      * The folders from `folder` up, by the server's answer. Thrown where that is of another folder, or doesn't lead to the
@@ -151,7 +156,6 @@ struct FolderSharing: Sendable {
                 add("person:\(share.grantee.id.lowercased())") {
                     $0.shares.append(share.id.lowercased())
                     $0.email = share.grantee.email
-                    $0.name = share.grantee.name
                     $0.served = true
                 }
             }
@@ -166,6 +170,7 @@ struct FolderSharing: Sendable {
             let grantee = entry.grantee.lowercased()
             add(grantee.hasPrefix("link:") ? grantee : "person:\(grantee)") { $0.noted = true }
         }
+        for (id, name) in contacts { found["person:\(id)"]?.contact = name }
         return order.compactMap { found[$0] }
     }
 }

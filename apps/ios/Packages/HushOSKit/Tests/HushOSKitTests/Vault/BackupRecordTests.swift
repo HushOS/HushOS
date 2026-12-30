@@ -412,6 +412,42 @@ extension OnFakeDrive {
     }
 
     /*
+     * The tablet chose again, and this phone's own entry didn't get through as it put it back. Fails if it asks about the folder
+     * all the same, or if an answer to that takes the folder out: backup would be off, and nobody turned it off.
+     */
+    @Test func anAnswerNeverTakesTheFolderOut() async throws {
+        defer { done() }
+        let phone = try await phone()
+        let put = phone.drive.intercept
+        phone.served.share(phone.drive.a, with: phone.account.maya, id: "33333333-0000-4000-8000-000000000001")
+        let question = try #require(try await phone.question())
+        try phone.served.elsewhere { _ in [.dropDevice(id: Self.phone), .device(name: "Tablet", to: [phone.summer])] }
+        // No answer, and another device that is first each time.
+        phone.drive.intercept = { method, path, body in method == "PUT" ? (503, ["message": "Down."]) : try put?(method, path, body) }
+        await #expect(throws: DriveAPIError.self) { try await phone.decision() }
+        phone.drive.intercept = { method, path, body in method == "PUT" ? (409, ["code": "stale", "message": "Changed.", "data": ["document": NSNull()]]) : try put?(method, path, body) }
+        await #expect(throws: BackupUntold.self) { try await phone.decision() }
+        phone.drive.intercept = put
+        #expect(try await phone.vault.answerBackup(question) == .saved)
+        #expect(try await phone.vault.lastBackupPlaces() == [phone.summer])
+        #expect(try await phone.decision() == .go(audience: [phone.maya]))
+        #expect(try phone.served.reading().devices().first { $0.id == Self.phone }?.to == [phone.summer])
+    }
+
+    /*
+     * Who can open the folder is named before the yes. Fails if somebody goes by a name that they gave themselves, which may be
+     * another's address, or if the account's own contact isn't called what the person calls them.
+     */
+    @Test(arguments: [true, false]) func onlyAContactGoesByAName(contact: Bool) async throws {
+        defer { done() }
+        let phone = try await phone()
+        let who = contact ? phone.account.maya : Self.erik
+        phone.served.share(phone.drive.a, with: who, id: "33333333-0000-4000-8000-000000000001", email: "theirs@example.com")
+        let one = try #require(try await phone.question()?.folders.first?.who.first)
+        #expect(one.contact == (contact ? "Maya Lind" : nil) && one.email == "theirs@example.com")
+    }
+
+    /*
      * Another device took this phone's entry out, and then the person turned backup off here: there is nothing to write any more.
      * Fails if the phone doesn't remember, for at its next look it would put itself back.
      */
