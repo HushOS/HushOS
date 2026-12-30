@@ -1140,20 +1140,20 @@ object Auth {
      */
     private fun <T> onTheWay(ask: () -> T): T = try {
         ask()
-    } catch (_: AuthUnreachable) {
-        throw Unreachable()
+    } catch (error: AuthUnreachable) {
+        throw Unreachable(error.page)
     } catch (error: AuthFailure) {
         throw if (error.status == 408 || error.status == 429 || error.status >= 500) ApiError(error.status, error.message.orEmpty()).also { it.silent = busy(error.status) } else error
     }
 
     /* The identity envelope the server keeps for this account. A 200 without it (a Wi-Fi sign-in page's) isn't the server's answer. */
     fun identity(context: Context, `as`: Shared.Session? = null): com.hushos.core.IdentityEnvelope = onTheWay {
-        identityEnvelope(call(context, "/api/auth/identity", `as` = `as`).optJSONObject("identity") ?: throw AuthUnreachable())
+        identityEnvelope(call(context, "/api/auth/identity", `as` = `as`).optJSONObject("identity") ?: throw AuthUnreachable(page = true))
     }
 
     /* The account's earlier identities, oldest first, still sealed under the root: shares sealed to earlier keys open only with them. */
     fun identityHistory(context: Context, `as`: Shared.Session? = null): List<com.hushos.core.IdentityEnvelope> = onTheWay {
-        val list = call(context, "/api/auth/identity/history", `as` = `as`).optJSONArray("identities") ?: throw AuthUnreachable()
+        val list = call(context, "/api/auth/identity/history", `as` = `as`).optJSONArray("identities") ?: throw AuthUnreachable(page = true)
         (0 until list.length()).map { identityEnvelope(list.getJSONObject(it)) }
     }
 
@@ -1177,7 +1177,7 @@ object Auth {
      * sign-in page's) isn't the server's answer, and never means there are none.
      */
     fun succession(context: Context, userId: String, `as`: Shared.Session? = null): List<com.hushos.core.IdentityLink> = onTheWay {
-        val links = call(context, "/api/auth/contacts/${java.net.URLEncoder.encode(userId, "UTF-8")}/succession?from=$CHAIN_FROM", `as` = `as`).optJSONArray("links") ?: throw AuthUnreachable()
+        val links = call(context, "/api/auth/contacts/${java.net.URLEncoder.encode(userId, "UTF-8")}/succession?from=$CHAIN_FROM", `as` = `as`).optJSONArray("links") ?: throw AuthUnreachable(page = true)
         com.hushos.core.identityLinksRead(links.toString())
     }
 

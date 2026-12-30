@@ -345,22 +345,28 @@ class FamilySyncTest {
 
     /*
      * The account's settings, which a check reads the family's mark from, get no answer: that says as little as a member list that
-     * didn't come. Fails if a busy server there, or a page in its place, closes a family, or if a refusal there leaves it open.
+     * didn't come. The same of this account's keys, which open the folder. Fails if a busy server there, or a page in its place,
+     * closes a family or its folder, if an editor saves on after either, or if a refusal of the settings leaves it open.
      */
     @Test
-    fun settingsWithoutAnAnswerDecideNothing() {
+    fun settingsAndKeysWithoutAnAnswerDecideNothing() {
         family.storePin(family.pin(listOf(family.r1, family.r2)))
         val phone = family.phone()
-        for ((answer, quiet) in listOf("503" to true, "429" to true, "page 200" to true, "page 403" to true, "403" to false)) {
+        for (route in listOf("auth/settings", "auth/identity")) for ((answer, quiet) in listOf("503" to true, "429" to true, "page 200" to true, "page 403" to true, "none" to true, "403" to false)) {
+            // Refused the served keys, the folder opens by the grant this phone made itself.
+            if (route == "auth/identity" && !quiet) continue
             accepted(phone)
             // Read afresh, not from the copy one read serves for a while (Vault.settingsToLook).
             phone.vault.memory.generation.incrementAndGet()
-            val status = answer.takeLast(3).toInt()
-            if (answer.startsWith("page")) server.pageReply = { method, path -> if (method == "GET" && path == "auth/settings") status else null }
-            else server.falseReply = { method, path -> if (method == "GET" && path == "auth/settings") status to org.json.JSONObject().put("message", "Not now.") else null }
+            val status = answer.takeLast(3).toIntOrNull() ?: 0
+            if (answer == "none") server.dropReply = { method, path -> method == "GET" && path == route }
+            else if (answer.startsWith("page")) server.pageReply = { method, path -> if (method == "GET" && path == route) status else null }
+            else server.falseReply = { method, path -> if (method == "GET" && path == route) status to org.json.JSONObject().put("message", "Not now.") else null }
             val state = phone.sync.sync(family.summary)
-            assertTrue("$answer: $state", state is FamilyState.Failed && state.transient == quiet)
-            assertEquals(answer, quiet, phone.sync.stands(family.groupId))
+            assertTrue("$route $answer: $state", state is FamilyState.Failed && state.transient == quiet)
+            assertEquals("$route $answer", quiet, phone.sync.stands(family.groupId))
+            assertEquals("$route $answer", answer == "none", phone.sync.saves(family.groupId))
+            server.dropReply = null
             server.falseReply = null
             server.pageReply = null
             phone.vault.memory.generation.incrementAndGet()

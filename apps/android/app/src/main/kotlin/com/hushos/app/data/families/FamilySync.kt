@@ -969,7 +969,7 @@ class FamilySync(
                 val envelope = row?.let { runCatching { base64urlDecode(it.envelope) }.getOrNull() }
                 val grant = if (row != null && envelope != null) {
                     // Without this account's identity at the grant's key version it cannot open; the self-grant still may.
-                    val holder = try { vault.identityEnvelope(row.granteeKeyVersion) } catch (error: Exception) { if (unanswered(error) || error is NotAuthenticated) throw error; null }
+                    val holder = try { vault.identityEnvelope(row.granteeKeyVersion) } catch (error: Exception) { if (transient(error) || error is NotAuthenticated) throw error; null }
                     holder?.let {
                         // The granter's keys only when route 6 serves their identity: an account gone serves none.
                         val granter = served[row.granterUserId.lowercase()]?.takeIf { m -> m.identity != null }
@@ -1000,7 +1000,7 @@ class FamilySync(
                 }
                 folder = folder.copy(write = write(opened.opened.reason, folder.rootListed, folder.root != null))
             } catch (error: Exception) {
-                if ((error as? GroupsApiError)?.isNotMember == true || unanswered(error) || error is NotAuthenticated) throw error
+                if ((error as? GroupsApiError)?.isNotMember == true || transient(error) || error is NotAuthenticated) throw error
                 folder = folder.copy(root = null, name = null, write = AreaWrite.READ_ONLY)
             }
             folder to pinArea
@@ -1318,7 +1318,9 @@ class FamilySync(
             else -> false
         }
 
-        private fun isPage(error: Throwable): Boolean = (error as? GroupsApiError)?.page == true || (error as? AuthUnreachable)?.page == true
+        /* No answer, but something came in its place, from whichever route the check asked. */
+        private fun isPage(error: Throwable): Boolean =
+            (error as? GroupsApiError)?.page == true || (error as? AuthUnreachable)?.page == true || (error as? Unreachable)?.page == true
 
         /* A family area's top folder: a folder of that very workspace, at its top (no parent, or the workspace itself). */
         fun isAreaRoot(root: NodeView, workspaceId: String): Boolean =

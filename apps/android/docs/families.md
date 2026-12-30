@@ -7,7 +7,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 ## Group routes
 
 - `data/families/GroupsApi.kt` reads routes 2, 3, 5, 6, 14, 15, 23 and 25, and sends the managing routes (see [Managing members](#managing-members-invite-and-let-them-in)).
-- No answer is `FamilySync.transient`, by [the shared list](../../../docs/families-clients.md#answers-from-the-server); `noAnswer` and `busy` (`Answers.kt`) have its statuses, and `ApiError.silent`, `NotFound.silent` and `AuthFailure.silent` say that a refusal wasn't HushOS's own.
+- No answer is `FamilySync.transient`, by [the shared list](../../../docs/families-clients.md#answers-from-the-server); `noAnswer` and `busy` (`Answers.kt`) have its statuses, and `ApiError.silent`, `NotFound.silent` and `AuthFailure.silent` say that a refusal wasn't HushOS's own (`ownRefusal`). `isJson` tells an answer that doesn't read from a page in its place. A page keeps its mark (`page` on `GroupsApiError`, `AuthUnreachable` and `Unreachable`) from whichever route the check asked, so that `FamilySync.saves` waits after it.
     - `FamilyState.Failed.of` sets `transient` and `outdated` where the error arose; `FamilyState.letsGo` reads them. Nothing compares the words.
     - A state that let go stays through a later look without an answer (`FamilyState.staysClosed`).
     - A families' list that didn't come is judged by `FamilyListFailure`, and `FamiliesModel.listFailed` closes what it says. `listRefused` stays until a list comes: `refreshFamily` then asks for the list instead, and `show` drops what a check that was out found. Tests: `aRefusedListClosesWhatIsShownAndAGoodOneOpensIt`, `onlyAListThatComesOpensAFamilyAfterARefusedOne`.

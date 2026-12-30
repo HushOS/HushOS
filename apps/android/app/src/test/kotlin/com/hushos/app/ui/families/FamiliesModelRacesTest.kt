@@ -316,7 +316,13 @@ class FamiliesModelRacesTest {
             assertTrue("a page with $status emptied the folder", shown() && model.problems[family.rootId] == null)
         }
         server.pageReply = null
-        for ((status, code) in listOf(403 to "forbidden", 404 to "not-found", 501 to "unsupported")) {
+        // A code or words alone are somebody else's.
+        for ((status, body) in listOf(403 to org.json.JSONObject().put("message", "Access denied"), 404 to org.json.JSONObject().put("code", "blocked"))) {
+            server.falseReply = { _, path -> if (listing(path)) status to body else null }
+            runBlocking { model.refreshFolder(family.rootId) }
+            assertTrue("$body emptied the folder", shown() && model.problems[family.rootId] == null)
+        }
+        for ((status, code) in listOf(403 to "forbidden", 403 to "not-today", 404 to "not-found", 501 to "unsupported")) {
             coded(status, code)
             runBlocking { model.refreshFolder(family.rootId) }
             assertTrue("$status left the folder open", !shown() && model.problems[family.rootId] != null)
