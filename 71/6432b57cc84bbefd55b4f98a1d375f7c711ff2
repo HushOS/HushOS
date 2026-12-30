@@ -1,0 +1,51 @@
+apps/web/src/lib/api/billing-responses.server.ts
+  s_4677cab5ae2f49::t_42760631711ab4 244,247
+apps/web/src/lib/api/billing-responses.test.ts
+  s_4677cab5ae2f49::t_2113760e7dbc69 279,282,310,312
+apps/web/src/lib/api/billing.server.ts
+  s_4677cab5ae2f49::t_bbe43524d44519 35-37,353,369,383
+apps/web/src/routes/_authenticated/app/_drive/admin.affiliates.tsx
+  s_4677cab5ae2f49::t_b8fbec491c2d26 1,128,177-178,181-182,212,221,223,231-233,332-335,377-382,395-460
+apps/web/src/test/affiliate-paid-question.test.tsx
+  s_4677cab5ae2f49::t_6bba23b1bde82b 1-5,8-10,12-26,28-64,66-75,77-94
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_7a6c40e5341a1e 840,854,856,860,2310,3146,3148-3149
+packages/billing/src/api.ts
+  s_4677cab5ae2f49::t_fe7b07941e71f1 274-275,279,320-322,335
+packages/billing/src/growth.ts
+  s_4677cab5ae2f49::t_9e0eacea0aaa56 30,117,121,154-155,454-455,495-496,500-521,768-771,778-781,800
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_8a05d8c536ea01 5,811-817,3497-3498,3887-3900,4092-4158
+packages/billing/src/server.ts
+  s_4677cab5ae2f49::t_57cd8ecc1141b6 652-655,664-676
+packages/db/drizzle/20261230032939_affiliate_payouts/migration.sql
+  s_4677cab5ae2f49::t_630c8705fad0a4 2,5,14,25
+packages/db/drizzle/20261230032939_affiliate_payouts/snapshot.json
+  s_4677cab5ae2f49::t_9dad91b4699a34 5,18-27,129-144
+packages/db/src/affiliate-payouts.test.ts
+  s_4677cab5ae2f49::t_52e4a7b3199318 10-11,54-59,87,89,107,134,138-142,150,152,159,167,188,197-208,217-218,242,254-261,263-265
+packages/db/src/growth.test.ts
+  s_4677cab5ae2f49::t_0995abb85f7dae 483,486-490
+packages/db/src/growth.ts
+  s_4677cab5ae2f49::t_ccfa145bacd021 1,684-685,1017-1021,1027-1028,1390-1418,1421-1422,1425-1453,1455-1457,1748-1752,1761-1765,1821-1826,1861-1864,1868,1901
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_9fcbc717745bb1 14
+packages/db/src/schema/growth.ts
+  s_4677cab5ae2f49::t_b534787b04e2be 320-327
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "716432b57cc84bbefd55b4f98a1d375f7c711ff2",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
