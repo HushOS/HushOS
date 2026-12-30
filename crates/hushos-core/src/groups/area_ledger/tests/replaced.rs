@@ -291,6 +291,19 @@ fn renamed(f: &Family, name: &str, by: Option<usize>) -> RotatingNode {
     }
 }
 
+/* As the web answers, which doesn't read suite 4 yet: two devices never judge one key change differently. */
+#[test]
+fn an_item_with_a_file_in_suite_4_waits_until_every_client_reads_it() {
+    let f = family();
+    let ledger = f.ledger(1);
+    let (mut before, mut now) = lost(&f);
+    assert_eq!(by_2(&f, look(&now, &before).answer(&f, &ledger)), put_back(true, Some(1), &[1]));
+    before.versions = vec![version_by_v4(&f, 1, &HAD, 2, None)];
+    now.versions = vec![RotatingVersion { envelope: vec![7; 120], ..before.versions[0].clone() }];
+    let format = ReplacedAnswer::Wait { reason: ReplacedWait::Format };
+    assert_eq!(look(&now, &before).answer(&f, &ledger), format);
+}
+
 #[test]
 fn a_name_stays_only_while_its_writer_signed_it() {
     let f = family();

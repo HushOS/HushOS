@@ -50,8 +50,8 @@
 use crate::account::identity::IdentityKeys;
 use crate::drive::add_links_document::ADD_LINKS_DOCUMENT;
 use crate::drive::drive::{
-    document_open, document_plaintext, document_seal, node_open_checked, node_wrap_checked, DocumentContext,
-    NodeKeyContext,
+    document_open, document_plaintext, document_seal, node_open_checked, node_wrap_checked,
+    version_envelope_len, DocumentContext, NodeKeyContext,
 };
 use crate::drive::kept::{judge_kept_in, KeptFamily, KeptKeys, KeptWorkspaceKey};
 use crate::drive::look::{judge_look_in, KeptLook, LookPaths};
@@ -2782,6 +2782,10 @@ impl AreaLedger {
         if granter.is_none() && node.has_grants() {
             return Err(refused(SHARED_IN_FAMILY));
         }
+        // Before any key is judged by what it opens: of these it couldn't be told.
+        for version in &node.versions {
+            version_envelope_len(version.content_suite)?;
+        }
         let key = RotatingNodeKey {
             node_id: node.node_id.clone(),
             parent_id: node.parent_id.clone(),
@@ -4724,6 +4728,23 @@ pub(crate) mod tests {
             signature: by.map(|who| version_sign(f.seed(who), version_statement(n), envelope).unwrap()),
             rekey: None,
             unopened: false,
+        }
+    }
+    /* The same in content suite 4, its thumbnail's hash given or none. */
+    fn version_by_v4(f: &Family, n: u32, under: &[u8], by: usize, hash: Option<Vec<u8>>) -> RotatingVersion {
+        let content = crate::ContentKey {
+            key: vec![n as u8; 32].into(),
+            plaintext_size: 100 * n as u64,
+            thumbnail_bytes: if hash.is_some() { 300 } else { 0 },
+            thumbnail_hash: hash,
+        };
+        let envelope = crate::version_reseal(version_ctx(n), 4, under.to_vec(), content).unwrap();
+        RotatingVersion {
+            content_suite: 4,
+            envelope,
+            // Whatever it says: a version 1 signature doesn't cover it.
+            signature: Some(vec![7; 64]),
+            ..version_by(f, n, under, Some(by))
         }
     }
     /*
