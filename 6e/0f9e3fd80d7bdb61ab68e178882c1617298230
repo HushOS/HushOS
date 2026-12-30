@@ -1,0 +1,95 @@
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_c49fa821b11b59 86,143-145,153-154,474,476,479-480
+crates/hushos-core/fixtures/version-two-cases.json
+  s_4677cab5ae2f49::t_162931fa4b6fe1 1-1483
+crates/hushos-core/src/drive.rs
+  s_4677cab5ae2f49::t_d63d6040bcf742 38,43,48
+crates/hushos-core/src/drive/past.rs
+  s_ad4f5a0b1d6242::t_7d51cb633577ed 703-704
+crates/hushos-core/src/drive/record_verdicts.rs
+  s_4677cab5ae2f49::t_630def746b7ff2 1-133
+crates/hushos-core/src/drive/ring.rs
+  s_4677cab5ae2f49::t_f44b450f40fd7e 673,792
+crates/hushos-core/src/drive/row_verdict.rs
+  s_4677cab5ae2f49::t_d685bc4c37d612 1-109
+crates/hushos-core/src/drive/signature_halves.rs
+  s_4677cab5ae2f49::t_b26c07651c7082 1-209
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_6b7570d97372e3 2246,2391,4622,5163
+crates/hushos-core/src/groups/device_people.rs
+  s_4677cab5ae2f49::t_59352b1187b553 121
+crates/hushos-core/src/groups/group_trust.rs
+  s_4677cab5ae2f49::t_9bdff90225d7a1 23,3176-3187
+crates/hushos-core/src/groups/group_verdicts.rs
+  s_4677cab5ae2f49::t_c1afa0d0833b19 32,58-60,66-68,417
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_2a4f95fa5a60ef 70,78,177
+crates/hushos-core/src/primitives/signature_batch.rs
+  s_4677cab5ae2f49::t_bc2fc5ab22a900 128-134
+crates/hushos-core/src/trust.rs
+  s_4677cab5ae2f49::t_872b243c1b36b1 9
+crates/hushos-core/src/trust/contact_follow.rs
+  s_4677cab5ae2f49::t_53de6530937326 25
+crates/hushos-core/src/trust/contacts.rs
+  s_4677cab5ae2f49::t_db1e55efd3180e 178,188
+crates/hushos-core/src/trust/only_version2.rs
+  s_4677cab5ae2f49::t_dc1ec3d9607bc7 20-23,132,134
+crates/hushos-core/src/trust/writer_keys.rs
+  s_4677cab5ae2f49::t_b173f821d14d5c 1-227
+crates/hushos-core/tests/common/groups.rs
+  s_01f69efdba56ca::t_19ce71a8b70d6f 569
+crates/hushos-core/tests/common/rekeyed.rs
+  s_01f69efdba56ca::t_fe754b2d6309bb 204
+crates/hushos-core/tests/common/rotations.rs
+  s_4677cab5ae2f49::t_07097ffa94c359 1123-1127
+crates/hushos-core/tests/version_two_cases.rs
+  s_009e752116dd92::t_5074149a63289a 1-240
+package.json
+  s_4677cab5ae2f49::t_3aec3cf83b09ab 33
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_d71e6b6f3d710f 89
+packages/crypto/scripts/version-two-cases.ts
+  s_4677cab5ae2f49::t_c4eb5ea2b4d6ab 1-620
+packages/crypto/src/drive/version-two-cases.test.ts
+  s_4677cab5ae2f49::t_5fc9a995b149d1 1-81
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6e0f9e3fd80d7bdb61ab68e178882c1617298230",
+  "prompts": {},
+  "sessions": {
+    "s_009e752116dd92": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c540-e13b-7d32-aece-64e059173174",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_ad4f5a0b1d6242": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c536-53f6-7880-af4b-4d51840ae661",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
