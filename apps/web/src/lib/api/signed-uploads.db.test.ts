@@ -1,0 +1,253 @@
+import { randomBytes } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import type * as dbHelpers from '../../../../../packages/db/test/helpers';
+import type * as uploadsV4 from '../../../../../packages/db/test/uploads-v4';
+import type * as writingV2 from '../../../../../packages/db/test/writing';
+import type * as driveFixtures from '../../../../../packages/drive/test/fixtures';
+import { loadEdge, type Edge } from '@/test/auth-edge.server';
+import { signedIn } from '@/test/drive-edge.server';
+
+/*
+ * Uploads in content suite 4 over HTTP, as the apps will send them for years: the fields, the codes and what is beside
+ * them. What is taken and refused is decided in packages/db (upload-parts.test.ts).
+ */
+const open = vi.hoisted(() => ({ identity: false, files: true }));
+vi.mock('@hushos/env/identity-v3', () => ({ identityV3: open }));
+/* The parts at the store, each with its size; null once they are one object. */
+const store = vi.hoisted(() => ({
+    parts: new Map<number, number>() as Map<number, number> | null,
+}));
+vi.mock('../../../../../packages/drive/src/storage', async (original) => ({
+    ...(await original<object>()),
+    primaryStore: () => ({
+        createMultipart: async () => 'mp',
+        abortMultipart: async () => {},
+        presignPart: async (_key: string, _id: string, part: number, length: number) =>
+            `https://store.test/part/${part}?length=${length}`,
+        listParts: async () =>
+            store.parts &&
+            [...store.parts].map(([partNumber, size]) => ({
+                partNumber,
+                size,
+                etag: `"${partNumber}"`,
+            })),
+        completeMultipart: async (_key: string, _id: string, parts: { partNumber: number }[]) => {
+            const sizes = store.parts!;
+            store.parts = null;
+            return { size: parts.reduce((sum, { partNumber }) => sum + sizes.get(partNumber)!, 0) };
+        },
+    }),
+}));
+
+let edge: Edge;
+let helpers: typeof dbHelpers;
+let fixtures: typeof driveFixtures;
+let uploads: typeof uploadsV4;
+let writing: typeof writingV2;
+beforeAll(async () => {
+    edge = await loadEdge();
+    helpers = await import('../../../../../packages/db/test/helpers');
+    fixtures = await import('../../../../../packages/drive/test/fixtures');
+    uploads = await import('../../../../../packages/db/test/uploads-v4');
+    writing = await import('../../../../../packages/db/test/writing');
+});
+type Who = Awaited<ReturnType<typeof signedIn>>;
+let owner: Who;
+let top: { id: string; keyEpoch: number };
+beforeEach(async () => {
+    open.files = true;
+    store.parts = new Map();
+    await edge.resetDatabase();
+    owner = await signedIn(edge);
+    await helpers.holdOwnWorkspace(owner);
+    top = await fixtures.root({ ...owner, email: '' });
+    await writing.onSigningVersion3(owner.userId);
+});
+afterAll(() => edge.closeDatabase());
+
+const send = (chunks: number) =>
+    uploads.sending(
+        owner.workspaceId,
+        owner.userId,
+        { into: { id: top.id, key: randomBytes(32), epoch: top.keyEpoch } },
+        { chunks },
+    );
+const post = (path: string, body: object) =>
+    edge.call(
+        'POST',
+        path,
+        { workspaceId: owner.workspaceId, ...body },
+        { cookie: owner.cookie, api: '/api/drive' },
+    );
+const PART = 8 * 1024 * 1024 + 16;
+const addressOf = (partNumber: number, length = PART) => ({
+    partNumber,
+    length,
+    url: `https://store.test/part/${partNumber}?length=${length}`,
+    headers: [],
+});
+
+test('from begin to the file: addresses for hashes, the signature with the last, and no parts at the end', async () => {
+    const file = await send(3);
+    const begun = await post('/uploads', await file.body([1]));
+    expect(begun.status).toBe(200);
+    expect(begun.body).toEqual({
+        upload: expect.objectContaining({ objectId: file.objectId, status: 'open', chunkCount: 3 }),
+        parts: [addressOf(1)],
+        urlExpiresAt: expect.any(String),
+    });
+    const at = `/uploads/${begun.body.upload.id}`;
+    expect(
+        (await post(`${at}/parts`, uploads.asBody({ parts: file.parts([2]), signature: null })))
+            .body,
+    ).toEqual({
+        parts: [addressOf(2)],
+        urlExpiresAt: expect.any(String),
+        uploadExpiresAt: expect.any(String),
+        signed: false,
+    });
+    const last = await post(`${at}/parts`, uploads.asBody(await file.signed([3, 1])));
+    expect(last.body).toMatchObject({ parts: [addressOf(3, 4096), addressOf(1)], signed: true });
+    store.parts = new Map([
+        [1, PART],
+        [2, PART],
+        [3, 4096],
+    ]);
+    const done = await post(`${at}/complete`, {});
+    expect(done.status).toBe(200);
+    expect(done.body).toMatchObject({
+        status: 'completed',
+        published: true,
+        node: { currentVersion: { contentSuite: 4, contentRoot: file.root.toString('base64url') } },
+    });
+});
+
+describe('refused, with what the app needs to go on', () => {
+    async function begun(chunks = 3) {
+        const file = await send(chunks);
+        const { body } = await post('/uploads', await file.body([1]));
+        return { file, at: `/uploads/${body.upload.id}` };
+    }
+    const code = (reply: { status: number; body: { code?: string; data?: unknown } }) => [
+        reply.status,
+        reply.body.code,
+        reply.body.data,
+    ];
+
+    test('another hash for a part', async () => {
+        const { at } = await begun();
+        const parts = [{ partNumber: 1, sha256: randomBytes(32).toString('base64url') }];
+        expect(code(await post(`${at}/parts`, { parts }))).toEqual([
+            409,
+            'hash-changed',
+            { parts: [1] },
+        ]);
+    });
+    test('the last hash without the signature, and the signature before the last hash', async () => {
+        const { file, at } = await begun();
+        const both = uploads.asBody({ parts: file.parts([2, 3]), signature: null });
+        expect(code(await post(`${at}/parts`, both))).toEqual([409, 'signature-due', undefined]);
+        const early = uploads.asBody(await file.signed([2]));
+        expect(code(await post(`${at}/parts`, early))).toEqual([
+            409,
+            'parts-due',
+            { parts: [3], count: 1 },
+        ]);
+    });
+    test('a signature over other bytes, at begin and later: the server’s root is said', async () => {
+        const { file, at } = await begun(2);
+        const wrong = { root: randomBytes(32) };
+        const contentRoot = (of: typeof file) => ({ contentRoot: of.root.toString('base64url') });
+        const last = uploads.asBody(await file.signed([2], wrong));
+        expect(code(await post(`${at}/parts`, last))).toEqual([
+            400,
+            'bad-signature',
+            contentRoot(file),
+        ]);
+        const small = await send(1);
+        const body = await small.body([1], { with: 'signature', ...wrong });
+        expect(code(await post('/uploads', body))).toEqual([
+            400,
+            'bad-signature',
+            contentRoot(small),
+        ]);
+    });
+    test('completed before every part is at the store, or before it is signed: it stays open', async () => {
+        const { file, at } = await begun(2);
+        // One that arrived cut short is as good as none.
+        store.parts = new Map([[1, PART - 1]]);
+        expect(code(await post(`${at}/complete`, {}))).toEqual([
+            409,
+            'parts-due',
+            { parts: [1, 2], count: 2 },
+        ]);
+        store.parts = new Map([
+            [1, PART],
+            [2, 4096],
+        ]);
+        expect(code(await post(`${at}/complete`, {}))).toEqual([409, 'signature-due', undefined]);
+        await post(`${at}/parts`, uploads.asBody(await file.signed([2])));
+        expect((await post(`${at}/complete`, {})).status).toBe(200);
+    });
+    test('an app that lists its parts, or asks for addresses without hashes', async () => {
+        const { at } = await begun(2);
+        const parts = [{ partNumber: 1, etag: 'e' }];
+        expect(code(await post(`${at}/complete`, { parts }))[1]).toBe('invalid');
+        const old = await edge.call(
+            'GET',
+            `${at}/parts?workspaceId=${owner.workspaceId}&from=1`,
+            undefined,
+            { cookie: owner.cookie, api: '/api/drive' },
+        );
+        expect(code(old)[1]).toBe('invalid');
+    });
+});
+
+test('in suite 3 nothing of it is taken: no begin without a signature, no hashes, no end without parts', async () => {
+    const other = await signedIn(edge);
+    await helpers.holdOwnWorkspace(other);
+    const who = { ...other, email: '' };
+    const input = await fixtures.uploadInput(who, who, await fixtures.root(who));
+    const ask = (path: string, body: object) =>
+        edge.call(
+            'POST',
+            path,
+            { workspaceId: other.workspaceId, ...body },
+            { cookie: other.cookie, api: '/api/drive' },
+        );
+    const { versionSignature: _, ...unsigned } = input;
+    expect(await ask('/uploads', unsigned)).toMatchObject({
+        status: 400,
+        body: { code: 'invalid' },
+    });
+    const begun = await ask('/uploads', input);
+    expect(begun.body.parts).toEqual([
+        { partNumber: 1, length: expect.any(Number), url: expect.any(String) },
+    ]);
+    const at = `/uploads/${begun.body.upload.id}`;
+    const parts = [{ partNumber: 1, sha256: randomBytes(32).toString('base64url') }];
+    for (const [path, body] of [
+        [`${at}/parts`, { parts }],
+        [`${at}/complete`, {}],
+    ] as const)
+        expect(await ask(path, body)).toMatchObject({ status: 400, body: { code: 'invalid' } });
+});
+
+test('while uploads in it are off none begins, and one that has begun goes on to its end', async () => {
+    const file = await send(2);
+    const begun = await post('/uploads', await file.body([1]));
+    open.files = false;
+    expect(await post('/uploads', await (await send(1)).body([1]))).toMatchObject({
+        status: 409,
+        body: { code: 'unsupported', message: 'Update HushOS to upload.' },
+    });
+    const at = `/uploads/${begun.body.upload.id}`;
+    expect((await post(`${at}/parts`, uploads.asBody(await file.signed([2])))).body.signed).toBe(
+        true,
+    );
+    store.parts = new Map([
+        [1, PART],
+        [2, 4096],
+    ]);
+    expect((await post(`${at}/complete`, {})).status).toBe(200);
+});

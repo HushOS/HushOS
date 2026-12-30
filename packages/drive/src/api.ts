@@ -1612,7 +1612,20 @@ export type ThumbnailUrls = { urls: { versionId: string; url: string }[]; urlExp
  */
 export type MoveOf = { workspaceId: string; nodeId: string; versionId: string; changeSeq?: number };
 
-export type PartUrl = { partNumber: number; length: number; url: string };
+export type PartUrl = {
+    partNumber: number;
+    length: number;
+    url: string;
+    /* In suite 4: what the PUT has to say, name and value as they are here. An app refuses a name it doesn't know. */
+    headers?: PartHeader[];
+};
+/* By which the store can check a part against the hash it was asked for with, whichever of them it knows. */
+export type PartHeader = {
+    name: 'x-amz-checksum-sha256' | 'x-amz-content-sha256' | 'content-md5';
+    value: string;
+};
+/* A part in suite 4 as its address is asked for: the SHA-256 of its bytes as they will be sent, Base64url. */
+export type HashedPart = { partNumber: number; sha256: string };
 /* `uploadExpiresAt`: when the upload itself ends, with more of them only; a server from before it says nothing. */
 export type PartUrls = { parts: PartUrl[]; urlExpiresAt: string; uploadExpiresAt?: string };
 /* A file begun through a link that lets people add files. */
@@ -1631,8 +1644,13 @@ export interface DriveApi {
             contentKeyEnvelope: string;
             /* The name of the key it is sealed under (@hushos/crypto/history). */
             keyId?: string;
-            /* The writer's signature over the version statement; the suite in it is 3. */
-            versionSignature: string;
+            /*
+             * The writer's signature over the version statement. In suite 4 only where `parts` are all the parts there
+             * are: it is over the hash of every one.
+             */
+            versionSignature?: string;
+            /* In suite 4: the first parts, up to MAX_PART_URLS_PER_REQUEST. Their addresses are answered. */
+            parts?: HashedPart[];
             contentNonce: string;
             contentSuite: number;
             chunkCount: number;
@@ -1660,7 +1678,8 @@ export interface DriveApi {
     completeUpload(
         workspaceId: string,
         uploadId: string,
-        parts: { partNumber: number; etag: string }[],
+        /* Not in suite 4, whose parts the server asks the store for. */
+        parts: { partNumber: number; etag: string }[] | undefined,
         /*
          * The file's name record sealed again, now that all its bytes were read. A server that takes
          * none ignores it, and one that takes it leaves it out when the name or the keys changed

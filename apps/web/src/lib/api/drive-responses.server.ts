@@ -1001,8 +1001,20 @@ const upload = t.Object({
     expiresAt: t.String(),
 });
 /* Presigned part URLs, each with the exact length its part must have. */
+const partUrl = { partNumber: t.Integer(), length: t.Integer(), url: t.String() };
+const partHeaders = t.Array(
+    t.Object({
+        name: t.Union([
+            t.Literal('x-amz-checksum-sha256'),
+            t.Literal('x-amz-content-sha256'),
+            t.Literal('content-md5'),
+        ]),
+        value: t.String(),
+    }),
+);
 const partUrlsFields = {
-    parts: t.Array(t.Object({ partNumber: t.Integer(), length: t.Integer(), url: t.String() })),
+    // `headers` in suite 4 alone.
+    parts: t.Array(t.Object({ ...partUrl, headers: t.Optional(partHeaders) })),
     urlExpiresAt: t.String(),
 };
 
@@ -1013,6 +1025,14 @@ export const beginUploadResponse = t.Object({ upload, ...partUrlsFields });
 export const partUrlsResponse = t.Object({
     ...partUrlsFields,
     uploadExpiresAt: t.Optional(t.String()),
+});
+
+/* POST /drive/uploads/:id/parts. `signed`: the version's signature was there already, or came with these. */
+export const partAddressesResponse = t.Object({
+    parts: t.Array(t.Object({ ...partUrl, headers: partHeaders })),
+    urlExpiresAt: t.String(),
+    uploadExpiresAt: t.String(),
+    signed: t.Boolean(),
 });
 
 /* GET /drive/uploads/:id: the upload and the parts the store holds (none unless it is open). */

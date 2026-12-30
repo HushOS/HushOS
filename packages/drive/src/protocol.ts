@@ -243,6 +243,15 @@ export type DriveErrorCode =
      * name the file's bytes (400). Nothing was written: the app moves the account to version 3 keys and asks again.
      */
     | 'needs-identity-v3'
+    /*
+     * An upload in content suite 4, whose parts' hashes are written down before their addresses are given (all 409).
+     * `hash-changed`: `data.parts` have another hash already, so the file starts over with a new key and nonce.
+     * `signature-due`: these are the last hashes, or it is being completed, and the version isn't signed.
+     * `parts-due`: signed or completed too early; `data.parts` are the first of the `data.count` still missing.
+     */
+    | 'hash-changed'
+    | 'signature-due'
+    | 'parts-due'
     /* A share or link made or changed in a family folder, where sharing is not offered. */
     | 'family-sharing'
     /* A move out of a company's area its policy doesn't allow (docs/families-shared-pool.md 6.4). */

@@ -8,6 +8,7 @@ import {
     LINK_TOKEN_HEADER,
     MAX_BATCH_PARTS,
     MAX_KEPT_CONFIRM,
+    MAX_PART_URLS_PER_REQUEST,
     MAX_SIGNATURE_BATCHES,
     MAX_UPLOAD_BATCH,
 } from '@hushos/drive/protocol';
@@ -43,9 +44,11 @@ import {
     madeBatchSchema,
     nodeBatchSchema,
     nodeEnvelopesSchema,
+    hashedPartSchema,
     partSchema,
     uploadAttachSchema,
     uploadBatchSize,
+    beginFieldsSchema,
     uploadFieldsSchema,
     reportFieldsSchema,
     requestAddress,
@@ -98,6 +101,7 @@ import {
     nodeSharesResponse,
     objectUrlsResponse,
     openLinkResponse,
+    partAddressesResponse,
     partUrlsResponse,
     personalSpace,
     purgeBatchResponse,
@@ -593,7 +597,7 @@ export const driveApi = new Elysia()
                     body: t.Object({
                         workspaceId: uuidSchema,
                         node: uploadNodeSchema,
-                        ...uploadFieldsSchema,
+                        ...beginFieldsSchema,
                         halves: halvesSchema(2),
                         moveOf: t.Optional(
                             t.Object({
@@ -700,13 +704,33 @@ export const driveApi = new Elysia()
                         query.count ?? 64,
                     ),
             )
+            // In suite 4: addresses for parts by their hashes, and the signature with the last of them.
+            .post(
+                '/drive/uploads/:id/parts',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({
+                        workspaceId: uuidSchema,
+                        parts: t.Array(hashedPartSchema, {
+                            minItems: 1,
+                            maxItems: MAX_PART_URLS_PER_REQUEST,
+                        }),
+                        versionSignature: t.Optional(recordSignatureSchema),
+                        halves: halvesSchema(1),
+                    }),
+                    response: { 200: partAddressesResponse },
+                },
+                async ({ user, params, body }) =>
+                    drive.uploadParts(user.id, body.workspaceId, params.id, body),
+            )
             .post(
                 '/drive/uploads/:id/complete',
                 {
                     params: t.Object({ id: uuidSchema }),
                     body: t.Object({
                         workspaceId: uuidSchema,
-                        parts: t.Array(partSchema, { minItems: 1, maxItems: 10_000 }),
+                        // Left out in suite 4: the server asks the store.
+                        parts: t.Optional(t.Array(partSchema, { minItems: 1, maxItems: 10_000 })),
                         // The file's name record, sealed again as its upload ends (completeUpload).
                         name: t.Optional(completedNameSchema),
                         halves: halvesSchema(1),

@@ -9,6 +9,7 @@ import {
     reportsRepository,
     RequestHalves,
     rotationsRepository,
+    uploadPartsRepository,
     type IdKind,
     type NameBefore,
     type NodeRow,
@@ -32,9 +33,12 @@ import {
     validObjectSize,
 } from '@hushos/crypto/drive';
 import { base64urlLength, SIZES } from '@hushos/crypto/sizes';
+import { SIGNED_CONTENT_SUITE } from '@hushos/crypto/content-v4';
 import type {
     RecordWriters,
+    HashedPart,
     HistoryPage,
+    PartHeader,
     ResealedLink,
     KeptConfirmation,
     KeptPage,
@@ -134,7 +138,7 @@ export { ANCESTOR_WALK_CAP };
 export function capabilities(): Capabilities {
     return {
         protocolVersion: DRIVE_PROTOCOL_VERSION,
-        contentSuites: [CONTENT_SUITE],
+        contentSuites: identityV3.files ? [CONTENT_SUITE, SIGNED_CONTENT_SUITE] : [CONTENT_SUITE],
         envelopeSuites: [DRIVE_ENVELOPE_SUITE],
         chunkSize: CHUNK_SIZE,
         maxFileBytes: storageEnv.DRIVE_MAX_FILE_BYTES.toString(),
@@ -520,8 +524,17 @@ function shareEnvelope(value: string) {
         throw new DriveError('invalid', 'Invalid envelope.');
     return bytes;
 }
-/* A version envelope for an upload of the current suite: the key sealed with the sizes. */
-const versionEnvelope = (value: string) => decodeEnvelope(value, VERSION_ENVELOPE_BYTES);
+/* A version envelope for an upload in a suite that is taken: the key sealed with the sizes. */
+const versionEnvelope = (value: string, contentSuite = CONTENT_SUITE) =>
+    decodeEnvelope(value, driveRepository.envelopeLengthFor(contentSuite));
+/* One for an upload that was taken in either suite; the repository holds it to the upload's. */
+const sealedVersion = (value: string) =>
+    versionEnvelope(
+        value,
+        value.length === base64urlLength(SIZES.versionEnvelopeV4)
+            ? SIGNED_CONTENT_SUITE
+            : CONTENT_SUITE,
+    );
 /* A version envelope for an object of any suite; the repository holds it to the object's. */
 const VERSION_ENVELOPE_LENGTHS: readonly number[] = [
     KEY_ENVELOPE_BYTES,
@@ -2279,8 +2292,10 @@ export type UploadBeginInput = {
     contentKeyEnvelope: string;
     /* The name of the key it is sealed under. */
     keyId?: string;
-    /* The writer's signature over the version statement. */
-    versionSignature: string;
+    /* The writer's signature over the version statement: in suite 4 only with the hashes of all its parts. */
+    versionSignature?: string;
+    /* In suite 4: the parts whose addresses are wanted first. */
+    parts?: HashedPart[];
     contentNonce: string;
     contentSuite: number;
     chunkCount: number;
@@ -2421,9 +2436,12 @@ function uploadToBegin(workspaceId: string, input: UploadBeginInput) {
     ]);
     if (input.node.existing && input.node.amends && !input.node.editSessionId)
         throw new DriveError('invalid', 'Only a save in an editing session amends a version.');
-    // Suite 3 alone is written: an older suite would hand the server the file's exact size.
-    if (input.contentSuite !== CONTENT_SUITE)
+    // An older suite than 3 would hand the server the file's exact size.
+    const signed = identityV3.files && input.contentSuite === SIGNED_CONTENT_SUITE;
+    if (input.contentSuite !== CONTENT_SUITE && !signed)
         throw new DriveError('unsupported', 'Update HushOS to upload.', 409);
+    if (!signed && input.versionSignature === undefined)
+        throw new DriveError('invalid', 'Invalid envelope.');
     return {
         workspaceId,
         node: input.node.existing
@@ -2450,14 +2468,16 @@ function uploadToBegin(workspaceId: string, input: UploadBeginInput) {
               },
         version: {
             id: input.versionId,
-            contentKeyEnvelope: versionEnvelope(input.contentKeyEnvelope),
-            signature: signature(input.versionSignature),
+            contentKeyEnvelope: versionEnvelope(input.contentKeyEnvelope, input.contentSuite),
+            signature:
+                input.versionSignature === undefined ? null : signature(input.versionSignature),
             keyId: namedKey(input),
         },
+        ...(signed && { bytes: { parts: hashedParts(input.parts ?? []), check: PART_CHECK } }),
         object: {
             id: input.objectId,
             objectKey: objectKey(workspaceId, input.objectId),
-            contentSuite: CONTENT_SUITE,
+            contentSuite: input.contentSuite,
             chunkSize: CHUNK_SIZE,
             chunkCount: input.chunkCount,
             contentNonce: decodeEnvelope(input.contentNonce, 16),
@@ -2491,8 +2511,56 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
         expiresAt: new Date(Date.now() + UPLOAD_TTL_HOURS * 3600 * 1000),
         ...(input.moveOf && { moveOf: input.moveOf }),
     });
-    return { upload: uploadView(row), ...(await presignParts(row, 1, MAX_PART_URLS_PER_REQUEST)) };
+    const parts = asked.bytes
+        ? await partAddresses(row, asked.bytes.parts)
+        : await presignParts(row, 1, MAX_PART_URLS_PER_REQUEST);
+    return { upload: uploadView(row), ...parts };
 }
+
+/* How the store is made to check each part of an upload that begins now. */
+const PART_CHECK = 'off' as const;
+/* Parts in suite 4 as a request has them, read once. */
+const hashedParts = (parts: readonly HashedPart[]) =>
+    parts.map(({ partNumber, sha256 }) => ({ partNumber, hash: decodeEnvelope(sha256, 32) }));
+/* Where these parts go, and what each PUT has to say: only for hashes that were written down (takeParts). */
+async function partAddresses(upload: UploadRow, parts: readonly { partNumber: number }[]) {
+    const row = live(upload);
+    const ttl = row.audience ? QUEUED_PART_URL_TTL_SECONDS : PART_URL_TTL_SECONDS;
+    const urlExpiresAt = new Date(Date.now() + ttl * 1000).toISOString();
+    const each = parts.map(({ partNumber }) => partUrls(row, partNumber, 1, ttl));
+    return {
+        parts: (await Promise.all(each)).flatMap((one) =>
+            one.parts.map((part) => ({ ...part, headers: [] as PartHeader[] })),
+        ),
+        urlExpiresAt,
+    };
+}
+/* What came of an upload's hashes and signature, where they weren't taken. */
+type PartsRefused = Exclude<uploadPartsRepository.TakenParts, { status: 'ok' }>;
+function partsRefused(refused: PartsRefused): DriveError {
+    switch (refused.status) {
+        case 'hash-changed':
+            return new DriveError(
+                'hash-changed',
+                'This file changed while it was uploading. Upload it again.',
+                409,
+                { parts: refused.parts },
+            );
+        case 'signature-due':
+            return signatureDue();
+        case 'parts-due':
+            return partsDue(refused.parts, refused.count);
+        case 'bad-signature':
+            return badSignature({ contentRoot: refused.root });
+        case 'no-such-part':
+            return new DriveError('invalid', 'Invalid part number.');
+    }
+}
+const signatureDue = () =>
+    new DriveError('signature-due', 'This upload isn’t signed yet. Try again.', 409);
+/* `parts`: the first of the `count` that aren't there. */
+const partsDue = (parts: number[], count: number) =>
+    new DriveError('parts-due', 'Some of this file hasn’t arrived yet.', 409, { parts, count });
 
 /* Closes an upload at the store. Left open by a failure here, the store drops it by itself. */
 export const closeUpload = (at: { objectKey: string; multipartId: string }) =>
@@ -2569,7 +2637,7 @@ async function reserveUpload(input: driveRepository.UploadBegin) {
                         : undefined,
                 );
             case 'bad-signature':
-                throw badSignature();
+                throw 'root' in result ? partsRefused(result) : badSignature();
             case 'conflict':
                 throw new DriveError('conflict', 'An item with this id already exists.', 409);
             case 'invalid':
@@ -2580,6 +2648,8 @@ async function reserveUpload(input: driveRepository.UploadBegin) {
                 throw moveStale();
             case 'moving':
                 throw new DriveError('conflict', 'This file is already being moved.', 409);
+            default:
+                throw partsRefused(result);
         }
     }
     const row = await driveRepository.getUpload(workspaceId, result.uploadId);
@@ -2616,6 +2686,9 @@ export async function uploadPartUrls(
 ) {
     const row = await openUpload(userId, workspaceId, uploadId);
     requireOpen(row);
+    // In suite 4 an address is given for a hash (uploadParts).
+    if (row.contentSuite === SIGNED_CONTENT_SUITE)
+        throw new DriveError('invalid', 'The addresses of these parts are given for their hashes.');
     if (!Number.isInteger(from) || from < 1 || from > (row.chunkCount ?? 0))
         throw new DriveError('invalid', 'Invalid part number.');
     const now = await driveRepository.extendUpload(workspaceId, uploadId, userId, {
@@ -2630,6 +2703,59 @@ export async function uploadPartUrls(
         ...(await presignParts(row, from, Math.min(Math.max(1, count), MAX_PART_URLS_PER_REQUEST))),
         uploadExpiresAt: expiresAt.toISOString(),
     };
+}
+
+/*
+ * Addresses for more parts of an upload in suite 4, by the hashes of what will be sent to them: each hash is written
+ * down first, and an address for it can be asked for again. The version's signature comes with the last ones and is
+ * checked before any of them is answered. The upload's time runs on as uploadPartUrls has it.
+ */
+export async function uploadParts(
+    userId: string,
+    workspaceId: string,
+    uploadId: string,
+    input: { parts: HashedPart[]; versionSignature?: string } & WithHalves,
+) {
+    const row = await openUpload(userId, workspaceId, uploadId);
+    const parts = hashedParts(input.parts);
+    const taken = await uploadPartsRepository.addParts(
+        { workspaceId, id: uploadId },
+        userId,
+        {
+            parts,
+            signature:
+                input.versionSignature === undefined ? null : signature(input.versionSignature),
+            halves: requestHalves(input.halves),
+        },
+        {
+            hours: row.audience ? QUEUED_UPLOAD_TTL_HOURS : UPLOAD_TTL_HOURS,
+            most: UPLOAD_MOST_HOURS,
+        },
+    );
+    switch (taken.status) {
+        case 'ok':
+            return {
+                ...(await partAddresses(taken.upload, parts)),
+                uploadExpiresAt: taken.expiresAt.toISOString(),
+                signed: taken.signed,
+            };
+        case 'not-found':
+            throw uploadGone();
+        case 'forbidden':
+            throw forbidden();
+        case 'held':
+            throw new driveRepository.AccessEndedError('held');
+        case 'ended':
+            throw new DriveError('conflict', `This upload is ${taken.uploadStatus}.`, 409, {
+                status: taken.uploadStatus,
+            });
+        case 'expired':
+            throw uploadExpired();
+        case 'unsigned-suite':
+            throw new DriveError('invalid', 'The parts of this upload have no hashes.');
+        default:
+            throw partsRefused(taken);
+    }
 }
 
 /* The upload's state and the parts the store already holds, for a resume. */
@@ -2682,7 +2808,8 @@ type Completion = {
     userId: string;
     workspaceId: string;
     uploadId: string;
-    parts: Part[];
+    /* Left out in suite 4, and only there: the server asks the store for them (partsAtStore). */
+    parts?: Part[];
     name?: CompletedNameInput;
     audience?: Buffer;
     halves?: RequestHalves;
@@ -2696,7 +2823,7 @@ export async function completeUpload(
     userId: string,
     workspaceId: string,
     uploadId: string,
-    parts: Part[],
+    parts?: Part[],
     name?: CompletedNameInput,
     halves?: SignatureHalves,
 ) {
@@ -2712,7 +2839,26 @@ export async function completeUpload(
     };
     const started = await startCompletion(asked);
     if (!('row' in started)) return started;
-    return settleUpload(asked, started.row, await storeUpload(started.row, parts));
+    return settleUpload(asked, started.row, await storeUpload(started));
+}
+
+/*
+ * The parts of an upload in suite 4, as the store has them; null once it has made them one object. Asked before
+ * anything is changed: one that isn't all there stays open, and its app sends what is missing.
+ */
+async function partsAtStore(row: LiveUploadRow): Promise<Part[] | null> {
+    const stored = await primaryStore().listParts(row.objectKey, row.multipartId);
+    if (!stored) {
+        if (row.status !== 'open') return null;
+        throw partsDue([1], row.chunkCount);
+    }
+    const sizes = new Map(stored.map(({ partNumber, size }) => [partNumber, size]));
+    const { chunkCount, ciphertextSize } = row;
+    const due = Array.from({ length: chunkCount }, (_, at) => at + 1).filter(
+        (part) => sizes.get(part) !== partLength(Number(ciphertextSize), chunkCount, part),
+    );
+    if (due.length) throw partsDue(due.slice(0, MAX_PART_URLS_PER_REQUEST), due.length);
+    return stored;
 }
 
 /* Step one: what it came to when it was completed before, or the upload to finish. */
@@ -2725,6 +2871,13 @@ async function startCompletion({
     audience,
     halves,
 }: Completion) {
+    const before = await driveRepository.getUpload(workspaceId, uploadId);
+    const signed = before?.contentSuite === SIGNED_CONTENT_SUITE;
+    // The suite of one that ended may be gone with its object: it is told what it came to, below.
+    if (before?.contentSuite && signed !== (parts === undefined))
+        throw new DriveError('invalid', 'Every part must be listed exactly once.');
+    const waits = before && signed && ['open', 'completing'].includes(before.status);
+    const stored = waits ? await partsAtStore(live(before)) : (parts ?? null);
     const started = await driveRepository.startCompleting(
         workspaceId,
         uploadId,
@@ -2748,6 +2901,8 @@ async function startCompletion({
             throw badSignature();
         case 'no-audience':
             throw noAudience();
+        case 'signature-due':
+            throw signatureDue();
         case 'aborted':
             throw new DriveError('conflict', 'This upload was cancelled.', 409);
         case 'expired':
@@ -2760,18 +2915,20 @@ async function startCompletion({
             });
     }
     const row = live(started.upload);
-    if (parts.length !== row.chunkCount)
+    if (!signed && stored?.length !== row.chunkCount)
         throw new DriveError('invalid', 'Every part must be listed exactly once.');
-    return { row };
+    return { row, parts: stored };
 }
 
 /* Step two, at the store: the object whole, also when an earlier request made it so. */
-const storeUpload = (row: LiveUploadRow, parts: Part[]) =>
-    primaryStore().completeMultipart(
-        row.objectKey,
-        row.multipartId,
-        [...parts].sort((a, b) => a.partNumber - b.partNumber),
-    );
+const storeUpload = ({ row, parts }: { row: LiveUploadRow; parts: Part[] | null }) =>
+    parts
+        ? primaryStore().completeMultipart(
+              row.objectKey,
+              row.multipartId,
+              [...parts].sort((a, b) => a.partNumber - b.partNumber),
+          )
+        : primaryStore().head(row.objectKey);
 
 /* Step three: published, or why not. */
 async function settleUpload(
@@ -2805,6 +2962,8 @@ async function settleUpload(
                 .abortMultipart(row.objectKey, row.multipartId)
                 .catch(() => {});
             throw new DriveError('invalid', 'This didn’t upload whole. Upload it again.', 409);
+        case 'signature-due':
+            throw signatureDue();
         case 'purged':
             throw new DriveError(
                 'not-found',
@@ -2889,7 +3048,7 @@ async function attachOne(
                   userId,
                   halves,
                   keyEpoch: input.keyEpoch,
-                  contentKeyEnvelope: versionEnvelope(input.contentKeyEnvelope),
+                  contentKeyEnvelope: sealedVersion(input.contentKeyEnvelope),
                   versionSignature: signature(input.versionSignature),
                   keyId: namedKey(input),
               }
@@ -2903,7 +3062,7 @@ async function attachOne(
                       parentId: input.node.parentId,
                       ...envelopes(input.node),
                   },
-                  contentKeyEnvelope: versionEnvelope(input.contentKeyEnvelope),
+                  contentKeyEnvelope: sealedVersion(input.contentKeyEnvelope),
                   versionSignature: signature(input.versionSignature),
                   keyId: namedKey(input),
               },
@@ -2959,6 +3118,8 @@ async function attachOne(
             throw moveBusy();
         case 'bad-signature':
             throw badSignature();
+        case 'bad-envelope':
+            throw new DriveError('invalid', 'Invalid envelope.');
         case 'conflict':
             throw new DriveError('conflict', 'An item with this id already exists.', 409);
     }
@@ -3070,6 +3231,8 @@ export async function beginUploads(
     const begun = await driveRepository.uploadsOfVersions(workspaceId, userId, ids);
     const opened = await eachAtStore(files, (file) =>
         tried(async () => {
+            if (file.contentSuite === SIGNED_CONTENT_SUITE)
+                throw new DriveError('unsupported', 'Update HushOS to upload.', 409);
             const { node, ...rest } = file;
             const asked = uploadToBegin(workspaceId, {
                 ...rest,
@@ -3154,9 +3317,7 @@ export async function completeUploads(
     );
     const stored = await eachAtStore(started, (one) =>
         next(one, async ({ asked, step }) =>
-            'row' in step
-                ? { asked, row: step.row, object: await storeUpload(step.row, asked.parts) }
-                : step,
+            'row' in step ? { asked, row: step.row, object: await storeUpload(step) } : step,
         ),
     );
     const settled = await inTurn(stored, (one) =>
