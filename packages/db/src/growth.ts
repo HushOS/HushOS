@@ -1800,17 +1800,18 @@ export async function recordEarning(
                 return rows.sort((a, b) => a.depth - b.depth);
             });
         let userId = input.userId;
-        for (;;) {
+        for (let turn = 1; ; turn++) {
             try {
                 return await write(userId);
             } catch (error) {
                 // Told apart by the constraint's name. The customer deleted their account since paying (a
                 // late delivery): the commission is still the affiliate's, recorded with nobody named, as a
                 // deletion leaves an earning already recorded. An affiliate removed meanwhile: the chain is
-                // read again, as their removal left it, and it ends there if they were the seller.
+                // read again, as their removal left it, and it ends there if they were the seller. Each
+                // of the three can go once and the account once: a fifth refusal is something else.
                 const key = violatedForeignKey(error);
                 if (key === EARNING_ACCOUNT_KEY && userId) userId = null;
-                else if (key !== EARNING_AFFILIATE_KEY) throw error;
+                else if (key !== EARNING_AFFILIATE_KEY || turn === 5) throw error;
             }
         }
     });
