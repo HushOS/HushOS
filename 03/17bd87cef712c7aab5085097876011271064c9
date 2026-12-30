@@ -1,0 +1,127 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_4677cab5ae2f49::t_0eb822f43f10db 732
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_817da9c58268d5 298-299
+apps/android/app/src/main/kotlin/com/hushos/app/files/ProviderFamilies.kt
+  s_4677cab5ae2f49::t_940f614f9d7534 119-125,133,136,156,167,178,212,219-221,249-251,257,260-261,268
+apps/android/app/src/test/kotlin/com/hushos/app/data/FamilyFixture.kt
+  s_4677cab5ae2f49::t_ff813add1349ea 790
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyManageTest.kt
+  s_4677cab5ae2f49::t_5716447fb3a9b3 305-321
+apps/android/app/src/test/kotlin/com/hushos/app/files/ProviderFamiliesTest.kt
+  s_4677cab5ae2f49::t_94e4319c549f5c 554-572,2117-2118,2120
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_37b15d46df50ea 678,685-686
+apps/web/src/components/admin/affiliate-actions.tsx
+  s_4677cab5ae2f49::t_42ca84b87cdfb7 41,244,463
+apps/web/src/components/admin/affiliate-books.tsx
+  s_4677cab5ae2f49::t_1df7d36dab8872 1,13,205
+apps/web/src/components/admin/affiliate-table.tsx
+  s_4677cab5ae2f49::t_826a43ccc29d61 26-33,96-98,156-162,351,357-358,374,381,387-391,395
+apps/web/src/content/legal/privacy.mdx
+  s_4677cab5ae2f49::t_e314dbaaca78ca 3,44
+apps/web/src/lib/admin/affiliate-changes.ts
+  s_4677cab5ae2f49::t_dc8632a98bdf04 11-15,37-39
+apps/web/src/lib/admin/affiliate-orders.test.ts
+  s_4677cab5ae2f49::t_6d96415c8395f9 1-51
+apps/web/src/lib/admin/affiliate-orders.ts
+  s_4677cab5ae2f49::t_466289a90329f5 1-28
+apps/web/src/lib/admin/affiliate-tree.ts
+  s_4677cab5ae2f49::t_acf1fd8ee49cc6 2,104-107,110
+apps/web/src/lib/api/affiliates.db.test.ts
+  s_4677cab5ae2f49::t_a3f491f0940784 87-96
+apps/web/src/lib/api/billing-responses.server.ts
+  s_4677cab5ae2f49::t_d1b92f6e011b73 324-331,335,356
+apps/web/src/lib/billing/earnings.test.ts
+  s_4677cab5ae2f49::t_b3e6eb605fa6b9 3-12,40-59
+apps/web/src/lib/billing/earnings.ts
+  s_4677cab5ae2f49::t_e7566c9cfcdbde 11,18-22,24,50-69,78-81,90
+apps/web/src/routes/_authenticated/app/_drive/admin.affiliates.$affiliateId.tsx
+  s_4677cab5ae2f49::t_ec3a0447b3235a 18,248-252
+apps/web/src/routes/_authenticated/app/_drive/referrals.tsx
+  s_4677cab5ae2f49::t_a85371a198926d 13,454-455,482,484-488
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_68986fb5e64dde 114,835,840,842,851-853,856-870,875,890,892,1121,1462,1523-1525,1604-1607,2863,3212-3228
+packages/billing/package.json
+  s_4677cab5ae2f49::t_3ccae8b196c68e 11-12
+packages/billing/src/api.ts
+  s_4677cab5ae2f49::t_556cfba7898a4f 250-252,353,355-359,363-365,377-378
+packages/billing/src/endings.ts
+  s_4677cab5ae2f49::t_4978f64541eeed 2-7,12,865-867,869-871,921,950-952,1577-1585
+packages/billing/src/growth.ts
+  s_4677cab5ae2f49::t_0ad2af04f01cec 365
+packages/billing/src/refunds.test.ts
+  s_4677cab5ae2f49::t_06ba7de71a4f09 1-267
+packages/billing/src/refunds.ts
+  s_4677cab5ae2f49::t_9f7dc6a74e4bf9 1-261
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_243dd81659c076 1204,3446-3587,3803,10254,10285-10329
+packages/billing/src/server.ts
+  s_4677cab5ae2f49::t_eb95c050404b25 39,725-726,728,732-733,751-756,767,771-773,775-779,807-813,1094,1120,1140-1142,1154-1156,1158
+packages/db/drizzle/20261230073315_affiliate_customers/migration.sql
+  s_4677cab5ae2f49::t_a89f68d196f591 1-52
+packages/db/drizzle/20261230073315_affiliate_customers/snapshot.json
+  s_4677cab5ae2f49::t_9f86f1320ebeb1 1-298
+packages/db/drizzle/20261230081440_affiliate_refunds/migration.sql
+  s_4677cab5ae2f49::t_a39a69bea6164c 1-19
+packages/db/drizzle/20261230081440_affiliate_refunds/snapshot.json
+  s_4677cab5ae2f49::t_ba6c2e6341d709 1-246
+packages/db/drizzle/20261230151224_upload_hashes/snapshot.json
+  s_4677cab5ae2f49::t_dca2c2c02bde97 5-6
+packages/db/src/affiliate-customers.migration.test.ts
+  s_4677cab5ae2f49::t_54bafabdd0d046 1-139
+packages/db/src/affiliate-customers.test.ts
+  s_4677cab5ae2f49::t_2e05363c581f1c 1-149
+packages/db/src/affiliate-due.ts
+  s_4677cab5ae2f49::t_d628b176f2d9d4 1-87
+packages/db/src/affiliate-payouts.test.ts
+  s_4677cab5ae2f49::t_63aa4e5dd102ae 4-12,159,249-387,401,404
+packages/db/src/affiliate-refunds.migration.test.ts
+  s_4677cab5ae2f49::t_633b35fb176e09 1-81
+packages/db/src/affiliate-refunds.test.ts
+  s_4677cab5ae2f49::t_61ece249a0887a 1-247
+packages/db/src/affiliate-refunds.ts
+  s_4677cab5ae2f49::t_c3611fa9790f53 1-123
+packages/db/src/affiliate-tree.test.ts
+  s_4677cab5ae2f49::t_e08494fbecf665 13-14,302,309,311-315,497-524,866,946,948,955-956,962,966-967
+packages/db/src/billing.test.ts
+  s_4677cab5ae2f49::t_b435ccc3d5b220 506-509,511
+packages/db/src/billing.ts
+  s_4677cab5ae2f49::t_f2451151a38686 103-104,106-109,112
+packages/db/src/growth.test.ts
+  s_4677cab5ae2f49::t_ca705690040e09 514,518,520,536
+packages/db/src/growth.ts
+  s_4677cab5ae2f49::t_b3eee21e240e7e 13,22-33,41,43,1011-1014,1035-1038,1044,1336-1396,1406-1407,1417-1420,1444-1445,1451-1454,1457,1460,1468-1469,1481-1489,1499,1502-1503,1505,1554-1555,1567-1568,1570-1574,1577,1589,1592,1604,1608-1609,1611,1615,1807,1812-1813,1834-1841,1860-1861,1872-1874,1877-1885,1887,1890,1895,1905,1919,1921,1923-1925,1932-1935,1937-1938,1940-1941,1946-1965,1975,1985-1993,2006-2021,2023,2025-2033,2037,2042-2044,2046-2051,2054-2064
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_6bc237b6e5883f 38
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_00145974aa3c37 14
+packages/db/src/schema/affiliate-refunds.ts
+  s_4677cab5ae2f49::t_1703f98d49e59f 1-35
+packages/db/src/schema/growth.ts
+  s_4677cab5ae2f49::t_de96e54a4d8ada 170-171,277-282,298-308,321-351
+packages/db/src/schema/index.ts
+  s_4677cab5ae2f49::t_29eb9bb0b49ecc 11
+packages/jobs/src/client.ts
+  s_4677cab5ae2f49::t_1c116e18ff7984 19,60,251-259
+packages/jobs/src/jobs/read-refunds.ts
+  s_4677cab5ae2f49::t_6de4ee07990572 1-17
+packages/jobs/src/worker.ts
+  s_4677cab5ae2f49::t_ed836aba50a82a 44,235-244,248
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0317bd87cef712c7aab5085097876011271064c9",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
