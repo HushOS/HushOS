@@ -1,0 +1,27 @@
+apps/web/src/components/drive/dialogs/versions-dialog.test.tsx
+  s_01f69efdba56ca::t_7153112864a5fd 47-55
+apps/web/src/components/drive/dialogs/versions-dialog.tsx
+  s_01f69efdba56ca::t_8e18dd1987105f 12,49,89-94,98-99
+apps/web/src/lib/drive/drive.ts
+  s_01f69efdba56ca::t_06ddc7df04547b 232
+apps/web/src/lib/trust/integrity-lines.ts
+  s_01f69efdba56ca::t_3b5262e161c44a 8,763-786
+packages/drive/src/client.ts
+  s_01f69efdba56ca::t_ee6c8c46aa2723 81,5204-5205,5207,5209,5212-5213,5218,5225,5229-5266,5294-5307,5309-5345,5472-5484,8021-8037,8040,8042,8049,8052,8054,8691-8692,8694
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e9c892d155a86489e033d73c53146db2db922333",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
