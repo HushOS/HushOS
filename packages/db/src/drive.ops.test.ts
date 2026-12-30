@@ -252,6 +252,15 @@ describe('tiering', () => {
         await setObject(cold.objectId, { storageClass: 'cold', lastReadAt: daysAgo(2) });
         await setObject(coldUntouched.objectId, { storageClass: 'cold', lastReadAt: daysAgo(400) });
 
+        // Either way the store would write it again, and a damaged one is left as it is.
+        const [damaged, damagedCold] = [await published(), await published()];
+        await setObject(damaged.objectId, { damagedAt: daysAgo(1), lastReadAt: daysAgo(100) });
+        await setObject(damagedCold.objectId, {
+            damagedAt: daysAgo(1),
+            storageClass: 'cold',
+            lastReadAt: daysAgo(2),
+        });
+
         expect((await drive.listTierCandidates(90)).map((row) => row.objectId).sort()).toEqual(
             [neverRead.objectId, idle.objectId].sort(),
         );

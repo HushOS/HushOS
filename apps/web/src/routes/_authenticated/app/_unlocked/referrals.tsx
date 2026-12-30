@@ -1,4 +1,4 @@
-import type { OwnAffiliateView, ReferralSummary } from '@hushos/billing/api';
+import type { ReferralSummary } from '@hushos/billing/api';
 import { useQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
 import { RotateCcwIcon } from 'lucide-react';
@@ -6,12 +6,11 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Setting, SettingsGroup, SettingsPage } from '@/components/account/settings';
 import { CopyRowButton, DoneSwap } from '@/components/shared/copy-button';
 import { Spinner, TextSwap } from '@/components/shared/motion';
+import { LinkText } from '@/components/shared/link-text';
 import { PageHeader } from '@/components/shared/page-header';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useIsMobile } from '@/hooks/use-mobile';
-import { comesOff, money, NOTHING, ready as readyLine, waiting } from '@/lib/billing/earnings';
-import { describeCommission, describeDiscount, referralsQueryOptions } from '@/lib/billing/growth';
+import { referralsQueryOptions } from '@/lib/billing/growth';
 import {
     readInvitesSeen,
     rewardProgress,
@@ -23,7 +22,7 @@ import {
 import { storageQueryOptions, useBillingEnabled } from '@/lib/billing/queries';
 import { formatSpace } from '@/lib/platform/format';
 
-export const Route = createFileRoute('/_authenticated/app/_drive/referrals')({
+export const Route = createFileRoute('/_authenticated/app/_unlocked/referrals')({
     head: () => ({ meta: [{ title: 'Invite friends · HushOS' }] }),
     component: Referrals,
 });
@@ -180,14 +179,14 @@ function Invite({
                                 )
                             }
                         >
-                            <Mono>{data.url}</Mono>
+                            <LinkText>{data.url}</LinkText>
                         </Setting>
                         <Setting
                             label="Your code"
                             data={{ 'data-invite': 'code' }}
                             action={<CopyRowButton value={data.code} label="invite code" />}
                         >
-                            <Mono>{data.code}</Mono>
+                            <LinkText>{data.code}</LinkText>
                         </Setting>
                     </SettingsGroup>
                     {phone && (
@@ -263,8 +262,6 @@ function Invite({
                         {see}
                     </SettingsGroup>
                 )}
-
-                <CreatorCodes affiliates={data.affiliates} />
             </div>
         </SettingsPage>
     );
@@ -304,21 +301,6 @@ function Fact({
                 {phone && line}
             </div>
         </Setting>
-    );
-}
-
-/*
- * A link or a code: one click selects the whole of it, for a browser that refuses to copy. A
- * link's https:// takes no room but is there to be selected, since a pasted address without it
- * may not open (one with a port never does).
- */
-function Mono({ children }: { children: string }) {
-    const secure = children.startsWith('https://');
-    return (
-        <span className="font-mono text-sm wrap-anywhere select-all">
-            {secure && <span className="text-[0px]">https://</span>}
-            {secure ? children.slice('https://'.length) : children}
-        </span>
     );
 }
 
@@ -399,95 +381,5 @@ function Seats({ taken, total }: { taken: number; total: number }) {
                 ),
             )}
         </span>
-    );
-}
-
-/* The creator codes the account runs, if any: one card each, under its own name when there are several. */
-function CreatorCodes({ affiliates }: { affiliates: OwnAffiliateView[] }) {
-    if (affiliates.length === 0) return null;
-    const [only] = affiliates;
-    if (only && affiliates.length === 1)
-        return (
-            <SettingsGroup title="Your creator code" status={<CodeState of={only} />} outlined>
-                <CreatorRows affiliate={only} />
-            </SettingsGroup>
-        );
-    return (
-        <section aria-labelledby="creator-title" className="flex flex-col gap-5">
-            <h2 id="creator-title" className="text-lg font-bold tracking-[-0.01em]">
-                Your creator codes
-            </h2>
-            {affiliates.map((affiliate) => (
-                <section
-                    key={affiliate.id}
-                    aria-labelledby={`creator-${affiliate.id}`}
-                    className="flex flex-col gap-2"
-                >
-                    <div className="flex items-center gap-2.5">
-                        <h3
-                            id={`creator-${affiliate.id}`}
-                            className="min-w-0 text-base font-bold wrap-anywhere"
-                        >
-                            {affiliate.name}
-                        </h3>
-                        <CodeState of={affiliate} />
-                    </div>
-                    <SettingsGroup outlined>
-                        <CreatorRows affiliate={affiliate} />
-                    </SettingsGroup>
-                </section>
-            ))}
-        </section>
-    );
-}
-
-const CodeState = ({ of }: { of: OwnAffiliateView }) => (
-    <Badge variant="secondary">{of.live ? 'Active' : of.ended ? 'Ended' : 'Paused'}</Badge>
-);
-
-/*
- * One creator code: its page and code to copy, what it gives and earns, and its numbers. Earnings
- * stay per code: each is owed and paid out on its own, often in different currencies.
- */
-function CreatorRows({ affiliate }: { affiliate: OwnAffiliateView }) {
-    const { stats } = affiliate;
-    const ready = readyLine(stats.earnings);
-    const off = comesOff(stats.earnings);
-    return (
-        <>
-            <Setting
-                label="Your page"
-                action={<CopyRowButton value={affiliate.url} label="your page’s address" />}
-            >
-                <Mono>{affiliate.url}</Mono>
-            </Setting>
-            <Setting
-                label="Code"
-                action={<CopyRowButton value={affiliate.code} label="creator code" />}
-            >
-                <Mono>{affiliate.code}</Mono>
-            </Setting>
-            {/* Without a discount at Polar, checkout takes nothing off: their page names none either. */}
-            {affiliate.hasDiscount && (
-                <Fact label="They get">{describeDiscount(affiliate, 'their')}</Fact>
-            )}
-            <Fact label="You earn">
-                {describeCommission(affiliate.commissionBps)} of what they pay
-            </Fact>
-            <Fact label="Sign-ups">{stats.signups}</Fact>
-            <Fact label="Paid orders">{stats.orders}</Fact>
-            <Fact label="Waiting">{waiting(stats.earnings)}</Fact>
-            <Fact label="Ready">
-                {ready === NOTHING
-                    ? off === NOTHING && 'Nothing yet. HushOS pays it out.'
-                    : `${ready}, paid out by HushOS`}
-                {off !== NOTHING && (
-                    <span className="block">
-                        {off} for refunded orders comes off the next payout
-                    </span>
-                )}
-            </Fact>
-            <Fact label="Paid out">{money(stats.earnings, 'paid')}</Fact>
-        </>
     );
 }
