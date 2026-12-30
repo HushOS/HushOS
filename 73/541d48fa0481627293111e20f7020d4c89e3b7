@@ -1,0 +1,16 @@
+crates/hushos-core/fixtures/make_sent_box_cases.py
+  h_f7ba60a6997566 99
+crates/hushos-core/fixtures/sent-box-cases.json
+  h_f7ba60a6997566 189,191
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "73541d48fa0481627293111e20f7020d4c89e3b7",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
