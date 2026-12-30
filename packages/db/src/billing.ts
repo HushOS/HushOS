@@ -1898,9 +1898,8 @@ export async function getGroupPool(groupId: string) {
  * plan; null on a server that doesn't keep them.
  */
 export async function getPoolUsage(groupId: string) {
-    const usage = await poolUsage(db, groupId);
-    const files = versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED ? usage.files : null;
-    return { used: usage.counted, files, reserved: usage.reserved };
+    const usage = await poolUsage(db, groupId, { files: versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED });
+    return { used: usage.counted, files: usage.files ?? null, reserved: usage.reserved };
 }
 
 /*

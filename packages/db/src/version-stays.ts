@@ -29,6 +29,9 @@ import { workspaces } from './schema';
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/* Before that, what was replaced at `replaced` never goes for its age (oldBy). */
+const oldFrom = (replaced: SQL) =>
+    sql`(${replaced} + make_interval(days => ${EVERY_VERSION_DAYS}))`;
 /*
  * The earlier versions of a file that age can take one day, each with `may_go`, before which it never does, and
  * `followed`, when the first one replaced later in the same month may: from then on this one isn't the last of its
@@ -43,7 +46,7 @@ const aging = (nodeId: string) => {
         select *, ${first(sql`filter (where not waiting)`)} as followed, ${first(sql``)} as may_follow
         from (
             select v.id, v.retained, v.superseded_at, ${waits(sql`v`)} as waiting,
-                   greatest(v.superseded_at + make_interval(days => ${EVERY_VERSION_DAYS}), v.guard_until) as may_go
+                   greatest(${oldFrom(sql`v.superseded_at`)}, v.guard_until) as may_go
             from file_versions v
             where v.node_id = ${nodeId} and ${isEarlier(sql`v`)} and not ${isPresent(sql`v`)}
         ) each_one)`;
@@ -96,11 +99,12 @@ export async function staysOf(tx: Tx, workspaceId: string, nodeId: string) {
         id: string;
         retained: boolean;
         may_go: number;
+        next_old: number;
         open: boolean;
         goes: number[];
         settled: number[];
     }>(sql`
-        select id, retained, ${ms(sql`may_go`)} as may_go,
+        select id, retained, ${ms(sql`may_go`)} as may_go, ${ms(oldFrom(sql`now()`))} as next_old,
                followed is null and ${monthOf(sql`superseded_at`)} = ${monthOf(sql`now()`)} as open,
                ${goes(sql`followed`)} as goes, ${goes(sql`may_follow`)} as settled
         from ${aging(nodeId)} aged where not waiting`);
@@ -125,8 +129,7 @@ export async function staysOf(tx: Tx, workspaceId: string, nodeId: string) {
         if (!row.retained && keep !== '30 days') sure = false;
         // The last of a month that isn't over: the next save may make it one of the others, 30 days after that.
         if (row.retained && row.open) {
-            const soonest =
-                row.may_go > drive.now ? row.may_go : drive.now + EVERY_VERSION_DAYS * DAY_MS;
+            const soonest = row.may_go > drive.now ? row.may_go : row.next_old;
             if (soonest < until) [until, sure] = [soonest, false];
         }
         stays.set(row.id, { until: new Date(Math.max(until, drive.now)), atLeast: !sure });

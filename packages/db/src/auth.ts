@@ -1163,7 +1163,9 @@ export async function getStorageAllowance(userId: string) {
         .from(personalWorkspaces)
         .where(eq(personalWorkspaces.userId, userId));
     if (!personal) return null;
-    const figures = await storageFigures(db, personal.workspaceId, { lock: false });
+    // With what the files take without earlier versions, for what a plan or an own allowance has to hold.
+    const files = versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED;
+    const figures = await storageFigures(db, personal.workspaceId, { lock: false, files });
     if (!figures) return null;
     // As an upload is checked: with earlier versions out of its way, where they make room for it.
     const beside = await besideVersions(db, personal.workspaceId, figures);
@@ -1171,10 +1173,9 @@ export async function getStorageAllowance(userId: string) {
         ? [beside.free, beside.shown?.free]
         : [figures.free, figures.shown?.free];
     const name = figures.pool ? await poolName(db, figures.pool.groupId) : null;
-    const own = figures.pool ? await ownStorage(db, personal.workspaceId) : null;
-    // Without earlier versions, for what a plan or an own allowance has to hold.
-    const filesBytes = ({ files }: { files: bigint }) =>
-        versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED ? { filesBytes: files.toString() } : {};
+    const own = figures.pool ? await ownStorage(db, personal.workspaceId, { files }) : null;
+    const filesBytes = (stored: { files?: bigint }) =>
+        stored.files === undefined ? {} : { filesBytes: stored.files.toString() };
     // A pool's exact figures never leave here (they would give away another member's usage):
     // if its name or the person's own row went in the meantime, nothing is answered this time.
     if (figures.pool) {

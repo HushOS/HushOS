@@ -5139,7 +5139,7 @@ export async function listHistory(input: {
         const whole = holder || seesEarlier(access, pastKeys);
         const keeps = whole && versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED;
         // Whom a manager has paused deletes nothing (requireStillWriter), a manager neither.
-        const paused = keeps && (await isHeld(tx, userId, workspaceId));
+        const paused = writes && (await isHeld(tx, userId, workspaceId));
         // Where the page before this one ended, looked up once: the row of a version that was deleted goes at last
         // too (removeEmptied), and a page after it would be an empty one, which reads as the end of the list.
         const ended = after

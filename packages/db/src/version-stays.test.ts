@@ -431,6 +431,10 @@ describe('the list of a file’s versions', () => {
                 expiresAt: sql`pg_catalog.now() + interval '1 day'`,
             });
             expect(await offered(userId)).toEqual([false, false, false]);
+            setting.on = false;
+            const off = (await list(userId, folder, item))!.versions.map((it) => it.mayDelete);
+            setting.on = true;
+            expect(off).toEqual([false, false]);
             const page = (await list(userId, folder, item))!;
             const { currentVersionId, versionChanges } = page;
             await expect(
