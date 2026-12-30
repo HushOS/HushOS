@@ -10,7 +10,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 - No answer is `FamilySync.transient`, by [the shared list](../../../docs/families-clients.md#answers-from-the-server); `noAnswer` and `busy` (`Answers.kt`) have its statuses, and `ApiError.silent`, `NotFound.silent` and `AuthFailure.silent` say that a refusal wasn't HushOS's own.
     - `FamilyState.Failed.of` sets `transient` and `outdated` where the error arose; `FamilyState.letsGo` reads them. Nothing compares the words.
     - A state that let go stays through a later look without an answer (`FamilyState.staysClosed`).
-    - A families' list that didn't come is judged by `FamilyListFailure`, and `FamiliesModel.listNow` closes what it says. Test: `aRefusedListClosesWhatIsShownAndAGoodOneOpensIt`.
+    - A families' list that didn't come is judged by `FamilyListFailure`, and `FamiliesModel.listFailed` closes what it says. `listRefused` stays until a list comes: `refreshFamily` then asks for the list instead, and `show` drops what a check that was out found. Tests: `aRefusedListClosesWhatIsShownAndAGoodOneOpensIt`, `onlyAListThatComesOpensAFamilyAfterARefusedOne`.
 - A refusal is `GroupsApiError`. `sendCall` answers a `CallAnswer` (status 0 is no answer) and never throws for a refusal.
 - The family-write number is `GROUP_WRITE`, on `call` and `raw`; its 426 is said by `callWords`. Test: `FamilyManageTest.anUnknownOutcomeResendsTheSameBytes`.
 

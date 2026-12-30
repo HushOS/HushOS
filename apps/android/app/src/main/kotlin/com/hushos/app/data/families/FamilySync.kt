@@ -229,7 +229,8 @@ sealed interface FamilyState {
  * is let go of. The next list that comes has each checked, which opens it again. No answer changes nothing.
  */
 class FamilyListFailure(error: Throwable, served: Boolean?, states: Map<String, FamilyState>) {
-    private val refused = !FamilySync.transient(error)
+    /* The list was answered with a no: only one that comes opens a family again, never a check of that family alone. */
+    val refused: Boolean = !FamilySync.transient(error)
 
     /*
      * The server has no families, which it says so itself (501). One from before them has no such route, and its bare 404 counts

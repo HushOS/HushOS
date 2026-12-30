@@ -314,6 +314,8 @@ public struct RefusedFolders: Sendable {
  * is let go of. The next list that comes has each checked, which opens it again. No answer changes nothing.
  */
 public struct FamilyListFailure: Sendable {
+    /* The list was answered with a no. */
+    public let refused: Bool
     /* The server has no families. */
     public let unserved: Bool
     /* The families that close, and as what. */
@@ -322,7 +324,7 @@ public struct FamilyListFailure: Sendable {
     /* `served`: whether the server has listed families in this session, nil before it said. */
     public init(_ error: Error, served: Bool?, states: [String: FamilyState]) {
         let cause = FamilySync.cause(of: error)
-        let refused = cause == .refusal || cause == .outdated
+        refused = cause == .refusal || cause == .outdated
         // A server without families says so (501). One from before them has no such route, and its bare 404 counts only
         // where no family was heard of: in front of a server that has them it is somebody else's.
         let status = (error as? GroupsAPIError)?.status
@@ -332,4 +334,21 @@ public struct FamilyListFailure: Sendable {
 
     /* Whether the list is asked for by itself again: always, but of a server that has no families, and had none open here. */
     public static func asksAgain(served: Bool?, states: [String: FamilyState]) -> Bool { served != false || !states.isEmpty }
+}
+
+/*
+ * Whether the families' list was last answered with a no. Until one comes, no check of a family alone opens it: whoever asks for
+ * one asks for the list instead, and what a check that was out finds waits for it.
+ */
+public struct FamilyListStanding: Sendable {
+    public private(set) var refused = false
+
+    public init() {}
+
+    public mutating func failed(_ failure: FamilyListFailure) { if failure.refused { refused = true } }
+
+    public mutating func came() { refused = false }
+
+    /* Whether `state`, which would have a family open, waits for the list. */
+    public func holds(_ state: FamilyState) -> Bool { refused && !FamilyReleases.letsGo(state) }
 }

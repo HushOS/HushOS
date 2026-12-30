@@ -726,7 +726,7 @@ extension OnFakeDrive {
          * The families' list refused, in HushOS's words or as something this app can't place, closes the family on screen and lets go
          * of nothing; no answer, a page in front of the server's included, leaves it. The next good list opens it again. Fails if a
          * refused list leaves a family open, if a page closes it, if either costs the phone its keys or its place in Files, or if a
-         * server that had families is never asked again.
+         * server that had families is never asked again; or if a check of one family alone may open it while the list is refused.
          */
         @Test func aRefusedListClosesWhatIsShownAndAGoodOneOpensIt() async throws {
             let family = try FamilyFixture()
@@ -745,10 +745,13 @@ extension OnFakeDrive {
             }
             let page = Data("<html>Sign in to the Wi-Fi</html>".utf8)
             let shown = [family.groupId: open]
+            var standing = FamilyListStanding()
             for answer in [(0, [:]), (429, ["code": "rate-limited", "message": "Wait."]), (503, ["code": "unavailable", "message": "Not now."]),
                            (404, ["message": "Not found."]), (403, ["code": "blocked"]), (404, page), (403, page), (426, page), (200, page)] as [(Int, Any)] {
                 let failure = try await met(answer, shown)
                 #expect(failure.closed.isEmpty && !failure.unserved, "\(answer)")
+                standing.failed(failure)
+                #expect(!standing.refused && !standing.holds(open), "\(answer)")
             }
             for (answer, words) in [(Self.notServed, "Families aren’t available on this server."), (Self.outdated, AppUpdate.words),
                                     ((403, ["code": "not-today", "message": "Not today."]), "Something went wrong. Try again in a moment."),
@@ -761,6 +764,13 @@ extension OnFakeDrive {
                 // No answer after it opens nothing; what a check accepts does.
                 #expect(FamilyReleases.staysClosed(closed, after: .failed(FamilyWords.noAnswer, .noAnswer)) && !FamilyReleases.staysClosed(closed, after: open))
                 #expect(!FamilyReleases.staysClosed(open, after: .failed(FamilyWords.noAnswer, .noAnswer)))
+                // A check of the family alone doesn't, until a list comes; no answer about the list is none that came. An end always lands.
+                standing.failed(failure)
+                standing.failed(try await met((503, ["code": "unavailable", "message": "Not now."]), failure.closed))
+                #expect(standing.refused && standing.holds(open) && standing.holds(.failed(FamilyWords.noAnswer, .noAnswer)), "\(answer)")
+                #expect(!standing.holds(.wiped) && !standing.holds(closed), "\(answer)")
+                standing.came()
+                #expect(!standing.refused && !standing.holds(open), "\(answer)")
             }
             // Its keys, its record and its place in Files are as they were, and the next list's check opens it.
             #expect(try await phone.vault.children(of: family.rootId).map(\.name) == ["Recipes.txt"] && phone.sync.releases.take().isEmpty)

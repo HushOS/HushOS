@@ -317,9 +317,15 @@ final class DriveStore {
         isFamily(file) && familyAreaGroups[file.node.workspaceId.lowercased()].flatMap { familyStates[$0] } == nil
     }
 
-    /* Access to the open editor's file couldn't be confirmed: asked again (its family's check, or the shares' listing). */
+    /* Access to the open editor's file couldn't be confirmed: asked again (its family's check, by the families' list where it is in none, or the shares' listing). */
     func recheckEditorAccess(_ file: Opened) async {
-        if let family = family(of: file) { await refreshFamily(family) } else { await refreshMounts() }
+        if let family = family(of: file) {
+            await refreshFamily(family)
+        } else if isFamily(file) {
+            await refreshFamilies(force: true)
+        } else {
+            await refreshMounts()
+        }
     }
 
     /* The open editor's file was taken out of reach while it was on screen: it ends, its text gone (TextEditorScreen). */
@@ -525,6 +531,7 @@ final class DriveStore {
      * the live sync keeps trying), false once it said it has none (404/501), true once it listed.
      */
     var familiesServed: Bool?
+    @ObservationIgnored var familyListStanding = FamilyListStanding()
     var familyDetails: [String: GroupDetail] = [:]
     var familySyncing: Set<String> = []
     /* Woken as each check in `familySyncing` ends. */
