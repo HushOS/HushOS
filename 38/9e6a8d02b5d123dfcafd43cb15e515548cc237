@@ -1,0 +1,61 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWords.swift
+  s_01f69efdba56ca::t_97a6206ed3a3cd 43
+apps/web/src/lib/api/add-links.db.test.ts
+  s_01f69efdba56ca::t_162d1e9a840154 328,385,387-388,924-925,934-937
+crates/hushos-core/examples/add_files_fixtures.rs
+  s_01f69efdba56ca::t_bb525ac95d0300 1,25,41-54,58,64-66,135,141,144-146
+crates/hushos-core/fixtures/make_sent_box_cases.py
+  s_01f69efdba56ca::t_0c5c011ce47d88 1-105
+crates/hushos-core/fixtures/sent-box-cases.json
+  s_01f69efdba56ca::t_2ffc2c49365b41 1-207
+crates/hushos-core/fixtures/web-add-files.json
+  s_01f69efdba56ca::t_21813de9a4ff18 3-6,10,12,14-18,20-26,28-30,34-37,39,42-44,52-53,56-57,59-60,64-67,69,72-74,82-83,86-87,89-120
+crates/hushos-core/src/drive/add_files.rs
+  s_01f69efdba56ca::t_79015c78dfd60d 18-19,26-28,30,37,41,47,60-68,490,494-503,507,544,595,597-599,605,609-618,633-651,653-654,660-669,671-676,686-720,1048-1050,1064-1069,1077,1079,1085,1104,1118,1120-1122,1126,1128,1151,1164-1166,1175,1186,1188-1235,1237-1245,1247-1249,1255-1257,1267-1279
+crates/hushos-core/src/drive/add_links.rs
+  s_01f69efdba56ca::t_33e4546f65972a 13-14,24,541-543,545-546,550,724
+crates/hushos-core/src/drive/content_v4.rs
+  s_01f69efdba56ca::t_880600dcbbcfbd 17,77-81,94,105-109,112
+crates/hushos-core/src/primitives/error.rs
+  s_01f69efdba56ca::t_22a34f6401d219 15-18,23-26
+crates/hushos-core/tests/add_files_fixtures.rs
+  s_01f69efdba56ca::t_cf70c9311032dd 63,75-87,104,106,135
+packages/crypto/scripts/add-files-fixtures.ts
+  s_01f69efdba56ca::t_88180fd3dad9a4 13,20,43,45,55-56,61-66,72-74
+packages/crypto/src/__fixtures__/core-add-files.json
+  s_01f69efdba56ca::t_43b2c244b0662d 2-3,6-8,21,23-24,27,29,31-32,36-38,51,53-54,57,59,61-92,98,101-102,110-112,114-119,121-122
+packages/crypto/src/drive/add-files-fixtures.test.ts
+  s_01f69efdba56ca::t_8fd9b940db75c0 3,72-74,79-89,103,112,118
+packages/crypto/src/drive/add-files-testkit.ts
+  s_01f69efdba56ca::t_5e34d87535d808 37-40,51,58-62
+packages/crypto/src/drive/add-files.test.ts
+  s_01f69efdba56ca::t_891ca6e1f96810 3,6-7,14,23,29,376,386-387,389-390,395,397,400,405-406,419,425,435-437,444,465,467-472,479,485-499,501-510,512-515,521-522,529,536,541-557
+packages/crypto/src/drive/add-files.ts
+  s_01f69efdba56ca::t_72970ac413a069 4,10-16,20,51-52,71-81,491,493-502,506,512,529-567,571-574,580,583-584,589,606-608,615-641
+packages/crypto/src/drive/content-v4.test.ts
+  s_01f69efdba56ca::t_36edeeb61aae20 234
+packages/crypto/src/drive/content-v4.ts
+  s_01f69efdba56ca::t_3fe5db71274889 2,40,74-83,88,95,107,113-133
+packages/crypto/src/drive/session-add-links.ts
+  s_01f69efdba56ca::t_1e081520d6becf 1,599-600,637,641,643-648
+packages/crypto/src/primitives/errors.ts
+  s_01f69efdba56ca::t_acce01d86bccf7 39-49
+packages/crypto/src/session.groups.test.ts
+  s_01f69efdba56ca::t_137994d3577817 7600
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "389e6a8d02b5d123dfcafd43cb15e515548cc237",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
