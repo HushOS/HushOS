@@ -1,5 +1,5 @@
 import sodium from 'libsodium-wrappers';
-import { CryptoError } from '../primitives/errors';
+import { CryptoError, UnknownSuiteError } from '../primitives/errors';
 import { copyOf } from '../primitives/keys';
 import { SIZES } from '../primitives/sizes';
 import {
@@ -38,7 +38,7 @@ export { SIGNED_CONTENT_SUITE };
 const THUMBNAIL_AT = KEY_BYTES + 8;
 const HASH_AT = THUMBNAIL_AT + 4;
 const CHUNK_AT = HASH_AT + CHUNK_HASH_BYTES;
-const RECORD_BYTES = CHUNK_AT + 4;
+export const SIGNED_RECORD_BYTES = CHUNK_AT + 4;
 
 export type SignedVersionRecord = {
     contentKey: Uint8Array;
@@ -72,22 +72,28 @@ export async function sealSignedVersion(
     nodeKey: Uint8Array,
     ctx: SignedVersionContext,
 ) {
+    const body = signedRecordBytes(record);
+    try {
+        return await seal(body, nodeKey, signedVersionContext(ctx));
+    } finally {
+        body.fill(0);
+    }
+}
+
+/* What a version's envelope and a sent file's box (add-files.ts) hold of its bytes. */
+export function signedRecordBytes(record: SignedVersionRecord) {
     if (record.contentKey.length !== KEY_BYTES) throw new CryptoError('Invalid content key.');
     signedContentLength(record.plaintextSize, record.thumbnailBytes);
     if (record.thumbnailHash?.length !== (record.thumbnailBytes ? CHUNK_HASH_BYTES : undefined))
         throw new CryptoError('Invalid thumbnail.');
-    const body = new Uint8Array(RECORD_BYTES);
+    const body = new Uint8Array(SIGNED_RECORD_BYTES);
     const view = new DataView(body.buffer);
     body.set(record.contentKey);
     view.setBigUint64(KEY_BYTES, BigInt(record.plaintextSize));
     view.setUint32(THUMBNAIL_AT, record.thumbnailBytes);
     if (record.thumbnailHash) body.set(record.thumbnailHash, HASH_AT);
     view.setUint32(CHUNK_AT, CHUNK_SIZE);
-    try {
-        return await seal(body, nodeKey, signedVersionContext(ctx));
-    } finally {
-        body.fill(0);
-    }
+    return body;
 }
 
 export async function openSignedVersion(
@@ -99,27 +105,31 @@ export async function openSignedVersion(
         throw new CryptoError('This encrypted envelope is damaged.');
     const body = await openEnvelopeBytes(envelope, nodeKey, signedVersionContext(ctx));
     try {
-        const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
-        const size = view.getBigUint64(KEY_BYTES);
-        const thumbnailBytes = view.getUint32(THUMBNAIL_AT);
-        const thumbnailHash = body.slice(HASH_AT, CHUNK_AT);
-        if (view.getUint32(CHUNK_AT) !== CHUNK_SIZE)
-            throw new CryptoError('This file was stored in a way this app does not support.');
-        if (
-            size > BigInt(Number.MAX_SAFE_INTEGER) ||
-            thumbnailBytes > THUMBNAIL_MAX_BYTES ||
-            (thumbnailBytes === 0 && thumbnailHash.some((byte) => byte !== 0))
-        )
-            throw new CryptoError('Invalid version envelope.');
-        return {
-            contentKey: body.slice(0, KEY_BYTES),
-            plaintextSize: Number(size),
-            thumbnailBytes,
-            thumbnailHash: thumbnailBytes ? thumbnailHash : null,
-        };
+        return readSignedRecord(body);
     } finally {
         body.fill(0);
     }
+}
+
+export function readSignedRecord(body: Uint8Array): SignedVersionRecord {
+    if (body.length !== SIGNED_RECORD_BYTES) throw new CryptoError('Invalid version envelope.');
+    const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    const size = view.getBigUint64(KEY_BYTES);
+    const thumbnailBytes = view.getUint32(THUMBNAIL_AT);
+    const thumbnailHash = body.slice(HASH_AT, CHUNK_AT);
+    if (view.getUint32(CHUNK_AT) !== CHUNK_SIZE) throw new UnknownSuiteError();
+    if (
+        size > BigInt(Number.MAX_SAFE_INTEGER) ||
+        thumbnailBytes > THUMBNAIL_MAX_BYTES ||
+        (thumbnailBytes === 0 && thumbnailHash.some((byte) => byte !== 0))
+    )
+        throw new CryptoError('Invalid version envelope.');
+    return {
+        contentKey: body.slice(0, KEY_BYTES),
+        plaintextSize: Number(size),
+        thumbnailBytes,
+        thumbnailHash: thumbnailBytes ? thumbnailHash : null,
+    };
 }
 
 export type SignedChunkContext = {

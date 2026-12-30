@@ -7739,7 +7739,7 @@ describe('a link that lets people add files, on a family folder', () => {
         const [contentKey, contentNonce] = [generateKey(), generateContentNonce()];
         const said = { name: 'beach.jpg', mime: null, modified: null, from: 'Erik' };
         const drop = await sealDrop(
-            { contentKey, plaintextSize: 5, thumbnailBytes: 0 },
+            { suite: 3, record: { contentKey, plaintextSize: 5, thumbnailBytes: 0 } },
             said,
             keys,
             { ...ctx, dropId: DROP, objectId: OBJECT },

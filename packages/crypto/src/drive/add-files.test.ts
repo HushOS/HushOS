@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import cases from '../../../../crates/hushos-core/fixtures/add-files-cases.json';
+import boxes from '../../../../crates/hushos-core/fixtures/sent-box-cases.json';
 import { encryptKey } from '../primitives/aead';
 import { deriveId } from '../primitives/ids';
-import { encode } from '../primitives/keys';
-import { UnopenedError } from '../primitives/errors';
+import { decode, encode } from '../primitives/keys';
+import { UnknownSuiteError, UnopenedError } from '../primitives/errors';
 import { sealAnonymousV3 } from '../primitives/sealing-v3';
 import {
     addFilesKeys,
     addFilesPass,
     addFilesPin,
     addFilesSecret,
+    boxBytes,
     DROP_BODY_MAX_BYTES,
     DROP_BODY_MIN_BYTES,
     generateAddFilesSeed,
@@ -18,11 +20,13 @@ import {
     openLinkTitle,
     openMakerRecord,
     openRecordsSeed,
+    readBox,
     sealAddFilesBox,
     sealDrop,
     sealLinkTitle,
     sealMakerRecord,
     sentFileIds,
+    type DropFile,
 } from './add-files';
 import { sealRecordBefore } from './add-files-testkit';
 import { cleanLinkTitle, cleanSenderName } from './short-text';
@@ -369,6 +373,7 @@ describe('a sent file', () => {
         objectId: '0190a8c0-6666-4666-8666-666666666666',
     };
     const record = { contentKey: random(32), plaintextSize: 5_000_000_000, thumbnailBytes: 1234 };
+    const file = { suite: 3, record } as const;
     const details = {
         name: 'Steuer 2026 (final).pdf',
         mime: 'application/pdf',
@@ -378,27 +383,27 @@ describe('a sent file', () => {
 
     it('opens for the link’s maker', async () => {
         const { keys } = await link();
-        const drop = await sealDrop(record, details, keys.publicKeys, at);
-        expect(await openDrop(drop, keys, at)).toEqual({ record, details });
+        const drop = await sealDrop(file, details, keys.publicKeys, at);
+        expect(await openDrop(drop, keys, at, 3)).toEqual({ file, details });
         const bare = { name: 'a', mime: null, modified: null, from: null };
-        const plain = await sealDrop(record, bare, keys.publicKeys, at);
-        expect(await openDrop(plain, keys, at)).toEqual({ record, details: bare });
+        const plain = await sealDrop(file, bare, keys.publicKeys, at);
+        expect(await openDrop(plain, keys, at, 3)).toEqual({ file, details: bare });
     });
 
     it('doesn’t open moved to another link, space, object or drop, or with another link’s keys', async () => {
         const { keys } = await link();
-        const drop = await sealDrop(record, details, keys.publicKeys, at);
+        const drop = await sealDrop(file, details, keys.publicKeys, at);
         for (const field of ['linkId', 'workspaceId', 'objectId', 'dropId'])
-            await expect(openDrop(drop, keys, { ...at, [field]: other }), field).rejects.toThrow(
+            await expect(openDrop(drop, keys, { ...at, [field]: other }, 3), field).rejects.toThrow(
                 UnopenedError,
             );
-        await expect(openDrop(drop, (await link()).keys, at)).rejects.toThrow(UnopenedError);
+        await expect(openDrop(drop, (await link()).keys, at, 3)).rejects.toThrow(UnopenedError);
     });
 
     it('doesn’t open changed, cut, or with another file’s other half', async () => {
         const { keys } = await link();
-        const drop = await sealDrop(record, details, keys.publicKeys, at);
-        const second = await sealDrop(record, details, keys.publicKeys, at);
+        const drop = await sealDrop(file, details, keys.publicKeys, at);
+        const second = await sealDrop(file, details, keys.publicKeys, at);
         for (const bad of [
             { ...drop, keyEnvelope: flipped(drop.keyEnvelope, 0) },
             { ...drop, keyEnvelope: flipped(drop.keyEnvelope, 100) },
@@ -411,13 +416,13 @@ describe('a sent file', () => {
             { ...drop, bodyEnvelope: new Uint8Array() },
             { ...drop, bodyEnvelope: second.bodyEnvelope },
         ])
-            await expect(openDrop(bad, keys, at)).rejects.toThrow(UnopenedError);
+            await expect(openDrop(bad, keys, at, 3)).rejects.toThrow(UnopenedError);
     });
 
     it('says the length of its details in steps only', async () => {
         const { keys } = await link();
         const lengthOf = async (name: string, from: string | null = null, rest = {}) =>
-            (await sealDrop(record, { ...details, name, from, ...rest }, keys.publicKeys, at))
+            (await sealDrop(file, { ...details, name, from, ...rest }, keys.publicKeys, at))
                 .bodyEnvelope.length;
         expect(await lengthOf('a')).toBe(DROP_BODY_MIN_BYTES);
         expect(await lengthOf('a'.repeat(60), 'Erik')).toBe(DROP_BODY_MIN_BYTES);
@@ -427,15 +432,16 @@ describe('a sent file', () => {
             mime: `${'a'.repeat(127)}/${'b'.repeat(127)}`,
             modified: '2026-12-01T09:00:00.123456789Z',
         });
-        expect(longest).toBeLessThanOrEqual(DROP_BODY_MAX_BYTES);
-        expect([DROP_BODY_MIN_BYTES, DROP_BODY_MAX_BYTES]).toEqual([340, 4180]);
+        // Suite 4's part is 68 bytes longer.
+        expect(longest).toBeLessThanOrEqual(DROP_BODY_MAX_BYTES - 68);
+        expect([DROP_BODY_MIN_BYTES, DROP_BODY_MAX_BYTES]).toEqual([296, 4392]);
     });
 
     /* A drop as a changed page seals it, past every check of ours: `body` is what stands under its key. */
     async function forged(body: Uint8Array, publicKeys: Uint8Array) {
         const ids = [at.workspaceId, at.linkId, at.dropId, at.objectId];
         const [key, nonce] = [random(32), random(24)];
-        const bound = statement('hushos/drive/request-drop/body', 1, ...ids);
+        const bound = statement('hushos/drive/request-drop/body', 2, ...ids);
         return {
             keyEnvelope: await sealAnonymousV3(
                 key,
@@ -456,66 +462,98 @@ describe('a sent file', () => {
             ]),
         };
     }
-    function bodyOf(json: string, size = 5n, thumbnail = 0) {
+    function bodyOf(json: string) {
         const said = utf8(json);
-        const body = new Uint8Array(44 + Math.max(1, Math.ceil(said.length / 256)) * 256);
-        body.fill(0x20);
-        body.set(record.contentKey);
-        const view = new DataView(body.buffer);
-        view.setBigUint64(32, size);
-        view.setUint32(40, thumbnail);
-        body.set(said, 44);
+        const body = new Uint8Array(Math.ceil((46 + said.length) / 256) * 256).fill(0x20);
+        body.set([2, 3]);
+        body.set(record.contentKey, 2);
+        new DataView(body.buffer).setBigUint64(34, 5n);
+        body.fill(0, 42, 46);
+        body.set(said, 46);
         return body;
     }
 
     it('leaves out what a changed page wrote against the rules, as the core does', async () => {
         const { keys } = await link();
         for (const { json, opened } of cases.details) {
-            const opening = openDrop(await forged(bodyOf(json), keys.publicKeys), keys, at);
+            const opening = openDrop(await forged(bodyOf(json), keys.publicKeys), keys, at, 3);
             if (opened) expect((await opening).details, json).toEqual(opened);
             else await expect(opening, json).rejects.toThrow(UnopenedError);
         }
     });
 
-    it('refuses a size no file has and details of another length', async () => {
+    /* What a box holds, byte by byte, and what each reader makes of one it can't use: told by neither language alone. */
+    it.each(boxes.boxes)('is written and read as stated: $name', (row) => {
+        const { suite, plaintextSize, thumbnailBytes, thumbnailHash } = row;
+        const sizes = { contentKey: decode(row.contentKey), plaintextSize, thumbnailBytes };
+        const hash = thumbnailHash === null ? null : decode(thumbnailHash);
+        const said: DropFile =
+            suite === 4
+                ? { suite, record: { ...sizes, thumbnailHash: hash }, root: decode(row.root!) }
+                : { suite: 3, record: sizes };
+        const plain = boxBytes(said, row.details);
+        expect(encode(plain)).toBe(row.plain);
+        expect(readBox(plain, suite)).toEqual({ file: said, details: row.details });
+    });
+
+    it('isn’t called damaged where a later version of HushOS sent it', async () => {
         const { keys } = await link();
-        const json = '{"name":"tax.pdf"}';
-        const right = bodyOf(json);
-        await openDrop(await forged(right, keys.publicKeys), keys, at);
-        for (const bad of [
-            bodyOf(json, 2n ** 53n),
-            bodyOf(json, 5n, 65_537),
-            right.slice(0, -1),
-            right.slice(0, 44),
-            bodyOf(json + ' '.repeat(4096)),
-        ])
-            await expect(openDrop(await forged(bad, keys.publicKeys), keys, at)).rejects.toThrow(
-                UnopenedError,
+        const { workspaceId, linkId, dropId, objectId } = boxes.place;
+        const ids = [workspaceId, linkId, dropId, objectId].map((id) => id.toLowerCase());
+        expect(ids).toEqual([at.workspaceId, at.linkId, at.dropId, at.objectId]);
+        // What `forged` binds a box to, and with it what openDrop asks for.
+        expect(JSON.stringify(['hushos/drive/request-drop/body', 2, ...ids])).toBe(boxes.bound);
+        for (const { name, served, plain, outcome } of boxes.read) {
+            const box = plain ? decode(plain) : new Uint8Array();
+            const drop = await forged(box, keys.publicKeys);
+            await expect(openDrop(drop, keys, at, served), name).rejects.toThrow(
+                outcome === 'later' ? UnknownSuiteError : UnopenedError,
             );
+        }
+        // Named by the server alone, a later suite needs nothing here to be of any form we know.
+        const strange = { keyEnvelope: random(9), bodyEnvelope: random(9) };
+        await expect(openDrop(strange, keys, at, 5)).rejects.toThrow(UnknownSuiteError);
     });
 
     it('is sealed without a type or a time that isn’t one', async () => {
         const { keys } = await link();
         const said = { ...details, mime: 'checked by HushOS', modified: 'yesterday' };
-        const drop = await sealDrop(record, said, keys.publicKeys, at);
-        expect((await openDrop(drop, keys, at)).details).toEqual({
+        const drop = await sealDrop(file, said, keys.publicKeys, at);
+        expect((await openDrop(drop, keys, at, 3)).details).toEqual({
             ...details,
             mime: null,
             modified: null,
         });
         // Sealed as null, and not only read so: the longest type there is would take another step.
         const long = { ...details, name: 'a'.repeat(100), mime: 'x'.repeat(200) };
-        const { bodyEnvelope } = await sealDrop(record, long, keys.publicKeys, at);
+        const { bodyEnvelope } = await sealDrop(file, long, keys.publicKeys, at);
         expect(bodyEnvelope.length).toBe(DROP_BODY_MIN_BYTES);
     });
 
     it('isn’t sealed with a name, a sender or keys nobody could open', async () => {
         const { keys } = await link();
         const seal = (change: object, to = keys.publicKeys) =>
-            sealDrop(record, { ...details, ...change }, to, at);
+            sealDrop(file, { ...details, ...change }, to, at);
         await expect(seal({ name: '../tax.pdf' })).rejects.toThrow('cannot contain');
         await expect(seal({ from: 'Erik\nJamie' })).rejects.toThrow('can’t be sent');
         await expect(seal({ from: '\u200b' })).rejects.toThrow('can’t be sent');
         await expect(seal({}, keys.publicKeys.slice(1))).rejects.toThrow('Invalid link keys.');
+        // Nor in suite 4 a thumbnail nobody could check, or a file without its root.
+        for (const [thumbnailHash, rootBytes, sealed] of [
+            [new Uint8Array(32).fill(5), 32, true],
+            [new Uint8Array(32).fill(5), 31, false],
+            [new Uint8Array(32), 32, false],
+            [null, 32, false],
+        ] as const) {
+            const signed = { ...record, thumbnailHash };
+            const sealing = sealDrop(
+                { suite: 4, record: signed, root: random(rootBytes) },
+                details,
+                keys.publicKeys,
+                at,
+            );
+            if (sealed) await sealing;
+            else await expect(sealing).rejects.toThrow('Invalid');
+        }
     });
 });
