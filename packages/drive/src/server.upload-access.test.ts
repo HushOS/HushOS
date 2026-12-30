@@ -13,7 +13,7 @@ import {
 import * as signed from '../../db/test/signed';
 import { onSigningVersion3 } from '../../db/test/writing';
 import { file, folder, member, root, share, uploadInput, type Account } from '../test/fixtures';
-import { expireUploads } from './jobs';
+import { deleteObjects, expireUploads } from './jobs';
 import * as server from './server';
 import type { ObjectStore } from './storage';
 
@@ -396,6 +396,11 @@ describe('the expiry job', () => {
         }
         expect(dropped).toHaveLength(2);
         expect(await storage()).toEqual({ used: MiB, reserved: 0n });
+        // The store may have put one together after all: whatever is under its key goes as well.
+        const deleted: string[] = [];
+        const primary = { delete: async (key: string) => void deleted.push(key) };
+        await deleteObjects({ primary: primary as unknown as ObjectStore, replica: null });
+        expect(deleted.sort()).toEqual(dropped.sort());
     });
 
     test('leaves alone an upload that is being finished again since the store was asked', async () => {
