@@ -64,9 +64,17 @@ describe('deleting a family folder', () => {
 
     test('its tombstone goes alone on the delete route, the folder leaves the family, and a later removal rotates only what is left', async () => {
         const { server, ctx, groupId, family, photos } = await withPhotos();
-        const staged = await stageChange(ctx, groupId, { kind: 'retire', workspaceId: photos });
+        const waiting = { files: 2, until: '2026-12-30T09:00:00.123456Z' };
+        const staged = await stageChange(
+            ctx,
+            groupId,
+            { kind: 'retire', workspaceId: photos },
+            { waiting },
+        );
         expect(staged).toMatchObject({ status: 'sent', outcome: { status: 'landed' } });
         const [call] = server.sent('delete');
+        // What its manager was told waits in it, or the server would delete nothing.
+        expect(call!.waiting).toEqual(waiting);
         expect(rowsOf(call!)).toEqual([
             { workspaceId: photos, workspaceKeyVersion: 2, commitment: '', retired: true },
         ]);

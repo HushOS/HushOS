@@ -50,7 +50,7 @@ import {
     familySharesRepository,
     groupsRepository,
     madeFor,
-    waitingRepository,
+    type waitingRepository,
 } from '@hushos/db';
 import {
     choiceView,

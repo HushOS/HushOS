@@ -23,7 +23,7 @@ import {
     keptRepository,
     restoreRepository,
     versionTimeRepository,
-    waitingRepository,
+    type waitingRepository,
 } from '@hushos/db';
 import type { PartCheck } from '@hushos/db/schema';
 import { log, sanitizeFailure } from '@hushos/logging';

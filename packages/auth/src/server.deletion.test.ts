@@ -293,7 +293,9 @@ describe('deleting an account', () => {
         const sam = await account();
         const { inbox } = await inboxFor(sam.userId);
         const link = await inbox.link();
-        const billing = vi.fn(async () => void (await inbox.waiting(link)));
+        const billing = vi.fn(async () => {
+            await inbox.waiting(link);
+        });
         await expect(deleteWithPassword(sam.sessionToken, billing)).rejects.toMatchObject({
             planStopped: true,
             waiting: [{ files: 1 }],

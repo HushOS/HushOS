@@ -34,11 +34,10 @@ async function toldOf(userId: string, of: (at: { path: string[]; trashed: string
     const at = (await waitingCounts(userId)).filter(of);
     return {
         files: at.reduce((sum, { files }) => sum + files, 0),
-        until:
-            at
-                .map(({ until }) => until)
-                .sort()
-                .at(-1) ?? null,
+        until: at.reduce<string | null>(
+            (last, { until }) => (last && last > until! ? last : until),
+            null,
+        ),
     };
 }
 const everything = () => true;
