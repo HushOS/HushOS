@@ -215,6 +215,8 @@ object TrashWords {
     /* What Empty Trash says: what goes and for whom, what goes with a folder, and what stays. */
     fun emptying(plan: EmptyTrashPlan, place: TrashPlace, inFamily: Boolean): String {
         val count = plan.going.size
+        // Emptied before its list was read (Not enough room): the server takes all of it.
+        if (place == TrashPlace.Mine && count == 0 && plan.unread.isEmpty()) return "Everything in ${if (inFamily) "My files’" else "the"} Trash is deleted for good. This can’t be undone."
         // My files' own: all of it goes, what this phone couldn't open included.
         if (place == TrashPlace.Mine && plan.unread.isNotEmpty()) {
             val shut = plan.unread.size

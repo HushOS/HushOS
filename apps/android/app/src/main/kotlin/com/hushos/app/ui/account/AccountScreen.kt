@@ -451,17 +451,18 @@ private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> U
         // Said, never linked: the app holds no way to where plans are paid for.
         plan.lapsed?.let { SettingsNote("${it.room} Nothing is deleted, but uploads pause while you’re over it.") }
     }
-    removing?.let { shown -> AlertDialog(
-        onDismissRequest = { removing = null },
-        title = { Text("Remove earlier versions?") },
-        text = { Text(shown.says) },
-        confirmButton = { TextButton(onClick = {
-            removing = null
-            model.removeEarlierVersions(shown)
-        }) { Text("Remove", color = alpine.danger) } },
-        dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
-    ) }
+    removing?.let { shown -> RemoveVersionsQuestion(shown, cancel = { removing = null }) { removing = null; model.removeEarlierVersions(shown) } }
 }
+
+/* Asked wherever a drive's earlier versions can be removed, in the words of what was shown there. */
+@Composable
+internal fun RemoveVersionsQuestion(shown: RemovalShown, cancel: () -> Unit, remove: () -> Unit) = AlertDialog(
+    onDismissRequest = cancel,
+    title = { Text("Remove earlier versions?") },
+    text = { Text(shown.says) },
+    confirmButton = { TextButton(onClick = remove) { Text("Remove", color = Alpine.colors.danger) } },
+    dismissButton = { TextButton(onClick = cancel) { Text("Cancel") } },
+)
 
 /* The meter split by what fills it, no stop dot and no gaps. */
 @Composable

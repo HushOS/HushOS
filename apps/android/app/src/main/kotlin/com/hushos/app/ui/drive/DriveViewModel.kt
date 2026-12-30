@@ -4714,6 +4714,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             figures = { families.inVault(session) { ofDrive { it.api.storage(it.workspaceId) } }?.getOrNull()?.also { now -> _state.update { it.copy(storage = now) } } })
         if (removed is EarlierVersions.Removed.Over) return false
         refreshStorage(); refreshAccount()
+        if (removed is EarlierVersions.Removed.Unsure) { notify(EarlierVersions.UNSURE); return false }
         val left = removed as? EarlierVersions.Removed.Left ?: return true
         when {
             left.why is NotAuthenticated -> sessionLost()

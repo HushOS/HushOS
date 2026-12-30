@@ -409,15 +409,19 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
     if (confirmEmpty && TrashWords.empties(plan, place)) {
         // The whole of one's own is emptied by the server, with what this list doesn't show.
         val loss = com.hushos.app.ui.sharing.rememberLoss(place to plan.going.map { it.item.id }) { model.addLinks.lossOfTrash(if (place == TrashPlace.Mine) null else plan.going) }
-        AlertDialog(
-            onDismissRequest = { confirmEmpty = false },
-            title = { Text(TrashWords.emptyTitle(place, inFamily = family != null)) },
-            text = { TrashQuestion(TrashWords.emptying(plan, place, inFamily = family != null), loss, if (plan.going.size == 1) "its link" else "their links") },
-            confirmButton = { TextButton(enabled = loss.known, onClick = { model.emptyTrash(place, plan.going); confirmEmpty = false }) { Text("Empty Trash", color = if (loss.known) alpine.danger else alpine.inkMuted) } },
-            dismissButton = { TextButton(onClick = { confirmEmpty = false }) { Text("Cancel") } },
-        )
+        EmptyTrashQuestion(plan, place, inFamily = family != null, loss, cancel = { confirmEmpty = false }) { model.emptyTrash(place, plan.going); confirmEmpty = false }
     }
 }
+
+/* Asked wherever the Trash can be emptied. */
+@Composable
+internal fun EmptyTrashQuestion(plan: EmptyTrashPlan, place: TrashPlace, inFamily: Boolean, loss: com.hushos.app.ui.sharing.AskedLoss, cancel: () -> Unit, empty: () -> Unit) = AlertDialog(
+    onDismissRequest = cancel,
+    title = { Text(TrashWords.emptyTitle(place, inFamily)) },
+    text = { TrashQuestion(TrashWords.emptying(plan, place, inFamily), loss, if (plan.going.size == 1) "its link" else "their links") },
+    confirmButton = { TextButton(enabled = loss.known, onClick = empty) { Text("Empty Trash", color = if (loss.known) Alpine.colors.danger else Alpine.colors.inkMuted) } },
+    dismissButton = { TextButton(onClick = cancel) { Text("Cancel") } },
+)
 
 /* What a deletion says, and what it takes of what was sent through a link and isn't added yet. */
 @Composable

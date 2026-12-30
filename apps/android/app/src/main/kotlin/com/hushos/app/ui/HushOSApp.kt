@@ -953,11 +953,19 @@ fun TransferSheet(model: DriveViewModel, transfers: List<TransferItem>, offline:
  * here, then the refused uploads go again. No way to the web's plans (store payment rules).
  */
 @Composable
-private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: List<TransferItem>, dismiss: () -> Unit) {
+private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: List<TransferItem>, dismiss: () -> Unit) =
+    Sheet(onDismissRequest = dismiss) { StorageFull(model, state, waiting, dismiss) }
+
+/* What is in it. Neither way deletes anything before its question was answered. */
+@Composable
+internal fun StorageFull(model: DriveViewModel, state: DriveState, waiting: List<TransferItem>, dismiss: () -> Unit) {
     val alpine = Alpine.colors
     val context = androidx.compose.ui.platform.LocalContext.current
     val busy = if (state.removingVersions) "versions" else if (state.trashes[com.hushos.app.ui.drive.TrashPlace.Mine]?.emptying != null) "trash" else null
-    LaunchedEffect(Unit) { model.refreshStorage(); model.refreshAccount() }
+    // As it was shown when it was tapped: the question's words, and what goes.
+    var removing by androidx.compose.runtime.retain.retain { mutableStateOf<RemovalShown?>(null) }
+    var emptying by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) { model.refreshStorage(); model.refreshAccount(); model.refreshTrash() }
     // Space freed: what didn't fit goes again, and nothing waits here any more.
     LaunchedEffect(waiting.isEmpty()) { if (waiting.isEmpty()) dismiss() }
     // What emptying the Trash would take of what came through links to it.
@@ -965,35 +973,38 @@ private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: 
     // Then they made room already: only the Trash is left to empty, and gives back what it takes without its own.
     val makeRoom = state.allowance?.versionsMakeRoom == true
     val trash = state.storage?.let { it.parts(0L, makeRoom).trash } ?: 0L
-    // Only once it is known whether they take any.
-    val removal = state.allowance?.takeIf { !it.versionsMakeRoom }?.let { RemovalShown.of(state.storage, it.own, false) }
+    // Only once it is known whether they take any, and not where it is known to free nothing: Plan and storage has it then.
+    val removal = state.allowance?.takeIf { !it.versionsMakeRoom }?.let { RemovalShown.of(state.storage, it.own, false) }?.takeUnless { it.removable.all && it.removable.bytes == 0L }
     // What the server checks uploads against (StorageAllowance.free), never quota less used.
     val free = state.allowance?.let { formatSpace(it.free) + (if (it.pool != null) " in the family’s storage" else "") } ?: "little room"
     val what = when (waiting.size) { 0 -> "This upload doesn’t fit"; 1 -> "“${waiting[0].name}” doesn’t fit"; else -> "These ${waiting.size} files don’t fit" }
-    Sheet(onDismissRequest = dismiss) {
-        Column(Modifier.fillMaxWidth().padding(bottom = AlpineSpace.S4)) {
-            Text("Not enough room", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
-            // A plan whose payment failed, or that is paused, is why the room is Free's: said first (never while pooled).
-            val lapsed = state.allowance?.let { PlanDisplay.of(it, state.billing).lapsed }?.let { it.room + " " } ?: ""
-            val sizes = waiting.mapNotNull { it.size }
-            val needs = when {
-                sizes.isEmpty() || sizes.size < waiting.size -> what
-                waiting.size == 1 -> "“${waiting[0].name}” needs ${formatSpace(sizes[0])}"
-                else -> "${waiting.size} files need ${formatSpace(sizes.sum())} together"
-            }
-            Text(lapsed + (if (makeRoom) "$needs, and ${formatSpace(state.allowance!!.free)} is free. Trash counts too." else "$what, and $free is free. Trash and earlier versions count too."), style = MaterialTheme.typography.bodyMedium,
-                color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = AlpineSpace.S3))
-            if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null && loss.known) { model.makeRoom() }
-            if (trash > 0) com.hushos.app.ui.sharing.LossLine(loss, "links to what’s in the Trash", Modifier.padding(horizontal = 24.dp))
-            if (removal != null) RoomOption(Icons.Outlined.History, "Remove earlier versions",
-                if (busy == "versions") "Removing…" else if (removal.removable.bytes > 0) "Frees ${if (removal.removable.all) "" else "at least "}${formatSpace(removal.removable.bytes)}" else null, enabled = busy == null) {
-                // Some left: the sheet stays, with what is said of it.
-                model.removeEarlierVersions(removal, forRoom = true)
-            }
-            if (trash == 0L && removal == null && state.storage != null && state.allowance != null) Text("Move files you don’t need to the Trash, empty it, then try again.",
-                style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp, vertical = AlpineSpace.S2))
-            TextButton(onClick = dismiss, modifier = Modifier.align(Alignment.End).padding(end = 16.dp)) { Text("Not now") }
+    Column(Modifier.fillMaxWidth().padding(bottom = AlpineSpace.S4)) {
+        Text("Not enough room", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+        // A plan whose payment failed, or that is paused, is why the room is Free's: said first (never while pooled).
+        val lapsed = state.allowance?.let { PlanDisplay.of(it, state.billing).lapsed }?.let { it.room + " " } ?: ""
+        val sizes = waiting.mapNotNull { it.size }
+        val needs = when {
+            sizes.isEmpty() || sizes.size < waiting.size -> what
+            waiting.size == 1 -> "“${waiting[0].name}” needs ${formatSpace(sizes[0])}"
+            else -> "${waiting.size} files need ${formatSpace(sizes.sum())} together"
         }
+        Text(lapsed + (if (makeRoom) "$needs, and ${formatSpace(state.allowance!!.free)} is free. Trash counts too." else "$what, and $free is free. Trash and earlier versions count too."), style = MaterialTheme.typography.bodyMedium,
+            color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = AlpineSpace.S3))
+        if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null && loss.known) { emptying = true }
+        if (trash > 0) com.hushos.app.ui.sharing.LossLine(loss, "links to what’s in the Trash", Modifier.padding(horizontal = 24.dp))
+        if (removal != null) RoomOption(Icons.Outlined.History, "Remove earlier versions",
+            if (busy == "versions") "Removing…" else if (removal.removable.bytes > 0) "Frees ${if (removal.removable.all) "" else "at least "}${formatSpace(removal.removable.bytes)}" else null, enabled = busy == null) {
+            removing = removal
+        }
+        if (trash == 0L && removal == null && state.storage != null && state.allowance != null) Text("Move files you don’t need to the Trash, empty it, then try again.",
+            style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp, vertical = AlpineSpace.S2))
+        TextButton(onClick = dismiss, modifier = Modifier.align(Alignment.End).padding(end = 16.dp)) { Text("Not now") }
+    }
+    // Some left: the sheet stays, with what is said of it.
+    removing?.let { shown -> com.hushos.app.ui.account.RemoveVersionsQuestion(shown, cancel = { removing = null }) { removing = null; model.removeEarlierVersions(shown, forRoom = true) } }
+    if (emptying) {
+        val plan = com.hushos.app.ui.drive.EmptyTrashPlan.of(state.trashes[com.hushos.app.ui.drive.TrashPlace.Mine]?.list ?: com.hushos.app.data.vault.TrashList()) { model.trashRefused(state, it) }
+        EmptyTrashQuestion(plan, com.hushos.app.ui.drive.TrashPlace.Mine, inFamily = model.families.trashFamily != null, loss, cancel = { emptying = false }) { emptying = false; model.makeRoom() }
     }
 }
 

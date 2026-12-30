@@ -48,6 +48,10 @@ class RemovalShown private constructor(val removable: Removable, val upTo: Strin
 object EarlierVersions {
     const val REMOVED = "Earlier versions removed"
     const val NOT_REMOVED = "Couldn’t remove the earlier versions."
+    const val UNSURE = "Couldn’t check that the earlier versions were removed."
+
+    /* The most a batch takes, on every server. */
+    private const val BATCH = 200
 
     /*
      * What the question says. A server that can't tell all of it has only the least it is. `shown`: the figure beside it, which
@@ -62,6 +66,8 @@ object EarlierVersions {
         data object All : Removed
         /* Some are still there. `bytes`: how much, once part of it went; null where that isn't known. `why`: null where the server just took no more. */
         data class Left(val bytes: Long?, val why: Throwable?) : Removed
+        /* No answer to the last of it, and what is there now may all have been replaced since the question: nobody can tell. */
+        data object Unsure : Removed
         /* The session it began in is over: nothing more was sent, and nobody is told. */
         data object Over : Removed
     }
@@ -79,13 +85,26 @@ object EarlierVersions {
             if (!stands()) return Removed.Over
             val step = (batch(shown) ?: return Removed.Over).getOrElse { why = it; null } ?: break
             gone += step.purged
-            if (step.left == 0) return if (stands()) Removed.All else Removed.Over
+            // Without `removable`, those of files in the Trash are told of by nothing but a batch that isn't full.
+            val done = step.removable?.let { it == 0 } ?: (step.remaining == 0 && step.purged < BATCH)
+            if (done) return if (stands()) Removed.All else Removed.Over
             if (step.purged == 0) break
         }
         if (!stands()) return Removed.Over
-        val left = figures()?.removable
+        val now = figures()
         if (!stands()) return Removed.Over
-        if (left?.any == false) return Removed.All
-        return Removed.Left(left?.bytes?.takeIf { gone > 0 && it > 0 }, why)
+        if (now?.removable?.any == false) return Removed.All
+        val newer = now != null && later(now.removableUpTo, shown.upTo)
+        // A refusal took nothing; anything else may have landed.
+        val unanswered = why != null && why !is NotAuthenticated && (why as? ApiError)?.status !in 400..499
+        if (unanswered && newer) return Removed.Unsure
+        return Removed.Left(now?.removable?.bytes?.takeIf { gone > 0 && it > 0 && !newer }, why)
+    }
+
+    /* Whether some there now may have been replaced after `shown`; where either says no time, they may. */
+    private fun later(now: StorageBreakdown.UpTo, shown: String?): Boolean {
+        val last = (now as? StorageBreakdown.UpTo.Time)?.at ?: return true
+        if (shown == null) return true
+        return try { java.time.Instant.parse(last) > java.time.Instant.parse(shown) } catch (_: java.time.format.DateTimeParseException) { last != shown }
     }
 }

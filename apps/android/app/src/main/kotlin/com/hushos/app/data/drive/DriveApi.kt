@@ -320,9 +320,7 @@ data class EmptyTrashResult(
     val purged: Int, val remaining: Int,
     /* Earlier versions only: those of files in the Trash counted too; null from a server that doesn't say. */
     val removable: Int? = null,
-) {
-    val left: Int get() = removable ?: remaining
-}
+)
 data class TrashListing(val items: List<TrashEntry>, val nextCursor: String?)
 data class NodeChange(val kind: String, val changeSeq: Int, val node: NodeView?, val nodeId: String?) {
     /* Whether it says what changed: a kind from after this app says nothing to it. */

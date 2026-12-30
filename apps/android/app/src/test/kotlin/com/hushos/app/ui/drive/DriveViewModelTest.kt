@@ -5,6 +5,7 @@ import com.hushos.app.data.drive.RemovalShown
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -516,6 +517,65 @@ class DriveViewModelTest {
         } finally {
             let.countDown()
         }
+    }
+
+    /*
+     * Not enough room. Each way asks before it deletes, and Remove takes what its question showed though the figures moved on while
+     * it was open. Fails if a tap on either deletes at once, or if what was replaced since goes with the rest.
+     */
+    @Test
+    fun makingRoomAsksBeforeItDeletes() {
+        val shown = "2026-12-01T00:00:00Z"
+        val upTo = java.util.concurrent.atomic.AtomicReference(shown)
+        val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
+        server.extraRoutes = { _, parts, _, body ->
+            when {
+                parts.first() == "drive" && parts.last() == "storage" -> 200 to org.json.JSONObject().put("trashBytes", "4096").put("trashItems", 1)
+                    .put("supersededBytes", "0").put("supersededVersions", 0).put("removableBytes", "2048").put("removableUpTo", upTo.get())
+                parts.last() == "discard-superseded" -> { sent += body.getString("upTo"); 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0).put("removable", 0) }
+                parts.takeLast(2) == listOf("trash", "empty") -> { sent += "trash"; 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0) }
+                else -> null
+            }
+        }
+        val waiting = TransferItem("waiting", "upload", "film.mov", 0f, failed = true, message = com.hushos.app.data.TransferQueue.NO_ROOM)
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity.setContent {
+            val state by model.state.collectAsState()
+            com.hushos.app.ui.HushOSTheme { com.hushos.app.ui.StorageFull(model, state, listOf(waiting)) {} }
+        }
+        // The page's and its question's, each in a window of its own.
+        fun named(text: String): androidx.compose.ui.semantics.SemanticsNode? {
+            val roots = ArrayList<androidx.compose.ui.node.RootForTest>()
+            fun look(view: android.view.View) {
+                if (view is androidx.compose.ui.node.RootForTest) roots += view
+                if (view is android.view.ViewGroup) repeat(view.childCount) { look(view.getChildAt(it)) }
+            }
+            look(activity.window.decorView)
+            org.robolectric.shadows.ShadowDialog.getShownDialogs().filter { it.isShowing }.forEach { look(it.window!!.decorView) }
+            fun all(node: androidx.compose.ui.semantics.SemanticsNode): List<androidx.compose.ui.semantics.SemanticsNode> = listOf(node) + node.children.flatMap(::all)
+            return roots.flatMap { all(it.semanticsOwner.rootSemanticsNode) }
+                .firstOrNull { node -> node.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }?.any { it.text == text } == true }
+        }
+        fun press(text: String) {
+            eventually(text) { named(text)?.config?.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled) == false }
+            named(text)!!.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!.invoke()
+            settle()
+        }
+        press("Empty trash")
+        assertTrue("asked", named("Empty the Trash?") != null)
+        press("Cancel")
+        press("Remove earlier versions")
+        assertTrue("asked", named("Remove earlier versions?") != null)
+        assertEquals("deleted before the answer", emptyList<String>(), sent.toList())
+        upTo.set("2026-12-09T00:00:00Z")
+        model.refreshStorage()
+        eventually("the figures moved on") { (model.state.value.storage?.removableUpTo as? com.hushos.app.data.drive.StorageBreakdown.UpTo.Time)?.at == upTo.get() }
+        press("Remove")
+        eventually("it went") { sent.isNotEmpty() && !model.state.value.removingVersions }
+        assertEquals(listOf(shown), sent.toList())
+        press("Empty trash")
+        press("Empty Trash")
+        eventually("emptied") { "trash" in sent }
     }
 
     /*
