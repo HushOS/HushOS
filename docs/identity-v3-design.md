@@ -491,7 +491,7 @@ Built, with no client that writes or reads suite 4 yet:
 
 - **The root is on the stored file's row** (`drive_objects.content_root`), and the list in a table of its own (`drive_object_hashes`), which goes when the stored bytes go and not before. A report that holds a deleted file's bytes holds its list with them.
 - **A version of a suite 4 file is only ever checked with the root on the row of the file it points at.** The server takes no root from whoever signs, and a row without one is an error, never `unread`.
-- **An account on version 2 can't copy, restore or take in such a file:** its statement has no words for the bytes. It is answered `needs-identity-v3` before anything is written or counted. Its key changes go through, or a family with such a member couldn't remove anybody.
+- **An account on version 2 can't write a new record of such a file:** no copy, no restore that writes one, no taking in, since its statement has no words for the bytes. The older restore, which only makes an earlier version the present one again, signs nothing, and that version's own signature goes on holding. It is answered `needs-identity-v3` before anything is written or counted. Its key changes go through, or a family with such a member couldn't remove anybody.
 - **Views say `contentRoot`** for suite 4 and leave it out otherwise.
 
 Every answer that says where a file is (one's own, shared, through a link, in a report, several at once, waiting to be taken in) has one shape. Suites 1 to 3 have `url`, as they always did. Suite 4 has no `url`:

@@ -12,6 +12,7 @@ import {
     REPAIR_MS,
     changeable,
     broughtByLink,
+    envelopeLengthFor,
     lockWorkspace,
     nextChangeSeq,
     rotationAsked,
@@ -918,7 +919,8 @@ export type RotatedNodeInput = {
 /*
  * `unsupported`: a record signed in a form the server does not take there (a
  * legacy re-seal of a row that carries an origin, a re-key of a row with
- * nothing to keep, or in a group's area anything that would claim authorship).
+ * nothing to keep, or in a group's area anything that would claim authorship),
+ * or a version sealed otherwise than its stored file's suite has it.
  */
 export type RotateOutcome =
     | 'ok'
@@ -1588,6 +1590,8 @@ export async function rotateNodeIn(
             carried.push(version.id);
             continue;
         }
+        // Its length goes with the stored file's suite, as in a copy, a restore and a take-in.
+        if (contentKeyEnvelope.length !== envelopeLengthFor(row.contentSuite)) return 'unsupported';
         const fields = {
             workspaceId: input.workspaceId,
             nodeId: item.id,

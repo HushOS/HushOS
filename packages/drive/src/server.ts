@@ -4794,7 +4794,7 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                   metadataDropOrigin: node.rotated.metadataDropOrigin === true,
                   versions: node.rotated.versions.map((v) => ({
                       id: v.id,
-                      // Resealed in the object's own suite: 72 bytes for suite 1, 84 for 2 and 3.
+                      // Resealed in the object's own suite: 72 bytes for suite 1, 84 for 2 and 3, 120 for 4.
                       contentKeyEnvelope: v.contentKeyEnvelope
                           ? anyVersionEnvelope(v.contentKeyEnvelope)
                           : null,

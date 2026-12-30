@@ -310,6 +310,44 @@ describe('a key change', () => {
         expect([good.status, await run.finish()]).toEqual(['ok', true]);
     });
 
+    test('leaves a file as it was where a version is sealed as another suite has it', async () => {
+        const four = await stored(file);
+        const three = await own.file(folder, 'three');
+        const run = await change(own, folder);
+        const above = await run.send(folder, root);
+        for (const [item, length] of [
+            [file, 84],
+            [three, 120],
+        ] as const) {
+            const id = await presentOf(item.id);
+            const wrong = await run.send(item, above.now, {
+                over: async () => ({
+                    versions: [{ id, contentKeyEnvelope: randomBytes(length) }],
+                }),
+            });
+            expect(wrong.status).toBe('unsupported');
+            expect(await own.version(item.id, item.key)).toBe(1000);
+        }
+        await reads(file, four);
+    });
+
+    test('goes through beside an upload in suite 4 that began and never ended', async () => {
+        await own.upload({ onto: file });
+        await own.upload({ into: folder });
+        // As one is before its last part: its writer signs the root at the end.
+        const begun = await db
+            .update(driveObjects)
+            .set({ contentSuite: 4 })
+            .where(eq(driveObjects.status, 'pending'))
+            .returning();
+        expect(begun).toMatchObject([{ contentRoot: null }, { contentRoot: null }]);
+        const run = await change(own, folder);
+        const above = await run.send(folder, root);
+        const done = await run.send(file, above.now);
+        expect([done.status, await run.finish()]).toEqual(['ok', true]);
+        expect(await own.version(file.id, done.now.key)).toBe(1000);
+    });
+
     test('goes through for a member on version 2 keys, who keeps the writer’s signature beside', async () => {
         const sam = await account();
         const manager = await account();

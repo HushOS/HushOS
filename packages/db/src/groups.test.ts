@@ -1308,7 +1308,7 @@ describe('departures', () => {
                 workspaceId: group.areaId,
                 userId: creator.userId,
                 node,
-                version: { id: randomUUID(), contentKeyEnvelope: randomBytes(72) },
+                version: { id: randomUUID(), contentKeyEnvelope: randomBytes(84) },
                 object: {
                     id: objectId,
                     objectKey: `ws/${group.areaId}/${objectId}`,
@@ -1373,7 +1373,7 @@ describe('departures', () => {
                 mode: 'same-node',
                 userId: creator.userId,
                 keyEpoch: file.keyEpoch,
-                contentKeyEnvelope: randomBytes(72),
+                contentKeyEnvelope: randomBytes(84),
             }),
         ).toMatchObject({ status: 'rotating' });
         // The walk re-keys the top folder and the file: then a new version goes again.
@@ -1405,7 +1405,7 @@ describe('departures', () => {
                                         ? [
                                               {
                                                   id: file.currentVersionId!,
-                                                  contentKeyEnvelope: randomBytes(72),
+                                                  contentKeyEnvelope: randomBytes(84),
                                               },
                                           ]
                                         : [],
@@ -3036,7 +3036,7 @@ describe('departures', () => {
                 | { file: { id: string; keyEpoch: number; currentVersionId: string | null } },
         ) {
             const objectId = randomUUID();
-            const contentKeyEnvelope = randomBytes(72);
+            const contentKeyEnvelope = randomBytes(84);
             const node =
                 'parent' in into
                     ? {
@@ -3168,7 +3168,7 @@ describe('departures', () => {
                                           metadataEnvelope: randomBytes(100),
                                           versions: node.versions.map((version) => ({
                                               id: version.id,
-                                              contentKeyEnvelope: randomBytes(72),
+                                              contentKeyEnvelope: randomBytes(84),
                                           })),
                                           shares: [],
                                           links: [],
@@ -3571,7 +3571,7 @@ describe('departures', () => {
                     mode: 'same-node',
                     userId: creator.userId,
                     keyEpoch: photoNow.keyEpoch,
-                    contentKeyEnvelope: randomBytes(72),
+                    contentKeyEnvelope: randomBytes(84),
                 }),
             ).toMatchObject({ status: 'rotating' });
             const besideTrips = async (parentKeyEpoch: number) =>
@@ -3586,7 +3586,7 @@ describe('departures', () => {
                         keyEnvelope: randomBytes(72),
                         metadataEnvelope: randomBytes(100),
                     },
-                    contentKeyEnvelope: randomBytes(72),
+                    contentKeyEnvelope: randomBytes(84),
                 });
             expect(await besideTrips(trips.keyEpoch)).toMatchObject({ status: 'rotating' });
 
@@ -3619,7 +3619,7 @@ describe('departures', () => {
                     mode: 'same-node',
                     userId: creator.userId,
                     keyEpoch: docNow.keyEpoch,
-                    contentKeyEnvelope: randomBytes(72),
+                    contentKeyEnvelope: randomBytes(84),
                 }),
             ).toMatchObject({ status: 'published' });
             // Trips is re-keyed: the waiting version goes in beside it, under Trips' new key.
