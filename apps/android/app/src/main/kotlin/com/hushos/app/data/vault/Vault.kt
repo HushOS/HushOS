@@ -1280,7 +1280,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* Out of the ledger first (saved before the server hears of it), so no rotation ever seals it again. */
     /* False only for a family link whose removal from the family's list is still owed (END_UNLISTED). */
     fun revokeLink(link: LinkView, item: Opened): Boolean {
-        if (isFamilyWorkspace(item.node.workspaceId)) return endFamilyShare(item, linkGrantee(link.id.lowercase()), link.record) { api.revokeLink(link.id, item.node.workspaceId) }
+        if (isFamilyWorkspace(item.node.workspaceId)) return endFamilyShare(item, linkGrantee(link.id.lowercase()), link.record) { api.revokeLink(link.id, item.node.workspaceId, it) }
         refuseFamilyWrite(item.node.workspaceId)
         var held = false
         updateSettings { held = held || it.ledger.hasLink(link.id, item.id); it.removeLink(link.id) }
@@ -1323,7 +1323,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * A share or link ended in a family folder (endGrant), `grantee` as the row pressed names them. The item's new keys
      * come after (rekeyFamilyItem: docs/family-sharing-design.md 4, as built).
      */
-    private fun endFamilyShare(item: Opened, grantee: String, record: com.hushos.core.SignedShareRecord?, end: () -> Unit): Boolean =
+    private fun endFamilyShare(item: Opened, grantee: String, record: com.hushos.core.SignedShareRecord?, end: (going: () -> Unit) -> Unit): Boolean =
         endGrant(item.node.workspaceId, item.id, grantee, record, end)
 
     /*
@@ -1677,7 +1677,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* Out of the ledger first (saved before the revoke and the rotation after it), so no rotation seals to them again. */
     /* False only for a family share whose removal from the family's list is still owed (END_UNLISTED). */
     fun revokeShare(share: OwnedShare, item: Opened): Boolean {
-        if (isFamilyWorkspace(item.node.workspaceId)) return endFamilyShare(item, share.granteeId, share.record) { api.revokeShare(share.id, item.node.workspaceId) }
+        if (isFamilyWorkspace(item.node.workspaceId)) return endFamilyShare(item, share.granteeId, share.record) { api.revokeShare(share.id, item.node.workspaceId, it) }
         refuseFamilyWrite(item.node.workspaceId)
         var held = false
         updateSettings { held = held || it.ledger.hasShare(item.id, share.granteeId); it.removeShare(item.id, share.granteeId) }

@@ -885,8 +885,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
         write(workspaceId, if (whileCurrent != null) "/versions/$versionId/beneath/$whileCurrent" else "/versions/$versionId", body, "DELETE")
     }
 
-    fun revokeLink(linkId: String, workspaceId: String) {
-        write(workspaceId, "/links/$linkId", JSONObject().put("workspaceId", workspaceId), "DELETE")
+    fun revokeLink(linkId: String, workspaceId: String, onSend: () -> Unit = {}) {
+        write(workspaceId, "/links/$linkId", JSONObject().put("workspaceId", workspaceId), "DELETE", onSend)
     }
 
     fun fileReport(body: JSONObject): Boolean = send("/reports", body).optBoolean("duplicate")
@@ -993,9 +993,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
         write(workspaceId, "/shares/$shareId/envelope", JSONObject().put("workspaceId", workspaceId).put("keyEpoch", keyEpoch.toLong()).put("shareEnvelope", envelope), "PUT")
     }
 
-    fun revokeShare(shareId: String, workspaceId: String) {
+    fun revokeShare(shareId: String, workspaceId: String, onSend: () -> Unit = {}) {
         try {
-            write(workspaceId, "/shares/$shareId", JSONObject().put("workspaceId", workspaceId), "DELETE")
+            write(workspaceId, "/shares/$shareId", JSONObject().put("workspaceId", workspaceId), "DELETE", onSend)
         } catch (refused: ApiError) {
             if (refused.status == 409 && refused.code == "conflict") throw SharedAgain(refused.message.orEmpty())
             throw refused

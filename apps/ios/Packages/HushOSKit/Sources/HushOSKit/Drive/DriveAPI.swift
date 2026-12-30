@@ -431,9 +431,9 @@ public final class DriveAPI: Sendable {
     }
 
     /* DELETE of a share or link: done too when it has ended already (GrantEnded). A 404 that isn't the server's own is no answer. */
-    func endGrant(_ path: String, workspaceId: String) async throws {
+    func endGrant(_ path: String, workspaceId: String, kept: Dispatch? = nil) async throws {
         struct Revoked: Decodable { let revoked: Bool }
-        do { _ = try await perform(try mutation(path, method: "DELETE", body: ["workspaceId": workspaceId]), as: Revoked.self, certain: true) } catch is GrantEnded {}
+        do { _ = try await perform(try mutation(path, method: "DELETE", body: ["workspaceId": workspaceId]), as: Revoked.self, kept: kept, certain: true) } catch is GrantEnded {}
     }
 
     private func query(_ workspaceId: String, _ more: [URLQueryItem] = []) -> [URLQueryItem] {

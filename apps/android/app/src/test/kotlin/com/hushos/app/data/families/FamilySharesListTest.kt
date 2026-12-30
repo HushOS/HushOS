@@ -397,6 +397,24 @@ class FamilySharesListTest {
     }
 
     /*
+     * A look read before it was owed for a later list leaves that one as it is, one of it, with no answer and with a whole one.
+     * Fails if it is owed as it was read again, for an earlier list to pay, or settles the later one.
+     */
+    @Test
+    fun aLookNeverGoesBackToAnEarlierList() {
+        forPair("a")
+        for (live in listOf(null, setOf("a"))) {
+            val folder = Folder(version = 1, listed = listOf("a"))
+            folder.live = live
+            val read = look()
+            val later = read.copy(from = 7)
+            folder.whileAsked = { store.pend(markUser, markFolder) { FamilyOwed(looks = listOf(later)) } }
+            runCatching { list(folder).update(paying(read)) }
+            assertEquals(listOf(later), owed.looks)
+        }
+    }
+
+    /*
      * A new role on a list with no room for both: the old one is looked at first, and stays where it was shared here again
      * meanwhile. Fails if the write is refused as too long, or a live share goes for it.
      */

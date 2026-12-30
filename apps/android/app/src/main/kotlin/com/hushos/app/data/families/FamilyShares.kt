@@ -208,15 +208,18 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
         write(userId, workspaceId, kept.copy(mark = mergeMarks(kept.mark ?: FamilySharesMark(emptyList()), FamilySharesMark(listOf(row), number))))
     }
 
+    /* What was owed before a change and is after it, and whether that is kept: the same as before where it couldn't be. */
+    class Pended(val before: FamilyOwed, val after: FamilyOwed, val stored: Boolean)
+
     /*
-     * Changes what is owed the list in one step; what was owed before it, and is after: the same where the change couldn't be
-     * kept. A file that is there and doesn't read stays as it is: none is owed by it meanwhile.
+     * Changes what is owed the list in one step, each thing kept once (FamilyOwed.once), whoever writes it. A file that is there
+     * and doesn't read stays as it is: none is owed by it meanwhile.
      */
-    fun pend(userId: String, workspaceId: String, change: (FamilyOwed) -> FamilyOwed): Pair<FamilyOwed, FamilyOwed> = synchronized(FamilyCopies.LOCK) {
-        val kept = whole(userId, workspaceId) ?: return FamilyOwed() to FamilyOwed()
-        val after = change(kept.owed)
-        val held = after == kept.owed || (lasts() && runCatching { write(userId, workspaceId, kept.copy(owed = after)) }.isSuccess)
-        kept.owed to (if (held) after else kept.owed)
+    fun pend(userId: String, workspaceId: String, change: (FamilyOwed) -> FamilyOwed): Pended = synchronized(FamilyCopies.LOCK) {
+        val kept = whole(userId, workspaceId) ?: return Pended(FamilyOwed(), FamilyOwed(), false)
+        val after = change(kept.owed).once()
+        val stored = after == kept.owed || (lasts() && runCatching { write(userId, workspaceId, kept.copy(owed = after)) }.isSuccess)
+        Pended(kept.owed, if (stored) after else kept.owed, stored)
     }
 
     /*
@@ -228,8 +231,9 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
             val ends = owed.ends.mapNotNull { at ->
                 if (add == null || at.grant != Grant.of(add)) at else if (at.digest == add.digest) null else at.copy(except = add.digest)
             }
-            FamilyOwed((ends + more.ends).distinct(), (owed.looks.filter { it !in than } + more.looks).distinct())
-        }.second.ends
+            // One owed for a later list than was looked at stays.
+            FamilyOwed(ends + more.ends, owed.looks.filter { at -> than.none { it.name == at.name && (it.from ?: 0) >= (at.from ?: 0) } } + more.looks)
+        }.after.ends
         return FamilyListChange(add, more.ends.filter { it !in kept }, more.looks)
     }
 
@@ -480,6 +484,8 @@ data class FamilyOwed(val ends: List<FamilyEnd> = emptyList(), val looks: List<F
     val isEmpty: Boolean get() = ends.isEmpty() && looks.isEmpty()
     /* Whether trying again soon may settle something. A look that waits for a later list is asked again at each family check. */
     val isDue: Boolean get() = ends.isNotEmpty() || looks.any { it.from == null }
+    /* Each once: an end by all it says, a look by its name, as it is owed for the latest list. */
+    fun once() = FamilyOwed(ends.distinct(), looks.groupBy { it.name }.values.map { same -> same.maxBy { it.from ?: 0 } })
 }
 
 /*
@@ -555,7 +561,8 @@ internal class FamilyList(
     /* What was shared here again since `before` was owed: what is owed for that share excepts it. One owed longer says nothing of it. */
     private fun sharedSince(before: FamilyOwed): Set<Pair<Grant, String?>> {
         val now = owed()
-        return ((now.ends - before.ends.toSet()).map { it.grant to it.except } + (now.looks - before.looks.toSet()).map { it.grant to it.except }).toSet()
+        val looks = before.looks.map { it.name }.toSet()
+        return ((now.ends - before.ends.toSet()).map { it.grant to it.except } + now.looks.filter { it.name !in looks }.map { it.grant to it.except }).toSet()
     }
 
     /*
@@ -614,11 +621,11 @@ internal class FamilyList(
             val listed = now.groupBy(Grant::of)
             fun closing(end: FamilyEnd): FamilyEnd? = (change.closed[end] ?: end).takeIf { at -> listed[at.grant].orEmpty().any { com.hushos.core.endsFamilyEntry(at, it) } }
             change.ends = change.ends.mapNotNull(::closing)
-            val (before, after) = store.pend(user, ws) { held -> held.copy(ends = held.ends.mapNotNull { if (it in was) closing(it) else it }.distinct()) }
-            val standing = before.ends.filter { it in was }
+            val kept = store.pend(user, ws) { held -> held.copy(ends = held.ends.mapNotNull { if (it in was) closing(it) else it }) }
+            val standing = kept.before.ends.filter { it in was }
             val ends = (standing.mapNotNull(::closing) + change.ends).distinct()
             // As they are kept now, those this write settles: where nothing could be kept, that is an end as it was.
-            val given = after.ends.intersect((standing + ends).toSet())
+            val given = kept.after.ends.intersect((standing + ends).toSet())
             val off = takenOff(ends, now)
             var next = now.filter { it.digest != add?.digest && it.digest !in off }
             if (add != null) {
@@ -637,7 +644,7 @@ internal class FamilyList(
             val signed = doc.sign(read.document, read.served?.second?.toULong(), next, read.checked.mark)
             val (envelope, keyVersion) = doc.seal(base + 1, signed.document)
             // From here on a share's look is owed for the list sent now.
-            if (add != null) change.looks = change.looks.map { it.copy(from = base + 1) }.also { looks -> store.owe(user, ws, FamilyOwed(looks = looks), change.looks) }
+            if (add != null) change.looks = change.looks.map { it.copy(from = base + 1) }.also { looks -> store.pend(user, ws) { it.copy(looks = it.looks + looks) } }
             try {
                 doc.put(base, envelope, keyVersion)
             } catch (error: ApiError) {
@@ -711,8 +718,10 @@ internal fun Vault.repairFamilyList(workspaceId: String, document: String, versi
             if (end.digest != null || end.addedAt != null) return listOf(end)
             return off[end.grant].orEmpty().filter { com.hushos.core.endsFamilyEntry(end, it) }.map { endFor(end.grant, it.digest, except = end.except) }.ifEmpty { listOf(end) }
         }
-        val given = store.pend(user, ws) { now -> now.copy(ends = now.ends.flatMap { if (it in asked) byRecord(it) else listOf(it) }.distinct()) }.second.ends
-            .intersect(asked + asked.flatMap(::byRecord))
+        val kept = store.pend(user, ws) { now -> now.copy(ends = now.ends.flatMap { if (it in asked) byRecord(it) else listOf(it) }) }
+        // Not kept, so none is sent: the next check tries again.
+        if (!kept.stored) return null
+        val given = kept.after.ends.intersect(asked + asked.flatMap(::byRecord))
         try {
             writing {
                 if (!familyTarget(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
@@ -1087,21 +1096,23 @@ internal fun unanswered(error: Exception): Boolean =
  * Ended already (404 `ended`: an earlier end landed and its answer was lost) is done, and goes on the same way. With no
  * definite answer the end may have landed, and its row be gone at the next look with nobody left to press End: its removal
  * from the list is owed before the failure is said, since a server could otherwise present the record again at the next key
- * change. Any other refusal changes nothing and owes nothing, nor does a 429, which comes before anything is ended.
+ * change. Any other refusal changes nothing and owes nothing, nor does a 429, which comes before anything is ended, nor an end
+ * that never went out: `end` calls what it is handed right before its request goes.
  */
-internal fun Vault.endGrant(workspaceId: String, nodeId: String, grantee: String?, record: SignedShareRecord?, end: () -> Unit): Boolean {
+internal fun Vault.endGrant(workspaceId: String, nodeId: String, grantee: String?, record: SignedShareRecord?, end: (going: () -> Unit) -> Unit): Boolean {
     val ws = workspaceId.lowercase()
+    var went = false
     val off = if (grantee == null) FamilyOwed() else endsOf(ws, Grant.of(nodeId, grantee), record)
     try {
         writing {
             if (!familyTarget(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
-            end()
+            end { went = true }
         }
     } catch (_: com.hushos.app.data.drive.AlreadyEnded) {
     } catch (error: Exception) {
         // One that ran out of time (408), or met a page of something in between, may have ended too.
         val early = error is ApiError && error.status == 429
-        if (!early && (unanswered(error) || com.hushos.app.data.drive.noAnswer(error))) familyUserIdOrNull()?.let { familyShares.owe(it, ws, off) }
+        if (went && !early && (unanswered(error) || com.hushos.app.data.drive.noAnswer(error))) familyUserIdOrNull()?.let { familyShares.owe(it, ws, off) }
         throw error
     }
     return grantee != null && unlistFamilyShare(ws, off)
@@ -1343,7 +1354,7 @@ fun Vault.endOutside(share: OutsideShare): Ended {
     val ws = share.workspaceId.lowercase()
     val grantee = if (share.link) com.hushos.core.linkGrantee(share.id.lowercase()) else share.granteeId
     // A share the server names nobody for can't be taken off the list here: said as not done.
-    val listed = endGrant(ws, share.nodeId, grantee, share.record) { if (share.link) api.revokeLink(share.id, ws) else api.revokeShare(share.id, ws) }
+    val listed = endGrant(ws, share.nodeId, grantee, share.record) { if (share.link) api.revokeLink(share.id, ws, it) else api.revokeShare(share.id, ws, it) }
     // New keys for the item, as Stop sharing gives in My files (design 4, as built). Ended already: a re-key that didn't
     // finish is said as that, never as the end failing (the item stays due and a manager's device takes it up).
     return try {

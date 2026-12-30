@@ -105,15 +105,16 @@ extension Vault {
         // Who it is with, as the row pressed says it: an ended share isn't served any more.
         let grant = FamilyGrantee.of(row).map { FamilyGrant(nodeId: row.nodeId, grantee: $0) }
         let off = if let grant { await endsOf(grant, row, within: look) } else { FamilyOwed() }
+        let kept = DriveAPI.Dispatch()
         do {
             try await writing {
                 guard try await familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
-                if row.isLink { try await api.revokeLink(row.id, workspaceId: workspaceId) } else { try await api.revokeShare(row.id, workspaceId: workspaceId) }
+                try await api.endGrant(row.isLink ? "/links/\(row.id)" : "/shares/\(row.id)", workspaceId: workspaceId, kept: kept)
             }
         } catch {
             // It may have ended all the same, and its row is then gone at the next look, so nobody can press End again: the
-            // removal is owed. A refusal ended nothing, and owes nothing.
-            if Self.familyEndMayHaveLanded(error) { _ = await FamilySharesList.owing(off, in: workspaceId, on: self) }
+            // removal is owed. A refusal ended nothing, and owes nothing, nor does one that never went out.
+            if kept.went, Self.familyEndMayHaveLanded(error) { _ = await FamilySharesList.owing(off, in: workspaceId, on: self) }
             throw error
         }
         // Owed before the list is asked, so an app stopped in between still takes it off later.

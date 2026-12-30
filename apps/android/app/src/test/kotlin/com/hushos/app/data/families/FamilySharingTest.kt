@@ -995,6 +995,31 @@ class FamilySharingTest {
     }
 
     /*
+     * A repair is sent only once what it takes off is kept by its record: with no room for that none is, until there is. Fails if
+     * the list is written all the same.
+     */
+    @Test
+    fun aRepairWaitsUntilWhatItTakesOffIsKept() {
+        val (phone, file, grace) = sharing()
+        val (shareId, _) = atARival(phone, file, grace)
+        serveLive { listOf(liveRow(shareId, file.id, liveRecord(shareId))) }
+        val end = endFor(Grant.of(file.id, server.grace.id))
+        phone.vault.familyShares.owe(family.member.id, family.workspaceId, FamilyOwed(listOf(end)))
+        val doc = phone.vault.familySharesDoc(family.workspaceId) { phone.sync.servedRosters(family.groupId) }
+        val (envelope, version) = doc.read()!!
+        val served = family.documents.getValue(FAMILY_SHARES_KIND)
+        val kept = java.io.File(org.robolectric.RuntimeEnvironment.getApplication().noBackupFilesDir, FamilyRecords.FOLDER).listFiles().orEmpty()
+            .single { it.name.endsWith("${family.workspaceId.lowercase()}.shares") }
+        val inTheWay = java.io.File(kept.path + ".next")
+        assertTrue(inTheWay.mkdir())
+        assertEquals(null, doc.repair(doc.open(version, envelope), version, owed = listOf(end)))
+        assertEquals(served, family.documents.getValue(FAMILY_SHARES_KIND))
+        assertTrue(inTheWay.delete())
+        assertEquals(emptyList<LeftOff>(), doc.repair(doc.open(version, envelope), version, owed = listOf(end)))
+        assertEquals(emptyList<String>(), listed(phone))
+    }
+
+    /*
      * Anything less than a whole answer to which shares are live is none: the entry stays, and the end isn't said done. Fails if
      * a row that names nobody, a record that is empty or a missing list is read as nobody having it.
      */
@@ -1061,6 +1086,19 @@ class FamilySharingTest {
             assertTrue("$status", owed().ends.isNotEmpty())
             assertTrue("$status", phone.vault.settleOwedRemovals())
         }
+    }
+
+    /* An end that never went out ended nothing. Fails if what stopped it here is taken for no answer of the server's. */
+    @Test
+    fun anEndThatNeverWentOutOwesNothing() {
+        val (phone, file, grace) = sharing()
+        val shared = phone.vault.share(file, grace, "viewer")
+        phone.vault.beforeWriteGate = { throw com.hushos.app.data.drive.Unreachable() }
+        assertTrue(runCatching { phone.vault.revokeShare(shared.share, file) }.isFailure)
+        assertTrue(runCatching { phone.vault.endOutside(outside(shared.share.id)) }.isFailure)
+        phone.vault.beforeWriteGate = null
+        assertTrue(owed().isEmpty)
+        assertEquals(1, listed(phone).size)
     }
 
     /*
