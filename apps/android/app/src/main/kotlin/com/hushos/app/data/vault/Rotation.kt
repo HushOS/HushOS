@@ -804,8 +804,8 @@ internal class OwedRetry {
         val PAUSES_MS = longArrayOf(0, 30_000, 2 * 60_000, 10 * 60_000)
 
         /* Whether an answer, whom to trust, or another key change's end may be all that is missing. */
-        private fun passes(error: Throwable): Boolean = FamilySync.transient(error) || error is DriveRefused || error is TrustUnavailable ||
-            (error is ApiError && (error.status == 403 || error.code == "rotating" || com.hushos.app.data.drive.busy(error.status)))
+        private fun passes(error: Throwable): Boolean = FamilySync.mayPass(error) || error is DriveRefused || error is TrustUnavailable ||
+            (error is ApiError && (error.status == 403 || error.code == "rotating"))
     }
 }
 

@@ -1353,7 +1353,10 @@ class FakeDrive : AutoCloseable {
                 bump(node)
                 ok(JSONObject().put("node", node.json()))
             }
-            get && at("drive", "versions", "*", "url") -> versionById(segments[2])?.let { ok(JSONObject().put("url", objectUrl(it.second.objectId))) }
+            // As packages/drive downloadUrl: with the file's own row, one in the Trash too; 404 for a version that isn't there.
+            get && at("drive", "versions", "*", "url") -> versionById(segments[2])?.let { (node, version) ->
+                ok(JSONObject().put("url", objectUrl(version.objectId)).put("node", node.json()).put("version", version.json()))
+            } ?: (404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists."))
             get && at("drive", "thumbnails") -> ok(JSONObject().put("urls", JSONArray(query["versions"].orEmpty().split(",").mapNotNull { id ->
                 versionById(id)?.let { JSONObject().put("versionId", id).put("url", objectUrl(it.second.objectId)) }
             })))

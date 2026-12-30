@@ -573,7 +573,7 @@ fn is_time(text: &str) -> bool {
 /// let link = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string();
 /// let keys = add_files_keys(random_bytes(32)?, link.clone())?;
 /// let ctx = DropContext { workspace_id: "22222222-2222-4222-8222-222222222222".into(), link_id: link, drop_id: "44444444-4444-4444-8444-444444444444".into(), object_id: "66666666-6666-4666-8666-666666666666".into() };
-/// let content = ContentKey { key: random_bytes(32)?.into(), plaintext_size: 1000, thumbnail_bytes: 0 };
+/// let content = ContentKey { key: random_bytes(32)?.into(), plaintext_size: 1000, thumbnail_bytes: 0, thumbnail_hash: None };
 /// let details = DropDetails { name: Some("tax.pdf".into()), mime: None, modified: None, from: Some("Erik".into()) };
 /// let sealed = drop_seal(ctx.clone(), keys.public_keys.clone(), content, details.clone())?;
 /// assert_eq!((sealed.key_envelope.len(), sealed.body_envelope.len()), (1704, 340));
@@ -965,7 +965,12 @@ mod tests {
         }
     }
     fn content() -> ContentKey {
-        ContentKey { key: random(32).into(), plaintext_size: 5_000_000_000, thumbnail_bytes: 1234 }
+        ContentKey {
+            key: random(32).into(),
+            plaintext_size: 5_000_000_000,
+            thumbnail_bytes: 1234,
+            thumbnail_hash: None,
+        }
     }
     fn details() -> DropDetails {
         DropDetails {

@@ -145,6 +145,7 @@ import type { AcceptedRosters } from './groups/group-trust';
 import { rosterEntry } from './groups/groups';
 import { FAMILY_FOLDER, createAreaLedger, type AreaLedger } from './groups/area-ledger';
 import {
+    endsFamilyEntry,
     checkMark,
     checkRecordAsGrantee,
     granteeKeysDigest,
@@ -161,6 +162,7 @@ import {
     writeFamilyShares,
     type CarryReason,
     type FamilySharesDocument,
+    type FamilyEnd,
     type FamilyListEntry,
     type FamilySharesMark,
     type SignedShareRecord,
@@ -229,7 +231,7 @@ import {
 } from './drive/drive';
 import { historyKeyId, listSignerOf, type ListSigner } from './drive/history';
 import { createHeldHalves } from './drive/held-halves';
-import { underPastKey, type Listed, type PastKey } from './drive/past-versions';
+import { pastUntold, underPastKey, type Listed, type PastKey } from './drive/past-versions';
 import {
     edHalf,
     longerSignature,
@@ -547,7 +549,10 @@ type BaseRequests = {
         current: unknown;
         documentVersion: number | null;
         rosters: string[];
-        /* The live shares and links: each record's digest, and the item and recipient it is for. */
+        /*
+         * The live shares and links: each record's digest, the item and recipient it is for, and
+         * the version it was added at, as read (left out for one listed now).
+         */
         entries: FamilyListEntry[];
         /* This device's mark of the folder's list, which `current` must not be older than. */
         mark: FamilySharesMark | null;
@@ -565,7 +570,7 @@ type BaseRequests = {
         rosters: string[];
         mark: FamilySharesMark | null;
         live: string[];
-        ended: { nodeId: string; grantee: string }[];
+        ended: FamilyEnd[];
     };
     driveOpenLink: {
         workspaceId: string;
@@ -1344,6 +1349,8 @@ type BaseResults = {
         document: FamilySharesDocument;
         mark: FamilySharesMark;
         kept: string[];
+        /* The records on the served list that what this device owes it (`ended`) takes off. */
+        ended: string[];
     } | null;
     driveOpenLink: { opened: true };
     driveSealReport: { envelopes: { userId: string; keyEnvelope: string }[] };
@@ -4147,11 +4154,7 @@ export function createCryptoSession() {
                     list: verified
                         ? {
                               listVersion: verified.list.listVersion,
-                              entries: verified.list.entries.map((entry) => ({
-                                  digest: entry.digest,
-                                  nodeId: entry.nodeId,
-                                  grantee: entry.grantee,
-                              })),
+                              entries: verified.list.entries.map((entry) => ({ ...entry })),
                               digest: verified.digest,
                           }
                         : null,
@@ -4226,6 +4229,11 @@ export function createCryptoSession() {
                         document: repaired.document,
                         mark: repaired.mark,
                         kept: repaired.verified.list.entries.map((entry) => entry.digest),
+                        ended: served.list.entries
+                            .filter((at) =>
+                                message.input.ended.some((end) => endsFamilyEntry(end, at)),
+                            )
+                            .map((at) => at.digest),
                     }
                 );
             }
@@ -4503,7 +4511,7 @@ export function createCryptoSession() {
                                   key,
                                   { ...version, pastKey: version.pastKey },
                                   closer,
-                              )
+                              ).catch(pastUntold)
                             : null;
                         const under = past ? { listed: past.listed } : {};
                         if (readsOrigins && version.rekey) {

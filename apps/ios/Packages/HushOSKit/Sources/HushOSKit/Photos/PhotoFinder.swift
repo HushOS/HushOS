@@ -705,7 +705,10 @@ public actor PhotoFinder {
                 for (copy, word) in zip(asked, try await vault.api.checkCopies(workspaceId: place.space, within: place.open ? place.folder : nil, asked)) { here[copy] = word }
                 said.merge(here) { $1 }
                 unnoted.subtract(asked)
-                unnoted.formUnion(await vault.note(here, in: place.space))
+                let late = await vault.note(here, in: place.space)
+                unnoted.formUnion(late)
+                // On disk at once: whoever asked may look at no photo of theirs, and this may be the last that the app does.
+                try mirror.photosDue(late, gate: list.gate)
             } catch where Self.unanswered(error) {
                 // Too many questions this minute, or a server that is down: the next look asks again.
                 break

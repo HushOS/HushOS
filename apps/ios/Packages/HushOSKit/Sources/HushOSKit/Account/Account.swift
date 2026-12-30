@@ -288,7 +288,10 @@ extension Auth {
         let session: SharedKeychain.Session
     }
 
-    /* Sends under the session and returns whatever came back, any status; throws only when nothing did. */
+    /*
+     * Sends under the session and returns whatever came back, any status; throws only when nothing did. For a pass of photo
+     * backup only while that may work, as `DriveAPI` does (`BackupTurn.mayWork`).
+     */
     static func request(_ path: String, method: String = "GET", body: [String: Any]? = nil, as owner: SharedKeychain.Session? = nil) async throws -> SessionReply {
         let session = try owner ?? session()
         guard !SessionVerdicts.isOut(session) else { throw AuthError.sessionEnded(session: session.tag) }
@@ -305,6 +308,7 @@ extension Auth {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         request.timeoutInterval = 30
+        try BackupTurn.current?.mayWork()
         let (data, response): (Data, URLResponse)
         // A second step's refusal, which says nothing of the session, is told by its body, and only to a write.
         let hears = Hears401(session)

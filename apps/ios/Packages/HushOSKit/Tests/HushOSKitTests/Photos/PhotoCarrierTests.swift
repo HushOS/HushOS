@@ -39,8 +39,8 @@ private final class Store: @unchecked Sendable {
     }
     private let session = Kept<String?>("me")
     /* What the server says to a question for new addresses. */
-    var renews: ([Int]) throws -> [Int: String]? { get { server.value } set { server.value = newValue } }
-    private let server = Kept<([Int]) throws -> [Int: String]?> { _ in nil }
+    var renews: ([Int]) async throws -> [Int: String]? { get { server.value } set { server.value = newValue } }
+    private let server = Kept<([Int]) async throws -> [Int: String]?> { _ in nil }
     /* It takes its time over them for as long as this is true. */
     var slow: Bool { get { waits.value } set { waits.value = newValue } }
     private let waits = Kept(false)
@@ -83,7 +83,7 @@ private final class Store: @unchecked Sendable {
         configuration.protocolClasses = [Wire.self]
         return PhotoCarrier(root: root, configuration: configuration, signedIn: { [unowned self] in who }, wake: wake, quiet: quiet, outdated: { [unowned self] in outdated }) { [unowned self] _, _, parts, _ in
             while slow { try await Task.sleep(for: .milliseconds(10)) }
-            guard let fresh = try renews(parts) else { throw URLError(.notConnectedToInternet) }
+            guard let fresh = try await renews(parts) else { throw URLError(.notConnectedToInternet) }
             return fresh
         }
     }
@@ -610,20 +610,38 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try await until("stopped") { await carrier.named().isEmpty }
     }
 
-    /* New addresses for a hundred parts take two questions, and the session is replaced in between. Fails if the second goes out with the old one. */
-    @Test func eachRunOfAddressesAsksForTheSession() async throws {
-        var asked: [Int] = []
-        func runs(_ stands: () -> Bool) async throws -> [Int: String] {
-            try await PhotoCarrier.runs(Array(1 ... 100), stands: stands) { from in
-                asked.append(from)
-                return Dictionary(uniqueKeysWithValues: (from ..< from + 64).map { ($0, "\($0)") })
-            }
+    /*
+     * New addresses for five parts take three questions, two at a time. Meanwhile the session is replaced, an update is owed, or the
+     * upload is let go of. Fails if the next question goes out all the same, or if parts that only wait for the update count as lost.
+     */
+    @Test(arguments: ["all", "session", "update", "let go of"]) func eachQuestionForAddressesIsAskedAnew(_ it: String) async throws {
+        let store = Store(), carrier = store.carrier(), asked = Kept<[Int]>([]), clock = Kept(Date())
+        carrier.now = { clock.value }
+        store.answers = { $0.path.contains("old") ? 403 : 200 }
+        store.renews = { parts in
+            asked.change { $0.append(parts[0]) }
+            if it == "session" { store.who = "her" }
+            if it == "update" { store.outdated = true }
+            if it == "let go of" { await carrier.forget("a") }
+            return Dictionary(uniqueKeysWithValues: parts.prefix(2).map { ($0, store.url($0, "new/")) })
         }
-        #expect(try await runs { true }.count >= 100)
-        #expect(asked == [1, 65])
-        asked = []
-        await #expect(throws: SessionOver.self) { try await runs { asked.isEmpty } }
-        #expect(asked == [1])
+        try store.seal("a", 1 ... 5, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 5, "old/"), mobileData: false, for: "me")
+        if it == "all" {
+            try await until("sent") { await carrier.carried()?["a"] == .sent((1 ... 5).map { "etag \($0)" }) }
+            #expect(asked.value == [1, 3, 5])
+            return
+        }
+        try await until("asked") { !asked.value.isEmpty }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(asked.value == [1])
+        guard it == "update" else { return }
+        #expect(await carrier.carried() == ["a": .going])
+        (store.outdated, store.renews) = (false, { parts in Dictionary(uniqueKeysWithValues: parts.map { ($0, store.url($0, "new/")) }) })
+        try await until("sent") {
+            clock.change { $0 += 1000 }
+            return await carrier.carried()?["a"] == .sent((1 ... 5).map { "etag \($0)" })
+        }
     }
 
     /* One part's file is gone. Fails if the others still go up, for an upload that is given up. */

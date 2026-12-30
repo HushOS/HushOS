@@ -1421,6 +1421,8 @@ describe('sharing through the write gate', () => {
         let pending: unknown[] = [];
         const h = await behindable({
             familyShares: {
+                rosters: async () => [],
+                readMark: () => null,
                 readPending: () => pending,
                 writePending: (_ws: string, next: unknown[]) => void (pending = next),
             } as never,
