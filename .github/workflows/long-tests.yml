@@ -1,0 +1,94 @@
+name: Long tests
+
+# The tests that take a minute or more at their full size (`LONG_TESTS=1`), every night on main. A
+# pull request runs them on less; one that touches the zip code reads the 5 GiB archive whole too
+# (ci.yml, `zip`). No deploy waits for this: a failing night opens an issue, "Long tests failed on
+# main", or adds to the one that is open.
+on:
+    schedule:
+        - cron: '47 3 * * *'
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+    long:
+        name: Long tests (${{ matrix.name }})
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - name: kept moves
+                      package: packages/drive
+                      file: src/client.kept.test.ts
+                      test: 2000 honest moves are confirmed in one pass that reads 10 pages
+                    - name: 5 GiB zip
+                      package: apps/web
+                      file: src/lib/archives/zip-archive.test.ts
+                      test: zip64-5g.zip
+        services:
+            postgres:
+                image: postgres:18-alpine
+                env:
+                    POSTGRES_USER: hushos
+                    POSTGRES_PASSWORD: ci
+                    POSTGRES_DB: hushos
+                ports:
+                    - 5432:5432
+                options: >-
+                    --health-cmd "pg_isready -U hushos -d hushos"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 10
+        env:
+            DATABASE_URL: postgresql://hushos:ci@127.0.0.1:5432/hushos
+            LONG_TESTS: '1'
+        steps:
+            - uses: actions/checkout@v7
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.4.5
+            - run: bun scripts/ci-install.ts
+              timeout-minutes: 5
+            - name: Test
+              working-directory: ${{ matrix.package }}
+              env:
+                  FILE: ${{ matrix.file }}
+                  TEST: ${{ matrix.test }}
+              # A test renamed or taken out would leave a night that checks nothing.
+              run: |
+                  set -o pipefail
+                  NO_COLOR=1 bunx vitest run "$FILE" --reporter=verbose 2>&1 | tee "$RUNNER_TEMP/tests.log"
+                  if ! grep '✓' "$RUNNER_TEMP/tests.log" | grep -F "$TEST"; then
+                      echo "::error title=The long test did not run::No passed test in $FILE is named \"$TEST\"."
+                      exit 1
+                  fi
+
+    # `cancelled` is also what the time limit leaves.
+    report:
+        name: Report a failing night
+        needs: long
+        if: >-
+            always() && (needs.long.result == 'failure' || needs.long.result == 'cancelled') &&
+            github.ref == 'refs/heads/main'
+        runs-on: ubuntu-latest
+        concurrency:
+            group: ${{ github.workflow }}-report
+            queue: max
+        permissions:
+            contents: read
+            issues: write
+        steps:
+            - uses: actions/checkout@v7
+            - name: Open or update the issue
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  GH_REPO: ${{ github.repository }}
+                  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+              run: scripts/report-on-main.sh 'Long tests' "$GITHUB_SHA" "the failing test is in the job's log"
