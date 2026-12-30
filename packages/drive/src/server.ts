@@ -2460,14 +2460,13 @@ const startsSigned = ({ contentSuite }: { contentSuite: number }) =>
     identityV3.files && contentSuite === SIGNED_CONTENT_SUITE;
 /*
  * How the store checks the parts of an upload that begins: as it was opened, where this is a begin sent again
- * (`before`), and else as was found to work. Before the store has answered that once, nothing begins.
+ * (`before`), and else as was found to work. Before the store has answered that once, nothing begins: a failure that
+ * passes, with no word of when. A 503 that has `retryInSeconds` is what the apps call "Making room" (making-room.ts).
  */
 async function checkFor(before: UploadRow | undefined, found: () => Promise<PartCheck | null>) {
     const check = before?.partCheck ?? (await found());
     if (check) return check;
-    throw new DriveError('unavailable', 'This didn’t go through. Try again in a moment.', 503, {
-        retryInSeconds: 60,
-    });
+    throw new DriveError('unavailable', 'This didn’t go through. Try again in a moment.', 503);
 }
 const updateToUpload = () => new DriveError('unsupported', 'Update HushOS to upload.', 409);
 
@@ -4552,6 +4551,8 @@ const storedItem = (item: reportsRepository.ReportItemRow) => ({
     objectKey: item.objectKey!,
     contentSuite: item.contentSuite ?? CONTENT_SUITE,
     ciphertextSize: item.ciphertextSize ?? 0n,
+    contentRoot: item.contentRoot,
+    contentNonce: item.contentNonce,
 });
 
 export async function reportDownloadUrl(reportId: string, versionId: string, hashes = false) {

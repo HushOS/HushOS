@@ -14,6 +14,7 @@ import {
     lte,
     lt,
     ne,
+    not,
     notExists,
     notInArray,
     or,
@@ -22,7 +23,7 @@ import {
 } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { dropSentFiles, endAddLinks, holdsAddLinks } from './add-links-end';
-import { copyWhenRetired } from './retire-objects';
+import { copyWhenRetired, publishedWhenRetired } from './retire-objects';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
 import { asked, lookAtFolders, settle, type WaitingTold } from './waiting';
@@ -89,6 +90,7 @@ import {
     uploadedBytes,
     type SentParts,
 } from './upload-parts';
+import { signedAndOver } from './unfinished-uploads';
 import {
     checkRecords,
     keepSignatures,
@@ -2549,12 +2551,14 @@ async function retireUnreferenced(
             delete from ${driveObjects} where ${driveObjects.id} = any(${uuids(objectIds)})
               and not exists (select 1 from file_versions v
                               where v.object_id = ${driveObjects.id} and v.status <> 'purged')
-            returning id, workspace_id, object_key, status, replicated_at, copy_begun, ciphertext_size
+            returning id, workspace_id, object_key, status, damaged_at, replicated_at, copy_begun, ciphertext_size,
+                content_suite
         )
         insert into ${driveObjectDeletions}
-            (object_id, workspace_id, object_key, published, replicated, copy_begun, ciphertext_size, replica_days)
-        select id, workspace_id, object_key, status = 'ready', replicated_at is not null,
-            ${copyWhenRetired(sql`status`, sql`copy_begun`)}, ciphertext_size,
+            (object_id, workspace_id, object_key, published, replicated, copy_begun, ciphertext_size, content_suite,
+                replica_days)
+        select id, workspace_id, object_key, ${publishedWhenRetired}, replicated_at is not null,
+            ${copyWhenRetired(sql`status`, sql`copy_begun`)}, ciphertext_size, content_suite,
             ${byLimit.length ? sql`case when ${onlyThose} then ${LIMIT_UNDO_DAYS}::smallint end` : sql`null::smallint`}
         from gone
         on conflict do nothing
@@ -2569,6 +2573,8 @@ const LIMIT_UNDO_DAYS = 3;
 
 /* How long a refused upload with an audience waits for its uploader, from its first refusal. */
 export const KEPT_UPLOAD_HOURS = 72;
+/* And one in suite 4, with an audience or without: the worker may have finished it, and nobody have heard yet. */
+export const KEPT_SIGNED_HOURS = 7 * 24;
 /* The most one account may have waiting so, over every drive: past it the oldest go (dropOldestKept). */
 export const MAX_KEPT_UPLOAD_BYTES = 10n * 1024n * 1024n * 1024n;
 
@@ -3487,7 +3493,7 @@ export type CompletedName = {
  *
  * `name` is the file's name record sealed again now that all its bytes were read. Only whoever
  * began the upload may send one, and only the first request's counts: a repeat's is ignored, as
- * its parts are once the store has them. It is kept with the upload, so that the expiry job
+ * its parts are once the store has them. It is kept with the upload, so that the worker
  * publishes it as the route would, and looked at again when it is (nameToPublish).
  *
  * `audience`: who may open the folder, as the person has said yes to by now. Only whoever began the
@@ -3839,7 +3845,7 @@ async function sourceAsBegun(tx: Tx, row: UploadRow, move: MoveRecord, sourceThe
         .where(eq(workspaces.id, move.workspaceId));
     if (!space || space.deletedAt) return false;
     if (!(await holdsWorkspace(tx, move.by, move.workspaceId))) return false;
-    // And the destination still theirs: the expiry job completes with no writer, and must not
+    // And the destination still theirs: the worker completes with no writer, and must not
     // land the copy where its mover can no longer open it while deleting their original.
     if (!(await holdsWorkspace(tx, move.by, row.workspaceId))) return false;
     // Charged in full, the copy spends nothing of the source's: one pool or two, it may land.
@@ -3906,28 +3912,27 @@ async function settleMove(tx: Tx, { id: uploadId, versionId }: UploadRow, move: 
  * Step three of complete, under the workspace lock. `storedSize` is what the
  * store reports after the multipart upload finished; anything but the reserved
  * size aborts. A precondition that moved leaves the upload `conflicted` with
- * its bytes still reserved and its object in the store, for attach or abort.
+ * its bytes still reserved and its object in the store, for attach or abort: in
+ * suite 4 for a week from then, in the others until its time is over.
  *
  * A move (docs/families-shared-pool.md 3.8) also removes its source here, in the
  * same transaction as the copy's publish: deleted outright, never to the Trash,
  * so no commit leaves both counted or neither there. A source that changed is
  * `stale`: the copy is released, the source untouched.
  *
- * Whoever completes it, the route or the expiry job, it is the account that began the
+ * Whoever completes it, the route or the worker, it is the account that began the
  * upload which must still be able to write there: an editor whose share ended or
  * dropped to viewer, a family member who left or whom a manager paused, publishes
  * nothing and charges the folder's owner nothing.
  *
- * What is answered is asked of whoever is asking (`asker`, which the expiry job has
+ * What is answered is asked of whoever is asking (`asker`, which the worker has
  * none of), in the same transaction: someone who completes another's upload and lost
  * the folder while the store worked learns nothing of what became of it. `released`
  * says the upload was let go of here, its object queued for deletion.
  *
- * `attempt`: when the upload began completing, as the expiry job listed it, or as the route's own request set it where
- * the store has nothing whole. What the store answered since counts for that attempt alone, so in any other state
- * nothing is done; only, whoever asks is told of the file that another request has made of it. Where the job finds
- * nothing at the store, the attempt is over, not the upload: its parts are still there, and it has the rest of its time
- * (settleCompletion).
+ * `attempt`: when the upload began completing, as the worker took it (takeUnfinished), or as the route's own request set
+ * it where the store has nothing whole. What the store answered since counts for that attempt alone, so in any other
+ * state nothing is done; only, whoever asks is told of the file that another request has made of it.
  */
 export async function finishCompleting(
     workspaceId: string,
@@ -3981,7 +3986,7 @@ async function finishCompletingOnce(
         const chain = await walk(tx, row.nodeId);
         const asks = asker ? await standing(tx, asker, chain) : null;
         const settled = await settleCompletion(tx, row, chain, storedSize, move, sourceThere, {
-            fromJob: !!attempt && !asker,
+            fromWorker: !!attempt && !asker,
         });
         const answer = () => {
             if (asks?.refused)
@@ -4007,7 +4012,7 @@ async function settleCompletion(
     storedSize: bigint | null,
     move: MoveRecord | null,
     sourceThere: boolean,
-    { fromJob }: { fromJob: boolean },
+    { fromWorker }: { fromWorker: boolean },
 ) {
     const { workspaceId, id: uploadId } = row;
     const released = async <T extends { status: string }>(answer: T) => {
@@ -4016,11 +4021,13 @@ async function settleCompletion(
     };
     // Kept for its uploader to finish with another yes, once the folder is back, or with new keys: its
     // bytes stay counted and its object stays at the store. The time runs from the first refusal.
+    const signedSuite = row.contentSuite === SIGNED_CONTENT_SUITE;
+    const keptHours = signedSuite ? KEPT_SIGNED_HOURS : KEPT_UPLOAD_HOURS;
     const kept = async <T extends { status: string }>(refusedFor: UploadRefusal, answer: T) => {
         const now = new Date();
         const keptUntil = row.refusedAt
             ? row.expiresAt
-            : new Date(now.getTime() + KEPT_UPLOAD_HOURS * 3600 * 1000);
+            : new Date(now.getTime() + keptHours * 3600 * 1000);
         await tx
             .update(driveUploads)
             .set({
@@ -4036,20 +4043,20 @@ async function settleCompletion(
         return { status: 'completed' as const, node: await nodeOf(tx, row.nodeId) };
     if (row.status !== 'completing' && row.status !== 'conflicted')
         return { status: 'not-completing' as const, uploadStatus: row.status };
-    // A deleted family folder takes nothing more (the expiry job reaches this without any
+    // A deleted family folder takes nothing more (the worker reaches this without any
     // route's check): the upload is released, its object retired, as for a purged node.
     const [space] = await tx
         .select({ deletedAt: workspaces.deletedAt })
         .from(workspaces)
         .where(eq(workspaces.id, workspaceId));
     if (space?.deletedAt) return released({ status: 'purged' as const });
-    // The job found nothing at the store, for one of a phone's backup: whoever asked for its end was cut off, or the store
-    // was away. Its phone keeps what it sent and asks once more, which may be days later, so it stays as it is for the
-    // rest of its time. No other app does that: they start over. Not one that was kept: its object was there, and it has
-    // no parts to go on with. Nor one whose uploader is no member any more, and so can't end it (startCompleting), whatever
-    // was shared with them since: it would only hold the owner's space.
+    // The worker found nothing whole at the store, for one of a phone's backup: whoever asked for its end was cut off, or
+    // the store was away. Its phone keeps what it sent and asks once more, which may be days later, so it stays as it is
+    // for the rest of its time. No other app does that: they start over. Not one that was kept: its object was there, and
+    // it has no parts to go on with. Nor one whose uploader is no member any more, and so can't end it (startCompleting),
+    // whatever was shared with them since: it would only hold the owner's space.
     if (
-        fromJob &&
+        fromWorker &&
         storedSize === null &&
         row.audience &&
         !row.refusedAt &&
@@ -4057,7 +4064,11 @@ async function settleCompletion(
     ) {
         const by = await uploaderOf(tx, row.versionId);
         if (by && chain && !chain.purged && (await holdsWorkspace(tx, by, workspaceId)))
-            return { status: 'not-completing' as const, uploadStatus: row.status };
+            return {
+                status: 'not-completing' as const,
+                uploadStatus: row.status,
+                waits: true as const,
+            };
     }
     if (storedSize === null || row.ciphertextSize === null || storedSize !== row.ciphertextSize)
         return released({ status: 'size-mismatch' as const, storedSize });
@@ -4119,11 +4130,18 @@ async function settleCompletion(
             currentVersionId: moved ? null : node.currentVersionId,
         };
         if (row.audience) return kept('changed', answer);
+        // A move keeps the time it has: its original is still there, and can't be moved again while this one waits.
+        const waits = signedSuite && !move;
+        // Refused by a request beside this one already: its time began then.
+        const keptUntil =
+            waits && row.status !== 'conflicted'
+                ? new Date(Date.now() + keptHours * 3600 * 1000)
+                : row.expiresAt;
         await tx
             .update(driveUploads)
-            .set({ status: 'conflicted' })
+            .set({ status: 'conflicted', expiresAt: keptUntil })
             .where(eq(driveUploads.id, uploadId));
-        return answer;
+        return waits ? { ...answer, keptUntil } : answer;
     }
     // Asked last, in the transaction that would show the file: whatever could let more people open the
     // folder (a share, a link or its end date, a move of it or of one above) takes the lock held here.
@@ -4447,9 +4465,9 @@ async function attachUploadOnce(
             (shareId !== null || (await uploaderOf(tx, row.versionId)) !== input.userId)
         )
             return { status: 'not-found' as const };
-        // Kept, and past its time: the expiry job is about to let it go, as startCompleting says.
-        if (row.refusedAt && row.expiresAt.getTime() <= Date.now())
-            return { status: 'expired' as const };
+        // Kept until a time it was told (settleCompletion), and past it: the expiry job is about to let it go.
+        const kept = row.refusedAt || (row.contentSuite === SIGNED_CONTENT_SUITE && !move);
+        if (kept && row.expiresAt.getTime() <= Date.now()) return { status: 'expired' as const };
         /* Begin's question, asked again of the place it is published in; the upload stays as it is. */
         const openedUp = async (place: Walk) => {
             if (!input.audience) return null;
@@ -4717,6 +4735,7 @@ export async function abortUpload(
                         eq(driveUploads.id, uploadId),
                         inArray(driveUploads.status, ['open', 'conflicted']),
                         lte(driveUploads.expiresAt, sql`now()`),
+                        not(signedAndOver),
                     ),
                 );
             // There is none that is due.
@@ -4733,10 +4752,10 @@ export async function abortUpload(
 
 /*
  * Lets go of an account's oldest refused uploads once it holds more than MAX_KEPT_UPLOAD_BYTES of
- * them, wherever they are. The newest stays even when it is larger than that alone, or a long video
- * could never wait. After the refusal is saved, and each in a transaction of its own: another may be
- * in another drive, whose lock can't be taken while this one's is held. One that its uploader is
- * finishing again is left alone (abortUpload).
+ * them, wherever they are, but for those in suite 4, whose space alone limits them. The newest stays
+ * even when it is larger than that alone, or a long video could never wait. After the refusal is saved,
+ * and each in a transaction of its own: another may be in another drive, whose lock can't be taken
+ * while this one's is held. One that its uploader is finishing again is left alone (abortUpload).
  */
 async function dropOldestKept(uploadId: string) {
     const uploader = db
@@ -4752,10 +4771,12 @@ async function dropOldestKept(uploadId: string) {
         })
         .from(driveUploads)
         .innerJoin(fileVersions, eq(fileVersions.id, driveUploads.versionId))
+        .innerJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
         .where(
             and(
                 isNotNull(driveUploads.refusedAt),
                 eq(driveUploads.status, 'conflicted'),
+                ne(driveObjects.contentSuite, SIGNED_CONTENT_SUITE),
                 inArray(fileVersions.signerId, uploader),
             ),
         )
@@ -4768,32 +4789,24 @@ async function dropOldestKept(uploadId: string) {
 }
 
 /*
- * For the worker's sweep: uploads past their expiry, and then those that have been completing for over
- * an hour, up to `limit` of each. The store is asked about the second kind, so they never take the room
- * of the first, and come in any order: a few it never answers about must not stand before the others.
- * Nor may a phone's backup, which may wait there for days (settleCompletion): `limit` of those as well, and last.
+ * Uploads past their expiry, for the worker's sweep. Not one that may be whole at the store: that is finished or let go
+ * of by what the store says of it (unfinished-uploads.ts).
  */
 export async function listExpiredUploads(limit = 100) {
-    const page = (where: SQL, order: SQL) =>
-        db
-            .select(uploadColumns)
-            .from(driveUploads)
-            .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
-            .where(where)
-            .orderBy(order)
-            .limit(limit);
-    const due = await page(
-        sql`${driveUploads.status} in ('open', 'conflicted') and ${driveUploads.expiresAt} <= now()`,
-        asc(driveUploads.expiresAt),
-    );
-    const stuck = (whose: SQL) =>
-        page(
-            sql`${driveUploads.status} = 'completing' and ${driveUploads.completingAt} <= now() - interval '1 hour' and ${whose}`,
-            sql`random()`,
-        );
-    const others = await stuck(isNull(driveUploads.audience));
-    const backups = await stuck(isNotNull(driveUploads.audience));
-    return [...due, ...others, ...backups] as UploadRow[];
+    const rows = await db
+        .select(uploadColumns)
+        .from(driveUploads)
+        .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
+        .where(
+            and(
+                inArray(driveUploads.status, ['open', 'conflicted']),
+                lte(driveUploads.expiresAt, sql`now()`),
+                not(signedAndOver),
+            ),
+        )
+        .orderBy(asc(driveUploads.expiresAt))
+        .limit(limit);
+    return rows as UploadRow[];
 }
 
 /*
@@ -6808,7 +6821,12 @@ export async function noteDeletionFailed(objectId: string) {
  * for published objects that were purged before replication caught up, whose only copy must reach the
  * replica before the primary may go.
  */
-const liveCopyOwed = and(eq(driveObjects.status, 'ready'), isNull(driveObjects.replicatedAt));
+const liveCopyOwed = and(
+    eq(driveObjects.status, 'ready'),
+    isNull(driveObjects.replicatedAt),
+    // What isn't the file any more is no copy of it.
+    isNull(driveObjects.damagedAt),
+);
 const retiredCopyOwed = and(primaryStillThere, waitsForCopy);
 
 /*
@@ -6985,14 +7003,18 @@ export async function copiesOwedByKey(objectKeys: string[]) {
  * The replica holds the object: recorded on the object row, or on its outbox row if purge got there
  * first. False when neither waits for it: its deletion was over before the copy was, and nothing
  * would ever delete that copy. So its outbox row is opened again, with the copy due at once.
+ * `compared`: each part was held to its writer's signature.
  */
-export async function markObjectReplicated(row: { objectId: string; objectKey: string }) {
+export async function markObjectReplicated(
+    row: { objectId: string; objectKey: string },
+    { compared = false } = {},
+) {
     const { objectId, objectKey } = row;
     const now = new Date();
     return db.transaction(async (tx) => {
         const live = await tx
             .update(driveObjects)
-            .set({ replicatedAt: now, copyFailedAt: null })
+            .set({ replicatedAt: now, copyFits: compared || null, copyFailedAt: null })
             .where(eq(driveObjects.id, objectId))
             .returning({ id: driveObjects.id });
         const retired = await tx
@@ -7054,6 +7076,9 @@ export async function listObjectsForAudit(target: AuditTarget, limit = 200) {
             ciphertextSize: driveObjects.ciphertextSize,
             status: driveObjects.status,
             replicatedAt: driveObjects.replicatedAt,
+            contentSuite: driveObjects.contentSuite,
+            damagedAt: driveObjects.damagedAt,
+            copyFits: driveObjects.copyFits,
         })
         .from(driveObjects)
         .where(
@@ -7066,26 +7091,44 @@ export async function listObjectsForAudit(target: AuditTarget, limit = 200) {
         .limit(limit);
 }
 
-export type AuditOutcome = 'present' | 'missing' | 'recovered' | 'replica-missing';
+export type AuditOutcome =
+    | 'present'
+    | 'missing'
+    | 'recovered'
+    | 'replica-present'
+    | 'replica-missing';
 
 /*
  * What the audit found. A primary miss marks the object `missing` so the client
  * says the file is unavailable instead of failing to decrypt; an object found
  * again, or recovered from the replica, goes back to `ready`. A replica miss
- * clears `replicated_at`, which re-enqueues the copy.
+ * clears `replicated_at`, which re-enqueues the copy; a copy that is there says
+ * nothing of the primary's. `copyFits`: what a copy that compared every part on
+ * its way back found the replica's to be. One that isn't what was signed is none,
+ * and isn't tried again.
  */
-export async function recordObjectAudit(objectId: string, outcome: AuditOutcome) {
+export async function recordObjectAudit(
+    objectId: string,
+    outcome: AuditOutcome,
+    copyFits?: boolean,
+) {
     const now = new Date();
-    if (outcome === 'replica-missing') {
+    if (outcome === 'replica-missing' || outcome === 'replica-present') {
+        const gone = outcome === 'replica-missing' && { replicatedAt: null, copyFits: null };
         await db
             .update(driveObjects)
-            .set({ replicatedAt: null, auditedAt: now })
+            .set({ ...gone, auditedAt: now })
             .where(eq(driveObjects.id, objectId));
         return;
     }
     await db
         .update(driveObjects)
-        .set({ status: outcome === 'missing' ? 'missing' : 'ready', auditedAt: now })
+        .set({
+            status: outcome === 'missing' ? 'missing' : 'ready',
+            auditedAt: now,
+            copyFits,
+            ...(copyFits === false ? { replicatedAt: null } : {}),
+        })
         .where(
             and(eq(driveObjects.id, objectId), inArray(driveObjects.status, ['ready', 'missing'])),
         );
@@ -7144,6 +7187,7 @@ export async function setSweepCursor(name: string, cursor: string | null) {
  * Tiering candidates: ready objects in the standard class that nobody has read
  * for `idleDays` (or ever, counting from when they became ready), oldest read
  * first. Cold objects read since they went cold come back the other way.
+ * Not a damaged one: a store changes the class by writing the object again.
  */
 export async function listTierCandidates(idleDays: number, limit = 200) {
     return db
@@ -7153,6 +7197,7 @@ export async function listTierCandidates(idleDays: number, limit = 200) {
             and(
                 eq(driveObjects.status, 'ready'),
                 eq(driveObjects.storageClass, 'standard'),
+                isNull(driveObjects.damagedAt),
                 sql`coalesce(${driveObjects.lastReadAt}, ${driveObjects.readyAt}, ${driveObjects.createdAt}) < now() - make_interval(days => ${idleDays})`,
             ),
         )
@@ -7168,6 +7213,7 @@ export async function listWarmCandidates(idleDays: number, limit = 200) {
             and(
                 eq(driveObjects.status, 'ready'),
                 eq(driveObjects.storageClass, 'cold'),
+                isNull(driveObjects.damagedAt),
                 sql`${driveObjects.lastReadAt} >= now() - make_interval(days => ${idleDays})`,
             ),
         )

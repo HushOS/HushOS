@@ -1,6 +1,7 @@
 import { SIGNED_CONTENT_SUITE } from '@hushos/crypto/content-v4';
 import { driveRepository } from '@hushos/db';
 import type { AddressView } from './api';
+import { isSigned } from './signed-bytes';
 import { primaryStore } from './storage';
 
 /*
@@ -12,6 +13,9 @@ export type StoredFile = {
     objectKey: string;
     contentSuite: number;
     ciphertextSize: bigint;
+    /* What its writer signed, and what that is over beside the list (@hushos/crypto/content-root). */
+    contentRoot: Buffer | null;
+    contentNonce: Buffer | null;
 };
 
 /* The most an answer about several files has of lists, as bytes: those of about 1 TB. */
@@ -35,7 +39,8 @@ export async function untilFull<T extends StoredFile>(files: readonly T[]) {
 
 /*
  * The addresses of `files`, in their order, good for `ttl` seconds. With `hashes` those of suite 4 bring the list
- * their root is over: one file always, of several the shortest, as many as fit.
+ * their root is over: one file always, of several the shortest, as many as fit. A list that isn't the signed one is none:
+ * a reader that got it would refuse a file whose bytes are whole, and without any it makes the list itself.
  */
 export async function addressesOf(
     files: readonly StoredFile[],
@@ -66,7 +71,12 @@ export async function addressesOf(
             if (lengths.has(file.objectId) && !fits.has(at))
                 return { pieces, hashesLeftOut: 'ask-alone' };
             const list = lists.get(file.objectId);
-            return list
+            const stored = {
+                objectId: file.objectId,
+                contentNonce: file.contentNonce!,
+                objectBytes: Number(file.ciphertextSize),
+            };
+            return list && file.contentRoot && (await isSigned(list, stored, file.contentRoot))
                 ? { pieces, hashes: list.toString('base64url') }
                 : { pieces, hashesLeftOut: 'none' };
         }),
