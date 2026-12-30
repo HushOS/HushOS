@@ -808,8 +808,8 @@ class FamilySharingTest {
         // write, made outside the server's lock while that batch waits for its answer.
         var batches = 0
         server.beforeAnswer = { method, path ->
-            if (method == "POST" && path == "drive/nodes/$sub/rotation/nodes" && ++batches == 2) phone.vault.listFamilyShare(family.workspaceId,
-                add = com.hushos.core.FamilyListEntry(com.hushos.core.shareRecordDigest(liveRecord(late.share.id)), second, server.grace.id.lowercase()))
+            if (method == "POST" && path == "drive/nodes/$sub/rotation/nodes" && ++batches == 2)
+                phone.vault.listMade(phone.vault.grantInFamily(family.workspaceId, liveRecord(late.share.id), second, server.grace.id) {}.second)
         }
         assertEquals(Rekey.REKEYED, phone.vault.rekeyFamilyItem(family.workspaceId, sub))
         server.beforeAnswer = null
@@ -928,7 +928,8 @@ class FamilySharingTest {
 
     /*
      * A share whose answer never came may stand in place of the one listed: a look is owed, and the family's next check takes the
-     * older record off. Fails if nothing is owed, and the ended record stays listed.
+     * older record off. So does one that ran out of time, met a busy server, or a page of something in between; HushOS's own no
+     * owes nothing. Fails if nothing is owed, and the ended record stays listed.
      */
     @Test
     fun aShareWithNoAnswerOwesALook() {
@@ -942,6 +943,55 @@ class FamilySharingTest {
         assertEquals(listOf(Grant.of(family.fileId, server.grace.id)), owed().looks.map { it.grant })
         assertTrue(phone.vault.settleOwedRemovals())
         assertEquals(emptyList<String>(), listed(phone))
+        val said = JSONObject().put("code", "limited").put("message", "No.")
+        for ((answer, looks) in listOf((408 to said) to 1, (429 to said) to 1, (403 to JSONObject()) to 1, (403 to said) to 0)) {
+            server.beforeShare = { answer }
+            assertTrue(runCatching { phone.vault.share(file, grace, "viewer") }.isFailure)
+            assertEquals("$answer", looks, owed().looks.size)
+            assertTrue(phone.vault.settleOwedRemovals())
+        }
+    }
+
+    /*
+     * What a share replaces goes by the list as this phone had seen it when the share was sent, and is owed as soon as it is made,
+     * its list not asked yet; so is its look. A link replaces nothing. Fails if a list seen while the share was on its way counts,
+     * or if an app closed before the list's turn leaves nothing to go by.
+     */
+    @Test
+    fun whatAShareReplacesIsOwedAsItIsMade() {
+        val (phone, file, grace) = sharing()
+        val record = liveRecord(phone.vault.share(file, grace, "viewer").share.id)
+        val digest = com.hushos.core.shareRecordDigest(record)
+        val sent = mark()!!
+        fun made(grantee: String) = phone.vault.grantInFamily(family.workspaceId, record, file.id, grantee) {
+            val at = mark()!!
+            phone.vault.familyShares.keepMark(family.member.id, family.workspaceId, at.copy(seen = at.seen.map { it.copy(listVersion = it.listVersion + 1uL, digest = "since") }))
+        }
+        made(server.grace.id)
+        val grant = Grant.of(file.id, server.grace.id)
+        assertTrue(mark()!!.seen.last().listVersion > sent.seen.last().listVersion)
+        assertEquals(listOf(endFor(grant, addedAt = sent.seen.last().listVersion, except = digest)), owed().ends)
+        assertEquals(listOf(grant to digest), owed().looks.map { it.grant to it.except })
+        made("link:l")
+        assertEquals(1, owed().ends.size)
+    }
+
+    /*
+     * An end that comes to be owed once a list written out of turn was read is not the repair's: it stays owed as it is, for a
+     * later list. Fails if the repair goes by all that is owed when it is written.
+     */
+    @Test
+    fun anEndOwedSinceTheListWasReadIsNotTheRepairs() {
+        val (phone, file, grace) = sharing()
+        val (shareId, entry) = atARival(phone, file, grace)
+        serveLive { listOf(liveRow(shareId, file.id, liveRecord(shareId))) }
+        val doc = phone.vault.familySharesDoc(family.workspaceId) { phone.sync.servedRosters(family.groupId) }
+        val (envelope, version) = doc.read()!!
+        val end = endFor(Grant.of(file.id, server.grace.id))
+        phone.vault.familyShares.owe(family.member.id, family.workspaceId, FamilyOwed(listOf(end)))
+        assertEquals(emptyList<LeftOff>(), doc.repair(doc.open(version, envelope), version, owed = emptyList()))
+        assertEquals(listOf(entry.digest), listed(phone))
+        assertEquals(listOf(end), owed().ends)
     }
 
     /*
@@ -956,7 +1006,8 @@ class FamilySharingTest {
         val row = server.liveShares.single().second
         fun with(change: JSONObject.() -> Unit) = JSONObject().put("shares", JSONArray(listOf(JSONObject(row.toString()).apply(change))))
         val answers = listOf(503 to JSONObject().put("message", "unavailable"), 200 to JSONObject(), 200 to with { remove("grantee") },
-            200 to with { getJSONObject("grantee").put("id", "") }, 200 to with { put("record", JSONObject()) })
+            200 to with { getJSONObject("grantee").put("id", "") }, 200 to with { getJSONObject("grantee").put("id", JSONObject.NULL); put("record", JSONObject.NULL) },
+            200 to with { getJSONObject("record").put("statement", JSONObject.NULL) }, 200 to with { put("record", JSONObject()) })
         val served = server.extraRoutes
         for (answer in answers + listOf(200 to with { put("record", JSONObject.NULL) })) {
             server.extraRoutes = { method, segments, query, sent ->
@@ -1457,7 +1508,7 @@ class FamilySharingTest {
         // Any read keeps the number of the document it read with its rows.
         forgetMarks()
         phone.vault.familyShares.keepMark(family.member.id, family.workspaceId, phone.vault.familySharesDoc(family.workspaceId) { phone.sync.servedRosters(family.groupId) }
-            .let { readCheckedList(it, mutableListOf()) { null }.checked.mark })
+            .let { readCheckedList(it, mutableListOf()) { FamilySharesStore.Kept(null) }.checked.mark })
         assertEquals(family.documents.getValue(FAMILY_SHARES_KIND).first.toULong(), mark()!!.documentVersion)
         val entry = entryOf(shared.share.id, file.id)
         rivalList(phone, listOf(entry))

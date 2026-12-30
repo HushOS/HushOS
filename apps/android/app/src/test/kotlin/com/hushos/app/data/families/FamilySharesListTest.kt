@@ -58,7 +58,7 @@ class FamilySharesListTest {
         var repairsAsked = 0
         /* What each stored repair leaves off. */
         var left = emptyList<LeftOff>()
-        override fun repair(document: String, version: Int): List<LeftOff>? { repairsAsked++; return if (repairAnswers.removeFirstOrNull() == true) left else null }
+        override fun repair(document: String, version: Int, owed: List<com.hushos.core.FamilyEnd>): List<LeftOff>? { repairsAsked++; return if (repairAnswers.removeFirstOrNull() == true) left else null }
 
         override fun read(): Pair<String, Int>? {
             whileRead?.also { whileRead = null }?.invoke()
@@ -109,9 +109,11 @@ class FamilySharesListTest {
     private fun update(folder: Folder, add: String? = null, remove: String? = null) {
         if (add != null) {
             folder.live = folder.live.orEmpty() + folder.digests + add
-            list(folder).list(entry(add), before = 0uL)
-        } else list(folder).let { it.update(it.owing(FamilyOwed(listOf(endFor(Grant.of(entry(remove!!))))))) }
+            share(folder, add)
+        } else list(folder).update(store.owe(markUser, markFolder, FamilyOwed(listOf(endFor(Grant.of(entry(remove!!)))))))
     }
+    /* One the server made, with nothing said of whether it serves it. */
+    private fun share(folder: Folder, digest: String) = list(folder).update(store.made(markUser, markFolder, entry(digest), before = 0uL))
 
     /* A share made here goes on the list, written over the version read; ended, it comes off. Fails if either write is lost. */
     @Test
@@ -242,7 +244,7 @@ class FamilySharesListTest {
         given["other"] = FamilyListEntry("other", "file", "sam")
         val folder = Folder(version = 1, listed = listOf("editor", "other"))
         folder.live = setOf("other", "viewer")
-        list(folder).list(entry("viewer"), before = 0uL)
+        share(folder, "viewer")
         assertEquals(listOf("other", "viewer"), folder.digests)
         // A list another writer left naming the pair twice: both go with the end.
         folder.digests = listOf("editor", "viewer", "other")
@@ -303,7 +305,7 @@ class FamilySharesListTest {
         forPair("a")
         val folder = Folder()
         folder.live = emptySet()
-        list(folder).list(entry("a"), before = 0uL)
+        share(folder, "a")
         assertEquals(emptyList<String>(), folder.digests)
         assertTrue(owed.isEmpty)
     }
@@ -317,7 +319,7 @@ class FamilySharesListTest {
         forPair("a")
         val folder = Folder()
         folder.live = null
-        list(folder).list(entry("a"), before = 0uL)
+        share(folder, "a")
         assertEquals(listOf("a"), folder.digests)
         val left = owed.looks.single()
         repeat(2) { assertThrows(ApiError::class.java) { list(folder).update(paying(left)) } }
@@ -355,18 +357,23 @@ class FamilySharesListTest {
     }
 
     /*
-     * A share's look is owed as its list is sent, whatever a repair on the way paid. Fails if the app, closed right after,
-     * leaves nothing to look again.
+     * A share's look is owed as its list is sent, under a name that nothing which looked at the list before can pay. Fails if the
+     * app, closed right after, leaves nothing to look again.
      */
     @Test
     fun aShareOwesItsLookAsItsListIsSent() {
         forPair("a")
         val folder = Folder()
         folder.live = setOf("a")
-        folder.whileRead = { store.pend(markUser, markFolder) { FamilyOwed() } }
+        var earlier = emptyList<FamilyLook>()
+        folder.whileRead = { earlier = owed.looks }
         var sent = emptyList<FamilyLook>()
-        folder.before = { sent = owed.looks }
-        list(folder).list(entry("a"), before = 0uL)
+        folder.before = {
+            store.pend(markUser, markFolder) { it.copy(looks = it.looks - earlier.toSet()) }
+            sent = owed.looks
+        }
+        share(folder, "a")
+        assertEquals(listOf("a"), earlier.map { it.except })
         assertEquals(listOf("a"), sent.map { it.except })
         assertTrue(owed.isEmpty)
     }
@@ -382,12 +389,12 @@ class FamilySharesListTest {
         folder.live = setOf("editor")
         val sizes = ArrayList<Int>()
         folder.before = { sizes.add(folder.signing) }
-        list(folder).list(entry("editor"), before = 0uL)
+        share(folder, "editor")
         assertEquals(listOf(FamilyList.MAX_LISTED), sizes)
         assertTrue("editor" in folder.digests && "viewer" !in folder.digests)
         folder.live = setOf("viewer")
         folder.whileAsked = { owe(FamilyOwed(looks = listOf(look(except = "editor")))); folder.live = setOf("viewer", "editor") }
-        list(folder).list(entry("viewer"), before = 0uL)
+        share(folder, "viewer")
         assertTrue("editor" in folder.digests)
     }
 

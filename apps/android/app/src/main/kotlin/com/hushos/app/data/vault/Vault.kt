@@ -115,8 +115,6 @@ import com.hushos.core.RunControl
 import com.hushos.core.linkGrantee
 import com.hushos.app.data.families.eachStep
 import com.hushos.app.data.families.familyRecordHolds
-import com.hushos.app.data.families.noteFamilyShare
-import com.hushos.app.data.families.unansweredFamilyShare
 import com.hushos.app.data.families.requireMayShare
 import com.hushos.app.data.families.endGrant
 import com.hushos.app.data.families.FamilyWords
@@ -1249,18 +1247,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
             .put("expiresAt", expiresAt?.toString() ?: JSONObject.NULL)
         record?.let { body.put("record", it.json()) }
         val url = linkUrl(api.session.origin, created.token, created.secret)
-        val link = try {
-            grant(item, body) { api.createLink(item.id, it, expectedVersionId, onSend) }
+        val send = { grant(item, body) { api.createLink(item.id, it, expectedVersionId, onSend) } }
+        val (link, toList) = try {
+            if (record == null) send() to null else grantInFamily(item.node.workspaceId, record, item.id, linkGrantee(linkId.id), send)
         } catch (refused: ApiError) {
             // The item's cap on links (1,000), in the person's words.
             throw com.hushos.app.data.families.familyShareRefusal(refused) ?: refused
         }
         // The family's list, not this account's own ledger, is what a key change carries it by. A list that didn't take it
         // leaves the link standing, whatever the reason; the caller says so.
-        if (record != null) {
-            val listed = runCatching { noteFamilyShare(item.node.workspaceId, record, item.id, linkGrantee(link.id.lowercase())) }.isSuccess
-            return link.copy(unlisted = !listed) to url
-        }
+        if (toList != null) return link.copy(unlisted = !listMade(toList)) to url
         val made = link to url
         try {
             updateSettings { it.addLink(ctx.linkId, item.id) }
@@ -1653,20 +1649,19 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val body = JSONObject().put("workspaceId", item.node.workspaceId).put("granteeUserId", if (family) contact.userId.lowercase() else contact.userId).put("role", role)
             .put("keyEpoch", item.node.keyEpoch.toLong()).put("shareEnvelope", base64urlEncode(envelope))
         record?.let { body.put("record", it.json()) }
-        val share = try {
-            grant(item, body) { api.createShare(item.id, it, expectedVersionId, onSend) }
+        val send = { grant(item, body) { api.createShare(item.id, it, expectedVersionId, onSend) } }
+        val (share, toList) = try {
+            if (record == null) send() to null else grantInFamily(item.node.workspaceId, record, item.id, contact.userId, send)
         } catch (error: Exception) {
-            if (record != null && com.hushos.app.data.families.unanswered(error)) unansweredFamilyShare(item.node.workspaceId, item.id, contact.userId)
             // A family share's own refusals, in the person's words: someone in the family, or someone another member shared it with.
             throw (error as? ApiError)?.let { com.hushos.app.data.families.familyShareRefusal(it) } ?: error
         }
         val made = ShareResult(share, grantee.trustChanged)
-        if (record != null) {
+        if (toList != null) {
             // The family's list, not this account's own ledger, is what a key change carries it by. The share stands
             // whatever becomes of that write (or of the seal's note); the caller says when it isn't listed.
             runCatching { ShareSeals.of(context).record(mapOf(share.id to ShareSeals.Seal(keys.keyVersion, contact.keyVersion))) }
-            val listed = runCatching { noteFamilyShare(item.node.workspaceId, record, item.id, contact.userId) }.isSuccess
-            return made.copy(unlisted = !listed)
+            return made.copy(unlisted = !listMade(toList))
         }
         try {
             ShareSeals.of(context).record(mapOf(share.id to ShareSeals.Seal(keys.keyVersion, contact.keyVersion)))

@@ -416,7 +416,7 @@ class Backup internal constructor(private val vault: Vault) {
             val ws = space.lowercase()
             val group = vault.familyOf(ws) ?: throw BackupUntold()
             val user = vault.familyUserIdOrNull() ?: throw BackupUntold()
-            val read = vault.readToldList(ws, vault.familySharesDoc(ws) { vault.families.servedRosters(group) }) { vault.familyShares.read(user, ws).mark }
+            val read = vault.readToldList(ws, vault.familySharesDoc(ws) { vault.families.servedRosters(group) }) { vault.familyShares.read(user, ws) }
             vault.familyShares.keepMark(user, ws, read.checked.mark)
             return read.checked.list?.entries.orEmpty().map { FolderSharing.Noted(it.nodeId, it.grantee) }
         }

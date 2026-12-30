@@ -136,12 +136,14 @@ extension SharingPolicy {
 
 /*
  * The folder's list as read: the version to write over (0: none yet), the document opened, nil when there is none, and
- * the number it opened under (what its envelope is sealed to, so the server can't give it another), nil with none.
+ * the number it opened under (what its envelope is sealed to, so the server can't give it another), nil with none. `owed`: the
+ * ends this device owed the list as the read began, all that may be judged by it: one owed since may follow a later list.
  */
 struct FamilySharesRead: Sendable, Equatable {
     let version: Int
     let json: String?
     var number: UInt64? = nil
+    var owed: [FamilyEnd] = []
 }
 
 /*
@@ -277,6 +279,12 @@ struct FamilyListChange: Sendable {
     fileprivate var closed: [FamilyEnd: FamilyEnd] = [:]
 }
 
+/* A share or link the server made, on its way to its folder's list. Only `Vault.grantInFamily` makes one: what it takes off is owed by then. */
+struct FamilyToList: Sendable {
+    let workspaceId: String
+    fileprivate let change: FamilyListChange
+}
+
 /* A folder's list as checked: its version (0 with none) and its entries. */
 struct FamilyListChecked: Sendable, Equatable {
     var version: UInt64 = 0
@@ -295,8 +303,8 @@ protocol FamilySharesLedger: Sendable {
     func signList(_ workspaceId: String, current: FamilySharesRead, entries: [FamilyListEntry]) async throws -> FamilySharesSigned
     /*
      * A list `openList` refused as written out of turn (FamilyListRefusal.isRepairable), written again by a manager's
-     * device. Once that is stored, the shares still live that it left off; none where another device's write came first:
-     * read again. Nil where this device can't. A key change this device hasn't taken is thrown.
+     * device, less what `read` was owed and still is. Once that is stored, the shares still live that it left off; none where
+     * another device's write came first: read again. Nil where this device can't. A key change this device hasn't taken is thrown.
      */
     func repairList(_ workspaceId: String, read: FamilySharesRead) async throws -> [FamilyLeftOff]?
     /* Keeps what repairs left off for the manager to be told (FamilySharesEnding). */
@@ -326,28 +334,29 @@ enum FamilySharesList {
     static let most = 4096
 
     /*
-     * A share or link made put on the folder's list, in place of every entry the list held for its pair. What it replaces is
-     * owed before the list is asked: what was listed up to `before`, the newest version this phone had seen, and a look at the
-     * rest, for one listed later may be a newer share. Nothing owed for the pair takes the record itself off.
+     * A share or link just made, and the edit that puts it on the folder's list in place of every entry the list held for its
+     * pair. What it replaces is owed from here on: what was listed up to `before`, the newest version this phone had seen as it
+     * was sent, and a look at the rest, for one listed later may be a newer share. Nothing owed for the pair takes the record
+     * itself off.
      */
-    static func list(_ add: FamilyListEntry, in workspaceId: String, on ledger: some FamilySharesLedger, before: UInt64) async throws {
-        let (grant, digest) = (FamilyGrant(add), add.digest)
-        await ledger.pend(workspaceId) { owed in
-            owed.ends = owed.ends.compactMap { at in
-                guard at.grant == grant else { return at }
-                return at.digest == digest ? nil : FamilyEnd(grant, digest: at.digest, addedAt: at.addedAt, except: digest)
-            }
-        }
-        var change = await owing(FamilyOwed(ends: before > 0 ? [FamilyEnd(grant, addedAt: before, except: digest)] : [],
-                                            looks: [FamilyLook(grant: grant, except: digest)]), in: workspaceId, on: ledger)
+    static func made(_ add: FamilyListEntry, before: UInt64, in workspaceId: String, on ledger: some FamilySharesLedger) async -> FamilyListChange {
+        let grant = FamilyGrant(add)
+        var change = await owing(FamilyOwed(ends: before > 0 ? [FamilyEnd(grant, addedAt: before, except: add.digest)] : [],
+                                            looks: [FamilyLook(grant: grant, except: add.digest)]), in: workspaceId, on: ledger, excepting: add)
         change.add = add
-        try await update(workspaceId, on: ledger, change: change)
+        return change
     }
 
-    /* What is owed from here on, in place of the looks `than`, and the edit that takes it off. */
-    static func owing(_ more: FamilyOwed, in workspaceId: String, on ledger: some FamilySharesLedger, than: [FamilyLook] = []) async -> FamilyListChange {
+    /* What is owed from here on, in place of the looks `than` and with `made`'s record excepted, and the edit that takes it off. */
+    static func owing(_ more: FamilyOwed, in workspaceId: String, on ledger: some FamilySharesLedger, than: [FamilyLook] = [],
+                      excepting made: FamilyListEntry? = nil) async -> FamilyListChange {
+        let pair = made.map { FamilyGrant($0) }
         let kept = await ledger.pend(workspaceId) { owed in
-            owed.ends = all(owed.ends + more.ends)
+            let ends: [FamilyEnd] = owed.ends.compactMap { at in
+                guard let made, at.grant == pair else { return at }
+                return at.digest == made.digest ? nil : FamilyEnd(at.grant, digest: at.digest, addedAt: at.addedAt, except: made.digest)
+            }
+            owed.ends = all(ends + more.ends)
             owed.looks = owed.looks.filter { !than.contains($0) } + more.looks
         }.after.ends
         return FamilyListChange(ends: more.ends.filter { !kept.contains($0) }, looks: more.looks)
@@ -366,7 +375,7 @@ enum FamilySharesList {
             let anew = change.add != nil
             let listed: [FamilyListEntry]
             do {
-                listed = try await edited(workspaceId, on: ledger, change: change)
+                listed = try await edited(workspaceId, on: ledger, change: &change)
             } catch {
                 if anew { _ = await owing(FamilyOwed(looks: change.looks.map(\.again)), in: workspaceId, on: ledger, than: change.looks) }
                 if time > 0, sharing { return }
@@ -429,11 +438,10 @@ enum FamilySharesList {
      * version, kept so before anything is written, and dropped if it takes nothing off. So neither a failed write, nor one whose
      * answer was lost, nor one another device beat, takes off what is listed later. Looks are settled by none of it.
      */
-    private static func edited(_ workspaceId: String, on ledger: some FamilySharesLedger, change: FamilyListChange) async throws -> [FamilyListEntry] {
+    private static func edited(_ workspaceId: String, on ledger: some FamilySharesLedger, change: inout FamilyListChange) async throws -> [FamilyListEntry] {
         // What a repair on the way left off, told once the edit is through: a share this edit lists is live and not on the
         // list yet, and doesn't end.
         var leftOff: [FamilyLeftOff] = []
-        var change = change
         do {
             let entries = try await changing(workspaceId, on: ledger, leftOff: &leftOff, change: &change)
             let listed = Set(entries.map(\.digest))
@@ -460,11 +468,11 @@ enum FamilySharesList {
     private static func attempt(_ workspaceId: String, on ledger: some FamilySharesLedger, leftOff: inout [FamilyLeftOff],
                                 change: inout FamilyListChange) async throws -> [FamilyListEntry] {
         for _ in 0 ..< tries {
-            let (read, owed, list) = try await checked(workspaceId, on: ledger, leftOff: &leftOff) { try await ledger.openList(workspaceId, read: $0) }
-            for open in owed.ends + change.ends where open.addedAt == nil && change.closed[open] == nil {
+            let (read, list) = try await checked(workspaceId, on: ledger, leftOff: &leftOff) { try await ledger.openList(workspaceId, read: $0) }
+            for open in read.owed + change.ends where open.addedAt == nil && change.closed[open] == nil {
                 change.closed[open] = FamilyEnd(open.grant, digest: open.digest, addedAt: list.version, except: open.except)
             }
-            let (closed, listed, was) = (change.closed, Dictionary(grouping: list.entries, by: FamilyGrant.init), Set(owed.ends))
+            let (closed, listed, was) = (change.closed, Dictionary(grouping: list.entries, by: FamilyGrant.init), Set(read.owed))
             let closing: @Sendable (FamilyEnd) -> FamilyEnd? = { end in
                 let end = closed[end] ?? end
                 return listed[end.grant]?.contains { endsFamilyEntry(end: end, entry: $0) } == true ? end : nil
@@ -495,9 +503,10 @@ enum FamilySharesList {
             }
             let signed = try await ledger.signList(workspaceId, current: read, entries: next)
             if change.add != nil {
-                // Its look again, which a repair on the way may have paid: from here it is listed.
-                let looks = change.looks
-                await ledger.pend(workspaceId) { now in now.looks += looks.filter { !now.looks.contains($0) } }
+                // Its look again, under another name: from here it is listed, and what looked at the list before pays none of it.
+                let (was, looks) = (change.looks, change.looks.map(\.again))
+                await ledger.pend(workspaceId) { now in now.looks = now.looks.filter { !was.contains($0) } + looks }
+                change.looks = looks
             }
             do {
                 try await ledger.writeList(workspaceId, base: read.version, json: signed.document)
@@ -538,26 +547,22 @@ enum FamilySharesList {
         do {
             let done = try await checked(workspaceId, on: ledger, leftOff: &leftOff, isolation: isolation, check)
             await ledger.tellEnding(workspaceId, leftOff)
-            return (done.read, done.value)
+            return done
         } catch {
             await ledger.tellEnding(workspaceId, leftOff)
             throw error
         }
     }
 
-    /*
-     * The same with what the repairs left off added to `leftOff`, and what this device owed the list as the read answered
-     * began, for a caller about to write it.
-     */
+    /* The same with what the repairs left off added to `leftOff`, for a caller about to write the list. */
     private static func checked<T>(_ workspaceId: String, on ledger: some FamilySharesLedger, leftOff: inout [FamilyLeftOff],
                                    isolation: isolated (any Actor)? = #isolation,
-                                   _ check: (FamilySharesRead) async throws -> T) async throws -> (read: FamilySharesRead, owed: FamilyOwed, value: T) {
+                                   _ check: (FamilySharesRead) async throws -> T) async throws -> (read: FamilySharesRead, value: T) {
         var repaired = 0
         while true {
-            let owed = await ledger.owed(workspaceId)
             let read = try await ledger.readList(workspaceId)
             do {
-                return (read, owed, try await check(read))
+                return (read, try await check(read))
             } catch let refused where FamilyListRefusal.isRepairable(refused) && repaired < repairs {
                 guard let left = try await ledger.repairList(workspaceId, read: read) else { throw refused }
                 leftOff += left
@@ -978,14 +983,15 @@ extension Vault {
 
 extension Vault: FamilySharesLedger {
     func readList(_ workspaceId: String) async throws -> FamilySharesRead {
+        let owed = sharesPending.of(workspaceId).ends
         guard let document = try await api.document(workspaceId: workspaceId, kind: FamilySharingWords.documentKind) else {
-            return FamilySharesRead(version: 0, json: nil)
+            return FamilySharesRead(version: 0, json: nil, owed: owed)
         }
         if let suite = document.envelopeSuite, suite != NodeView.readableEnvelopeSuite { throw DriveAPIError.newerEnvelope }
         let number = try document.listVersion
         let json = try areaLedger.openDocument(workspaceId: workspaceId, kind: FamilySharingWords.documentKind, version: number,
                                                envelope: try base64urlDecode(value: document.envelope))
-        return FamilySharesRead(version: document.version, json: json, number: number)
+        return FamilySharesRead(version: document.version, json: json, number: number, owed: owed)
     }
 
     /*
@@ -1030,9 +1036,9 @@ extension Vault: FamilySharesLedger {
     /*
      * The next version of a list someone wrote out of turn, by a manager's device (the web's repairList): the entries on it
      * that this device also saw before and that the managers' list (GET /groups/:id/shares) still serves as live, less what
-     * this device ended itself and still owes the list (the core's family_shares_repair). Sealed at the number after the one
-     * it was read at and put over it; the mark kept, and what it was given to take off settled, once it is stored. Shares
-     * still live that it left off are answered: their item's next key change ends them. None where another write came first;
+     * this device ended itself before it was read and still owes the list (the core's family_shares_repair).
+     * Sealed at the number after the one it was read at and put over it; the mark kept, and what it was given to take off
+     * settled, once it is stored. Shares still live that it left off are answered: their item's next key change ends them. None where another write came first;
      * nil where this device can't: someone who doesn't manage the family (the server refuses them its list), a mark that
      * holds nothing to go by, one or removals owed that don't read, a request that failed. A key change this device hasn't
      * taken is thrown, for the family to be checked again.
@@ -1042,7 +1048,8 @@ extension Vault: FamilySharesLedger {
         do {
             // After the list: a share made since is live and not on it, never the other way round.
             let live = try await GroupsAPI(drive: api).familyLiveShares(groupId).filter { $0.workspaceId.lowercased() == workspaceId.lowercased() }
-            let owed = try sharesPending.owed(in: workspaceId)
+            // One owed since the list was read may follow a later one: it is the next edit's.
+            let owed = try sharesPending.owed(in: workspaceId).filter(Set(read.owed).contains)
             guard let repaired = try areaLedger.familySharesRepair(
                 workspaceId: workspaceId, current: json, documentVersion: number, rosters: try await servedRosters(of: workspaceId),
                 mark: try sharesMarks.read(workspaceId), live: live.compactMap(\.digest),
@@ -1164,15 +1171,38 @@ extension Vault: FamilySharesLedger {
     }
 
     /*
-     * A grant made (a share, a link, a role change's new record) put on the folder's list (`FamilySharesList.list`). A list
-     * that can't be written leaves it made but unlisted: a partial success, said so (FamilySharesUnlisted).
+     * A share or link (a role change included) with this `record` made by `send`, one request (`kept`). What its folder's list
+     * comes to owe goes by here alone, in one order: the newest list version this phone has seen is taken right
+     * before it is sent; what it replaces and its look are kept as soon as it is made, before anything waits for the list; and
+     * one with no definite answer, which may stand in place of one the list holds, owes a look. A link's id is new: it replaces
+     * nothing. Then `listMade`.
      */
-    func listFamilyShare(_ record: SignedShareRecord, in workspaceId: String, nodeId: String, grantee: String) async throws {
+    func grantInFamily<Made: Sendable>(_ record: SignedShareRecord, in workspaceId: String, nodeId: String, grantee: String, kept: DriveAPI.Dispatch,
+                                       _ send: () async throws -> Made) async throws -> (made: Made, toList: FamilyToList) {
+        let grant = FamilyGrant(nodeId: nodeId, grantee: grantee)
+        let entry = FamilyListEntry(digest: try shareRecordDigest(record: record), nodeId: grant.nodeId, grantee: grant.grantee)
+        let isLink = grant.grantee.hasPrefix("link:")
+        let before = isLink ? 0 : newestSeen(workspaceId).version
+        let made: Made
         do {
-            let grant = FamilyGrant(nodeId: nodeId, grantee: grantee)
-            let entry = FamilyListEntry(digest: try shareRecordDigest(record: record), nodeId: grant.nodeId, grantee: grant.grantee)
-            let before = newestSeen(workspaceId).version
-            try await listTurns(workspaceId).run { try await FamilySharesList.list(entry, in: workspaceId, on: self, before: before) }
+            made = try await send()
+        } catch {
+            if !isLink, kept.went, Self.endMayHaveLanded(error) || Offline.unanswered(error) {
+                _ = await FamilySharesList.owing(FamilyOwed(looks: [FamilyLook(grant: grant)]), in: workspaceId, on: self)
+            }
+            throw error
+        }
+        return (made, FamilyToList(workspaceId: workspaceId, change: await FamilySharesList.made(entry, before: before, in: workspaceId, on: self)))
+    }
+
+    /*
+     * A share or link just made put on its folder's list, to its end whatever becomes of the task that asks: a write stopped
+     * halfway would leave what was shared off it. A list that can't be written leaves it made but unlisted: a partial success,
+     * said so (FamilySharesUnlisted).
+     */
+    func listMade(_ made: FamilyToList) async throws {
+        do {
+            try await toItsEnd { try await self.editList(made.workspaceId, made.change) }
         } catch {
             // Whatever stopped it, a session that ended included: the grant is made, and a caller told otherwise would delete
             // what was just shared. The next request says the session ended.
