@@ -170,8 +170,11 @@ public enum FamilyState: Sendable, Equatable {
     case fork(FamilyFork)
     /* The server said this account is not in the family: what the phone kept of it is gone. */
     case wiped
-    /* Couldn't check: the words to show (FamilyWords). */
-    case failed(String)
+    /* Couldn't check: the words to show (FamilyWords), and why, which decides what stays open. */
+    case failed(String, FamilySync.FailureCause = .refusal)
+
+    /* No answer about the family: nothing was decided, and what is open of it stays, read only. */
+    public var unanswered: Bool { if case .failed(_, .noAnswer) = self { true } else { false } }
 }
 
 /*
@@ -538,10 +541,10 @@ public actor FamilySync: FamilyJudge {
         }
         switch await sync(summary) {
         case .accepted: return
-        case .failed(let words) where words == FamilyWords.noAnswer: throw DriveAPIError.transport(words)
+        case .failed(let words, .noAnswer): throw DriveAPIError.transport(words)
         // Refused for the app's version, not for the family: the queue waits for the update.
-        case .failed(let words) where words == AppUpdate.words: throw DriveAPIError.server(426, words)
-        case .failed(let words): throw FamilyFailure(message: words)
+        case .failed(let words, .outdated): throw DriveAPIError.server(426, words)
+        case .failed(let words, _): throw FamilyFailure(message: words)
         case .wiped: throw FamilyFailure.notInFamily
         default: throw FamilyFailure(message: FamilyWords.openAgain)
         }
@@ -581,7 +584,7 @@ public actor FamilySync: FamilyJudge {
                 releases.post(groupId, Revised(state: .wiped, revision: Self.revise()))
             case .failed(let words):
                 failed[groupId] = words
-                releases.post(groupId, Revised(state: .failed(words), revision: Self.revise(), cause: .removal))
+                releases.post(groupId, Revised(state: .failed(words, .removal), revision: Self.revise()))
             }
         }
         // Still in a family, or one whose removal isn't settled yet: the background check keeps going. Only the background
@@ -677,50 +680,62 @@ public actor FamilySync: FamilyJudge {
         public let revision: UInt64
         /* The family's Files revocation generation as the check began (FamilyFilesDomains); nil when none was taken. */
         public var filesGeneration: UInt64? = nil
-        /* Why a `.failed` sync failed; nil for any other state, and for a failure that is a definite refusal of the family. */
-        public var cause: FailureCause? = nil
+        /* Why a `.failed` sync failed; nil for any other state. */
+        public var cause: FailureCause? { if case .failed(_, let cause) = state { cause } else { nil } }
+        /* Nobody said anything of the family (`Offline.unanswered`): less than `.noAnswer`, which is also a check that was cancelled. */
+        var unanswered = false
 
-        public init(state: FamilyState, revision: UInt64, filesGeneration: UInt64? = nil, cause: FailureCause? = nil) {
+        public init(state: FamilyState, revision: UInt64, filesGeneration: UInt64? = nil) {
             self.state = state
             self.revision = revision
             self.filesGeneration = filesGeneration
-            self.cause = cause
         }
 
-        /* Whether it lets the family's Files location go: a definite removal, refusal, fork, or a family not in; never no answer or a lost session. */
+        /*
+         * Whether it lets the family's Files location go: a definite removal, refusal, fork, or a family not in; never no answer,
+         * a lost session or an app too old, which say nothing of the family.
+         */
         public var letsFilesGo: Bool {
-            guard FamilyReleases.letsGo(state) else { return false }
-            if case .failed = state, cause == .noAnswer || cause == .session { return false }
-            return true
+            switch cause {
+            case .noAnswer, .session, .outdated: false
+            case .refusal, .removal, nil: FamilyReleases.letsGo(state)
+            }
         }
     }
 
-    /* `run` in the family's turn, with its revision and, for a failure, its cause. */
+    /* `run` in the family's turn, with its revision. */
     func revisedRun(_ summary: GroupSummary, observed: UInt64? = nil) async -> Revised {
-        failureCause[summary.id] = nil
+        failedUnanswered.remove(summary.id)
         let state = await run(summary)
-        let cause: FailureCause? = if case .failed = state { failureCause.removeValue(forKey: summary.id) } else { nil }
-        return Revised(state: state, revision: Self.revise(), filesGeneration: observed, cause: cause)
+        var revised = Revised(state: state, revision: Self.revise(), filesGeneration: observed)
+        revised.unanswered = state.unanswered && failedUnanswered.contains(summary.id)
+        return revised
     }
 
-    /* Why a sync failed, as far as the Files locations care. */
+    /*
+     * Why a sync failed, decided from the failure itself (`cause(of:)`), never from the words shown for it. Only `noAnswer`
+     * leaves the family's folders and files on screen.
+     */
     public enum FailureCause: Sendable, Equatable {
-        /* No answer, a timeout, the server busy or failing, or this version of the app no longer served: nothing is decided about the family. */
+        /* No answer (`transient`): nothing is decided about the family. */
         case noAnswer
         /* The session ended (401): the person signs in again. */
         case session
-        /* A definite refusal (the chain didn't check, a rollback, keys that didn't verify). */
+        /* This version of the app is no longer served (426): nothing opens until it is updated, and nothing goes for it. */
+        case outdated
+        /* A definite refusal (the chain didn't check, a rollback, keys that didn't verify), and any answer this app can't place. */
         case refusal
         /* The server said this account isn't in the family, but this phone couldn't let go of it yet (its guard not stored). */
         case removal
     }
 
-    /* The cause of the sync that just failed in the family's turn, for its `Revised` (set and read in that turn). */
-    private var failureCause: [String: FailureCause] = [:]
+    /* The families whose last sync failed because nobody said anything, for its `Revised` (set and read in the family's turn). */
+    private var failedUnanswered = Set<String>()
 
-    static func cause(of error: Error) -> FailureCause {
+    public static func cause(of error: Error) -> FailureCause {
         if FamilyFilesSource.endsSession(error) { return .session }
-        if transient(error) || AppUpdate.needed(error) { return .noAnswer }
+        if transient(error) { return .noAnswer }
+        if AppUpdate.needed(error) { return .outdated }
         return .refusal
     }
 
@@ -760,7 +775,7 @@ public actor FamilySync: FamilyJudge {
             let observed = self.filesDomains?.generation(summary.id)
             return await self.revisedRun(summary, observed: observed)
         }
-        guard let revised else { return Revised(state: .failed(FamilyWords.noAnswer), revision: Self.latestRevision(), cause: .noAnswer) }
+        guard let revised else { return Revised(state: .failed(FamilyWords.noAnswer, .noAnswer), revision: Self.latestRevision()) }
         if FamilyReleases.letsGo(revised.state) { releases.post(summary.id, revised) }
         return revised
     }
@@ -809,8 +824,7 @@ public actor FamilySync: FamilyJudge {
     /* The guard the wipe hands back couldn't be stored (or read): nothing of the family was let go of, but nothing of it opens either. */
     private func wipeFailed(_ groupId: String, _ error: Error) async -> FamilyState {
         await refuse(groupId)
-        failureCause[groupId] = .removal
-        return .failed(FamilyWords.error(error))
+        return .failed(FamilyWords.error(error), .removal)
     }
 
     private func check(_ summary: GroupSummary) async -> FamilyState {
@@ -864,14 +878,14 @@ public actor FamilySync: FamilyJudge {
 
     private func failed(_ groupId: String, _ error: Error) async -> FamilyState {
         // Refused (a rollback, a race that kept losing, keys that didn't check): the ledger kept nothing of this run, and
-        // nothing of the family stays open here. No answer, a busy or failing server (`transient`) or a lost session
-        // leaves what was opened before as it was: the same classification that decides whether Files lets it go.
-        if Self.cause(of: error) == .refusal { await refuse(groupId) }
+        // nothing of the family stays open here. No answer (`transient`), a lost session or an app too old for the server
+        // leaves the keys opened before as they were: the same classification decides what the screens and Files let go.
+        let cause = Self.cause(of: error)
+        if cause == .refusal { await refuse(groupId) }
         // A 401: kept for the app (takeEnded), which asks whether the session ended.
         if endsSession(error) { endedBy = error }
-        // Why, for the Files locations: only a definite refusal lets the family's location go (`Revised.letsFilesGo`).
-        failureCause[groupId] = Self.cause(of: error)
-        return .failed(FamilyWords.error(error))
+        if Offline.unanswered(error) { failedUnanswered.insert(groupId) }
+        return .failed(FamilyWords.error(error), cause)
     }
 
     /*
@@ -1045,9 +1059,9 @@ public actor FamilySync: FamilyJudge {
             state = .wiped
         } catch {
             await refuse(groupId)
-            state = .failed(FamilyWords.error(error))
+            state = .failed(FamilyWords.error(error), .removal)
         }
-        let revised = Revised(state: state, revision: Self.revise(), cause: state == .wiped ? nil : .removal)
+        let revised = Revised(state: state, revision: Self.revise())
         releases.post(groupId, revised)
         return revised
     }
@@ -1661,7 +1675,7 @@ public actor FamilySync: FamilyJudge {
         guard let groupId = groupsOf[workspaceId.lowercased()], let summary = summaries[groupId] else { return false }
         switch await sync(summary) {
         case .accepted(let view): return view.mayShare
-        case .failed(let words): throw FamilyFailure(message: words)
+        case .failed(let words, _): throw FamilyFailure(message: words)
         default: return false
         }
     }

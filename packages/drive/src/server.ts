@@ -47,8 +47,10 @@ import type {
     ShareRecordView,
     SignatureHalves,
     UploadRefusedView,
+    ShorterTimeView,
     VersionTimeView,
 } from './api';
+import { addressesOf } from './addresses';
 import { objectKey, primaryStore } from './storage';
 import { groupsEnv } from '@hushos/env/groups';
 import { identityV3 } from '@hushos/env/identity-v3';
@@ -164,6 +166,8 @@ export type VersionView = {
     status: 'pending' | 'ready' | 'purged';
     objectStatus: 'pending' | 'ready' | 'missing';
     contentSuite: number;
+    /* Suite 4 only: the root over the stored file that its writer signed, as the server says it. */
+    contentRoot?: string;
     chunkSize: number;
     chunkCount: number;
     contentNonce: string;
@@ -292,6 +296,8 @@ function signerOf(id: string | null): Signer | null {
 export function b64(buffer: Buffer | Uint8Array) {
     return Buffer.from(buffer).toString('base64url');
 }
+/* Said of a file in suite 4 and of no other: the released apps read the rest as they always were. */
+export const rootView = (root: Buffer | null) => (root ? { contentRoot: b64(root) } : {});
 function versionView(version: VersionRow | null | undefined): VersionView | null {
     if (!version || !version.contentKeyEnvelope) return null;
     return {
@@ -301,6 +307,7 @@ function versionView(version: VersionRow | null | undefined): VersionView | null
         status: version.status,
         objectStatus: version.objectStatus,
         contentSuite: version.contentSuite,
+        ...rootView(version.contentRoot),
         chunkSize: version.chunkSize,
         chunkCount: version.chunkCount,
         contentNonce: b64(version.contentNonce),
@@ -514,11 +521,16 @@ function shareEnvelope(value: string) {
     return bytes;
 }
 /* A version envelope for an upload of the current suite: the key sealed with the sizes. */
-export const versionEnvelope = (value: string) => decodeEnvelope(value, VERSION_ENVELOPE_BYTES);
-/* A version envelope for an object of either suite; the repository holds it to the object's. */
-function anyVersionEnvelope(value: string) {
-    const bytes = decodeEnvelope(value, undefined, VERSION_ENVELOPE_BYTES);
-    if (bytes.length !== KEY_ENVELOPE_BYTES && bytes.length !== VERSION_ENVELOPE_BYTES)
+const versionEnvelope = (value: string) => decodeEnvelope(value, VERSION_ENVELOPE_BYTES);
+/* A version envelope for an object of any suite; the repository holds it to the object's. */
+const VERSION_ENVELOPE_LENGTHS: readonly number[] = [
+    KEY_ENVELOPE_BYTES,
+    VERSION_ENVELOPE_BYTES,
+    SIZES.versionEnvelopeV4,
+];
+export function anyVersionEnvelope(value: string) {
+    const bytes = decodeEnvelope(value, undefined, SIZES.versionEnvelopeV4);
+    if (!VERSION_ENVELOPE_LENGTHS.includes(bytes.length))
         throw new DriveError('invalid', 'Invalid envelope.');
     return bytes;
 }
@@ -758,6 +770,9 @@ export const badSignature = (data?: unknown) =>
     new DriveError('bad-signature', 'This change was not signed by your keys.', 400, data);
 /* Signed in version 1 by an account that has moved to version 3 keys since (UpgradedIdentityError). */
 export const upgraded = () => badSignature({ identity: 'upgraded' });
+/* A file whose bytes are signed, copied, restored or taken in by an account still on version 2 keys (NeedsIdentityV3Error). */
+export const needsIdentityV3 = () =>
+    new DriveError('needs-identity-v3', 'Update HushOS to do this with this file.');
 /* Company → You (docs/families-shared-pool.md 6.4): HushOS won't move it; never "it can't leave". */
 const movePolicy = () =>
     new DriveError('policy', 'Your company’s policy doesn’t let HushOS move this out.', 403);
@@ -1490,6 +1505,13 @@ export async function listHistory(
             mayDelete: version.mayDelete,
             keyId: version.keyId ? b64(version.keyId) : null,
             keyEpoch: version.keyEpoch,
+            ...(version.kept && {
+                restoredFromAt: version.kept.restoredFromAt?.toISOString() ?? null,
+                stays: version.kept.stays && {
+                    until: version.kept.stays.until.toISOString(),
+                    atLeast: version.kept.stays.atLeast,
+                },
+            }),
         })),
         pastKeys: page.pastKeys.map((key) => ({
             keyId: b64(key.keyId),
@@ -1502,6 +1524,7 @@ export async function listHistory(
         nextCursor: page.nextCursor,
         whole: page.whole,
         versionChanges: page.versionChanges,
+        ...(page.earlier && { earlier: page.earlier }),
     } satisfies HistoryPage;
 }
 
@@ -1596,6 +1619,7 @@ export async function restoreVersions(
             const { error } = tryOne;
             const byIdentity =
                 error instanceof driveRepository.UpgradedIdentityError ||
+                error instanceof driveRepository.NeedsIdentityV3Error ||
                 error instanceof driveRepository.OutdatedIdentityError;
             // A failure of the server's with the only file is the request's, which goes again by itself.
             if (!byIdentity && files.length === 1) throw error;
@@ -1683,6 +1707,7 @@ export async function discardHistory(
     nodeId: string,
     whileCurrent: string,
     versionChanges: number,
+    versions?: number,
 ) {
     await requireAccess(userId, workspaceId, nodeId, 'editor');
     const result = await driveRepository.discardHistory({
@@ -1691,6 +1716,7 @@ export async function discardHistory(
         writer: userId,
         whileCurrent,
         versionChanges,
+        versions,
     });
     switch (result.status) {
         case 'moved':
@@ -2051,6 +2077,17 @@ export async function versionTime(userId: string, workspaceId: string): Promise<
 
 const notYoursToChoose = () =>
     forbidden('Only a family manager can choose how long versions are kept.');
+/* What choosing `keep` there would delete, for whoever is about to. Null where that can't be said in time. */
+export async function shorterVersionTime(
+    userId: string,
+    workspaceId: string,
+    keep: VersionTime,
+): Promise<ShorterTimeView> {
+    await requireHolder(userId, workspaceId, notYoursToChoose);
+    await limited(`version-time:${userId}`, 30, 60_000);
+    const goes = await versionTimeRepository.goneByShorter(workspaceId, keep);
+    return { goes: goes && { versions: goes.versions, bytes: goes.bytes.toString() } };
+}
 export async function chooseVersionTime(userId: string, workspaceId: string, keep: VersionTime) {
     await requireHolder(userId, workspaceId, notYoursToChoose);
     switch (await versionTimeRepository.chooseVersionTime(workspaceId, userId, keep)) {
@@ -2699,6 +2736,7 @@ async function startCompletion({
         },
         audience,
         halves,
+        parts.length,
     );
     switch (started.status) {
         case 'not-found':
@@ -2715,6 +2753,8 @@ async function startCompletion({
             throw new DriveError('conflict', 'This upload was cancelled.', 409);
         case 'expired':
             throw uploadExpired();
+        case 'parts-missing':
+            throw new DriveError('invalid', 'Every part must be listed exactly once.');
         case 'completed':
             return completed(started);
         case 'conflicted':
@@ -2722,10 +2762,7 @@ async function startCompletion({
                 conflicted: true,
             });
     }
-    const row = live(started.upload);
-    if (parts.length !== row.chunkCount)
-        throw new DriveError('invalid', 'Every part must be listed exactly once.');
-    return { row };
+    return { row: live(started.upload) };
 }
 
 /* Step two, at the store: the object whole, also when an earlier request made it so. */
@@ -2984,6 +3021,8 @@ export function uploadRefused(id: string, error: unknown): UploadRefusedView {
         return refused('unsupported', 'Update HushOS to save changes.');
     if (error instanceof driveRepository.UpgradedIdentityError)
         return uploadRefused(id, upgraded());
+    if (error instanceof driveRepository.NeedsIdentityV3Error)
+        return uploadRefused(id, needsIdentityV3());
     // The store or the database failed for this one. The others go on; it can be sent again.
     log.error({ message: 'An upload in a batch failed', failure: sanitizeFailure(error) });
     return refused('unavailable', 'This didn’t go through. Try again in a moment.');
@@ -3195,7 +3234,8 @@ export async function abortUpload(userId: string, workspaceId: string, uploadId:
  * A thumbnail is the trailer of its version's object, and only the envelope
  * says whether there is one, so this is a presigned GET for each ready version's
  * object, for up to 100 at once, without the read that opening the file records.
- * The client fetches the trailer's range and decrypts it in the worker.
+ * The client fetches the trailer's range and decrypts it in the worker. Of suite 4 without the list of hashes: the
+ * envelope has the thumbnail's own.
  */
 export async function thumbnailUrls(userId: string, workspaceId: string, versionIds: string[]) {
     const { ids, ttl } = await readableVersions(
@@ -3208,16 +3248,12 @@ export async function thumbnailUrls(userId: string, workspaceId: string, version
 }
 
 /* The rows come back too, for callers that record the read; they hold bigints and never go on the wire. */
-async function presignObjects(workspaceId: string, ids: string[], ttl: number) {
+async function presignObjects(workspaceId: string, ids: string[], ttl: number, hashes = false) {
     const rows = await driveRepository.getVersionsForDownload(workspaceId, ids);
-    const store = primaryStore();
-    const urls = await Promise.all(
-        rows.map(async (row) => ({
-            versionId: row.version.id,
-            url: await store.presignGet(row.objectKey, ttl),
-        })),
-    );
-    return { rows, urls, urlExpiresAt: new Date(Date.now() + ttl * 1000).toISOString() };
+    const files = rows.map(({ version, objectKey }) => ({ ...version, objectKey }));
+    const { addresses, urlExpiresAt } = await addressesOf(files, ttl, { hashes });
+    const urls = rows.map((row, at) => ({ versionId: row.version.id, ...addresses[at]! }));
+    return { rows, urls, urlExpiresAt };
 }
 
 /* ------------------------------------------------------------------------- */
@@ -3225,17 +3261,22 @@ async function presignObjects(workspaceId: string, ids: string[], ttl: number) {
 /* ------------------------------------------------------------------------- */
 
 /* Presigned GETs for up to 100 versions at once, for a zip; versions not ready are left out. */
-export async function downloadUrls(userId: string, workspaceId: string, versionIds: string[]) {
+export async function downloadUrls(
+    userId: string,
+    workspaceId: string,
+    versionIds: string[],
+    hashes = false,
+) {
     const { ids, ttl } = await readableVersions(
         userId,
         workspaceId,
         [...new Set(versionIds)].slice(0, THUMBNAIL_BATCH),
     );
-    return presignDownloads(workspaceId, ids, ttl);
+    return presignDownloads(workspaceId, ids, ttl, hashes);
 }
 
-async function presignDownloads(workspaceId: string, ids: string[], ttl: number) {
-    const { rows, urls, urlExpiresAt } = await presignObjects(workspaceId, ids, ttl);
+async function presignDownloads(workspaceId: string, ids: string[], ttl: number, hashes: boolean) {
+    const { rows, urls, urlExpiresAt } = await presignObjects(workspaceId, ids, ttl, hashes);
     for (const row of rows)
         void driveRepository.touchObjectRead(row.version.objectId).catch(() => {});
     return { urls, urlExpiresAt };
@@ -3246,15 +3287,25 @@ async function presignDownloads(workspaceId: string, ids: string[], ttl: number)
  * demand. The client fetches chunk-aligned ranges from it and decrypts each
  * chunk as it arrives; the response carries the framing it needs to do so.
  */
-export async function downloadUrl(userId: string, workspaceId: string, versionId: string) {
+export async function downloadUrl(
+    userId: string,
+    workspaceId: string,
+    versionId: string,
+    hashes = false,
+) {
     const access = await requireVersionAccess(userId, workspaceId, versionId, 'viewer');
     if (access.role === 'owner')
-        return presignDownload(workspaceId, versionId, DOWNLOAD_URL_TTL_SECONDS);
-    const presigned = await presignDownload(workspaceId, versionId, SHARE_URL_TTL_SECONDS);
+        return presignDownload(workspaceId, versionId, DOWNLOAD_URL_TTL_SECONDS, hashes);
+    const presigned = await presignDownload(workspaceId, versionId, SHARE_URL_TTL_SECONDS, hashes);
     return { ...presigned, node: granteeView(presigned.node) };
 }
 
-async function presignDownload(workspaceId: string, versionId: string, ttl: number) {
+async function presignDownload(
+    workspaceId: string,
+    versionId: string,
+    ttl: number,
+    hashes: boolean,
+) {
     const result = await driveRepository.getVersionForDownload(workspaceId, versionId);
     if (result.status === 'not-found') throw notFound();
     if (result.status === 'not-ready')
@@ -3265,11 +3316,15 @@ async function presignDownload(workspaceId: string, versionId: string, ttl: numb
                 : 'This file is still being uploaded.',
             409,
         );
-    const url = await primaryStore().presignGet(result.objectKey, ttl);
+    const { addresses, urlExpiresAt } = await addressesOf(
+        [{ ...result.version, objectKey: result.objectKey }],
+        ttl,
+        { hashes },
+    );
     void driveRepository.touchObjectRead(result.version.objectId).catch(() => {});
     return {
-        url,
-        urlExpiresAt: new Date(Date.now() + ttl * 1000).toISOString(),
+        ...addresses[0]!,
+        urlExpiresAt,
         node: nodeView(result.node),
         version: versionView(result.version)!,
     };
@@ -3691,14 +3746,19 @@ export async function linkChildren(
     };
 }
 
-export async function linkDownloadUrl(token: string, address: string, versionId: string) {
+export async function linkDownloadUrl(
+    token: string,
+    address: string,
+    versionId: string,
+    hashes = false,
+) {
     await limitLink(token, address);
     const { workspaceId, linkedId, allowed } = await driveRepository.authorizeLinkVersions(
         hashToken(token),
         [versionId],
     );
     if (!workspaceId || !linkedId || !allowed.has(versionId)) throw linkGone();
-    const presigned = await presignDownload(workspaceId, versionId, SHARE_URL_TTL_SECONDS);
+    const presigned = await presignDownload(workspaceId, versionId, SHARE_URL_TTL_SECONDS, hashes);
     return {
         ...presigned,
         node: visitorView(presigned.node, linkedId),
@@ -3706,14 +3766,19 @@ export async function linkDownloadUrl(token: string, address: string, versionId:
     };
 }
 
-export async function linkDownloadUrls(token: string, address: string, versionIds: string[]) {
+export async function linkDownloadUrls(
+    token: string,
+    address: string,
+    versionIds: string[],
+    hashes = false,
+) {
     await limitLink(token, address);
     const { workspaceId, allowed } = await driveRepository.authorizeLinkVersions(
         hashToken(token),
         [...new Set(versionIds)].slice(0, THUMBNAIL_BATCH),
     );
     if (!workspaceId) return { urls: [], urlExpiresAt: new Date().toISOString() };
-    return presignDownloads(workspaceId, [...allowed], SHARE_URL_TTL_SECONDS);
+    return presignDownloads(workspaceId, [...allowed], SHARE_URL_TTL_SECONDS, hashes);
 }
 
 export async function linkThumbnailUrls(token: string, address: string, versionIds: string[]) {
@@ -3832,6 +3897,7 @@ function reportItemView(item: reportsRepository.ReportItemRow, workspaceId: stri
                   status: 'ready',
                   objectStatus: 'ready',
                   contentSuite: item.contentSuite ?? CONTENT_SUITE,
+                  ...rootView(item.contentRoot),
                   chunkSize: item.chunkSize ?? CHUNK_SIZE,
                   chunkCount: item.chunkCount ?? 1,
                   contentNonce: b64(item.contentNonce),
@@ -4110,35 +4176,45 @@ export async function reportChildren(reportId: string, parentId: string) {
  * while the report is open or held. Once released and drained there is nothing
  * to show; the evidence copy, when one was made, is the worker's to reach.
  */
-export async function reportDownloadUrls(reportId: string, versionIds: string[]) {
+export async function reportDownloadUrls(reportId: string, versionIds: string[], hashes = false) {
     await loadHeldReport(reportId);
     const items = await reportsRepository.getReportVersions(
         reportId,
         [...new Set(versionIds)].slice(0, THUMBNAIL_BATCH),
     );
-    const store = primaryStore();
-    const urls = await Promise.all(
-        items.map(async (item) => ({
-            versionId: item.versionId!,
-            url: await store.presignGet(item.objectKey!, SHARE_URL_TTL_SECONDS),
-        })),
+    const { addresses, urlExpiresAt } = await addressesOf(
+        items.map(storedItem),
+        SHARE_URL_TTL_SECONDS,
+        { hashes },
     );
     return {
-        urls,
-        urlExpiresAt: new Date(Date.now() + SHARE_URL_TTL_SECONDS * 1000).toISOString(),
+        urls: items.map((item, at) => ({ versionId: item.versionId!, ...addresses[at]! })),
+        urlExpiresAt,
     };
 }
+/* The stored file of an item with a version, as the snapshot names it: the object's own row may be gone. */
+const storedItem = (item: reportsRepository.ReportItemRow) => ({
+    objectId: item.objectId!,
+    objectKey: item.objectKey!,
+    contentSuite: item.contentSuite ?? CONTENT_SUITE,
+    ciphertextSize: item.ciphertextSize ?? 0n,
+});
 
-export async function reportDownloadUrl(reportId: string, versionId: string) {
+export async function reportDownloadUrl(reportId: string, versionId: string, hashes = false) {
     const found = await loadHeldReport(reportId);
     const [item] = await reportsRepository.getReportVersions(reportId, [versionId]);
     if (!item) throw notFound();
     // Presigned whether or not the primary copy is still there: once a released hold has
     // drained it, the page reads the evidence copy through a worker-answered request instead.
     const node = reportItemView(item, found.report.workspaceId);
+    const { addresses, urlExpiresAt } = await addressesOf(
+        [storedItem(item)],
+        SHARE_URL_TTL_SECONDS,
+        { hashes },
+    );
     return {
-        url: await primaryStore().presignGet(item.objectKey!, SHARE_URL_TTL_SECONDS),
-        urlExpiresAt: new Date(Date.now() + SHARE_URL_TTL_SECONDS * 1000).toISOString(),
+        ...addresses[0]!,
+        urlExpiresAt,
         node,
         version: node.currentVersion!,
     };
@@ -4339,6 +4415,7 @@ export function rotationWorkView(row: RotationWorkRow) {
             objectId: v.objectId,
             contentKeyEnvelope: b64(v.contentKeyEnvelope),
             contentSuite: v.contentSuite,
+            ...rootView(v.contentRoot),
             plaintextSize: v.plaintextSize?.toString() ?? null,
             signer: v.signer,
             signature: v.signature ? b64(v.signature) : null,
@@ -4739,7 +4816,7 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                   metadataDropOrigin: node.rotated.metadataDropOrigin === true,
                   versions: node.rotated.versions.map((v) => ({
                       id: v.id,
-                      // Resealed in the object's own suite: 72 bytes for suite 1, 84 for 2 and 3.
+                      // Resealed in the object's own suite: 72 bytes for suite 1, 84 for 2 and 3, 120 for 4.
                       contentKeyEnvelope: v.contentKeyEnvelope
                           ? anyVersionEnvelope(v.contentKeyEnvelope)
                           : null,
@@ -5009,6 +5086,7 @@ export async function lookAt(
                 id: version.id,
                 objectId: version.object_id,
                 contentSuite: version.content_suite,
+                ...rootView(version.content_root),
                 contentKeyEnvelope: b64(version.content_key_envelope),
                 origin: version.origin_envelope ? b64(version.origin_envelope) : null,
                 ...(version.unopened ? { unopened: true as const } : {}),
@@ -5117,6 +5195,7 @@ export async function replaced(
                     id: version.id,
                     objectId: version.object_id,
                     contentSuite: version.content_suite,
+                    ...rootView(version.content_root),
                     contentKeyEnvelope: b64(version.envelope),
                     plaintextSize: version.plaintext_size,
                     contentNonce: b64(version.content_nonce),

@@ -35,6 +35,7 @@ import {
     metadataContext,
     versionEnvelopeBytes,
 } from './drive';
+import type { HeldHalves } from './held-halves';
 import { readRecordSignature, rowWriter } from './record-signature';
 
 /*
@@ -258,6 +259,7 @@ async function signerVerdict(
     given: Uint8Array | null,
     asked: Asked,
     known: TrustedWriter | null,
+    held?: HeldHalves,
 ): Promise<Exclude<SignedVerdict, 'rekeyed'>> {
     if (isNewer(signed)) return 'newer-app';
     if (!given) return 'unsigned';
@@ -270,9 +272,14 @@ async function signerVerdict(
         if (!(await verifyStatement(message, signature, pair.keys.signingPublicKey)))
             return 'bad-signature';
         if (proof !== 'not asked') {
-            if (!proof) return 'unchecked';
-            if (!(await verifyBatch(message, proof, as.writer, pair.keys.mlDsaPublicKey)))
-                return 'bad-signature';
+            // Good once is good for good, whatever the server hands out now.
+            const name = await held?.named(message, pair.keys.mlDsaPublicKey);
+            if (!name || !held!.has(name)) {
+                if (!proof) return 'unchecked';
+                if (!(await verifyBatch(message, proof, as.writer, pair.keys.mlDsaPublicKey)))
+                    return 'bad-signature';
+                if (name) held!.add(name);
+            }
         }
     } catch (error) {
         return failed(error);
@@ -306,7 +313,7 @@ export async function recordIntegrity(
 /*
  * What both halves say, for a row on screen and before a file is opened. Each
  * is checked here, so nothing said about the record before counts. `proof`
- * null: the server gave none, and the record is unchecked.
+ * null: the server gave none, and the record is unchecked, but where `held` has it (held-halves.ts).
  */
 export async function wholeIntegrity(
     signed: SignedRecord,
@@ -314,8 +321,9 @@ export async function wholeIntegrity(
     signature: Uint8Array | null,
     proof: BatchProof | null,
     trusted: TrustedWriter | null,
+    held?: HeldHalves,
 ): Promise<SignedVerdict> {
-    return ofRecord(as.form, await signerVerdict(signed, as, signature, { proof }, trusted));
+    return ofRecord(as.form, await signerVerdict(signed, as, signature, { proof }, trusted, held));
 }
 
 /* How a kept record's writer signed it: null for a version 1 signature, which says no more than what primitives/signatures.ts makes of it. */
@@ -361,6 +369,7 @@ export async function keptIntegrity(
     row: RekeyedRow,
     key: Uint8Array | null,
     known: { rekeyer: TrustedWriter | null; origin: TrustedWriter | null } | null,
+    held?: HeldHalves,
 ): Promise<OriginVerdicts> {
     const { form } = row;
     // Each part is checked after an await, and all go by the same copy of it.
@@ -384,7 +393,14 @@ export async function keptIntegrity(
     const asked = (whose: 'rekeyer' | 'origin'): Asked =>
         proofs === 'not asked' ? proofs : { proof: proofs[whose] };
     const as: SignedAs = { form: 'rekeyed', writer, origin };
-    const rekeyer = await signerVerdict(signed, as, signature, asked('rekeyer'), trust.rekeyer);
+    const rekeyer = await signerVerdict(
+        signed,
+        as,
+        signature,
+        asked('rekeyer'),
+        trust.rekeyer,
+        held,
+    );
     // Only a present key's word blames somebody for a kept record that doesn't open.
     const bound = await originBound(
         signed,
@@ -403,6 +419,7 @@ export async function keptIntegrity(
               origin.signature,
               asked('origin'),
               trust.origin,
+              held,
           )
         : await versionOneVerdict(kept, origin, trust.origin);
     return { origin: own === 'by-link' ? ofLink(origin.held, rekeyer) : own, rekeyer, bound };
@@ -438,6 +455,7 @@ export async function mixedIntegrity(
     row: MixedRow,
     key: Uint8Array | null,
     known: { rekeyer: TrustedSigner | null; origin: TrustedWriter | null } | null,
+    held?: HeldHalves,
 ): Promise<OriginVerdicts> {
     const [signed, { keyEpoch }] = [recordCopy(row.signed), row];
     const { signerId } = row.origin;
@@ -476,7 +494,7 @@ export async function mixedIntegrity(
     const asked = proof === 'not asked' ? proof : { proof };
     const kept: SignedRecord = { ...signed, envelope: named.envelope };
     return {
-        origin: await originVerdict(kept, named.signature, signerId, asked, trusted),
+        origin: await originVerdict(kept, named.signature, signerId, asked, trusted, held),
         rekeyer,
         bound,
     };
@@ -487,6 +505,7 @@ async function originVerdict(
     signerId: string | null,
     asked: Asked,
     trusted: TrustedWriter | null,
+    held?: HeldHalves,
 ): Promise<OriginVerdicts['origin']> {
     try {
         const by = readRecordSignature(stored);
@@ -497,7 +516,7 @@ async function originVerdict(
         const writer = rowWriter(by, signerId);
         if (!writer) return 'unknown-signer';
         const as = { form: by.form, writer };
-        const own = await signerVerdict(kept, as, by.signature, asked, trusted);
+        const own = await signerVerdict(kept, as, by.signature, asked, trusted, held);
         return own === 'by-link' ? 'unchecked' : own;
     } catch (error) {
         return failed(error);

@@ -226,8 +226,7 @@ public struct FamilyVerdictBook: Sendable {
      * answer at all says nothing new, and what was judged before stays on screen (read only).
      */
     public static func moves(after state: FamilyState) -> Bool {
-        if case .failed(let words) = state, words == FamilyWords.noAnswer { return false }
-        return true
+        !state.unanswered
     }
 
     /*
@@ -284,8 +283,72 @@ public struct FamilyListings: Sendable {
         guard clears[groupId, default: 0] == mark.clears else { return false }
         switch state {
         case .accepted: return true
-        case .failed(let words): return words == FamilyWords.noAnswer
+        case .failed: return state?.unanswered == true
         default: return false
         }
     }
+}
+
+/*
+ * The family folders whose own listing was answered with a no: HushOS's 403 or 404, or an answer this app can't place. Their
+ * rows go from the screen, theirs alone, until a listing comes. No answer leaves a folder as it is: open, or closed by the no
+ * before it, and then nothing this phone still holds of it is drawn there.
+ */
+public struct RefusedFolders: Sendable {
+    private var ids: Set<String> = []
+
+    public init() {}
+
+    /* Whether `folder` is closed, now that listing it failed with `error`. */
+    public mutating func closes(_ folder: String, after error: Error) -> Bool {
+        if !FamilySync.transient(error) { ids.insert(folder.lowercased()) }
+        return ids.contains(folder.lowercased())
+    }
+
+    public mutating func listed(_ folder: String) { ids.remove(folder.lowercased()) }
+}
+
+/*
+ * What the screens make of a families' list that didn't come. Refused, by HushOS or with an answer this app can't place, it
+ * closes every family open here, as its own check would, with why; nothing of a family goes from this phone for it, and none
+ * is let go of. The next list that comes has each checked, which opens it again. No answer changes nothing.
+ */
+public struct FamilyListFailure: Sendable {
+    /* The list was answered with a no. */
+    public let refused: Bool
+    /* The server has no families. */
+    public let unserved: Bool
+    /* The families that close, and as what. */
+    public let closed: [String: FamilyState]
+
+    /* `served`: whether the server has listed families in this session, nil before it said. */
+    public init(_ error: Error, served: Bool?, states: [String: FamilyState]) {
+        let cause = FamilySync.cause(of: error)
+        refused = cause == .refusal || cause == .outdated
+        // A server without families says so (501). One from before them has no such route, and its bare 404 counts only
+        // where no family was heard of: in front of a server that has them it is somebody else's.
+        let status = (error as? GroupsAPIError)?.status
+        unserved = (status == 404 || status == 501) && (refused || served != true && states.isEmpty)
+        closed = refused ? states.filter { !FamilyReleases.letsGo($0.value) }.mapValues { _ in .failed(FamilyWords.error(error), cause) } : [:]
+    }
+
+    /* Whether the list is asked for by itself again: always, but of a server that has no families, and had none open here. */
+    public static func asksAgain(served: Bool?, states: [String: FamilyState]) -> Bool { served != false || !states.isEmpty }
+}
+
+/*
+ * Whether the families' list was last answered with a no. Until one comes, no check of a family alone opens it: whoever asks for
+ * one asks for the list instead, and what a check that was out finds waits for it.
+ */
+public struct FamilyListStanding: Sendable {
+    public private(set) var refused = false
+
+    public init() {}
+
+    public mutating func failed(_ failure: FamilyListFailure) { if failure.refused { refused = true } }
+
+    public mutating func came() { refused = false }
+
+    /* Whether `state`, which would have a family open, waits for the list. */
+    public func holds(_ state: FamilyState) -> Bool { refused && !FamilyReleases.letsGo(state) }
 }

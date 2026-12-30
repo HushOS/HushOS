@@ -61,6 +61,7 @@ final class DriveStore {
         reconcileIncoming(contents.items.map(\.id) + contents.unreadable.map(\.id.nodeId), in: id)
         // Listed: nothing of it is owed any more (`owedListings`).
         owedListings.listed(id)
+        refusedFolders.listed(id)
         unreadable[id] = contents.unreadable.isEmpty ? nil : contents.unreadable
     }
 
@@ -178,6 +179,8 @@ final class DriveStore {
     @ObservationIgnored private var owedListings = OwedListings()
     /* A key rotation in progress (after a link is turned off or someone is removed): listings wait for it. */
     private var rotation: Task<Void, Never>?
+    /* Family folders whose listing was refused: closed until one comes. */
+    @ObservationIgnored private var refusedFolders = RefusedFolders()
     /* Folders with nothing to show and a reason: the request failed, or the phone is offline and never listed them. */
     /* `family`: a family folder that can't be opened now (its family not accepted, or a refusal), in FamilyWords' words. */
     /* `removed`: a family folder of a family the server says this account is no longer in. */
@@ -314,9 +317,15 @@ final class DriveStore {
         isFamily(file) && familyAreaGroups[file.node.workspaceId.lowercased()].flatMap { familyStates[$0] } == nil
     }
 
-    /* Access to the open editor's file couldn't be confirmed: asked again (its family's check, or the shares' listing). */
+    /* Access to the open editor's file couldn't be confirmed: asked again (its family's check, by the families' list where it is in none, or the shares' listing). */
     func recheckEditorAccess(_ file: Opened) async {
-        if let family = family(of: file) { await refreshFamily(family) } else { await refreshMounts() }
+        if let family = family(of: file) {
+            await refreshFamily(family)
+        } else if isFamily(file) {
+            await refreshFamilies(force: true)
+        } else {
+            await refreshMounts()
+        }
     }
 
     /* The open editor's file was taken out of reach while it was on screen: it ends, its text gone (TextEditorScreen). */
@@ -496,7 +505,7 @@ final class DriveStore {
      * copied out for the queue (`queueSession`) go on.
      */
     func empty() {
-        (folders, unreadable, names, folderProblems) = ([:], [:], [:], [:])
+        (folders, unreadable, names, folderProblems, refusedFolders) = ([:], [:], [:], [:], RefusedFolders())
         (recents, latest, searchShown, deepSiblings) = ([], [], [], [])
         (catalogue, familyIndexed, thumbnails, opening) = ([:], [:], [:], [:])
         (trashes, tagLists, sharing, pins) = ([:], TagLists(), [:], [:])
@@ -522,6 +531,7 @@ final class DriveStore {
      * the live sync keeps trying), false once it said it has none (404/501), true once it listed.
      */
     var familiesServed: Bool?
+    @ObservationIgnored var familyListStanding = FamilyListStanding()
     var familyDetails: [String: GroupDetail] = [:]
     var familySyncing: Set<String> = []
     /* Woken as each check in `familySyncing` ends. */
@@ -2044,8 +2054,15 @@ final class DriveStore {
             if !current(session) || removed() || cleared() || !listingOrder.admits(ticket, of: id) { return }
             // A family folder's refusal is said in the families' words, never the generic failure.
             if isFamilyFolder(id) {
-                if case DriveAPIError.transport = error {
-                    // Offline: as its feed last had it (a kept folder opens so), each file not on this phone dimmed.
+                if isSessionEnd(error) {
+                    report(error)
+                } else if refusedFolders.closes(id, after: error) {
+                    // Its rows go, and nothing else of the family. A no answer after that leaves the words that are there.
+                    if !FamilySync.transient(error) || folderProblems[id] == nil { folderProblems[id] = .family(FamilyWords.error(error)) }
+                    folders[id] = nil
+                } else {
+                    // No answer: the rows on screen stay. With none, as its feed last had it (a kept folder opens so), each file
+                    // not on this phone dimmed.
                     let held = familyIndexed.values.filter { $0.node.parentId?.lowercased() == id.lowercased() }
                     if folders[id] == nil, !held.isEmpty {
                         // Accepted above (listingOrder), as every listing shown: a new folder's row seen already stays.
@@ -2053,11 +2070,7 @@ final class DriveStore {
                         dropStalePending()
                         reconcileIncoming(held.map(\.id), in: id)
                     }
-                    if folders[id] == nil { folderProblems[id] = .notOnPhone }
-                } else if !isSessionEnd(error) {
-                    folderProblems[id] = .family(FamilyWords.error(error))
-                } else {
-                    report(error)
+                    if folders[id] == nil { folderProblems[id] = FamilySync.unanswered(error) ? .notOnPhone : .family(FamilyWords.error(error)) }
                 }
                 return
             }
@@ -2359,7 +2372,7 @@ final class DriveStore {
     }
 
     private func familyProblem(_ state: FamilyState) -> String {
-        if case .failed(let words) = state { return words }
+        if case .failed(let words, _) = state { return words }
         return FamilyWords.openAgain
     }
 
@@ -3493,8 +3506,8 @@ final class DriveStore {
             // Families too, about once a minute (refreshFamilies reuses a pass under a minute old), on a server
             // that serves them: a removal on another device reaches an open app without a relaunch.
             // Retried while the list hasn't loaded (offline, a 5xx at launch); only a server that said it has no
-            // families (404/501) is left alone.
-            if tick % 6 == 0, familiesServed != false { await refreshFamilies() }
+            // families (404/501) is left alone, unless this session had one open: it opens again once it is listed.
+            if tick % 6 == 0, FamilyListFailure.asksAgain(served: familiesServed, states: familyStates) { await refreshFamilies() }
             if tick % 6 == 0 { lookForArrivals() }
             // A link's place that couldn't be found for want of an answer is looked for again now there may be one.
             if !offline { looksAgain += 1 }

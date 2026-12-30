@@ -1,7 +1,6 @@
 package com.hushos.app.data.families
 
 import com.hushos.app.data.account.Auth
-import com.hushos.app.data.account.AuthFailure
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Refused
@@ -832,8 +831,7 @@ internal fun removalWaits(code: String?): Boolean = removalGoesOn(code) || code 
     "grants-due", "rotating", "not-rotating", "epoch-stale", "root-moved", "document-stale", "area-moved")
 
 /* A settings read that may pass next time: no answer, or the server's for now (a timeout, throttling, a server error). */
-private fun settingsUnavailable(error: Exception): Boolean = FamilySync.transient(error) ||
-    (error is AuthFailure && (error.status == 408 || error.status == 429 || error.status >= 500))
+private fun settingsUnavailable(error: Exception): Boolean = FamilySync.transient(error)
 
 /* Whom a call is about: the person let in, whose roles change, or who is removed. */
 internal fun personOf(route: ChainRoute?): String? = when (route) {

@@ -1,3 +1,4 @@
+import type { RoomWait } from '@hushos/drive/making-room';
 import type { DriveNode } from '@hushos/drive/client';
 import { THUMBNAIL_MAX_BYTES } from '@hushos/crypto/drive';
 import { plannedSize } from '@hushos/drive/transfers';
@@ -52,7 +53,12 @@ const world = vi.hoisted(() => ({
     prints: {} as Record<string, { fingerprint: string; own: boolean }>,
     /* What happens while a file is read. */
     reading: null as ((id: string) => void) | null,
+    /* One whose writer can't be told now. */
+    untold: null as string | null,
+    /* What the copies within the album's space were checked by. */
+    checkedBy: [] as unknown[],
 }));
+const CHECKED = vi.hoisted(() => ({ wait: 'the act’s' }));
 
 vi.mock('@/lib/drive/drive', () => ({
     clientFor: () => ({
@@ -75,9 +81,15 @@ vi.mock('@/lib/drive/drive', () => ({
         _into: DriveNode,
         said: (done: number) => void,
         rowOf: (node: DriveNode) => Promise<DriveNode>,
+        checked: unknown,
+        room?: RoomWait,
     ) => {
+        world.checkedBy.push(checked);
         for (const [at, node] of nodes.entries()) {
-            world.copied.push((await rowOf(node)).currentVersion!.id);
+            const row = await rowOf(node);
+            // As a drive that makes room is asked again (packages/drive's making-room.ts).
+            await room?.still?.();
+            world.copied.push(row.currentVersion!.id);
             said(at + 1);
         }
     },
@@ -94,7 +106,13 @@ vi.mock('@/lib/drive/drive', () => ({
         world.trashed.has(id) ||
         Boolean((world.feed as Record<string, DriveNode | null>)[id]?.trashedAt),
 }));
-vi.mock('@/lib/drive/checked', () => ({ signedAs: async () => ({}) }));
+vi.mock('@/lib/drive/checked', () => ({
+    signedAs: async () => ({}),
+    checkedAhead: async (nodes: DriveNode[]) => {
+        if (nodes.some(({ id }) => id === world.untold)) throw new Error('Not checked.');
+        return CHECKED;
+    },
+}));
 vi.mock('@/lib/drive/save-copy', () => ({
     SAVE_COPY_MAX_BYTES: 256 * 1024 * 1024,
     copyStart: () => ({}),
@@ -124,7 +142,13 @@ const stands = async () => {};
 beforeEach(() => {
     photos.clear();
     Object.assign(world, { inside: [], copied: [], queued: [], fails: null, feed: {}, saved: {} });
-    Object.assign(world, { trashed: new Set(), prints: {}, opened: [], reading: null });
+    Object.assign(world, {
+        trashed: new Set(),
+        prints: {},
+        opened: [],
+        reading: null,
+        untold: null,
+    });
 });
 const went = (...nodes: DriveNode[]) => new Map(nodes.map((node) => [node.id, node]));
 /* The same file with another version. */
@@ -380,6 +404,8 @@ describe('putting them in', () => {
             copied: ['version-near'],
             queued: ['version-far', 'version-last'],
         });
+        // Checked with the others, and once.
+        expect(world.checkedBy.every((by) => by === CHECKED)).toBe(true);
     });
 
     /* Neither the version that was said, which a save may have taken a place out of, nor one that wasn't. */
@@ -435,6 +461,17 @@ describe('putting them in', () => {
         }
     });
 
+    test('one that waited for room goes in only if who sees the album is still what was said', async () => {
+        const room = { making: () => {}, signal: new AbortController().signal };
+        let looks = 0;
+        const stands = async () => {
+            if (++looks === 2) throw new Error('Somebody new.');
+        };
+        const adding = addToAlbum(client, [near!], album, new Map(), stands, () => {}, room);
+        await expect(adding).rejects.toThrow('Somebody new.');
+        expect(world.copied).toEqual([]);
+    });
+
     test('hundreds in a row are one question, one after a wait another, and a no is asked again', async () => {
         const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
         const ask = vi.fn(async () => {});
@@ -447,6 +484,14 @@ describe('putting them in', () => {
         await stands();
         expect(ask).toHaveBeenCalledTimes(3);
         clock.mockRestore();
+    });
+
+    test('none goes in, by either way, while who wrote the last can’t be told', async () => {
+        world.untold = last!.id;
+        await expect(
+            addToAlbum(client, [near!, far!, last!], album, new Map(), stands, () => {}),
+        ).rejects.toThrow('Not checked.');
+        expect(world).toMatchObject({ copied: [], queued: [] });
     });
 
     test('a new name or new details of the same version go along as they are now', async () => {

@@ -468,6 +468,17 @@ describe('tierMoves', () => {
         ).toBe(0n);
     });
 
+    test('earlier versions make room for a smaller one, where the server says what is files', () => {
+        const pool = BigInt(800 * GIB);
+        const over = (filesBytes: bigint) => {
+            const family = onTier('max-month', { usedBytes: pool + BigInt(50 * GIB) });
+            family.storage!.filesBytes = String(filesBytes);
+            return tierMoves(family).find((move) => move.plan.id === 'plus-month')?.over;
+        };
+        expect(over(pool)).toBe(0n);
+        expect(over(pool + 1n)).toBe(1n);
+    });
+
     test('is quoted in the family’s currency and renews at a scheduled cut’s places', () => {
         const inr = tierMoves(onTier('plus-month', { currency: 'inr' }), start);
         expect(inr.map((move) => move.now)).toEqual([
@@ -574,6 +585,14 @@ describe('tierTooSmall', () => {
         // The pool counts their files rounded up to a whole GiB, and says it in whole GB.
         expect(tierTooSmall(own(800n * GIB + 1n), plus, tiers)).toBe(
             'Your files take 801 GB, more than Family Plus’s 800 GB. Choose a bigger plan or free at least 1 GB.',
+        );
+    });
+
+    test('counts their files, not the earlier versions that make room by themselves', () => {
+        const stored = (files: bigint) => ({ ...own(850n * GIB), filesBytes: String(files) });
+        expect(tierTooSmall(stored(750n * GIB), plus, tiers)).toBeNull();
+        expect(tierTooSmall(stored(800n * GIB + 1n), plus, tiers)).toMatch(
+            /^Your files take 801 GB,/,
         );
     });
 

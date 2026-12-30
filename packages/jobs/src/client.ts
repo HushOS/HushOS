@@ -15,6 +15,7 @@ export const queues = {
     billingReissuePending: 'billing.reissue-pending',
     billingEndPersonalPlan: 'billing.end-personal-plan',
     billingCancelDissolved: 'billing.cancel-dissolved',
+    billingSettleAffiliates: 'billing.settle-affiliates',
     driveExpireUploads: 'drive.expire-uploads',
     driveDeleteObjects: 'drive.delete-objects',
     driveReplicate: 'drive.replicate',
@@ -54,6 +55,7 @@ export type JobPayloads = {
         seenAt: string;
     };
     [queues.billingCancelDissolved]: { groupId: string };
+    [queues.billingSettleAffiliates]: Record<string, never>;
     [queues.driveExpireUploads]: Record<string, never>;
     [queues.driveDeleteObjects]: Record<string, never>;
     [queues.driveReplicate]: Record<string, never>;
@@ -233,6 +235,16 @@ export async function ensureQueues(boss: PgBoss) {
         retryDelayMax: 6 * 60 * 60,
         expireInSeconds: 5 * 60,
         retentionSeconds: 30 * 24 * 60 * 60,
+    });
+    /*
+     * Affiliates' codes at Polar brought in line with their places. What is left to do is read from
+     * their rows each time, and what Polar refused has a pause of its own there, so nothing is retried.
+     */
+    await boss.createQueue(queues.billingSettleAffiliates, {
+        policy: 'singleton',
+        retryLimit: 0,
+        expireInSeconds: 15 * 60,
+        retentionSeconds: 7 * 24 * 60 * 60,
     });
     // Drive's sweeps are idempotent and bounded; one of each at a time is enough.
     for (const queue of [

@@ -211,7 +211,7 @@ extension FamilySync {
         case .unchecked:
             // A record that did not open and no pin: the join goes on.
             return nil
-        case .failed(let words):
+        case .failed(let words, _):
             throw FamilyFailure(message: words)
         case .waiting, .wiped:
             return .waiting
@@ -318,13 +318,13 @@ extension FamilySync {
                         revised = Revised(state: .wiped, revision: Self.revise())
                     } catch let failure {
                         await refuse(groupId)
-                        revised = Revised(state: .failed(FamilyWords.error(failure)), revision: Self.revise(), cause: .removal)
+                        revised = Revised(state: .failed(FamilyWords.error(failure), .removal), revision: Self.revise())
                     }
                     releases.post(groupId, revised)
                     throw error
                 } catch {
                     // Refused after the acceptance (keys that didn't check, a settings save refused): nothing of it stays open.
-                    // No answer, a busy or failing server or a lost session leaves it as it was (`cause(of:)`).
+                    // No answer, a lost session or an app too old leaves it as it was (`cause(of:)`).
                     if Self.cause(of: error) == .refusal { await refuse(groupId) }
                     throw error
                 }

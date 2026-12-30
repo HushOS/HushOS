@@ -326,6 +326,7 @@ export type LookVersionRow = {
     node_id: string;
     object_id: string;
     content_suite: number;
+    content_root: Buffer | null;
     content_key_envelope: Buffer;
     origin_envelope: Buffer | null;
     unopened: boolean;
@@ -494,7 +495,7 @@ async function wrapsNamed(tx: Tx, ids: readonly string[]) {
 }
 async function lookVersions(tx: Tx, ids: readonly string[], pastKeys: PastKeys) {
     const { rows } = await tx.execute<LookVersionRow>(sql`
-        select v.id, v.node_id, v.object_id, o.content_suite, v.content_key_envelope,
+        select v.id, v.node_id, v.object_id, o.content_suite, o.content_root, v.content_key_envelope,
                v.origin_envelope, v.unopened
         from file_versions v join drive_objects o on o.id = v.object_id
         where v.node_id = any(${idList(ids)}) and v.status = 'ready'
@@ -696,6 +697,7 @@ export type ReplacedVersionRow = RecordRow & {
     id: string;
     object_id: string;
     content_suite: number;
+    content_root: Buffer | null;
     /* Not the file's present one. */
     earlier: boolean;
     /* What opens the stored file itself, which decides between two records that both open. */
@@ -784,7 +786,8 @@ async function replacedOf(
         select node_id, key_envelope, key_epoch, parent_id, parent_key_epoch
         from drive_replaced_keys where node_id = any(${own}) order by replaced_seq`);
     const { rows: versions } = await tx.execute<ReplacedVersionRow>(sql`
-        select v.id, v.node_id, v.object_id, o.content_suite, o.content_nonce, o.plaintext_size,
+        select v.id, v.node_id, v.object_id, o.content_suite, o.content_root, o.content_nonce,
+               o.plaintext_size,
                n.key_epoch, v.superseded_at is not null as earlier,
                v.content_key_envelope as envelope, v.signer, v.signature, v.origin_envelope,
                v.origin_key_envelope, v.origin_signer, v.origin_signature, v.rekey_signature, v.unopened

@@ -44,7 +44,7 @@ extension FamilySync {
         do {
             let found = try await listReconciling()
             (listed, failed) = (found.listed, found.failed)
-        } catch let error as GroupsAPIError where error.status == 404 || error.status == 501 {
+        } catch let error as GroupsAPIError where (error.status == 404 || error.status == 501) && !Self.transient(error) {
             return []
         }
         return try await Self.inPass {
@@ -80,7 +80,8 @@ extension FamilySync {
         case .unchecked: return .joining
         case .wiped: return nil
         case .fork: return .refused("This family looks different on this Mac. Check it on the web.")
-        case .failed(let words): return revised.cause == .noAnswer || revised.cause == .session || words == FamilyWords.noAnswer ? .unanswered : .refused(words)
+        case .failed(_, .noAnswer), .failed(_, .session), .failed(_, .outdated): return .unanswered
+        case .failed(let words, _): return .refused(words)
         }
     }
 }

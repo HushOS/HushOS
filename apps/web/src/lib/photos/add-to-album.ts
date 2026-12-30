@@ -3,7 +3,7 @@ import { THUMBNAIL_MAX_BYTES } from '@hushos/crypto/drive';
 import { contentSize, type DriveNode } from '@hushos/drive/client';
 import { plannedSize } from '@hushos/drive/transfers';
 import type { QueryClient } from '@tanstack/react-query';
-import { signedAs } from '@/lib/drive/checked';
+import { checkedAhead, signedAs } from '@/lib/drive/checked';
 import {
     clientFor,
     copyInto,
@@ -14,6 +14,7 @@ import {
     trashedNow,
 } from '@/lib/drive/drive';
 import { copyNames } from '@/lib/drive/free-name';
+import { notCancelled, type RoomWait } from '@hushos/drive/making-room';
 import { copyStart, queueFileCopy, SAVE_COPY_MAX_BYTES } from '@/lib/drive/save-copy';
 
 /*
@@ -28,6 +29,8 @@ import { copyStart, queueFileCopy, SAVE_COPY_MAX_BYTES } from '@/lib/drive/save-
 export type Adding = {
     /* What goes in: the photos, and what stands behind them (a Live Photo's video). */
     nodes: DriveNode[];
+    /* Each photo's own of them, by id. */
+    photos: string[][];
     /* How many photos those are. */
     count: number;
     /* What they will take of the family's space, as the server counts it. */
@@ -121,7 +124,7 @@ export async function whatToAdd(
     const looked = new Set([...known.keys(), ...versions.keys()]);
     const changed = [...looked].some((id) => !gone.has(id) && known.get(id) !== versions.get(id));
     const none = { count: 0, bytes: 0, there: 0, twice: 0, large: 0, closed: 0 };
-    const adding: Adding = { nodes: [], ...none, versions, changed };
+    const adding: Adding = { nodes: [], photos: [], ...none, versions, changed };
     const inside = into.album ? await inIt(queryClient, into.album) : [];
     const went = [...gone.values()];
     const those = await sameFiles(
@@ -147,6 +150,7 @@ export async function whatToAdd(
             adding.large++;
         else {
             adding.nodes.push(...files);
+            adding.photos.push(files.map(({ id }) => id));
             those.add('picked', files);
             adding.count++;
             for (const file of files) adding.bytes += chargedFor(file, into);
@@ -250,6 +254,7 @@ export async function addToAlbum(
     gone: Map<string, DriveNode>,
     stands: () => Promise<void>,
     onProgress: (done: number) => void,
+    room?: RoomWait,
 ) {
     // A sign-out while this reads and encrypts means none of it is kept afterwards.
     const start = copyStart();
@@ -258,19 +263,32 @@ export async function addToAlbum(
     const left = nodes.filter(({ id }) => !gone.has(id));
     const near = left.filter((node) => isNear(node, album));
     const far = left.filter((node) => !isNear(node, album));
+    // All of them before the first goes in.
+    const ahead = await checkedAhead(left);
     const went = (node: DriveNode) => {
         gone.set(node.id, node);
         onProgress(gone.size);
     };
-    const rowOf = async (said: DriveNode) => {
+    const still = async () => {
         await stands();
         const refused = refuseWrite(album);
         if (refused) throw new Error(refused);
         if (trashedNow(album)) throw new Error(`“${album.name}” is no longer there.`);
+    };
+    const rowOf = async (said: DriveNode) => {
+        await still();
         return asSaid(said);
     };
     if (near.length)
-        await copyInto(queryClient, near, album, (done) => went(near[done - 1]!), rowOf);
+        await copyInto(
+            queryClient,
+            near,
+            album,
+            (done) => went(near[done - 1]!),
+            rowOf,
+            ahead,
+            room && { ...room, still },
+        );
     if (!far.length) return nodes.some((node) => !isNear(node, album));
     const children = await inIt(queryClient, album);
     const names = copyNames(
@@ -278,9 +296,10 @@ export async function addToAlbum(
         children.map(({ name }) => name),
     );
     for (const [at, said] of far.entries()) {
+        notCancelled(room);
         await queueFileCopy(start, said, async () => {
             const node = await rowOf(said);
-            const signAs = await signedAs(node);
+            const signAs = await signedAs(node, ahead.wait);
             return { node, parent: album, name: names[at]!, signAs, still: () => rowOf(said) };
         });
         went(said);
