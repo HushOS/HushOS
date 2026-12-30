@@ -1123,6 +1123,7 @@ describe('the device’s copy beside a rotation', () => {
             revokeLink: route('stop', { ok: true }),
             updateLink: route('date', { link: {} }),
             discardVersion: route('discard', { ok: true }),
+            discardHistory: route('discard history', { discarded: 2 }),
             removeUnsharedCopy: route('copy', { ok: true }),
             emptyTrash: route('empty', { purged: 1, remaining: 0 }),
             discardSupersededVersions: route('discard all', { discarded: 1, remaining: 0 }),
@@ -1156,6 +1157,28 @@ describe('the device’s copy beside a rotation', () => {
             await rotating;
             await writing;
             expect(went()).toEqual([what]);
+        },
+    );
+
+    test.each(['one version', 'every version'] as const)(
+        'not wanted any more once its wait is over (the sheet closed, a sign-out): %s stays, nothing is sent',
+        async (what) => {
+            const { client, item, went, answer, rotating } = await pressed();
+            let wanted = true;
+            const check = () => {
+                if (!wanted) throw new Error('Not wanted.');
+            };
+            const writing =
+                what === 'one version'
+                    ? client.discardVersion(item, 'version-1', undefined, check)
+                    : client.discardHistory(item, 'version-2', { versionChanges: 1 }, check);
+            const refused = expect(writing).rejects.toThrow('Not wanted.');
+            await new Promise((resolve) => setImmediate(resolve));
+            wanted = false;
+            answer();
+            await rotating;
+            await refused;
+            expect(went()).toEqual([]);
         },
     );
 

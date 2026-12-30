@@ -37,6 +37,9 @@ final class MacModel {
     /* The account's families, each with its own location in Finder once it is checked here. */
     private(set) var families: [FamilyLocation] = []
     private var checkingFamilies = false
+    /* Asked for while a check ran: the families are read once more after it. */
+    private var familiesAgain = false
+    let here = HereOnMac()
     private(set) var finder: Finder = .adding
     private(set) var pendingStep: PendingSignIn?
     /* Why the last step, or the last session, ended: sign-in says it once. */
@@ -132,7 +135,7 @@ final class MacModel {
         }
         notice = ""
         switch try await Auth.startSignIn(origin: origin, email: email, password: password, by: .person, asksDevice: false) {
-        case .signedIn(let user): entered(user)
+        case .signedIn(let user): entered(user, byHand: true)
         case .step(let pending): askStep(pending)
         }
     }
@@ -153,7 +156,7 @@ final class MacModel {
         signingIn = true
         defer { signingIn = false }
         guard let pending = pendingStep, pending.dropIn() > .zero else { throw StepError.refused(.expired, StepWords.over) }
-        entered(try await Auth.answerStep(pending, proof: answer.proof, by: .person))
+        entered(try await Auth.answerStep(pending, proof: answer.proof, by: .person), byHand: true)
     }
 
     /* Back to the password. `token` names the step a late answer was for: it ends no other. */
@@ -163,7 +166,7 @@ final class MacModel {
         pendingStep = nil
     }
 
-    private func entered(_ user: SessionUser) {
+    private func entered(_ user: SessionUser, byHand: Bool = false) {
         pendingStep = nil
         notice = ""
         self.user = user
@@ -172,6 +175,7 @@ final class MacModel {
         if !user.email.isEmpty { remember(user.email) }
         TemporaryCopies.claim(AccountOwner.signedIn)
         state = .signedIn
+        if byHand { here.pressed() }
         finder = .adding
         Task { await addToFinder() }
         watch()
@@ -307,7 +311,12 @@ final class MacModel {
         guard !checkingFamilies, state == .signedIn, let session = SharedKeychain.sessionInUse, FilesDomainOwner.shared.read() == AccountOwner(session),
               let sync = FamilySync.shared(for: Vault.shared(for: session)) else { return }
         checkingFamilies = true
-        defer { checkingFamilies = false }
+        // The server is asked whether the session is over, as for any other refusal here.
+        here.follow(sync, lost: { [weak self] in Task { await self?.look() } }, readAgain: { [weak self] in Task { await self?.readFamiliesAgain() } })
+        defer {
+            checkingFamilies = false
+            if familiesAgain { Task { await readFamiliesAgain() } }
+        }
         do {
             let found = try await sync.locate()
             // A location the system wouldn't take away when its family was left is asked for again.
@@ -320,6 +329,12 @@ final class MacModel {
         } catch {
             log.error("families: \(String(describing: type(of: error)), privacy: .public)")
         }
+    }
+
+    /* After a take-over was stopped: a check under way ends first, then the families are read anew. */
+    private func readFamiliesAgain() async {
+        familiesAgain = checkingFamilies
+        if !checkingFamilies { await readFamilies() }
     }
 
     /* One let go of meanwhile isn't opened, though the system may not have taken its location away yet. */
@@ -449,6 +464,7 @@ final class MacModel {
     }
 
     private func closed() {
+        here.ended()
         watching?.cancel()
         watching = nil
         enabling?.cancel()

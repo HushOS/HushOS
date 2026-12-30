@@ -207,6 +207,8 @@ export const imageEditorWords = {
     replaceButton: 'Replace and delete',
     purged: 'Saved. Earlier versions deleted.',
     purgeLeft: 'Saved, but earlier versions are still there. Delete them in Versions.',
+    /* For whoever may not delete them there either. */
+    purgeNotYours: 'Saved, but earlier versions are still there.',
     purgeLeftTitle: 'The original is still in this file’s history',
     purgeUnsupported: 'Saved, but earlier versions are still there. Delete them in Versions.',
     ok: 'OK',
@@ -1037,13 +1039,9 @@ export function ImageEditor({
                 const purged = result.versionId
                     ? await purgeEarlierVersions(
                           {
-                              versionsNow: (file) => clientFor(file.workspaceId).versionsNow(file),
-                              discardVersion: (file, versionId, whileCurrent) =>
-                                  clientFor(file.workspaceId).discardVersion(
-                                      file,
-                                      versionId,
-                                      whileCurrent,
-                                  ),
+                              historyNow: (file) => clientFor(file.workspaceId).historyNow(file),
+                              discardHistory: (file, ...asked) =>
+                                  clientFor(file.workspaceId).discardHistory(file, ...asked),
                               admitQueued: placeTakesWrites,
                           },
                           listed,
@@ -1060,7 +1058,9 @@ export function ImageEditor({
                     const words =
                         purged?.status === 'unsupported'
                             ? imageEditorWords.purgeUnsupported
-                            : imageEditorWords.purgeLeft;
+                            : purged?.status === 'not-yours' || purged?.status === 'unknown'
+                              ? imageEditorWords.purgeNotYours
+                              : imageEditorWords.purgeLeft;
                     tell({ status: words, purgeNote: words });
                 }
             } catch (error) {

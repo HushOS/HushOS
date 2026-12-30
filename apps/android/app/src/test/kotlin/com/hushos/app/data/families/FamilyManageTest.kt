@@ -298,8 +298,25 @@ class FamilyManageTest {
         // Every send names this app, resends included: the server never buys a place for a phone's admission.
         assertEquals(List(3) { true }, admitClients().map { it?.startsWith("android/") == true })
         // And the family-write number that lets the server take an invitation's roles from it (426 `unsupported` without).
-        assertEquals(List(3) { "4" }, server.groupWrites.filter { (request, _) -> request.startsWith("POST") && request.endsWith("/admit") }.map { it.second })
-        assertTrue("a group read went without it", server.groupWrites.filter { it.first.startsWith("GET /api/groups") }.let { it.isNotEmpty() && it.all { (_, value) -> value == "4" } })
+        assertEquals(List(3) { "5" }, server.groupWrites.filter { (request, _) -> request.startsWith("POST") && request.endsWith("/admit") }.map { it.second })
+        assertTrue("a group read went without it", server.groupWrites.filter { it.first.startsWith("GET /api/groups") }.let { it.isNotEmpty() && it.all { (_, value) -> value == "5" } })
+    }
+
+    /* A server in trouble is given time between the sends. Fails if they follow each other at once, or without end. */
+    @Test
+    fun aCallWaitsLongerBeforeEachSend() {
+        val phone = phone()
+        val waits = ArrayList<Long>()
+        phone.sync.resendPause = { waits.add(it) }
+        answer(3, 503)
+        assertTrue(phone.sync.letIn(summary, grace) is LetIn.Pending)
+        assertEquals(listOf(500L, 1000L), waits)
+        assertEquals(3, family.callBodies.size)
+        assertEquals(1, kept(phone).size)
+        // The fixture's phone waits no time; the app's own does.
+        val began = System.nanoTime()
+        com.hushos.app.data.families.FamilySync(phone.vault).resendPause(120)
+        assertTrue("the app doesn't wait", System.nanoTime() - began >= 100_000_000)
     }
 
     /*

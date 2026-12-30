@@ -82,7 +82,11 @@ test('only who may choose is told what a shorter time deletes, and how long vers
     expect(await shorter(ana.userId)).toEqual({ goes: { versions: 1, bytes: String(2n * MIB) } });
 
     const page = await server.listHistory(ben.userId, ws, item.id, undefined, true);
-    expect(page.earlier).toEqual({ versions: 1, mayDelete: false });
+    expect(page.earlier).toEqual({
+        versions: 1,
+        mayDelete: false,
+        currentVersionId: expect.any(String),
+    });
     const [now, before] = page.versions;
     expect(now).toMatchObject({ current: true, stays: null, restoredFromAt: null });
     const inDays = (Date.parse(before!.stays!.until) - Date.now()) / DAY;

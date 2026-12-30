@@ -1,0 +1,246 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "5c10f9f1-8095-42d9-9da0-3b9579995cd2",
+    "prevIds": ["c9b57005-e487-445b-8789-0ee2965a12de"],
+    "footprints": [
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "affiliate_order_refunds"],
+            "writes": [
+                "s|tbl|public.affiliate_order_refunds",
+                "n|tbl|public.affiliate_order_refunds",
+                "e|tbl|public.affiliate_order_refunds",
+                "n|rel|public.affiliate_order_refunds",
+                "n|type|public.affiliate_order_refunds",
+                "n|rel|public.affiliate_order_refunds_pkey"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "affiliate_earnings", "paid_amount"],
+            "writes": [
+                "s|col|public.affiliate_earnings.paid_amount",
+                "n|col|public.affiliate_earnings.paid_amount",
+                "e|col|public.affiliate_earnings.paid_amount"
+            ],
+            "reads": ["n|tbl|public.affiliate_earnings", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "affiliate_earnings", "settled_at"],
+            "writes": [
+                "s|col|public.affiliate_earnings.settled_at",
+                "n|col|public.affiliate_earnings.settled_at",
+                "e|col|public.affiliate_earnings.settled_at"
+            ],
+            "reads": ["n|tbl|public.affiliate_earnings", "n|sch|public"]
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "affiliate_earnings"],
+            "writes": [
+                "s|ck|public.affiliate_earnings.affiliate_earnings_paid",
+                "n|ck|public.affiliate_earnings.affiliate_earnings_paid",
+                "e|ck|public.affiliate_earnings.affiliate_earnings_paid",
+                "n|con|public.affiliate_earnings.affiliate_earnings_paid"
+            ],
+            "reads": [
+                "n|tbl|public.affiliate_earnings",
+                "n|sch|public",
+                "n|col|public.affiliate_earnings.paid_amount",
+                "n|col|public.affiliate_earnings.commission_amount",
+                "n|col|public.affiliate_earnings.paid_at",
+                "n|col|public.affiliate_earnings.settled_at"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "affiliate_order_refunds",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_earnings",
+                "name": "paid_amount",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_earnings",
+                "name": "settled_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_order_refunds",
+                "name": "order_id",
+                "type": "text",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_order_refunds",
+                "name": "refunded",
+                "type": "jsonb",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "'{}'",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_order_refunds",
+                "name": "refunds_read",
+                "type": "bigint",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_order_refunds",
+                "name": "dispute",
+                "type": "text",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_order_refunds",
+                "name": "disputes_read",
+                "type": "bigint",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_order_refunds",
+                "name": "whole",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_order_refunds",
+                "name": "created_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "now()",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_order_refunds",
+                "name": "affiliate_order_refunds_pkey",
+                "columns": ["order_id"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_earnings",
+                "name": "affiliate_earnings_paid",
+                "value": "\"paid_amount\" between 0 and \"commission_amount\" and (\"paid_at\" is not null or (\"paid_amount\" is null and \"settled_at\" is null))",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_order_refunds",
+                "name": "affiliate_order_refunds_valid",
+                "value": "jsonb_typeof(\"refunded\") = 'object' and \"dispute\" in ('open', 'lost')",
+                "entityType": "checks"
+            }
+        }
+    ]
+}

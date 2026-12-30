@@ -10,6 +10,7 @@ import {
     type OpenAddLinkView,
     type ReportCategory,
     type SendFileInput,
+    type SentFileBox,
     type TakeInInput,
     type WaitingFilesView,
     type TakenInView,
@@ -38,8 +39,11 @@ export type AddLinkChoices = {
 /* A file that waits, with what its sender says of it: `error` for one that can't be added. */
 export type WaitingFile = { file: WaitingFileView; workspaceId: string } & (
     | { opened: OpenedSentFile; error?: undefined }
-    /* `link`: the link's record doesn't open on this device, which says nothing of the file. */
-    | { opened?: undefined; error: 'link' | 'file' }
+    /*
+     * `link`: the link's record doesn't open on this device, which says nothing of the file. Nor does
+     * `later`: only a later version of HushOS can open it.
+     */
+    | { opened?: undefined; error: 'link' | 'file' | 'later' }
 );
 
 /*
@@ -547,17 +551,18 @@ export async function openAddPage(
     }
 
     /*
-     * Seals one file's key and details for the link's maker, for `begin`. Its chunks are then
-     * encrypted and sent as any upload's (driveUploadEncrypt, driveUploadSend, by `objectId`).
+     * Seals one file's key and details for the link's maker: its box, for `complete`. Between that and
+     * `begin` its chunks are encrypted and sent as any upload's (driveUploadEncrypt, driveUploadSend, by
+     * `objectId`).
      */
     async function prepare(
         plaintextSize: number,
         details: DropDetails,
         thumbnail?: Uint8Array | null,
-    ): Promise<Omit<SendFileInput, 'ticket'>> {
+    ): Promise<{ file: Omit<SendFileInput, 'ticket'>; box: SentFileBox }> {
         const { id: objectId, seed: objectIdSeed } = await newId('object', workspaceId);
         const id = crypto.randomUUID();
-        const sealed = await rpc('driveSentPrepare', {
+        const { keyEnvelope, body, ...sealed } = await rpc('driveSentPrepare', {
             workspaceId,
             linkId,
             dropId: id,
@@ -567,12 +572,15 @@ export async function openAddPage(
             details,
         });
         return {
-            id,
-            objectId,
-            objectIdSeed,
-            contentSuite: CONTENT_SUITE,
-            ...sealed,
-            ciphertextSize: String(sealed.ciphertextSize),
+            file: {
+                id,
+                objectId,
+                objectIdSeed,
+                contentSuite: CONTENT_SUITE,
+                ...sealed,
+                ciphertextSize: String(sealed.ciphertextSize),
+            },
+            box: { keyEnvelope, body },
         };
     }
     /*
@@ -618,10 +626,12 @@ export async function openAddPage(
             visiting((ticket) => api.begin(token, { ...file, ticket })),
         partUrls: (id: string, from: number, count: number) =>
             visiting((ticket) => api.partUrls(token, id, { ticket, from, count })),
+        /* Asked again it must be with the same box: another is refused. */
         complete: (
             { id, objectId }: { id: string; objectId: string },
+            box: SentFileBox,
             parts: { partNumber: number; etag: string }[],
-        ) => visiting((ticket) => api.complete(token, id, { ticket, objectId, parts })),
+        ) => visiting((ticket) => api.complete(token, id, { ticket, objectId, ...box, parts })),
         cancel: (id: string) => visiting((ticket) => api.cancel(token, id, { ticket })),
         report,
     };

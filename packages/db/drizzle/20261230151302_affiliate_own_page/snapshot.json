@@ -1,0 +1,552 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "ef53dfe0-d9d6-48d2-836d-390416851b8b",
+    "prevIds": ["b8b905ac-7d92-41d9-9306-2d42b929773e"],
+    "footprints": [
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "affiliate_former_handles"],
+            "writes": [
+                "s|tbl|public.affiliate_former_handles",
+                "n|tbl|public.affiliate_former_handles",
+                "e|tbl|public.affiliate_former_handles",
+                "n|rel|public.affiliate_former_handles",
+                "n|type|public.affiliate_former_handles",
+                "n|rel|public.affiliate_former_handles_pkey"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "affiliate_invitations"],
+            "writes": [
+                "s|tbl|public.affiliate_invitations",
+                "n|tbl|public.affiliate_invitations",
+                "e|tbl|public.affiliate_invitations",
+                "n|rel|public.affiliate_invitations",
+                "n|type|public.affiliate_invitations",
+                "n|rel|public.affiliate_invitations_pkey",
+                "n|rel|public.affiliate_invitations_address_key",
+                "n|rel|public.affiliate_invitations_code_key",
+                "n|rel|public.affiliate_invitations_token_hash_key"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "affiliate_former_handles",
+                "affiliate_former_handles_affiliate_idx"
+            ],
+            "writes": [
+                "s|idx|public.affiliate_former_handles_affiliate_idx",
+                "n|idx|public.affiliate_former_handles_affiliate_idx",
+                "e|idx|public.affiliate_former_handles_affiliate_idx",
+                "n|rel|public.affiliate_former_handles_affiliate_idx"
+            ],
+            "reads": [
+                "n|tbl|public.affiliate_former_handles",
+                "n|sch|public",
+                "n|col|public.affiliate_former_handles.affiliate_id"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "affiliate_invitations",
+                "affiliate_invitations_invited_by_idx"
+            ],
+            "writes": [
+                "s|idx|public.affiliate_invitations_invited_by_idx",
+                "n|idx|public.affiliate_invitations_invited_by_idx",
+                "e|idx|public.affiliate_invitations_invited_by_idx",
+                "n|rel|public.affiliate_invitations_invited_by_idx"
+            ],
+            "reads": [
+                "n|tbl|public.affiliate_invitations",
+                "n|sch|public",
+                "n|col|public.affiliate_invitations.invited_by"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "affiliate_invitations",
+                "affiliate_invitations_expires_idx"
+            ],
+            "writes": [
+                "s|idx|public.affiliate_invitations_expires_idx",
+                "n|idx|public.affiliate_invitations_expires_idx",
+                "e|idx|public.affiliate_invitations_expires_idx",
+                "n|rel|public.affiliate_invitations_expires_idx"
+            ],
+            "reads": [
+                "n|tbl|public.affiliate_invitations",
+                "n|sch|public",
+                "n|col|public.affiliate_invitations.expires_at"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "affiliate_former_handles"],
+            "writes": [
+                "s|fk|public.affiliate_former_handles.affiliate_former_handles_affiliate_id_affiliates_id_fkey",
+                "n|fk|public.affiliate_former_handles.affiliate_former_handles_affiliate_id_affiliates_id_fkey",
+                "e|fk|public.affiliate_former_handles.affiliate_former_handles_affiliate_id_affiliates_id_fkey",
+                "n|con|public.affiliate_former_handles.affiliate_former_handles_affiliate_id_affiliates_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.affiliate_former_handles",
+                "n|sch|public",
+                "n|tbl|public.affiliates",
+                "n|sch|public",
+                "n|col|public.affiliate_former_handles.affiliate_id",
+                "n|col|public.affiliates.id",
+                "e|uniqueness|public.affiliates.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "affiliate_invitations"],
+            "writes": [
+                "s|fk|public.affiliate_invitations.affiliate_invitations_affiliate_id_affiliates_id_fkey",
+                "n|fk|public.affiliate_invitations.affiliate_invitations_affiliate_id_affiliates_id_fkey",
+                "e|fk|public.affiliate_invitations.affiliate_invitations_affiliate_id_affiliates_id_fkey",
+                "n|con|public.affiliate_invitations.affiliate_invitations_affiliate_id_affiliates_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.affiliate_invitations",
+                "n|sch|public",
+                "n|tbl|public.affiliates",
+                "n|sch|public",
+                "n|col|public.affiliate_invitations.affiliate_id",
+                "n|col|public.affiliates.id",
+                "e|uniqueness|public.affiliates.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "affiliate_invitations"],
+            "writes": [
+                "s|fk|public.affiliate_invitations.affiliate_invitations_invited_by_users_id_fkey",
+                "n|fk|public.affiliate_invitations.affiliate_invitations_invited_by_users_id_fkey",
+                "e|fk|public.affiliate_invitations.affiliate_invitations_invited_by_users_id_fkey",
+                "n|con|public.affiliate_invitations.affiliate_invitations_invited_by_users_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.affiliate_invitations",
+                "n|sch|public",
+                "n|tbl|public.users",
+                "n|sch|public",
+                "n|col|public.affiliate_invitations.invited_by",
+                "n|col|public.users.id",
+                "e|uniqueness|public.users.id"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "affiliate_former_handles",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "affiliate_invitations",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_former_handles",
+                "name": "handle_hash",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_former_handles",
+                "name": "affiliate_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "gen_random_uuid()",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "affiliate_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "invited_by",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "normalized_email",
+                "type": "text",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "code",
+                "type": "text",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "commission_bps",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "may_bring_in",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "token_hash",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "created_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "now()",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "expires_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_former_handles",
+                "name": "affiliate_former_handles_affiliate_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "affiliate_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "affiliate_invitations_invited_by_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "invited_by",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "affiliate_invitations_expires_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "expires_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_former_handles",
+                "name": "affiliate_former_handles_affiliate_id_affiliates_id_fkey",
+                "nameExplicit": false,
+                "columns": ["affiliate_id"],
+                "schemaTo": "public",
+                "tableTo": "affiliates",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "SET NULL",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "affiliate_invitations_affiliate_id_affiliates_id_fkey",
+                "nameExplicit": false,
+                "columns": ["affiliate_id"],
+                "schemaTo": "public",
+                "tableTo": "affiliates",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "affiliate_invitations_invited_by_users_id_fkey",
+                "nameExplicit": false,
+                "columns": ["invited_by"],
+                "schemaTo": "public",
+                "tableTo": "users",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_former_handles",
+                "name": "affiliate_former_handles_pkey",
+                "columns": ["handle_hash"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "affiliate_invitations_pkey",
+                "columns": ["id"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "affiliate_invitations_address_key",
+                "nameExplicit": true,
+                "columns": ["affiliate_id", "normalized_email"],
+                "nullsNotDistinct": false,
+                "entityType": "uniques"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "affiliate_invitations_code_key",
+                "nameExplicit": false,
+                "columns": ["code"],
+                "nullsNotDistinct": false,
+                "entityType": "uniques"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "affiliate_invitations_token_hash_key",
+                "nameExplicit": false,
+                "columns": ["token_hash"],
+                "nullsNotDistinct": false,
+                "entityType": "uniques"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "affiliate_invitations",
+                "name": "affiliate_invitations_rate",
+                "value": "\"commission_bps\" between 100 and 10000",
+                "entityType": "checks"
+            }
+        }
+    ]
+}

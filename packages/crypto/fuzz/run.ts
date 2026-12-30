@@ -122,6 +122,8 @@ const MAX_LEN: Record<RunTarget, number> = {
     add_links_document: 1024,
     // Every field at its longest is 832.
     drop_details: 1024,
+    // The longest box is 4,352: room for a step too many.
+    sent_box: 4864,
     // A head of four bytes and sixteen changes.
     chunk: 64,
     // The same with what the items hold beside them.

@@ -700,11 +700,15 @@ describe('what an end takes off the list', () => {
         h.listAnswers('hangs');
         h.asked.length = 0;
         vi.useFakeTimers();
-        void h.end();
+        const end = h.end();
         await vi.advanceTimersByTimeAsync(2_900);
         expect(h.asked).toEqual(['list']);
+        // For the edit after it. The read that hangs never answers.
+        h.listAnswers('served');
         await vi.advanceTimersByTimeAsync(200);
-        expect(h.asked).toContain('end');
+        // Waited for itself: the clock is past the three seconds, and digests take time of their own.
+        expect(await end).toEqual({ listed: true });
+        expect(h.asked.slice(0, 2)).toEqual(['list', 'end']);
     });
 
     test('kept by an earlier release, with no version or record, is all the pair has, once', async () => {

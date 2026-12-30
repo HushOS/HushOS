@@ -193,6 +193,8 @@ const polar = {
     beforeCut: null as (() => Promise<void>) | null,
     /* Discounts cannot be read (a token without discounts:read, an outage). */
     discountsFail: false,
+    /* How long each page of discounts takes, by the clock alone: the test waits for none of it. */
+    slowDiscountsMs: 0,
     /* Orders cannot be read (a token without orders:read, an outage). */
     ordersFail: false,
     /* Runs once as Polar takes the next product change: an admission landing mid-flight. */
@@ -816,25 +818,29 @@ const fakeClient = {
             return { redemptions_count: 0, ...discount };
         },
         // Polar's search matches name or code loosely; the caller must pick the exact code.
-        async list(query: { query?: string | null }) {
+        async list(query: { query?: string | null; page?: number; limit?: number }) {
             polar.calls.push(`discounts.list:${query.query}`);
             if (polar.discountsFail) throw new Error('Polar is down');
+            if (polar.slowDiscountsMs) vi.setSystemTime(Date.now() + polar.slowDiscountsMs);
             const needle = (query.query ?? '').toUpperCase();
+            const [page, limit] = [query.page ?? 1, query.limit ?? 10];
+            const found = polar.discounts.filter((d) => d.code.toUpperCase().includes(needle));
             return {
-                items: polar.discounts
-                    .filter((d) => d.code.toUpperCase().includes(needle))
-                    .map((d) => ({
-                        id: `disc_${d.code.toLowerCase()}`,
-                        type: 'basis_points' in d ? 'percentage' : 'fixed',
-                        name: d.code,
-                        starts_at: null,
-                        ends_at: null,
-                        max_redemptions: null,
-                        redemptions_count: 0,
-                        products: [],
-                        ...d,
-                    })),
-                pagination: { total_count: 0, max_page: 1 },
+                items: found.slice((page - 1) * limit, page * limit).map((d) => ({
+                    id: `disc_${d.code.toLowerCase()}`,
+                    type: 'basis_points' in d ? 'percentage' : 'fixed',
+                    name: d.code,
+                    starts_at: null,
+                    ends_at: null,
+                    max_redemptions: null,
+                    redemptions_count: 0,
+                    products: [],
+                    ...d,
+                })),
+                pagination: {
+                    total_count: found.length,
+                    max_page: Math.ceil(found.length / limit),
+                },
             };
         },
     },
@@ -1165,6 +1171,16 @@ const planEndingMail: { to: string; endsOn: string; reason?: string }[] = [];
 const mailer = { failures: 0 };
 /* Verification links sign-up sends, as the email would carry them. */
 const verificationMail: { to: string; url: string }[] = [];
+/* Written in affiliate-own.test.ts; here only that they went. */
+const affiliateMail: { to: string; discount?: unknown; inviteUrl?: string }[] = [];
+vi.mock('@hushos/emails/affiliates', () => ({
+    sendAffiliateChange: async (to: string) => void affiliateMail.push({ to }),
+    sendAffiliateInvitation: async (
+        to: string,
+        { discount, inviteUrl }: { discount: unknown; inviteUrl: string },
+    ) => void affiliateMail.push({ to, discount, inviteUrl }),
+}));
+
 vi.mock('@hushos/emails/server', () => ({
     sendVerificationEmail: async (to: string, url: string) => {
         verificationMail.push({ to, url });
@@ -1201,6 +1217,7 @@ const {
     driveRepository,
     groupsRepository,
     growthRepository,
+    orderRefundsRepository,
 } = await import('@hushos/db');
 /* Raw SQL on the test database, for fault injection only. */
 const rawSql = (text: string) => db.$client.query(text);
@@ -1272,6 +1289,7 @@ beforeEach(async () => {
     polar.subscriptions.clear();
     polar.discounts = [];
     polar.discountsFail = false;
+    polar.slowDiscountsMs = 0;
     polar.checkouts = [];
     polar.sessions = [];
     polar.raiseRefusal = null;
@@ -2856,8 +2874,10 @@ describe('affiliates', () => {
         polar.calls = [];
         await growth.updateAffiliate(affiliate.id, { commissionBps: 1000, notes: 'Paid monthly' });
         expect(polar.calls.filter((call) => call.startsWith('discounts.'))).toEqual([]);
-        // Polar refusing the change, a code already there, leaves the affiliate as it was.
-        polar.discounts.push({ code: 'TAKEN', duration: 'forever', basis_points: 1000 });
+        // Polar refusing the change, a code taken there a moment ago, leaves the affiliate as it was.
+        polar.beforeDiscountUpdate = async () => {
+            throw new PolarClientError(422, { error: 'HTTPValidationError' });
+        };
         await expect(growth.updateAffiliate(affiliate.id, { code: 'taken' })).rejects.toThrow(
             /did not accept/,
         );
@@ -2866,6 +2886,48 @@ describe('affiliates', () => {
             commissionBps: 1000,
             notes: 'Paid monthly',
         });
+    });
+
+    test('nobody gets the code of an offer made at Polar, with a discount of their own or without', async () => {
+        const offer = async (code: string) =>
+            (await growth.getOfferLanding(code, '192.0.2.1'))?.kind;
+        const ada = await creator();
+        const { rows } = await rawSql(
+            `insert into affiliates (name, slug, code, percent_off, duration, commission_bps)
+             values ('Bare', 'bare', 'BARE', 10, 'once', 1000) returning id`,
+        );
+        const bare = (rows[0] as { id: string }).id;
+        polar.discounts.push({ code: 'SPRING', duration: 'forever', basis_points: 1000 });
+        const isTaken = { status: 409, message: expect.stringContaining('A discount at Polar') };
+        for (const id of [ada.id, bare])
+            for (const patch of [{ code: 'spring' }, { slug: 'spring' }])
+                await expect(growth.updateAffiliate(id, patch)).rejects.toMatchObject(isTaken);
+        await expect(
+            growth.createAffiliate({
+                name: 'New',
+                slug: 'spring',
+                code: 'new20',
+                percentOff: 20,
+                duration: 'forever',
+                commissionBps: 1000,
+            }),
+        ).rejects.toMatchObject(isTaken);
+        expect(await offer('spring')).toBe('code');
+        expect(polar.discounts.map(({ code }) => code)).toEqual(['CREATOR25', 'SPRING']);
+
+        // Not told is not free.
+        polar.discountsFail = true;
+        await expect(growth.updateAffiliate(bare, { code: 'bare2' })).rejects.toMatchObject({
+            status: 503,
+        });
+        polar.discountsFail = false;
+        expect((await growthRepository.getAffiliate(bare))!.code).toBe('BARE');
+        await growth.updateAffiliate(bare, { code: 'bare2' });
+
+        // Theirs at Polar already: the change went through there, and its save here was lost.
+        polar.discounts[0]!.code = 'CREATOR30';
+        await growth.updateAffiliate(ada.id, { code: 'creator30', slug: 'creator30' });
+        expect((await growthRepository.getAffiliate(ada.id))!.code).toBe('CREATOR30');
     });
 
     test('the name of a creator’s page, typed as the code at sign-up, credits the creator', async () => {
@@ -2878,6 +2940,136 @@ describe('affiliates', () => {
             `select affiliate_id from referrals where referred_user_id = '${joiner.userId}'`,
         );
         expect(rows).toEqual([{ affiliate_id: affiliate.id }]);
+    });
+
+    test('whoever is above changes a code at Polar and here together, and is told that one is taken, but nothing of Polar', async () => {
+        const { changePerson, ownAffiliate } = await import('./affiliate-own');
+        const { userId, email } = await createTestAccount();
+        const ada = await creator();
+        await growth.updateAffiliate(ada.id, { userEmail: email });
+        const seller = await growth.createAffiliate({
+            name: 'Seller',
+            slug: 'seller',
+            code: 'seller',
+            percentOff: 25,
+            duration: 'forever',
+            commissionBps: 1500,
+            parentId: ada.id,
+        });
+        const atPolar = () => polar.discounts.find(({ id }) => id === 'disc_seller')!;
+        const theirs = async () => (await growthRepository.getAffiliate(seller.id))!;
+        await changePerson(userId, seller.id, { code: 'seller2' });
+        expect([atPolar().code, (await theirs()).code]).toEqual(['SELLER2', 'SELLER2']);
+
+        // A discount of the operator's own that no affiliate has.
+        polar.discounts.push({ code: 'SPRING', duration: 'forever', basis_points: 1000 });
+        const change = (code: string) =>
+            changePerson(userId, seller.id, { code, commissionBps: 1000 }).catch(
+                (error: unknown) => error,
+            );
+        expect(await change('spring')).toMatchObject({
+            status: 409,
+            message: 'That code is taken.',
+        });
+        polar.discountsFail = true;
+        expect(await change('summer')).toMatchObject({
+            status: 503,
+            message: 'That couldn’t be changed. Try again later.',
+        });
+        polar.discountsFail = false;
+        expect(atPolar().code).toBe('SELLER2');
+        expect(await theirs()).toMatchObject({ code: 'SELLER2', commissionBps: 1500 });
+
+        // A pause ends the code at Polar, and theirs to undo brings it back.
+        await changePerson(userId, seller.id, { active: false });
+        expect(atPolar().ends_at).toEqual(expect.any(String));
+        expect((await ownAffiliate(userId)).places[0]!.people[0]!.state).toBe('paused');
+        await changePerson(userId, seller.id, { active: true });
+        expect(atPolar().ends_at).toBeNull();
+    });
+
+    test('an invitation asks Polar for its code, and the yes makes the discount and the place or neither', async () => {
+        const { acceptAffiliateInvite, invitePerson, openAffiliateInvite } =
+            await import('./affiliate-invitations');
+        const { ownAffiliate } = await import('./affiliate-own');
+        const { userId, email } = await createTestAccount();
+        const ada = await creator();
+        await growth.updateAffiliate(ada.id, { userEmail: email, mayBringIn: true });
+        const maya = await createTestAccount();
+        const invite = (code: string) =>
+            invitePerson(userId, ada.id, {
+                email: maya.email,
+                code,
+                commissionBps: 1000,
+                mayBringIn: false,
+            }).catch((error: unknown) => error);
+        const open = async () => (await ownAffiliate(userId)).places[0]!.invitations.length;
+
+        // Ended, but Polar gives its code to nobody else.
+        polar.discounts.push({
+            code: 'SPRING',
+            duration: 'forever',
+            basis_points: 1000,
+            ends_at: '2026-01-01T00:00:00Z',
+        });
+        expect(await invite('spring')).toMatchObject({
+            status: 409,
+            message: 'That code is taken.',
+        });
+        polar.discountsFail = true;
+        expect(await invite('maya20')).toMatchObject({
+            status: 503,
+            message: 'That couldn’t be changed. Try again later.',
+        });
+        polar.discountsFail = false;
+        // Its search finds every code with this one in it, a hundred a page.
+        const alike = (count: number, code: string) =>
+            Array.from({ length: count }, (_, n) => ({
+                code: `${code}${n}`,
+                duration: 'forever',
+                basis_points: 1000,
+            }));
+        polar.discounts.push(...alike(150, 'FALL'), { code: 'FALL', duration: 'forever' });
+        expect(await invite('fall')).toMatchObject({ message: 'That code is taken.' });
+        polar.discounts.push(...alike(1001, 'MAYA20X'));
+        expect(await invite('maya20')).toMatchObject({ status: 503 });
+        polar.discounts.length = 2;
+        expect(await open()).toBe(0);
+
+        expect(await invite('maya20')).toMatchObject({ id: expect.any(String) });
+        const mail = affiliateMail.at(-1)!;
+        expect(mail).toMatchObject({
+            to: maya.email,
+            discount: { percentOff: 25, duration: 'forever', durationMonths: null },
+        });
+        const token = mail.inviteUrl!.split('#invite=')[1]!;
+        const view = await openAffiliateInvite(maya.userId, token);
+        if (view.state !== 'open') throw new Error('The invitation isn’t open.');
+        expect(view.terms.hasDiscount).toBe(true);
+        const accept = () =>
+            acceptAffiliateInvite(maya.userId, { token, name: 'Maya', shown: view.terms }).catch(
+                (error: unknown) => error,
+            );
+        // Somebody at Polar took the code since.
+        polar.discounts.push({ code: 'MAYA20', duration: 'forever', basis_points: 1000 });
+        polar.beforeDiscountCreate = async () => {
+            throw new PolarClientError(422, { error: 'HTTPValidationError' });
+        };
+        expect(await accept()).toMatchObject({
+            status: 409,
+            message: 'This code can’t be used. Ask for a new invitation.',
+        });
+        expect(await open()).toBe(1);
+        polar.discounts.pop();
+
+        const { id } = (await accept()) as { id: string };
+        expect(await growthRepository.getAffiliate(id)).toMatchObject({
+            providerDiscountId: 'disc_maya20',
+            percentOff: 25,
+            parentId: ada.id,
+        });
+        expect(polar.discounts.at(-1)).toMatchObject({ code: 'MAYA20', basis_points: 2500 });
+        expect(await open()).toBe(0);
     });
 
     test('a creator without a discount at Polar has a page and credits, and no discount is promised', async () => {
@@ -3436,13 +3628,153 @@ describe('affiliates', () => {
         const every = ['disc_seller', 'disc_second', 'disc_third'];
         for (const discount of every) expect(await renewal(discount)).toEqual(both);
 
-        const above = { role: 'above', userId: null } as const;
-        await growthRepository.endAffiliate(seller.id, above);
+        await growthRepository.endAffiliate(seller.id, operator);
         for (const discount of every) expect(await renewal(discount)).toEqual(both);
         // Where an operator ended their earning too, whoever is above still has their own part.
-        await growthRepository.endAffiliate(seller.id, above, { stopEarning: true });
+        await growthRepository.endAffiliate(seller.id, operator, { stopEarning: true });
         for (const discount of every) expect(await renewal(discount)).toEqual([[top.id, 50]]);
-        expect(await renewal('disc_nobody')).toEqual([]);
+        // One of nobody's says nothing: they are still the customer of whose code they used last.
+        expect(await renewal('disc_nobody')).toEqual([[top.id, 50]]);
+    });
+
+    describe('an order that names no affiliate any more', () => {
+        const DAY_MS = 86_400_000;
+        const daysAgo = (days: number) => new Date(Date.now() - days * DAY_MS).toISOString();
+        let orders = 0;
+        /* An order as Polar delivers it, and who earned what of it. */
+        async function paid(
+            customer: string,
+            discountId: string | null,
+            more: { net?: number; at?: string; payer?: string } = {},
+        ) {
+            const id = `order_later_${(orders += 1)}`;
+            const request = await signedWebhook({
+                type: 'order.paid',
+                timestamp: more.at ?? new Date().toISOString(),
+                data: {
+                    id,
+                    discount_id: discountId,
+                    net_amount: more.net ?? 1000,
+                    currency: 'usd',
+                    billing_reason: 'subscription_cycle',
+                    metadata: more.payer ? { hushos_payer: more.payer } : {},
+                    customer: { id: 'cus_later', external_id: customer },
+                },
+            });
+            expect((await billing.handleWebhook(request)).status).toBe(200);
+            const { rows } = await rawSql(
+                `select affiliate_id, commission_amount from affiliate_earnings where order_id = '${id}' order by depth`,
+            );
+            return rows.map((row) => [row.affiliate_id, row.commission_amount]);
+        }
+
+        test('pays the one whose code the customer used, from a first month of nothing on, and offers them nothing', async () => {
+            const top = await creator();
+            const seller = await broughtInBy(top.id);
+            const { userId } = await createTestAccount();
+            expect(await paid(userId, null)).toEqual([]);
+            expect(await paid(userId, 'disc_seller', { net: 0 })).toEqual([]);
+            expect(await paid(userId, null)).toEqual([
+                [seller.id, 150],
+                [top.id, 50],
+            ]);
+            // Their next checkout has no discount for it, and they aren't one more sign-up.
+            expect(await billing.discountFor(userId)).toBeNull();
+            const shown = (await affiliatesNow()).find(({ id }) => id === seller.id)!;
+            expect(shown.stats).toMatchObject({ signups: 0, orders: 1 });
+        });
+
+        test('goes by the sign-up first, and by an order’s own discount before that', async () => {
+            const top = await creator();
+            const seller = await broughtInBy(top.id);
+            const { userId } = await createTestAccount();
+            await growth.attributeNewAccount(userId, 'creator25');
+            expect(await paid(userId, 'disc_seller')).toEqual([
+                [seller.id, 150],
+                [top.id, 50],
+            ]);
+            expect(await paid(userId, null)).toEqual([[top.id, 200]]);
+            // Which made them nobody else's: the code they used last is still the seller's.
+            expect((await rawSql('select affiliate_id from affiliate_customers')).rows).toEqual([
+                { affiliate_id: seller.id },
+            ]);
+        });
+
+        test('goes by the code used last before it was paid, however late either is delivered', async () => {
+            const top = await creator();
+            const seller = await broughtInBy(top.id);
+            const { userId } = await createTestAccount();
+            const sellers = [
+                [seller.id, 150],
+                [top.id, 50],
+            ];
+            expect(await paid(userId, 'disc_seller', { at: daysAgo(2) })).toEqual(sellers);
+            expect(await paid(userId, 'disc_creator25', { at: daysAgo(5) })).toEqual([
+                [top.id, 200],
+            ]);
+            expect(await paid(userId, null, { at: daysAgo(6) })).toEqual([]);
+            expect(await paid(userId, null, { at: daysAgo(3) })).toEqual([[top.id, 200]]);
+            expect(await paid(userId, null, { at: daysAgo(1) })).toEqual(sellers);
+        });
+
+        test('without a time Polar says, counts from when it first got here', async () => {
+            await creator();
+            const { userId } = await createTestAccount();
+            await paid(userId, 'disc_creator25', { at: 'soon' });
+            const { rows } = await rawSql(
+                `select (select date_trunc('milliseconds', received_at) from billing_webhook_events) = all (
+                    select order_paid_at from affiliate_customers
+                    union all select order_paid_at from affiliate_earnings
+                ) as same, (select count(*)::int from affiliate_customers) as kept`,
+            );
+            expect(rows).toEqual([{ same: true, kept: 1 }]);
+        });
+
+        test('of somebody in the seller’s own chain pays nobody, as the one with the discount did', async () => {
+            const top = await creator();
+            const seller = await broughtInBy(top.id);
+            const { userId } = await createTestAccount();
+            await growthRepository.updateAffiliate(seller.id, { userId });
+            expect(await paid(userId, 'disc_seller')).toEqual([]);
+            expect(await paid(userId, null)).toEqual([]);
+        });
+
+        test('of a family is of whoever was at its checkout, and of nobody where that isn’t said', async () => {
+            const affiliate = await creator();
+            const [payer, heir] = await Promise.all([createTestAccount(), createTestAccount()]);
+            const { groupId } = await createTestFamily({
+                organizerId: payer.userId,
+                pooled: true,
+            });
+            await billing.startGroupCheckout(userOf(payer, 'Payer'), groupId, {
+                productId: PRO_FAMILY,
+            });
+            const family = `group:${groupId}`;
+            const customers = async () =>
+                (await rawSql('select user_id from affiliate_customers')).rows;
+            // Whoever pays the family now may not be who used the code: it is kept for nobody.
+            expect(await paid(family, 'disc_creator25')).toEqual([[affiliate.id, 200]]);
+            expect(await customers()).toEqual([]);
+            const by = { payer: heir.userId };
+            expect(await paid(family, 'disc_creator25', by)).toEqual([[affiliate.id, 200]]);
+            expect(await customers()).toEqual([{ user_id: heir.userId }]);
+            expect(await paid(family, null, by)).toEqual([[affiliate.id, 200]]);
+            // Nor does what the present payer bought for themselves say whose the family's order is.
+            expect(await paid(payer.userId, 'disc_creator25')).toEqual([[affiliate.id, 200]]);
+            expect(await paid(payer.userId, null)).toEqual([[affiliate.id, 200]]);
+            expect(await paid(family, null)).toEqual([]);
+        });
+
+        test('still pays an affiliate removed since: a code somebody used keeps their place in the books', async () => {
+            const affiliate = await creator();
+            const { userId } = await createTestAccount();
+            expect(await paid(userId, 'disc_creator25', { net: 0 })).toEqual([]);
+            // Polar itself counts nobody here: what HushOS keeps is enough.
+            expect(await growth.removeAffiliate(affiliate.id, operator)).toEqual({
+                removed: 'ended',
+            });
+            expect(await paid(userId, null)).toEqual([[affiliate.id, 200]]);
+        });
     });
 
     test('an edit the tree refuses changes nothing at Polar, and says whose rate to raise first', async () => {
@@ -3490,7 +3822,7 @@ describe('affiliates', () => {
         await growth.updateAffiliate(top.id, { active: true });
         expect(await billing.discountFor(fan.userId)).toBe('disc_seller');
         // At once, whether Polar has heard of it or not.
-        await growthRepository.endAffiliate(seller.id, { role: 'above', userId: null });
+        await growthRepository.endAffiliate(seller.id, operator);
         expect(await billing.discountFor(fan.userId)).toBeNull();
         expect(await growth.getOfferLanding('seller', '192.0.2.1')).toBeNull();
     });
@@ -3658,7 +3990,7 @@ describe('affiliates', () => {
             });
             const delivered = billing.handleWebhook(paid).catch((failure: unknown) => failure);
             const until = Date.now() + DEADLINE;
-            while (!(await observer.waitingOn('affiliate_earnings'))) {
+            while (!(await observer.waitingOn('users'))) {
                 if (Date.now() > until) throw new Error('The earning never waited on the account.');
                 await new Promise((resolve) => setTimeout(resolve, 20));
             }
@@ -4568,6 +4900,32 @@ describe('offers made at Polar', () => {
             code: 'LATE10',
         });
         expect(await growth.getSignupInvite('NOSUCH10', '192.0.2.1')).toBe('unknown');
+    });
+
+    test('a long search for a code ends in time for the checkout, which goes on without it', async () => {
+        const fan = await createTestAccount();
+        await growthRepository.rememberCoupon(fan.userId, 'LONG10');
+        // On the last of ten pages.
+        for (let n = 0; n < 900; n++)
+            polar.discounts.push({ code: `LONG10X${n}`, duration: 'once', basis_points: 1000 });
+        polar.discounts.push({ code: 'LONG10', duration: 'once', basis_points: 1000 });
+        const checkout = () =>
+            billing.startCheckout({ id: fan.userId, name: 'Fan', email: fan.email }, PRO);
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            polar.slowDiscountsMs = 4_000;
+            const from = Date.now();
+            expect(await checkout()).toEqual({ url: 'https://polar.test/checkout' });
+            expect(polar.checkouts.at(-1)).toMatchObject({ discount_id: null });
+            expect(Date.now() - from).toBeLessThan(20_000);
+            // Found where Polar is no slower than it was allowed to be with one page.
+            polar.slowDiscountsMs = 1_400;
+            await growthRepository.rememberCoupon(fan.userId, 'LONG10');
+            await checkout();
+            expect(polar.checkouts.at(-1)).toMatchObject({ discount_id: 'disc_long10' });
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     test('a code the operator made at Polar has a page and rides to checkout without an affiliate', async () => {
@@ -10109,7 +10467,7 @@ describe('one plan per family', () => {
         expect(callsTo('checkouts.create')).toHaveLength(2);
     });
 
-    test('a commission already paid out on an order refunded whole is said once, however often the cure runs', async () => {
+    test('a commission already paid out on an order refunded whole comes off the next payout once, however often the cure runs', async () => {
         await growth.createAffiliate({
             name: 'Creator',
             slug: 'creator',
@@ -10136,23 +10494,55 @@ describe('one plan per family', () => {
         try {
             await billing.reconcileGroup(groupId);
             await billing.reconcileGroup(groupId);
-            const said = error.mock.calls.filter(
-                ([entry]) =>
-                    (entry as { message?: string }).message ===
-                    'An affiliate was paid commission on an order HushOS refunds whole',
-            );
-            expect(said).toHaveLength(1);
         } finally {
             error.mockRestore();
             warn.mockRestore();
         }
-        expect(
-            (
-                await rawSql(
-                    `select order_refunded_at from affiliate_earnings where order_id = 'order_newer'`,
-                )
-            ).rows[0]?.order_refunded_at,
-        ).toBeTruthy();
+        expect((await affiliatesNow())[0]!.stats).toMatchObject({
+            orders: 0,
+            earnings: { usd: { waiting: 0, ready: -199, paid: 199 } },
+        });
+    });
+
+    test('a refund refused for a dispute holds the commission until that is decided, also when the plan is revoked again', async () => {
+        await growth.createAffiliate({
+            name: 'Creator',
+            slug: 'creator',
+            code: 'creator25',
+            percentOff: 25,
+            duration: 'forever',
+            commissionBps: 2000,
+        });
+        const { groupId, newer } = await twoPlans();
+        await growthRepository.recordEarning({
+            affiliateId: (await affiliatesNow())[0]!.id,
+            orderId: 'order_newer',
+            userId: null,
+            currency: 'usd',
+            netAmount: 999,
+        });
+        // Long past its 30 days: nothing else holds it.
+        await rawSql(`update affiliate_earnings set order_paid_at = now() - interval '40 days'`);
+        polar.refusedOrders.set('order_newer', 'RefundDisputedPayment');
+        const usd = async () => (await affiliatesNow())[0]!.stats.earnings.usd;
+        const revokedAndRefused = () =>
+            quietly(async () => {
+                await billing.reconcileGroup(groupId);
+                await runQueued(endingJobs.length - 1);
+            });
+        await revokedAndRefused();
+        expect(callsTo('refunds.create:order_newer')).toHaveLength(1);
+        expect(await usd()).toEqual({ waiting: 199, nextReadyAt: null, ready: 0, paid: 0 });
+        // Polar lets the plan run again, and HushOS revokes it a second time.
+        newer.ended_at = null;
+        newer.status = 'active';
+        await revokedAndRefused();
+        expect(callsTo('subscriptions.revoke')).toHaveLength(2);
+        await orderRefundsRepository.noteDisputes(
+            new Map([['order_newer', null]]),
+            await billingRepository.readingStamp(),
+        );
+        expect(await usd()).toMatchObject({ waiting: 0, ready: 199 });
     });
 });
 

@@ -92,6 +92,9 @@
         "wasm-vips": "file:vendor/wasm-vips-0.0.19-hushos.1.tgz",
         "xlsx": "file:vendor/xlsx-0.20.3.tgz"
     },
+    "overrides": {
+        "cmake-js": "9.0.0"
+    },
     "engines": {
         "bun": ">=1.4.5"
     },

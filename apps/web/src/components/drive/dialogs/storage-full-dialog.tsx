@@ -35,7 +35,7 @@ import { onTransferEvent, transfers, useTransfers } from '@/lib/drive/transfers/
 /*
  * When an upload is refused for lack of room, this offers the ways out in one
  * place: a bigger plan where one is on sale, emptying the trash, and dropping
- * files' earlier versions, each with the bytes it would free. Freeing space
+ * files' earlier versions where they don't make room by themselves, each with the bytes it would free. Freeing space
  * retries the refused uploads; nothing is deleted without a click here.
  */
 
@@ -117,8 +117,12 @@ export function StorageFullDialog() {
     const navigate = useNavigate();
     const again =
         refused.length === 1 ? `Uploading “${refused[0]!.name}” again.` : 'Uploading them again.';
-    const trashBytes = BigInt(breakdown.data?.trashBytes ?? '0');
     const removable = removableVersions(breakdown.data);
+    // Then they made room already: what the Trash gives back is without its own.
+    const makeRoom = storage.data?.versionsMakeRoom === true;
+    const trashBytes =
+        BigInt(breakdown.data?.trashBytes ?? '0') -
+        (makeRoom ? removable.bytes - BigInt(breakdown.data?.supersededBytes ?? '0') : 0n);
 
     async function retryRefused() {
         await queryClient.invalidateQueries({ queryKey: storageQueryOptions.queryKey });
@@ -156,7 +160,7 @@ export function StorageFullDialog() {
         const stands = sessionNow();
         setWorking('versions');
         try {
-            const purged = await drainEarlierVersions(stands);
+            const purged = await drainEarlierVersions(stands, breakdown.data?.removableUpTo);
             if (purged === null) return;
             cue('close');
             toast.add({
@@ -182,7 +186,7 @@ export function StorageFullDialog() {
     }
 
     const available = storage.data ? BigInt(storage.data.availableBytes) : null;
-    const nothingToFree = breakdown.data && trashBytes === 0n && !removable.any;
+    const nothingToFree = breakdown.data && trashBytes === 0n && (makeRoom || !removable.any);
 
     return (
         <Dialog open={open} onOpenChange={(value) => !working && setOpen(value)}>
@@ -193,8 +197,8 @@ export function StorageFullDialog() {
                         {refused.length === 1
                             ? `“${refused[0]!.name}” needs ${formatBytes(needed)}`
                             : `${refused.length} files need ${formatBytes(needed)} together`}
-                        {available !== null && `, and ${formatBytes(available)} is free`}. Trash and
-                        earlier versions count too.
+                        {available !== null && `, and ${formatBytes(available)} is free`}.{' '}
+                        {makeRoom ? 'Trash counts too.' : 'Trash and earlier versions count too.'}
                     </DialogDescription>
                 </DialogHeader>
                 <div className="flex flex-col gap-2">
@@ -247,23 +251,25 @@ export function StorageFullDialog() {
                     {trashBytes > 0n && (
                         <WaitingLossLine loss={lost} through="links to what’s in the Trash" />
                     )}
-                    <Way
-                        icon={HistoryIcon}
-                        label="Remove earlier versions"
-                        detail={
-                            working === 'versions'
-                                ? 'Removing…'
-                                : breakdown.isPending
-                                  ? ''
-                                  : !removable.any
-                                    ? 'None'
-                                    : removable.bytes === 0n
+                    {storage.data && !makeRoom && (
+                        <Way
+                            icon={HistoryIcon}
+                            label="Remove earlier versions"
+                            detail={
+                                working === 'versions'
+                                    ? 'Removing…'
+                                    : breakdown.isPending
                                       ? ''
-                                      : `Frees ${removable.all ? '' : 'at least '}${formatBytes(removable.bytes)}`
-                        }
-                        disabled={working !== null || breakdown.isPending || !removable.any}
-                        onClick={() => void discardVersions()}
-                    />
+                                      : !removable.any
+                                        ? 'None'
+                                        : removable.bytes === 0n
+                                          ? ''
+                                          : `Frees ${removable.all ? '' : 'at least '}${formatBytes(removable.bytes)}`
+                            }
+                            disabled={working !== null || breakdown.isPending || !removable.any}
+                            onClick={() => void discardVersions()}
+                        />
+                    )}
                     {nothingToFree && !canUpgrade && (
                         <p className="text-sm text-muted-foreground">
                             Move files you don’t need to the trash, empty it, then try again.
