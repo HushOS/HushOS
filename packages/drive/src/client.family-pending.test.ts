@@ -536,6 +536,16 @@ describe('a share listed after the end it follows', () => {
         expect(h.stored()).toEqual([a.digest]);
     });
 
+    test('a share made again here is not put back once another device took it off meanwhile', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.beatNextWrite(() => h.replaceList([]));
+        expect(await h.share(a)).toMatchObject({ listed: false });
+        expect(h.stored()).toEqual([]);
+    });
+
     test('two devices that list the same record at once leave one entry for it', async () => {
         const a = await recordOf('viewer');
         const h = harness([a.entry]);
@@ -664,6 +674,22 @@ describe('what an end takes off the list', () => {
             expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
             expect(h.stored()).toEqual([since.digest]);
         }
+    });
+
+    test('goes by item and person where neither the list nor the row says which record it was', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        // Listed at a version this device hasn't seen.
+        h.mark(markAt(1, []));
+        h.listAnswers('fails');
+        expect(
+            await h.client.revokeShare(node, { id: 's1', grantee: { id: GRANTEE }, record: null }),
+        ).toEqual({ listed: false });
+        h.listAnswers('served');
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
     });
 
     test('never holds the end up for longer than three seconds', async () => {

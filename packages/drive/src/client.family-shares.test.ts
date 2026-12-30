@@ -79,6 +79,8 @@ function harness(
         repairs?: { live: FamilyLive[]; kept: string[] };
         /* What this device still owes the list. */
         owes?: FamilyEnd[];
+        /* What comes to be owed while a repair is signed. */
+        owesMeanwhile?: FamilyEnd;
         /* The answer for the list's document, in place of the one stored. */
         answer?: unknown;
         /* What else the server answers, and a list the check refuses. */
@@ -102,6 +104,7 @@ function harness(
     const seen: unknown[] = [];
     let toRepair = options.repairs !== undefined;
     const ending: unknown[] = [];
+    let owed = options.owes ?? [];
     // The marks each signing was handed, and how many it signed.
     const signedOver: unknown[] = [];
     let signings = 0;
@@ -124,6 +127,7 @@ function harness(
             case 'driveVerify':
                 return { nodes: [] };
             case 'familySharesRepair':
+                if (options.owesMeanwhile) owed = [...owed, options.owesMeanwhile];
                 return {
                     document: {
                         entries: stored.entries.filter((at) =>
@@ -240,7 +244,9 @@ function harness(
             refreshed++;
         },
         ...(options.repairs ? { live: async () => options.repairs!.live } : {}),
-        ...(options.owes ? { readPending: () => options.owes!, writePending: () => {} } : {}),
+        ...(options.owes
+            ? { readPending: () => owed, writePending: (_ws, ends) => void (owed = ends) }
+            : {}),
         onRepaired: (_ws, pairs) => void ending.push(pairs),
     };
     const client = createDriveClient(rpc, api, {
@@ -250,6 +256,7 @@ function harness(
     return {
         client,
         ending,
+        owed: () => owed,
         calls,
         stored: () => ({ version: stored.version, digests: digests(stored.entries) }),
         marks,
@@ -387,6 +394,20 @@ describe('a share a repair leaves off', () => {
         expect(await ending({ ...pair, addedAt: 1, digest: 'other' })).toEqual([[pair]]);
         expect(await ending({ ...pair, addedAt: 1, except: MINE.digest })).toEqual([[pair]]);
     });
+});
+
+test('a repair settles what it took off, and nothing that came to be owed meanwhile', async () => {
+    const pair = { nodeId: N1, grantee: GRANTEE };
+    const later = { ...pair, addedAt: 9 };
+    const h = harness({
+        repairs: { live: [], kept: [OTHER.digest] },
+        owes: [{ ...pair, digest: MINE.digest }],
+        owesMeanwhile: later,
+    });
+    // Not an edit: only the list read again before a key change.
+    await h.client.settleFamilyList(WS);
+    expect(h.stored().digests).toEqual([OTHER.digest]);
+    expect(h.owed()).toEqual([later]);
 });
 
 describe('ending a family share from the managers’ list', () => {

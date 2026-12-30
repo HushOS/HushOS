@@ -793,12 +793,14 @@ const END_LOOK_MS = 3_000;
 /*
  * An edit of a family folder's list, besides what is owed: `ends` off, `add` on. `closed` keeps each
  * open end with the version it was closed at, at the first list read for it: an edit made again goes
- * by that, never by a later list, also where the browser's storage took neither.
+ * by that, never by a later list, also where the browser's storage took neither. `held`: a list read
+ * for it had the record `add` lists already.
  */
 type ListChange = {
     add?: FamilyListEntry;
     ends: FamilyEnd[];
     closed: { open: FamilyEnd; end: FamilyEnd }[];
+    held?: boolean;
 };
 
 /*
@@ -5757,7 +5759,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * holds for its item and recipient now, before the end is sent, and the row's own record where
      * the list doesn't show it yet. One listed later is a share made since, and stays
      * (endsFamilyEntry). An end is never held up by the list: one that isn't read and checked in
-     * END_LOOK_MS is judged by the newest this device has seen. None outside a family's folders, and
+     * END_LOOK_MS is judged by the newest this device has seen, and by its item and recipient alone
+     * where the row has no record either. None outside a family's folders, and
      * where nothing is known to take off.
      */
     async function endOf(
@@ -5788,6 +5791,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const [through, held] = checked
             ? [checked.list?.listVersion ?? 0, checked.list?.entries.map((at) => at.digest) ?? []]
             : newestSeen(ws);
+        if (!checked && !digest) return [pair];
         return [
             ...(through ? [{ ...pair, addedAt: through }] : []),
             ...(digest && !held.includes(digest) ? [{ ...pair, digest }] : []),
@@ -6072,6 +6076,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 keyVersion: workspaceKeyVersion,
             });
             family.writeMark(ws, repaired.mark);
+            // None of it is on the list any more. What came to be owed or changed meanwhile stays.
+            pend(ws, (now) => now.filter((at) => !ended.some((end) => sameEnd(end, at))));
             const kept = new Set(repaired.kept);
             const ending = live.flatMap(({ pair, digest }) =>
                 (digest !== null && kept.has(digest)) ||
@@ -6194,6 +6200,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // One that is kept goes by what is kept from here on, as an edit elsewhere leaves it.
             change.ends = change.ends.filter((end) => !owed.some((at) => sameEnd(at, end)));
             const current = await familyList(ws, true, leftOff);
+            // Taken off since this edit first read it there: ended elsewhere, and never put back.
+            const held =
+                add !== undefined && current.entries.some((at) => at.digest === add.digest);
+            if (change.held && !held)
+                throw new Error('This is changing somewhere else. Try again.');
+            change.held = held;
             const close = (open: FamilyEnd) => {
                 if (open.addedAt !== undefined) return open;
                 const before = change.closed.find((at) => sameEnd(at.open, open));
