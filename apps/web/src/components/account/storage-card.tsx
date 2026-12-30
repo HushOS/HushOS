@@ -3,12 +3,12 @@ import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
 import type { StorageBreakdown } from '@hushos/drive/api';
 import type { ReactNode } from 'react';
-import { RemoveVersions } from '@/components/account/remove-versions';
+import { goingWords, RemoveVersions } from '@/components/account/remove-versions';
 import { Setting, SettingsGroup } from '@/components/account/settings';
 import { buttonVariants } from '@/components/ui/button';
 import { formatBytes } from '@/lib/drive/drive';
 import { VersionTimeSetting } from '@/components/drive/version-time';
-import { formatSpace, roomTaken, storageQueryOptions } from '@/lib/billing/queries';
+import { filesIn, formatSpace, roomTaken, storageQueryOptions } from '@/lib/billing/queries';
 import { removableVersions, storageBreakdownQueryOptions } from '@/lib/billing/storage';
 
 /*
@@ -81,11 +81,11 @@ export function StorageMeter({
     );
 }
 
-/* `own`: what this account's files take, with their earlier versions unless the server `keeps` more of them. */
-function partsOf(breakdown: StorageBreakdown, own: number, keeps: boolean) {
+/* `own`: what this account's files take, with their earlier versions unless those `makeRoom`. */
+function partsOf(breakdown: StorageBreakdown, own: number, makeRoom: boolean) {
     const versions = Number(breakdown.supersededBytes);
     const trash = Number(breakdown.trashBytes);
-    if (!keeps) return { files: Math.max(0, own - trash - versions), versions, trash };
+    if (!makeRoom) return { files: Math.max(0, own - trash - versions), versions, trash };
     // Those of files in the Trash are with the others then, so that files and the Trash are what is used.
     const all = Number(removableVersions(breakdown).bytes);
     const binned = Math.max(0, trash - (all - versions));
@@ -108,18 +108,20 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
                 />
             </SettingsGroup>
         );
-    // The server keeps more versions, which make room by themselves: what is used is files and the Trash without them.
-    const keeps = storage.data.filesBytes !== undefined;
+    // Then what is used is files and the Trash, without them.
+    const makeRoom = storage.data.versionsMakeRoom === true;
     const used = Number(roomTaken(storage.data));
     const quota = Number(storage.data.quotaBytes);
     // While the person's files draw from their family's pool, the figures above are the pool's
     // (every member's files and the family folders, counted in whole GB); the breakdown is of
     // their own files, from their own exact bytes (docs/families-shared-pool.md 3.9).
     const pool = storage.data.pool;
-    const own = storage.data.own ? Number(roomTaken(storage.data.own)) : used;
+    const own = storage.data.own
+        ? Number(makeRoom ? filesIn(storage.data.own) : storage.data.own.usedBytes)
+        : used;
     // What Remove deletes: those of files in the Trash too, which the Trash's own figure has.
     const removable = removableVersions(breakdown.data);
-    const parts = breakdown.data && partsOf(breakdown.data, own, keeps);
+    const parts = breakdown.data && partsOf(breakdown.data, own, makeRoom);
     const full = pool !== null && BigInt(storage.data.availableBytes) <= 0n;
 
     return (
@@ -150,7 +152,7 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
                 <StorageMeter
                     used={used}
                     quota={quota}
-                    parts={pool || !parts ? null : keeps ? { ...parts, versions: 0 } : parts}
+                    parts={pool || !parts ? null : makeRoom ? { ...parts, versions: 0 } : parts}
                     className="h-2.5"
                 />
             </div>
@@ -169,7 +171,9 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
                     </Setting>
                     <Setting
                         label={
-                            <Part kind={pool || keeps ? null : 'versions'}>Earlier versions</Part>
+                            <Part kind={pool || makeRoom ? null : 'versions'}>
+                                Earlier versions
+                            </Part>
                         }
                         action={
                             removable.any && (
@@ -177,10 +181,7 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
                                     userId={userId}
                                     drives={[{ upTo: breakdown.data?.removableUpTo }]}
                                 >
-                                    This deletes{' '}
-                                    {removable.bytes === 0n
-                                        ? 'every earlier version'
-                                        : `${removable.all ? '' : 'at least '}${formatBytes(removable.bytes)}`}
+                                    This deletes {goingWords(removable)}
                                     {(!removable.all || removable.bytes > BigInt(parts.versions)) &&
                                         ', including from files in the Trash,'}{' '}
                                     and can’t be undone.
@@ -213,11 +214,13 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
                     </Setting>
                 </>
             )}
-            {keeps && <VersionTimeSetting workspaceId={storage.data.workspaceId} />}
-            {(pool || !keeps) && (
+            {storage.data.filesBytes !== undefined && (
+                <VersionTimeSetting workspaceId={storage.data.workspaceId} />
+            )}
+            {(pool || !makeRoom) && (
                 <p className="py-3 text-[13px] text-muted-foreground">
                     {pool && 'The family’s figures are rounded up to whole GB. '}
-                    {!keeps &&
+                    {!makeRoom &&
                         'Trash and earlier versions count too. Trash empties itself after 30 days.'}
                 </p>
             )}

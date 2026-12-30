@@ -41,12 +41,13 @@ export const folderBreakdownQueryOptions = (workspaceId: string) =>
 /*
  * What Remove earlier versions deletes. A server from before `removableBytes` deletes those of files in the
  * Trash too, and has no size of them: `bytes` is then the least it is (`all` false), and at 0 there may
- * still be some.
+ * still be some. So there may where one has the same bytes as the file itself, which `removableUpTo` tells of.
  */
 export function removableVersions(breakdown: StorageBreakdown | undefined) {
     const all = !breakdown || breakdown.removableBytes !== undefined;
     const bytes = BigInt(breakdown?.removableBytes ?? breakdown?.supersededBytes ?? '0');
-    return { bytes, all, any: bytes > 0n || !all };
+    const { removableUpTo: upTo } = breakdown ?? {};
+    return { bytes, all, any: upTo === undefined ? bytes > 0n || !all : upTo !== null };
 }
 
 /*
@@ -83,7 +84,7 @@ export async function removeEarlierVersions(
     stands = sessionNow(),
 ) {
     let purged = 0;
-    let failure: { cause: unknown; left: bigint | null } | null = null;
+    let failure: { cause: unknown; left: Left | null } | null = null;
     try {
         await queryClient.fetchQuery(driveOpenQueryOptions(userId));
         for (const { folder, upTo } of drives) {
@@ -109,7 +110,12 @@ export async function removeEarlierVersions(
         throw error;
     }
 }
-async function leftIn(queryClient: QueryClient, userId: string, drives: readonly Emptied[]) {
+type Left = { bytes: bigint; any: boolean };
+async function leftIn(
+    queryClient: QueryClient,
+    userId: string,
+    drives: readonly Emptied[],
+): Promise<Left | null> {
     try {
         const now = await Promise.all(
             drives.map(({ folder }) =>
@@ -118,7 +124,11 @@ async function leftIn(queryClient: QueryClient, userId: string, drives: readonly
                     : queryClient.fetchQuery(storageBreakdownQueryOptions(queryClient, userId)),
             ),
         );
-        return now.reduce((sum, each) => sum + removableVersions(each).bytes, 0n);
+        const each = now.map(removableVersions);
+        return {
+            bytes: each.reduce((sum, { bytes }) => sum + bytes, 0n),
+            any: each.some(({ any }) => any),
+        };
     } catch {
         return null;
     }

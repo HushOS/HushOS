@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { toast } from '@/components/ui/toast';
 import { sessionNow } from '@/lib/account/device-session';
+import { useAuthView } from '@/lib/auth/auth-view';
 import { driveClient, driveError, stillWanted, versionTimeQueryOptions } from '@/lib/drive/drive';
 import { driveApi } from '@/lib/drive/drive-api';
 import { keptWords, shorterWords } from '@/lib/drive/version-words';
@@ -36,12 +37,15 @@ const COUNTED_BY_MS = 5_000;
 export function VersionTimeSetting({ workspaceId }: { workspaceId: string }) {
     const queryClient = useQueryClient();
     const time = useQuery(versionTimeQueryOptions(workspaceId)).data;
+    // Locked, nothing is changed: it says what counts, as Remove isn't offered then either.
+    const unlocked = useAuthView((state) => state.unlockedUserId) !== null;
+    const mayChoose = time?.mayChoose && unlocked;
     /* What was pressed, until the server's answer or the question's is in. */
     const [picked, setPicked] = useState<VersionTime | null>(null);
     const [asking, setAsking] = useState<{ keep: VersionTime; words: string } | null>(null);
     const [open, setOpen] = useState(false);
     const words = keptWords(time);
-    if (!time || (!words && !time.mayChoose)) return null;
+    if (!time || (!words && !mayChoose)) return null;
 
     async function save(keep: VersionTime) {
         const stands = sessionNow();
@@ -90,7 +94,7 @@ export function VersionTimeSetting({ workspaceId }: { workspaceId: string }) {
             label="Keep versions"
             data={{ 'data-version-time': true }}
             action={
-                time.mayChoose && (
+                mayChoose && (
                     <Segmented
                         label="Keep versions"
                         options={OPTIONS}

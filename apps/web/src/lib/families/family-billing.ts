@@ -15,7 +15,7 @@ import {
 import { queryOptions } from '@tanstack/react-query';
 import { groupBillingApi } from '@/lib/billing/billing-api';
 import { familyKeys } from '@/lib/families/families-shell';
-import { roomTaken } from '@/lib/platform/format';
+import { filesIn } from '@/lib/platform/format';
 import { goesWhenRefused } from '@/lib/platform/no-answer';
 
 /*
@@ -419,7 +419,7 @@ export function tierMoves(summary: FamilyBillingFull, now = new Date()): TierMov
     if (!list) return [];
     // Proration credits the base the family pays now, not today's list price for its tier.
     const from = { ...list, base: paidPrice(summary)?.base ?? list.base };
-    const used = summary.storage ? roomTaken(summary.storage) : 0n;
+    const used = summary.storage ? filesIn(summary.storage) : 0n;
     const renewalUnits = live.pendingUnits ?? live.units;
     return summary.plans
         .filter(
@@ -593,7 +593,7 @@ export function tierTooSmall(
 ) {
     if (!storage || storage.pool) return null;
     return firstPlanTooSmall({
-        countedBytes: countedPool([roomTaken(storage)]),
+        countedBytes: countedPool([filesIn(storage)]),
         plan,
         tiers,
         family: false,

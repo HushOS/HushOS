@@ -13,7 +13,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
-import { formatQuota, formatSpace, storageQueryOptions, roomTaken } from '@/lib/billing/queries';
+import { formatQuota, formatSpace, storageQueryOptions, filesIn } from '@/lib/billing/queries';
 import { afterMembershipChange, familyContext } from '@/lib/families/families';
 import {
     familyBillingQueryOptions,
@@ -54,8 +54,8 @@ export function LeaveDialog({
     // over it, readable but closed to uploads. Nothing is deleted.
     const storage = useQuery(storageQueryOptions);
     const own = storage.data?.pool?.groupId === groupId ? storage.data.own : null;
-    const files = own && roomTaken(own).toString();
-    const over = own !== null && roomTaken(own) > BigInt(own.allowanceBytes);
+    const files = own && filesIn(own).toString();
+    const over = own !== null && filesIn(own) > BigInt(own.allowanceBytes);
     const backup = useQuery({
         queryKey: [...driveKeys.all, 'backup', 'family', groupId],
         queryFn: () => backupRecord(userId).inside((space) => groupOfSpace(space) === groupId),

@@ -59,6 +59,7 @@ vi.mock('@/lib/drive/drive-api', () => ({
         storageBreakdown: async (folder: string) => ({
             supersededBytes: '0',
             removableBytes: String(world.folders[folder]! * 10),
+            removableUpTo: world.folders[folder] ? '9' : null,
         }),
     },
 }));
@@ -87,6 +88,11 @@ test('the size it asks with is all that goes; a server that doesn’t say has on
     const said = (removableBytes: string) => removableVersions({ ...figures, removableBytes });
     expect(said('7')).toEqual({ bytes: 7n, all: true, any: true });
     expect(said('0')).toEqual({ bytes: 0n, all: true, any: false });
+    // One restored has the bytes of the file itself: nothing comes back, and it is there all the same.
+    const upTo = (removableUpTo: string | null) =>
+        removableVersions({ ...figures, removableBytes: '0', removableUpTo });
+    expect(upTo('2026-12-01T00:00:00.000Z')).toEqual({ bytes: 0n, all: true, any: true });
+    expect(upTo(null)).toEqual({ bytes: 0n, all: true, any: false });
     expect(removableVersions(figures)).toEqual({ bytes: 5n, all: false, any: true });
     const none = { ...figures, supersededBytes: '0', supersededVersions: 0 };
     expect(removableVersions(none)).toEqual({ bytes: 0n, all: false, any: true });
@@ -118,6 +124,6 @@ test('a family’s folders: each only up to what was shown, and one that is refu
         { folder: 'b', upTo: '2' },
         { folder: 'c', upTo: '3' },
     ]);
-    expect(gone).toMatchObject({ purged: 10, failure: { left: 50n } });
+    expect(gone).toMatchObject({ purged: 10, failure: { left: { bytes: 50n, any: true } } });
     expect(world.sent).toEqual(['a 1', 'b 2', 'c 3']);
 });

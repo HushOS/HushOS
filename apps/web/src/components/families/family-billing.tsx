@@ -72,7 +72,7 @@ import {
     type Standing,
     type TierMove,
 } from '@/lib/families/family-billing';
-import { formatMoney, formatQuota, formatSpace, roomTaken } from '@/lib/platform/format';
+import { formatMoney, formatQuota, formatSpace, filesIn } from '@/lib/platform/format';
 import { authError } from '@/lib/platform/form';
 import { unreadable } from '@/lib/platform/no-answer';
 import { usePageRestored } from '@/lib/platform/page-restore';
@@ -169,7 +169,7 @@ export function FamilyStorage({
             </Setting>
         ) : null;
     const quota = BigInt(storage.quotaBytes);
-    const used = roomTaken(storage);
+    const used = filesIn(storage);
     const free =
         account.data?.pool?.groupId === groupId
             ? BigInt(account.data.availableBytes)
@@ -1867,7 +1867,7 @@ function ChangePlanDialog({
                 {chosen.over > 0n && summary.storage && (
                     <Alert variant="warning" data-tier-over>
                         <AlertDescription>
-                            Your family stores {spaceOf(roomTaken(summary.storage))}. Free at least{' '}
+                            Your family stores {spaceOf(filesIn(summary.storage))}. Free at least{' '}
                             {spaceOf(chosen.over, 'up')} to change to {tierName(chosen.plan)}.
                         </AlertDescription>
                     </Alert>

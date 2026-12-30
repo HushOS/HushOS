@@ -118,11 +118,11 @@ export function StorageFullDialog() {
     const again =
         refused.length === 1 ? `Uploading “${refused[0]!.name}” again.` : 'Uploading them again.';
     const removable = removableVersions(breakdown.data);
-    // Those made room already: what the Trash gives back is without its own.
-    const keeps = storage.data?.filesBytes !== undefined;
+    // Then they made room already: what the Trash gives back is without its own.
+    const makeRoom = storage.data?.versionsMakeRoom === true;
     const trashBytes =
         BigInt(breakdown.data?.trashBytes ?? '0') -
-        (keeps ? removable.bytes - BigInt(breakdown.data?.supersededBytes ?? '0') : 0n);
+        (makeRoom ? removable.bytes - BigInt(breakdown.data?.supersededBytes ?? '0') : 0n);
 
     async function retryRefused() {
         await queryClient.invalidateQueries({ queryKey: storageQueryOptions.queryKey });
@@ -186,7 +186,7 @@ export function StorageFullDialog() {
     }
 
     const available = storage.data ? BigInt(storage.data.availableBytes) : null;
-    const nothingToFree = breakdown.data && trashBytes === 0n && (keeps || !removable.any);
+    const nothingToFree = breakdown.data && trashBytes === 0n && (makeRoom || !removable.any);
 
     return (
         <Dialog open={open} onOpenChange={(value) => !working && setOpen(value)}>
@@ -198,7 +198,7 @@ export function StorageFullDialog() {
                             ? `“${refused[0]!.name}” needs ${formatBytes(needed)}`
                             : `${refused.length} files need ${formatBytes(needed)} together`}
                         {available !== null && `, and ${formatBytes(available)} is free`}.{' '}
-                        {keeps ? 'Trash counts too.' : 'Trash and earlier versions count too.'}
+                        {makeRoom ? 'Trash counts too.' : 'Trash and earlier versions count too.'}
                     </DialogDescription>
                 </DialogHeader>
                 <div className="flex flex-col gap-2">
@@ -251,7 +251,7 @@ export function StorageFullDialog() {
                     {trashBytes > 0n && (
                         <WaitingLossLine loss={lost} through="links to what’s in the Trash" />
                     )}
-                    {storage.data && !keeps && (
+                    {storage.data && !makeRoom && (
                         <Way
                             icon={HistoryIcon}
                             label="Remove earlier versions"

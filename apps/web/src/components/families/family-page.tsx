@@ -720,9 +720,13 @@ export function FamilyPlanTab() {
     const billing = useQuery(familyBillingQueryOptions(userId, groupId));
     const { data: capabilities } = useQuery(capabilitiesQueryOptions);
     const result = sync.data?.result;
-    // One time for all of them, and removed together: any folder answers for the others.
+    // One time for all of them, and removed together: any folder answers for the others. Only as this page's own check
+    // found them (`fromPass`), like whatever else a manager changes here.
     const folders =
-        manager && capabilities?.keepVersions && result?.status === 'accepted'
+        manager &&
+        sync.data?.fromPass !== true &&
+        capabilities?.keepVersions &&
+        result?.status === 'accepted'
             ? result.areas.map((area) => area.workspaceId)
             : [];
     if (billing.isPending) return <SkeletonRows rows={3} />;

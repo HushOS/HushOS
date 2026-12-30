@@ -21,6 +21,10 @@ import {
 import { driveError, formatBytes } from '@/lib/drive/drive';
 import { cue } from '@/lib/platform/sounds';
 
+/* How much goes. A server that can't tell all of it has only the least it is (removableVersions). */
+export const goingWords = ({ bytes, all }: { bytes: bigint; all: boolean }) =>
+    bytes === 0n ? 'every earlier version' : `${all ? '' : 'at least '}${formatBytes(bytes)}`;
+
 /* Remove, and its question: `children` says what goes. `drives` as they were shown is what goes, once that is pressed. */
 export function RemoveVersions({
     userId,
@@ -48,14 +52,14 @@ export function RemoveVersions({
             const { purged, failure } = done;
             setOpen(false);
             // Only its answer was lost where nothing is left.
-            if (failure && failure.left !== 0n) {
+            if (failure && failure.left?.any !== false) {
                 cue('error');
                 toast.add({
                     type: 'error',
                     title: 'Couldn’t remove the earlier versions',
                     description:
-                        purged > 0 && failure.left !== null
-                            ? `${formatBytes(failure.left)} left. Try again.`
+                        purged > 0 && failure.left?.bytes
+                            ? `${formatBytes(failure.left.bytes)} left. Try again.`
                             : driveError(failure.cause),
                 });
                 return;
@@ -120,11 +124,12 @@ export function FamilyVersions({
     family: string;
     folders: readonly string[];
 }) {
-    const { known, bytes, drives } = useQueries({
+    const { known, bytes, all, drives } = useQueries({
         queries: folders.map(folderBreakdownQueryOptions),
         combine: (each) => ({
             known: each.every(({ data }) => data !== undefined),
             bytes: each.reduce((sum, { data }) => sum + removableVersions(data).bytes, 0n),
+            all: each.every(({ data }) => removableVersions(data).all),
             drives: each.flatMap(({ data }, at) =>
                 data && removableVersions(data).any
                     ? [{ folder: folders[at]!, upTo: data.removableUpTo }]
@@ -141,7 +146,7 @@ export function FamilyVersions({
             action={
                 drives.length > 0 && (
                     <RemoveVersions userId={userId} drives={drives}>
-                        This deletes {formatBytes(bytes)} in {family} and can’t be undone.
+                        This deletes {goingWords({ bytes, all })} in {family} and can’t be undone.
                     </RemoveVersions>
                 )
             }

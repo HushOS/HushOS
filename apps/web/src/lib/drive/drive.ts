@@ -193,7 +193,8 @@ export function writableClientFor(workspaceId: string) {
 }
 /*
  * Asked where a request really leaves, which may be a while after it was pressed (a key change, news on its way): the
- * session it began in still stands, and changes are still taken there.
+ * session it began in still stands, and changes are still taken there. Closing the dialog it was pressed in takes
+ * nothing back: it goes on, and a toast says how it went, a failure too.
  */
 export const stillWanted = (stands: () => boolean, workspaceId: string) => () => {
     if (!stands()) throw new Error('Unlock your account first.');

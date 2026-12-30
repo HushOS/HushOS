@@ -1,3 +1,4 @@
+import type { StorageAllowance } from '@hushos/auth/api';
 import { cn } from 'cn';
 import { Brand } from '@/components/marks/brand';
 import { Spinner } from '@/components/shared/motion';
@@ -191,7 +192,7 @@ function StorageMeter({ userId }: { userId: string }) {
     return <OwnMeter label={family ? 'My files' : null} />;
 }
 
-const usedOf = (storage: { usedBytes: string; filesBytes?: string; quotaBytes: string }) =>
+const usedOf = (storage: StorageAllowance) =>
     `${formatSpace(roomTaken(storage).toString())} of ${formatSpace(storage.quotaBytes)} used`;
 
 /*
@@ -199,13 +200,7 @@ const usedOf = (storage: { usedBytes: string; filesBytes?: string; quotaBytes: s
  * stored, what is free, and when nothing is, that the family's storage is full. Uploads stop
  * for everyone then, in My files and the family folders alike; nothing is deleted.
  */
-function PoolMeter({
-    family,
-    storage,
-}: {
-    family: string;
-    storage: { usedBytes: string; filesBytes?: string; quotaBytes: string; availableBytes: string };
-}) {
+function PoolMeter({ family, storage }: { family: string; storage: StorageAllowance }) {
     const quota = Number(storage.quotaBytes);
     const used = quota > 0 ? Math.min(1, Math.max(0, Number(roomTaken(storage)) / quota)) : 1;
     const full = BigInt(storage.availableBytes) <= 0n;

@@ -10,7 +10,7 @@ import {
     formatSpace,
     storageQueryOptions,
     useBillingEnabled,
-    roomTaken,
+    filesIn,
 } from '@/lib/billing/queries';
 import { personalPlanEnding } from '@/lib/billing/plans';
 import { GroupApiError, groupsApi } from '@/lib/groups/api';
@@ -270,7 +270,7 @@ function OpenInvitation({
         invitation.inFamily ??
         (code === 'in-family' && error instanceof GroupApiError ? familyField(error.data) : null);
     const ownFiles =
-        storage.data && !storage.data.pool ? formatSpace(roomTaken(storage.data).toString()) : null;
+        storage.data && !storage.data.pool ? formatSpace(filesIn(storage.data).toString()) : null;
     const ownPlan = personalPlanEnding(personal.data?.subscription, 'you’re let in');
     const storageLine =
         !ownFiles || code === 'email-mismatch' || code === 'already-member'

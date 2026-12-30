@@ -243,7 +243,8 @@ export function VersionHistory({
             if (!stands()) return;
             cue('success');
             sayRestored(queryClient, made, over, `Restored ${versionFrom(cameAt(version))}`);
-            onOpenChange(false);
+            // It goes on once this is closed, and doesn't close another opened after it.
+            if (opening === openings) onOpenChange(false);
         } catch (error) {
             if (!stands()) return;
             // Another is the file by now: they look at the list first.
