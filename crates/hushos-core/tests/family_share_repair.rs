@@ -168,7 +168,7 @@ fn outcome(fixture: &Value, chain: &AcceptedRosters, rosters: &BTreeMap<u64, Ros
             ) {
                 Err(error) => refused(error),
                 Ok(None) => serde_json::json!({ "none": true }),
-                Ok(Some((document, verified, after))) => {
+                Ok(Some(FamilyListRepair { document, verified, mark: after, ended })) => {
                     // As every device reads it, and taken by the device that made it.
                     let read = verify_family_shares(
                         chain,
@@ -187,6 +187,12 @@ fn outcome(fixture: &Value, chain: &AcceptedRosters, rosters: &BTreeMap<u64, Ros
                         "entries": read.list.entries.iter().map(|at| at.digest.clone()).collect::<Vec<_>>(),
                         "listVersion": read.list.list_version,
                         "previous": if read.list.previous_digest == served.digest { "served" } else { "other" },
+                        "ended": ended.iter().map(|at| serde_json::json!({
+                            "digest": at.digest,
+                            "nodeId": at.node_id,
+                            "grantee": at.grantee,
+                            "addedAt": at.added_at,
+                        })).collect::<Vec<_>>(),
                     })
                 }
             }
