@@ -402,6 +402,8 @@ data class StorageBreakdown(
     val removableBytes: Long? = null,
     /* When the last of those was replaced, as these figures count them. */
     val removableUpTo: UpTo = UpTo.Unsaid,
+    /* When the last thing now in the Trash was put there, of the same reading: the server's text, only ever sent back as it is. */
+    val trashUpTo: UpTo = UpTo.Unsaid,
 ) {
     sealed interface UpTo {
         /* A server from before it. */
@@ -414,7 +416,9 @@ data class StorageBreakdown(
     companion object {
         fun from(json: JSONObject) = StorageBreakdown(json.getString("trashBytes").toLong(), json.getInt("trashItems"), json.getString("supersededBytes").toLong(), json.getInt("supersededVersions"),
             json.nullableString("removableBytes")?.toLong(),
-            if (!json.has("removableUpTo")) UpTo.Unsaid else json.nullableString("removableUpTo")?.let { UpTo.Time(it) } ?: UpTo.None)
+            json.upTo("removableUpTo"), json.upTo("trashUpTo"))
+
+        private fun JSONObject.upTo(name: String): UpTo = if (!has(name)) UpTo.Unsaid else nullableString(name)?.let { UpTo.Time(it) } ?: UpTo.None
     }
 }
 data class GrantedTo(val nodeId: String, val granteeId: String, val name: String)
@@ -1306,9 +1310,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
         }
     }
 
-    /* One batch of the trash, as the server takes it; `remaining` says whether to ask again. */
-    fun emptyTrash(workspaceId: String, onSend: () -> Unit): EmptyTrashResult =
-        write(workspaceId, "/workspaces/$workspaceId/trash/empty", JSONObject(), onSend = onSend).let { EmptyTrashResult(it.getInt("purged"), it.getInt("remaining")) }
+    /* One batch of the trash, as the server takes it, of what was `shown`; `remaining` says whether to ask again. */
+    fun emptyTrash(workspaceId: String, shown: TrashShown, onSend: () -> Unit): EmptyTrashResult =
+        write(workspaceId, "/workspaces/$workspaceId/trash/empty", JSONObject().apply { if (shown.upTo != null) put("upTo", shown.upTo) }, onSend = onSend).let { EmptyTrashResult(it.getInt("purged"), it.getInt("remaining")) }
 
     /* Every file's earlier versions deleted now, a batch at a time, as the trash is emptied: only those that were `shown`. */
     fun discardSuperseded(workspaceId: String, shown: RemovalShown, onSend: () -> Unit): EmptyTrashResult =

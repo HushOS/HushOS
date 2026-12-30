@@ -1,0 +1,23 @@
+package com.hushos.app.data.drive
+
+import com.hushos.app.ui.drive.formatSpace
+
+/*
+ * What somebody was shown of My files' Trash before it is emptied: the words, and the time every batch is held to, both of one
+ * reading of the figures. Made for the question, once, and the only thing the requests take. What is put in the Trash after the
+ * reading stays, whatever is in it by then.
+ */
+class TrashShown private constructor(val says: String, val upTo: String?, /* There is nothing to ask about. */ val nothing: Boolean = false) {
+    companion object {
+        /* Of no figures, or a server's that gives no time: no count, since nothing holds the requests to it, and all of it goes. */
+        val EVERYTHING = TrashShown("Everything in the Trash is deleted for good. This can’t be undone.", null)
+
+        fun of(figures: StorageBreakdown): TrashShown {
+            if (figures.trashItems == 0 || figures.trashUpTo == StorageBreakdown.UpTo.None) return TrashShown("The Trash is empty.", null, nothing = true)
+            val upTo = (figures.trashUpTo as? StorageBreakdown.UpTo.Time)?.at ?: return EVERYTHING
+            val versions = if (figures.removable.bytes > figures.supersededBytes) " with earlier versions" else ""
+            val items = if (figures.trashItems == 1) "1 item" else "All ${figures.trashItems} items"
+            return TrashShown("$items (${formatSpace(figures.trashBytes)}$versions) ${if (figures.trashItems == 1) "is" else "are"} deleted. This can’t be undone.", upTo)
+        }
+    }
+}

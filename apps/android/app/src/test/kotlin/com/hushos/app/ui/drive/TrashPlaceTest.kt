@@ -1,5 +1,7 @@
 package com.hushos.app.ui.drive
 
+import com.hushos.app.data.drive.StorageBreakdown
+import com.hushos.app.data.drive.TrashShown
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.TrashItem
@@ -126,24 +128,40 @@ class TrashPlaceTest {
         val plan = EmptyTrashPlan.of(TrashList(listOf(loose, row("kept"), trips))) { if (it.item.id == "kept") TrashRefused.KEYS_CHANGED else null }
         assertEquals(listOf("loose", "Trips"), ids(plan.going))
         assertEquals("2 items in the family folders’ Trash are deleted for good, for everyone in the family. What’s inside a folder goes with it. " +
-            "1 item this device can’t change stays. This can’t be undone.", TrashWords.emptying(plan, family, inFamily = true))
+            "1 item this device can’t change stays. This can’t be undone.", TrashWords.emptying(plan))
         assertEquals("Items this device can’t change stay up to 30 days. If a folder’s keys changed, check it again.",
             TrashWords.stays(plan))
         assertEquals("1 item this device can’t change is still there.", TrashWords.emptied(plan, setOf("loose", "Trips")))
+    }
+
+    /*
+     * My files': a number is said only with the time that the deletion is held to. Fails if a server that sends no time gets a number
+     * said, if one is asked about where nothing is there, or if earlier versions that go too aren't told of.
+     */
+    @Test
+    fun aNumberIsSaidOnlyWithItsTime() {
+        val at = StorageBreakdown.UpTo.Time("2026-12-31T08:15:02.123000Z")
+        fun shown(items: Int, upTo: StorageBreakdown.UpTo, removable: Long = 0) =
+            TrashShown.of(StorageBreakdown(3_400_000, items, 0, 0, removable, StorageBreakdown.UpTo.None, upTo)).let { Triple(it.says, it.upTo, it.nothing) }
+        val size = formatSpace(3_400_000)
+        assertEquals(Triple("All 12 items ($size) are deleted. This can’t be undone.", at.at, false), shown(12, at))
+        assertEquals(Triple("1 item ($size with earlier versions) is deleted. This can’t be undone.", at.at, false), shown(1, at, removable = 5))
+        assertEquals(Triple("Everything in the Trash is deleted for good. This can’t be undone.", null, false), shown(12, StorageBreakdown.UpTo.Unsaid))
+        for (none in listOf(shown(0, StorageBreakdown.UpTo.None), shown(0, StorageBreakdown.UpTo.Unsaid))) assertEquals(Triple("The Trash is empty.", null, true), none)
     }
 
     /* A folder that didn't open: never "All", never "Trash emptied", and never an empty Trash. */
     @Test
     fun aFolderThatDidntOpenIsNeverCalledEmpty() {
         val plan = EmptyTrashPlan.of(TrashList.joined(listOf(TrashList(unopened = true), TrashList(listOf(loose, trips))))) { null }
-        val asks = TrashWords.emptying(plan, family, inFamily = true)
+        val asks = TrashWords.emptying(plan)
         assertFalse(asks.contains("All "))
         assertTrue(asks.contains("Trash in family folders that couldn’t be opened stays."))
         assertEquals("Trash in family folders that couldn’t be opened is still there.", TrashWords.emptied(plan, setOf("loose", "Trips")))
         assertEquals("Some family folders couldn’t be opened, so their Trash isn’t shown.",
             TrashWords.stays(EmptyTrashPlan.of(TrashList(unopened = true)) { null }))
         val whole = EmptyTrashPlan.of(TrashList(listOf(loose, trips))) { null }
-        assertTrue(TrashWords.emptying(whole, family, inFamily = true).startsWith("All 2 items"))
+        assertTrue(TrashWords.emptying(whole).startsWith("All 2 items"))
         assertEquals("Trash emptied", TrashWords.emptied(whole, setOf("loose", "Trips")))
         assertNull(TrashWords.stays(whole))
     }
@@ -159,16 +177,16 @@ class TrashPlaceTest {
         val list = TrashList(listOf(loose, trips), unread = listOf(inside, alone))
         val plan = EmptyTrashPlan.of(list) { null }
         assertEquals("2 items in the family folders’ Trash are deleted for good, for everyone in the family. What’s inside a folder goes with it. " +
-            "1 item this phone couldn’t open goes with its folder. 1 item this phone couldn’t open stays. This can’t be undone.", TrashWords.emptying(plan, family, inFamily = true))
+            "1 item this phone couldn’t open goes with its folder. 1 item this phone couldn’t open stays. This can’t be undone.", TrashWords.emptying(plan))
         assertEquals("1 item this phone couldn’t open is still there.", TrashWords.emptied(plan, setOf("loose", "Trips")))
         assertEquals("1 of 2 items couldn’t be deleted. Try again. 2 items this phone couldn’t open are still there.", TrashWords.emptied(plan, setOf("loose")))
         val gone = EmptyTrashPlan.of(TrashList(listOf(trips), unread = listOf(inside))) { null }
-        assertFalse(TrashWords.emptying(gone, family, inFamily = true).contains("stay"))
+        assertFalse(TrashWords.emptying(gone).contains("stay"))
         assertEquals("Trash emptied", TrashWords.emptied(gone, setOf("Trips")))
         assertEquals("1 item couldn’t be opened on this phone, so it isn’t shown here.", TrashWords.stays(gone))
         // Its folder kept (this phone can't change it): it stays with it.
         val kept = EmptyTrashPlan.of(list) { if (it.item.id == "Trips") TrashRefused.READ_ONLY else null }
-        assertTrue(TrashWords.emptying(kept, family, inFamily = true).contains("2 items this phone couldn’t open stay."))
+        assertTrue(TrashWords.emptying(kept).contains("2 items this phone couldn’t open stay."))
         assertFalse(TrashList(unread = listOf(alone)).isEmpty || TrashList(unopened = true).isEmpty)
         assertTrue(TrashList().isEmpty)
     }
@@ -188,9 +206,6 @@ class TrashPlaceTest {
             assertTrue(TrashWords.delete(rows, family).contains("for everyone in the family"))
             assertFalse(TrashWords.delete(rows, TrashPlace.Mine).contains("family"))
         }
-        val plan = EmptyTrashPlan.of(TrashList(listOf(loose))) { null }
-        assertEquals("1 item in My files’ Trash is deleted for good. This can’t be undone.", TrashWords.emptying(plan, TrashPlace.Mine, inFamily = true))
-        assertEquals("1 item is deleted for good. This can’t be undone.", TrashWords.emptying(plan, TrashPlace.Mine, inFamily = false))
         assertEquals("3 items restored. 2 went back to their family folders: their folders are still in the Trash.", TrashWords.restored(3, listOf("Family", "Photos")))
     }
 

@@ -2,6 +2,7 @@ package com.hushos.app.ui.drive
 
 import kotlinx.coroutines.Job
 import com.hushos.app.data.drive.RemovalShown
+import com.hushos.app.data.drive.TrashShown
 import com.hushos.app.data.vault.ChangesShown
 import com.hushos.app.data.editor.holdsDraft
 import com.hushos.app.data.editor.holdsPicture
@@ -583,8 +584,6 @@ data class RestoreProblem(
  */
 /* A write that didn't happen for want of a connection. */
 private const val APP_LOCK_NOT_ON = "App lock couldn’t be turned on. Free up some space, then try again."
-private const val TRASH_EMPTIED = "Trash emptied"
-private const val TRASH_LEFT = "Some items are still in the Trash. Try again."
 private const val OFFLINE_WRITE = "You’re offline. Try again once you’re connected."
 
 /* How many folders a family tag's view lists, at most, to find items this session hasn't opened yet. */
@@ -3791,14 +3790,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /*
-     * What emptying My files' Trash takes, for a question asked where the Trash isn't on screen: what changed on the server first,
-     * as a pull does, since the list may be made from this phone's catalogue. Null where either went unanswered: an earlier list counts nothing.
+     * My files' Trash as it is now, for the question before it is emptied: the server deletes what it holds, whatever is listed here.
+     * The figures beside the question are then these too.
      */
-    suspend fun trashToEmpty(): EmptyTrashPlan? {
-        val session = families.begin() ?: return null
-        if (!sync(quiet = true) || !families.refreshOwnTrash(session) { if (it is DriveRefused) unloaded(session.owner) }) return null
-        val now = state.value
-        return now.trashes[TrashPlace.Mine]?.takeIf { it.loaded }?.let { trash -> EmptyTrashPlan.of(trash.list) { trashRefused(now, it) } }
+    suspend fun trashNow(): TrashShown {
+        val session = families.begin() ?: return TrashShown.EVERYTHING
+        val now = families.inVault(session) { ofDrive { it.api.storage(it.workspaceId) } }?.getOrNull() ?: return TrashShown.EVERYTHING
+        _state.update { it.copy(storage = now) }
+        return TrashShown.of(now)
     }
 
     /* This account's tags, then each family folder's that this phone can open (`familyTagPlaces`). */
@@ -4763,24 +4762,26 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /*
-     * Not enough room: empties My files' Trash in the server's batches, all of it, as its question said. Over as soon as that is, and
-     * what didn't fit then (`waiting`) goes again, as on the iPhone: the server says what fits, so no upload waits for Settings'
-     * figures or the invite, which are only read again. It goes on when the sheet closes.
+     * Empties My files' Trash of what was `shown`, in the server's batches: the list here may lack some of it, and hold what came since.
+     * It goes on when its screen or sheet closes. `forRoom`: the uploads that waited for room as it was pressed. They go again as soon
+     * as that is over, as on the iPhone: the server says what fits, so none waits for Settings' figures or the invite, which are only
+     * read again.
      */
-    fun makeRoom(waiting: Set<String>) = viewModelScope.launch {
+    fun emptyOwnTrash(shown: TrashShown, forRoom: Set<String> = emptySet()) = viewModelScope.launch {
         val place = TrashPlace.Mine
-        if (state.value.trashes[place]?.emptying != null) return@launch
+        if (shown.nothing || state.value.trashes[place]?.emptying != null) return@launch
         val run = beginTrash(place) ?: return@launch
-        updateTrash(place) { it.copy(emptying = 0 to TrashRuns.tops(it.list.rows).size) }
-        val left = families.drainOwnTrash(run.session) { requestFailed(it, null) }
+        updateTrash(place) { it.copy(emptying = 0 to 0) }
+        val left = families.drainOwnTrash(run.session, shown) { requestFailed(it, null) }
         // Said by the server, so it stands before anything is read again, and if that fails.
-        if (!left && stands(run)) families.ownTrashEmptied()
+        if (!left && stands(run)) families.ownTrashEmptied(shown)
         settleTrash(run)
         if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(emptying = null) }
         if (!stands(run)) return@launch
-        if (!left) notify(TRASH_EMPTIED) else if (!state.value.unreachable) notify(TRASH_LEFT)
+        if (!left) notify("Trash emptied") else if (!state.value.unreachable) notify("Some items are still in the Trash. Try again.")
+        refreshStorage()
         refreshAccount()
-        roomMade(waiting)
+        roomMade(forRoom)
     }
 
     /* What didn't fit as room was asked for, and still waits, goes again. Never by itself into somebody else's drive. */
@@ -6476,37 +6477,27 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /*
-     * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
-     * bar can say "3 of 12". In My files the server's batches then take whatever the list didn't show, again until nothing
-     * is left or nothing moves; in the family's nothing is asked for that isn't listed here, nor that the question didn't
-     * count (`counted`). Before My files' list was read, the server's batches take all of it:
-     * this phone's copy says nothing of what to delete.
+     * Empties the family folders' Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with
+     * it), so the bar can say "3 of 12". Nothing is asked for that isn't listed here, nor that the question didn't count (`counted`).
      */
-    fun emptyTrash(place: TrashPlace = TrashPlace.Mine, counted: List<TrashItem>? = null) = viewModelScope.launch {
+    fun emptyTrash(place: TrashPlace.Family, counted: List<TrashItem>) = viewModelScope.launch {
         if (state.value.trashes[place]?.emptying != null) return@launch
         val run = beginTrash(place) ?: return@launch
-        val asked = counted?.takeIf { place != TrashPlace.Mine }?.mapTo(HashSet()) { it.item.id }
+        val asked = counted.mapTo(HashSet()) { it.item.id }
         val plan = state.value.let { now ->
             val list = now.trashes[place]?.list ?: com.hushos.app.data.vault.TrashList()
-            EmptyTrashPlan.of(if (asked == null) list else list.copy(rows = list.rows.filter { it.item.id in asked })) { trashRefused(now, it) }
+            EmptyTrashPlan.of(list.copy(rows = list.rows.filter { it.item.id in asked })) { trashRefused(now, it) }
         }
         updateTrash(place) { it.copy(emptying = 0 to TrashRuns.tops(plan.going).size) }
         val result = TrashRuns.purge(
             plan.going, starting = { row, done, of -> updateTrash(place) { it.copy(working = setOf(row.item.id), emptying = done to of) } },
             landed = { gone -> updateTrash(place) { it.without(gone) } },
         ) { row -> sendTrash(run, row) { vault, gate -> vault.purge(row.item, gate); markRestored(vault) { it.without(row.item.node.workspaceId, listOf(row.item.id)) } } }
-        var left = result.gone.size < plan.going.size
-        if (place == TrashPlace.Mine && !left && !result.stopped) left = families.drainOwnTrash(run.session) { requestFailed(it, null) }
-        // Said by the server, so it stands before anything is read again, and if that fails.
-        if (place == TrashPlace.Mine && !left && !result.stopped && stands(run)) families.ownTrashEmptied()
+        val left = result.gone.size < plan.going.size
         if (!result.stopped) settleTrash(run)
         if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(working = emptySet(), emptying = null) }
         if (result.stopped || !stands(run)) return@launch
-        when {
-            place != TrashPlace.Mine -> if (!left || !state.value.unreachable) notify(TrashWords.emptied(plan, result.gone))
-            !left -> notify(TRASH_EMPTIED)
-            !state.value.unreachable -> notify(TRASH_LEFT)
-        }
+        if (!left || !state.value.unreachable) notify(TrashWords.emptied(plan, result.gone))
     }
     fun restoreVersion(version: VersionListView, item: Opened) = viewModelScope.launch { restoreVersionNow(version, item) }
     /*

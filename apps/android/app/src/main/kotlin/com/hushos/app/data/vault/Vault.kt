@@ -4355,8 +4355,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
     }
 
-    /* One batch of this account's own Trash; `gate` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
-    fun emptyTrash(gate: TrashGate): EmptyTrashResult = try { api.emptyTrash(workspaceId) { requireAllowed(gate.allowed) } } finally {
+    /* One batch of what was `shown` of this account's own Trash; `gate` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
+    fun emptyTrash(shown: com.hushos.app.data.drive.TrashShown, gate: TrashGate): EmptyTrashResult = try { api.emptyTrash(workspaceId, shown) { requireAllowed(gate.allowed) } } finally {
         emptyings.incrementAndGet()
         catalogueFiled = null
     }
