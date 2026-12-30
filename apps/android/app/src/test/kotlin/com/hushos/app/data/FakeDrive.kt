@@ -1330,8 +1330,12 @@ class FakeDrive : AutoCloseable {
                 ok(JSONObject().put("versions", JSONArray(node.versions.map { listed(node, it) })))
             } ?: (404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists."))
             get && at("drive", "nodes", "*", "history") -> past?.let { past ->
-                nodes[segments[2]]?.takeIf { it.kind == "file" && it.workspaceId == query["workspaceId"] }?.let { node -> ok(past.page(node, query["after"], query["lists"] == "once") { listed(node, it) }
-                    .apply { if (past.counts) put("versionChanges", if (past.whole) node.versionChanges else JSONObject.NULL) }) }
+                nodes[segments[2]]?.takeIf { it.kind == "file" && it.workspaceId == query["workspaceId"] }?.let { node ->
+                    // As the page's versions are read, whatever comes right after it.
+                    val changes = node.versionChanges
+                    ok(past.page(node, query["after"], query["lists"] == "once") { listed(node, it) }
+                        .apply { if (past.counts) put("versionChanges", if (past.whole) changes else JSONObject.NULL) })
+                }
                     ?: (404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists."))
             } ?: unserved
             // As packages/db discardHistory: all of them or none.
