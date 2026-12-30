@@ -2556,6 +2556,9 @@ function partsRefused(refused: PartsRefused): DriveError {
             return new DriveError('invalid', 'Invalid part number.');
     }
 }
+const NOT_WHOLE = 'This didn’t upload whole. Upload it again.';
+/* What was sent of an upload in suite 4 is lost, and the upload let go of. */
+const startOver = () => new DriveError('start-over', NOT_WHOLE, 409);
 const signatureDue = () =>
     new DriveError('signature-due', 'This upload isn’t signed yet. Try again.', 409);
 /* `parts`: the first of the `count` that aren't there. */
@@ -2761,10 +2764,11 @@ export async function uploadParts(
 /* The upload's state and the parts the store already holds, for a resume. */
 export async function getUploadState(userId: string, workspaceId: string, uploadId: string) {
     const row = await openUpload(userId, workspaceId, uploadId);
-    const stored =
-        row.status === 'open'
-            ? await primaryStore().listParts(row.objectKey, row.multipartId)
-            : null;
+    const listed = () =>
+        row.contentSuite === SIGNED_CONTENT_SUITE
+            ? listedParts(userId, row)
+            : primaryStore().listParts(row.objectKey, row.multipartId);
+    const stored = row.status === 'open' ? await listed() : null;
     return { upload: uploadView(row), parts: stored ?? [] };
 }
 
@@ -2843,15 +2847,27 @@ export async function completeUpload(
 }
 
 /*
- * The parts of an upload in suite 4, as the store has them; null once it has made them one object. Asked before
+ * What the store lists of an upload in suite 4, or null once it has made it one object. Where the store says that it
+ * knows no such upload, and nobody has finished it, whatever was sent is lost: the upload is let go of, and its app
+ * starts over. Only in the store's own words (`listParts`): any other answer, or none, is an error and changes nothing.
+ */
+async function listedParts(userId: string, row: UploadRow) {
+    const stored = await primaryStore().listParts(row.objectKey, row.multipartId);
+    if (stored) return stored;
+    // Read after the store said so: `completing` is written down before the store is told to finish.
+    const now = await driveRepository.getUpload(row.workspaceId, row.id);
+    if (now && now.status !== 'open') return null;
+    if (now) await abortUpload(userId, row.workspaceId, row.id);
+    throw startOver();
+}
+
+/*
+ * The parts of an upload in suite 4 to finish it with; null once the store has made them one object. Asked before
  * anything is changed: one that isn't all there stays open, and its app sends what is missing.
  */
-async function partsAtStore(row: LiveUploadRow): Promise<Part[] | null> {
-    const stored = await primaryStore().listParts(row.objectKey, row.multipartId);
-    if (!stored) {
-        if (row.status !== 'open') return null;
-        throw partsDue([1], row.chunkCount);
-    }
+async function partsAtStore(userId: string, row: LiveUploadRow): Promise<Part[] | null> {
+    const stored = await listedParts(userId, row);
+    if (!stored) return null;
     const sizes = new Map(stored.map(({ partNumber, size }) => [partNumber, size]));
     const { chunkCount, ciphertextSize } = row;
     const due = Array.from({ length: chunkCount }, (_, at) => at + 1).filter(
@@ -2877,7 +2893,7 @@ async function startCompletion({
     if (before?.contentSuite && signed !== (parts === undefined))
         throw new DriveError('invalid', 'Every part must be listed exactly once.');
     const waits = before && signed && ['open', 'completing'].includes(before.status);
-    const stored = waits ? await partsAtStore(live(before)) : (parts ?? null);
+    const stored = waits ? await partsAtStore(userId, live(before)) : (parts ?? null);
     const started = await driveRepository.startCompleting(
         workspaceId,
         uploadId,
@@ -2961,7 +2977,8 @@ async function settleUpload(
             await primaryStore()
                 .abortMultipart(row.objectKey, row.multipartId)
                 .catch(() => {});
-            throw new DriveError('invalid', 'This didn’t upload whole. Upload it again.', 409);
+            if (row.contentSuite === SIGNED_CONTENT_SUITE) throw startOver();
+            throw new DriveError('invalid', NOT_WHOLE, 409);
         case 'signature-due':
             throw signatureDue();
         case 'purged':

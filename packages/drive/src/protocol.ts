@@ -250,10 +250,13 @@ export type DriveErrorCode =
      * `hash-changed`: `data.parts` have another hash already, so the file starts over with a new key and nonce.
      * `signature-due`: these are the last hashes, or it is being completed, and the version isn't signed.
      * `parts-due`: signed or completed too early; `data.parts` are the first of the `data.count` still missing.
+     * `start-over`: the store has lost what was sent, and the upload is let go of: the file is sent as a new upload,
+     * with a new key and nonce.
      */
     | 'hash-changed'
     | 'signature-due'
     | 'parts-due'
+    | 'start-over'
     /* A share or link made or changed in a family folder, where sharing is not offered. */
     | 'family-sharing'
     /* A move out of a company's area its policy doesn't allow (docs/families-shared-pool.md 6.4). */

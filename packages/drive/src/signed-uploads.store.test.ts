@@ -1,7 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { CHUNK_SIZE, CHUNK_TAG_BYTES } from '@hushos/crypto/drive';
-import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { db } from '../../db/src/client';
+import { driveUploads } from '../../db/src/schema';
 import { closeDatabase, resetDatabase } from '../../db/test/helpers';
 import { asBody, sending } from '../../db/test/uploads-v4';
 import { onSigningVersion3 } from '../../db/test/writing';
@@ -118,6 +121,61 @@ test('a file sent in parts lands once all of them are at the store, with the lis
     expect(Buffer.concat(read)).toEqual(kept!.hashes);
     // Asked again, the answer lost: the same file.
     expect(await complete()).toMatchObject({ status: 'completed', published: false });
+});
+
+describe('an upload whose parts are asked for', () => {
+    async function begun() {
+        const bytes = randomBytes(4096);
+        const file = await sending(
+            owner.workspaceId,
+            owner.userId,
+            { into: { id: top.id, key: randomBytes(32), epoch: top.keyEpoch } },
+            { sealed: { size: 4096, hashes: [sha256(bytes)], contentNonce: randomBytes(16) } },
+        );
+        const answer = await server.beginUpload(
+            owner.userId,
+            owner.workspaceId,
+            await file.body([1], { with: 'signature' }),
+        );
+        await put(answer, [bytes]);
+        return {
+            complete: () =>
+                server.completeUpload(owner.userId, owner.workspaceId, answer.upload.id),
+        };
+    }
+
+    test('where the store says it knows none: it starts over', async () => {
+        const { complete } = await begun();
+        for (const { key, uploadId } of (await store.listUploads('ws/')).uploads)
+            await store.abortMultipart(key, uploadId);
+        await expect(complete()).rejects.toMatchObject({ code: 'start-over', status: 409 });
+        expect(await db.$count(driveUploads)).toBe(0);
+    });
+
+    test.each([
+        ['fails', 503, '<Error><Code>SlowDown</Code></Error>'],
+        ['breaks', 500, '<Error><Code>InternalError</Code></Error>'],
+        ['isn’t what answers', 404, 'Not found'],
+    ])(
+        'where it %s: it stays, and ends as it should once the store answers',
+        async (_how, status, body) => {
+            const { complete } = await begun();
+            const between = createServer((_request, response) => {
+                response.writeHead(status).end(body);
+            });
+            await new Promise<void>((done) => between.listen(0, '127.0.0.1', done));
+            at.store = bucket.through(
+                `http://127.0.0.1:${(between.address() as AddressInfo).port}`,
+            );
+            try {
+                await expect(complete()).rejects.not.toMatchObject({ code: 'start-over' });
+            } finally {
+                at.store = store;
+                await new Promise((done) => between.close(done));
+            }
+            expect(await complete()).toMatchObject({ status: 'completed', published: true });
+        },
+    );
 });
 
 test('a completion whose answer was lost at the store goes on with the object it made', async () => {

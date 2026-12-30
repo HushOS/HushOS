@@ -16,6 +16,7 @@ vi.mock('@hushos/env/identity-v3', () => ({ identityV3: open }));
 /* The parts at the store, each with its size; null once they are one object. */
 const store = vi.hoisted(() => ({
     parts: new Map<number, number>() as Map<number, number> | null,
+    fails: null as Error | null,
 }));
 vi.mock('../../../../../packages/drive/src/storage', async (original) => ({
     ...(await original<object>()),
@@ -24,13 +25,15 @@ vi.mock('../../../../../packages/drive/src/storage', async (original) => ({
         abortMultipart: async () => {},
         presignPart: async (_key: string, _id: string, part: number, length: number) =>
             `https://store.test/part/${part}?length=${length}`,
-        listParts: async () =>
-            store.parts &&
-            [...store.parts].map(([partNumber, size]) => ({
+        listParts: async () => {
+            if (store.fails) throw store.fails;
+            if (!store.parts) return null;
+            return [...store.parts].map(([partNumber, size]) => ({
                 partNumber,
                 size,
                 etag: `"${partNumber}"`,
-            })),
+            }));
+        },
         completeMultipart: async (_key: string, _id: string, parts: { partNumber: number }[]) => {
             const sizes = store.parts!;
             store.parts = null;
@@ -57,6 +60,7 @@ let top: { id: string; keyEpoch: number };
 beforeEach(async () => {
     open.files = true;
     store.parts = new Map();
+    store.fails = null;
     await edge.resetDatabase();
     owner = await signedIn(edge);
     await helpers.holdOwnWorkspace(owner);
@@ -188,6 +192,38 @@ describe('refused, with what the app needs to go on', () => {
         expect(code(await post(`${at}/complete`, {}))).toEqual([409, 'signature-due', undefined]);
         await post(`${at}/parts`, uploads.asBody(await file.signed([2])));
         expect((await post(`${at}/complete`, {})).status).toBe(200);
+    });
+    const reserved = async () =>
+        (await edge.db.select().from(edge.schema.workspaceStorage)).find(
+            (row) => row.workspaceId === owner.workspaceId,
+        )!.reservedBytes;
+    const state = (at: string) =>
+        edge.call('GET', `${at}?workspaceId=${owner.workspaceId}`, undefined, {
+            cookie: owner.cookie,
+            api: '/api/drive',
+        });
+    const complete = (at: string) => post(`${at}/complete`, {});
+    test.each([
+        ['at its end', complete],
+        ['as it is gone on with', state],
+    ])('one the store has lost, %s: it starts over, and its space is free', async (_when, ask) => {
+        const { at } = await begun(2);
+        expect(await reserved()).toBeGreaterThan(0n);
+        store.parts = null;
+        expect(code(await ask(at))).toEqual([409, 'start-over', undefined]);
+        expect(await reserved()).toBe(0n);
+    });
+    test.each([
+        ['at its end', complete],
+        ['as it is gone on with', state],
+    ])('a store that fails, %s: nothing is lost, and it is asked again', async (_when, ask) => {
+        const { at } = await begun(2);
+        store.fails = new Error('no answer');
+        expect(code(await ask(at))).toEqual([503, 'unavailable', undefined]);
+        store.fails = null;
+        store.parts = new Map([[1, PART]]);
+        expect((await state(at)).body).toMatchObject({ upload: { status: 'open' } });
+        expect(await reserved()).toBeGreaterThan(0n);
     });
     test('an app that lists its parts, or asks for addresses without hashes', async () => {
         const { at } = await begun(2);
