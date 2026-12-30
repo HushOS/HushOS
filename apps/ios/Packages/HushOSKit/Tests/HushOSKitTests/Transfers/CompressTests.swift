@@ -6,8 +6,8 @@ import Testing
 
 /*
  * Compress on the iPhone, held to e2e/fixtures/archives/compress.json, the table the web and the core
- * are held to: the plan across the FFI (paths, method by name, times, the zip at its most, refusals in
- * the web's words), and a zip of stored entries byte for byte, made as the run makes it: each file
+ * are held to: refusals in the web's words, the zip's name, and a zip of stored entries byte for byte,
+ * made as the run makes it (every other plan is the core's own test's): each file
  * sealed as the store holds it and read through the core's VersionReader, measured, then written into
  * an EntryStream the upload reads a chunk at a time. Then a folder of mixed files read back through
  * the core's own extraction, and a run stopped part-way handing its upload nothing whole.
@@ -86,31 +86,6 @@ import Testing
         }
         await writing.value
         return out
-    }
-
-    @Test func everySharedPlanMakesTheEntriesTheTableSays() throws {
-        for case let plan as [String: Any] in Self.table["plans"] as! [Any] {
-            let name = plan["name"] as! String
-            let outcome = plan["outcome"] as! String
-            let result = Result { try compressPlan(items: Self.items(plan["items"])) }
-            guard outcome == "ok" else {
-                guard case .failure(ArchiveError.Refused(let code)) = result else { Issue.record("\(name): \(result)"); continue }
-                #expect(code == outcome, "\(name)")
-                continue
-            }
-            let made = try result.get()
-            let want = plan["entries"] as! [[String: Any]]
-            #expect(made.entries.count == want.count, "\(name)")
-            for (entry, expected) in zip(made.entries, want) {
-                #expect(entry.path == expected["path"] as! String)
-                #expect(entry.folder == expected["folder"] as! Bool)
-                #expect(entry.stored == expected["stored"] as! Bool, "\(entry.path)")
-                #expect(UInt64(entry.dos) == (expected["dos"] as! NSNumber).uint64Value, "\(entry.path)")
-                #expect(entry.mtime.map(UInt64.init) == (expected["mtime"] as? NSNumber)?.uint64Value, "\(entry.path)")
-            }
-            #expect(made.most == (plan["most"] as! NSNumber).uint64Value, "\(name)")
-            #expect(made.total == (plan["total"] as! NSNumber).uint64Value, "\(name)")
-        }
     }
 
     @Test func refusalsAndNamesAreTheWebs() {

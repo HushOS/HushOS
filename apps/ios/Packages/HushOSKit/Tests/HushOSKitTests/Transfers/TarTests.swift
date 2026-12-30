@@ -8,28 +8,17 @@ import Testing
  * tar and tar.gz on the iPhone (docs/file-tools-design.md, feature (g)), held to
  * e2e/fixtures/archives/tar/tar.json, the table the web and the core are held to: which files
  * open as an archive, every fixture listed through the core's session as the viewer opens it (the
- * same entries, the same bytes by SHA-256, or the same refusal in the web's words), every fixture
- * extracted as the run reads it, and a tar.gz's file streamed into an upload byte for byte.
+ * same entries, the same bytes by SHA-256, or the same refusal in the web's words), and a tar.gz's
+ * file streamed into an upload byte for byte. What each extracts to is the core's own test's.
  */
 @Suite(.serialized) struct TarTests {
     static let fixtures = Checkout.file("e2e/fixtures/archives/tar")
 
     struct Table: Decodable {
         struct Item: Decodable { let path: String; let kind: String; let size: UInt64?; let sha256: String? }
-        struct File: Decodable { let path: String; let sha256: String }
-        struct Left: Decodable { let path: String; let reason: String }
-        struct Extract: Decodable {
-            let outcome: String
-            let folders: [String]?
-            let files: [File]?
-            let left: [Left]?
-            let mac: UInt32?
-            let depth: UInt32?
-        }
         struct Case: Decodable {
             let list: [Item]?
             let hidden: UInt32
-            let extract: Extract
             var refused: String? { nil }
         }
         let fixtures: [String: Case]
@@ -100,34 +89,6 @@ import Testing
                 let bytes = try await archive.preview(entry, limit: 64 << 20)
                 #expect(Self.sha(bytes) == want, "\(name): \(item.path)")
             }
-        }
-    }
-
-    @Test func everyFixtureExtractsAsTarJsonSays() throws {
-        let (table, _) = Self.table
-        for (name, expected) in table.fixtures {
-            let control = RunControl(watchdogMillis: 60_000, clock: nil)
-            let outcome: String
-            var files: [String: String] = [:]
-            var plan: ExtractPlan?
-            do {
-                let session = try ZipArchiveSession.openLocalTar(source: ExtractTests.Bytes(try Self.bytes(name)), control: control)
-                defer { session.closeArchive() }
-                let made = try session.extractionPlan()
-                for (file, path) in zip(made.files, ExtractTests.paths(made).files) {
-                    files[path] = Self.sha(try session.extractFile(index: file.index, holdBytes: Extract.limits.holdBytes, control: control))
-                }
-                plan = made
-                outcome = "ok"
-            } catch ArchiveError.Refused(let code) {
-                outcome = code
-            }
-            #expect(outcome == expected.extract.outcome, "\(name)")
-            guard let plan, outcome == "ok" else { continue }
-            #expect(ExtractTests.paths(plan).folders == expected.extract.folders, "\(name)")
-            #expect(files == Dictionary(uniqueKeysWithValues: (expected.extract.files ?? []).map { ($0.path, $0.sha256) }), "\(name)")
-            #expect(plan.left.map { [$0.path, $0.reason] } == (expected.extract.left ?? []).map { [$0.path, $0.reason] }, "\(name)")
-            #expect(plan.mac == expected.extract.mac && plan.depth == expected.extract.depth, "\(name)")
         }
     }
 

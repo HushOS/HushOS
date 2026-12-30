@@ -7,8 +7,6 @@ import com.hushos.core.TableDialect
 import com.hushos.core.TableDocument
 import com.hushos.core.TextEncoding
 import com.hushos.core.TextFormat
-import com.hushos.core.tableEncode
-import com.hushos.core.tableFormula
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -90,14 +88,6 @@ class TableEditingTest {
             assertEquals(name, expected.getBoolean("fits"), found.fits)
             assertEquals(name, expected.getInt("rows"), found.rows.toInt())
             assertEquals(name, expected.getInt("columns"), found.columns.toInt())
-        }
-    }
-
-    @Test fun everyFormulaVerdictIsTheFixtures() {
-        val list = cases.getJSONArray("formulas")
-        for (i in 0 until list.length()) {
-            val case = list.getJSONObject(i)
-            assertEquals(case.getString("value"), case.getBoolean("formula"), tableFormula(case.getString("value")))
         }
     }
 
@@ -184,34 +174,28 @@ class TableEditingTest {
         assertEquals(speed(48f), speed(-5000f), 0f)
     }
 
-    /* A move past 8 MiB, as text or as the file a save would write, is refused: the app asks first. */
-    @Test fun everyColumnMoveFitsAsTheFixtureSays() = everyMoveFits("columnMoves", TableDocument::columnMoveFits, TableDocument::moveColumn)
-    @Test fun everyRowMoveFitsAsTheFixtureSays() = everyMoveFits("rowMoves", TableDocument::rowMoveFits, TableDocument::moveRow)
-
-    private fun everyMoveFits(section: String, asked: (TableDocument, UInt, UInt, TextFormat) -> Boolean, made: (TableDocument, UInt, UInt) -> TableChange?) {
-        val list = cases.getJSONArray(section)
-        val verdicts = mutableSetOf<Boolean>()
-        for (i in 0 until list.length()) {
-            val case = list.getJSONObject(i)
-            val name = case.getString("name")
-            val parts = case.getJSONArray("text")
-            val text = (0 until parts.length()).joinToString("") { parts.getJSONObject(it).getString("text").repeat(parts.getJSONObject(it).optInt("repeat", 1)) }
-            val (from, to) = case.getJSONArray("args").let { it.getInt(0).toUInt() to it.getInt(1).toUInt() }
-            val file = case.getJSONObject("file")
-            val ending = { key: String -> if (file.getString(key) == "crlf") LineEnding.CRLF else LineEnding.LF }
-            val encoding = mapOf("utf-8" to TextEncoding.UTF8, "utf-8-bom" to TextEncoding.UTF8_BOM, "utf-16le" to TextEncoding.UTF16_LE,
-                "utf-16be" to TextEncoding.UTF16_BE).getValue(file.getString("encoding"))
-            val format = TextFormat(encoding, ending("lineEnding"), false)
-            val dialect = TableDialect(",", "\"", ending("recordBreak"), ending("cellBreak"), file.getBoolean("breaksKept"))
-            val doc = TableDocument(text, dialect)
-            val fits = case.getBoolean("fits").also { verdicts += it }
-            assertEquals(name, fits, asked(doc, from, to, format))
-            if (!fits) continue
-            assertNotNull(name, made(doc, from, to))
-            assertEquals(name, case.getInt("bytes"), doc.text().toByteArray().size)
-            assertEquals(name, case.getInt("saved"), tableEncode(format, dialect, doc.text()).size)
+    /*
+     * What the grid asks the core before a drop (TableGrid): a move that would make the file too large to open again is
+     * refused. One of each answer for rows and for columns; every case is the core's own test's (table_edit.rs). Fails if the
+     * two places, or how the file is saved, reach the core as anything else: then a move is refused that fits, or one goes
+     * through whose save won't open.
+     */
+    @Test fun aMoveIsAskedOfTheCoreAsTheFixtureSays() {
+        for ((section, asked) in listOf("rowMoves" to TableDocument::rowMoveFits, "columnMoves" to TableDocument::columnMoveFits)) {
+            val list = cases.getJSONArray(section).let { all -> (0 until all.length()).map(all::getJSONObject) }
+            for (fits in listOf(true, false)) {
+                val case = list.first { it.getBoolean("fits") == fits }
+                val parts = case.getJSONArray("text")
+                val text = (0 until parts.length()).joinToString("") { parts.getJSONObject(it).getString("text").repeat(parts.getJSONObject(it).optInt("repeat", 1)) }
+                val (from, to) = case.getJSONArray("args").let { it.getInt(0).toUInt() to it.getInt(1).toUInt() }
+                val file = case.getJSONObject("file")
+                val ending = { key: String -> if (file.getString(key) == "crlf") LineEnding.CRLF else LineEnding.LF }
+                val encoding = mapOf("utf-8" to TextEncoding.UTF8, "utf-8-bom" to TextEncoding.UTF8_BOM, "utf-16le" to TextEncoding.UTF16_LE,
+                    "utf-16be" to TextEncoding.UTF16_BE).getValue(file.getString("encoding"))
+                val dialect = TableDialect(",", "\"", ending("recordBreak"), ending("cellBreak"), file.getBoolean("breaksKept"))
+                assertEquals(case.getString("name"), fits, asked(TableDocument(text, dialect), from, to, TextFormat(encoding, ending("lineEnding"), false)))
+            }
         }
-        assertEquals(setOf(true, false), verdicts)
     }
 
     /* Whether a text, as it is after an edit, still shows as a table: rows, width and size, counted without indexing it. */
