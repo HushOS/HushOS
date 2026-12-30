@@ -33,6 +33,8 @@ import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.jobVault
 import com.hushos.app.data.transfers.JobStopped
 import com.hushos.app.data.transfers.rethrowIfCancelled
+import com.hushos.app.data.vault.BackupOpener
+import com.hushos.app.data.vault.BackupQuestion
 import com.hushos.app.data.vault.BackupSaved
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
@@ -57,21 +59,32 @@ import org.json.JSONObject
  * whether it may use mobile data, and whether videos go too. Where the photos go is in the backup record (`Backup.places`). A folder's name is in it, so
  * it lies where the session does, under the Keystore's key, and goes with the account (`Shared.photoBackup`). `turns`: another
  * word each time a folder is picked, written with the choice. What was on its way before a folder was taken off the list isn't
- * gone on with once it is picked again: the person may have deleted the photo in between.
+ * gone on with once it is picked again: the person may have deleted the photo in between. `leftOut`: by each folder, those that
+ * were taken off the list while it was on it. Where one lies inside it, its photos stay out.
  */
-data class BackupChoice(val folders: List<Uri>, val mobileData: Boolean, val turns: Map<Uri, String> = emptyMap(), val videos: Boolean = true) {
+data class BackupChoice(val folders: List<Uri>, val mobileData: Boolean, val turns: Map<Uri, String> = emptyMap(), val videos: Boolean = true, val leftOut: Map<Uri, Set<Uri>> = emptyMap()) {
+    /* `inPlaceOf`: one that can't be read any more, chosen again. */
+    fun with(folder: Uri, inPlaceOf: Uri? = null): BackupChoice =
+        if (folder in folders) this else copy(folders = if (inPlaceOf in folders) folders.map { if (it == inPlaceOf) folder else it } else folders + folder, leftOut = (leftOut - setOfNotNull(inPlaceOf)).mapValues { (_, out) -> out - folder })
+    fun without(folder: Uri): BackupChoice = (folders - folder).let { left -> copy(folders = left, leftOut = left.associateWith { leftOut[it].orEmpty() + folder }) }
+    /* Whether it takes more photos than `last` did. */
+    internal fun more(last: BackupChoice) = videos && !last.videos || folders.any { it !in last.folders }
+
     fun record(): JSONObject = JSONObject().put("folders", JSONArray(folders.map(Uri::toString))).put("mobileData", mobileData).put("videos", videos)
         .put("turns", JSONObject().also { all -> for ((folder, turn) in turns) all.put(folder.toString(), turn) })
+        .put("leftOut", JSONObject().also { all -> for ((folder, out) in leftOut) all.put(folder.toString(), JSONArray(out.map(Uri::toString))) })
     /* As it is kept. A folder inside another one is backed up with it, and would be counted twice. */
     internal fun after(last: BackupChoice?): BackupChoice = copy(turns = folders.associateWith { last?.turns?.get(it) ?: UUID.randomUUID().toString() })
-    /* The others by the ids their own app gives them: one that lies inside `folder` is read by itself, and not a second time with it. */
-    internal fun besides(folder: Uri): Set<String> = folders.filter { it != folder && it.authority == folder.authority }.mapTo(HashSet(), DocumentsContract::getTreeDocumentId)
+    /* The others by the ids their own app gives them: one that lies inside `folder` is read by itself, or not at all, and never with it. */
+    internal fun besides(folder: Uri): Set<String> = (folders + leftOut[folder].orEmpty()).filter { it != folder && it.authority == folder.authority }.mapTo(HashSet(), DocumentsContract::getTreeDocumentId)
     /* Whether each folder of `last` is on the list, and was all the time. */
     internal fun keeps(last: BackupChoice) = last.folders.all { it in folders && turns[it] == last.turns[it] }
 
     companion object {
-        fun from(record: JSONObject) = BackupChoice(record.getJSONArray("folders").let { all -> List(all.length()) { Uri.parse(all.getString(it)) } }, record.getBoolean("mobileData"),
-            record.getJSONObject("turns").let { all -> all.keys().asSequence().associate { Uri.parse(it) to all.getString(it) } }, record.optBoolean("videos", true))
+        fun from(record: JSONObject) = BackupChoice(uris(record.getJSONArray("folders")), record.getBoolean("mobileData"),
+            record.getJSONObject("turns").let { all -> all.keys().asSequence().associate { Uri.parse(it) to all.getString(it) } }, record.optBoolean("videos", true),
+            record.optJSONObject("leftOut")?.let { all -> all.keys().asSequence().associate { Uri.parse(it) to uris(all.getJSONArray(it)).toSet() } }.orEmpty())
+        private fun uris(all: JSONArray) = List(all.length()) { Uri.parse(all.getString(it)) }
     }
 }
 
@@ -117,6 +130,7 @@ object PhotoBackup {
     const val TAG = "photo-backup"
     private const val HOURLY = "photo-backup-hourly"
     private const val ONCE = "photo-backup-once"
+    private const val WEEK = "photo-backup-week"
     internal const val SESSION = "session"
     internal const val ASKED = "asked"
 
@@ -163,6 +177,14 @@ object PhotoBackup {
 
     /* A session that is over: its hourly look would come for ever, and do nothing. */
     internal fun over(context: Context, key: String) { WorkManager.getInstance(context).cancelAllWorkByTag(sessionTag(key)) }
+
+    /* Backup got to its end, or was turned on: that it hasn't for a week is said a week from now, unless this comes again. */
+    internal fun wentThrough(context: Context) {
+        val key = FamilyWalkWork.sessionKey(Shared.session(context) ?: return)
+        BackupNotices.clear(context)
+        WorkManager.getInstance(context).enqueueUniqueWork("$WEEK:$key", ExistingWorkPolicy.REPLACE, OneTimeWorkRequestBuilder<PhotoBackupWeek>()
+            .setInitialDelay(7, TimeUnit.DAYS).addTag(TAG).addTag(sessionTag(key)).setInputData(workDataOf(SESSION to key)).build())
+    }
 
     private fun network(choice: BackupChoice) = if (choice.mobileData) NetworkType.CONNECTED else NetworkType.UNMETERED
     private fun enqueue(context: Context, session: Shared.Session, asked: Boolean, policy: ExistingWorkPolicy, network: NetworkType) {
@@ -217,6 +239,8 @@ object PhotoBackup {
         if (held()) return Outcome.DONE
         val own = vaultFor(false) ?: return nobody(context, user)
         val list = PhotoList(context, own.mirror, user)
+        // Before the choice: more may be backed up by the end of this pass.
+        val anew = list.anew()
         // Turned off meanwhile: `run` sees to that.
         val picked = choice() ?: return Outcome.DONE
         fun library(folder: Uri, its: BackupChoice) = PickedFolder(context.contentResolver, folder, list::keyed, its.turns[folder], its.besides(folder))
@@ -241,6 +265,7 @@ object PhotoBackup {
             own.dropLeft(::check)
         }
         var again = false
+        var waits = false
         var places = emptyList<BackupPlace>()
         try {
             // Here, and not left to a run: the folder in HushOS they were for may open no more.
@@ -283,7 +308,7 @@ object PhotoBackup {
             if (from !in over) try {
                 check()
                 // Asked anew, for the last folder may have ended with it: a family's is brought up to date as it is opened.
-                if (held()) break
+                if (held()) { waits = true; break }
                 if (pairs.size > 1) list.begins(turn(place to from), onlyNew)
                 val vault = vaultOf(place, own, list, vaultFor)
                 if (vault == null) {
@@ -294,6 +319,7 @@ object PhotoBackup {
                     unread = false
                     // Null: another one goes on still, perhaps the one this took the place of.
                     val ran = BackupRun(vault, from, place, phone(said)).run({
+                        watch.lists()
                         val all = from.photos(::check)
                         // Nothing is asked about one the person left out, nor is it one its app only fetches anew.
                         list.wanted(target, all, standing().videos).also { its -> list.notAsked(target, all.map { it.photo } - its.mapTo(HashSet()) { it.photo }); watch.listed(its) }
@@ -302,6 +328,7 @@ object PhotoBackup {
                     if (ran.ends is BackupEnds.Held && unread) throw ChoiceUnread()
                     if (!onlyNew || ran.ends != BackupEnds.Through) watch.ended(ran.ends)
                     if (ran.ends != BackupEnds.Through) over += from
+                    (ran.ends as? BackupEnds.Asks)?.question?.let { ask(context, list, it) }
                     if (ran.ends == BackupEnds.Unchecked || (ran.ends as? BackupEnds.Stopped)?.why == BackupStop.LATER) again = true
                 }
             } catch (_: NewElsewhere) {
@@ -321,7 +348,18 @@ object PhotoBackup {
             if (at == all.size && onlyNew) { onlyNew = false; all = round(); at = 0 }
         }
         list.newRoundOver()
+        if (list.anew() != anew) return Outcome.RETRY
+        if (!waits && over.isEmpty()) {
+            list.notice(null)
+            wentThrough(context)
+        }
         return if (again) Outcome.RETRY else Outcome.DONE
+    }
+
+    /* Each question once, until it was answered: nobody else would tell who doesn't open HushOS. */
+    private fun ask(context: Context, list: PhotoList, question: BackupQuestion) {
+        val its = question.folders.map { "${it.place.space} ${it.place.folder} ${it.who.map(BackupOpener::who).sorted().joinToString(" ")}" }.sorted().joinToString("\n")
+        if (list.noticed() != its && BackupNotices.asks(context)) list.notice(its)
     }
 
     /* New photos came to another picked folder: they go before what goes on in this one. It stops as a job that is stopped does. */
@@ -389,5 +427,16 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
             // Still its session's: the choice changed, and the next goes by the new one.
             if (isStopped || stands() != false) Result.retry() else Result.success()
         }
+    }
+}
+
+/* A week without a pass that got to its end. */
+class PhotoBackupWeek(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        try {
+            val session = Shared.sessionForSure(applicationContext) ?: return@withContext Result.success()
+            if (FamilyWalkWork.sessionKey(session) == inputData.getString(PhotoBackup.SESSION) && Shared.photoBackup(applicationContext, session.userId) != null) BackupNotices.week(applicationContext)
+            Result.success()
+        } catch (_: StoreUnread) { Result.retry() }
     }
 }

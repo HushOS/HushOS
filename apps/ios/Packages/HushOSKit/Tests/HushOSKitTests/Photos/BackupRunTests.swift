@@ -264,6 +264,18 @@ extension OnFakeDrive {
             let place = place
             if chosen { #expect(try await vault.chooseBackup(name: "Phone") { $0 = [place] } == .saved) }
         }
+        /* What it has shown while nobody looked, in order. `shows`: notices are allowed, and HushOS isn't on the screen. */
+        final class Notices: BackupNotices {
+            let said = Mutex<[String]>([]), shows = Mutex(true)
+            func asks() async -> Bool {
+                guard shows.withLock(\.self) else { return false }
+                said.withLock { $0.append("asks") }
+                return true
+            }
+            func wentThrough() async { said.withLock { $0.append("through") } }
+            func off() async { said.withLock { $0.append("off") } }
+        }
+        let notices = Notices()
         /* What the screens ask, over the same phone. */
         var desk: BackupDesk {
             BackupDesk(vault, gallery, photos: { [gallery] in
@@ -271,7 +283,7 @@ extension OnFakeDrive {
                 gallery.whileListed()
                 try $0()
                 return gallery.listed()
-            }, carrier: system, phone: { [phone] mobile, _ in Chosen(phone: phone, mobile: mobile) }, name: { "Phone" }, key: key) { [unowned self] vault, _, place, phone, _ in
+            }, carrier: system, phone: { [phone] mobile, _ in Chosen(phone: phone, mobile: mobile) }, notices: notices, name: { "Phone" }, key: key) { [unowned self] vault, _, place, phone, _ in
                 made(at: place, by: vault, as: phone)
             }
         }
@@ -1365,6 +1377,96 @@ extension OnFakeDrive {
     }
 
     /*
+     * A question is shown once while HushOS is closed, by the first pass that can show it; another person joining makes
+     * another question. The week counts from the last pass that got to its end.
+     */
+    @Test func aQuestionIsShownOnce() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        func said() -> [String] { here.notices.said.withLock { said in defer { said = [] }; return said } }
+        #expect(try await here.desk.choose(BackupChoice(), at: here.place, answering: nil, fromToday: false) == .saved)
+        #expect(said() == ["through"], "from the moment it is on")
+        here.gallery.take("1", "photo 1", 1)
+        here.share()
+        here.notices.shows.withLock { $0 = false }
+        _ = try await here.desk.pass()
+        here.notices.shows.withLock { $0 = true }
+        _ = try await here.desk.pass()
+        #expect(said() == ["asks"])
+        _ = try await here.desk.pass()
+        #expect(said().isEmpty)
+        let erik = "44444444-0000-4000-8000-000000000009"
+        here.served.share(here.server.a, with: erik, id: "33333333-0000-4000-8000-000000000002", email: "erik@example.com")
+        here.routes.audiences[here.server.a]?.append("person:\(erik)")
+        _ = try await here.desk.pass()
+        #expect(said() == ["asks"], "somebody else")
+        guard case .question(let question) = try await here.desk.look()?.asks else { Issue.record("not asked"); return }
+        #expect(try await here.desk.answer(question) == .saved)
+        _ = try await here.desk.pass()
+        #expect(said() == ["through"])
+        here.phone.state = BackupNow(online: true, costly: true, low: false, asked: false)
+        _ = try await here.desk.pass()
+        #expect(said().isEmpty, "waiting for Wi-Fi is no end")
+        try await here.desk.turnOff {}
+        #expect(said() == ["off"])
+    }
+
+    /*
+     * A photo the person deleted for good in HushOS, and that is still on the phone, is said beside those that are backed up
+     * and stays unsent, until it is gone from the phone too.
+     */
+    @Test func whatThePersonDeletedIsSaidAndNotSent() async throws {
+        let here = try await Here(), place = PhotoTarget(space: here.place.space, folder: here.place.folder, open: false)
+        defer { here.done() }
+        func found() async throws -> BackupFound {
+            _ = try await here.run()
+            return try #require(try await here.vault.backupFound(at: here.place, of: [here.gallery.source], key: here.key))
+        }
+        for day in 1 ... 3 { here.gallery.take("\(day)", "photo \(day)", day) }
+        guard case .done(3, _) = try await found().says() else { Issue.record("not done"); return }
+        try here.mirror().changePhoto(PhotoRef(id: "1"), at: place, era: here.gallery.era, gate: await here.vault.copyGate(familyWorkspace: nil)) { row in
+            var row = row
+            row?.sent.lost = .deleted
+            return row
+        }
+        let sent = here.system.sent, its = try await found()
+        #expect(its.says() == .partly(done: 2, photos: 3) && its.seen.deleted == 1)
+        #expect(its.seen.lostThere + its.seen.unreadable == 0 && its.lost.isEmpty && here.system.sent == sent)
+        here.gallery.photos["1"] = nil
+        guard case .done(2, _) = try await found().says() else { Issue.record("gone from the phone as well"); return }
+    }
+
+    /* "Backed up" is said by a run that listed the photos after the person last took in more, and by no other. */
+    @Test func aRunThatBeganBeforeDoesntSpeakForWhatCameSince() async throws {
+        let here = try await Here(), place = PhotoTarget(space: here.place.space, folder: here.place.folder, open: false)
+        defer { here.done() }
+        #expect(try await here.desk.choose(BackupChoice(videos: false), at: here.place, answering: nil, fromToday: false) == .saved)
+        nonisolated(unsafe) let list = try await PhotoList.open(for: here.vault, key: here.key)
+        let one = PickedPhoto(photo: PhotoRef(id: "1"), name: "1.HEIC", mime: nil, size: 10, modified: nil)
+        func seen() throws -> BackupSays? { try list.seen(at: place, of: "src")?.says() }
+        func run(_ meanwhile: () async throws -> Void = {}) async throws {
+            let watch = BackupWatch(list, at: place, of: "src")
+            watch.lists()
+            watch.listed([one], marks: [:])
+            try await meanwhile()
+            watch.told([one.photo: .inHushOS])
+            watch.ended(.through, marks: [:])
+        }
+        try await run()
+        #expect(try seen() == .done(photos: 1, last: nil))
+        try await here.desk.change { $0.mobileData = true }
+        #expect(try seen() == .done(photos: 1, last: nil), "no more than before")
+        try await here.desk.change { $0.videos = true }
+        #expect(try seen() == .going(done: 1, photos: 1))
+        try await run()
+        #expect(try seen() == .done(photos: 1, last: nil))
+        try await run { try await here.desk.change { $0.videos = false }; try await here.desk.change { $0.videos = true } }
+        #expect(try seen() == .going(done: 1, photos: 1))
+        try await run()
+        #expect(try seen() == .done(photos: 1, last: nil))
+    }
+
+    /*
      * The screen follows a run, and is asked about it after the app was closed. Fails if it begins at nothing though all is there,
      * if what is still to come is left out, if a photo others deleted counts as backed up, or if it says when the last one landed
      * by one that was there already.
@@ -2082,7 +2184,7 @@ extension OnFakeDrive {
         #expect(ran.standing(.inHushOS) == ["1", "new"])
     }
 
-    /* Photos itself has no video of it. Fails if the picture waits for one for ever, or if the person isn't told, or told again each day. */
+    /* Where Photos itself has no video of a Live Photo, its picture goes, and is counted once as one that went so. */
     @Test func aLivePhotoWithoutAVideoGoesAsAPictureAndIsCounted() async throws {
         let here = try await Here()
         defer { here.done() }
@@ -2096,6 +2198,7 @@ extension OnFakeDrive {
         #expect(ran.standing(.inHushOS) == ["1", "2", "3"] && ran.withoutVideo == 2)
         #expect(try await here.files().map(\.half) == [nil, nil, nil])
         #expect(try await here.run().withoutVideo == 0)
+        #expect(try await here.vault.backupFound(at: here.place, of: [here.gallery.source], key: here.key)?.withoutVideo == 2)
     }
 
     /* Fails if a photo is left out, if the oldest go first, or if the next run reads or sends what is there already. */

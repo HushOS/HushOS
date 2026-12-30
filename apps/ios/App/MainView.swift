@@ -200,6 +200,14 @@ struct MainView: View {
                         } else {
                             tab = .home
                         }
+                    // As above: Settings shows its page and clears it.
+                    case .backup:
+                        if store.editorOpen {
+                            TransferNotices.shared.opening = nil
+                            store.whenEditorAllows { TransferNotices.shared.opening = .backup }
+                        } else {
+                            showSettings()
+                        }
                     }
                 }
                 // A tapped notice: Shared for a share, Settings for devices (pushed there), two-step sign-in and families, someone

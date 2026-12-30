@@ -14,6 +14,7 @@ import com.hushos.core.PhotoOwed
 import com.hushos.core.PhotoSent
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
+import java.util.UUID
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import org.json.JSONException
@@ -125,12 +126,15 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         }
     }
 
-    /* The photos of this place that aren't backed up any more, and why: each once, one that goes up again among NOT_BACKED_UP. */
+    /*
+     * The photos of this place that aren't backed up any more, and why: each once, one that goes up again among NOT_BACKED_UP. None
+     * the person deleted: this is of every photo that ever was here, and one the phone has no more either is nobody's loss.
+     */
     fun lost(place: PhotoTarget): Map<PhotoLoss, Int> = mirror.photosRead { db ->
         db.rawQuery("SELECT * FROM photos_sent WHERE space = ? AND folder = ? AND (lost IS NOT NULL OR owed IS NOT NULL)",
             arrayOf(place.space.lowercase(), place.folder.lowercase())).use { rows ->
-            generateSequence { if (rows.moveToNext()) listed(rows).sent.let { it.lost ?: it.owed.first().loss } else null }.toList()
-        }.groupingBy { if (it == PhotoLoss.MISSING) PhotoLoss.NOT_BACKED_UP else it }.eachCount()
+            generateSequence { if (rows.moveToNext()) listed(rows).sent else null }.toList()
+        }.mapNotNull { sent -> sent.lost.takeIf { it != PhotoLoss.DELETED } ?: sent.owed.firstOrNull()?.loss }.groupingBy { if (it == PhotoLoss.MISSING) PhotoLoss.NOT_BACKED_UP else it }.eachCount()
     }
 
     /* The fingerprints of what is lost of this place's photos that were edited since. */
@@ -390,7 +394,21 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
 
     /* What the runs of a library to one folder found (`BackupWatch`); null: nothing is said of them any more. */
     fun seen(place: PhotoTarget, source: String): BackupSeen? = mirror.photosRead { said(it, "${sees(place)}$source") }?.let(BackupSeen::from)
-    fun keepSeen(place: PhotoTarget, source: String, seen: BackupSeen?) = mirror.photoRows { db -> put(db, "${sees(place)}$source", seen?.record()) }
+    /* `anew`: what that said before the photos were listed. If it says another by now, there are more than were looked at. */
+    fun keepSeen(place: PhotoTarget, source: String, seen: BackupSeen?, anew: String?) = mirror.photoRows { db ->
+        put(db, "${sees(place)}$source", (if (said(db, ANEW) == anew) seen else seen?.unfinished())?.record())
+    }
+    /* Another word each time more is to be backed up than before. Read before the choice that the photos are listed by. */
+    fun anew(): String? = mirror.photosRead { said(it, ANEW) }
+    /* Nothing is called backed up until a run has looked at it all, whatever one says that began before. */
+    fun looksAnew() = mirror.photoRows { db ->
+        say(db, ANEW, UUID.randomUUID().toString())
+        val all = db.rawQuery("SELECT name, value FROM photos_state WHERE name LIKE 'seen %'", null).use { rows -> generateSequence { if (rows.moveToNext()) rows.getString(0) to rows.getString(1) else null }.toList() }
+        for ((name, seen) in all) put(db, name, BackupSeen.from(seen)?.unfinished()?.record())
+    }
+    /* The question the phone last showed a notice of (`BackupNotices.asks`). */
+    fun noticed(): String? = mirror.photosRead { said(it, NOTICED) }
+    fun notice(question: String?) { if (noticed() != question) mirror.photoRows { put(it, NOTICED, question) } }
     /* Null before the first run. `sources`: the picked folders it is about; one no run has got to counts, or the others would be called all there is. */
     fun found(place: PhotoTarget, sources: Collection<String>): BackupFound? = sources.map { seen(place, it) }.takeIf { all -> all.any { it != null } }
         ?.map { it ?: BackupSeen.UNSEEN }?.let(BackupSeen::together)?.let { BackupFound(it, sources.flatMap { one -> asked(place, one) }.distinct(), lost(place), large(place, sources)) }
@@ -476,6 +494,8 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         private const val NEXT = "goes to next"
         /* What that is about went along already with where the record was moved to. */
         private const val ALONG = "goes to next along"
+        private const val ANEW = "looks anew"
+        private const val NOTICED = "noticed"
 
         /* The uploads of `waiting` that are still to be finished, whoever asks; throws where the phone can't say. */
         fun waitingUploads(context: Context): Set<String> = Mirror.shared(context).photosRead { db ->

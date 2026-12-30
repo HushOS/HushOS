@@ -80,7 +80,7 @@ class BackupDesk internal constructor(
     /* Going through a large library takes a while: only in this session, and with the app open. */
     private fun standing(vault: Vault): () -> Unit = { vault.standing(); AppLock.requireOpen(context) }
     /* As a pass reads it (`BackupChoice.besides`): one inside another picked folder is counted by itself. */
-    private fun library(folder: Uri, list: PhotoList, beside: List<Uri>) = PickedFolder(context.contentResolver, folder, list::keyed, besides = BackupChoice(beside, false).besides(folder))
+    private fun library(folder: Uri, list: PhotoList, choice: BackupChoice) = PickedFolder(context.contentResolver, folder, list::keyed, besides = choice.besides(folder))
 
     /* Null while backup is off, or nobody is signed in. Without the server it says what the phone knows. */
     fun look(): BackupView? {
@@ -90,12 +90,12 @@ class BackupDesk internal constructor(
         val list = list(own)
         val place = (try { own.backup.places() } catch (error: Exception) { error.rethrowIfCancelled(); own.backup.lastPlaces() }).firstOrNull()
             ?: return BackupView(choice, null, null, BackupAudience.Unknown, null, null)
-        val found = list.found(target(place), choice.folders.map { library(it, list, choice.folders).source })?.let { it.copy(seen = now(it.seen, user)) }
+        val found = list.found(target(place), choice.folders.map { library(it, list, choice).source })?.let { it.copy(seen = now(it.seen, user)) }
         val vault = try { PhotoBackup.vaultOf(place, own, list, vaultFor) } catch (error: Exception) { error.rethrowIfCancelled(); null }
         val audience = try { vault?.let { audience(it.backup.questionAdding(place)) } } catch (error: Exception) { error.rethrowIfCancelled(); null }
         val asks = if (found?.seen?.end != BackupEnd.ASKS && found?.seen?.end != BackupEnd.UNSURE) null else try { vault?.let { asks(it, place) } } catch (error: Exception) { error.rethrowIfCancelled(); null }
         return BackupView(choice, place, vault?.item(place.space, place.folder)?.name, audience ?: BackupAudience.Unknown, found, asks, group(list, own, place.space),
-            choice.folders.filter { list.seen(target(place), library(it, list, choice.folders).source)?.end == BackupEnd.PHOTOS_CLOSED })
+            choice.folders.filter { list.seen(target(place), library(it, list, choice).source)?.end == BackupEnd.PHOTOS_CLOSED })
     }
     private fun group(list: PhotoList, own: Vault, space: String) = if (space.equals(own.workspaceId, ignoreCase = true)) null else list.family(space) ?: own.familyOf(space)
 
@@ -131,12 +131,12 @@ class BackupDesk internal constructor(
     }
 
     /* The size of it all, for Turn on: nothing is kept by asking. PhotosClosed where a folder can't be read. */
-    fun takes(folders: List<Uri>, videos: Boolean, place: BackupPlace? = null): BackupTakes {
+    fun takes(choice: BackupChoice, place: BackupPlace? = null): BackupTakes {
         val own = vaultFor(false) ?: throw PhotosClosed()
         val list = list(own)
         val marks = place?.let { list.knownMarks(target(it)) }.orEmpty()
         val may = standing(own)
-        val all = folders.flatMap { folder -> library(folder, list, folders).let { missing(it, it.photos(may), marks, may) } }.distinctBy { it.photo }.filter { videos || !it.isVideo }
+        val all = choice.folders.flatMap { folder -> library(folder, list, choice).let { missing(it, it.photos(may), marks, may) } }.distinctBy { it.photo }.filter { choice.videos || !it.isVideo }
         return BackupTakes(all.size, all.sumOf { it.size ?: if (it.isVideo) BackupTakes.VIDEO else BackupTakes.PHOTO }, about = all.any { it.size == null })
     }
     /* Those of these that HushOS hasn't got as they are now, by the phone's own list: one that was edited since is another. */
@@ -203,7 +203,7 @@ class BackupDesk internal constructor(
         val here = vault.backup.lastPlaces().any { it.space.equals(place.space, ignoreCase = true) && it.folder.equals(place.folder, ignoreCase = true) } && choice(user) != null
         if (group != null) list.keepFamily(place.space, group)
         val may = standing(vault)
-        val photos = choice.folders.map { folder -> library(folder, list, choice.folders).let { it to it.photos(may) } }
+        val photos = choice.folders.map { folder -> library(folder, list, choice).let { it to it.photos(may) } }
         if (!here) list.keepOlder(target(place), if (before || fromToday) {
             val marks = list.knownMarks(target(place))
             // And one whose file isn't whole yet is here already.
@@ -221,6 +221,7 @@ class BackupDesk internal constructor(
             // What there is to do is said from now on, also where the first run has to wait.
             for ((from, all) in photos) BackupWatch(list, target(place), from).listed(list.wanted(target(place), all, choice.videos))
             begin(choice)
+            PhotoBackup.wentThrough(context)
         }
         return saved
     }
@@ -231,18 +232,21 @@ class BackupDesk internal constructor(
         val user = own.api.session.userId
         // Noted first: whatever stops this, a job tells the record.
         list(own).owes(true)
-        keep(user, null)
+        write(user, null)
+        begin(null)
+        BackupNotices.clear(context)
         try { PhotoBackup.leaveRecord(own, list(own)) { choice(user) == null } } catch (error: Exception) { error.rethrowIfCancelled() }
     }
 
     /* Mobile data, videos or the picked folders. */
     fun change(to: (BackupChoice) -> BackupChoice) {
         val user = Shared.sessionForSure(context)?.userId ?: return
-        choice(user)?.let { keep(user, to(it)) }
-    }
-    private fun keep(user: String, choice: BackupChoice?) {
-        write(user, choice)
-        begin(choice)
+        val was = choice(user) ?: return
+        val now = to(was)
+        write(user, now)
+        // After the choice: whoever lists by the one before finds that there is more by now.
+        if (now.more(was)) own()?.let(::list)?.looksAnew()
+        begin(now)
     }
     private fun write(user: String, choice: BackupChoice?) {
         check(Shared.writePhotoBackup(context, user, choice)) { "This couldn’t be saved on this phone." }
@@ -279,9 +283,9 @@ class BackupDesk internal constructor(
         val list = list(own)
         val place = target(view.place ?: return)
         list.answerOlder(place, all)
-        for (folder in view.choice.folders) library(folder, list, view.choice.folders).let { from ->
+        for (folder in view.choice.folders) library(folder, list, view.choice).let { from ->
             if (all) try { list(own).let { BackupWatch(it, place, from).listed(it.wanted(place, from.photos(standing(own)), view.choice.videos)) } } catch (_: PhotosClosed) {}
-            else list.seen(place, from.source)?.let { list.keepSeen(place, from.source, it.copy(counts = it.counts - BackupStands.OLDER)) }
+            else list.seen(place, from.source)?.let { list.keepSeen(place, from.source, it.copy(counts = it.counts - BackupStands.OLDER), list.anew()) }
         }
         PhotoBackup.once(context, asked = all)
     }

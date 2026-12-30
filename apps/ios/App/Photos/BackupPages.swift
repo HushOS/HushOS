@@ -19,7 +19,7 @@ enum PhotoBackup {
                 try AppLock.shared.requireOpen()
                 try asking()
             }
-        }, carrier: PhotoCarrier.shared, phone: { here.running(mobileData: $0, asked: $1) }) {
+        }, carrier: PhotoCarrier.shared, phone: { here.running(mobileData: $0, asked: $1) }, notices: BackupNotice()) {
             await Thumbnails.make(for: $0, name: $1, mime: $2)
         }
     }
@@ -358,7 +358,7 @@ final class BackupModel {
             let day = changedLabel(at) ?? ""
             return "Last photo " + day.prefix(1).lowercased() + day.dropFirst()
         } ?? .folder(name: folder, matter: .unchecked)
-        if PhoneLibrary.access == .some, case .done(_, let photos) = its { return .somePhotos(photos: photos) }
+        if PhoneLibrary.access == .some, case .done(_, let photos, _) = its { return .somePhotos(photos: photos) }
         return its
     }
 }
@@ -403,7 +403,7 @@ struct BackupPages: View {
 
     private func status(_ view: BackupView) -> some View {
         let its = BackupModel.status(view, family: family(view.group))
-        var older: Int? { if case .older(let photos, _, _) = its { photos } else { nil } }
+        var older: Int? { if case .older(let photos, _, _, _, _) = its { photos } else { nil } }
         return BackupStatusView(card: BackupWords.card(its), rows: rows, press: press, actions: actions(its, view)) { model.anyway($0, view) }
             .navigationDestination(item: $page, destination: opened)
             .sheet(isPresented: Binding { older != nil && !model.putAway } set: { if !$0 { model.putAway = true } }) {

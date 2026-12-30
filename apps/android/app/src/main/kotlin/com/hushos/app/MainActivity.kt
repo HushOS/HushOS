@@ -92,6 +92,7 @@ class MainActivity : ComponentActivity() {
             com.hushos.app.data.TransferQueue.OPEN_TRANSFERS -> { model.openRequest("transfers"); return }
             com.hushos.app.data.TransferNotices.OPEN_PHONE -> { model.openRequest("phone"); return }
             com.hushos.app.data.TransferNotices.OPEN_FILES -> { model.openRequest("files::"); return }
+            com.hushos.app.data.photos.BackupNotices.OPEN -> { model.openRequest("photo-backup"); return }
         }
         // A tapped push notice: Devices, Settings (two-step sign-in), Shared (with me), the family in Settings, someone waiting
         // to join a family (its page, with Let them in open for them), or the app as it was.

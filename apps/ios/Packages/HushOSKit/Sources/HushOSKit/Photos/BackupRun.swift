@@ -257,6 +257,7 @@ public actor BackupRun {
         let told: @Sendable ([PhotoRef: BackupStands?]) -> Void = { watch.told($0); told($0) }
         do {
             try await through({
+                watch.lists()
                 let all = try await photos()
                 watch.listed(all, marks: try await self.marks(of: Set(all.flatMap(\.files))))
                 return all
@@ -1099,7 +1100,7 @@ public actor BackupRun {
                 (video.other, video.beside) = (nil, copy)
                 try list.wait(video)
             }
-            try list.waited(id)
+            try list.waited(id, alone: one.noVideo == true ? target : nil)
             if one.noVideo == true { withoutVideo += 1 }
         case .stopped(let refused):
             if refused.kept { return }

@@ -164,7 +164,10 @@ struct PhotoList {
     func wait(_ photo: WaitingBackup) throws {
         try mirror.putPhotoWaiting(photo.upload.id, String(decoding: JSONEncoder().encode(photo), as: UTF8.self), gate: gate)
     }
-    func waited(_ uploadId: String) throws { try mirror.photoWaited(uploadId, gate: gate) }
+    /* `alone`: to this place, as the picture of a Live Photo that went without its video. */
+    func waited(_ uploadId: String, alone place: PhotoTarget? = nil) throws { try mirror.photoWaited(uploadId, alone: place, gate: gate) }
+    /* How many went so. */
+    func alone(at place: PhotoTarget) throws -> Int { try mirror.photosAlone(at: place) }
 
     func choice(of place: PhotoTarget) throws -> Int { try mirror.photosChoice(of: place) }
 
@@ -219,7 +222,10 @@ struct PhotoList {
 
     /* What the person chose for this phone (`BackupChoice`); nil while backup is off. Throws where it can't be read: that is no word of theirs, and nothing is let go of for it. */
     func chosen() throws -> BackupChoice? { try mirror.photosChosen().map { try JSONDecoder().decode(BackupChoice.self, from: Data($0.utf8)) } }
-    func choose(_ choice: BackupChoice?) throws { try mirror.putPhotosChosen(choice.map { try String(decoding: JSONEncoder().encode($0), as: UTF8.self) }, gate: gate) }
+    /* `more`: more is backed up by it than before. Nothing is called backed up then until a run has looked, whatever one says that began before. */
+    func choose(_ choice: BackupChoice?, more: Bool = false) throws { try mirror.putPhotosChosen(choice.map { try String(decoding: JSONEncoder().encode($0), as: UTF8.self) }, more: more, gate: gate) }
+    /* Read before the choice that the photos are listed by, and given back with what was found of them (`keepSeen`). */
+    func anew() throws -> String? { try mirror.photosAnew() }
 
     /*
      * The photos that were on the phone as backup to a folder was turned on (docs/photos-design.md 3.2), where the person has to
@@ -264,9 +270,12 @@ struct PhotoList {
 
     /* What the runs of a library to a place found (`BackupWatch`); nil: nothing is said of it any more, or a later version wrote it. */
     func seen(at place: PhotoTarget, of source: String) throws -> BackupSeen? { try mirror.photosSeen(at: place, of: source).flatMap { try? JSONDecoder().decode(BackupSeen.self, from: Data($0.utf8)) } }
-    func keepSeen(_ seen: BackupSeen?, at place: PhotoTarget, of source: String) throws {
-        try mirror.putPhotosSeen(seen.map { try String(decoding: JSONEncoder().encode($0), as: UTF8.self) }, at: place, of: source, gate: gate)
+    func keepSeen(_ seen: BackupSeen?, at place: PhotoTarget, of source: String, anew: String?) throws {
+        try mirror.putPhotosSeen(seen.map { try String(decoding: JSONEncoder().encode($0), as: UTF8.self) }, at: place, of: source, anew: anew, gate: gate)
     }
+    /* The question the phone last showed a notice of. */
+    func noticed() throws -> String? { try mirror.photosNoticed() }
+    func notice(_ question: String?) throws { if try noticed() != question { try mirror.putPhotosNoticed(question, gate: gate) } }
     /* Those of these files that no longer are there as they were sent. One edited since is not among them: HushOS lacks an earlier picture of it. */
     func lostOnes(at place: PhotoTarget, among here: Set<PhotoRef>) throws -> [PhotoRef: PhotoLoss] { try mirror.photosLostOnes(at: place, edited: false, among: here) }
     /* Where the photos of this place stand by what the phone knows, before anybody looks. One that is new, or goes up again, waits. */

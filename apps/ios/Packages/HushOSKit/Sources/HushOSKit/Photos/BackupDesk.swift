@@ -66,6 +66,15 @@ public struct BackupTakes: Equatable, Sendable {
     static let photo = UInt64(3) << 20, video = UInt64(60) << 20
 }
 
+/* What the phone itself shows of backup while nobody looks at it (docs/photos-design.md 3.1, 3.3). It names nobody and no folder: anyone may read it. */
+public protocol BackupNotices: Sendable {
+    /* New photos wait for the person's answer. False where that wasn't shown: a later pass says it then. */
+    func asks() async -> Bool
+    /* Backup got to its end, or was turned on: that it hasn't for a week is said a week from now, unless this comes again. */
+    func wentThrough() async
+    func off() async
+}
+
 /*
  * Everything the backup screens ask for and change (docs/photos-design.md 3.2, 3.3), in one place and without a screen, so that
  * they only draw it, and `pass`, which does the sending (`BackupPasses` says when). Android's twins are `BackupDesk.kt` and
@@ -80,19 +89,20 @@ public struct BackupDesk: Sendable {
     private let photos: Photos
     private let carrier: any BackupCarrier
     private let phone: Phone
+    private let notices: any BackupNotices
     private let name: @Sendable () async -> String
     /* A test's own, in place of the Keychain's. */
     private let key: Data?
     private let made: @Sendable (Vault, any PhotoLibrary, BackupPlace, any BackupPhone, any BackupCarrier) -> BackupRun
 
     /* `photos`: all the phone has. */
-    public init(_ vault: Vault, _ library: any PhotoLibrary, photos: @escaping Photos, carrier: any BackupCarrier, phone: @escaping Phone,
+    public init(_ vault: Vault, _ library: any PhotoLibrary, photos: @escaping Photos, carrier: any BackupCarrier, phone: @escaping Phone, notices: any BackupNotices,
                 thumbnail: @escaping @Sendable (URL, String, String?) async -> Data?) {
-        self.init(vault, library, photos: photos, carrier: carrier, phone: phone, name: { await Auth.deviceName() }, key: nil) { BackupRun($0, $1, to: $2, phone: $3, carrier: $4, thumbnail: thumbnail) }
+        self.init(vault, library, photos: photos, carrier: carrier, phone: phone, notices: notices, name: { await Auth.deviceName() }, key: nil) { BackupRun($0, $1, to: $2, phone: $3, carrier: $4, thumbnail: thumbnail) }
     }
-    init(_ vault: Vault, _ library: any PhotoLibrary, photos: @escaping Photos, carrier: any BackupCarrier, phone: @escaping Phone,
+    init(_ vault: Vault, _ library: any PhotoLibrary, photos: @escaping Photos, carrier: any BackupCarrier, phone: @escaping Phone, notices: any BackupNotices,
          name: @escaping @Sendable () async -> String, key: Data?, made: @escaping @Sendable (Vault, any PhotoLibrary, BackupPlace, any BackupPhone, any BackupCarrier) -> BackupRun) {
-        (self.vault, self.library, self.photos, self.carrier, self.phone, self.name, self.key, self.made) = (vault, library, photos, carrier, phone, name, key, made)
+        (self.vault, self.library, self.photos, self.carrier, self.phone, self.notices, self.name, self.key, self.made) = (vault, library, photos, carrier, phone, notices, name, key, made)
     }
 
     private func list() async throws -> PhotoList { try await PhotoList.open(for: vault, key: key) }
@@ -265,7 +275,10 @@ public struct BackupDesk: Sendable {
         // A record that looks broken is read once more before that is believed.
         if saved == .wait(.again) { saved = try await save() }
         // What there is to do is said from now on, also where the first run has to wait.
-        if saved == .saved { try BackupWatch(list, at: target, of: source).listed(list.wanted(all, videos: choice.videos, at: target), marks: [:]) }
+        if saved == .saved {
+            try BackupWatch(list, at: target, of: source).listed(list.wanted(all, videos: choice.videos, at: target), marks: [:])
+            await notices.wentThrough()
+        }
         return saved
     }
 
@@ -279,6 +292,7 @@ public struct BackupDesk: Sendable {
         try list.owes(true)
         try list.choose(nil)
         await off()
+        await notices.off()
         do { _ = try await tellRecord() } catch { try Task.checkCancellation() }
     }
     /* That this phone is off, if it still is by the time the record is written. False where the server hasn't said yes to it. */
@@ -289,9 +303,10 @@ public struct BackupDesk: Sendable {
     /* Mobile data, or videos. */
     public func change(_ to: @Sendable (inout BackupChoice) -> Void) async throws {
         let list = try await list()
-        guard var choice = try list.chosen() else { return }
+        guard let was = try list.chosen() else { return }
+        var choice = was
         to(&choice)
-        try list.choose(choice)
+        try list.choose(choice, more: choice.videos && !was.videos)
         await carrier.use(mobileData: choice.mobileData)
     }
 
@@ -310,7 +325,7 @@ public struct BackupDesk: Sendable {
             try await BackupWatch(self.list(), at: target, of: source).listed(list.wanted(photos, videos: list.chosen()?.videos != false, at: target), marks: [:])
         } else if var seen = try list.seen(at: target, of: source) {
             seen.older = 0
-            try list.keepSeen(seen, at: target, of: source)
+            try list.keepSeen(seen, at: target, of: source, anew: list.anew())
         }
     }
 
@@ -352,7 +367,21 @@ public struct BackupDesk: Sendable {
             return now.videos
         }, turn: turn)
         guard let ran else { return true }
+        try await told(ran.ends, list)
         return [.stopped(.later), .unchecked].contains(ran.ends)
+    }
+
+    /* What nobody would hear of who doesn't open HushOS. Each question once, until it was answered. */
+    private func told(_ ends: BackupEnds, _ list: PhotoList) async throws {
+        switch ends {
+        case .through:
+            try list.notice(nil)
+            await notices.wentThrough()
+        case .asks(let question?):
+            let its = question.folders.map { "\($0.place.space) \($0.place.folder) " + $0.who.map(\.who).sorted().joined(separator: " ") }.sorted().joined(separator: "\n")
+            if try list.noticed() != its, await notices.asks() { try list.notice(its) }
+        default: break
+        }
     }
 
     /* Nothing is chosen: what an earlier choice left on its way holds room at the server. */

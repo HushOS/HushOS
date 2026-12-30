@@ -138,7 +138,7 @@ final class Mirror: AccountDatabase {
     private static let photoColumns = "photo, role, mark, print, blanked, hidden, node_id, version_id, asked_at, shared, lost, owed"
     private static let onePhoto = "space = ? AND folder = ? AND photo = ? AND role = ?"
     private static func one(_ photo: PhotoRef, _ place: PhotoTarget) -> [Any] { [place.space, place.folder, photo.id, photo.role] }
-    private static let losses: [PhotoLoss: String] = [.missing: "missing", .notBackedUp: "not-backed-up", .lostThere: "lost-there"]
+    private static let losses: [PhotoLoss: String] = [.missing: "missing", .notBackedUp: "not-backed-up", .lostThere: "lost-there", .deleted: "deleted"]
     /* One a later version kept is a loss all the same. */
     private static func loss(_ name: some StringProtocol) -> PhotoLoss { losses.first { $0.value == name }?.key ?? .notBackedUp }
 
@@ -207,17 +207,21 @@ final class Mirror: AccountDatabase {
                    bind: [place.space, place.folder, Int(before.timeIntervalSince1970), Int(tried.timeIntervalSince1970), most]) { listed($0) }
     }
 
-    /* The photos of this place that aren't backed up any more, and why: each once, one that goes up again among `notBackedUp`. */
+    /* The photos of this place that aren't backed up any more, and why: each once, one that goes up again among `notBackedUp`. None the person deleted. */
     func photosLost(at place: PhotoTarget) throws -> [PhotoLoss: Int] { try Dictionary(photosLostOnes(at: place, edited: true).map { ($1, 1) }, uniquingKeysWith: +) }
-    /* A Live Photo is one of them, by its picture: what is lost of it as it is goes before what is of an earlier edit (`edited`), and what others did before the rest. `here`: only of these files. */
+    /*
+     * A Live Photo is one of them, by its picture: what is lost of it as it is goes before what is of an earlier edit (`edited`), and
+     * what others did before the rest. What the person deleted comes last, and isn't told with the edits: those are of every photo
+     * that ever was here, and one the phone has no more either is nobody's loss. `here`: only of these files.
+     */
     func photosLostOnes(at place: PhotoTarget, edited: Bool, among here: Set<PhotoRef>? = nil) throws -> [PhotoRef: PhotoLoss] {
         // Without the edits, over the index of those that are lost: a screen asks after every step.
         let rows = try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND \(edited ? "(lost IS NOT NULL OR owed IS NOT NULL)" : "lost IS NOT NULL")", bind: [place.space, place.folder]) { listed($0) }
         var all: [PhotoRef: (now: Bool, loss: PhotoLoss)] = [:]
         for (photo, row) in rows where here?.contains(photo) != false {
-            guard let why = row.sent.lost ?? row.sent.owed.first?.loss else { continue }
+            guard let why = (edited && row.sent.lost == .deleted ? nil : row.sent.lost) ?? row.sent.owed.first?.loss else { continue }
             let its = (now: row.sent.lost != nil, loss: why == .missing ? .notBackedUp : why), id = PhotoRef(id: photo.id)
-            if let was = all[id], was.now && !its.now || was.now == its.now && was.loss == .lostThere { continue }
+            if let was = all[id], was.now && !its.now || was.now == its.now && (was.loss == .lostThere || its.loss == .deleted) { continue }
             all[id] = its
         }
         return all.mapValues(\.loss)
@@ -287,9 +291,17 @@ final class Mirror: AccountDatabase {
                 """, bind: [uploadId, record])
         }
     }
-    func photoWaited(_ uploadId: String, gate: FamilyCopyGate) throws {
-        try keepingPhotos(gate) { run("DELETE FROM photos_waiting WHERE upload_id = ?", bind: [uploadId]) }
+    /* `alone`: it is the picture of a Live Photo that went without its video, to this place. Counted with it, or an end of the app in between would lose it, or count it twice. */
+    func photoWaited(_ uploadId: String, alone place: PhotoTarget? = nil, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) {
+            (place == nil || run("INSERT INTO photos_state (name, value) SELECT ?, '1' WHERE EXISTS (SELECT 1 FROM photos_waiting WHERE upload_id = ?) ON CONFLICT (name) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+                                 bind: [Self.alone(place!), uploadId]))
+                && run("DELETE FROM photos_waiting WHERE upload_id = ?", bind: [uploadId])
+        }
     }
+    /* How many of a place's went so. */
+    func photosAlone(at place: PhotoTarget) throws -> Int { try photoState(Self.alone(place)).flatMap(Int.init) ?? 0 }
+    private static func alone(_ place: PhotoTarget) -> String { "without video \(place.space) \(place.folder)" }
 
     /*
      * Which choice of this folder it is: how often it was taken out of those the phone backs up to. Work of an earlier one never
@@ -366,11 +378,12 @@ final class Mirror: AccountDatabase {
     }
 
     func photosChosen() throws -> String? { try photoState("chosen") }
-    func putPhotosChosen(_ value: String?, gate: FamilyCopyGate) throws {
+    /* `more`: more is backed up than before (`photosAnew`). */
+    func putPhotosChosen(_ value: String?, more: Bool = false, gate: FamilyCopyGate) throws {
         // Off: nothing that waits is finished any more, whatever is chosen next. In one step, for the app may end right after it.
         let place = try value == nil ? photoState("goes to") : nil
         try keepingPhotos(gate) {
-            guard value == nil else { return says("chosen", value!) }
+            guard value == nil else { return says("chosen", value!) && (!more || looksAnew()) }
             // The list of a choice that is still on its way stays until the next one.
             return run("DELETE FROM photos_state WHERE name = 'chosen'", bind: [])
                 && exec("UPDATE photos_waiting SET record = json_set(record, '$.left', json('true')) WHERE json_valid(record)") && (place.map(chosenAnew) ?? true)
@@ -470,9 +483,27 @@ final class Mirror: AccountDatabase {
 
     /* What the last run of a library to a place found, as `PhotoList` puts it; nil takes it off. */
     func photosSeen(at place: PhotoTarget, of source: String) throws -> String? { try photoState("seen \(place.space) \(place.folder) \(source)") }
-    func putPhotosSeen(_ value: String?, at place: PhotoTarget, of source: String, gate: FamilyCopyGate) throws {
+    /* `anew`: what `photosAnew` said as the photos were listed. If it says another by now, there are more than were looked at. */
+    func putPhotosSeen(_ value: String?, at place: PhotoTarget, of source: String, anew: String?, gate: FamilyCopyGate) throws {
         let name = "seen \(place.space) \(place.folder) \(source)"
-        try keepingPhotos(gate) { if let value { says(name, value) } else { run("DELETE FROM photos_state WHERE name = ?", bind: [name]) } }
+        try keepingPhotos(gate) {
+            guard let value else { return run("DELETE FROM photos_state WHERE name = ?", bind: [name]) }
+            guard let now = checkedQuery("SELECT value FROM photos_state WHERE name = ?", bind: [Self.anew], row: { text($0, 0) }) else { return false }
+            return says(name, value) && (now.first == anew || unfinished("= ?", name))
+        }
+    }
+    /* Another word each time more is to be backed up than before. */
+    func photosAnew() throws -> String? { try photoState(Self.anew) }
+    private static let anew = "looks anew"
+    /* Nothing is called backed up until a run has looked at it all. */
+    private func looksAnew() -> Bool { says(Self.anew, UUID().uuidString) && unfinished("LIKE ? || '%'", "seen ") }
+    private func unfinished(_ which: String, _ name: String) -> Bool {
+        run("UPDATE photos_state SET value = json_remove(json_set(value, '$.whole', json('false')), iif(json_extract(value, '$.end') = 'through', '$.end', '$.none')) WHERE name \(which) AND json_valid(value)", bind: [name])
+    }
+    /* The question the phone last showed a notice of (`BackupDesk.pass`). */
+    func photosNoticed() throws -> String? { try photoState("noticed") }
+    func putPhotosNoticed(_ value: String?, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { if let value { says("noticed", value) } else { run("DELETE FROM photos_state WHERE name = 'noticed'", bind: []) } }
     }
     /* When the last one this phone sent there landed, as `PhotoList` puts it. */
     func photosLanded(at place: PhotoTarget) throws -> String? { try photoState("landed \(place.space) \(place.folder)") }

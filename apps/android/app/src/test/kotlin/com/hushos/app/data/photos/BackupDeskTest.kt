@@ -115,7 +115,7 @@ class BackupDeskTest {
     fun turnedOnForTheFirstTimeAllOfThemGo() {
         take("one", "two")
         assertNull(desk.look())
-        assertEquals(BackupTakes(2, "photo onephoto two".length.toLong()), desk.takes(listOf(tree), videos = true))
+        assertEquals(BackupTakes(2, "photo onephoto two".length.toLong()), desk.takes(choice))
         assertNull("nothing chosen by asking", record)
         val place = desk.photosFolder()
         assertEquals(place, desk.photosFolder())
@@ -125,7 +125,7 @@ class BackupDeskTest {
         val view = desk.look()!!
         assertEquals(listOf(place, "Photos", BackupAudience.OnlyYou, null), listOf(view.place, view.folder, view.audience, view.asks))
         assertEquals(2, (view.found!!.says() as BackupSays.Done).photos)
-        assertEquals(BackupTakes(0, 0), desk.takes(listOf(tree), videos = true, place = place))
+        assertEquals(BackupTakes(0, 0), desk.takes(choice, place = place))
     }
 
     /*
@@ -206,6 +206,30 @@ class BackupDeskTest {
         assertEquals(BackupGoal("Photos"), desk.suggested())
     }
 
+    /*
+     * "Backed up" is said again after a pass once Videos is turned on or a folder is picked. Less to back up, and mobile
+     * data, leave it as it is.
+     */
+    @Test
+    fun moreToBackUpIsNotBackedUpYet() {
+        take("one")
+        turnOn()
+        pass()
+        assertTrue("${says()}", says() is BackupSays.Done)
+        desk.change { it.copy(mobileData = !it.mobileData, videos = false) }
+        assertTrue("less", says() is BackupSays.Done)
+        desk.change { it.copy(videos = true) }
+        assertEquals(BackupSays.Going(1, 1), says())
+        pass()
+        assertTrue("${says()}", says() is BackupSays.Done)
+        // It was on the list before, and all in it is there: only a look can tell that nothing came since.
+        desk.change { it.without(tree).with(tree) }
+        assertTrue("nothing more", says() is BackupSays.Done)
+        desk.change { it.without(tree) }
+        desk.change { it.with(tree) }
+        assertEquals(BackupSays.Going(1, 1), says())
+    }
+
     /* Fails if "Today" sends or counts a photo from before. */
     @Test
     fun fromTodayOnlyWhatComes() {
@@ -242,7 +266,7 @@ class BackupDeskTest {
         // Not from today: it is asked about, and its size counts.
         desk.turnOff()
         storage.entries["$FOLDER/three.jpg"] = PickedFolderTest.Storage.Entry(FOLDER, "image/jpeg", "three, edited", 13, 2)
-        assertEquals("one never went, two and three were edited", 3, desk.takes(listOf(tree), videos = true, place = other).photos)
+        assertEquals("one never went, two and three were edited", 3, desk.takes(choice, place = other).photos)
         turnOn(other)
         pass()
         assertEquals(setOf("two.jpg", "three.jpg"), there(other))
@@ -312,7 +336,7 @@ class BackupDeskTest {
     fun whatItWouldTakeIsNotCountedOnceItIsOver() {
         take("one", "two")
         val vault = launched().also { it.close() }
-        assertThrows(SessionEnded::class.java) { BackupDesk(app, ::phone) { vault }.takes(listOf(tree), videos = true) }
+        assertThrows(SessionEnded::class.java) { BackupDesk(app, ::phone) { vault }.takes(choice) }
     }
 
     /*
@@ -361,7 +385,7 @@ class BackupDeskTest {
     @Test
     fun everyVideoIsLeftOut() {
         storage.entries["$FOLDER/tape.ts"] = PickedFolderTest.Storage.Entry(FOLDER, "video/mp2t", "a tape", 6, 1)
-        assertEquals(0, desk.takes(listOf(tree), videos = false).photos)
+        assertEquals(0, desk.takes(choice.copy(videos = false)).photos)
         val place = turnOn()
         val mirror = launched().mirror
         val target = PhotoTarget(place.space, place.folder, open = false)
@@ -424,17 +448,37 @@ class BackupDeskTest {
         assertEquals(BackupSays.Going(0, 1), says())
     }
 
-    /* Somebody gets the folder. Fails if a photo goes before the person said yes, if she isn't told of whom, or if her yes doesn't start it again. */
+    /*
+     * Once somebody gets the folder, photos wait for the person, who is told whom it is about, and go on with the yes. While
+     * HushOS is closed the phone shows the question once, without a name; somebody else joining makes another one.
+     */
     @Test
     fun whoElseSeesThemIsAsked() {
+        val notices = shadowOf(app.getSystemService(android.app.NotificationManager::class.java))
+        fun said() = notices.allNotifications.map { it.extras.getString("android.title") + "|" + it.extras.getString("android.text") }
         take("one")
         val place = turnOn()
         pass()
-        shares += JSONObject().put("id", "33333333-0000-4000-8000-000000000001").put("role", "viewer").put("keyEpoch", 1).put("createdAt", "2026-12-01T00:00:00.000Z").put("suite", 4)
-            .put("grantee", JSONObject().put("id", "44444444-0000-4000-8000-000000000001").put("name", "Maya").put("email", "maya@example.org"))
+        fun share(nth: Int, name: String) = JSONObject().put("id", "33333333-0000-4000-8000-00000000000$nth").put("role", "viewer").put("keyEpoch", 1).put("createdAt", "2026-12-01T00:00:00.000Z").put("suite", 4)
+            .put("grantee", JSONObject().put("id", "44444444-0000-4000-8000-00000000000$nth").put("name", name).put("email", "${name.lowercase()}@example.org"))
+        shares += share(1, "Maya")
         server.audiences[place.folder] = listOf("person:44444444-0000-4000-8000-000000000001")
         take("two")
         pass()
+        assertEquals("notices are off", emptyList<String>(), said())
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        pass()
+        val asked = listOf("New photos are waiting|Backup needs your answer.")
+        assertEquals("not told of while notices were off", asked, said())
+        BackupNotices.clear(app)
+        pass()
+        assertEquals("the same question again", emptyList<String>(), said())
+        val erik = share(2, "Erik").also { shares += it }
+        server.audiences[place.folder] = listOf("person:44444444-0000-4000-8000-000000000001", "person:44444444-0000-4000-8000-000000000002")
+        pass()
+        assertEquals("another one", asked, said())
+        shares -= erik
+        server.audiences[place.folder] = listOf("person:44444444-0000-4000-8000-000000000001")
         val view = desk.look()!!
         assertEquals(setOf("one.jpg"), there(place))
         val question = (view.asks as BackupAsks.Question).question
@@ -444,6 +488,7 @@ class BackupDeskTest {
         pass()
         assertEquals(setOf("one.jpg", "two.jpg"), there(place))
         assertNull(desk.look()!!.asks)
+        assertEquals("answered", emptyList<String>(), said())
     }
 
     /* Fails if a photo still goes, if what is in HushOS goes with it, or if the record keeps naming a phone that stopped. */
@@ -474,8 +519,8 @@ class BackupDeskTest {
     fun whatNobodyMeasuredIsEstimated() {
         storage.entries["$FOLDER/a.jpg"] = PickedFolderTest.Storage.Entry(FOLDER, "image/jpeg", "a", null, 1)
         storage.entries["$FOLDER/b.mp4"] = PickedFolderTest.Storage.Entry(FOLDER, "video/mp4", "b", null, 1)
-        assertEquals(BackupTakes(2, 63L shl 20, about = true), desk.takes(listOf(tree), videos = true))
-        assertEquals(BackupTakes(1, 3L shl 20, about = true), desk.takes(listOf(tree), videos = false))
+        assertEquals(BackupTakes(2, 63L shl 20, about = true), desk.takes(choice))
+        assertEquals(BackupTakes(1, 3L shl 20, about = true), desk.takes(choice.copy(videos = false)))
     }
 
     private companion object { const val FOLDER = "primary:DCIM/Camera" }

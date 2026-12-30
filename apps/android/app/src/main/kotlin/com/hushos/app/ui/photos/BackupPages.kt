@@ -182,10 +182,9 @@ internal class BackupModel @JvmOverloads constructor(application: Application, p
         // Chosen again: in the place of the one that can't be read, and the others stay.
         val lost = if (mending) view?.closed?.firstOrNull() else null
         mending = false
-        fun with(all: List<Uri>) = if (tree in all) all else if (lost in all) all.map { if (it == lost) tree else it } else all + tree
         attempt { context.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION) }.onFailure { problem = words(PhotosClosed()); return }
-        if (view != null) { change { it.copy(folders = with(it.folders)) }; return }
-        draft = draft.copy(choice = choice.copy(folders = (choice.folders + tree).distinct()))
+        if (view != null) { change { it.with(tree, inPlaceOf = lost) }; return }
+        draft = draft.copy(choice = choice.with(tree))
         if (pages.lastOrNull() == At.INTRO) go(At.CHOICES)
         measure()
         if (goal == null && suggesting?.isActive != true) suggesting = viewModelScope.launch {
@@ -197,8 +196,8 @@ internal class BackupModel @JvmOverloads constructor(application: Application, p
     /* The next folder picked is one that can't be read, chosen again. */
     var mending = false
     fun without(folder: Uri) {
-        if (view != null) { change { it.copy(folders = it.folders - folder) }; return }
-        draft = draft.copy(choice = choice.copy(folders = choice.folders - folder))
+        if (view != null) { change { it.without(folder) }; return }
+        draft = draft.copy(choice = choice.without(folder))
         measure()
         val left = choice.folders
         viewModelScope.launch { withContext(Dispatchers.IO) { attempt { desk.picked(left) } } }
@@ -210,7 +209,7 @@ internal class BackupModel @JvmOverloads constructor(application: Application, p
         if (goal == null && !fromToday) return
         val (asked, today) = choice to fromToday
         measuring = viewModelScope.launch {
-            attempt { withContext(Dispatchers.IO) { if (today) BackupTakes(0, 0) else desk.takes(asked.folders, asked.videos, goal?.place) } }.fold({ takes = it }) { problem = words(it) }
+            attempt { withContext(Dispatchers.IO) { if (today) BackupTakes(0, 0) else desk.takes(asked, goal?.place) } }.fold({ takes = it }) { problem = words(it) }
         }
     }
     fun start(today: Boolean) { draft = draft.copy(fromToday = today); measure() }
