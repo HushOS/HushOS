@@ -199,20 +199,10 @@ fn a_family_whose_key_is_larger_keeps_one_whatever_keys_the_stand_in_has() {
 
 #[test]
 fn nothing_is_given_back_once_the_family_s_list_or_key_moved_on_or_the_account_locked_while_it_was_made() {
-    let set = |hook: LedgerHook| AFTER_SIGNING.with(|cell| *cell.borrow_mut() = hook);
     let m = stand_in(smaller(), &[], upgrade);
-    let mut later = m.f.h.clone();
-    later.roster_with(&m.f.p[0], m.f.chain().roster.members.clone(), None, Some(vec![]));
-    // Its key replaced alone, and its list as it was.
-    let mut replaced = m.f.h.clone();
-    replaced.succession(&m.f.p[0]);
-    for moved_on in [later, replaced] {
-        let moved_on = accepted_of(&moved_on, &m.f.people());
-        set(Some(Box::new(move |ledger: &AreaLedger| ledger.commit(Arc::clone(&moved_on)).unwrap())));
-        assert!(error(m.take_over(m.given())).contains(NOT_FOLLOWING));
+    for chain in moved_on(&m.f.h, &m.f.p[0], &m.f.people()) {
+        let made = meanwhile(move |at| at.commit(Arc::clone(&chain)).unwrap(), || m.take_over(m.given()));
+        assert!(error(made).contains(NOT_FOLLOWING));
     }
-    set(Some(Box::new(|ledger: &AreaLedger| ledger.clear())));
-    let locked = m.take_over(m.given());
-    set(None);
-    assert!(locked.is_err());
+    assert_eq!(error(meanwhile(|at| at.clear(), || m.take_over(m.given()))), NOT_THIS_ACCOUNT);
 }

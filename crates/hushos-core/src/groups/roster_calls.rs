@@ -1496,13 +1496,8 @@ impl AreaLedger {
             }
         }
         let body = Value::Object(call).to_string();
-        // Tests only: a lock, another account, or a commit while the call was signed.
         #[cfg(test)]
-        AFTER_SIGNING.with(|hook| {
-            if let Some(hook) = hook.borrow().as_ref() {
-                hook(self)
-            }
-        });
+        self.after_signing();
         // Under the lock: the session and the committed chain this was built on, or nothing is kept.
         let Some((user_id, store_key)) = self.call_still_holds(group_id, state.generation, &chain)? else {
             return Ok(RosterCall::SyncFirst);
@@ -2141,6 +2136,8 @@ impl AreaLedger {
                 None => by_area.push((owed.workspace_id.clone(), vec![grant])),
             }
         }
+        #[cfg(test)]
+        self.after_signing();
         if self.call_still_holds(&group_id, state.generation, &chain)?.is_none() {
             return Ok(GrantsCall::SyncFirst);
         }
@@ -2267,6 +2264,18 @@ thread_local! {
     static AFTER_OPENING: std::cell::RefCell<LedgerHook> = const { std::cell::RefCell::new(None) };
     /* Area grants this thread has sealed for a roster call's new keys: a full call seals only what it carries. */
     static GRANTS_SEALED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+impl AreaLedger {
+    /* A lock, another account, or a commit while a call was signed: right before call_still_holds. */
+    fn after_signing(&self) {
+        AFTER_SIGNING.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook(self)
+            }
+        });
+    }
 }
 
 pub(crate) mod larger_key;

@@ -60,6 +60,8 @@ import { requireAccepted } from '../trust/accepted';
 import type { DriveNodeEnvelopes, DriveOpenedNode } from '../session';
 import type { GuardEntry } from '../trust/first-seen';
 import type { SignerPin } from '../trust/writer-keys';
+import { proofsIn, type ServedHalves } from '../drive/row-verdict';
+import { recordOfRow, type SignedRecord } from '../drive/signed-records';
 import {
     acceptKept,
     acceptRosters,
@@ -361,9 +363,10 @@ export type ServedChain = {
 /*
  * A writer as a group verdict takes them: the reader's pin of them (with its
  * origin), their identity and links as route 6 served them (null when they did
- * not load; `gone` when it answered and has none, as after the account was
- * deleted: groupWriterTrust), and the personal keys driveVerify would use, for records the
- * roster does not speak for.
+ * not load; `gone` when their account was deleted: they are then what the
+ * server kept, or null, as groupWriterTrust has it), and the personal keys driveVerify would use, for records the
+ * roster does not speak for. `kept`, where the server was asked for the keys it keeps of them and brought none: it
+ * has `nothing`, or gave `no answer`, and one may come yet.
  */
 export type GroupWriter = {
     userId: string;
@@ -371,6 +374,7 @@ export type GroupWriter = {
     served: (ServedKeys & { keysSignature?: string }) | null;
     links: MemberLink[] | null;
     gone?: boolean;
+    kept?: 'nothing' | 'no answer';
     personal: {
         current: string;
         retired: string[];
@@ -385,6 +389,8 @@ export type GroupRotationTrust = {
     /* The roster call whose staged chain judges (a removal's rotation), or null for the committed chain. */
     staged: string | null;
     writers: GroupWriter[];
+    /* The lattice halves of the records judged, as the server hands them out. */
+    halves?: ServedHalves;
 };
 
 /*
@@ -847,6 +853,10 @@ export type GroupRequests = {
         workspaceId: string;
         writers: GroupWriter[];
         nodes: DriveSignedNode[];
+        /* The lattice halves of these records, as the server hands them out: without its own, one is unchecked. */
+        halves?: ServedHalves;
+        /* Something is signed by what this says (VerdictInput). */
+        signs?: boolean;
     };
     /*
      * The join code an admin reads to a newcomer: over the committed chain,
@@ -1221,6 +1231,8 @@ function rekeyCheckOf(verdict: {
  */
 export type RecordJudge = (record: {
     statements: () => Promise<StatementForms>;
+    /* What a version 2 signature is over: without it nothing could be said of one. */
+    signed: () => SignedRecord;
     signer: string | null;
     signature: string | null;
     /*
@@ -2152,6 +2164,24 @@ export function createGroupSession(host: GroupHost) {
         if (!chain) throw new CryptoError(NO_CHAIN);
         return chain;
     }
+    /*
+     * The last step of every call that signs or seals for a family, with nothing awaited after it: still
+     * the session it `began` in (`generation` as it was then), and the family's list and key still the
+     * ones it was built on.
+     * The key alone can be replaced and leave the list as it was. The twin of the core's
+     * call_still_holds.
+     */
+    function callStillHolds(began: number, builtOn: AcceptedRosters) {
+        if (generation !== began) throw new CryptoError(NOT_THIS_ACCOUNT);
+        const now = chains.get(builtOn.groupId);
+        return (
+            now?.rosterDigest === builtOn.rosterDigest &&
+            now.groupKeyVersion === builtOn.groupKeyVersion
+        );
+    }
+    function requireCallHolds(began: number, builtOn: AcceptedRosters) {
+        if (!callStillHolds(began, builtOn)) throw new CryptoError(NOT_FOLLOWING);
+    }
     function areasOf(groupId: string) {
         return opened.get(groupId) ?? new Map<string, { idSeed: string; version: number }>();
     }
@@ -2326,6 +2356,8 @@ export function createGroupSession(host: GroupHost) {
         reading: GroupReading,
         writers: GroupWriter[],
         trusted: Map<string, TrustedSigner>,
+        halves: ServedHalves | undefined,
+        signs: boolean,
     ) {
         const { userId, served, history } = host.identity();
         return recordVerdicts({
@@ -2340,6 +2372,8 @@ export function createGroupSession(host: GroupHost) {
                 [...areasOf(groupId)].map(([at, area]) => [at, area.version]),
             ),
             verified,
+            proofOf: proofsIn(halves),
+            signs,
         });
     }
     function personalOf(writers: GroupWriter[]) {
@@ -2405,18 +2439,21 @@ export function createGroupSession(host: GroupHost) {
             throw new CryptoError('This folder is not one of this family’s.');
         return reading.chain;
     }
+    /* The verdicts something is signed by: a copy, and what goes back of what a key change replaced. */
+    function verdictsToSign(
+        workspaceId: string,
+        group: GroupRotationTrust,
+        trusted: Map<string, TrustedSigner>,
+    ) {
+        const { groupId, reading } = areaReading(workspaceId, group);
+        const { writers, halves } = group;
+        return verdicts(groupId, workspaceId, reading, writers, trusted, halves, true);
+    }
     /* Who wrote a family folder's records, as its member list says, and who of them is in it now. */
     function writersOf(workspaceId: string, group: GroupRotationTrust) {
-        const { groupId, reading } = areaReading(workspaceId, group);
         const chain = walkChainOf(workspaceId, group);
         return {
-            verdicts: verdicts(
-                groupId,
-                workspaceId,
-                reading,
-                group.writers,
-                personalOf(group.writers),
-            ),
+            verdicts: verdictsToSign(workspaceId, group, personalOf(group.writers)),
             active: (userId: string) =>
                 chain.roster.members.some(
                     (member) =>
@@ -2475,8 +2512,7 @@ export function createGroupSession(host: GroupHost) {
         group: GroupRotationTrust,
         trusted: Map<string, TrustedSigner>,
     ): Promise<RecordJudge> {
-        const { groupId, reading } = areaReading(workspaceId, group);
-        return judgeWith(verdicts(groupId, workspaceId, reading, group.writers, trusted));
+        return judgeWith(verdictsToSign(workspaceId, group, trusted));
     }
 
     /*
@@ -3844,6 +3880,7 @@ export function createGroupSession(host: GroupHost) {
     }
 
     async function stage(input: GroupRequests['groupStage']): Promise<GroupResults['groupStage']> {
+        const began = generation;
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
         const groupId = chain.groupId;
@@ -4176,23 +4213,22 @@ export function createGroupSession(host: GroupHost) {
             } finally {
                 root.fill(0);
             }
+            const code =
+                op.kind === 'admit'
+                    ? await joinCode(
+                          stagedChain.rosterDigest,
+                          stagedChain.groupKey,
+                          stagedChain.groupKeyVersion,
+                      )
+                    : null;
+            requireCallHolds(began, chain);
             staged.set(outboxId, { groupId, op: op.kind, chain: stagedChain, secrets });
             kept = true;
             return {
                 outboxId,
                 body,
                 stagedEnvelope,
-                joinCode:
-                    op.kind === 'admit'
-                        ? {
-                              rosterVersion: next,
-                              code: await joinCode(
-                                  stagedChain.rosterDigest,
-                                  stagedChain.groupKey,
-                                  stagedChain.groupKeyVersion,
-                              ),
-                          }
-                        : null,
+                joinCode: code && { rosterVersion: next, code },
                 needsCheck,
                 replaced: parts.replaced,
                 carries: parts.carries,
@@ -4381,6 +4417,7 @@ export function createGroupSession(host: GroupHost) {
     async function restage(
         input: GroupRequests['groupRestage'],
     ): Promise<GroupResults['groupRestage']> {
+        const began = generation;
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
         const groupId = chain.groupId;
@@ -4455,6 +4492,7 @@ export function createGroupSession(host: GroupHost) {
                     ...(body.rotation ? { rotation: swap(body.rotation) } : {}),
                 };
             }
+            requireCallHolds(began, chain);
             dropStaged(record.outboxId);
             staged.set(record.outboxId, { groupId, op: record.op, chain: stagedChain, secrets });
             kept = true;
@@ -4473,6 +4511,7 @@ export function createGroupSession(host: GroupHost) {
     async function grantsOwed(
         input: GroupRequests['groupGrants'],
     ): Promise<GroupResults['groupGrants']> {
+        const began = generation;
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
         // Folder and person ids lowercase (the core's grants_body), each owed grant once.
@@ -4508,12 +4547,14 @@ export function createGroupSession(host: GroupHost) {
                 ),
             );
         }
+        requireCallHolds(began, chain);
         return { grants };
     }
 
     async function reseal(
         input: GroupRequests['groupReseal'],
     ): Promise<GroupResults['groupReseal']> {
+        const began = generation;
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
         const seed = seeds.get(seedSlot(chain.groupId, chain.groupKeyVersion));
@@ -4526,6 +4567,7 @@ export function createGroupSession(host: GroupHost) {
                 throw new CryptoError('The group key is sealed only to members who hold it.');
             seals.push(await sealTo(chain, seed, chain.groupKeyVersion, entry!, kems));
         }
+        requireCallHolds(began, chain);
         return { seals };
     }
 
@@ -4538,6 +4580,7 @@ export function createGroupSession(host: GroupHost) {
     async function largerKey(
         input: GroupRequests['groupLargerKey'],
     ): Promise<GroupResults['groupLargerKey']> {
+        const began = generation;
         requireGuardKept(input.groupId);
         const chain = committed(input.groupId);
         const { groupId } = chain;
@@ -4594,6 +4637,8 @@ export function createGroupSession(host: GroupHost) {
             const seals: SealWire[] = [];
             for (const holder of holders)
                 seals.push(await sealTo(after, larger, after.groupKeyVersion, holder, kems));
+            // Another list or key meanwhile: nothing to replace here, the next check looks again.
+            if (!callStillHolds(began, chain)) return null;
             return { succession: wire(succession), seals };
         } finally {
             larger.fill(0);
@@ -4661,14 +4706,7 @@ export function createGroupSession(host: GroupHost) {
             for (const holder of after.roster.members)
                 if (activeWith(holder, 'members') && !left.has(holder.userId))
                     seals.push(await sealTo(after, seed, newVersion, holder, input.kems));
-            // Still the session it began in, and the list and the key it was made on.
-            if (generation !== began) throw new CryptoError(NOT_THIS_ACCOUNT);
-            const now = chains.get(groupId);
-            if (
-                now?.rosterDigest !== chain.rosterDigest ||
-                now.groupKeyVersion !== chain.groupKeyVersion
-            )
-                throw new CryptoError(NOT_FOLLOWING);
+            requireCallHolds(began, chain);
             return { takeover: wire(takeover), roster: wire(signed), seals };
         } finally {
             seed.fill(0);
@@ -4692,6 +4730,8 @@ export function createGroupSession(host: GroupHost) {
             reading,
             input.writers,
             personalOf(input.writers),
+            input.halves,
+            input.signs === true,
         );
         const nodes: GroupResults['groupVerify']['nodes'] = [];
         for (const node of input.nodes) {
@@ -4727,11 +4767,7 @@ export function createGroupSession(host: GroupHost) {
                         metadataStatements(metadataStatement, decode(node.metadataEnvelope)),
                     node.metadataSigner,
                     node.metadataSignature,
-                    () => ({
-                        record: 'metadata',
-                        statement: metadataStatement,
-                        envelope: decode(node.metadataEnvelope),
-                    }),
+                    () => recordOfRow('metadata', metadataStatement, decode(node.metadataEnvelope)),
                 );
             const versions: GroupResults['groupVerify']['nodes'][number]['versions'] = [];
             for (const version of node.versions ?? []) {
@@ -4778,12 +4814,7 @@ export function createGroupSession(host: GroupHost) {
                     version.signer,
                     version.signature,
                     // One in suite 4 says what its bytes are, and no row brings that yet: it reads `newer-app`.
-                    () => ({
-                        record: 'version',
-                        statement,
-                        envelope: decode(version.contentKeyEnvelope),
-                        bytes: 'unread',
-                    }),
+                    () => recordOfRow('version', statement, decode(version.contentKeyEnvelope)),
                 );
                 past?.key?.fill(0);
                 versions.push({ id: version.id, ...result, ...under });

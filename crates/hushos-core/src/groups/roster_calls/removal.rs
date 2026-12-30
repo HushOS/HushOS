@@ -1068,6 +1068,8 @@ impl AreaLedger {
         }
         let body = body.to_string();
         value["body"] = Value::String(body.clone());
+        #[cfg(test)]
+        self.after_signing();
         let Some((user_id, store_key)) = self.call_still_holds(&group_id, state.generation, &chain)? else {
             return Err(input(NOT_FOLLOWING));
         };

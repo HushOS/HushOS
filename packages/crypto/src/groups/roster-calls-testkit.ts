@@ -258,11 +258,17 @@ export async function session(
         /* The account key's version (a master-key rotation moves it apart from the identity's). */
         accountKeyVersion?: number;
     } = {},
-): Promise<Call> {
+) {
     const f = await family();
     const who = f.p[n - 1]!;
     const p1 = f.p[0]!;
     const ledger = createAreaLedger();
+    let meanwhile: (() => unknown) | null = null;
+    const happens = async () => {
+        const now = meanwhile;
+        meanwhile = null;
+        await now?.();
+    };
     const host = {
         unlocked: () => ({
             userId: who.userId,
@@ -275,16 +281,20 @@ export async function session(
             mlDsaSecretKey: who.signer.mlDsaSecretKey.slice(),
         }),
         // Nobody here has upgraded: the list names the open identity.
-        asListed: (_chain: AcceptedRosters, sign: (signer: ListedSigner) => unknown) =>
-            sign({ keys: who.signer, mlDsaPublicKey: decode(who.served.mlDsaPublicKey) }),
+        asListed: async (_chain: AcceptedRosters, sign: (signer: ListedSigner) => unknown) => {
+            const mlDsaPublicKey = decode(who.served.mlDsaPublicKey);
+            const signed = await sign({ keys: who.signer, mlDsaPublicKey });
+            await happens();
+            return signed;
+        },
         granteeSecrets: () => who.secrets,
         ledger,
         workspaceKey: ledger.workspaceKey,
         // A family folder's rotation (Core 5b), as session.ts gives the worker these.
         linksSeen: (_workspaceId: string, read: number) => read,
         currentKeyOf: ledger.currentKeyOf,
-        rekeyNode: (input: Omit<Parameters<typeof rekeyNode>[0], 'ownerKind' | 'signer'>) =>
-            rekeyNode({
+        rekeyNode: async (input: Omit<Parameters<typeof rekeyNode>[0], 'ownerKind' | 'signer'>) => {
+            const rekeyed = await rekeyNode({
                 ...input,
                 ownerKind: 'group',
                 signer: () => ({
@@ -296,7 +306,10 @@ export async function session(
                         mlDsaSecretKey: who.signer.mlDsaSecretKey.slice(),
                     }),
                 }),
-            }),
+            });
+            await happens();
+            return rekeyed;
+        },
         previousNodeKey(workspaceId: string, nodeId: string, epoch: number) {
             const held = ledger.prevNodeKey(workspaceId, nodeId);
             return held && held.own && held.epoch === epoch ? held.key.slice() : undefined;
@@ -308,24 +321,31 @@ export async function session(
         worker.handle({ id: ++id, operation, input } as GroupMessage) as never;
     const rosters = options.rosters ?? f.h.rosters;
     const chain = await chainOf(f.h.keys[0]!.publicKey, f.groupId, rosters, []);
-    worker.useSettings(who.userId, {
+    const settings = {
         groups: { [f.groupId]: await pinAfter([], chain, CHECKED) },
         contacts: await contacts(n, options.filed ?? null),
-    } as never);
-    const served: ServedChain = {
-        rosters: rosters.map(wire),
-        successions: [],
-        firstKeys: f.h.keys[0]!.publicKey,
-        signerKeys: await mlDsaKeys(),
     };
-    const accepted = await call('groupAccept', {
-        userId: who.userId,
-        groupId: f.groupId,
-        served,
-        record: null,
-        checkedAt: CHECKED,
-    });
-    if (accepted.status !== 'accepted') throw new Error(`not accepted: ${accepted.status}`);
+    const sync = async (
+        rosters: SignedGroupStatement[],
+        successions: SignedGroupStatement[] = [],
+    ) => {
+        worker.useSettings(who.userId, settings as never);
+        const served: ServedChain = {
+            rosters: rosters.map(wire),
+            successions: successions.map(wire),
+            firstKeys: f.h.keys[0]!.publicKey,
+            signerKeys: await mlDsaKeys(),
+        };
+        const accepted = await call('groupAccept', {
+            userId: who.userId,
+            groupId: f.groupId,
+            served,
+            record: null,
+            checkedAt: CHECKED,
+        });
+        if (accepted.status !== 'accepted') throw new Error(`not accepted: ${accepted.status}`);
+    };
+    await sync(rosters);
     const at = { rosterVersion: chain.roster.rosterVersion, rosterDigest: chain.rosterDigest };
     if (options.seed) {
         const ctx = {
@@ -378,7 +398,15 @@ export async function session(
                 selfGrant: null,
             });
         }
-    return call;
+    return Object.assign(call, {
+        /* The family as the server gives it now, committed: after a lock as after an unlock. */
+        sync,
+        forget: () => worker.forget(),
+        /* What happens in this browser once the next call sealed its first key, or re-keyed a folder. */
+        during: (now: () => unknown) => {
+            meanwhile = now;
+        },
+    });
 }
 
 /* JSON with keys sorted at every level, as serde_json writes a Value: how both twins compare. */

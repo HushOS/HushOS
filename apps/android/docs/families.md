@@ -44,7 +44,8 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 
 ## Family workspaces and what shares left
 
-- Nodes of a family workspace open only through `open_listed_node` (`Vault.open`), and are served only when the ledger opened them (`NodeCache.viaLedger`).
+- Nodes of a family workspace open only through `open_listed_node` (`Vault.open`), and are served only when the ledger opened them (`NodeCache.viaLedger`). That mark, the key and the row are one entry and change in one step.
+- A row stays until its newer copy is open and takes its place (`Vault.open`, `NodeCache.put`): the screens take a missing one for gone. A family's that doesn't open goes with its key, never what landed meanwhile (`NodeCache.drop`).
 - A share into a proven, let-go-of or still-held family workspace is refused at mount.
 - The last check before anything is kept is made under `FamilyCopies.LOCK`.
     - That covers a share's root, a row opened under other keys, and a write's answer.

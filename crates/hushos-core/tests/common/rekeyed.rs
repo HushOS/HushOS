@@ -63,15 +63,17 @@ fn group_trust_of(value: &Value) -> Option<GroupWriterTrust> {
         "outside" => return Some(GroupWriterTrust::Outside),
         "unchecked" => return Some(GroupWriterTrust::Unchecked),
         "key-conflict" => return Some(GroupWriterTrust::KeyConflict),
+        "untold" => return Some(GroupWriterTrust::Untold),
         _ => {}
     }
     let signer = signer_of(value.get("signer")?)?;
     let links_loaded = value.get("linksLoaded")?.as_bool()?;
+    let nothing_kept = value.get("nothingKept").is_some_and(|kept| kept == &Value::Bool(true));
     match trust.as_str() {
-        "former-member" => Some(GroupWriterTrust::FormerMember { signer, links_loaded }),
+        "former-member" => Some(GroupWriterTrust::FormerMember { signer, links_loaded, nothing_kept }),
         "roster" => {
             let via = nullable(value, "via", |v| v.as_str().map(str::to_string))?;
-            Some(GroupWriterTrust::Roster { signer, via, followed: None, links_loaded })
+            Some(GroupWriterTrust::Roster { signer, via, followed: None, links_loaded, nothing_kept })
         }
         _ => None,
     }
@@ -926,6 +928,32 @@ pub fn rekeyed_cases(m: &CaseMaterial) -> Rekeyed {
         reads(side("key-conflict", None), side("verified", g), t),
         k(),
     );
+    // Gone, and nothing is kept of them: no writer is accused, and whoever changed the keys keeps the mark.
+    let mut nothing_kept = roster(&m.stranger, true);
+    nothing_kept["nothingKept"] = json!(true);
+    let left_and_gone = json!({
+        "trust": "former-member", "signer": signer(&m.stranger, &[]), "linksLoaded": true, "nothingKept": true,
+    });
+    for (name, trust, writer, rekeyer) in [
+        ("an unknown key", nothing_kept, "unknown-signer", "bad-signature"),
+        ("an unknown key after leaving", left_and_gone, "unknown-signer", "bad-signature"),
+        ("a pin the list disagrees with", json!({ "trust": "untold" }), "unknown-signer", "key-conflict"),
+    ] {
+        family(
+            &format!("family writer gone, {name}"),
+            &metadata,
+            with("origin", trust.clone()),
+            reads(side(writer, None), side("verified", g), t),
+            k(),
+        );
+        family(
+            &format!("family rekeyer gone, {name}"),
+            &metadata,
+            with("rekeyer", trust),
+            reads(side("verified", g), side(rekeyer, None), t),
+            k(),
+        );
+    }
     family(
         "family no node key",
         &metadata,

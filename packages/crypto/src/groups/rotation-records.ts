@@ -20,6 +20,7 @@ import {
 } from '../drive/drive';
 import { readName } from '../drive/kept';
 import type { ListSigner } from '../drive/history';
+import { recordOfRow } from '../drive/signed-records';
 import { openPastKey } from '../drive/past-versions';
 import type { PastRepair } from '../drive/replaced-history';
 import { rekeyRing, type Ring, type ServedHistory } from '../drive/ring';
@@ -471,6 +472,7 @@ export async function legacyRecord(
                 record === 'metadata'
                     ? metadataStatements(statement as MetadataStatement, envelope)
                     : versionStatements(statement as VersionStatement, envelope),
+            signed: () => recordOfRow(record, statement, envelope),
             signer: input.signer,
             signature: input.signature,
         })) ?? 'resealed';
@@ -637,6 +639,7 @@ export async function rekeyRecord(
     // Judged on the writer's record, the origin, never on what a previous re-keyer signed.
     const legacy = await input.judge({
         statements: statementsOver(origin.envelope),
+        signed: () => recordOfRow(record, statement, origin.envelope),
         signer: origin.signerId,
         signature: encode(origin.signature),
     });

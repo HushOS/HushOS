@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const setting = vi.hoisted(() => {
@@ -27,6 +27,7 @@ import {
 } from '../test/helpers';
 import {
     ago,
+    billingHears,
     currentOf,
     earlierOf,
     familyPays,
@@ -42,12 +43,14 @@ import { clearEarlierVersions, removeEmptied } from './clear-versions';
 import { db } from './client';
 import * as drive from './drive';
 import { drivePlans, setVersionTime, type VersionTime } from './earlier-versions';
+import { tellOfEndedPlans } from './version-notices';
 import {
     driveObjectDeletions,
     driveOriginDrops,
     driveReplacedParts,
     driveReportItems,
     driveReports,
+    driveRounds,
     driveUploads,
     driveVersionSettings,
     fileVersions,
@@ -87,7 +90,10 @@ afterAll(async () => {
     await closeDatabase();
 });
 
+/* Billing's delivery and the worker's two jobs: whoever is owed an email gets it (version-notices.test.ts), then what may go does. */
 const clear = async () => {
+    await billingHears();
+    await tellOfEndedPlans({ send: async () => {} });
     const { purged, failed } = await clearEarlierVersions(60_000);
     expect(failed).toBe(0);
     return purged;
@@ -436,8 +442,9 @@ describe('a family', () => {
             await starts('2025-07-15');
             await ends('2025-07-15');
             expect(await counts('2025-07-25')).toEqual([1, 1]);
-            expect(await counts('2025-08-13')).toEqual([1, 1]);
-            expect(await counts('2025-08-16')).toEqual([0, 0]);
+            // Its email went out then, late.
+            expect(await counts('2025-08-23')).toEqual([1, 1]);
+            expect(await counts('2025-08-25')).toEqual([0, 0]);
         });
     });
 
@@ -511,9 +518,6 @@ describe('a family', () => {
         await replacedAt([at('2025-02-20')]);
         await clear();
         await setTestMember({ groupId: family.groupId, userId: owner.userId, state: 'left' });
-        await db.execute(
-            sql`update group_memberships set left_at = now() where left_at is not null`,
-        );
         await setClock(at('2025-07-14'));
         await clear();
         expect((await left()).size).toBe(1);
@@ -799,6 +803,35 @@ test('what turned 30 days old may take all of a run’s time: the monthly ones s
     });
     expect(await run).toEqual({ purged: 2, failed: 0 });
     expect((await versionRow(monthly!)).status).toBe('purged');
+});
+
+test('the monthly ones of the drive after the one a run stopped at go first, and then the others', async () => {
+    const { workspaceId } = await theirs(1);
+    const { workspaceId: another } = await theirs(1);
+    const [low, high] = [workspaceId, another].sort() as [string, string];
+    // Both have one that is past any time.
+    await db
+        .update(fileVersions)
+        .set({ retained: true, monthKept: true, supersededAt: at('2010-01-01') })
+        .where(isNotNull(fileVersions.supersededAt));
+    await db.insert(driveRounds).values({ name: 'monthly versions', after: low });
+    const purgedIn = async (id: string) =>
+        (
+            await db
+                .select({ id: fileVersions.id })
+                .from(fileVersions)
+                .where(and(eq(fileVersions.workspaceId, id), eq(fileVersions.status, 'purged')))
+        ).length;
+    let run: ReturnType<typeof clearEarlierVersions> | undefined;
+    await db.transaction(async (tx) => {
+        // The first of them all is held up, and would hold up everybody after it.
+        await drive.lockWorkspace(tx, low);
+        run = clearEarlierVersions(60_000);
+        await expect.poll(() => purgedIn(high), { timeout: 5_000 }).toBe(1);
+        expect(await purgedIn(low)).toBe(0);
+    });
+    expect(await run).toEqual({ purged: 2, failed: 0 });
+    expect(await purgedIn(low)).toBe(1);
 });
 
 describe('a reported file', () => {

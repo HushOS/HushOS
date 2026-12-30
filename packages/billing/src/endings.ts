@@ -1401,7 +1401,8 @@ async function revokeHeldLapsed(
         }
         // An unpaid or incomplete plan with an order of its current period paid (and not
         // refunded whole): Polar took the payment but hasn't said so yet. Never revoked as if
-        // nothing were paid. Assumes a failed renewal starts a new period at Polar (unverified).
+        // nothing were paid. Assumes a failed renewal starts a new period at Polar
+        // (its Failed payments page says so; not seen in the sandbox).
         const periodStart = Date.parse(now.current_period_start) - PERIOD_SLACK_MS;
         if (
             now.status !== 'paused' &&
@@ -1659,8 +1660,8 @@ async function grantKeptRewards(userId: string) {
         const page = await polar().orders.list({ subscription_id: subscriptionId, limit: 100 });
         for (const row of kept.filter((candidate) => candidate.subscriptionId === subscriptionId)) {
             const order = page.items.find((candidate) => candidate.id === row.orderId);
-            if (order && family) await grantFamilyOrderRewards(family.groupId, order);
-            else if (order) await grantOrderRewards(userId, order);
+            if (order && family) await grantFamilyOrderRewards(family.groupId, order, row.paidAt);
+            else if (order) await grantOrderRewards(userId, order, row.paidAt);
             // Granted, or an order Polar no longer lists (nothing to grant on): done.
             await billingRepository.settleKeptPayment(row.orderId);
         }
@@ -1713,14 +1714,18 @@ export class LapsedRevokeError extends Error {
  * redelivery of one noted and never worked (the first try failed midway) is queued
  * again. An order already paid when HushOS revoked the plan (a late delivery of a period
  * its owner used) is left alone. Returns whether the job owns the order, so the delivery
- * gives no commission or referral reward of its own.
+ * gives no commission or referral reward of its own. `paidAt`: when Polar says it was paid,
+ * kept for the commission it may earn after all.
  */
-export async function notePaidAfterRevoke(order: {
-    id?: string;
-    subscription_id?: string | null;
-    currency?: string;
-    created_at?: string;
-}) {
+export async function notePaidAfterRevoke(
+    order: {
+        id?: string;
+        subscription_id?: string | null;
+        currency?: string;
+        created_at?: string;
+    },
+    paidAt: Date | null = null,
+) {
     if (!billingEnabled() || !order.id || !order.subscription_id) return false;
     const ending = await billingRepository.getPlanEnding(order.subscription_id);
     if (!ending || !isLapsedEnding(ending)) return false;
@@ -1752,6 +1757,7 @@ export async function notePaidAfterRevoke(order: {
             subscriptionId: ending.subscriptionId,
             refundKey: refundKey(ending, order.id),
             currency: order.currency ?? 'usd',
+            orderPaidAt: paidAt,
         },
         { unwanted: ending.paidAfter !== null && !Number.isNaN(made) },
     );

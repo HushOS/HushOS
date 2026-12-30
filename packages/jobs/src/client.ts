@@ -20,6 +20,8 @@ export const queues = {
     driveReplicate: 'drive.replicate',
     driveReplicateLarge: 'drive.replicate-large',
     drivePurge: 'drive.purge',
+    driveMakeRoom: 'drive.make-room',
+    driveVersionNotices: 'drive.version-notices',
     driveAuditUsage: 'drive.audit-usage',
     driveAuditObjects: 'drive.audit-objects',
     driveAuditReplica: 'drive.audit-replica',
@@ -32,6 +34,7 @@ export const queues = {
     reportsRequests: 'reports.requests',
     groupsPurgeDissolved: 'groups.purge-dissolved',
     groupsDissolveNotices: 'groups.dissolve-notices',
+    groupsTakeoverNotices: 'groups.takeover-notices',
     releaseIndexNow: 'release.indexnow',
 } as const;
 
@@ -56,6 +59,8 @@ export type JobPayloads = {
     [queues.driveReplicate]: Record<string, never>;
     [queues.driveReplicateLarge]: Record<string, never>;
     [queues.drivePurge]: Record<string, never>;
+    [queues.driveMakeRoom]: Record<string, never>;
+    [queues.driveVersionNotices]: Record<string, never>;
     [queues.driveAuditUsage]: Record<string, never>;
     [queues.driveAuditObjects]: Record<string, never>;
     [queues.driveAuditReplica]: Record<string, never>;
@@ -68,6 +73,7 @@ export type JobPayloads = {
     [queues.reportsRequests]: Record<string, never>;
     [queues.groupsPurgeDissolved]: { batchSize?: number };
     [queues.groupsDissolveNotices]: Record<string, never>;
+    [queues.groupsTakeoverNotices]: Record<string, never>;
     // The release's commit (HUSHOS_RELEASE_SHA), 40 hex characters.
     [queues.releaseIndexNow]: { release: string };
 };
@@ -202,6 +208,15 @@ export async function ensureQueues(boss: PgBoss) {
         expireInSeconds: 5 * 60,
         retentionSeconds: 7 * 24 * 60 * 60,
     });
+    // What a family's stand-in taking over owes (jobs/takeover-notices.ts): the same way.
+    await boss.createQueue(queues.groupsTakeoverNotices, {
+        policy: 'singleton',
+        retryLimit: 3,
+        retryDelay: 30,
+        retryBackoff: true,
+        expireInSeconds: 5 * 60,
+        retentionSeconds: 7 * 24 * 60 * 60,
+    });
     /*
      * A dissolved family's plan set to end at its period's end (docs/groups-design.md 3.3),
      * sent with the group id as `singletonKey`: one queued and one active per family. Each
@@ -224,6 +239,8 @@ export async function ensureQueues(boss: PgBoss) {
         queues.driveExpireUploads,
         queues.driveDeleteObjects,
         queues.drivePurge,
+        queues.driveMakeRoom,
+        queues.driveVersionNotices,
         queues.driveAuditUsage,
         queues.driveAuditObjects,
         queues.driveAuditReplica,

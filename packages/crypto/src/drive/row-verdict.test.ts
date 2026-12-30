@@ -1,11 +1,12 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import sodium from 'libsodium-wrappers';
 import { beforeAll, describe, expect, test } from 'vitest';
+import { encode } from '../primitives/keys';
 import { mlDsa87Keypair } from '../primitives/pq-v3';
 import { signBatch, type BatchProof, type Writer } from '../primitives/signature-batch';
 import { signStatement } from '../primitives/signatures';
 import { packRecordSignature } from './record-signature';
-import { versionTwoIntegrity } from './row-verdict';
+import { edHalf, proofsIn, versionTwoIntegrity, type ServedHalves } from './row-verdict';
 import {
     recordStatement,
     type RecordForm,
@@ -114,6 +115,64 @@ describe('a row signed in version 2', () => {
             await versionTwoIntegrity({ ...one, signature: other.signature, proof: null }, known),
         ).toBe('bad-signature');
         expect(await versionTwoIntegrity({ ...one, signed: name() }, known)).toBe('bad-signature');
+    });
+
+    test('is good by the halves as they are served, whatever else of them can’t be read', async () => {
+        // Two records of one batch, and one in a batch of its own.
+        const [first, second] = [name(), name()];
+        const messages = await Promise.all(
+            [first, second].map((one) =>
+                recordStatement(one, { form: 'written', writer: account(3) }),
+            ),
+        );
+        const batch = await signBatch(messages, account(3), present!.ml.secretKey);
+        const alone = await row(name());
+        const pair = await Promise.all([first, second].map((one) => row(one)));
+        const rows = [...pair, alone];
+        const idOf = ({ signature }: { signature: Uint8Array }) =>
+            createHash('sha256').update(edHalf(signature)).digest('base64url');
+        const place = (at: { index: number; path: Uint8Array }) => ({
+            index: at.index,
+            path: at.path.length ? encode(at.path) : '',
+        });
+        const halves: ServedHalves = {
+            batches: [
+                { count: 2, signature: encode(batch.signature) },
+                { count: 1, signature: encode(alone.proof!.signature) },
+            ],
+            records: [
+                { id: idOf(pair[0]!), batch: 0, ...place(batch.places[0]!) },
+                { id: idOf(pair[1]!), batch: 0, ...place(batch.places[1]!) },
+                { id: idOf(alone), batch: 1, ...place(alone.proof!) },
+            ],
+        };
+        const read = async (served: ServedHalves | null) => {
+            const proofOf = proofsIn(served);
+            const verdicts = [];
+            for (const one of rows)
+                verdicts.push(
+                    await versionTwoIntegrity(
+                        { ...one, proof: proofOf(edHalf(one.signature)) },
+                        known,
+                    ),
+                );
+            return verdicts;
+        };
+        expect(await read(halves)).toEqual(['verified', 'verified', 'verified']);
+        expect(await read(null)).toEqual(['unchecked', 'unchecked', 'unchecked']);
+        const [one, two, three] = halves.records;
+        // What the server garbled or left out is nobody's fault, and takes nothing from the rest.
+        const broken = { ...one!, path: '%' };
+        expect(await read({ ...halves, records: [broken, { ...two!, batch: 7 }, three!] })).toEqual(
+            ['unchecked', 'unchecked', 'verified'],
+        );
+        // Another record's place under the same signature is no place of this one.
+        const swapped = { ...one!, index: two!.index, path: two!.path };
+        expect(await read({ ...halves, records: [swapped, two!, three!] })).toEqual([
+            'bad-signature',
+            'verified',
+            'verified',
+        ]);
     });
 
     test('is checked with the pair it names alone', async () => {

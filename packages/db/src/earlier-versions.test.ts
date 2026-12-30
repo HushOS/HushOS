@@ -5,9 +5,12 @@ import {
     pastCount,
     pastSize,
     settingNow,
+    spaceKept,
     timeOf,
     type DrivePlan,
     type EarlierVersion,
+    letGoAt,
+    owesNotice,
 } from './earlier-versions';
 
 /* The rule where it needs no database: whose a version is, which go first at a limit, and how long a drive keeps them. */
@@ -196,8 +199,11 @@ describe('how long a drive keeps the monthly ones', () => {
         known: true,
         live: false,
         endedAt: null,
+        open: false,
         space: null,
+        ended: [],
         goneAt: null,
+        toldAt: null,
         monthly: false,
         keep: '10 years',
         before: null,
@@ -210,15 +216,75 @@ describe('how long a drive keeps the monthly ones', () => {
         expect(time({})).toEqual({ keep: '30 days', goneAt: null });
         expect(time({ known: false, monthly: true })).toEqual({ keep: null, goneAt: null });
     });
-    test('a plan that ended leaves them 30 days, from its end or from when that was first seen', () => {
-        const gone = (goneAt: number | null, ended: number | null) =>
-            time({ goneAt, endedAt: ended, monthly: true });
+    test('a plan that ended goes on counting until 30 days after everybody was told, or after its end', () => {
+        const gone = (goneAt: number | null, ended: number | null, toldAt: number | null = null) =>
+            time({ goneAt, endedAt: ended, toldAt, monthly: true });
         expect(gone(null, NOW - 5 * DAY)).toEqual({ keep: '10 years', goneAt: NOW });
         // Nothing says when it ended, but it kept monthly ones.
         expect(gone(null, null)).toEqual({ keep: '10 years', goneAt: NOW });
-        expect(gone(NOW - 30 * DAY + 1, NOW - 300 * DAY).keep).toBe('10 years');
-        expect(gone(NOW - 30 * DAY, NOW - 300 * DAY).keep).toBe('30 days');
-        // Seen gone long ago, a plan again since, and that one ended too.
-        expect(gone(NOW - 300 * DAY, NOW - 30 * DAY + 1).keep).toBe('10 years');
+        // However long ago.
+        expect(gone(NOW - 300 * DAY, NOW - 300 * DAY).keep).toBe('10 years');
+        const told = (days: number) => NOW - days * DAY;
+        expect(gone(told(300), told(300), told(30) + 1).keep).toBe('10 years');
+        expect(gone(told(300), told(300), told(30)).keep).toBe('30 days');
+        expect(gone(told(300), null, told(30)).keep).toBe('30 days');
+        // Told of an end before this one.
+        expect(gone(told(100), told(300), told(101)).keep).toBe('10 years');
+    });
+    test('a plan again since, and that one ended too: nobody was told of that', () => {
+        const again = { goneAt: NOW - 300 * DAY, toldAt: NOW - 300 * DAY, monthly: true };
+        expect(time({ ...again, endedAt: NOW - 40 * DAY })).toEqual({
+            keep: '10 years',
+            goneAt: NOW,
+        });
+        // Told, and somebody pays late for the one that ended: nothing goes until it is known what comes of it.
+        const told = { ...drive, ...again, endedAt: NOW - 300 * DAY };
+        expect(timeOf(told).keep).toBe('30 days');
+        expect(letGoAt({ ...told, open: true })).toBeNull();
+        // One that billing says runs a while yet, though it gives nothing: 30 days from there.
+        expect(letGoAt({ ...drive, ...again, endedAt: NOW + DAY })).toBe(NOW + 31 * DAY);
+    });
+    test('somebody is owed an email from when a plan ended until everybody was told', () => {
+        const owes = (over: Partial<DrivePlan>) => owesNotice({ ...drive, ...over });
+        const ended = { endedAt: NOW - 5 * DAY };
+        expect(owes({})).toBe(false);
+        expect(owes(ended)).toBe(true);
+        expect(owes({ ...ended, goneAt: NOW - 4 * DAY })).toBe(true);
+        expect(owes({ ...ended, goneAt: NOW - 4 * DAY, toldAt: NOW - 3 * DAY })).toBe(false);
+        expect(owes({ ...ended, live: true })).toBe(false);
+        // It ran out, and its subscription isn't over.
+        expect(owes({ ...ended, open: true })).toBe(false);
+        expect(owes({ ...ended, goneAt: NOW - 4 * DAY, known: false })).toBe(false);
+    });
+
+    const kept = (over: Partial<DrivePlan>) => spaceKept({ ...drive, ...over }, 10n);
+    test('the most space an ended plan gave, beside a new one for 30 days or until that gives any', () => {
+        const ended = [
+            { at: NOW - 30 * DAY - 1, space: 50n },
+            { at: NOW - 30 * DAY, space: 20n },
+        ];
+        expect(kept({ ended })).toBe(50n);
+        expect(kept({ ended, live: true, space: 10n })).toBe(20n);
+        // A family's, without its first payment.
+        expect(kept({ ended, live: true, space: null })).toBe(50n);
+    });
+    test('once it has let go what it gave is no matter, known or not, and only what there is now is', () => {
+        const over = { goneAt: NOW - 90 * DAY, toldAt: NOW - 30 * DAY };
+        const ended = [{ at: NOW - 90 * DAY, space: 50n }];
+        expect(kept({ ...over, ended })).toBe(10n);
+        expect(kept({ ...over, ended, toldAt: NOW - 30 * DAY + 1 })).toBe(50n);
+        expect(kept({ ...over, ended: [{ at: NOW - 90 * DAY, space: null }] })).toBe(10n);
+        expect(kept({ ...over, monthly: true })).toBe(10n);
+        expect(spaceKept({ ...drive, ...over, ended }, 0n)).toBeNull();
+        expect(kept({ ...over, ended, known: false })).toBeNull();
+    });
+    test('and nothing to go by where that isn’t known, or there is none', () => {
+        expect(kept({ known: false })).toBeNull();
+        expect(kept({ ended: [{ at: NOW - DAY, space: null }] })).toBeNull();
+        // It had a plan of which nothing is left to read.
+        expect(kept({ monthly: true })).toBeNull();
+        expect(kept({ goneAt: NOW - 400 * DAY })).toBeNull();
+        expect(spaceKept(drive, 0n)).toBeNull();
+        expect(kept({})).toBe(10n);
     });
 });

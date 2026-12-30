@@ -15,10 +15,13 @@ import {
     type AnyIdentityEnvelope,
     type IdentityEnvelopeV3,
 } from './account/identity-v3';
+import { CONTENT_SUITE } from './drive/drive';
 import { packRecordSignature } from './drive/record-signature';
-import { recordStatement } from './drive/signed-records';
+import type { ServedHalves } from './drive/row-verdict';
+import { recordStatement, type RecordForm, type SignedRecord } from './drive/signed-records';
 import { createWorkspaceGrant } from './drive/workspace';
 import { decode, encode } from './primitives/keys';
+import { signBatch } from './primitives/signature-batch';
 import { metadataStatement, signStatement } from './primitives/signatures';
 import { createCryptoSession, type CryptoRequests, type CryptoResults } from './session';
 import { pinKeysOfServed } from './trust/pins';
@@ -431,5 +434,267 @@ describe('names signed in either version', () => {
         const later = { ...one, metadataSignature: encode(signature) };
         expect(await read(call, later, { [OWNER]: await pinned(owner.now) })).toBe('newer-app');
         expect(await read(call, later)).toBe('newer-app');
+    });
+});
+
+/* A file whose name and version its owner signed in version 2, written again by their device. */
+describe('a file signed in version 2, copied or given new keys', () => {
+    const [FILE, VERSION, OBJECT] = [
+        'e5e5e5e5-0000-4000-8000-000000000005',
+        'f6f6f6f6-0000-4000-8000-000000000006',
+        'a7a7a7a7-0000-4000-8000-000000000007',
+    ];
+    const [COPY, COPY_VERSION] = [
+        'b8b8b8b8-0000-4000-8000-000000000008',
+        'c9c9c9c9-0000-4000-8000-000000000009',
+    ];
+    const metadata = { name: 'notes.txt', mime: null, size: 100, modified: null };
+
+    async function signedFile() {
+        const owner = await account(OWNER);
+        const call = await owner.open(owner.now, [owner.old]);
+        await withFolder(owner, call);
+        const { nodes } = await call('driveCreateNodes', {
+            workspaceId: WS,
+            nodes: [
+                {
+                    id: FILE,
+                    kind: 'file',
+                    parentId: FOLDER,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 2,
+                    metadata,
+                },
+            ],
+        });
+        const { contentKeyEnvelope } = await call('driveUploadPrepare', {
+            workspaceId: WS,
+            nodeId: FILE,
+            keyEpoch: 2,
+            versionId: VERSION,
+            objectId: OBJECT,
+            plaintextSize: 100,
+        });
+        const { keyEnvelope, metadataEnvelope } = nodes[0]!;
+        const records: SignedRecord[] = [
+            {
+                record: 'metadata',
+                statement: { workspaceId: WS, nodeId: FILE, kind: 'file', metadataVersion: 1 },
+                envelope: decode(metadataEnvelope),
+            },
+            {
+                record: 'version',
+                statement: {
+                    workspaceId: WS,
+                    nodeId: FILE,
+                    versionId: VERSION,
+                    objectId: OBJECT,
+                    contentSuite: CONTENT_SUITE,
+                },
+                envelope: decode(contentKeyEnvelope),
+                bytes: 'unread',
+            },
+        ];
+        const keys = await openIdentityV3(owner.root, OWNER, owner.now);
+        /* Both records signed in one batch, as rows have them, and the halves as the server hands them out. */
+        const sign = async (form: Exclude<RecordForm, 'rekeyed'>) => {
+            const { keyVersion } = owner.now;
+            const writer = { kind: 'account' as const, userId: OWNER, keyVersion };
+            const messages = await Promise.all(
+                records.map((record) => recordStatement(record, { form, writer })),
+            );
+            const batch = await signBatch(messages, writer, keys.mlDsaSecretKey);
+            const eds = await Promise.all(
+                messages.map((message) => signStatement(message, keys.signingKey)),
+            );
+            const [name, version] = eds.map((signature) =>
+                encode(
+                    packRecordSignature({
+                        form,
+                        writer: 'account',
+                        version: keyVersion,
+                        linkId: null,
+                        originVersion: null,
+                        held: false,
+                        signature,
+                    }),
+                ),
+            );
+            const halves: ServedHalves = {
+                batches: [{ count: 2, signature: encode(batch.signature) }],
+                records: await Promise.all(
+                    eds.map(async (signature, index) => ({
+                        id: encode(
+                            new Uint8Array(
+                                await crypto.subtle.digest('SHA-256', signature.slice()),
+                            ),
+                        ),
+                        batch: 0,
+                        index,
+                        path: encode(batch.places[index]!.path),
+                    })),
+                ),
+            };
+            return { name: name!, version: version!, halves };
+        };
+        type Signed = Awaited<ReturnType<typeof sign>>;
+        const read = async (
+            id: string,
+            versionId: string,
+            row: {
+                metadataEnvelope: string;
+                contentKeyEnvelope: string;
+                name: string;
+                version: string;
+            },
+            halves?: ServedHalves,
+        ) => {
+            const { nodes: checked } = await call('driveVerify', {
+                workspaceId: WS,
+                signers: {},
+                halves,
+                nodes: [
+                    {
+                        id,
+                        kind: 'file',
+                        metadataVersion: 1,
+                        metadataEnvelope: row.metadataEnvelope,
+                        metadataSigner: OWNER,
+                        metadataSignature: row.name,
+                        versions: [
+                            {
+                                id: versionId,
+                                objectId: OBJECT,
+                                contentSuite: CONTENT_SUITE,
+                                contentKeyEnvelope: row.contentKeyEnvelope,
+                                signer: OWNER,
+                                signature: row.version,
+                            },
+                        ],
+                    },
+                ],
+            });
+            return [checked[0]!.metadata, checked[0]!.versions[0]!.integrity];
+        };
+        const listed = ({ name, version }: Signed, halves?: ServedHalves) =>
+            read(FILE, VERSION, { metadataEnvelope, contentKeyEnvelope, name, version }, halves);
+        /* What the copy's own two records read as. */
+        const copied = async ({ name, version }: Signed, halves?: ServedHalves) => {
+            const made = await call('driveCopyFile', {
+                workspaceId: WS,
+                signers: {},
+                halves,
+                source: {
+                    nodeId: FILE,
+                    id: VERSION,
+                    objectId: OBJECT,
+                    contentKeyEnvelope,
+                    contentSuite: CONTENT_SUITE,
+                    plaintextSize: null,
+                    metadataVersion: 1,
+                    metadataEnvelope,
+                    metadataSigner: OWNER,
+                    metadataSignature: name,
+                    signer: OWNER,
+                    signature: version,
+                },
+                node: { id: COPY, parentId: FOLDER, parentKeyEpoch: 1, keyEpoch: 3, metadata },
+                versionId: COPY_VERSION,
+            });
+            return read(COPY, COPY_VERSION, {
+                ...made,
+                name: made.metadataSignature,
+                version: made.versionSignature,
+            });
+        };
+        /* And the file's own, after a key change of it. */
+        const rekeyed = async ({ name, version }: Signed, halves?: ServedHalves) => {
+            const { nodes: walked } = await call('driveRotateNodes', {
+                workspaceId: WS,
+                targetEpoch: 9,
+                granterUserId: OWNER,
+                signers: {},
+                halves,
+                nodes: [
+                    {
+                        id: FILE,
+                        kind: 'file',
+                        parentId: FOLDER,
+                        parentKeyEpoch: 1,
+                        wrappedParentKeyEpoch: 1,
+                        keyEpoch: 2,
+                        keyEnvelope,
+                        metadataVersion: 1,
+                        metadataEnvelope,
+                        metadataSigner: OWNER,
+                        metadataSignature: name,
+                        versions: [
+                            {
+                                id: VERSION,
+                                objectId: OBJECT,
+                                contentKeyEnvelope,
+                                contentSuite: CONTENT_SUITE,
+                                plaintextSize: null,
+                                signer: OWNER,
+                                signature: version,
+                            },
+                        ],
+                        shares: [],
+                        links: [],
+                    },
+                ],
+            });
+            await call('driveRotateDrop', { workspaceId: WS, nodeIds: [FILE] });
+            const [node] = walked;
+            if (!node || node.error !== undefined) return node?.error;
+            return read(FILE, VERSION, {
+                metadataEnvelope: node.metadataEnvelope,
+                contentKeyEnvelope: node.versions[0]!.contentKeyEnvelope,
+                name: node.metadataSignature!,
+                version: node.versions[0]!.signature!,
+            });
+        };
+        return { sign, listed, copied, rekeyed };
+    }
+
+    test('is what its listing says it is, by the same halves', async () => {
+        const { sign, listed, copied, rekeyed } = await signedFile();
+        for (const [form, says] of [
+            ['written', 'verified'],
+            ['saved', 'saved-from-link'],
+            ['resealed', 'resealed'],
+        ] as const) {
+            const signed = await sign(form);
+            const both = [says, says];
+            expect(await listed(signed, signed.halves)).toEqual(both);
+            expect(await copied(signed, signed.halves)).toEqual(both);
+            expect(await rekeyed(signed, signed.halves)).toEqual(both);
+        }
+    });
+
+    test('without a half there is no copy, and a key change goes through without vouching for it', async () => {
+        const { sign, listed, copied, rekeyed } = await signedFile();
+        const signed = await sign('written');
+        const { batches, records } = signed.halves;
+        const part = { batches, records: [records[0]!] };
+        expect(await listed(signed, part)).toEqual(['verified', 'unchecked']);
+        for (const halves of [undefined, part])
+            await expect(copied(signed, halves)).rejects.toThrow('couldn’t check who wrote this');
+        expect(await rekeyed(signed, part)).toEqual(['verified', 'resealed']);
+        expect(await rekeyed(signed)).toEqual(['resealed', 'resealed']);
+        // In a form of a later app the same.
+        const later = decode(signed.name);
+        later[0] = 3;
+        const newer = { ...signed, name: encode(later) };
+        await expect(copied(newer, signed.halves)).rejects.toThrow('couldn’t check who wrote this');
+        expect(await rekeyed(newer, signed.halves)).toEqual(['resealed', 'verified']);
+        // One that is wrong can be told, and is nobody's to vouch for.
+        const other = await sign('saved');
+        const crossed = { ...signed, name: other.version };
+        const halves = {
+            batches: [...batches, ...other.halves.batches],
+            records: [...records, { ...other.halves.records[1]!, batch: 1 }],
+        };
+        expect(await copied(crossed, halves)).toEqual(['resealed', 'verified']);
     });
 });

@@ -1,9 +1,11 @@
 import {
     and,
+    asc,
     count,
     countDistinct,
     desc,
     eq,
+    gt,
     inArray,
     isNull,
     ne,
@@ -17,7 +19,11 @@ import { unionAll } from 'drizzle-orm/pg-core';
 import { db } from './client';
 import {
     accountIntents,
+    type AffiliateChangeKind,
+    type AffiliateChangeValue,
+    affiliateChanges,
     affiliateEarnings,
+    affiliatePastDiscounts,
     affiliateWithdrawnOrders,
     affiliates,
     personalWorkspaces,
@@ -32,8 +38,9 @@ import {
  * Referrals and affiliates. Attribution is written once per account, at
  * sign-up, from the code the person arrived with. Storage rewards become
  * ordinary entitlements, so the allowance needs nothing new to count them;
- * affiliate earnings are one row per paid order, keyed by the order, so a
- * replayed webhook cannot pay a commission twice.
+ * affiliate earnings are written once per paid order, a row for the seller and
+ * one for each affiliate above them, so a replayed webhook cannot pay a
+ * commission twice.
  */
 
 // No 0/o, 1/l/i: a code is read aloud and typed on phones.
@@ -79,6 +86,19 @@ export async function ensureReferralCode(userId: string) {
     throw new Error('Could not mint a referral code.');
 }
 
+/*
+ * An affiliate whose page and code work: neither paused nor gone, and nobody above them paused.
+ * An operator's pause stops the whole branch below at once, and resuming brings it back.
+ */
+const live = and(
+    eq(affiliates.active, true),
+    isNull(affiliates.endedAt),
+    sql`not exists (
+        select 1 from ${affiliates} up left join ${affiliates} top on top.id = up.parent_id
+        where up.id = ${affiliates.parentId} and not (up.active and coalesce(top.active, true))
+    )`,
+);
+
 export type ResolvedCode =
     | { kind: 'user'; userId: string; name: string; code: string }
     | { kind: 'affiliate'; affiliate: typeof affiliates.$inferSelect };
@@ -98,9 +118,7 @@ export async function resolveCode(raw: string): Promise<ResolvedCode | null> {
     const [affiliate] = await db
         .select()
         .from(affiliates)
-        .where(
-            and(eq(affiliates.code, normalizeAffiliateCode(trimmed)), eq(affiliates.active, true)),
-        );
+        .where(and(eq(affiliates.code, normalizeAffiliateCode(trimmed)), live));
     return affiliate ? { kind: 'affiliate', affiliate } : null;
 }
 
@@ -390,10 +408,14 @@ export type Executor = typeof db | Tx;
  */
 export const AFFILIATE_LOCK_SPACE = 0x61666c74;
 
-/* Another change of this affiliate holds the lock. */
+/* Another change of this affiliate holds the lock; of `handles`, another save of a slug or code. */
 export class AffiliateBusyError extends Error {
-    constructor() {
-        super('This affiliate is being changed.');
+    constructor(readonly handles = false) {
+        super(
+            handles
+                ? 'The slug or code of an affiliate is being saved.'
+                : 'This affiliate is being changed.',
+        );
         this.name = 'AffiliateBusyError';
     }
 }
@@ -413,54 +435,502 @@ export async function withAffiliateLock<T>(id: string, run: (tx: Tx) => Promise<
     });
 }
 
-export async function createAffiliate(
-    input: AffiliateInput & { providerDiscountId: string | null },
-) {
-    const [row] = await db
-        .insert(affiliates)
-        .values({
-            ...input,
-            slug: normalizeSlug(input.slug),
-            code: normalizeAffiliateCode(input.code),
-        })
-        .returning();
-    return row!;
+/* One for every slug and code there is. */
+export const HANDLES_LOCK_SPACE = 0x68616e64;
+const HANDLES_WAIT = '5s';
+
+/*
+ * Holds every affiliate's slug and code still to the end of `tx`. Whoever writes one takes this
+ * before asking whether it is free, so the answer holds until it is written, and nothing is refused
+ * here that Polar has taken already. Taken after withAffiliateLock's and before any row of a tree;
+ * no order takes it.
+ */
+export async function holdHandles(tx: Tx) {
+    const { rows } = await tx.execute<{ was: string }>(
+        sql`select current_setting('lock_timeout') as was, set_config('lock_timeout', ${HANDLES_WAIT}, true)`,
+    );
+    await tx
+        .execute(sql`select pg_advisory_xact_lock(${HANDLES_LOCK_SPACE}::int, 0)`)
+        .catch((error: unknown) => {
+            throw driverError(error, '55P03') ? new AffiliateBusyError(true) : error;
+        });
+    await tx.execute(sql`select set_config('lock_timeout', ${rows[0]!.was}, true)`);
 }
 
+/* `run` with every slug and code held (holdHandles), all of it through `tx`. */
+export async function withHandlesHeld<T>(run: (tx: Tx) => Promise<T>) {
+    return db.transaction(async (tx) => {
+        await holdHandles(tx);
+        return run(tx);
+    });
+}
+
+/* Who made a change, for the record of them. */
+export type ChangedBy = { role: 'operator' | 'above' | 'self' | 'system'; userId: string | null };
+const SYSTEM: ChangedBy = { role: 'system', userId: null };
+/* One change to a tree: who, and the one moment everything it does is of. */
+type Change = { by: ChangedBy; at: SQL };
+type Affiliate = typeof affiliates.$inferSelect;
+
+/* A change to the tree that can't be: what is in its way, and whose. */
+export class AffiliateRuleError extends Error {
+    constructor(
+        readonly rule:
+            | 'above-rate'
+            | 'too-deep'
+            | 'own-branch'
+            | 'already-in-tree'
+            | 'gone'
+            | 'last-level',
+        /* Of `above-rate`: whose rate is the limit. */
+        readonly above?: { name: string; commissionBps: number },
+        options?: { cause?: unknown },
+    ) {
+        super(`An affiliate can't be placed or paid so: ${rule}.`, options);
+        this.name = 'AffiliateRuleError';
+    }
+}
+
+/* This moment by the database's clock. As text, since a Date would lose the microseconds. */
+async function clockNow(executor: Executor) {
+    const { rows } = await executor.execute<{ at: string }>(
+        sql`select clock_timestamp()::text as at`,
+    );
+    return sql`${rows[0]!.at}::timestamptz`;
+}
+
+/*
+ * The moment of a change, taken once its tree is held: later than every change to it before, and
+ * the same for everybody it touches, so no order is split by half of one.
+ */
+const changeNow = async (tx: Tx, by: ChangedBy): Promise<Change> => ({
+    by,
+    at: await clockNow(tx),
+});
+
+async function record(
+    tx: Tx,
+    { id, name }: Pick<Affiliate, 'id' | 'name'>,
+    { by, at }: Change,
+    what: AffiliateChangeKind,
+    before: AffiliateChangeValue | null,
+    after: AffiliateChangeValue | null,
+) {
+    await tx.insert(affiliateChanges).values({
+        affiliateId: id,
+        affiliateName: name,
+        what,
+        before,
+        after,
+        actorRole: by.role,
+        actorUserId: by.userId,
+        at,
+    });
+}
+
+/*
+ * Holds an affiliate's whole tree against every other change to it, by its top one's row, and
+ * reads the affiliate again under that. `key`: the change writes the top one's own place, or
+ * deletes it; an order being recorded for the tree is then waited for. Everything that takes rows
+ * of a tree takes the top one's first and goes down.
+ */
+async function lockTree(tx: Tx, id: string, key = false): Promise<Affiliate | null> {
+    const [seen] = await tx
+        .select({ treeId: affiliates.treeId })
+        .from(affiliates)
+        .where(eq(affiliates.id, id));
+    if (!seen) return null;
+    await tx
+        .select({ id: affiliates.id })
+        .from(affiliates)
+        .where(eq(affiliates.id, seen.treeId!))
+        .for(key ? 'update' : 'no key update');
+    const [row] = await tx.select().from(affiliates).where(eq(affiliates.id, id));
+    // Moved to another tree while this waited. Taking that one too, with this one held, could end
+    // in a deadlock with whoever moves between them: refused, to try again.
+    if (row && row.treeId !== seen.treeId) throw new AffiliateBusyError();
+    return row ?? null;
+}
+
+/* An affiliate and everybody below them. */
+const branchOf = (id: string) => sql`(
+    with recursive branch as (
+        select a.id from ${affiliates} a where a.id = ${id}
+        union all
+        select a.id from ${affiliates} a join branch on a.parent_id = branch.id
+    )
+    select id from branch
+)`;
+
+/* A unique index says the person already has a place in that tree; anything else is thrown on. */
+function placeRefused(error: unknown): never {
+    let at = error;
+    for (let depth = 0; depth < 5 && at && typeof at === 'object'; depth++) {
+        const { constraint, cause } = at as { constraint?: unknown; cause?: unknown };
+        if (constraint === 'affiliates_person_idx')
+            throw new AffiliateRuleError('already-in-tree', undefined, { cause: error });
+        at = cause;
+    }
+    throw error;
+}
+
+/*
+ * Puts an affiliate, with everybody below them, under `parent`, or at the top of a tree of their
+ * own. One statement, so the place of each still fits the one above when the foreign key looks.
+ * The caller holds both trees.
+ */
+async function place(tx: Tx, row: Affiliate, parent: Affiliate | null, change: Change) {
+    if (row.parentId === (parent?.id ?? null)) return;
+    const branch = await tx
+        .select({
+            id: affiliates.id,
+            name: affiliates.name,
+            level: affiliates.level,
+            mayBringIn: affiliates.mayBringIn,
+        })
+        .from(affiliates)
+        .where(sql`${affiliates.id} in ${branchOf(row.id)}`)
+        .orderBy(asc(affiliates.level), asc(affiliates.id))
+        .for('update');
+    if (parent && branch.some(({ id }) => id === parent.id))
+        throw new AffiliateRuleError('own-branch');
+    const down = (parent?.level ?? 0) + 1 - row.level;
+    if (branch.some(({ level }) => level + down > 3)) throw new AffiliateRuleError('too-deep');
+    if (parent && row.commissionBps > parent.commissionBps)
+        throw new AffiliateRuleError('above-rate', parent);
+    const tree = parent?.treeId ?? row.id;
+    try {
+        await tx
+            .update(affiliates)
+            .set({
+                level: sql`${affiliates.level} + ${down}::int`,
+                parentId: sql`case when ${affiliates.id} = ${row.id}::uuid then ${parent?.id ?? null}::uuid else ${affiliates.parentId} end`,
+                topId: sql`nullif(${tree}::uuid, ${affiliates.id})`,
+                mayBringIn: sql`${affiliates.mayBringIn} and ${affiliates.level} + ${down}::int < 3`,
+                updatedAt: new Date(),
+            })
+            .where(
+                inArray(
+                    affiliates.id,
+                    branch.map(({ id }) => id),
+                ),
+            );
+    } catch (error) {
+        placeRefused(error);
+    }
+    await record(
+        tx,
+        row,
+        change,
+        'place',
+        { parentId: row.parentId },
+        { parentId: parent?.id ?? null },
+    );
+    // Whoever comes to the last level can't bring in others there.
+    for (const one of branch)
+        if (one.mayBringIn && one.level + down === 3)
+            await record(tx, one, change, 'may-bring-in', { on: true }, { on: false });
+}
+
+/*
+ * Whoever was directly below one who goes comes under the one above, with the rate they have: never
+ * more than theirs was, which was never more than the one above has. With nobody above, each is at
+ * the top of a tree of their own, directly under HushOS.
+ */
+async function handUp(tx: Tx, row: Affiliate, change: Change) {
+    const below = await tx
+        .select()
+        .from(affiliates)
+        .where(eq(affiliates.parentId, row.id))
+        .orderBy(asc(affiliates.createdAt), asc(affiliates.id));
+    if (!below.length) return;
+    const [above] = row.parentId
+        ? await tx.select().from(affiliates).where(eq(affiliates.id, row.parentId))
+        : [];
+    for (const one of below) await place(tx, one, above ?? null, change);
+}
+
+/*
+ * An affiliate an operator enrols, or one who said yes to somebody above them (`parentId`): one
+ * level below that one, in the same tree, at no more than their rate.
+ */
+export async function createAffiliate(
+    input: AffiliateInput & {
+        providerDiscountId: string | null;
+        parentId?: string | null;
+        mayBringIn?: boolean;
+        origin?: 'enrolled' | 'invited';
+    },
+    by: ChangedBy = SYSTEM,
+    executor: Executor = db,
+) {
+    const { parentId, ...values } = input;
+    return executor.transaction(async (tx) => {
+        const parent = parentId ? await lockTree(tx, parentId) : null;
+        if (parentId && (!parent || parent.endedAt)) throw new AffiliateRuleError('gone');
+        if (parent && parent.level === 3) throw new AffiliateRuleError('too-deep');
+        if (parent && input.commissionBps > parent.commissionBps)
+            throw new AffiliateRuleError('above-rate', parent);
+        const [row] = await tx
+            .insert(affiliates)
+            .values({
+                ...values,
+                slug: normalizeSlug(input.slug),
+                code: normalizeAffiliateCode(input.code),
+                ...(parent
+                    ? { parentId: parent.id, topId: parent.treeId, level: parent.level + 1 }
+                    : {}),
+            })
+            .returning()
+            .catch(placeRefused);
+        await record(tx, row!, await changeNow(tx, by), 'added', null, {
+            bps: row!.commissionBps,
+            code: row!.code,
+            parentId: row!.parentId,
+        });
+        return row!;
+    });
+}
+
+/*
+ * Changes an affiliate's columns, and writes down who changed a rate, a code or a right. Nobody has
+ * more than the one above: a rate over theirs is refused, and one lowered below what somebody
+ * further down has brings those down to it. A new rate counts for orders paid from now on.
+ * `agreed` asks whoever else has to take the change (the provider), once the rules here have let it
+ * through; it throws to undo it. The change counts from their yes, and orders go on meanwhile.
+ */
 export async function updateAffiliate(
     id: string,
     patch: Partial<AffiliateInput> & {
         active?: boolean;
         providerDiscountId?: string | null;
+        mayBringIn?: boolean;
     },
     executor: Executor = db,
+    by: ChangedBy = SYSTEM,
+    agreed?: () => Promise<void>,
 ) {
-    const [row] = await executor
+    return executor.transaction(async (tx) => {
+        const was = await lockTree(tx, id);
+        if (!was) return null;
+        const { code, slug, ...rest } = patch;
+        const { commissionBps: bps } = patch;
+        const lowered: Affiliate[] = [];
+        if (bps !== undefined && bps > was.commissionBps && was.parentId) {
+            const [above] = await tx
+                .select()
+                .from(affiliates)
+                .where(eq(affiliates.id, was.parentId));
+            if (above && bps > above.commissionBps)
+                throw new AffiliateRuleError('above-rate', above);
+        }
+        if (patch.mayBringIn && was.level === 3) throw new AffiliateRuleError('last-level');
+        if (bps !== undefined && bps < was.commissionBps) {
+            const over = await tx
+                .select()
+                .from(affiliates)
+                .where(
+                    and(
+                        sql`${affiliates.id} in ${branchOf(id)}`,
+                        ne(affiliates.id, id),
+                        gt(affiliates.commissionBps, bps),
+                    ),
+                )
+                .orderBy(asc(affiliates.level), asc(affiliates.id));
+            lowered.push(...over);
+            for (const one of over)
+                await tx
+                    .update(affiliates)
+                    .set({ commissionBps: bps, updatedAt: new Date() })
+                    .where(eq(affiliates.id, one.id));
+        }
+        const save = async (columns: Partial<Affiliate>) => {
+            const [row] = await tx
+                .update(affiliates)
+                .set({ ...columns, updatedAt: new Date() })
+                .where(eq(affiliates.id, id))
+                .returning()
+                .catch(placeRefused);
+            return row!;
+        };
+        let now = await save(rest);
+        await agreed?.();
+        // Only now: a row whose unique columns change holds back every order recorded for it.
+        if (code !== undefined || slug !== undefined)
+            now = await save({
+                ...(slug !== undefined ? { slug: normalizeSlug(slug) } : {}),
+                ...(code !== undefined ? { code: normalizeAffiliateCode(code) } : {}),
+            });
+        // Once nothing is left to wait for, not when Polar said yes: until the commit an order is
+        // split by the old rates, so one paid before this moment always is, whenever it is
+        // delivered. That each order has one split counts for more than the seconds in between.
+        const change = await changeNow(tx, by);
+        for (const one of lowered)
+            await record(tx, one, change, 'rate', { bps: one.commissionBps }, { bps });
+        if (was.providerDiscountId && now.providerDiscountId !== was.providerDiscountId)
+            await tx
+                .insert(affiliatePastDiscounts)
+                .values({ providerDiscountId: was.providerDiscountId, affiliateId: id })
+                .onConflictDoNothing();
+        if (now.commissionBps !== was.commissionBps)
+            await record(
+                tx,
+                now,
+                change,
+                'rate',
+                { bps: was.commissionBps },
+                { bps: now.commissionBps },
+            );
+        if (now.code !== was.code)
+            await record(tx, now, change, 'code', { code: was.code }, { code: now.code });
+        if (now.mayBringIn !== was.mayBringIn)
+            await record(
+                tx,
+                now,
+                change,
+                'may-bring-in',
+                { on: was.mayBringIn },
+                { on: now.mayBringIn },
+            );
+        if (now.active !== was.active)
+            await record(tx, now, change, 'active', { on: was.active }, { on: now.active });
+        return now;
+    });
+}
+
+/*
+ * Moves an affiliate, and everybody below them, under another one, or to the top (`parentId` null).
+ * What orders paid so far earned stays with whoever earned it.
+ */
+export async function moveAffiliate(id: string, parentId: string | null, by: ChangedBy) {
+    return db.transaction(async (tx) => {
+        // Both trees, the one with the lower id first, so two moves never wait for each other.
+        const tops = await tx
+            .selectDistinct({ id: affiliates.treeId })
+            .from(affiliates)
+            .where(inArray(affiliates.id, parentId ? [id, parentId] : [id]));
+        await tx
+            .select({ id: affiliates.id })
+            .from(affiliates)
+            .where(
+                inArray(
+                    affiliates.id,
+                    tops.map((top) => top.id!),
+                ),
+            )
+            .orderBy(asc(affiliates.id))
+            .for('update');
+        const [row] = await tx.select().from(affiliates).where(eq(affiliates.id, id));
+        if (!row) return null;
+        const [parent] = parentId
+            ? await tx.select().from(affiliates).where(eq(affiliates.id, parentId))
+            : [];
+        // One of them changed trees while this waited, as in lockTree.
+        const held = new Set(tops.map((top) => top.id));
+        if (!held.has(row.treeId) || (parent && !held.has(parent.treeId)))
+            throw new AffiliateBusyError();
+        if (parentId && (!parent || parent.endedAt)) throw new AffiliateRuleError('gone');
+        await place(tx, row, parent ?? null, await changeNow(tx, by));
+        return getAffiliate(id, tx);
+    });
+}
+
+/*
+ * An affiliate removed by the one above, or gone by themselves: their page and code stop, and those
+ * below them come under the one above. Orders from customers they already brought go on earning
+ * them their commission, so nobody gains by removing somebody who sells; `stopEarning`, an
+ * operator's choice, ends that too, for orders paid from now on. What is owed stays owed.
+ */
+export async function endAffiliate(
+    id: string,
+    by: ChangedBy,
+    { stopEarning = false }: { stopEarning?: boolean } = {},
+    executor: Executor = db,
+) {
+    return executor.transaction(async (tx) => {
+        const row = await lockTree(tx, id, true);
+        return row && endPlace(tx, row, await changeNow(tx, by), stopEarning);
+    });
+}
+
+/* Ends a place whose tree the caller holds. */
+async function endPlace(tx: Tx, row: Affiliate, change: Change, stopEarning: boolean) {
+    const ends = !row.endedAt;
+    const stops = stopEarning && !row.earningEndedAt;
+    if (!ends && !stops) return row;
+    await handUp(tx, row, change);
+    const [now] = await tx
         .update(affiliates)
         .set({
-            ...patch,
-            ...(patch.slug !== undefined ? { slug: normalizeSlug(patch.slug) } : {}),
-            ...(patch.code !== undefined ? { code: normalizeAffiliateCode(patch.code) } : {}),
+            mayBringIn: false,
+            ...(ends ? { endedAt: change.at } : {}),
+            ...(stops ? { earningEndedAt: change.at } : {}),
             updatedAt: new Date(),
         })
-        .where(eq(affiliates.id, id))
+        .where(eq(affiliates.id, row.id))
         .returning();
-    return row ?? null;
+    if (row.mayBringIn) await record(tx, now!, change, 'may-bring-in', { on: true }, { on: false });
+    if (ends) await record(tx, now!, change, 'ended', null, null);
+    if (stops) await record(tx, now!, change, 'earning-ended', null, null);
+    return now!;
+}
+
+/* What stands where a deleted account's name was. */
+export const GONE_AFFILIATE = 'Deleted affiliate';
+
+/*
+ * An account that said yes to somebody above is being deleted (deleteAccount, in its transaction):
+ * its place ends, wherever it is by now, with nobody left to pay for later orders, and its name
+ * goes. What earlier orders earned stays in the books with no name. One an operator enrolled
+ * stays, wherever it was moved, as an agreement is behind it.
+ */
+export async function endAffiliatesOf(tx: Tx, userId: string) {
+    const places = await tx
+        .select({ id: affiliates.id, treeId: affiliates.treeId })
+        .from(affiliates)
+        .where(and(eq(affiliates.userId, userId), eq(affiliates.origin, 'invited')))
+        .orderBy(asc(affiliates.treeId), asc(affiliates.id));
+    // Every tree before the moment is taken, in the order moveAffiliate takes two.
+    for (const { id } of places) await lockTree(tx, id, true);
+    if (!places.length) return;
+    const change = await changeNow(tx, SYSTEM);
+    for (const { id } of places) {
+        const [row] = await tx.select().from(affiliates).where(eq(affiliates.id, id));
+        if (row) await endPlace(tx, row, change, true);
+        await tx
+            .update(affiliates)
+            .set({ name: GONE_AFFILIATE, notes: null, pendingEmail: null, updatedAt: new Date() })
+            .where(eq(affiliates.id, id));
+        await tx
+            .update(affiliateChanges)
+            .set({ affiliateName: GONE_AFFILIATE })
+            .where(eq(affiliateChanges.affiliateId, id));
+    }
 }
 
 /*
  * Removes the affiliate and what pointed at them: the attributions of the
  * people who signed up through them (their accounts stay; an affiliate
- * attribution carries no reward) and the ledger of their earnings.
+ * attribution carries no reward) and the ledger of their earnings. Those
+ * below them come under whoever is above.
  */
-export async function deleteAffiliate(id: string, executor: Executor = db) {
+export async function deleteAffiliate(id: string, executor: Executor = db, by: ChangedBy = SYSTEM) {
     return executor.transaction(async (tx) => {
+        const row = await lockTree(tx, id, true);
+        if (!row) return false;
+        const change = await changeNow(tx, by);
+        await handUp(tx, row, change);
         await tx.delete(referrals).where(eq(referrals.affiliateId, id));
-        const rows = await tx
-            .delete(affiliates)
-            .where(eq(affiliates.id, id))
-            .returning({ id: affiliates.id });
-        return rows.length > 0;
+        await tx.delete(affiliates).where(eq(affiliates.id, id));
+        await record(
+            tx,
+            row,
+            change,
+            'removed',
+            { bps: row.commissionBps, code: row.code, parentId: row.parentId },
+            null,
+        );
+        return true;
     });
 }
 
@@ -474,6 +944,8 @@ export async function getAffiliate(
     executor: Executor = db,
     options: { forUpdate?: boolean } = {},
 ) {
+    // Its tree first, as every change to one takes them.
+    if (options.forUpdate) await lockTree(executor as Tx, id, true);
     const query = executor.select().from(affiliates).where(eq(affiliates.id, id));
     const [row] = await (options.forUpdate ? query.for('update') : query);
     return row ?? null;
@@ -484,7 +956,7 @@ export async function getAffiliateBySlug(slug: string) {
     const [row] = await db
         .select()
         .from(affiliates)
-        .where(and(eq(affiliates.slug, normalizeSlug(slug)), eq(affiliates.active, true)));
+        .where(and(eq(affiliates.slug, normalizeSlug(slug)), live));
     return row ?? null;
 }
 
@@ -523,7 +995,14 @@ export async function findAffiliateByHandle(
  * link to, and a step at sign-up that failed would never run again. Every
  * account verified its email before it was created, so only the address's
  * owner can take the link. This one is for one account, reading its own page.
+ * Never a second place in a tree the account already has one in.
  */
+const freeToLink = sql`not exists (
+    select 1 from ${affiliates} other
+    where other.tree_id = ${affiliates.treeId} and other.ended_at is null and other.id <> ${affiliates.id}
+        and (other.user_id = ${users.id} or (other.pending_email = ${affiliates.pendingEmail} and other.user_id is null and other.id < ${affiliates.id}))
+)`;
+
 export async function linkPendingAffiliates(userId: string) {
     const rows = await db
         .update(affiliates)
@@ -534,6 +1013,7 @@ export async function linkPendingAffiliates(userId: string) {
                 eq(users.id, userId),
                 eq(affiliates.pendingEmail, users.normalizedEmail),
                 isNull(affiliates.userId),
+                freeToLink,
             ),
         )
         .returning({ id: affiliates.id });
@@ -546,7 +1026,13 @@ export async function linkAllPendingAffiliates() {
         .update(affiliates)
         .set({ userId: sql`${users.id}`, pendingEmail: null, updatedAt: new Date() })
         .from(users)
-        .where(and(eq(users.normalizedEmail, affiliates.pendingEmail), isNull(affiliates.userId)))
+        .where(
+            and(
+                eq(users.normalizedEmail, affiliates.pendingEmail),
+                isNull(affiliates.userId),
+                freeToLink,
+            ),
+        )
         .returning({ id: affiliates.id });
     return rows.length;
 }
@@ -560,22 +1046,34 @@ export async function listAffiliatesForUser(userId: string) {
         .orderBy(affiliates.createdAt, affiliates.id);
 }
 
+/* Whose discount it is, or was before they got another; whether their place still stands or not. */
 export async function findAffiliateByDiscount(providerDiscountId: string) {
     const [row] = await db
         .select()
         .from(affiliates)
-        .where(eq(affiliates.providerDiscountId, providerDiscountId));
+        .where(
+            or(
+                eq(affiliates.providerDiscountId, providerDiscountId),
+                inArray(
+                    affiliates.id,
+                    db
+                        .select({ id: affiliatePastDiscounts.affiliateId })
+                        .from(affiliatePastDiscounts)
+                        .where(eq(affiliatePastDiscounts.providerDiscountId, providerDiscountId)),
+                ),
+            ),
+        );
     return row ?? null;
 }
 
-/* The affiliate a paying customer arrived through, if any. */
+/* The affiliate a paying customer arrived through, if any, and whether their code works now. */
 export async function findAffiliateForCustomer(userId: string) {
     const [row] = await db
-        .select({ affiliate: affiliates })
+        .select({ affiliate: affiliates, live: sql<boolean>`${live}` })
         .from(referrals)
         .innerJoin(affiliates, eq(affiliates.id, referrals.affiliateId))
         .where(and(eq(referrals.referredUserId, userId), eq(referrals.kind, 'affiliate')));
-    return row?.affiliate ?? null;
+    return row ? { ...row.affiliate, live: row.live } : null;
 }
 
 export type EarningTotals = Record<string, { unpaid: number; paid: number }>;
@@ -606,7 +1104,8 @@ export async function affiliateStats(affiliateId: string, executor: Executor = d
     const [orders] = await executor
         .select({ value: count() })
         .from(affiliateEarnings)
-        .where(eq(affiliateEarnings.affiliateId, affiliateId));
+        // Their own sales: what they earn from a sale further down counts as that one's order.
+        .where(and(eq(affiliateEarnings.affiliateId, affiliateId), eq(affiliateEarnings.depth, 0)));
     return {
         signups: signups?.value ?? 0,
         orders: orders?.value ?? 0,
@@ -624,10 +1123,13 @@ export function commissionFor(netAmount: number, commissionBps: number) {
     return Math.floor((netAmount * commissionBps) / 10_000);
 }
 
+/* What an order owes whom, as of its payment, where it can only be paid by hand. */
+export type OwedByHand = { affiliate: string; amount: number }[];
+
 /* An earning whose affiliate was removed while its order was on the way. */
 export class AffiliateGoneError extends Error {
-    constructor(options?: { cause?: unknown }) {
-        super('The affiliate was removed.', options);
+    constructor(readonly owed: OwedByHand) {
+        super('The affiliate was removed.');
         this.name = 'AffiliateGoneError';
     }
 }
@@ -635,15 +1137,21 @@ export class AffiliateGoneError extends Error {
 const EARNING_AFFILIATE_KEY = 'affiliate_earnings_affiliate_id_affiliates_id_fkey';
 const EARNING_ACCOUNT_KEY = 'affiliate_earnings_user_id_users_id_fkey';
 
-/* The foreign key a driver error says was violated, within a few causes; null for anything else. */
-function violatedForeignKey(error: unknown) {
+/* The driver's error with this code, within a few causes. */
+function driverError(error: unknown, code: string) {
     let at = error;
     for (let depth = 0; depth < 5 && at && typeof at === 'object'; depth++) {
-        const { code, constraint } = at as { code?: unknown; constraint?: unknown };
-        if (code === '23503') return typeof constraint === 'string' ? constraint : null;
-        at = (at as { cause?: unknown }).cause;
+        const found = at as { code?: unknown; constraint?: unknown; cause?: unknown };
+        if (found.code === code) return found;
+        at = found.cause;
     }
     return null;
+}
+
+/* The foreign key an error says was violated; null for anything else. */
+function violatedForeignKey(error: unknown) {
+    const constraint = driverError(error, '23503')?.constraint;
+    return typeof constraint === 'string' ? constraint : null;
 }
 
 /*
@@ -654,65 +1162,202 @@ const EARNING_LOCK_SPACE = 0x6561726e;
 const lockOrder = (tx: Tx, orderId: string) =>
     tx.execute(sql`select pg_advisory_xact_lock(${EARNING_LOCK_SPACE}::int, hashtext(${orderId}))`);
 
+/* An affiliate as an order finds them: the seller first, then whoever is above, up to the top. */
+export type ChainLink = {
+    id: string;
+    userId: string | null;
+    commissionBps: number;
+    /* Whether orders paid at that moment earned them anything. */
+    earns: boolean;
+    /* Removed since: known from the record of them alone. */
+    removed?: boolean;
+};
+
 /*
- * Commission on one paid order. The order id is unique, so a replayed
- * webhook or a second attribution path records nothing the second time. Nothing either for an
+ * What each one of a chain gets of an order. Everybody's rate is of the whole net amount and is no
+ * more than the one above has; each keeps their own commission less that of the one below. Every
+ * commission is rounded down on its own and the parts are what lies between two of them, so together
+ * they are the top one's commission to the last unit, whatever the amount.
+ */
+export function splitCommission(netAmount: number, chain: ChainLink[]) {
+    let cap = 10_000;
+    const rates = [...chain]
+        .reverse()
+        .map((link) => (cap = Math.min(cap, link.commissionBps)))
+        .reverse();
+    return chain.map((link, depth) => ({
+        ...link,
+        depth,
+        rateBps: rates[depth]!,
+        amount:
+            commissionFor(netAmount, rates[depth]!) -
+            (depth ? commissionFor(netAmount, rates[depth - 1]!) : 0),
+    }));
+}
+
+/*
+ * The seller and everybody above them, as they stood at `paidAt`: an order reported late is split by
+ * the rates and places of when it was paid. What a later change says it was before is what counted;
+ * without one, what is there now. Somebody above who was removed since stands where the record of
+ * them says, so whoever was above them is still found; their own part is nobody's, as they have no
+ * books any more. One statement, so a change saved meanwhile is in all of it or in none.
+ */
+async function chainOf(tx: Tx, sellerId: string, at: SQL): Promise<ChainLink[]> {
+    // The first change after it; a removal says both the rate and the place it ended.
+    const was = (what: AffiliateChangeKind) => sql`(
+        select c.before from ${affiliateChanges} c
+        where c.affiliate_id = one.id and c.what in (${what}, 'removed') and c.at > ${at}
+        order by c.at, c.id limit 1
+    )`;
+    const stood = (id: SQL) => sql`(
+        select one.id, a.user_id,
+            coalesce((${was('rate')} ->> 'bps')::int, a.commission_bps) as bps,
+            a.id is null as removed,
+            case when a.id is null then not exists (
+                select 1 from ${affiliateChanges} c
+                where c.affiliate_id = one.id and c.what = 'earning-ended' and c.at <= ${at}
+            ) else a.earning_ended_at is null or a.earning_ended_at > ${at} end as earns,
+            case when moved.before is null then a.parent_id else (moved.before ->> 'parentId')::uuid end as parent_id
+        from (select ${id} as id) one
+            left join ${affiliates} a on a.id = one.id
+            left join lateral ${was('place')} moved on true
+        where a.id is not null or moved.before is not null
+    )`;
+    const { rows } = await tx.execute<{
+        id: string;
+        user_id: string | null;
+        bps: number;
+        earns: boolean;
+        removed: boolean;
+    }>(sql`
+        with recursive chain as (
+            select 0 as depth, s.* from ${stood(sql`${sellerId}::uuid`)} s
+            union all
+            select chain.depth + 1, s.* from chain
+            cross join lateral ${stood(sql`chain.parent_id`)} s
+            where chain.depth < 2
+        )
+        select id, user_id, bps, earns, removed from chain order by depth`);
+    return rows.map((row) => ({
+        id: row.id,
+        userId: row.user_id,
+        commissionBps: row.bps,
+        earns: row.earns,
+        removed: row.removed,
+    }));
+}
+
+/*
+ * Commission on one paid order: the seller's part and one for each affiliate above them, written
+ * together, once. An order with any row already has its commission, so a replayed webhook or a
+ * second attribution path records nothing the second time. Nothing either for an
  * order HushOS refunded whole: withdrawEarning kept it, and a delivery that arrives after (or
- * raced it) finds it under the same lock.
+ * raced it) finds it under the same lock. Nor for one that somebody in the chain paid themselves,
+ * where the seller has somebody above them: that would only make a discount of the commission. It
+ * is kept the same way, so it pays nobody after they are linked to no affiliate any more either.
  * An account deleted while the order was on its way leaves the earning with no account, as
  * `on delete set null` leaves every earlier one: commission is owed whether or not the buyer still
- * has an account. An affiliate removed meanwhile throws AffiliateGoneError: there is nothing left
- * to record it on.
+ * has an account.
+ *
+ * Of a seller removed meanwhile nothing is recorded for anybody: `byHand` says what the order owes
+ * whom, for an operator to pay, and it is kept as settled that way, so no later delivery pays for
+ * it, whichever affiliate that finds. Said before it is kept: a crash in between says it twice and
+ * never not at all. Without `byHand`, AffiliateGoneError, and nothing is kept.
  */
-export async function recordEarning(input: {
-    affiliateId: string;
-    orderId: string;
-    userId: string | null;
-    currency: string;
-    netAmount: number;
-    commissionBps: number;
-}): Promise<typeof affiliateEarnings.$inferSelect | null> {
-    if (input.netAmount <= 0) return null;
-    const commission = commissionFor(input.netAmount, input.commissionBps);
-    const record = (userId: string | null) =>
-        db.transaction(async (tx) => {
-            await lockOrder(tx, input.orderId);
-            const [withdrawn] = await tx
-                .select({ orderId: affiliateWithdrawnOrders.orderId })
-                .from(affiliateWithdrawnOrders)
-                .where(eq(affiliateWithdrawnOrders.orderId, input.orderId));
-            if (withdrawn) return null;
-            const [row] = await tx
-                .insert(affiliateEarnings)
-                .values({
-                    affiliateId: input.affiliateId,
-                    orderId: input.orderId,
-                    userId,
-                    currency: input.currency,
-                    netAmount: input.netAmount,
-                    commissionAmount: commission,
-                })
-                .onConflictDoNothing({ target: affiliateEarnings.orderId })
-                .returning();
-            return row ?? null;
-        });
-    try {
-        return await record(input.userId);
-    } catch (error) {
-        // Told apart by the constraint's name. The customer deleted their account since paying (a
-        // late delivery): the commission is still the affiliate's, recorded with nobody named, as a
-        // deletion leaves an earning already recorded. The affiliate removed: nothing to record it on.
-        const key = violatedForeignKey(error);
-        if (key === EARNING_ACCOUNT_KEY && input.userId) return record(null);
-        if (key === EARNING_AFFILIATE_KEY) throw new AffiliateGoneError({ cause: error });
-        throw error;
-    }
+export async function recordEarning(
+    input: {
+        affiliateId: string;
+        orderId: string;
+        userId: string | null;
+        currency: string;
+        netAmount: number;
+        /* When it was paid, as the provider says; without it, now. */
+        paidAt?: Date | null;
+    },
+    byHand?: (owed: OwedByHand) => void,
+): Promise<(typeof affiliateEarnings.$inferSelect)[]> {
+    if (input.netAmount <= 0) return [];
+    return db.transaction(async (order) => {
+        // Held over every try below, so no other delivery comes in between two of them.
+        await lockOrder(order, input.orderId);
+        const [withdrawn] = await order
+            .select({ orderId: affiliateWithdrawnOrders.orderId })
+            .from(affiliateWithdrawnOrders)
+            .where(eq(affiliateWithdrawnOrders.orderId, input.orderId));
+        if (withdrawn) return [];
+        const [already] = await order
+            .select({ id: affiliateEarnings.id })
+            .from(affiliateEarnings)
+            .where(eq(affiliateEarnings.orderId, input.orderId))
+            .limit(1);
+        if (already) return [];
+        // One moment for every try, or a removal the first one waited for would seem earlier.
+        const at = input.paidAt
+            ? sql`${input.paidAt.toISOString()}::timestamptz`
+            : await clockNow(order);
+        const write = (userId: string | null) =>
+            order.transaction(async (tx) => {
+                const chain = await chainOf(tx, input.affiliateId, at);
+                if (chain.length > 1 && userId && chain.some((link) => link.userId === userId)) {
+                    await tx
+                        .insert(affiliateWithdrawnOrders)
+                        .values({ orderId: input.orderId, reason: 'own' });
+                    return [];
+                }
+                const earned = splitCommission(input.netAmount, chain).filter((part) => part.earns);
+                // The seller, unlike somebody above them, has to be there.
+                if (!chain.length || chain[0]!.removed) {
+                    const owed = earned.map(({ id, amount }) => ({ affiliate: id, amount }));
+                    if (!byHand) throw new AffiliateGoneError(owed);
+                    byHand(owed);
+                    await tx
+                        .insert(affiliateWithdrawnOrders)
+                        .values({ orderId: input.orderId, reason: 'by-hand' });
+                    return [];
+                }
+                const parts = earned.filter((part) => !part.removed);
+                if (!parts.length) return [];
+                const rows = await tx
+                    .insert(affiliateEarnings)
+                    .values(
+                        // The top one first: the order in which a change to the tree takes its rows.
+                        [...parts].reverse().map((part) => ({
+                            affiliateId: part.id,
+                            orderId: input.orderId,
+                            depth: part.depth,
+                            userId,
+                            currency: input.currency,
+                            netAmount: input.netAmount,
+                            commissionAmount: part.amount,
+                            rateBps: part.rateBps,
+                            orderPaidAt: at,
+                        })),
+                    )
+                    .returning();
+                return rows.sort((a, b) => a.depth - b.depth);
+            });
+        let userId = input.userId;
+        for (;;) {
+            try {
+                return await write(userId);
+            } catch (error) {
+                // Told apart by the constraint's name. The customer deleted their account since paying (a
+                // late delivery): the commission is still the affiliate's, recorded with nobody named, as a
+                // deletion leaves an earning already recorded. An affiliate removed meanwhile: the chain is
+                // read again, as their removal left it, and it ends there if they were the seller.
+                const key = violatedForeignKey(error);
+                if (key === EARNING_ACCOUNT_KEY && userId) userId = null;
+                else if (key !== EARNING_AFFILIATE_KEY) throw error;
+            }
+        }
+    });
 }
 
 /*
  * An order HushOS refunds whole (a payment on a plan nothing could be given for): its affiliate's
  * commission is taken back while it is unpaid, and the order kept (affiliate_withdrawn_orders) so
- * no later delivery records one. `paid`: it had already been paid out, so it stays, marked
+ * no later delivery records one. Each part is taken by itself, since the affiliates of one order are
+ * paid out one by one. `paid`: some part had already been paid out, so it stays, marked
  * (`order_refunded_at`) for an operator to settle with the affiliate; said once, the first time,
  * and `none` on every later call.
  */
@@ -724,7 +1369,6 @@ export async function withdrawEarning(orderId: string) {
             .delete(affiliateEarnings)
             .where(and(eq(affiliateEarnings.orderId, orderId), isNull(affiliateEarnings.paidAt)))
             .returning({ id: affiliateEarnings.id });
-        if (removed.length) return 'withdrawn' as const;
         const marked = await tx
             .update(affiliateEarnings)
             .set({ orderRefundedAt: new Date() })
@@ -735,7 +1379,8 @@ export async function withdrawEarning(orderId: string) {
                 ),
             )
             .returning({ id: affiliateEarnings.id });
-        return marked.length ? ('paid' as const) : ('none' as const);
+        if (marked.length) return 'paid' as const;
+        return removed.length ? ('withdrawn' as const) : ('none' as const);
     });
 }
 

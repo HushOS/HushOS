@@ -172,7 +172,7 @@ fn a_member_whose_keys_differ_from_the_ones_checked_isnt_vouched_for_by_the_fami
     assert_eq!(said(&launch.judged(vec![signed(&sam, &sam)]).unwrap()), [GroupVerdict::KeyConflict]);
 }
 
-/* Online, Sam's keys can't be followed any more. On the next launch the server hasn't said so yet. */
+/* Online, whose keys the checked ones are can't be told any more. On the next launch the server hasn't said so yet. */
 #[test]
 fn that_a_members_account_is_gone_isnt_kept_for_the_next_launch() {
     let launch = Launch::at(3, 3);
@@ -183,7 +183,7 @@ fn that_a_members_account_is_gone_isnt_kept_for_the_next_launch() {
     let envelope = launch.keep(people.clone(), "list 3").unwrap();
     launch.open(&envelope, "contacts 7").unwrap();
     let record = || vec![signed(&sam, &sam)];
-    assert_eq!(said(&launch.online(&people, record())), [GroupVerdict::KeyConflict]);
+    assert_eq!(said(&launch.online(&people, record())), [GroupVerdict::UnknownSigner]);
     assert_eq!(said(&launch.judged(record()).unwrap()), [GroupVerdict::Unchecked]);
 }
 

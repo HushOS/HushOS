@@ -6,6 +6,7 @@ import {
     RotationUnopenedError,
     type DriveClient,
 } from '@hushos/drive/client';
+import { namedInNodes } from '@hushos/drive/named-records';
 import { RECORD_UNSURE, type Pin } from '@hushos/drive/trust';
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
@@ -88,6 +89,7 @@ import {
     type WalkTarget,
 } from '@/lib/groups/walks';
 import { followOnce } from '@/lib/families/area-follow';
+import { createKeptKeys } from '@/lib/groups/kept-keys';
 import { groupWriters } from '@/lib/groups/writers';
 
 /*
@@ -180,6 +182,8 @@ async function judgesFor(userId: string, groupId: string, sure = false) {
 }
 const writersFor = async (userId: string, groupId: string) =>
     (await judgesFor(userId, groupId)).writers;
+/* And of whoever these records name that the family's route has no keys of. */
+const keptKeys = createKeptKeys((workspaceId, records) => driveApi.writers(workspaceId, records));
 
 /*
  * The client of one family folder, made once and kept up to date with the
@@ -225,8 +229,12 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
             const { loaded, nodes: checked } = await authClient.rpc('groupVerify', {
                 groupId,
                 workspaceId: at,
-                writers: judges.writers,
+                writers: await keptKeys.add(judges.writers, at, namedInNodes(nodes), {
+                    me: userId,
+                    signs: sure === true,
+                }),
                 nodes,
+                signs: sure === true,
             });
             // Without the members' keys even `verified` may be by a key its writer has replaced.
             if (sure && !(loaded && judges.loaded)) throw new Error(RECORD_UNSURE);
@@ -239,10 +247,12 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
         signers: async () => trustedSigners(userId),
         // Copies and key-change walks re-sign records only as the family judges them (1c step
         // 7); the worker refuses either in a family folder without it.
-        rotationTrust: async (judging) => {
+        rotationTrust: async (judging, records = []) => {
             const judges = await judgesFor(userId, groupId, judging);
             if (judging && !judges.loaded) throw new Error(RECORD_UNSURE);
-            return { groupId, staged: null, writers: judges.writers };
+            const by = { me: userId, signs: true };
+            const writers = await keptKeys.add(judges.writers, workspaceId, records, by);
+            return { groupId, staged: null, writers };
         },
         // Shares and links here carry records, and the folder keeps a list of them (design 2, 3).
         familyShares: familySharing(userId, groupId, () => refreshFamily(userId, groupId)),
@@ -746,6 +756,7 @@ function refreshFamily(userId: string, groupId: string): Promise<void> {
 // later counts, and no stopped walk claims a try this tab no longer has lined up.
 onSpacesClosed(() => {
     walks.clear();
+    keptKeys.clear();
     forgetFamilyIndex();
     // The folders' catalogues went with their keys: nothing follows them until a sync opens them.
     if (following) clearTimeout(following.timer);

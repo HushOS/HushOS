@@ -291,6 +291,8 @@ impl AreaLedger {
         for (holder, kem) in holders {
             seals.push(key_seal_wire(&after, &larger, holder, kem, &me_id, &keys)?);
         }
+        #[cfg(test)]
+        self.after_signing();
         if self.call_still_holds(&group_id, state.generation, &chain)?.is_none() {
             return Ok(None);
         }

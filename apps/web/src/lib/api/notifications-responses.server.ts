@@ -84,6 +84,31 @@ export const notificationSchema = t.Union([
         // Who waits: absent on events recorded before it was.
         data: t.Object({ groupId: uuid, waitingUserId: t.Optional(uuid) }),
     }),
+    // A family's stand-in (docs/groups-design.md 3.7): the device names both from the family's list.
+    t.Object({
+        ...at,
+        kind: t.Union([
+            t.Literal('takeover-asked'),
+            t.Literal('takeover-asked-family'),
+            t.Literal('takeover-soon'),
+        ]),
+        data: t.Object({ groupId: uuid, standInUserId: uuid, readyAt: t.String() }),
+    }),
+    t.Object({
+        ...at,
+        kind: t.Union([
+            t.Literal('takeover-stopped'),
+            t.Literal('takeover-done'),
+            t.Literal('takeover-done-family'),
+        ]),
+        data: t.Object({ groupId: uuid, standInUserId: uuid }),
+    }),
+    // To the stand-in themself.
+    t.Object({
+        ...at,
+        kind: t.Union([t.Literal('stand-in-named'), t.Literal('takeover-ready')]),
+        data: t.Object({ groupId: uuid }),
+    }),
 ]);
 
 export const notificationResponse = t.Object({ notification: notificationSchema });

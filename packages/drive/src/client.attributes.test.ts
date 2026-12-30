@@ -470,6 +470,57 @@ describe('attributes when a record is sealed again', () => {
         },
     );
 
+    test.each([
+        ['unchecked', 70, true],
+        ['newer-app', 70, true],
+        ['unchecked', 64, false],
+        ['bad-signature', 70, false],
+    ] as const)(
+        'a record that reads as %s, of %i bytes: whether its rename and its copy are refused is %s',
+        async (verdict, length, refused) => {
+            const h = harness();
+            const forms: unknown[] = [];
+            const client = createDriveClient(
+                (async (operation: string, input: Record<string, unknown>) => {
+                    if (operation === 'driveVerify')
+                        return {
+                            nodes: (input.nodes as { id: string }[]).map(({ id }) => ({
+                                id,
+                                metadata: verdict,
+                                versions: [],
+                            })),
+                        };
+                    if (operation === 'driveSealMetadata') forms.push(input.signAs);
+                    if (operation === 'driveCreateNodes')
+                        for (const each of input.nodes as { signAs?: unknown }[])
+                            forms.push(each.signAs);
+                    return (h.rpc as (o: string, i: unknown) => Promise<unknown>)(operation, input);
+                }) as unknown as Rpc,
+                h.api,
+                { signers: async () => ({}) },
+            );
+            await client.open('owner');
+            const { children } = await client.listFolder(ROOT);
+            const signed = {
+                metadataSigner: { id: 'sam', name: 'Sam', email: 'sam@example.com' },
+                metadataSignature: Buffer.alloc(length, 1).toString('base64url'),
+            };
+            const folder = { ...children.find(({ id }) => id === FOLDER)!, ...signed };
+            const dest = children.find(({ id }) => id === DEST)!;
+            const said = 'couldn’t check who wrote this';
+            const asks = [
+                () => client.rename(folder, 'Plans'),
+                () => client.copyTree(folder, dest, 'Plans copy'),
+            ];
+            for (const ask of asks) {
+                forms.length = 0;
+                if (refused) await expect(ask()).rejects.toThrow(said);
+                else await ask();
+                expect(forms[0]).toBe(refused ? undefined : 'resealed');
+            }
+        },
+    );
+
     test('a photo’s record the check itself can’t settle is signed as re-sealed; in a family, only once the member list is loaded', async () => {
         const h = harness();
         const forms: unknown[] = [];
@@ -534,6 +585,7 @@ describe('attributes when a record is sealed again', () => {
         let hold!: () => void;
         let waiting = false;
         const judgedBy: unknown[] = [];
+        const named: unknown[] = [];
         const client = createDriveClient(
             (async (operation: string, input: { signers?: unknown }) => {
                 if (operation === 'driveCopyFile') judgedBy.push(input.signers);
@@ -542,7 +594,8 @@ describe('attributes when a record is sealed again', () => {
             h.api,
             {
                 signers: async () => trusted as never,
-                rotationTrust: async () => {
+                rotationTrust: async (_judging, records) => {
+                    named.push(records?.map(({ kind, id }) => [kind, id]));
                     waiting = true;
                     await new Promise<void>((resolve) => (hold = resolve));
                     return { groupId: 'family', staged: null, writers: [] };
@@ -563,6 +616,13 @@ describe('attributes when a record is sealed again', () => {
         hold();
         await copying;
         expect(judgedBy).toEqual([{}]);
+        // By both of the file's records, for whose writers' keys to ask.
+        expect(named).toEqual([
+            [
+                ['node', FILE],
+                ['version', `${FILE}-v`],
+            ],
+        ]);
     });
 
     test('a folder isn’t copied while who named it can’t be checked: nothing is made', async () => {

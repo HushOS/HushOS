@@ -11,6 +11,7 @@ import {
     jsonb,
     pgTable,
     primaryKey,
+    smallint,
     text,
     timestamp,
     unique,
@@ -425,6 +426,89 @@ export const groupHolds = pgTable(
 );
 
 /*
+ * A family's stand-in taking over (docs/groups-design.md 3.7): one row a family, from the asking on.
+ * `stand_in_user_id` says who asked, and null says that it ended. Nothing says when it ended, since that
+ * can be the moment a manager opened HushOS. An ended row stays until 30 days after `began_at`, when the
+ * family's stand-in may ask again, and is deleted after that.
+ *
+ * `old_app_ended`: an app too old to know a take-over has ended one, as it may once. The next one isn't
+ * ended by such an app. The row then stays until that asking uses it up, a year at most.
+ *
+ * `reminded`: what this asking's time has brought so far (takeover-notices.ts): 1 the reminder a week before,
+ * 2 the last one, a day before, is written, 3 it is out, 4 the stand-in was told that they can. Nobody takes
+ * over before the last one is out, and `ready_at` moves on when that is late.
+ */
+export const groupTakeovers = pgTable(
+    'group_takeovers',
+    {
+        groupId: uuid('group_id')
+            .primaryKey()
+            .references(() => groups.id, { onDelete: 'cascade' }),
+        standInUserId: uuid('stand_in_user_id').references(() => users.id, {
+            onDelete: 'set null',
+        }),
+        beganAt: timestamp('began_at', { withTimezone: true }).notNull(),
+        readyAt: timestamp('ready_at', { withTimezone: true }).notNull(),
+        oldAppEnded: boolean('old_app_ended').default(false).notNull(),
+        reminded: smallint().default(0).notNull(),
+    },
+    (table) => [
+        index('group_takeovers_stand_in_idx')
+            .on(table.standInUserId)
+            .where(sql`${table.standInUserId} is not null`),
+        check('group_takeovers_times_valid', sql`${table.readyAt} > ${table.beganAt}`),
+        check('group_takeovers_reminded_valid', sql`${table.reminded} between 0 and 4`),
+    ],
+);
+
+/*
+ * What a family's stand-in and its members are still owed to be told (docs/groups-design.md 3.7, "Who is
+ * told"; src/takeover-notices.ts): one row for one person and one way, a push or a mail, written in the
+ * transaction where it happened, so that one rolled back owes nothing. The worker sends it and then deletes
+ * it, so nothing here says that somebody was told, and nothing stays.
+ *
+ * `began_at`: which asking it is about; null for `named`, which is about none. `event_id`: the push's event is
+ * recorded (notification_events), and only the devices may still have to be pinged. `retry_after`: a worker has
+ * it, sending it failed, or it waits for a pause to end; after that time the next one tries. `outcome`: the
+ * provider refused this mail so far, or took it. One that was taken stays only while the last reminder isn't
+ * out, which it is judged by.
+ */
+export type TakeoverNoticeKind = 'named' | 'asked' | 'soon' | 'stopped' | 'ready' | 'done';
+export const groupTakeoverNotices = pgTable(
+    'group_takeover_notices',
+    {
+        id: uuid().defaultRandom().primaryKey(),
+        groupId: uuid('group_id')
+            .notNull()
+            .references(() => groups.id, { onDelete: 'cascade' }),
+        userId: uuid('user_id')
+            .notNull()
+            .references(() => users.id, { onDelete: 'cascade' }),
+        standInUserId: uuid('stand_in_user_id')
+            .notNull()
+            .references(() => users.id, { onDelete: 'cascade' }),
+        kind: text().$type<TakeoverNoticeKind>().notNull(),
+        channel: text().$type<'push' | 'mail'>().notNull(),
+        beganAt: timestamp('began_at', { withTimezone: true }),
+        eventId: uuid('event_id'),
+        retryAfter: timestamp('retry_after', { withTimezone: true }),
+        outcome: text().$type<'failed' | 'sent'>(),
+        createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    },
+    (table) => [
+        index('group_takeover_notices_due_idx').on(table.channel, table.retryAfter),
+        index('group_takeover_notices_created_idx').on(table.createdAt),
+        index('group_takeover_notices_group_idx').on(table.groupId),
+        index('group_takeover_notices_user_idx').on(table.userId),
+        index('group_takeover_notices_stand_in_idx').on(table.standInUserId),
+        check(
+            'group_takeover_notices_valid',
+            sql`${table.kind} in ('named', 'asked', 'soon', 'stopped', 'ready', 'done') and ${table.channel} in ('push', 'mail') and (${table.kind} = 'named') = (${table.beganAt} is null) and (${table.eventId} is null or ${table.channel} = 'push') and (${table.outcome} is null or (${table.channel} = 'mail' and ${table.outcome} in ('failed', 'sent')))`,
+        ),
+    ],
+);
+
+/*
  * Who a family's dissolving is owed an email to (docs/groups-design.md 3.3):
  * `dissolved` to the last member, whose leaving ended it; `accepted` to someone
  * who accepted and was not let in; `invited` to the address of an invitation
@@ -495,6 +579,10 @@ export const groupChainCaches = pgTable(
  * row first. A group without a row keeps each area's own allowance, as with
  * BILLING_PROVIDER=none. `expires_at` is the plan's period end plus the grace
  * days; past it the pool reads as empty until billing writes it again.
+ * `gave_until` is until when it is known to have given something, which each
+ * write of the pool brings up to date (applyGroupState), for how long older
+ * versions stay after a plan (earlier-versions.ts). Of the plan there is now,
+ * `expires_at` says more.
  */
 export const groupStorage = pgTable(
     'group_storage',
@@ -504,6 +592,7 @@ export const groupStorage = pgTable(
             .references(() => groups.id, { onDelete: 'cascade' }),
         quotaBytes: bigint('quota_bytes', { mode: 'bigint' }).notNull().default(0n),
         expiresAt: timestamp('expires_at', { withTimezone: true }),
+        gaveUntil: timestamp('gave_until', { withTimezone: true }),
         updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
     },
     (table) => [check('group_storage_quota_valid', sql`${table.quotaBytes} >= 0`)],

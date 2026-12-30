@@ -1,8 +1,10 @@
+import { randomBytes } from 'node:crypto';
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createCryptoSession, type CryptoRequests, type CryptoResults } from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { createIdentity } from '@hushos/crypto/identity';
 import { generateKey, openNodeKey, openVersion } from '../../crypto/src/drive/drive';
+import { packRecordSignature } from '../../crypto/src/drive/record-signature';
 import { historyKeyId, openHistoryEntry, sealHistoryEntry } from '../../crypto/src/drive/history';
 import { createWorkspaceGrant, openWorkspaceKey } from '../../crypto/src/drive/workspace';
 import {
@@ -828,6 +830,42 @@ describe('versions of a file whose key has changed', () => {
         // The next change needs nothing more of it.
         await changeKeys();
         expect((await row()).content?.plaintextSize).toBe(10);
+    });
+
+    test('aren’t restored while who wrote one in version 2 can’t be told, unless it is off its key’s list', async () => {
+        const file = await theirs.file(await now(shared.id));
+        const past = await older(theirs, file, editor.userId);
+        // As written in version 2 by keys nothing here says are theirs.
+        const signed = async () => {
+            const signature = packRecordSignature({
+                form: 'written',
+                writer: 'account',
+                version: 1,
+                linkId: null,
+                originVersion: null,
+                held: false,
+                signature: randomBytes(64),
+            });
+            const hex = Buffer.from(signature).toString('hex');
+            await db.execute(
+                `update file_versions set signature = decode('${hex}', 'hex') where id = '${past.id}'`,
+            );
+        };
+        await signed();
+        await changeKeys();
+        const { client, row } = await listed(file.id);
+        const was = await rowOf(file.id);
+        const shown = async () =>
+            (await client.versions(await row())).find(({ id }) => id === past.id)!;
+        expect(await shown()).toMatchObject({ integrity: 'unchecked', listed: 'listed' });
+        await expect(client.restoreVersion(await row(), past.id)).rejects.toThrow(RECORD_UNSURE);
+        expect(await rowOf(file.id)).toEqual(was);
+        // Another record in its place than the key was closed with: that much is known, whoever wrote it.
+        await signed();
+        expect(await shown()).toMatchObject({ integrity: 'unchecked', listed: 'unlisted' });
+        const after = await client.restoreVersion(await row(), past.id);
+        expect(after.currentVersion!.id).not.toBe(past.id);
+        expect((await row()).integrity).toMatchObject({ version: 'resealed' });
     });
 
     test('take the present one’s place where the server keeps no past keys, and only there', async () => {

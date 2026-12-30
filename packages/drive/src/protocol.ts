@@ -190,7 +190,12 @@ export type Capabilities = {
     editLinks?: true;
     /* The Photos page is offered (docs/photos-design.md). Absent while off. */
     photos?: true;
+    /* Files keep more earlier versions, for a time that can be chosen (docs/version-history-design.md 1). Absent while off. */
+    keepVersions?: true;
 };
+
+/* How long a drive may keep its earlier versions. */
+export type VersionTime = '30 days' | '1 year' | '10 years';
 
 /* Signatures over records written together that one request may bring: each takes the server a moment to check. */
 export const MAX_SIGNATURE_BATCHES = 8;

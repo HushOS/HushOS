@@ -73,6 +73,28 @@ test('one the check has no answer for, or was never asked about, makes nothing',
     ).rejects.toThrow('missing');
 });
 
+test('one signed in version 2 that can’t be told makes nothing; in version 1 it is re-sealed', async () => {
+    const longer = 'A'.repeat(102);
+    const [name, content] = [
+        { ...node('b', 'family'), metadataSignature: longer },
+        { ...node('b', 'family'), currentVersion: { signature: longer } },
+    ] as unknown as DriveNode[];
+    for (const verdict of ['unchecked', 'newer-app', 'untold'] as const)
+        for (const [last, said] of [
+            [name!, { metadata: verdict, version: 'verified' }],
+            [content!, { metadata: 'verified', version: verdict }],
+        ] as const) {
+            world.now = { a: VERIFIED, b: said };
+            await expect(checkedNodes([node('a'), last])).rejects.toThrow(RECORD_UNSURE);
+            // The same verdicts of a record in version 1, which goes on as ever.
+            const [, now] = await checkedNodes([node('a'), node('b', 'family')]);
+            expect(now!.integrity).toEqual(said);
+        }
+    // What is known of a version 2 record is no reason to refuse it.
+    world.now = { a: VERIFIED, b: { metadata: 'bad-signature', version: 'verified' } };
+    await expect(checkedNodes([node('a'), name!])).resolves.toHaveLength(2);
+});
+
 test('as many as a zip may hold are all checked, some at a time', async () => {
     const many = Array.from({ length: 1201 }, (_, i) => node(`n${i}`));
     world.now = Object.fromEntries(many.map(({ id }) => [id, VERIFIED]));

@@ -367,6 +367,17 @@ async function noticeFor(id: string): Promise<Notice | null> {
                 url: await linkFolderUrl(notification.data),
                 about: 'link-full',
             };
+        // A family's stand-in (docs/groups-design.md 3.7): no words of their own here yet, so the
+        // browser says that there is new activity.
+        case 'stand-in-named':
+        case 'takeover-asked':
+        case 'takeover-asked-family':
+        case 'takeover-soon':
+        case 'takeover-stopped':
+        case 'takeover-ready':
+        case 'takeover-done':
+        case 'takeover-done-family':
+            return null;
     }
 }
 
