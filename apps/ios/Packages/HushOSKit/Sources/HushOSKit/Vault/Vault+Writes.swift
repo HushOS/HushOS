@@ -1480,7 +1480,7 @@ extension Vault {
                 try await sealPart(begun.content, of: (begun.chunkCount, begun.chunkBytes), index: index, from: handle, thumbnail: thumbnail, into: sealed)
                 // A part the network dropped is sent again; an expired address is fetched fresh first.
                 var partURL = url
-                let etag = try await Resumable.run(onExpired: {
+                let etag = try await Resumable.run(sleep: retryPause, onExpired: {
                     let more = try await api.partUrls(uploadId: begun.uploadId, workspaceId: begun.workspaceId, from: partNumber, count: 64)
                     for part in more.parts { urls[part.partNumber] = part }
                     if let fresh = urls[partNumber].flatMap({ URL(string: $0.url) }) { partURL = fresh }
@@ -1497,7 +1497,7 @@ extension Vault {
             // A sync that broke off meanwhile left the own drive's rows behind the server: brought up to date as patiently as
             // a part is sent, before the completion, which is refused otherwise with every byte already in the store.
             if begun.workspaceId.lowercased() == shownWorkspace?.workspaceId.lowercased() {
-                try await Resumable.run(sleep: { seconds in try await outsideWriteTurn { try await Task.sleep(for: .seconds(seconds)) } }) {
+                try await Resumable.run(sleep: { seconds in try await outsideWriteTurn { try await retryPause(seconds) } }) {
                     try await catchUpBeforeWriting()
                 }
             }
@@ -1540,7 +1540,7 @@ extension Vault {
                     attempt += 1
                     if sent.went { inDoubt = true }
                     guard moveOf != nil || settles, attempt < 4 else { throw DriveAPIError.transport(why) }
-                    try await Task.sleep(for: .seconds(attempt))
+                    try await retryPause(Double(attempt))
                 }
             }
         } catch let landed as UploadLanded {
