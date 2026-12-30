@@ -1,0 +1,49 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyShares.kt
+  s_4677cab5ae2f49::t_b9a14c9a5fc5b0 488
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyShares.swift
+  s_4677cab5ae2f49::t_70d24713aeb43e 809
+crates/hushos-core/fixtures/family-share-repair.json
+  s_4677cab5ae2f49::t_983af5d6bb2315 14,16,22,24,30,32,50,79,108,144,186,234,269,303,332,371,400,439,466,493,520,544,578,612,692,721,737,774,811,844,885,972,1206-1470
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_0329c5427bc4c2 5936
+crates/hushos-core/src/groups/family_shares.rs
+  s_4677cab5ae2f49::t_65f485efccf343 624-639,1516-1517,1523,1525,1806,1835-1843
+crates/hushos-core/tests/family_share_repair.rs
+  s_4677cab5ae2f49::t_205507f55ffa7d 6-8,230-251
+docs/family-sharing-design.md
+  s_4677cab5ae2f49::t_d15341ff8694dc 195
+packages/crypto/scripts/family-share-repair-fixtures.ts
+  s_4677cab5ae2f49::t_faf7996f094283 15,518-555,630,634-636,657
+packages/crypto/src/groups/family-share-repair-testkit.ts
+  s_4677cab5ae2f49::t_efd104c04b3dec 19,81-88
+packages/crypto/src/groups/family-share-repair.test.ts
+  s_4677cab5ae2f49::t_f2bb9ed7a43e2d 3,21,24-25
+packages/crypto/src/groups/family-shares.ts
+  s_4677cab5ae2f49::t_c529a783127d10 423-444
+packages/crypto/src/index.ts
+  s_4677cab5ae2f49::t_00d9d55996d1c4 112
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_40e67528e9f8b6 1351-1352,4233
+packages/drive/src/client.family-pending.test.ts
+  s_4677cab5ae2f49::t_637f022d665df0 2,87-90,110,118-133,249,253-255,276-277,289,762-802
+packages/drive/src/client.family-shares.test.ts
+  s_4677cab5ae2f49::t_a437e658f97b75 144
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_234f322478d376 11,29,31,805,946,5916-5923,5990,5994-5998,6040,6058,6081-6086,6100,6129-6133,6136,6222-6223,6227-6228,6237,6243,6282-6283
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "25ae889069f0e84aab0112fd426097282ae81c7f",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
