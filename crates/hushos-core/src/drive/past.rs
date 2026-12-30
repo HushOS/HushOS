@@ -31,6 +31,7 @@ use crate::primitives::signatures::{
 };
 use crate::trust::only_version2::SigningIdentity;
 use serde::Deserialize;
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 /* ------------------------------------------------------------------ */

@@ -17,6 +17,7 @@ use crate::shape::{self, encoded, number, text};
 use hushos_core::fuzzing::{self, encode_statement, parse_statement};
 use hushos_core::*;
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 /// Every target, by the name both twins and the scripts use.
 pub const TARGETS: &[&str] = &[
@@ -3863,6 +3864,7 @@ mod tests {
             let document = json!({
                 "op": "row", "signed": case["record"], "signer": case["signer"], "signature": case["signature"],
                 "answer": case["half"], "person": known, "seen": case["seen"] == true,
+                "contentRoot": case["contentRoot"],
             });
             assert_eq!(signed_v2(&document), Some(ok(case["expected"].clone())), "{}", case["name"]);
             judged += 1;

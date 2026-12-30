@@ -2497,6 +2497,7 @@ mod tests {
             current: signing_public_key(seed.clone()).unwrap(),
             retired: vec![],
             seen: false,
+            only_version2: vec![],
         });
         for (suite, whole) in [(3, Integrity::Verified), (4, Integrity::Unchecked)] {
             let id = |n: u8| format!("{n:08x}-1111-4111-8111-111111111111");
@@ -2569,8 +2570,12 @@ mod tests {
     #[test]
     fn a_version_1_signature_says_nothing_of_a_file_in_a_later_suite() {
         let [seed, envelope, key_envelope] = [random(32), random(120), random(72)];
-        let me =
-            TrustedKeys { current: signing_public_key(seed.clone()).unwrap(), retired: vec![], seen: false };
+        let me = TrustedKeys {
+            current: signing_public_key(seed.clone()).unwrap(),
+            retired: vec![],
+            seen: false,
+            only_version2: vec![],
+        };
         let statement = VersionStatement { content_suite: 9, ..version() };
         let signature = sign(&seed, &version_message(&statement, &envelope).unwrap()).unwrap();
         let read =
