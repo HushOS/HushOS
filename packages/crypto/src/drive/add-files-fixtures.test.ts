@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { UnopenedError } from '../primitives/errors';
 import { decode, encode } from '../primitives/keys';
 import {
     addFilesKeys,
@@ -68,18 +69,24 @@ describe.each([
             link.pin,
         ]);
         const keys = await addFilesKeys(record.seed, maker.linkId);
-        expect(link.drops).toHaveLength(2);
-        for (const drop of link.drops) {
+        const drops: AddFilesFixture['drops'] = link.drops;
+        expect(drops.map(({ contentSuite }) => contentSuite)).toEqual([3, 3, 4]);
+        for (const drop of drops) {
             const envelopes = {
                 keyEnvelope: decode(drop.keyEnvelope),
                 bodyEnvelope: decode(drop.bodyEnvelope),
             };
-            expect(await openDrop(envelopes, keys, drop.context)).toEqual({
-                record: {
-                    contentKey: decode(drop.contentKey),
-                    plaintextSize: drop.plaintextSize,
-                    thumbnailBytes: drop.thumbnailBytes,
-                },
+            const { contentSuite, plaintextSize, thumbnailBytes, thumbnailHash, root } = drop;
+            const sizes = { contentKey: decode(drop.contentKey), plaintextSize, thumbnailBytes };
+            expect(await openDrop(envelopes, keys, drop.context, contentSuite)).toEqual({
+                file:
+                    root && thumbnailHash
+                        ? {
+                              suite: 4,
+                              record: { ...sizes, thumbnailHash: decode(thumbnailHash) },
+                              root: decode(root),
+                          }
+                        : { suite: 3, record: sizes },
                 details: drop.details,
             });
             const { node, version } = drop;
@@ -93,7 +100,7 @@ describe.each(
 )(
     'a maker’s record from before there were pins, as the $madeBy sealed it',
     ({ maker, settingsKey, makerRecord, seed, blind, token, drops }) => {
-        it('opens the file that waits, and is no record for anything else', async () => {
+        it('gives its seed alone, and what was sent then is refused', async () => {
             const own = [decode(makerRecord), decode(settingsKey), maker] as const;
             const opened = await openRecordsSeed(...own);
             expect(opened).toEqual({
@@ -102,13 +109,13 @@ describe.each(
                 token: decode(token),
                 pin: new Uint8Array(32),
             });
-            const { context, details, ...drop } = drops[0]!;
+            const { context, ...drop } = drops[0]!;
             const sealed = {
                 keyEnvelope: decode(drop.keyEnvelope),
                 bodyEnvelope: decode(drop.bodyEnvelope),
             };
             const keys = await addFilesKeys(opened.seed, maker.linkId);
-            expect((await openDrop(sealed, keys, context)).details).toEqual(details);
+            await expect(openDrop(sealed, keys, context, 3)).rejects.toThrow(UnopenedError);
             await expect(openMakerRecord(...own)).rejects.toThrow('keys could not be opened');
         });
     },

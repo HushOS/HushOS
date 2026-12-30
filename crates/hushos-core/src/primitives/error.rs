@@ -12,9 +12,17 @@ pub enum CoreError {
     /// An envelope did not open: the wrong key, the wrong context, or damaged bytes.
     #[error("{0}")]
     Sealed(String),
+    /// The file is stored in a way only a later version of the app knows, or this caller doesn't ask for its check.
+    /// **Nothing was found out about the file**: never written down as a file that is damaged, missing or not whole.
+    #[error("{0}")]
+    UnknownSuite(String),
 }
 
 pub type CoreResult<T> = Result<T, CoreError>;
+
+pub(crate) fn unknown_suite() -> CoreError {
+    CoreError::UnknownSuite("Update HushOS to open this file.".into())
+}
 
 pub(crate) fn input(message: impl Into<String>) -> CoreError {
     CoreError::Input(message.into())

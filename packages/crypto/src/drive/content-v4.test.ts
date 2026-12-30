@@ -231,7 +231,7 @@ describe('the version envelope', () => {
 
     /* Whoever has the file's key can seal any bytes here. */
     it.each([
-        ['another chunk size', 76, [0x01, 0, 0, 0], 'does not support'],
+        ['another chunk size', 76, [0x01, 0, 0, 0], 'Update HushOS'],
         ['a size past what a number holds', 32, [0x00, 0x20, 0, 0, 0, 0, 0, 0], 'Invalid version'],
         ['too long a thumbnail', 40, [0, 1, 0, 1], 'Invalid version'],
         ['a hash of no thumbnail', 40, [0, 0, 0, 0], 'Invalid version'],

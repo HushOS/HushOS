@@ -1,4 +1,4 @@
-import { CryptoError, UnopenedError } from '../primitives/errors';
+import { CryptoError, UnknownSuiteError, UnopenedError } from '../primitives/errors';
 import type { NewId } from '../primitives/ids';
 import { decode, encode } from '../primitives/keys';
 import {
@@ -596,7 +596,8 @@ export function createAddLinksSession(session: {
         record: VersionRecord,
         details: DropDetails,
     ) {
-        const drop = await sealDrop(record, details, pageOf(at).publicKeys, at);
+        const file = { suite: CONTENT_SUITE, record } as const;
+        const drop = await sealDrop(file, details, pageOf(at).publicKeys, at);
         return { keyEnvelope: encode(drop.keyEnvelope), body: encode(drop.bodyEnvelope) };
     }
     async function report({ operators, ...at }: AddLinkRequests['driveSealPageReport']) {
@@ -606,7 +607,6 @@ export function createAddLinksSession(session: {
     /* The sizes a drop gives must be the stored object's: they decide how it is read. */
     function sizesHold({ plaintextSize, thumbnailBytes }: VersionRecord, file: SentFile) {
         return (
-            file.contentSuite === CONTENT_SUITE &&
             chunkCount(contentLength(CONTENT_SUITE, plaintextSize, thumbnailBytes)) ===
                 file.chunkCount &&
             String(ciphertextSize(CONTENT_SUITE, plaintextSize, thumbnailBytes)) ===
@@ -634,11 +634,18 @@ export function createAddLinksSession(session: {
         // Listed again as it was: what is held stays, proven or being read just now.
         const same = held.get(file.objectId);
         if (same?.opened === opened) return { ...same.details, size: same.record.plaintextSize };
-        const { record, details } = await openDrop(
+        const { file: sent, details } = await openDrop(
             { keyEnvelope: decode(file.keyEnvelope), bodyEnvelope: decode(file.body) },
             own,
             at,
+            file.contentSuite,
         );
+        // Suite 4 is taken in once its stored bytes are held to the root in the box.
+        if (sent.suite !== CONTENT_SUITE) {
+            sent.record.contentKey.fill(0);
+            throw new UnknownSuiteError();
+        }
+        const { record } = sent;
         const contentKey = record.contentKey.slice() as Uint8Array<ArrayBuffer>;
         record.contentKey.fill(0);
         if (!sizesHold(record, file)) {

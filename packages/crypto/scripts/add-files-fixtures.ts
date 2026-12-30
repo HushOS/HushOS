@@ -10,13 +10,14 @@ import {
     sealLinkTitle,
     sealMakerRecord,
     sentFileIds,
+    type DropFile,
 } from '../src/drive/add-files';
 import type { AddFilesFixture } from '../src/drive/add-files-testkit';
 import { generateLinkSalt, linkKeyFrom, passwordKey } from '../src/drive/links';
 import { encode } from '../src/primitives/keys';
 
 /*
- * A link that lets people add files as the web makes it, with two files sent through it, for the Rust
+ * A link that lets people add files as the web makes it, with three files sent through it, for the Rust
  * core to open (`crates/hushos-core/tests/add_files_fixtures.rs`). Writes
  * `crates/hushos-core/fixtures/web-add-files.json`; the core's mirror is
  * `examples/add_files_fixtures.rs`. Regenerate both with `bun run fixtures:add-files` at the root.
@@ -39,8 +40,9 @@ const linkKey = await linkKeyFrom(secret, fromPassword);
 const title = 'Papers for 2026 📁';
 
 const drops: AddFilesFixture['drops'] = [];
-for (const [plaintextSize, thumbnailBytes, details] of [
+for (const [contentSuite, plaintextSize, thumbnailBytes, details] of [
     [
+        3,
         5_000_000_000,
         1234,
         {
@@ -50,17 +52,26 @@ for (const [plaintextSize, thumbnailBytes, details] of [
             from: 'José',
         },
     ],
-    [0, 0, { name: 'a'.repeat(255), mime: null, modified: null, from: null }],
+    [3, 0, 0, { name: 'a'.repeat(255), mime: null, modified: null, from: null }],
+    [4, 9_000_000, 500, { name: 'beach.jpg', mime: 'image/jpeg', modified: null, from: 'Erik' }],
 ] as const) {
     const context = { workspaceId, linkId, dropId: id(), objectId: id() };
     const contentKey = random(32);
     const record = { contentKey, plaintextSize, thumbnailBytes };
-    const drop = await sealDrop(record, details, publicKeys, context);
+    const [thumbnailHash, root] = [random(32), random(32)];
+    const file: DropFile =
+        contentSuite === 4
+            ? { suite: contentSuite, record: { ...record, thumbnailHash }, root }
+            : { suite: contentSuite, record };
+    const drop = await sealDrop(file, details, publicKeys, context);
     drops.push({
         context,
         contentKey: encode(contentKey),
         plaintextSize,
         thumbnailBytes,
+        contentSuite,
+        thumbnailHash: file.suite === 4 ? encode(thumbnailHash) : null,
+        root: file.suite === 4 ? encode(root) : null,
         details,
         ...(await sentFileIds(seed, context)),
         keyEnvelope: encode(drop.keyEnvelope),

@@ -10,8 +10,8 @@
 use crate::drive::add_files::{
     add_files_box_seal, add_files_keys, add_files_pass, add_files_pin, add_files_secret, drop_open,
     link_title_open, link_title_seal, maker_record_open, maker_record_seal, records_seed, sent_file_ids,
-    AddFilesContext, AddFilesKeys, DropContext, DropDetails, FamilyKey, LinkSeed, MakerContext, MakerRecord,
-    SealedDrop,
+    AddFilesContext, AddFilesKeys, DropContext, DropDetails, DropFile, FamilyKey, LinkSeed, MakerContext,
+    MakerRecord, SealedDrop,
 };
 use crate::drive::add_links_document::{
     add_link, prune_links, read_add_links, tidy_links, write_add_links, AddLinkEntry, AddLinks, ReadAddLinks,
@@ -21,7 +21,7 @@ use crate::drive::links::{
     check_link_password, link_key, link_password_key, LINK_SALT_BYTES, LINK_SECRET_BYTES, LINK_TOKEN_BYTES,
 };
 use crate::primitives::bytes::{decode, encode, random, KEY_BYTES};
-use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::primitives::error::{input, unknown_suite, CoreError, CoreResult};
 use crate::primitives::ids::NewId;
 use crate::AreaLedger;
 use sha2::{Digest as _, Sha256};
@@ -538,18 +538,16 @@ fn sent_open(
         key_envelope: decode("file key", &file.key_envelope, None)?,
         body_envelope: decode("file details", &file.body, None)?,
     };
-    let opened = drop_open(at, keys.clone(), sealed)?;
+    let opened = drop_open(at, keys.clone(), sealed, file.content_suite)?;
+    // Suite 4 is taken in once the apps hold its stored bytes to the root in the box.
+    let DropFile::Padded(content) = opened.file else { return Err(unknown_suite()) };
     // They decide how the object is read, so they must be the object's.
-    let layout =
-        content_layout(CONTENT_SUITE, opened.content.plaintext_size, opened.content.thumbnail_bytes)?;
-    if file.content_suite != CONTENT_SUITE
-        || layout.chunk_count != file.chunk_count
-        || layout.ciphertext_size != file.ciphertext_size
-    {
+    let layout = content_layout(CONTENT_SUITE, content.plaintext_size, content.thumbnail_bytes)?;
+    if layout.chunk_count != file.chunk_count || layout.ciphertext_size != file.ciphertext_size {
         return Ok(OpenedSentFile::Damaged);
     }
     let [node, version] = sent_file_ids(seed, ctx, &file.object_id)?;
-    Ok(OpenedSentFile::Opened { content: opened.content, details: opened.details, node, version })
+    Ok(OpenedSentFile::Opened { content, details: opened.details, node, version })
 }
 
 /* What a computer runs when it is opened, or a phone installs; and documents that carry macros. */
@@ -723,7 +721,7 @@ mod tests {
         };
         let content = ContentKey { key: random(32).into(), plaintext_size: size, thumbnail_bytes: 0 };
         let details = DropDetails { name: Some(name.into()), mime: None, modified: None, from: None };
-        let sealed = drop_seal(at.clone(), public_keys.to_vec(), content, details).unwrap();
+        let sealed = drop_seal(at.clone(), public_keys.to_vec(), DropFile::Padded(content), details).unwrap();
         let layout = content_layout(CONTENT_SUITE, size, 0).unwrap();
         SentFile {
             id: at.drop_id,

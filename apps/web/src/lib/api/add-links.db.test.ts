@@ -325,7 +325,7 @@ async function sentThrough(
         plaintextSize: 1_000_000,
         thumbnailBytes: 0,
     };
-    const drop = await addFiles.sealDrop(record, details, await opened.keys(), ctx);
+    const drop = await addFiles.sealDrop({ suite: 3, record }, details, await opened.keys(), ctx);
     const begun = await visitors.send('POST', '', {
         ticket,
         id: ctx.dropId,
@@ -382,8 +382,10 @@ async function openedBy(who: Person, settingsKey: Uint8Array) {
                     dropId: file.id,
                     objectId: file.objectId,
                 },
+                file.contentSuite,
             );
-            return { file, ended: link.ended as boolean, ...opened };
+            const ended = link.ended as boolean;
+            return { file, ended, record: opened.file.record, details: opened.details };
         }),
     );
 }
@@ -919,9 +921,8 @@ async function openedWith(who: Person, link: { id: string; seed: Uint8Array }) {
     expect(status).toBe(200);
     const keys = await addFiles.addFilesKeys(link.seed, link.id);
     const opened = await Promise.all(
-        body.files.map(async (file: any) => ({
-            file,
-            ...(await addFiles.openDrop(
+        body.files.map(async (file: any) => {
+            const sent = await addFiles.openDrop(
                 { keyEnvelope: bytes(file.keyEnvelope), bodyEnvelope: bytes(file.body) },
                 keys,
                 {
@@ -930,8 +931,10 @@ async function openedWith(who: Person, link: { id: string; seed: Uint8Array }) {
                     dropId: file.id,
                     objectId: file.objectId,
                 },
-            )),
-        })),
+                file.contentSuite,
+            );
+            return { file, record: sent.file.record, details: sent.details };
+        }),
     );
     return { links: body.links, opened };
 }
