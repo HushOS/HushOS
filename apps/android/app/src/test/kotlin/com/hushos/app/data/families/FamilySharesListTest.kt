@@ -357,8 +357,8 @@ class FamilySharesListTest {
     }
 
     /*
-     * A share's look is owed as its list is sent, under a name that nothing which looked at the list before can pay. Fails if the
-     * app, closed right after, leaves nothing to look again.
+     * A share's look is owed as its list is sent, and one owed before that doesn't stand for it. Fails if nothing is left to
+     * look again.
      */
     @Test
     fun aShareOwesItsLookAsItsListIsSent() {
@@ -375,6 +375,24 @@ class FamilySharesListTest {
         share(folder, "a")
         assertEquals(listOf("a"), earlier.map { it.except })
         assertEquals(listOf("a"), sent.map { it.except })
+        assertTrue(owed.isEmpty)
+    }
+
+    /* A look owed for a list is paid by that list or a later one, never by one before it. Fails if the list as it was pays it. */
+    @Test
+    fun aLookWaitsForTheListItIsOwedFor() {
+        forPair("a")
+        val folder = Folder()
+        folder.live = emptySet()
+        folder.before = { folder.before = null; throw com.hushos.app.data.drive.Unreachable() }
+        assertThrows(com.hushos.app.data.drive.Unreachable::class.java) { share(folder, "a") }
+        repeat(2) { runCatching { list(folder).update(paying(*owed.looks.toTypedArray())) } }
+        assertEquals(1, owed.looks.size)
+        assertFalse(owed.isDue)
+        folder.version = 1
+        folder.digests = listOf("a")
+        list(folder).update(paying(*owed.looks.toTypedArray()))
+        assertEquals(emptyList<String>(), folder.digests)
         assertTrue(owed.isEmpty)
     }
 
@@ -413,7 +431,7 @@ class FamilySharesListTest {
             val kept = FamilySharesMark(listOf(SeenList(3uL, 4uL, "d4", listOf("r1", "r2")), SeenList(5uL, 6uL, "d6", null)))
             kept.seen.forEach { store.keepSeen(user, ws, it) }
             val ends = listOf(endFor(Grant("n", "sam")), endFor(Grant("n", "ana"), addedAt = 7uL, except = "e"), endFor(Grant("n", "link:l"), digest = "d"))
-            val looks = listOf(FamilyLook(Grant("n", "sam")), FamilyLook(Grant("n", "ana"), "e"))
+            val looks = listOf(FamilyLook(Grant("n", "sam")), FamilyLook(Grant("n", "ana"), "e", from = 7))
             store.pend(user, ws) { FamilyOwed(ends, looks) }
             val again = FamilySharesStore(folder).read(user, ws)
             assertEquals(kept, again.mark)

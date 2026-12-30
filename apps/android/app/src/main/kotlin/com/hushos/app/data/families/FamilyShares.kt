@@ -459,18 +459,18 @@ internal fun keptEnd(kept: String): FamilyEnd? {
 /*
  * A look owed at what a folder's list holds for a pair, once this device ended or shared it: what the server, asked after the
  * list was read, doesn't serve as live comes off too (FamilyList.compared). It takes nothing off itself. `except`: the record
- * shared here. Each has a `name` of its own, so an earlier edit's answer never settles a later one.
+ * shared here. Each has a `name` of its own, so an earlier edit's answer never settles a later one. `from`: the version of the
+ * document a share's list was sent as; only a list read or stored at that version or later pays it.
  */
-data class FamilyLook(val grant: Grant, val except: String? = null, val name: String = java.util.UUID.randomUUID().toString()) {
-    /* The same, owed anew. */
-    val again: FamilyLook get() = FamilyLook(grant, except)
-    val kept: String get() = "${grant.nodeId}|${grant.grantee}|${except.orEmpty()}|$name"
+data class FamilyLook(val grant: Grant, val except: String? = null, val name: String = java.util.UUID.randomUUID().toString(), val from: Int? = null) {
+    val kept: String get() = "${grant.nodeId}|${grant.grantee}|${except.orEmpty()}|$name" + from?.let { "|$it" }.orEmpty()
 
     companion object {
         fun of(kept: String): FamilyLook? {
             val parts = kept.split('|')
-            if (parts.size != 4 || parts[0].isEmpty() || parts[1].isEmpty() || parts[3].isEmpty()) return null
-            return FamilyLook(Grant.of(parts[0], parts[1]), parts[2].ifEmpty { null }, parts[3])
+            if (parts.size !in 4..5 || parts[0].isEmpty() || parts[1].isEmpty() || parts[3].isEmpty()) return null
+            val from = parts.getOrNull(4)?.let { it.toIntOrNull()?.takeIf { at -> at > 0 } ?: return null }
+            return FamilyLook(Grant.of(parts[0], parts[1]), parts[2].ifEmpty { null }, parts[3], from)
         }
     }
 }
@@ -478,6 +478,8 @@ data class FamilyLook(val grant: Grant, val except: String? = null, val name: St
 /* All this device owes a folder's list. */
 data class FamilyOwed(val ends: List<FamilyEnd> = emptyList(), val looks: List<FamilyLook> = emptyList()) {
     val isEmpty: Boolean get() = ends.isEmpty() && looks.isEmpty()
+    /* Whether trying again soon may settle something. A look that waits for a later list is asked again at each family check. */
+    val isDue: Boolean get() = ends.isNotEmpty() || looks.any { it.from == null }
 }
 
 /*
@@ -488,6 +490,9 @@ data class FamilyOwed(val ends: List<FamilyEnd> = emptyList(), val looks: List<F
 internal class FamilyListChange(val add: FamilyListEntry? = null, var ends: List<FamilyEnd> = emptyList(), var looks: List<FamilyLook> = emptyList()) {
     val closed = HashMap<FamilyEnd, FamilyEnd>()
 }
+
+/* What a folder's list holds as this phone read or stored it, and the version of its document (0 with none). */
+internal class FamilyListNow(val number: Int, val entries: List<FamilyListEntry>)
 
 /* The records of `entries` that `ends` take off, each looked for among the ends of its own pair only. */
 internal fun takenOff(ends: List<FamilyEnd>, entries: List<FamilyListEntry>): Set<String> {
@@ -510,7 +515,7 @@ internal class FamilyList(
     private val store: FamilySharesStore, private val user: String, private val ws: String,
     private val doc: () -> FamilySharesDoc,
     private val served: (List<FamilyListEntry>) -> Set<String>?,
-    private val writing: (() -> List<FamilyListEntry>) -> List<FamilyListEntry> = { it() },
+    private val writing: (() -> FamilyListNow) -> FamilyListNow = { it() },
     private val tell: (List<LeftOff>, Set<String>) -> Unit = { _, _ -> },
 ) {
     private fun owed() = store.read(user, ws).owed
@@ -526,12 +531,9 @@ internal class FamilyList(
         var change = first
         val sharing = first.add != null
         for (time in 0..LIST_LOOKS) {
-            // Only a share just made owes its look under another name: any other tried again stays the same one.
-            val anew = change.add != null
             val listed = try {
                 edited(change)
             } catch (error: Exception) {
-                if (anew) owing(FamilyOwed(looks = change.looks.map { it.again }), change.looks)
                 if (time > 0 && sharing) return
                 throw error
             }
@@ -540,7 +542,7 @@ internal class FamilyList(
             val (found, unpaid) = compared(paid, listed)
             val again = sharedSince(before)
             val gone = found.filter { it.grant to it.digest !in again }
-            change = owing(FamilyOwed(gone, if (anew) unpaid.map { it.again } else unpaid), paid)
+            change = owing(FamilyOwed(gone, unpaid), paid)
             if (unpaid.isEmpty()) return
             // No answer, or listed again behind every edit: the family's next check goes on from here.
             if (gone.isEmpty() || time == LIST_LOOKS) {
@@ -560,29 +562,29 @@ internal class FamilyList(
      * What `looks` find: of what `listed`, read or stored by this device just now, holds for their pairs, what the server, asked
      * after that, doesn't serve as live. A share is listed after the server made it, and off the list after the server ended it,
      * so the two can cross: whoever comes last finds the entry. It is owed up to the version it is listed at: one listed since
-     * stays. With them, the looks that found something, and those the server gave no whole answer to. Its word only ever takes
-     * more off: what this device ended itself comes off without it.
+     * stays. With them, the looks that found something, those the server gave no whole answer to, and those owed for a later list
+     * than this (`from`). Its word only ever takes more off: what this device ended itself comes off without it.
      */
-    private fun compared(looks: List<FamilyLook>, listed: List<FamilyListEntry>): Pair<List<FamilyEnd>, List<FamilyLook>> {
+    private fun compared(looks: List<FamilyLook>, listed: FamilyListNow): Pair<List<FamilyEnd>, List<FamilyLook>> {
         val found = ArrayList<FamilyEnd>()
         val unpaid = ArrayList<FamilyLook>()
         for (owed in looks.groupBy { it.grant.nodeId }.values) {
             val grants = owed.map { it.grant }.toSet()
-            val left = listed.filter { Grant.of(it) in grants }
+            val left = listed.entries.filter { Grant.of(it) in grants }
             val live = if (left.isEmpty()) emptySet() else served(left)
             val off = if (live == null) emptyList() else left.filter { it.digest !in live }
-            if (live == null || off.isNotEmpty()) unpaid += owed
+            unpaid += owed.filter { live == null || off.isNotEmpty() || (it.from ?: 0) > listed.number }
             found += off.map { endFor(Grant.of(it), it.digest, it.addedAt) }
         }
         return found to unpaid
     }
 
     /* One edit, and what the list holds then; what repairs on the way left off told once it is through (a share it lists doesn't end). */
-    private fun edited(change: FamilyListChange): List<FamilyListEntry> {
+    private fun edited(change: FamilyListChange): FamilyListNow {
         val leftOff = ArrayList<LeftOff>()
         var listed = emptySet<String>()
         try {
-            return writing { FamilyListTurns.of("$user/$ws").withLock { attempt(change, leftOff) } }.also { listed = it.map { at -> at.digest }.toSet() }
+            return writing { FamilyListTurns.of("$user/$ws").withLock { attempt(change, leftOff) } }.also { listed = it.entries.map { at -> at.digest }.toSet() }
         } finally {
             tell(leftOff, listed)
         }
@@ -597,13 +599,14 @@ internal class FamilyList(
      * kept so before anything is written, and dropped if it takes nothing off. So neither a failed write, nor one whose answer
      * was lost, nor one another device beat, takes off what is listed later. Looks are settled by none of it.
      */
-    private fun attempt(change: FamilyListChange, leftOff: MutableList<LeftOff>): List<FamilyListEntry> {
+    private fun attempt(change: FamilyListChange, leftOff: MutableList<LeftOff>): FamilyListNow {
         val doc = doc()
         val add = change.add
         var tries = 0
         while (true) {
             val read = readCheckedList(doc, leftOff) { store.read(user, ws) }
             store.keepMark(user, ws, read.checked.mark)
+            val base = read.served?.second ?: 0
             val now = read.checked.list?.entries.orEmpty()
             val version = read.checked.list?.listVersion ?: 0uL
             for (open in read.owed + change.ends) if (open.addedAt == null) change.closed.getOrPut(open) { open.copy(addedAt = version) }
@@ -630,12 +633,11 @@ internal class FamilyList(
                 }
                 // Listed now, at the version written, also where the list holds the very same record.
                 next = next + FamilyListEntry(add.digest, add.nodeId, add.grantee)
-            } else if (off.isEmpty()) return next
-            val base = read.served?.second ?: 0
+            } else if (off.isEmpty()) return FamilyListNow(base, next)
             val signed = doc.sign(read.document, read.served?.second?.toULong(), next, read.checked.mark)
             val (envelope, keyVersion) = doc.seal(base + 1, signed.document)
-            // A share's look again, under another name: from here it is listed, and what looked at the list before pays none of it.
-            if (add != null) change.looks = change.looks.map { it.again }.also { looks -> store.owe(user, ws, FamilyOwed(looks = looks), change.looks) }
+            // From here on a share's look is owed for the list sent now.
+            if (add != null) change.looks = change.looks.map { it.copy(from = base + 1) }.also { looks -> store.owe(user, ws, FamilyOwed(looks = looks), change.looks) }
             try {
                 doc.put(base, envelope, keyVersion)
             } catch (error: ApiError) {
@@ -646,7 +648,7 @@ internal class FamilyList(
             store.keepMark(user, ws, signed.mark)
             store.pend(user, ws) { it.copy(ends = it.ends.filter { end -> end !in given }) }
             val written = signed.mark.seen.lastOrNull()?.listVersion ?: 0uL
-            return next.map { if (it.addedAt > 0uL) it else it.copy(addedAt = written) }
+            return FamilyListNow(base + 1, next.map { if (it.addedAt > 0uL) it else it.copy(addedAt = written) })
         }
     }
 
@@ -826,7 +828,7 @@ const val LIST_WAITS_HERE = "HushOS tries again by itself."
 private fun Vault.familyList(ws: String): FamilyList? {
     val groupId = familyOf(ws) ?: return null
     val user = familyUserIdOrNull() ?: return null
-    fun edit(attempt: () -> List<FamilyListEntry>) = writing {
+    fun edit(attempt: () -> FamilyListNow) = writing {
         if (!familyTarget(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
         attempt()
     }
@@ -949,7 +951,8 @@ private fun Vault.endsOf(ws: String, grant: Grant, record: SignedShareRecord?): 
 
 /*
  * What this account still owes its family folders' lists (each family check: the background pass, a family page's refresh),
- * tried again now with every look, where the folder takes a write: an end or a share pays only its own. False when any is still owed.
+ * tried again now with every look, where the folder takes a write: an end or a share pays only its own. False when any is
+ * still due (`FamilyOwed.isDue`).
  */
 fun Vault.settleOwedRemovals(workspaceIds: Collection<String>? = null): Boolean {
     val user = familyUserIdOrNull() ?: return true
@@ -960,11 +963,10 @@ fun Vault.settleOwedRemovals(workspaceIds: Collection<String>? = null): Boolean 
         try {
             val list = familyList(ws) ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
             list.update(FamilyListChange(looks = store.read(user, ws).owed.looks))
-            if (!store.read(user, ws).owed.isEmpty) settled = false
         } catch (error: Exception) {
             if (error is NotAuthenticated) throw error
-            settled = false
         }
+        if (store.read(user, ws).owed.isDue) settled = false
     }
     return settled
 }

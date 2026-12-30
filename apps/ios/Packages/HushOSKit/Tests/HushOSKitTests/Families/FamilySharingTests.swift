@@ -114,6 +114,10 @@ private actor ListServer: FamilySharesLedger {
             entries = entries.map { $0.addedAt > 0 ? $0 : FamilyListEntry(digest: $0.digest, nodeId: $0.nodeId, grantee: $0.grantee, addedAt: UInt64(version)) }
         }
         guard !alwaysStale, base == version else { throw FamilySharesStale() }
+        if keepsBack {
+            (keepsBack, keptBack) = (false, pendingWrite)
+            throw DriveAPIError.transport("lost")
+        }
         entries = pendingWrite
         version += 1
         writes += 1
@@ -122,6 +126,11 @@ private actor ListServer: FamilySharesLedger {
             throw DriveAPIError.transport("lost")
         }
     }
+    /* The next write gets no answer, and lands once `landsTheWrite` is called. */
+    private var keepsBack = false
+    private var keptBack: [FamilyListEntry] = []
+    func keepsNextWriteBack() { keepsBack = true }
+    func landsTheWrite() { (entries, version) = (keptBack, version + 1) }
     /* The next write lands and its answer doesn't. */
     private var losesAnswer = false
     func losesNextAnswer() { losesAnswer = true }
@@ -359,8 +368,8 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
     }
 
     /*
-     * A share's look is owed as its list is sent, under a name that nothing which looked at the list before can pay. Fails if the
-     * app, closed right after, leaves nothing to look again.
+     * A share's look is owed as its list is sent, and one owed before that doesn't stand for it. Fails if nothing is left to
+     * look again.
      */
     @Test func aShareOwesItsLookAsItsListIsSent() async throws {
         let server = ListServer()
@@ -369,6 +378,21 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
         try await Self.list(entry("n", "sam", "a"), on: server)
         #expect(await server.earlier.map(\.except) == ["a"])
         #expect(await server.looksAsSent.map(\.except) == ["a"])
+        #expect(await server.owes.isEmpty)
+    }
+
+    /* A look owed for a list is paid by that list or a later one, never by one before it. Fails if the list as it was pays it. */
+    @Test func aLookWaitsForTheListItIsOwedFor() async throws {
+        let server = ListServer()
+        await server.keepsNextWriteBack()
+        await #expect(throws: DriveAPIError.self) { try await Self.list(entry("n", "sam", "a"), on: server) }
+        for _ in 0 ..< 2 { _ = try? await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: server.owes.looks)) }
+        #expect(await server.owes.looks.count == 1)
+        #expect(await !server.owes.isDue)
+        await server.landsTheWrite()
+        #expect(await server.pairs == ["n/sam/a"])
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: server.owes.looks))
+        #expect(await server.pairs.isEmpty)
         #expect(await server.owes.isEmpty)
     }
 
@@ -452,8 +476,8 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
                     FamilyEnd(FamilyGrant(nodeId: "n", grantee: "link:l"), digest: "d", addedAt: 7, except: "x")]
         for end in ends { #expect(FamilyEnd(kept: end.kept) == end, "\(end.kept)") }
         #expect(FamilyEnd(Self.sam).kept == "n|sam")
-        for look in [FamilyLook(grant: Self.sam), FamilyLook(grant: Self.sam, except: "x")] { #expect(FamilyLook(kept: look.kept) == look) }
-        #expect(FamilyLook(kept: "n|sam||") == nil)
+        for look in [FamilyLook(grant: Self.sam), FamilyLook(grant: Self.sam, except: "x"), FamilyLook(grant: Self.sam, from: 7)] { #expect(FamilyLook(kept: look.kept) == look) }
+        for damaged in ["n|sam||", "n|sam||one|0", "n|sam||one|x"] { #expect(FamilyLook(kept: damaged) == nil, "\(damaged)") }
         for damaged in ["n|sam|0||", "n|sam|-1||", "n|sam|x||", "n|sam|3", "n|sam|3|d", "|sam", "n", ""] { #expect(FamilyEnd(kept: damaged) == nil, "\(damaged)") }
     }
 
