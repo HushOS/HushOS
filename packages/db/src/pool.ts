@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { billingEnv } from '@hushos/env/billing';
 import { versionsEnv } from '@hushos/env/versions';
 import type { db } from './client';
@@ -72,7 +72,22 @@ export { GIB, wholeGibUp } from './pool-count';
  * they cross a whole GiB, which managers already see (3.9). It costs up to a GiB
  * of the pool per part (each member, and the folders).
  */
-export type PoolPart = { workspaceId: string | null; used: bigint; reserved: bigint };
+export type PoolPart = {
+    workspaceId: string | null;
+    used: bigint;
+    reserved: bigint;
+    /* Of `used`, without earlier versions of files, from the same statement. */
+    files: bigint;
+};
+/*
+ * `used_bytes`, and without earlier versions (counted.ts) beside it: the same where this server doesn't keep them and
+ * nobody asked for it.
+ */
+const storedIn = (storage: SQL, live: boolean) => {
+    const used = sql`${storage}.used_bytes`;
+    const files = live || versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED ? liveBytes(storage) : used;
+    return { used: live ? files : used, files };
+};
 
 /* A part as the pool counts it: its used and reserved bytes together, rounded up to a whole GiB. */
 const counted = (part: { used: bigint; reserved: bigint }, reserved: boolean) =>
@@ -105,6 +120,8 @@ export async function poolUsage(tx: Conn, groupId: string, { live = false } = {}
         counted: countedAll(parts, false),
         // The same with uploads in flight, as every reservation and pool-full count it.
         countedReserved: countedAll(parts, true),
+        // Its files, counted as `counted` is.
+        files: countedPool(parts.map((part) => part.files)),
         parts,
     };
 }
@@ -114,20 +131,22 @@ export async function poolUsage(tx: Conn, groupId: string, { live = false } = {}
  * deleted one included until its purge, and each active member's own workspace.
  */
 async function poolParts(tx: Conn, groupId: string, live: boolean): Promise<PoolPart[]> {
-    const used = live ? liveBytes(sql`s`) : sql`s.used_bytes`;
+    const { used, files } = storedIn(sql`s`, live);
     const result = await tx.execute<{
         workspace_id: string | null;
         used: string;
+        files: string;
         reserved: string;
     }>(sql`
         select null::uuid as workspace_id,
                coalesce(sum(${used}), 0)::text as used,
+               coalesce(sum(${files}), 0)::text as files,
                coalesce(sum(s.reserved_bytes), 0)::text as reserved
         from ${workspaceStorage} s
         join ${workspaces} w on w.id = s.workspace_id
         where w.group_id = ${groupId}
         union all
-        select s.workspace_id, (${used})::text, s.reserved_bytes::text
+        select s.workspace_id, (${used})::text, (${files})::text, s.reserved_bytes::text
         from ${personalWorkspaces} p
         join ${groupMemberships} m on m.user_id = p.user_id
         join ${workspaceStorage} s on s.workspace_id = p.workspace_id
@@ -138,6 +157,7 @@ async function poolParts(tx: Conn, groupId: string, live: boolean): Promise<Pool
     return result.rows.map((row) => ({
         workspaceId: row.workspace_id,
         used: BigInt(row.used),
+        files: BigInt(row.files),
         reserved: BigInt(row.reserved),
     }));
 }
@@ -184,12 +204,12 @@ async function readOwn(
     // as it was before the wait, and would miss a file that came through a link meanwhile.
     if (lock && live)
         return (await readOwn(tx, workspaceId, true)) && readOwn(tx, workspaceId, false, true);
+    const { used, files } = storedIn(sql`${workspaceStorage}`, live);
     const query = tx
         .select({
             baseQuotaBytes: workspaceStorage.baseQuotaBytes,
-            usedBytes: live
-                ? sql`${liveBytes(sql`${workspaceStorage}`)}`.mapWith(workspaceStorage.usedBytes)
-                : workspaceStorage.usedBytes,
+            usedBytes: sql`${used}`.mapWith(workspaceStorage.usedBytes),
+            filesBytes: sql`${files}`.mapWith(workspaceStorage.usedBytes),
             reservedBytes: workspaceStorage.reservedBytes,
         })
         .from(workspaceStorage)
@@ -198,7 +218,13 @@ async function readOwn(
     return row ?? null;
 }
 
-type OwnRow = { baseQuotaBytes: bigint; usedBytes: bigint; reservedBytes: bigint };
+type OwnRow = {
+    baseQuotaBytes: bigint;
+    usedBytes: bigint;
+    /* As in PoolPart. With `lock` but not `live`, as it was before the wait. */
+    filesBytes: bigint;
+    reservedBytes: bigint;
+};
 
 /* A workspace's own allowance: its base plus every grant in force now. */
 async function ownFigures(
@@ -222,6 +248,7 @@ async function ownFigures(
     return {
         allowance,
         used: own.usedBytes,
+        files: own.filesBytes,
         reserved: own.reservedBytes,
         free: allowance - own.usedBytes - own.reservedBytes,
         shown: null,
@@ -261,9 +288,10 @@ async function poolFigures(
     return {
         allowance,
         used: usage.used,
+        files: usage.parts.reduce((sum, part) => sum + part.files, 0n),
         reserved: usage.reserved,
         free: allowance - others - mine,
-        shown: { used: usage.counted, free: allowance - usage.countedReserved },
+        shown: { used: usage.counted, files: usage.files, free: allowance - usage.countedReserved },
         pool: { groupId },
     };
 }
@@ -271,10 +299,12 @@ async function poolFigures(
 export type StorageFigures = {
     allowance: bigint;
     used: bigint;
+    /* Of `used`, without earlier versions of files: from the same look, so never more than that. */
+    files: bigint;
     reserved: bigint;
     free: bigint;
     /* A pool's figures as its members read them (poolFigures); null for an own allowance. */
-    shown: { used: bigint; free: bigint } | null;
+    shown: { used: bigint; files: bigint; free: bigint } | null;
     /* The family whose pool these figures are, or null for the workspace's own allowance. */
     pool: { groupId: string } | null;
 };
@@ -390,13 +420,12 @@ export async function storageFigures(
  * A workspace's own figures, whatever pool it draws from now, read once for display: what
  * it stores and the allowance it would have on its own (its base and every grant in force),
  * which is what a pooled member keeps if they leave (docs/families-shared-pool.md 3.4).
- * `live` as for storageFigures.
  */
-export async function ownStorage(tx: Conn, workspaceId: string, live = false) {
-    const own = await readOwn(tx, workspaceId, false, live);
+export async function ownStorage(tx: Conn, workspaceId: string) {
+    const own = await readOwn(tx, workspaceId, false);
     if (!own) return null;
     const figures = await ownFigures(tx, workspaceId, own, new Date());
-    return { used: figures.used, allowance: figures.allowance };
+    return { used: figures.used, files: figures.files, allowance: figures.allowance };
 }
 
 /* The family a pool belongs to, by name, for the account's storage figures. */

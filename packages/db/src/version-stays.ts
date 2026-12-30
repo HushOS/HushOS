@@ -4,8 +4,13 @@ import type { Tx } from './drive';
 import {
     drivePlans,
     EVERY_VERSION_DAYS,
+    goesBy,
     isEarlier,
+    isPresent,
     letGoAt,
+    monthOf,
+    oldBy,
+    pastFrom,
     settingChangesAt,
     settingOf,
     timeOf,
@@ -18,35 +23,34 @@ import { workspaces } from './schema';
 
 /*
  * Until when earlier versions stay, for whoever looks at them and before a shorter time is chosen
- * (docs/version-history-design.md 1). The rule is `clearByAge` (clear-versions.ts), which says what goes now; this
- * says when that will be. A file's limits and a full drive can take one sooner, and nobody can say when.
+ * (docs/version-history-design.md 1). The rule is the worker's (`oldBy` and `goesBy`), which says what goes at a
+ * moment; `staysOf` says when that will be. A file's limits and a full drive can take one sooner, and nobody can say
+ * when.
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const month = (at: SQL) => sql`date_trunc('month', ${at} at time zone 'UTC')`;
-
 /*
- * The earlier versions of `these` that age can take, each with `may_go`, before which it never does, and `followed`,
- * when the first one replaced later in the same month may: from then on this one isn't the last of its month. One
- * that waits for a manager's device is left out, as it neither goes nor makes another go.
+ * The earlier versions of a file that age can take one day, each with `may_go`, before which it never does, and
+ * `followed`, when the first one replaced later in the same month may: from then on this one isn't the last of its
+ * month. `may_follow` is that with those that wait for a manager's device: once settled, they count as well.
  */
-const aging = (these: SQL) => sql`(
-    select *, min(may_go) over (
-        partition by node_id, retained, ${month(sql`superseded_at`)}
+const aging = (nodeId: string) => {
+    const first = (which: SQL) => sql`min(may_go) ${which} over (
+        partition by retained, ${monthOf(sql`superseded_at`)}
         order by superseded_at desc, id desc
-        rows between unbounded preceding and 1 preceding) as followed
-    from (
-        select v.id, v.node_id, v.object_id, v.retained, v.superseded_at,
-               greatest(v.superseded_at + make_interval(days => ${EVERY_VERSION_DAYS}), v.guard_until) as may_go
-        from file_versions v
-        where ${these} and ${isEarlier(sql`v`)} and not ${waits(sql`v`)}
-          and not exists (select 1 from drive_nodes n where n.id = v.node_id and n.current_version_id = v.id)
-    ) each_one)`;
-/* When one of those goes in a drive that keeps the monthly ones for `keep`. */
-const goesAt = (keep: VersionTime) => sql`(case
-    when not retained then may_go
-    when followed is null then greatest(may_go, superseded_at + ${keep}::interval)
-    else greatest(may_go, least(followed, superseded_at + ${keep}::interval)) end)`;
+        rows between unbounded preceding and 1 preceding)`;
+    return sql`(
+        select *, ${first(sql`filter (where not waiting)`)} as followed, ${first(sql``)} as may_follow
+        from (
+            select v.id, v.retained, v.superseded_at, ${waits(sql`v`)} as waiting,
+                   greatest(v.superseded_at + make_interval(days => ${EVERY_VERSION_DAYS}), v.guard_until) as may_go
+            from file_versions v
+            where v.node_id = ${nodeId} and ${isEarlier(sql`v`)} and not ${isPresent(sql`v`)}
+        ) each_one)`;
+};
+/* When one of those goes, in a drive that keeps the monthly ones for `keep`. */
+const goesAt = (keep: VersionTime, followed: SQL) => sql`(case when not retained then may_go
+    else greatest(may_go, least(${followed}, ${pastFrom(sql`superseded_at`, keep)})) end)`;
 
 /*
  * A time that begins to count later: a shorter one that was chosen today, or 30 days once a plan that ended has let
@@ -68,7 +72,11 @@ function laterTimes(drive: DrivePlan): Later[] {
     return later;
 }
 
-/* Until when a version stays. `atLeast`: it may stay longer, as it can still turn out to be the last of its month. */
+/*
+ * Until when a version stays. `atLeast`: it may stay longer. It can still turn out to be the last of its month, one
+ * replaced after it waits for a manager's device, or it is from before the file kept more and the next save counts it
+ * among those.
+ */
 export type Stays = { until: Date; atLeast: boolean };
 /* Of each earlier version of a file. One that isn't in there has no such time: nobody knows, or it waits. */
 export async function staysOf(tx: Tx, workspaceId: string, nodeId: string) {
@@ -79,31 +87,49 @@ export async function staysOf(tx: Tx, workspaceId: string, nodeId: string) {
     const later = keep === null ? [] : laterTimes(drive);
     const ms = (at: SQL) => sql`(extract(epoch from ${at}) * 1000)::float8`;
     const times = [keep ?? '30 days', ...later.map((each) => each.keep)] as const;
+    const goes = (followed: SQL) =>
+        sql`array[${sql.join(
+            times.map((time) => ms(goesAt(time, followed))),
+            sql`, `,
+        )}]`;
     const { rows } = await tx.execute<{
         id: string;
         retained: boolean;
         may_go: number;
         open: boolean;
         goes: number[];
+        settled: number[];
     }>(sql`
         select id, retained, ${ms(sql`may_go`)} as may_go,
-               followed is null and ${month(sql`superseded_at`)} = ${month(sql`now()`)} as open,
-               array[${sql.join(
-                   times.map((time) => ms(goesAt(time))),
-                   sql`, `,
-               )}] as goes
-        from ${aging(sql`v.node_id = ${nodeId}`)} aged`);
+               followed is null and ${monthOf(sql`superseded_at`)} = ${monthOf(sql`now()`)} as open,
+               ${goes(sql`followed`)} as goes, ${goes(sql`may_follow`)} as settled
+        from ${aging(nodeId)} aged where not waiting`);
+    /* The first of its times, those that begin to count later included. */
+    function first(at: number[]) {
+        let [until, sure] = [at[0]!, true];
+        for (const [index, each] of later.entries()) {
+            const then = Math.max(each.at, at[index + 1]!);
+            if (then < until) [until, sure] = [then, each.sure];
+        }
+        return { until, sure };
+    }
     for (const row of rows) {
         if (row.retained && keep === null) continue;
-        let until = row.goes[0]!;
-        let atLeast = false;
-        for (const [index, { at, sure }] of later.entries()) {
-            const then = Math.max(at, row.goes[index + 1]!);
-            if (then < until) [until, atLeast] = [then, !sure];
+        let { until, sure } = first(row.goes);
+        // As soon as the one that waits is settled, which may be at any moment: from then on nobody can say.
+        const settled = first(row.settled);
+        if (settled.until < until) {
+            if (settled.until <= drive.now) continue;
+            [until, sure] = [settled.until, false];
         }
-        // The last of a month that isn't over: the next save may make it one of the others.
-        if (row.retained && row.open && row.may_go < until) [until, atLeast] = [row.may_go, true];
-        stays.set(row.id, { until: new Date(Math.max(until, drive.now)), atLeast });
+        if (!row.retained && keep !== '30 days') sure = false;
+        // The last of a month that isn't over: the next save may make it one of the others, 30 days after that.
+        if (row.retained && row.open) {
+            const soonest =
+                row.may_go > drive.now ? row.may_go : drive.now + EVERY_VERSION_DAYS * DAY_MS;
+            if (soonest < until) [until, sure] = [soonest, false];
+        }
+        stays.set(row.id, { until: new Date(Math.max(until, drive.now)), atLeast: !sure });
     }
     return stays;
 }
@@ -112,9 +138,9 @@ export async function staysOf(tx: Tx, workspaceId: string, nodeId: string) {
 const COUNT_TIMEOUT = '3s';
 /*
  * What choosing `keep` for this drive deletes a day from now, when a shorter time begins to count: how many versions,
- * and the bytes that gives back. Not those that go by then anyway. For a family's folder, in all of its folders, as
- * they have one setting. Null where that isn't known, or takes too long to count: it reads every earlier version
- * there is, and holds no lock for it.
+ * and the bytes that gives back. Not those that go by then anyway, nor any that waits for a manager's device. For a
+ * family's folder, in all of its folders, as they have one setting. Null where that isn't known, or takes too long to
+ * count: it reads every earlier version there is, and holds no lock for it.
  */
 export async function goneByShorter(workspaceId: string, keep: VersionTime) {
     try {
@@ -129,9 +155,9 @@ export async function goneByShorter(workspaceId: string, keep: VersionTime) {
                     : sql`v.workspace_id = ${workspaceId}`;
             const { rows } = await tx.execute<{ versions: number; bytes: string }>(sql`
                 with aged as materialized (
-                    select id, node_id, object_id, ${goesAt(keep)} <= ${TOMORROW} as goes,
-                           ${goesAt(drive.keep)} <= ${TOMORROW} as goes_anyway
-                    from ${aging(its)} aged
+                    select id, node_id, object_id, ${goesBy(keep, TOMORROW)} as goes,
+                           ${goesBy(drive.keep, TOMORROW)} as goes_anyway
+                    from ${oldBy(its, TOMORROW)} past
                 ),
                 -- A file's versions can share bytes (restore.ts), which come back with the last of them.
                 freed as (
@@ -151,4 +177,4 @@ export async function goneByShorter(workspaceId: string, keep: VersionTime) {
         throw error;
     }
 }
-const TOMORROW = sql`now() + interval '1 day'`;
+const TOMORROW = sql`(now() + interval '1 day')`;

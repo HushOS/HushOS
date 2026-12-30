@@ -5138,6 +5138,8 @@ export async function listHistory(input: {
         const writes = holder || (access !== null && atLeast(access.role, 'editor'));
         const whole = holder || seesEarlier(access, pastKeys);
         const keeps = whole && versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED;
+        // Whom a manager has paused deletes nothing (requireStillWriter), a manager neither.
+        const paused = keeps && (await isHeld(tx, userId, workspaceId));
         // Where the page before this one ended, looked up once: the row of a version that was deleted goes at last
         // too (removeEmptied), and a page after it would be an empty one, which reads as the end of the list.
         const ended = after
@@ -5210,7 +5212,7 @@ export async function listHistory(input: {
                 createdAt: row.createdAt,
                 keyId: row.keyId,
                 keyEpoch: row.keyEpoch,
-                mayDelete: holder || (writes && row.writtenBy === userId),
+                mayDelete: !paused && (holder || (writes && row.writtenBy === userId)),
                 /* Only where this server keeps them, and for somebody who is told of them. */
                 kept: keeps
                     ? {
@@ -5235,7 +5237,7 @@ export async function listHistory(input: {
                 keeps && rows[0]
                     ? {
                           versions: rows[0].earlier,
-                          mayDelete: holder || (writes && rows[0].others === 0),
+                          mayDelete: !paused && (holder || (writes && rows[0].others === 0)),
                       }
                     : null,
         };

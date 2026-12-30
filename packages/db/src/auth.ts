@@ -1173,12 +1173,8 @@ export async function getStorageAllowance(userId: string) {
     const name = figures.pool ? await poolName(db, figures.pool.groupId) : null;
     const own = figures.pool ? await ownStorage(db, personal.workspaceId) : null;
     // Without earlier versions, for what a plan or an own allowance has to hold.
-    const live = { lock: false, live: true };
-    const keeps = versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED;
-    const files = keeps ? await storageFigures(db, personal.workspaceId, live) : null;
-    const ownFiles = own && keeps ? await ownStorage(db, personal.workspaceId, true) : null;
-    const filesBytes = (bytes: bigint | undefined) =>
-        bytes === undefined ? {} : { filesBytes: bytes.toString() };
+    const filesBytes = ({ files }: { files: bigint }) =>
+        versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED ? { filesBytes: files.toString() } : {};
     // A pool's exact figures never leave here (they would give away another member's usage):
     // if its name or the person's own row went in the meantime, nothing is answered this time.
     if (figures.pool) {
@@ -1191,8 +1187,7 @@ export async function getStorageAllowance(userId: string) {
             workspaceId: personal.workspaceId,
             quotaBytes: figures.allowance.toString(),
             usedBytes: figures.shown.used.toString(),
-            // Of the same pool only: a plan that ended in between leaves the person's exact bytes there.
-            ...filesBytes(files?.shown?.used),
+            ...filesBytes(figures.shown),
             reservedBytes: '0',
             availableBytes: (shownFree && shownFree > 0n ? shownFree : 0n).toString(),
             pool: { groupId: figures.pool.groupId, name },
@@ -1201,7 +1196,7 @@ export async function getStorageAllowance(userId: string) {
             // already names this figure; the save path checks a run against it before starting.
             own: {
                 usedBytes: own.used.toString(),
-                ...filesBytes(ownFiles?.used),
+                ...filesBytes(own),
                 allowanceBytes: own.allowance.toString(),
                 freeBytes: (free > 0n ? free : 0n).toString(),
             },
@@ -1211,8 +1206,7 @@ export async function getStorageAllowance(userId: string) {
         workspaceId: personal.workspaceId,
         quotaBytes: figures.allowance.toString(),
         usedBytes: figures.used.toString(),
-        // Not a family's exact bytes, had they joined one in between.
-        ...filesBytes(files?.pool ? undefined : files?.used),
+        ...filesBytes(figures),
         reservedBytes: figures.reserved.toString(),
         availableBytes: (free > 0n ? free : 0n).toString(),
         pool: null,

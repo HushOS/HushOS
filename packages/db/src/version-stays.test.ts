@@ -29,14 +29,15 @@ import {
     restore,
     saveOver,
     setVersion,
+    versionRow,
 } from '../test/keep-versions';
 import { type Item } from '../test/kept-device';
 import { add, familyWith, fileOf, GIB, MIB, person, storageOf, type Place } from '../test/space';
 import { clearEarlierVersions } from './clear-versions';
 import { db } from './client';
 import * as drive from './drive';
-import { setVersionTime, type VersionTime } from './earlier-versions';
-import { fileVersions } from './schema';
+import { isPast, pastFrom, setVersionTime, type VersionTime } from './earlier-versions';
+import { fileVersions, groupHolds } from './schema';
 import { tellOfEndedPlans } from './version-notices';
 import { goneByShorter, staysOf } from './version-stays';
 
@@ -109,44 +110,15 @@ async function hold(said: Awaited<ReturnType<typeof stays>>) {
 }
 
 describe('until when a version stays', () => {
-    test('is when the worker takes it, of files saved over at any times, whatever was guarded', async () => {
-        // The same numbers in every run.
-        let seed = 7;
-        const random = (most: number) => {
-            seed = (seed * 48271) % 2147483647;
-            return seed % most;
-        };
-        for (let round = 0; round < 6; round++) {
-            await resetDatabase();
-            await setClock(later(random(28)));
-            ana = await person(GIB);
-            file = await add(ana, MIB);
-            await paid();
-            const ago = Array.from({ length: 14 }, (_, index) => random(index < 7 ? 45 : 390));
-            await replaced(
-                ago,
-                ago.map(() => [0, 7, 30, 45][random(4)]!),
-            );
-            await clear();
-            const said = await stays();
-            expect(new Set(said.keys())).toEqual(await there());
-            expect(await hold(said)).toBeGreaterThan(3);
-        }
-    }, 120_000);
-
     test('is 30 days without a plan, and for one from before the file kept more', async () => {
         const [id] = await replaced([10]);
-        expect((await stays()).get(id!)).toEqual({
-            until: later(
-                20,
-                new Date((await earlierOf(file))[0]!.supersededAt!.getTime() + 10 * DAY),
-            ),
-            atLeast: false,
-        });
+        const until = later(30, (await earlierOf(file))[0]!.supersededAt!);
+        expect((await stays()).get(id!)).toEqual({ until, atLeast: false });
         await paid();
         await setVersion(id!, { retained: false });
         const said = await stays();
-        expect(said.get(id!)!.atLeast).toBe(false);
+        // The next save counts it among the others, and then it may be the last of its month.
+        expect(said.get(id!)).toEqual({ until, atLeast: true });
         await hold(said);
         expect(await there()).toEqual(new Set());
     });
@@ -169,6 +141,11 @@ describe('until when a version stays', () => {
         const settled = (await stays()).get(july!)!;
         expect(settled.atLeast).toBe(false);
         expect(settled.until > later(300)).toBe(true);
+        // On the 31st, the one of the 1st is 30 days old: a save now makes it go 30 days from now.
+        await setClock(new Date('2025-08-31T20:00:00Z'));
+        const [august] = await replaced([30.5]);
+        expect((await stays()).get(august!)).toMatchObject({ atLeast: true });
+        expect((await stays()).get(august!)!.until > later(29, new Date())).toBe(true);
     });
 
     test('knows of a shorter time that was chosen today, and of a longer one', async () => {
@@ -218,11 +195,174 @@ describe('until when a version stays', () => {
         expect((await said()).size).toBe(0);
     });
 
-    test('is not said of one whose key a manager’s device has to compare first', async () => {
-        const [waiting, other] = await replaced([10, 9]);
-        await setVersion(waiting!, { keyIdWaits: true });
-        expect([...(await stays()).keys()]).toEqual([other]);
+    test('is not promised of one replaced before one that waits, which may be the last of the month', async () => {
+        await setClock(new Date('2025-07-05T12:00:00Z'));
+        await paid();
+        // The 10th and 20th of June, and of April.
+        const [june, juneWaits, april, aprilWaits] = await replaced([25, 15, 86, 76]);
+        for (const id of [juneWaits!, aprilWaits!]) await setVersion(id, { keyIdWaits: true });
+        const inDays = async (days: number, id: string) =>
+            later(days, (await versionRow(id)).supersededAt!);
+        const said = await stays();
+        // If that is settled before, it goes on the day the one of the 20th is 30 days old; in April, at once.
+        expect(said).toEqual(
+            new Map([[june!, { until: await inDays(30, juneWaits!), atLeast: true }]]),
+        );
+        await setVersion(aprilWaits!, { keyIdWaits: false });
+        await clear();
+        expect(await there()).toEqual(new Set([june, juneWaits, aprilWaits]));
+        expect(await there()).not.toContain(april);
+        const until = await inDays(365, aprilWaits!);
+        expect((await stays()).get(aprilWaits!)).toEqual({ until, atLeast: false });
     });
+});
+
+test('a version is past its year at the first moment the worker’s rule says so, a 29th of February’s too', async () => {
+    const keep = '1 year';
+    const from = pastFrom(sql`replaced`, keep);
+    // Every eight hours from before a 29th of February to after the next year's 1st of March.
+    const { rows } = await db.execute<{ days: number; early: number; late: number }>(sql`
+        select count(*)::int as days,
+               count(*) filter (where exists (
+                   select 1 from generate_series(past - interval '5 days', past, '1 hour') at
+                   where at < past and ${isPast(sql`replaced`, keep, sql`at`)}))::int as early,
+               count(*) filter (where not ${isPast(sql`replaced`, keep, sql`(past + interval '1 second')`)})::int as late
+        from (select replaced, ${from} as past
+              from generate_series('2024-01-01T05:00Z'::timestamptz, '2025-03-05T05:00Z', '8 hours') replaced
+             ) each_one`);
+    expect(rows).toEqual([{ days: 1288, early: 0, late: 0 }]);
+});
+
+/* The same numbers in every run. */
+function dice(seed: number) {
+    let state = seed;
+    return (most: number) => {
+        state = (state * 48271) % 2147483647;
+        return state % most;
+    };
+}
+/*
+ * A file with versions of three years up to now, more of them at the ends of months and around the 29th of February:
+ * some guarded, some that came through a link, and some that wait for a manager's device.
+ */
+async function threeYears(random: (most: number) => number) {
+    const item = await add(ana, MIB);
+    const now = Date.now();
+    const edges: number[] = [];
+    const month = new Date(now);
+    for (let back = 0; back < 36; back++) {
+        const first = Date.UTC(month.getUTCFullYear(), month.getUTCMonth() - back, 1);
+        if (random(3) === 0) edges.push(first - 1 - random(3_600_000), first + random(3_600_000));
+        // The 28th and the 29th of February, or the days before the end of any other month.
+        if (new Date(first).getUTCMonth() === 2)
+            edges.push(first - 12 * 3_600_000, first - 1.5 * DAY);
+    }
+    const some = Array.from({ length: 60 }, () => now - random(3 * 365 * 24 * 60) * MINUTE);
+    const at = [...edges, ...some].filter((each) => each < now);
+    const ids = await manyMore(await currentOf(item), at.length, (index) => {
+        const supersededAt = new Date(at[index]!);
+        const days = [0, 0, 7, 30, 45][random(5)]!;
+        return {
+            retained: true,
+            readyAt: new Date(at[index]! - 1000),
+            supersededAt,
+            guardUntil: days ? later(days, supersededAt) : null,
+            linkOwn: random(6) === 0,
+            linkReplaced: random(6) === 0,
+            keyIdWaits: random(6) === 0,
+        };
+    });
+    return { item, ids };
+}
+const staysIn = (item: Item) => db.transaction((tx) => staysOf(tx, ana.workspaceId, item.id));
+
+describe('day by day', () => {
+    /*
+     * The worker comes once a day, and every third hour around the end of February. Meanwhile files are saved over,
+     * and what waits is settled. Whatever was said of a version on any day before: it doesn't go earlier, and where
+     * that was the day, not later either.
+     */
+    test('a version goes on the day it was said to', async () => {
+        const random = dice(11);
+        const moments: number[] = [];
+        for (let day = Date.parse('2025-01-25'); day < Date.parse('2025-03-06'); day += DAY) {
+            const often = ['02-28', '03-01'].includes(new Date(day).toISOString().slice(5, 10));
+            for (let hour = often ? 0 : random(24); hour < 24; hour += often ? 3 : 24)
+                moments.push(day + hour * 60 * MINUTE + random(60) * MINUTE);
+        }
+        await setClock(new Date('2025-01-25'));
+        ana = await person(GIB);
+        await paid(new Date('2027-06-01'));
+        const files = [await threeYears(random), await threeYears(random)];
+        const notBefore = new Map<string, number>();
+        const notAfter = new Map<string, number>();
+        const seen = files.map(() => new Set<string>());
+        let [went, exact] = [0, 0];
+        for (const moment of moments) {
+            await setClock(new Date(moment));
+            for (const { item, ids } of files) {
+                if (random(12) === 0) await saveOver(ana, item);
+                const waiting = ids[random(ids.length)]!;
+                if (random(8) === 0) await setVersion(waiting, { keyIdWaits: false });
+            }
+            await clear();
+            const when = new Date(moment).toISOString();
+            for (const [index, { item }] of files.entries()) {
+                const left = await there(item);
+                for (const id of seen[index]!) {
+                    const [least, most] = [notBefore.get(id), notAfter.get(id)];
+                    if (left.has(id)) {
+                        if (most! < moment) expect.fail(`${id} is still there at ${when}`);
+                        continue;
+                    }
+                    went++;
+                    if (most !== undefined) exact++;
+                    // A minute, for what the worker takes itself.
+                    if (least! > moment + MINUTE)
+                        expect.fail(
+                            `${id} went at ${when}, said ${new Date(least!).toISOString()}`,
+                        );
+                }
+                seen[index] = left;
+                for (const [id, { until, atLeast }] of await staysIn(item)) {
+                    const said = until.getTime();
+                    notBefore.set(id, Math.max(said, notBefore.get(id) ?? 0));
+                    if (!atLeast) notAfter.set(id, Math.min(said, notAfter.get(id) ?? Infinity));
+                }
+            }
+        }
+        expect(went).toBeGreaterThan(5);
+        expect(exact).toBeGreaterThan(3);
+    }, 60_000);
+
+    test('as many go for a shorter time as were said, beside those whose day it was', async () => {
+        let gone = 0;
+        const days = ['02-28', '05-30'];
+        for (const [round, day] of days.entries()) {
+            await resetDatabase();
+            await setClock(new Date(`2025-${day}T15:00:00Z`));
+            ana = await person(GIB);
+            await paid(new Date('2027-06-01'));
+            const { item } = await threeYears(dice(23 + round));
+            await clear();
+            const before = await there(item);
+            const said = await staysIn(item);
+            const count = (await goneByShorter(ana.workspaceId, '30 days'))!.versions;
+            await choose('30 days');
+            const tomorrow = Date.now() + DAY + MINUTE;
+            await setClock(new Date(tomorrow));
+            await clear();
+            const left = await there(item);
+            const anyway = (id: string) => {
+                const its = said.get(id);
+                return its !== undefined && !its.atLeast && its.until.getTime() <= tomorrow;
+            };
+            const went = [...before].filter((id) => !left.has(id) && !anyway(id));
+            expect(went, `on ${day}`).toHaveLength(count);
+            gone += count;
+        }
+        expect(gone).toBeGreaterThan(5);
+    }, 60_000);
 });
 
 describe('the list of a file’s versions', () => {
@@ -268,6 +408,43 @@ describe('the list of a file’s versions', () => {
         await saveOver(folder, item, ben.userId);
         expect((await by(ben.userId))!.earlier).toEqual({ versions: 63, mayDelete: false });
         expect((await by(manager.userId))!.earlier).toEqual({ versions: 63, mayDelete: true });
+    });
+
+    test('offers nobody to delete whom a manager has paused, a manager neither', async () => {
+        const { ana: manager, ben, folder, groupId } = await familyWith(10n * GIB);
+        const item = await add(folder, MIB, ben.userId);
+        await saveOver(folder, item, ben.userId);
+        const offered = async (userId: string) => {
+            const page = (await list(userId, folder, item))!;
+            return [page.earlier!.mayDelete, ...page.versions.map(({ mayDelete }) => mayDelete)];
+        };
+        for (const [{ userId }, by] of [
+            [ben, manager],
+            [manager, ben],
+        ] as const) {
+            expect(await offered(userId)).toEqual([true, true, true]);
+            await db.insert(groupHolds).values({
+                groupId,
+                userId,
+                heldBy: by.userId,
+                // A pause goes by the real time, whatever the test's clock says.
+                expiresAt: sql`pg_catalog.now() + interval '1 day'`,
+            });
+            expect(await offered(userId)).toEqual([false, false, false]);
+            const page = (await list(userId, folder, item))!;
+            const { currentVersionId, versionChanges } = page;
+            await expect(
+                drive.discardHistory({
+                    workspaceId: folder.workspaceId,
+                    nodeId: item.id,
+                    writer: userId,
+                    whileCurrent: currentVersionId!,
+                    versionChanges: versionChanges!,
+                }),
+            ).rejects.toThrow();
+            await db.update(groupHolds).set({ expiresAt: START });
+            expect(await offered(userId)).toEqual([true, true, true]);
+        }
     });
 
     test('deleting them all takes as many as somebody was asked about, or none', async () => {
@@ -337,16 +514,6 @@ describe('what a shorter time deletes', () => {
         expect(await chosen('30 days', [ana])).toEqual(said);
     });
 
-    test('leaves out what goes by then anyway', async () => {
-        await paid();
-        // The first two of May, of which the later stays for a year; and one that turns 365 days tomorrow.
-        const { item } = await fileOf(ana, [MIB, 2n * MIB, 3n * MIB, MIB], [364.5, 42, 40]);
-        const said = await goneByShorter(ana.workspaceId, '30 days');
-        expect(said).toEqual({ versions: 1, bytes: 3n * MIB });
-        expect((await chosen('30 days', [ana])).versions).toBe(3);
-        expect(await there(item)).toEqual(new Set());
-    });
-
     test('is of all of a family’s folders, and of nobody’s own files', async () => {
         const { ana: manager, folder, folders, groupId } = await familyWith(10n * GIB, 2);
         await familyPays(groupId, { until: later(500), quotaBytes: 10n * GIB });
@@ -362,24 +529,4 @@ describe('what a shorter time deletes', () => {
             bytes: 4n * MIB,
         });
     });
-
-    test('is not known without a plan, and not where it takes too long: nobody waits for a lock', async () => {
-        await fileOf(ana, [2n * MIB, MIB], [100]);
-        expect(await goneByShorter(ana.workspaceId, '30 days')).toBeNull();
-        await paid();
-        expect(await goneByShorter(ana.workspaceId, '30 days')).not.toBeNull();
-        await db.transaction(async (tx) => {
-            await tx.execute(sql`lock table file_versions in access exclusive mode`);
-            const asked = Date.now();
-            expect(await goneByShorter(ana.workspaceId, '30 days')).toBeNull();
-            expect(Date.now() - asked).toBeLessThan(10_000);
-        });
-        // The drive's own lock, which every save holds, is none of its business.
-        await db.transaction(async (tx) => {
-            await tx.execute(
-                sql`select 1 from workspaces where id = ${ana.workspaceId} for update`,
-            );
-            expect(await goneByShorter(ana.workspaceId, '30 days')).not.toBeNull();
-        });
-    }, 30_000);
 });

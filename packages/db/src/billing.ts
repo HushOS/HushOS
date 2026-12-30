@@ -1899,9 +1899,7 @@ export async function getGroupPool(groupId: string) {
  */
 export async function getPoolUsage(groupId: string) {
     const usage = await poolUsage(db, groupId);
-    const files = versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED
-        ? (await poolUsage(db, groupId, { live: true })).counted
-        : null;
+    const files = versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED ? usage.files : null;
     return { used: usage.counted, files, reserved: usage.reserved };
 }
 
