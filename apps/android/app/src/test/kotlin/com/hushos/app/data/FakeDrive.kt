@@ -1462,7 +1462,7 @@ class FakeDrive : AutoCloseable {
                 if (segments[2] in batched) return 409 to JSONObject().put("code", "invalid").put("message", "This upload can’t be finished this way.")
                 // A repeated complete is answered with the finished node, as the server does.
                 completedUploads[segments[2]]?.let { return ok(JSONObject().put("node", node(it).json())) }
-                val upload = uploads.remove(segments[2]) ?: return 404 to JSONObject().put("message", "This upload no longer exists.")
+                val upload = uploads.remove(segments[2]) ?: return 404 to JSONObject().put("code", "not-found").put("message", "This upload no longer exists.")
                 val b = upload.body
                 val n = b.getJSONObject("node")
                 // A move deletes its source in the completion's transaction, or keeps it and releases the copy (packages/db finishCompleting).
@@ -1698,13 +1698,13 @@ class FakeDrive : AutoCloseable {
 
             // A visitor's link routes (PublicApi): no session, the token in its header.
             get && at("drive", "links", "open") -> {
-                val link = links.firstOrNull { it.token == linkToken } ?: return 404 to JSONObject().put("message", "No link")
+                val link = links.firstOrNull { it.token == linkToken } ?: return 404 to JSONObject().put("code", "not-found").put("message", "No link")
                 ok(JSONObject().put("link", JSONObject().put("id", link.id).put("workspaceId", node(link.node).workspaceId).put("keyEpoch", link.keyEpoch)
                     .put("hasPassword", link.hasPassword).put("linkSalt", link.created.linkSalt).put("linkEnvelope", link.created.linkEnvelope)
                     .put("expiresAt", JSONObject.NULL).put("kdfVersion", linkKdfVersion().toInt())).put("node", node(link.node).json()))
             }
             get && at("drive", "links", "nodes", "*", "children") -> {
-                if (links.none { it.token == linkToken }) return 404 to JSONObject().put("message", "No link")
+                if (links.none { it.token == linkToken }) return 404 to JSONObject().put("code", "not-found").put("message", "No link")
                 ok(listing(node(segments[3]), query["after"]))
             }
             get && at("drive", "links", "versions", "*", "url") -> versionById(segments[3])?.let { ok(JSONObject().put("url", objectUrl(it.second.objectId))) }

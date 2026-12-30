@@ -428,7 +428,7 @@ class ProviderFamiliesTest {
         val slot = writeBack(families, doc, families.editFor(doc, "w").apply { writeText("failed save") })
         val inner = server.extraRoutes!!
         server.extraRoutes = { method, segments, query, body ->
-            if (method == "POST" && segments == listOf("drive", "uploads")) 400 to org.json.JSONObject().put("message", "Refused.") else inner(method, segments, query, body)
+            if (method == "POST" && segments == listOf("drive", "uploads")) 400 to org.json.JSONObject().put("code", "invalid").put("message", "Refused.") else inner(method, segments, query, body)
         }
         assertEquals(ListenableWorker.Result.failure()::class, runJob(slot)::class)
         server.extraRoutes = inner
@@ -1068,7 +1068,7 @@ class ProviderFamiliesTest {
         writeBack(families, doc, families.editFor(doc, "w").apply { writeText("failed save") })
         val inner = server.extraRoutes!!
         server.extraRoutes = { method, segments, query, body ->
-            if (method == "POST" && segments == listOf("drive", "uploads")) 400 to org.json.JSONObject().put("message", "Refused.") else inner(method, segments, query, body)
+            if (method == "POST" && segments == listOf("drive", "uploads")) 400 to org.json.JSONObject().put("code", "invalid").put("message", "Refused.") else inner(method, segments, query, body)
         }
         assertEquals(ListenableWorker.Result.failure()::class, runJob(slot)::class)
         server.extraRoutes = inner
@@ -1210,7 +1210,7 @@ class ProviderFamiliesTest {
         assertEquals("pending save", families.editFor(doc, "rw").readText())
         val inner = server.extraRoutes!!
         server.extraRoutes = { method, segments, query, body ->
-            if (method == "POST" && segments == listOf("drive", "uploads")) 400 to org.json.JSONObject().put("message", "Refused.") else inner(method, segments, query, body)
+            if (method == "POST" && segments == listOf("drive", "uploads")) 400 to org.json.JSONObject().put("code", "invalid").put("message", "Refused.") else inner(method, segments, query, body)
         }
         assertEquals(ListenableWorker.Result.failure()::class, runJob(slot)::class)
         server.extraRoutes = inner
@@ -2261,7 +2261,7 @@ class ProviderFamiliesTest {
         WriteBacks.fault = { at -> if (at == "record") throw java.io.IOException("No space left on device") }
         val inner = server.extraRoutes!!
         server.extraRoutes = { method, segments, query, body ->
-            if (method == "POST" && segments.size == 2 && segments[0] == "drive" && segments[1] == "uploads") 400 to org.json.JSONObject().put("message", "Refused.")
+            if (method == "POST" && segments.size == 2 && segments[0] == "drive" && segments[1] == "uploads") 400 to org.json.JSONObject().put("code", "invalid").put("message", "Refused.")
             else inner(method, segments, query, body)
         }
         assertEquals(ListenableWorker.Result.failure()::class, runJob(slot)::class)
