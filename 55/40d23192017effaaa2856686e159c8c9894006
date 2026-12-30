@@ -1,0 +1,31 @@
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_fa007777aaaef8 494
+packages/db/src/content-suite-4.test.ts
+  s_4677cab5ae2f49::t_30b3ef42abc3bb 313-350
+packages/db/src/drive.rotations.test.ts
+  s_4677cab5ae2f49::t_c1288c8a90abbc 443,696-698,863-865
+packages/db/src/groups.test.ts
+  s_4677cab5ae2f49::t_fd120105c0c122 1311,1376,1408,3039,3171,3574,3589,3622
+packages/db/src/rotations.ts
+  s_4677cab5ae2f49::t_526e37182e5c83 15,922-923,1593-1594
+packages/db/test/sharing-family.ts
+  s_4677cab5ae2f49::t_9e6b768269f742 327
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_e6d7894723aabe 4797
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5540d23192017effaaa2856686e159c8c9894006",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
