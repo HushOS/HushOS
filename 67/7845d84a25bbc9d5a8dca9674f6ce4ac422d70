@@ -1,0 +1,43 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyShares.kt
+  s_4677cab5ae2f49::t_5eb1b890c27cb9 57-59,62-64,222-245,367-369,371,390-394,397-400,402,405,409,412,485,488,518,605,609-610,637-638,678,685,691,701-702,704,713,730,747,756,769,771,783,854,857,863-864,875-885,887-893,895-896,898,901-906,1036,1065-1066,1068,1100-1101,1160-1161,1179
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Backup.kt
+  s_4677cab5ae2f49::t_ce111d5bb4fb5a 419
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_63497b9185fedd 1250-1252,1259,1652-1654,1660,1664
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharesListTest.kt
+  s_4677cab5ae2f49::t_a7a63a1ae75dbb 61,112-113,115-116,247,308,322,360-361,368-369,371-376,392,397
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharingTest.kt
+  s_4677cab5ae2f49::t_4452667160c686 811-812,931-932,946-994,1009-1010,1511
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_b7827c57a7f8b7 185-186,188
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Links.swift
+  s_4677cab5ae2f49::t_51dade67bfd81a 245,261-266,271
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyShares.swift
+  s_4677cab5ae2f49::t_42a72721b5c49c 139-140,146,282-287,306,337-340,342-345,347,350-353,355-359,378,441,471-472,475,506-509,550,557,560,565,986,988,994,1039,1051-1052,1174-1201,1203,1205
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWalks.swift
+  s_4677cab5ae2f49::t_e77c6207e2e1c0 444,461
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Contacts.swift
+  s_4677cab5ae2f49::t_482cacbc11bed7 577,592-597,599,603,605
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySharingTests.swift
+  s_4677cab5ae2f49::t_cac9b807571e4e 50-51,54,100-103,107,168-172,330,362-363,368-370,382,409,415,2594,2601-2645,2694-2699,2704
+apps/ios/docs/families.md
+  s_4677cab5ae2f49::t_54973f245e5ee9 359,361
+docs/family-sharing-design.md
+  s_4677cab5ae2f49::t_c02fd5a45e2929 193,195
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "677845d84a25bbc9d5a8dca9674f6ce4ac422d70",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
