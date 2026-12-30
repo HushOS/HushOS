@@ -143,16 +143,18 @@ Making someone else the organizer is two calls: billing to them, then this accou
 `docs/groups-design.md` 3.7 is the design.
 
 - **"I'm here" ends a take-over** (route 32), and only what a person does sends it: HushOS on screen again after it was away, unlocked by hand, signed in to by hand, a notice tapped. Nothing in the background does.
-- An act is noted when it happens, for the account signed in then. The drive may open seconds later: were it another account's by then, it says nothing.
-- It goes by the newest list of families (route 2), whoever in the app read it, never by what is on screen. No request is made for it and no timer starts one.
-- The first list after an act settles which families it is about. It holds ten minutes, and ends with the app leaving the screen, a lock and a sign-out.
-- Before each stop, and after every wait, it asks again whether HushOS is still on screen and unlocked, in the same session.
-- A stop that got no answer is owed: it goes again with the next new list or finished check, then with the next act.
-- An answered stop, and news of a take-over, outdate every list asked for so far, whenever its answer comes. The list and the family are read again, and say themselves what is so.
-- Whether this account can still sign there is one answer (`ownKeys`) for the app and for the page's Stop the takeover: held, none, or not known yet. Not known sends nothing and stays owed. A family this phone refuses, or was shown differently, counts as held.
+- An act is noted when it happens, for the account signed in then. The drive may open seconds later: were it another account's by then, it says nothing, also through the last account's families while those are still read.
+- It goes by the newest list of families (route 2), whoever in the app read it, never by what is on screen. No timer starts anything.
+- The first list after an act settles which families it is about. One that names a take-over may be up to five minutes old. One that names none counts only if it was asked for since the act, as one could have begun after an earlier one.
+- So a phone asks for the list anew each time it comes back on screen, also within the minute an earlier one is otherwise reused. On the iPhone the notice came to the extension, and the app never hears of it. The Mac asks each minute.
+- It holds ten minutes, and ends with the app leaving the screen, a lock and a sign-out.
+- Before each stop, and after every wait, it asks again whether HushOS is still on screen and unlocked, in the same session and account.
+- A stop that got no answer is owed: it goes again with the next new list or finished check, then with the next act. One refused because the session is over ends the session, as any other request does.
+- An answered stop, and news of a take-over, outdate every list asked for so far, whenever its answer comes, on screen or not. Only on screen are the list and the family read again. They say themselves what is so.
+- Whether this account can still sign there is one answer (`ownKeys`) for the app and for the page's Stop the takeover: held, none, or not known yet. Not known sends nothing and stays owed. A family this phone refuses, or was shown differently, counts as held. The page asks it for the take-over it shows, which is route 3's.
 - The badge Stand-in comes from the signed list. Who is taking over, and from which day, is the server's word.
 - Route 6 gives `listedKemPublicKey` where a member's entry still names an earlier identity's ML-KEM key. Only a take-over seals to it; every other call goes on using `identity`'s.
-- **Notices** are the core's words (`push_takeover_notice`), from the family as route 3 has it now, over the session the event was read over: no vault opened, no list accepted. With App lock on they name nobody, and only what a manager has to act on is said. Without an answer it is the general line. A later one about a family takes the earlier one's place, and a tap opens that family's page.
+- **Notices** are the core's words (`push_takeover_notice`), from the family as route 3 has it now, over the session the event was read over: no vault opened, no list accepted. With App lock on they name nobody, and only what a manager has to act on is said. Without an answer it is the general line. Reading takes a while, so right before one is posted the app looks again: with that session or its notifications gone, or App lock switched meanwhile, no words read before are shown. A later one about a family takes the earlier one's place, and a tap opens that family's page.
 - Tests: `HereTests`, `HereTest` (the same cases on both phones), and a notice's way to its page in `PushOpeningTests`, `PushOpeningTest`.
 
 ## Leaving

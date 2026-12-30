@@ -291,6 +291,13 @@ extension DriveStore {
         }
     }
 
+    /* Whether the menu offers it, for the take-over the page shows: the same answer as the app's own stop goes by (Here). */
+    func noteStopKeys(_ groupId: String, session: Session? = nil) async {
+        guard let session = session ?? beginSession() else { return }
+        let keys = familyDetails[groupId]?.takeover == nil ? nil : try? await inFamily(session, { await $0.ownKeys(groupId) })
+        if current(session) { familyStopKeys[groupId] = keys }
+    }
+
     /* A stand-in's takeover ended by hand, in one tap: it takes nothing from anybody. The family is read again whatever came of it. */
     func stopTakeover(_ groupId: String, member: FamilyMemberRef) {
         guard let session = beginSession(), let token = roleChanges.begin(member.userId) else { return }

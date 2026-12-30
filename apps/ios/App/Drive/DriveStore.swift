@@ -540,6 +540,8 @@ final class DriveStore {
     @ObservationIgnored var familyListing: (asked: ContinuousClock.Instant, unsettled: Bool)?
     /* When the list being asked for now was, and who waits for its answer. */
     @ObservationIgnored var familyListAsked: ContinuousClock.Instant?
+    /* When route 2 was last asked for here, answered or not. */
+    @ObservationIgnored var familyListLastAsked: ContinuousClock.Instant?
     @ObservationIgnored let familyListTurn = Turn()
     /* When each family's last answered check began. */
     @ObservationIgnored var familyAsked: [String: ContinuousClock.Instant] = [:]
@@ -3509,7 +3511,7 @@ final class DriveStore {
             // that serves them: a removal on another device reaches an open app without a relaunch.
             // Retried while the list hasn't loaded (offline, a 5xx at launch); only a server that said it has no
             // families (404/501) is left alone, unless this session had one open: it opens again once it is listed.
-            if tick % 6 == 0, FamilyListFailure.asksAgain(served: familiesServed, states: familyStates) { await refreshFamilies() }
+            if tick % 6 == 0, FamilyListFailure.asksAgain(served: familiesServed, states: familyStates) { await refreshFamiliesOnScreen() }
             if tick % 6 == 0 { lookForArrivals() }
             // A link's place that couldn't be found for want of an answer is looked for again now there may be one.
             if !offline { looksAgain += 1 }

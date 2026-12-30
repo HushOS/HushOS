@@ -27,7 +27,7 @@ protocol HereFamilies: Actor {
  * An act is noted when it happens, for the account signed in then, since the drive may open seconds later. Were that another
  * account's by then, it says nothing.
  *
- * It goes by the newest list of families, whoever read it (NewestList). The app reads one as it comes to the front and each
+ * It goes by the newest list of families, whoever read it (NewestList). The app asks for one as it comes to the front and each
  * minute, so nothing is asked for here, and no timer starts anything: a stop that failed goes again with the next new list or
  * family check, then at the next opening. Nothing says a stop is done before the server did.
  */
@@ -38,8 +38,6 @@ public final class Here {
      * list after it settles which take-overs it is about; one asked for later isn't stopped by it.
      */
     static let holds: Duration = .seconds(10 * 60)
-    /* A list that names no take-over settles an opening only if it was asked for this shortly before it. */
-    static let justRead: Duration = .seconds(15)
     /* One this old that names one is acted on: ending one that no longer runs is nothing. */
     static let fresh: Duration = .seconds(5 * 60)
 
@@ -59,6 +57,8 @@ public final class Here {
     private weak var families: (any HereFamilies)?
     /* A take-over was stopped, or there is news of one: the list and the family are read again, and say themselves what is so. */
     private var readAgain: @MainActor (String) -> Void = { _ in }
+    /* A stop met a session that is over, which ends as after any other request. */
+    private var lost: @MainActor (Error) -> Void = { _ in }
     private var looking: Task<Void, Never>?
     private var again = false
 
@@ -77,11 +77,14 @@ public final class Here {
     public func ended() { opening = nil }
 
     /* The session's families, once its drive is open. */
-    public func attach(_ families: FamilySync, readAgain: @escaping @MainActor (String) -> Void) { follow(families, readAgain: readAgain) }
+    public func attach(_ families: FamilySync, lost: @escaping @MainActor (Error) -> Void, readAgain: @escaping @MainActor (String) -> Void) {
+        follow(families, lost: lost, readAgain: readAgain)
+    }
 
-    func follow(_ families: any HereFamilies, readAgain: @escaping @MainActor (String) -> Void) {
+    func follow(_ families: any HereFamilies, lost: @escaping @MainActor (Error) -> Void, readAgain: @escaping @MainActor (String) -> Void) {
         self.families = families
         self.readAgain = readAgain
+        self.lost = lost
         if let opening, opening.userId != families.userId.lowercased() { self.opening = nil }
         look()
     }
@@ -91,9 +94,13 @@ public final class Here {
         guard self.families === families else { return }
         self.families = nil
         readAgain = { _ in }
+        lost = { _ in }
     }
 
-    /* A notice about a family's take-over came with HushOS in front, or was tapped. */
+    /*
+     * A notice about a family's take-over came with HushOS in front, or was tapped: what was listed before says nothing of it.
+     * One the extension showed while HushOS was away is never heard of here: coming back asks for the list anew by itself.
+     */
     public func news(of groupId: String) {
         guard let families else { return }
         Task {
@@ -118,8 +125,9 @@ public final class Here {
     /* For tests: what runs is through. */
     func settled() async { await looking?.value }
 
+    /* The account too: an act may be noted while the last account's families are still read. */
     private func stands(_ mine: Opening, _ of: any HereFamilies) -> Bool {
-        guard mine === opening, families === of, present() else { return false }
+        guard mine === opening, families === of, mine.userId == of.userId.lowercased(), present() else { return false }
         return now() - mine.at <= Self.holds
     }
 
@@ -135,7 +143,10 @@ public final class Here {
             case .unknown: continue
             case .none: break
             case .held:
-                do { try await families.stopTakeover(groupId) } catch { continue }
+                do { try await families.stopTakeover(groupId) } catch {
+                    if endsSession(error), self.families === families { lost(error) }
+                    continue
+                }
                 // Answered: whatever became of the opening since, the family is read again in the session that asked.
                 if self.families === families { readAgain(groupId) }
             }
@@ -144,12 +155,15 @@ public final class Here {
         if mine.about?.isEmpty == true, opening === mine { opening = nil }
     }
 
-    /* What the newest list says for an opening at `at`: the families somebody else is taking over, or nothing yet. */
+    /*
+     * What the newest list says for an opening at `at`: the families somebody else is taking over, or nothing yet. One that
+     * names none settles it only if it was asked for since: one could have begun after an earlier one.
+     */
     static func takenOver(_ list: NewestList.List?, _ at: ContinuousClock.Instant, _ me: String) -> Set<String>? {
         guard let list else { return nil }
         let named = list.groups.filter { family in
             family.state == "active" && family.roles.contains("members") && family.takeover.map { $0.userId.lowercased() != me } == true
         }
-        return at - list.ask.at <= (named.isEmpty ? justRead : fresh) ? Set(named.map(\.id)) : nil
+        return at - list.ask.at <= (named.isEmpty ? .zero : fresh) ? Set(named.map(\.id)) : nil
     }
 }

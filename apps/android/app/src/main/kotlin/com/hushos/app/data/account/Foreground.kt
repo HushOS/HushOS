@@ -23,7 +23,14 @@ class Foreground {
     fun stands(stay: Stay): Boolean = stay.number != null && stay.number == front.value
 
     /* Whether it came on screen: false when it was there already (a rotation). */
-    fun entered(): Boolean = (front.value == null).also { front.value = number }
+    fun entered(): Boolean = (front.value == null).also { came ->
+        if (came) since = System.nanoTime()
+        front.value = number
+    }
+
+    /* When it last came on screen. */
+    var since = System.nanoTime()
+        private set
 
     /* The app left the screen: the stay is over before anything that was under way hears of it. */
     fun left() {

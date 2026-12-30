@@ -602,6 +602,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val largerKey = due.foldIn.isEmpty() && viewOf(summary.id)?.let { view -> gate.run(s) { s.owner.families.largerKeyDue(view) }?.getOrNull() } == true
         if (!gate.current(s) || (due.markLeft.isEmpty() && due.keyChanges.isEmpty() && newKeys.isEmpty() && !largerKey)) return
         details[summary.id] = detail
+        noteStopKeys(summary.id, s)
         runDue(summary, ::memberName, s, sayAgain = false)
     }
 
@@ -752,6 +753,13 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     internal fun memberName(userId: String): String? =
         (details.values.flatMap { it.members }.firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.name
             ?: waiting.values.flatten().firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.name)?.let { com.hushos.core.shownName(it) }?.let { com.hushos.app.data.trust.firstNameOf(it) }
+
+    /* Whether the menu offers it, for the take-over the page shows: the same answer as the app's own stop goes by (Here). */
+    private suspend fun noteStopKeys(groupId: String, s: FamilySession) {
+        val keys = if (details[groupId]?.takeover == null) null else gate.run(s) { s.owner.families.ownKeys(groupId) }?.getOrNull()
+        if (!gate.current(s)) return
+        if (keys == null) stopKeys.remove(groupId) else stopKeys[groupId] = keys
+    }
 
     /* A stand-in's takeover ended by hand, in one tap: it takes nothing from anybody. The family is read again whatever came of it. */
     fun stopTakeover(groupId: String, member: com.hushos.app.data.families.FamilyMemberRef) {
@@ -1971,6 +1979,19 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         }
     }
 
+    /*
+     * HushOS is on screen again since `since`: refreshFamilies, and the list asked for anew where that reused a pass from before.
+     * Whether a stand-in takes over goes by a list asked for since (Here).
+     */
+    suspend fun cameBack(since: Long) {
+        val s = begin() ?: return
+        refreshFamilies(session = s)
+        if (gate.current(s) && listAsked?.let { it - since >= 0 } != true) listFamilies(s)
+    }
+
+    /* When route 2 was last asked for here, answered or not. */
+    private var listAsked: Long? = null
+
     /* The pass refreshFamilies runs, one at a time unless forced, with the session it runs for. */
     private var passRunning: Pair<FamilySession, kotlinx.coroutines.CompletableJob>? = null
     private class InFamilyPass : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
@@ -1990,7 +2011,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /* Route 2, and what became of a family it stopped listing: the families it listed, null without an answer. None is checked. */
     private suspend fun listFamilies(s: FamilySession): List<GroupSummary>? {
-        val run = ListRun(s, System.nanoTime()).also { listRun = it }
+        val run = ListRun(s, System.nanoTime()).also { listRun = it; listAsked = it.asked }
         try { return listNow(s, run.asked) } finally {
             if (listRun === run) listRun = null
             run.done.complete()
@@ -2214,10 +2235,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 state.view.areas.forEach { area -> area.root?.let { folders.noteRoot(it.id, summary.id, it.workspaceId) } }
                 tagPlacesMoved(s)
                 sync.detail(summary.id)?.let { details[summary.id] = it }
-                // Its menu's Stop the takeover goes by the same answer as the app's own stop (Here).
-                val keys = if (summary.takeover == null) null else gate.run(s) { sync.ownKeys(summary.id) }?.getOrNull()
+                noteStopKeys(summary.id, s)
                 if (!gate.current(s)) return true
-                if (keys == null) stopKeys.remove(summary.id) else stopKeys[summary.id] = keys
                 // Listed again, not only judged again: a walk since may have re-keyed every row on screen; folders a
                 // refusal, a fork or a removal took off screen open again now.
                 val again = model.state.value.folders.filter { (id, items) -> groupOfFolder(id) == summary.id || items.any { familyOf(it) == summary.id } }.keys +
@@ -2328,7 +2347,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* Route 3 read for a family whose check didn't land (Leave family needs its members): kept as a sync's would be. */
     suspend fun loadMembers(groupId: String, session: FamilySession) {
         val result = gate.run(session) { session.owner.families.members(groupId) } ?: return
-        result.getOrNull()?.let { if (gate.current(session)) details[groupId] = it }
+        result.getOrNull()?.let { if (gate.current(session)) { details[groupId] = it; noteStopKeys(groupId, session) } }
     }
 
     /* The family's plan, read for its page; one that couldn't be read leaves what the page showed, or says so (FamilyPlan.after). */
@@ -2366,11 +2385,17 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val lists = s.owner.familyState.lists
         if (heardIn !== lists) { heardIn?.drop(looked); heardIn = lists }
         lists.listen(looked)
-        model.here?.follow(s.owner.families) { groupId -> model.familyScope.launch { readTakeoverAgain(groupId) } }
+        model.here?.follow(s.owner.families, lost = { if (gate.current(s)) model.lostSession() }) { groupId -> model.familyScope.launch { readTakeoverAgain(groupId) } }
     }
     /* What "I'm here" goes by moved, whoever moved it. */
     private val looked: () -> Unit = { model.familyScope.launch { model.here?.look() } }
     private var heardIn: com.hushos.app.data.families.NewestList? = null
+
+    /* The session ended, or the screens' model goes while the session, whose list outlives it, goes on. */
+    fun letGo() {
+        model.here?.detach()
+        heardIn?.drop(looked); heardIn = null
+    }
 
     /*
      * After a stop, or news of a take-over (the lists asked for before were outdated): the list and the family are read again
@@ -2547,8 +2572,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* Sign-out, a lost session: nothing of the last account's families stays drawn. */
     fun reset() {
         gate.reset()
-        model.here?.detach()
-        heardIn?.drop(looked); heardIn = null
+        letGo()
+        listAsked = null
         // The ended session's pass: nobody waits on it any longer (refreshFamilies), whatever it is still stuck on.
         passRunning?.second?.complete()
         passRunning = null

@@ -134,6 +134,7 @@ extension DriveStore {
         familySyncing = []
         familySyncTurn.over()
         familyListAsked = nil
+        familyListLastAsked = nil
         familyListTurn.over()
         dueRunning = []
         accountsChanged = [:]
@@ -355,10 +356,21 @@ extension DriveStore {
         }
     }
 
+    /*
+     * While HushOS is on screen: refreshFamilies, and the list asked for anew where that reused a pass from before the app came
+     * back. Whether a stand-in takes over goes by a list asked for since (Here).
+     */
+    func refreshFamiliesOnScreen() async {
+        guard let session = beginSession() else { return }
+        await refreshFamilies(session: session)
+        if current(session), familyListLastAsked.map({ $0 < Foreground.shared.since }) ?? true { _ = await listFamilies(session) }
+    }
+
     /* Route 2, and what became of a family it stopped listing: the families it listed, nil without an answer. None is checked. */
     func listFamilies(_ session: Session) async -> [GroupSummary]? {
         let asked = ContinuousClock.now
         familyListAsked = asked
+        familyListLastAsked = asked
         defer { if familyListAsked == asked { familyListAsked = nil; familyListTurn.over() } }
         // A family this phone holds that the list no longer names is asked about, and wiped only on the server's
         // not-member, so an open family page or folder leaves at once rather than at the next launch. What the list and
@@ -519,10 +531,6 @@ extension DriveStore {
         // Moved once this showing is done, its folders listed again (or a newer showing took over): a family page reads its
         // labels again on it, and a viewer whose file failed while the family wasn't open asks again.
         defer { familyRefreshed[summary.id, default: 0] += 1 }
-        // Its menu's Stop the takeover goes by the same answer as the app's own stop (Here).
-        let stopGroup = summary.id
-        let keys = summary.takeover == nil ? nil : try? await inFamily(session, { await $0.ownKeys(stopGroup) })
-        if stillShown() { familyStopKeys[summary.id] = keys }
         // Every family sync that found something moves its trust generation: a judgement from before it never publishes
         // after it. No answer says nothing new, so the marks already judged stay (the rows are still shown, read only).
         if FamilyVerdictBook.moves(after: state) { familyTrustMoved(summary.id) }
@@ -552,6 +560,7 @@ extension DriveStore {
             let groupId = summary.id
             guard let detail = await sessionGate.run(session, { await FamilySync.shared(for: $0)?.detail(groupId) }), stillShown() else { return }
             familyDetails[summary.id] = (try? detail.get()) ?? nil
+            await noteStopKeys(groupId, session: session)
             // Listed again, not only judged again: a walk since may have re-keyed every row on screen.
             let areas = Set(familyAreaGroups.filter { $0.value == summary.id }.map(\.key))
             let roots = Set(view.areas.compactMap { $0.root?.id })
@@ -877,7 +886,9 @@ extension DriveStore {
         families.standing.listen { [weak self, weak vault] in Task { @MainActor [weak self] in if let self, let vault, self.vault === vault { self.familyStandings += 1 } } }
         vault.familyEnds.listen { [weak self, weak vault] in Task { @MainActor [weak self] in if let self, let vault, self.vault === vault { self.followEnds() } } }
         families.looks.listen { Task { @MainActor in Here.shared.look() } }
-        Here.shared.attach(families) { [weak self] groupId in Task { await self?.readTakeoverAgain(groupId) } }
+        Here.shared.attach(families, lost: { [weak self, weak vault] error in
+            if let self, let vault, self.vault === vault { self.report(error) }
+        }, readAgain: { [weak self] groupId in Task { await self?.readTakeoverAgain(groupId) } })
         // Anything posted before the store listened (a background pass that ran first).
         applyReleases(families)
         followEnds()
@@ -1533,7 +1544,10 @@ struct FamilyPage: View {
         .task(id: "\(summary?.state ?? "")-\(state == nil)") {
             guard summary?.state == "active", state != nil, store.familyDetails[groupId] == nil else { return }
             let groupId = groupId
-            if let detail = try? await store.inFamily(nil, { try await $0.members(groupId) }) { store.familyDetails[groupId] = detail }
+            if let detail = try? await store.inFamily(nil, { try await $0.members(groupId) }) {
+                store.familyDetails[groupId] = detail
+                await store.noteStopKeys(groupId)
+            }
         }
         // A tapped "waiting to join" notice, with the page already open at another part.
         .onChange(of: store.letInOpening) { _, opening in if opening?.groupId == groupId { part = .people } }

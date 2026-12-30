@@ -1,5 +1,6 @@
 package com.hushos.app.data.families
 
+import com.hushos.app.data.drive.NotAuthenticated
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -36,7 +37,7 @@ interface HereFamilies {
  * An act is noted when it happens, for the account signed in then, since the drive may open seconds later. Were that another
  * account's by then, it says nothing.
  *
- * It goes by the newest list of families, whoever read it (NewestList). The app reads one as it comes on screen and each
+ * It goes by the newest list of families, whoever read it (NewestList). The app asks for one as it comes on screen and each
  * minute, so nothing is asked for here, and no timer starts anything: a stop that failed goes again with the next new list or
  * family check, then at the next opening. Nothing says a stop is done before the server did. Main thread only; `work` is where
  * the calls run.
@@ -51,6 +52,8 @@ class Here(private val scope: CoroutineScope, private val work: CoroutineContext
     private var families: HereFamilies? = null
     /* A take-over was stopped, or there is news of one: the list and the family are read again, and say themselves what is so. */
     private var readAgain: (String) -> Unit = {}
+    /* A stop met a session that is over, which ends as after any other request. */
+    private var lost: () -> Unit = {}
     private var looking = false
     private var again = false
 
@@ -64,10 +67,11 @@ class Here(private val scope: CoroutineScope, private val work: CoroutineContext
     fun ended() { opening = null }
 
     /* The session's families, once they are read. */
-    fun follow(families: HereFamilies, readAgain: (String) -> Unit) {
+    fun follow(families: HereFamilies, lost: () -> Unit, readAgain: (String) -> Unit) {
         if (this.families === families) return
         this.families = families
         this.readAgain = readAgain
+        this.lost = lost
         if (opening?.userId != families.userId.lowercase()) opening = null
         look()
     }
@@ -76,12 +80,16 @@ class Here(private val scope: CoroutineScope, private val work: CoroutineContext
     fun detach() {
         families = null
         readAgain = {}
+        lost = {}
     }
 
-    /* A notice about a family's take-over was tapped, or came with HushOS on screen. */
-    fun news(groupId: String) {
+    /*
+     * News of a family's take-over, wherever HushOS is: what was listed before says nothing of it. It is read again only while
+     * somebody looks; coming back asks for the list anew by itself.
+     */
+    fun news(groupId: String, onScreen: Boolean) {
         families?.outdateLists() ?: return
-        readAgain(groupId)
+        if (onScreen) readAgain(groupId)
     }
 
     /* A new list of families came, or a family was checked. */
@@ -101,8 +109,9 @@ class Here(private val scope: CoroutineScope, private val work: CoroutineContext
         }
     }
 
-    /* Asked again after every wait. */
-    private fun stands(mine: Opening, of: HereFamilies): Boolean = mine === opening && of === families && now() - mine.at <= HOLDS_MS && present()
+    /* Asked again after every wait. The account too: an act may be noted while the last account's families are still read. */
+    private fun stands(mine: Opening, of: HereFamilies): Boolean =
+        mine === opening && of === families && mine.userId == of.userId.lowercase() && now() - mine.at <= HOLDS_MS && present()
 
     private suspend fun once() {
         val mine = opening ?: return
@@ -117,8 +126,9 @@ class Here(private val scope: CoroutineScope, private val work: CoroutineContext
             if (!stands(mine, families)) return
             if (keys == OwnKeys.UNKNOWN) continue
             if (keys == OwnKeys.HELD) {
-                val answered = withContext(work) { runCatching { families.stopTakeover(groupId) } }.isSuccess
-                if (!answered) continue
+                val answer = withContext(work) { runCatching { families.stopTakeover(groupId) } }
+                if (answer.exceptionOrNull() is NotAuthenticated && this.families === families) lost()
+                if (answer.isFailure) continue
                 // Whatever became of the opening since, the family is read again in the session that asked.
                 if (this.families === families) readAgain(groupId)
             }
@@ -133,16 +143,17 @@ class Here(private val scope: CoroutineScope, private val work: CoroutineContext
          * first list after it settles which take-overs it is about; one asked for later isn't stopped by it.
          */
         internal const val HOLDS_MS = 10 * 60_000L
-        /* A list that names no take-over settles an opening only if it was asked for this shortly before it. */
-        internal const val JUST_READ_MS = 15_000L
         /* One this old that names one is acted on: ending one that no longer runs is nothing. */
         internal const val FRESH_MS = 5 * 60_000L
 
-        /* What the newest list says for an opening at `at`: the families somebody else is taking over, or nothing yet. */
+        /*
+         * What the newest list says for an opening at `at`: the families somebody else is taking over, or nothing yet. One that
+         * names none settles it only if it was asked for since: one could have begun after an earlier one.
+         */
         internal fun takenOver(list: NewestList.Listed?, at: Long, me: String): Set<String>? {
             val named = (list ?: return null).groups
                 .filter { it.state == "active" && "members" in it.roles && it.takeover != null && it.takeover.userId.lowercase() != me }.map { it.id }.toSet()
-            return named.takeIf { at - list.ask.at <= if (named.isEmpty()) JUST_READ_MS else FRESH_MS }
+            return named.takeIf { at - list.ask.at <= if (named.isEmpty()) 0 else FRESH_MS }
         }
     }
 }

@@ -38,7 +38,7 @@ class HereTest {
     private val again = mutableListOf<String>()
     private var here = phone()
     private fun phone() = Here(CoroutineScope(Dispatchers.Unconfined), EmptyCoroutineContext, { time }) { present }
-    private fun follow(families: Families) = here.follow(families) { again += it }
+    private fun follow(families: Families) = here.follow(families, lost = {}) { again += it }
 
     @Test fun aPersonWhoOpensTheAppStopsItOnceAndABackgroundReadNever() {
         val families = Families().also(::follow)
@@ -93,9 +93,30 @@ class HereTest {
         }
     }
 
-    /* One asked for after this person was here is not theirs to stop; one a list too old left out still is. */
-    @Test fun anOpeningIsAboutTheTakeOversOfTheFirstListAfterIt() {
-        for ((age, stops) in listOf(10_000L to 0, 20_000L to 1)) {
+    /* An act noted for the account signed in since, while the last one's families are still attached, is that one's alone. */
+    @Test fun anActIsNeverSaidThroughAnotherAccountsFamilies() {
+        val last = Families().also(::follow)
+        last.list(SAM)
+        here.opened(ANA)
+        assertEquals(emptyList<String>(), last.stops)
+        val now = Families(userId = ANA)
+        now.list(SAM)
+        follow(now)
+        assertEquals(listOf(WALKER), now.stops)
+    }
+
+    /* News with HushOS off screen: what was listed before is worth nothing at once, and nothing is read. */
+    @Test fun newsOutdatesTheListsAlsoWithHushOSOffScreen() {
+        val families = Families().also(::follow)
+        families.list(null)
+        here.news(WALKER, onScreen = false)
+        assertNull(families.newestList)
+        assertEquals(emptyList<String>(), again)
+    }
+
+    /* One asked for after this person was here is not theirs to stop. A list from before they came says nothing of one since. */
+    @Test fun anOpeningIsAboutTheTakeOversOfTheFirstListAskedForSince() {
+        for ((age, stops) in listOf(0L to 0, 1L to 1)) {
             here = phone()
             val families = Families().also(::follow)
             families.list(null, askedAt = time - age)
@@ -121,6 +142,7 @@ class HereTest {
 
     private companion object {
         const val MAYA = "6c1f0a3e-2b4d-4c5e-9f60-718293a4b5c6"
+        const val ANA = "9f4a3d61-5e70-4f81-a293-a4b5c6d7e8f9"
         const val SAM = "8e3f2c50-4d6f-4e70-9182-93a4b5c6d7e8"
         const val WALKER = "7d2e1b4f-3c5e-4d6f-8071-8293a4b5c6d7"
         fun family(takeover: String?, roles: List<String>) =

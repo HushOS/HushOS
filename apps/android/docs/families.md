@@ -214,7 +214,9 @@ The rules are in `docs/families-clients.md`, "The stand-in".
 - `data/families/Here.kt` (`Here`, `HereFamilies`) holds one act at a time and says "I'm here". `data/families/NewestList.kt` holds the newest list, in the session's `FamilySessionState`, which all its vaults share: the app's, a transfer job's and the Files app's.
 - The acts all go through `DriveViewModel.personCame`: `MainActivity.onStart` when `Foreground.entered` says that the app was away (a rotation isn't), `unlock`, a sign-in by hand (`cameIn`), a tapped notice. The Files app's and the share sheet's unlocks don't come there.
 - Its clock is `elapsedRealtime`: `System.nanoTime` stands still while the phone sleeps, and an act would hold for longer than its ten minutes.
-- `FamiliesModel.readTakeoverAgain` reads the list and the family again after a stop or news. `stopKeys` is the menu's answer to who can stop one, asked only while the list names a take-over.
+- `FamiliesModel.readTakeoverAgain` reads the list and the family again after a stop or news. `stopKeys` is the menu's answer to who can stop one, asked only while the family shown has a take-over (`noteStopKeys`).
+- `cameBack` asks for the list anew where `refreshFamilies` reused one from before `Foreground.since`.
+- The session's newest list outlives the screens' model, so `letGo` ends listening to it when the model is cleared.
 - A notice about a stand-in is posted with a tag (`PushNotice.about`), so the next one about the family replaces it.
 - Known limit: on a phone without a screen lock, the screen coming on over HushOS counts as a person.
 

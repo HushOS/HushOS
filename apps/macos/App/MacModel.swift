@@ -311,7 +311,8 @@ final class MacModel {
         guard !checkingFamilies, state == .signedIn, let session = SharedKeychain.sessionInUse, FilesDomainOwner.shared.read() == AccountOwner(session),
               let sync = FamilySync.shared(for: Vault.shared(for: session)) else { return }
         checkingFamilies = true
-        here.follow(sync) { [weak self] in Task { await self?.readFamiliesAgain() } }
+        // The server is asked whether the session is over, as for any other refusal here.
+        here.follow(sync, lost: { [weak self] in Task { await self?.look() } }, readAgain: { [weak self] in Task { await self?.readFamiliesAgain() } })
         defer {
             checkingFamilies = false
             if familiesAgain { Task { await readFamiliesAgain() } }

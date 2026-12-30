@@ -70,10 +70,10 @@ final class HereOnMac {
     func ended() { here.ended() }
 
     /* The session's families, as they are read. */
-    func follow(_ sync: FamilySync, readAgain: @escaping @MainActor () -> Void) {
+    func follow(_ sync: FamilySync, lost: @escaping @MainActor () -> Void, readAgain: @escaping @MainActor () -> Void) {
         guard sync !== families else { return }
         families = sync
         sync.looks.listen { [weak self] in Task { @MainActor in self?.here.look() } }
-        here.attach(sync) { _ in readAgain() }
+        here.attach(sync, lost: { _ in lost() }, readAgain: { _ in readAgain() })
     }
 }

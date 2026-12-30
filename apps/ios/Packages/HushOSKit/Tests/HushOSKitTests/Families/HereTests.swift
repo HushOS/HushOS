@@ -6,6 +6,7 @@ import Testing
 @MainActor
 @Suite struct HereTests {
     nonisolated static let maya = "6c1f0a3e-2b4d-4c5e-9f60-718293a4b5c6"
+    nonisolated static let ana = "9f4a3d61-5e70-4f81-a293-a4b5c6d7e8f9"
     nonisolated static let sam = "8e3f2c50-4d6f-4e70-9182-93a4b5c6d7e8"
     nonisolated static let walker = "7d2e1b4f-3c5e-4d6f-8071-8293a4b5c6d7"
 
@@ -49,7 +50,7 @@ import Testing
         lazy var here = Here(present: { [unowned self] in present }, now: { [unowned self] in MainActor.assumeIsolated { time } })
 
         func open(_ families: Families) {
-            here.follow(families) { self.stopped.append($0) }
+            here.follow(families, lost: { _ in }) { self.stopped.append($0) }
         }
         func look() async {
             here.look()
@@ -122,9 +123,23 @@ import Testing
         }
     }
 
-    /* One asked for after this person was here is not theirs to stop; one a list too old left out still is. */
-    @Test func anOpeningIsAboutTheTakeOversOfTheFirstListAfterIt() async {
-        for (age, stops) in [(Duration.seconds(10), 0), (.seconds(20), 1)] {
+    /* An act noted for the account signed in since, while the last one's families are still attached, is that one's alone. */
+    @Test func anActIsNeverSaidThroughAnotherAccountsFamilies() async {
+        let phone = Phone(), last = Families(userId: Self.maya), now = Families(userId: Self.ana)
+        phone.open(last)
+        await last.list(Self.sam, askedAt: phone.time)
+        phone.here.opened(as: Self.ana)
+        await phone.look()
+        #expect(await last.stops.isEmpty)
+        await now.list(Self.sam, askedAt: phone.time)
+        phone.open(now)
+        await phone.look()
+        #expect(await now.stops == [Self.walker])
+    }
+
+    /* One asked for after this person was here is not theirs to stop. A list from before they came says nothing of one since. */
+    @Test func anOpeningIsAboutTheTakeOversOfTheFirstListAskedForSince() async {
+        for (age, stops) in [(Duration.zero, 0), (.milliseconds(1), 1)] {
             let phone = Phone(), families = Families()
             phone.open(families)
             await families.list(nil, askedAt: phone.time - age)

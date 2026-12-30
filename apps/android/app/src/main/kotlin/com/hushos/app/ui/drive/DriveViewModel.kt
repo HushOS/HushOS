@@ -723,8 +723,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         runCatching { connectivity.registerDefaultNetworkCallback(network) }.onFailure { android.util.Log.w("HushOS", "network callback", it) }
         // A push said another device is asking this one to confirm it's you: its requests are read at once, wherever the app is.
         viewModelScope.launch { com.hushos.app.data.account.ApprovalPushes.arrivals.drop(1).collect { approvals.load() } }
-        // News of a family's stand-in with the app on screen: read again. In the background the next opening reads anyway.
-        viewModelScope.launch { com.hushos.app.data.families.TakeoverPushes.arrivals.collect { if (foreground.stands(foreground.stay)) here.news(it) } }
+        viewModelScope.launch { com.hushos.app.data.families.TakeoverPushes.arrivals.collect { here.news(it, onScreen = foreground.stands(foreground.stay)) } }
     }
 
     /*
@@ -2071,6 +2070,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         endTextEdit()
         runCatching { connectivity.unregisterNetworkCallback(network) }
         context.unregisterComponentCallbacks(leavesScreen)
+        families.letGo()
         super.onCleared()
     }
 
@@ -2879,8 +2879,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         refreshKeptFolders(withShares = true)
         // Someone checked on another device counts here too once the app is back.
         refreshTrust(join = true)
-        // And a family changed elsewhere (a removal), at most once a minute.
-        families.refreshFamilies()
+        // And a family changed elsewhere (a removal), at most once a minute. The list itself always.
+        families.cameBack(foreground.since)
         indexFamilies()
     }
 
