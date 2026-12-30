@@ -1255,6 +1255,12 @@ class FamilySync(
         return ledger.copyForm(groupId, reader(), writers, record, null, null)
     }
 
+    /* The same of a name that goes back within a key change or after one, which no record holds up (the core's `key_change_prior`). */
+    fun keyChangePrior(record: ServedRecord, workspaceId: String): Integrity {
+        val (groupId, writers) = judgingWriters(workspaceId)
+        return ledger.keyChangePrior(groupId, reader(), writers, record, null, null)
+    }
+
     /* The family of a folder, and who may have written what it holds; refused while its members aren't known. */
     private fun judgingWriters(workspaceId: String): Pair<String, List<GroupWriter>> {
         val groupId = groupsOf[workspaceId.lowercase()] ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)

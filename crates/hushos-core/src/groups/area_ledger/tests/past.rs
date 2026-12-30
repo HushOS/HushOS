@@ -748,6 +748,19 @@ fn what_the_server_kept_of_somebody_gone_is_for_the_screen_and_a_copy_is_signed_
         (Some(Integrity::Resealed), Some(Integrity::Resealed))
     );
 
+    // In version 2, so that it isn't the one on the list any more, it goes back as nobody's and never as its writer's,
+    // though its other half isn't here: that couldn't change it.
+    let stranger = "99999999-9999-4999-8999-999999999999".to_string();
+    for signer in [f.id(1), stranger.clone()] {
+        let mut off = closed.clone();
+        (off.version.signer, off.version.signature) = (Some(signer), Some(without_its_half()));
+        for writers in [f.writers_kept(), nothing()] {
+            let found = read(&off, writers);
+            assert_eq!((found.listed, found.confirmed), (Some(Listed::Unlisted), false));
+            assert_eq!((found.content.is_some(), found.restore_as), (true, Some(Integrity::Resealed)));
+        }
+    }
+
     // Person 2 wrote it, with those keys.
     let mut written = closed;
     let version = version_by(&f, 1, &NOW, Some(3));
@@ -763,7 +776,6 @@ fn what_the_server_kept_of_somebody_gone_is_for_the_screen_and_a_copy_is_signed_
 
     // In version 2 it doesn't go back while its other half isn't here, whoever is named beside it.
     written.version.signature = Some(without_its_half());
-    let stranger = "99999999-9999-4999-8999-999999999999".to_string();
     for (signer, said) in [(f.id(2), GroupVerdict::Unchecked), (stranger, GroupVerdict::UnknownSigner)] {
         written.version.signer = Some(signer);
         let found = read(&written, f.writers());

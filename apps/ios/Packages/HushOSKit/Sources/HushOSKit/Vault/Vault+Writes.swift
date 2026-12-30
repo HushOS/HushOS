@@ -119,8 +119,9 @@ extension Vault {
 
     /* The same for a name that goes back for a key change, or for what it left: one nobody can judge here doesn't hold it up. */
     func priorOfKept(_ node: NodeView, family: Bool) async throws -> Integrity {
-        if !family, let prior = TrustedSigners.unjudgedPrior(node.metadataSignature) { return prior }
-        return try await priorMetadata(of: node, family: family)
+        if family { return try await familyKeyChangePrior(FamilySync.metadataRecord(of: node), in: node.workspaceId) }
+        if let prior = TrustedSigners.unjudgedPrior(node.metadataSignature) { return prior }
+        return try await priorMetadata(of: node, family: false)
     }
 
     public func rename(_ nodeId: String, to name: String) async throws -> Opened {

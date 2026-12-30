@@ -1697,6 +1697,11 @@ public actor FamilySync: FamilyJudge {
         return try ledger.copyForm(groupId: groupId, reader: try await reader(), writers: writers, record: record, cache: nil, halves: nil)
     }
 
+    public func keyChangePrior(of record: ServedRecord, in workspaceId: String) async throws -> Integrity {
+        guard let (groupId, writers) = try await judgingWriters(in: workspaceId) else { throw FamilyFailure(message: Provenance.couldNotCheck) }
+        return try ledger.keyChangePrior(groupId: groupId, reader: try await reader(), writers: writers, record: record, cache: nil, halves: nil)
+    }
+
     /* The family of a folder, and who may have written what it holds; nil while its members aren't known. */
     func judgingWriters(in workspaceId: String) async throws -> (groupId: String, writers: [GroupWriter])? {
         guard let groupId = groupsOf[workspaceId.lowercased()], let served = identities[groupId] else { return nil }

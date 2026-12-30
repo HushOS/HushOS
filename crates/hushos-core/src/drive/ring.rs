@@ -946,6 +946,13 @@ mod tests {
             assert_eq!(found.verdict, RecordVerdict::Signed { verdict: said });
             assert_eq!(found.restore_as, None);
         }
+        // Off the list its key was closed with it goes back, as nobody's: its half couldn't change that.
+        for signer in [Some(keys.clone()), None] {
+            let off = VersionToRead { past_key: served.past_key.clone(), ..later.clone() };
+            let found = version_read(off, third.clone().into(), signer, drive.clone());
+            assert_eq!((found.listed, found.confirmed), (Some(Listed::Unlisted), false));
+            assert_eq!((found.content.is_some(), found.restore_as), (true, Some(Integrity::Resealed)));
+        }
 
         // One a key change marked as opening with nothing: no key is tried on it, though one here opens it.
         let mut marked = served;

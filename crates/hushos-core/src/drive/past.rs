@@ -647,6 +647,9 @@ impl VersionToRead {
             None => verdict(node_key, None),
         };
         let listed = past.map(|past| past.listed);
+        // Nothing goes back while something that is missing, such as the other half of a signature in version 2, could
+        // change what is said of its writer. `prior` sees to that. Of one that isn't on its key's list nothing could:
+        // it goes back as nobody's, whatever its signature says, so there no half is asked for.
         let restore_as = match listed {
             None | Some(Listed::Listed) => prior(&verdict),
             Some(Listed::Unlisted) => Some(Integrity::Resealed),
@@ -685,8 +688,8 @@ pub struct DriveOwner {
 /// A version of a file in a drive that is no family's, opened under
 /// `node_key`, the file's present key (or the past one that key opens), and
 /// checked. `signer` is what this account trusts of whoever signed the record.
-/// One signed in version 2 is unchecked here, and `restore_as` none:
-/// [`crate::drive_record_verdicts`] says who wrote it.
+/// One signed in version 2 is unchecked here, and `restore_as` none, unless it
+/// isn't on its key's list: [`crate::drive_record_verdicts`] says who wrote it.
 /// In a family folder, [`crate::AreaLedger::version_read`].
 ///
 /// ```
@@ -752,8 +755,8 @@ pub fn version_read(
             keys
         }
     });
-    // Neither the pair of keys nor the half that one in version 2 needs is given here, so nothing goes back, whoever
-    // signed it.
+    // Neither the pair of keys nor the half that one in version 2 needs is given here, and either could change what is
+    // said of its writer, whoever that is.
     if let Some(signature) = of.signature.as_deref().filter(|signature| is_longer(signature)) {
         let statement = version.record_statement();
         let known = signer.map(|_| None);

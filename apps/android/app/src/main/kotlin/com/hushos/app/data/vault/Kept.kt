@@ -622,7 +622,7 @@ private fun Vault.nameBack(version: ULong, item: KeptPage.Item, node: NodeView, 
         nodeOpen(NodeKeyContext(ws, node.id, node.parentId ?: ws, node.parentKeyEpoch, node.keyEpoch), parentKeyFor(node), base64urlDecode(node.keyEnvelope))
     }
     val source = item.named(version)
-    val prior = if (family) familyPrior(FamilySync.metadataRecord(source), ws) else unjudgedPrior(source) ?: namePrior(source)
+    val prior = if (family) familyKeyChangePrior(FamilySync.metadataRecord(source), ws) else unjudgedPrior(source) ?: namePrior(source)
     val next = node.metadataVersion + 1uL
     val sealed = metadataSeal(MetadataContext(ws, node.id, next), key, metadata)
     val signature = signMetadata(ws, node.id, if (node.isFolder) NodeKind.FOLDER else NodeKind.FILE, next, sealed, prior)

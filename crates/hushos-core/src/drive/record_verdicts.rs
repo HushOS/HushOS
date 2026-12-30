@@ -231,8 +231,9 @@ pub fn key_change_priors(
 }
 
 /*
- * Whether a half this verdict on it goes by isn't here. Nothing is signed again without it, whoever wrote the record: a
- * stranger's would read as one that was looked at.
+ * Whether a half this verdict on it goes by isn't here, and so could still change what is said of its writer. Nothing a
+ * person asks for signs the record again by it until then, whoever wrote it: a stranger's would read as one that was
+ * looked at. A key change goes on as nobody's, and so does a version that isn't on its key's list (`VersionToRead::read`).
  */
 pub(crate) fn lacks_half(
     record: &ServedRecord,
