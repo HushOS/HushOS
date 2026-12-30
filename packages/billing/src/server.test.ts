@@ -1144,6 +1144,16 @@ vi.mock('@polar-sh/sdk/2026-10', async (importOriginal) => {
  * The repositories as they are, but as plain objects, so a test can make one call do something
  * first (a payer leaving at the moment a change takes the plan's claim). Nothing else differs.
  */
+/* Whether the server keeps more versions of a file; off, as it is by default. */
+const versions = { kept: false };
+vi.mock('@hushos/env/versions', () => ({
+    versionsEnv: {
+        get DRIVE_KEEP_VERSIONS_ENABLED() {
+            return versions.kept;
+        },
+    },
+}));
+
 vi.mock('@hushos/db', async (importOriginal) => {
     const real = await importOriginal<typeof HushosDb>();
     return { ...real, billingRepository: { ...real.billingRepository } };
@@ -10620,6 +10630,33 @@ describe('family tiers', () => {
         expect((await billing.changeGroupPlan(payer, groupId, PLUS)).when).toBe('renewal');
     });
 
+    test('a downgrade needs room for files, not for their earlier versions', async () => {
+        const { payer, groupId, areaIds } = await familyOnPlan({ product: PRO_FAMILY });
+        const stores = (files: bigint) =>
+            setTestUsedBytes(areaIds[0]!, PLUS_POOL + 200n * GIB, files);
+        const move = () => billing.changeGroupPlan(payer, groupId, PLUS);
+        versions.kept = true;
+        try {
+            await stores(PLUS_POOL + 1n);
+            await expect(move()).rejects.toMatchObject({
+                status: 409,
+                message: 'The family uses 801 GB, more than Family Plus holds. Free 1 GB first.',
+            });
+            await stores(PLUS_POOL);
+            const { storage } = await billing.getGroupBilling(payer, groupId);
+            expect(storage).toMatchObject({
+                usedBytes: (PLUS_POOL + 200n * GIB).toString(),
+                filesBytes: PLUS_POOL.toString(),
+            });
+            versions.kept = false;
+            await expect(move()).rejects.toMatchObject({ status: 409 });
+            versions.kept = true;
+            expect((await move()).when).toBe('renewal');
+        } finally {
+            versions.kept = false;
+        }
+    });
+
     test('a downgrade counts members’ own files with the family folders', async () => {
         const { payer, groupId, areaIds, others } = await familyOnPlan({
             product: PRO_FAMILY,
@@ -13162,6 +13199,31 @@ describe('a family’s first plan', () => {
         expect(
             await billing.startGroupCheckout(userOf(organizer), groupId, { productId: PLUS }),
         ).toMatchObject({ url: 'https://polar.test/checkout' });
+    });
+
+    test('needs room for files, not for their earlier versions', async () => {
+        const organizer = await createTestAccount();
+        const { groupId } = await createTestFamily({
+            organizerId: organizer.userId,
+            pooled: true,
+        });
+        const stores = (files: bigint) =>
+            setTestUsedBytes(organizer.workspaceId, 950n * GIB, files);
+        const buy = () =>
+            billing.startGroupCheckout(userOf(organizer), groupId, { productId: PLUS });
+        versions.kept = true;
+        try {
+            await stores(PLUS_POOL + 1n);
+            await expect(buy()).rejects.toMatchObject({
+                status: 409,
+                message: expect.stringContaining('Your files take 801 GB'),
+            });
+            expect(callsTo('checkouts.create')).toEqual([]);
+            await stores(PLUS_POOL);
+            expect(await buy()).toMatchObject({ url: 'https://polar.test/checkout' });
+        } finally {
+            versions.kept = false;
+        }
     });
 
     test('past the biggest tier on offer it says only what to free: products not offered aren’t a bigger plan', async () => {

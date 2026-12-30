@@ -2168,9 +2168,8 @@ export async function startGroupCheckout(
     // Everyone's own files draw from the pool once the plan is live, so a first plan (or one
     // bought again) smaller than what they store is refused, as a downgrade is (3.2, 5.2).
     // Compared with what the pool counts (each part rounded up to a whole GiB), as Plans does.
-    const { used } = await billingRepository.getPoolUsage(groupId);
     const tooSmall = firstPlanTooSmall({
-        countedBytes: used,
+        countedBytes: await billingRepository.poolMustHold(groupId, BigInt(plan.quotaBytes)),
         plan,
         // "A bigger plan" only among those on offer (never one archived or not sold as a tier).
         tiers: offeredFamilies(tiers),
@@ -3346,8 +3345,8 @@ async function changeGroupPlanNow(
     // Everything the pool holds: the family folders and every pooled member's own files, as the
     // pool counts them, part by part in whole GiB (pool.ts PoolPart), so the guard can't be
     // probed for another member's bytes (docs/families-shared-pool.md 3.6, 3.9).
-    const { used } = await billingRepository.getPoolUsage(groupId);
     const room = BigInt(target.quotaBytes);
+    const used = await billingRepository.poolMustHold(groupId, room);
     if (used > room)
         throw new BillingError(
             `The family uses ${spaceOf(billingRepository.wholeGibUp(used))}, more than ${tierName(target)} holds. Free ${spaceOf(billingRepository.wholeGibUp(used - room))} first.`,
@@ -3622,6 +3621,7 @@ export async function getGroupBilling(
         ? {
               // Counted part by part in whole GiB: exact, it would give away one member's usage.
               usedBytes: usage.used.toString(),
+              ...(usage.files === null ? {} : { filesBytes: usage.files.toString() }),
               quotaBytes:
                   pool.expiresAt !== null && pool.expiresAt.getTime() > Date.now()
                       ? pool.quotaBytes.toString()

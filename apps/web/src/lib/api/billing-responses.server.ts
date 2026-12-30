@@ -105,7 +105,13 @@ export const forgottenResponse = t.Object({ success: t.Literal(true) });
 /* Families */
 
 const standing = t.Union([t.Literal('payment-failed'), t.Literal('paused')]);
-const pool = t.Nullable(t.Object({ usedBytes: t.String(), quotaBytes: t.String() }));
+const pool = t.Nullable(
+    t.Object({
+        usedBytes: t.String(),
+        filesBytes: t.Optional(t.String()),
+        quotaBytes: t.String(),
+    }),
+);
 /* FamilyUsage: absent with billing off; `members` null for anyone who manages no one. */
 const usage = t.Optional(
     t.Object({

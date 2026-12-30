@@ -24,6 +24,7 @@ import {
     verifyUpgradeSignature,
 } from '@hushos/crypto/signatures-v3';
 import { SIZES } from '@hushos/crypto/sizes';
+import { versionsEnv } from '@hushos/env/versions';
 import { db } from './client';
 import { isUpgradeLink } from './upgraded';
 import { departAllForDeletion, endTakeoversOf } from './groups';
@@ -1162,7 +1163,9 @@ export async function getStorageAllowance(userId: string) {
         .from(personalWorkspaces)
         .where(eq(personalWorkspaces.userId, userId));
     if (!personal) return null;
-    const figures = await storageFigures(db, personal.workspaceId, { lock: false });
+    // With what the files take without earlier versions, for what a plan or an own allowance has to hold.
+    const files = versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED;
+    const figures = await storageFigures(db, personal.workspaceId, { lock: false, files });
     if (!figures) return null;
     // As an upload is checked: with earlier versions out of its way, where they make room for it.
     const beside = await besideVersions(db, personal.workspaceId, figures);
@@ -1170,7 +1173,9 @@ export async function getStorageAllowance(userId: string) {
         ? [beside.free, beside.shown?.free]
         : [figures.free, figures.shown?.free];
     const name = figures.pool ? await poolName(db, figures.pool.groupId) : null;
-    const own = figures.pool ? await ownStorage(db, personal.workspaceId) : null;
+    const own = figures.pool ? await ownStorage(db, personal.workspaceId, { files }) : null;
+    const filesBytes = (stored: { files?: bigint }) =>
+        stored.files === undefined ? {} : { filesBytes: stored.files.toString() };
     // A pool's exact figures never leave here (they would give away another member's usage):
     // if its name or the person's own row went in the meantime, nothing is answered this time.
     if (figures.pool) {
@@ -1183,6 +1188,7 @@ export async function getStorageAllowance(userId: string) {
             workspaceId: personal.workspaceId,
             quotaBytes: figures.allowance.toString(),
             usedBytes: figures.shown.used.toString(),
+            ...filesBytes(figures.shown),
             reservedBytes: '0',
             availableBytes: (shownFree && shownFree > 0n ? shownFree : 0n).toString(),
             pool: { groupId: figures.pool.groupId, name },
@@ -1191,6 +1197,7 @@ export async function getStorageAllowance(userId: string) {
             // already names this figure; the save path checks a run against it before starting.
             own: {
                 usedBytes: own.used.toString(),
+                ...filesBytes(own),
                 allowanceBytes: own.allowance.toString(),
                 freeBytes: (free > 0n ? free : 0n).toString(),
             },
@@ -1200,6 +1207,7 @@ export async function getStorageAllowance(userId: string) {
         workspaceId: personal.workspaceId,
         quotaBytes: figures.allowance.toString(),
         usedBytes: figures.used.toString(),
+        ...filesBytes(figures),
         reservedBytes: figures.reserved.toString(),
         availableBytes: (free > 0n ? free : 0n).toString(),
         pool: null,
