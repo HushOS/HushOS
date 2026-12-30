@@ -525,7 +525,14 @@ export type RekeyNote = {
     integrity: RecordIntegrity;
     via?: string | null;
     bound: boolean | null;
+    /* As on NodeIntegrity, for the re-keyer. */
+    waits?: Waits;
 };
+/*
+ * Why a verdict of a record in version 2 is `unchecked`, where it lacks only what the server keeps beside it: nobody
+ * asked for that, and a list says nothing of it; or somebody did, and no answer came.
+ */
+export type Waits = 'unasked' | 'unanswered';
 
 /*
  * An item's checks: its metadata, and its current version when it has one;
@@ -539,12 +546,8 @@ export type NodeIntegrity = {
     metadata: RecordIntegrity;
     version: RecordIntegrity | null;
     via?: { metadata: string | null; version: string | null };
-    /*
-     * Which `unchecked` record is signed in version 2 and lacks only what the server keeps beside it. While nobody
-     * asked for that, a list says nothing of it; `asked`: somebody did, and no answer came. Whatever goes by the
-     * verdict itself takes both as `unchecked`.
-     */
-    waits?: { metadata: boolean; version: boolean; asked?: true };
+    /* Whatever goes by the verdict itself takes one that waits as `unchecked`. */
+    waits?: { metadata: Waits | null; version: Waits | null };
     rekeyed?: { metadata: RekeyNote | null; version: RekeyNote | null };
 };
 
@@ -622,7 +625,7 @@ export function recordIssues(
      * It is `unchecked` only for what the server keeps beside it (NodeIntegrity's `waits`): not asked for yet, or
      * without an answer. What else there is of it is said.
      */
-    waits: 'unasked' | 'unanswered' | null = null,
+    waits: Waits | null = null,
 ): IntegrityIssue[] {
     const issues: IntegrityIssue[] = [];
     const marked = waits !== 'unasked' && !UNMARKED.includes(integrity);
@@ -694,15 +697,13 @@ export function integrityIssues(
 ): IntegrityIssue[] {
     if (!node.integrity || node.integrity === PENDING) return [];
     const { waits } = node.integrity;
-    const waiting = (record: 'metadata' | 'version') =>
-        waits?.[record] ? (waits.asked ? 'unanswered' : 'unasked') : null;
     const issues: IntegrityIssue[] = [
         ...recordIssues(
             'metadata',
             node.integrity.metadata,
             node.metadataSigner ?? null,
             node.integrity.rekeyed?.metadata,
-            waiting('metadata'),
+            waits?.metadata,
         ),
         ...(node.integrity.version === null
             ? []
@@ -711,7 +712,7 @@ export function integrityIssues(
                   node.integrity.version,
                   node.currentVersion?.signer ?? null,
                   node.integrity.rekeyed?.version,
-                  waiting('version'),
+                  waits?.version,
               )),
     ];
     return sortIssues(issues);

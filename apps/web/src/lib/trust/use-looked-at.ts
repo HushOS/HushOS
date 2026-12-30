@@ -1,8 +1,14 @@
 import type { DriveNode } from '@hushos/drive/client';
-import { PENDING } from '@hushos/drive/trust';
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { lookedAt } from '@/lib/drive/drive';
-import { isLookedAt, withLook, type LookedAt, type VersionRow } from '@/lib/trust/looked-at';
+import {
+    isLookedAt,
+    versionChecks,
+    waitsStill,
+    withLook,
+    type LookedAt,
+    type VersionRow,
+} from '@/lib/trust/looked-at';
 
 /* What this page found of an item, or of `version` of it, if somebody looked at it (lib/trust/looked-at.ts). */
 export function useLook(node: LookedAt | null, version?: VersionRow) {
@@ -44,9 +50,7 @@ export function useLookAt<T extends DriveNode | null>(
         const integrity = withLook(node.integrity, found);
         return integrity === node.integrity ? node : { ...node, integrity };
     }, [node, version, found]);
-    const open = version
-        ? version.waits === true
-        : node?.integrity === PENDING || Boolean(node?.integrity && node.integrity.waits);
+    const open = waitsStill(version ? versionChecks(version) : (node?.integrity ?? null));
     return {
         judged,
         waiting: asks && open && (!look || look.is === 'over' || look.is === 'asked'),

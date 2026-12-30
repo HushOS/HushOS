@@ -1,14 +1,15 @@
 import type { DriveNode } from '@hushos/drive/client';
-import { integrityIssues, PENDING, type NodeIntegrity } from '@hushos/drive/trust';
+import { integrityIssues, PENDING, type NodeIntegrity, type RekeyNote } from '@hushos/drive/trust';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { createLookedAt, versionIssues, withLook, type VersionRow } from './looked-at';
+import { rekeyedLines } from './integrity-lines';
+import { createLookedAt, versionIssues, waitsStill, withLook, type VersionRow } from './looked-at';
 
 const LONG = 'A'.repeat(102);
 const signer = { id: 'maya', name: 'Maya' };
 const unasked: NodeIntegrity = {
     metadata: 'verified',
     version: 'unchecked',
-    waits: { metadata: false, version: true },
+    waits: { metadata: null, version: 'unasked' },
 };
 const file = (over: Partial<DriveNode> = {}) =>
     ({
@@ -22,7 +23,7 @@ const file = (over: Partial<DriveNode> = {}) =>
     }) as DriveNode;
 const good: NodeIntegrity = { metadata: 'verified', version: 'verified' };
 const wrong: NodeIntegrity = { metadata: 'verified', version: 'bad-signature' };
-const none: NodeIntegrity = { ...unasked, waits: { ...unasked.waits!, asked: true } };
+const none: NodeIntegrity = { ...unasked, waits: { metadata: null, version: 'unanswered' } };
 /* What a row of the file says, by what was found. */
 const said = (at: ReturnType<typeof setUp>['at'], node = file()) =>
     integrityIssues({ ...node, integrity: withLook(node.integrity, at.look(node)?.found) }).map(
@@ -31,15 +32,25 @@ const said = (at: ReturnType<typeof setUp>['at'], node = file()) =>
 
 function setUp() {
     const asked: { answer: (found: NodeIntegrity) => void; signal: AbortSignal }[] = [];
+    /* What each item is by those trusted now, judged by what came: nothing where that can't be told. */
+    const now = new Map<string, NodeIntegrity>();
     const at = createLookedAt(
-        (_node, _version, signal) =>
-            new Promise((answer) => void asked.push({ answer, signal: signal! })),
+        ({ id }, _version, signal) =>
+            new Promise((done) => {
+                const judge = async () => now.get(id) ?? none;
+                const answer = (integrity: NodeIntegrity) => done({ integrity, judge });
+                asked.push({ answer, signal: signal! });
+            }),
     );
+    const trustsOthers = async () => {
+        at.judgeAgain();
+        await vi.advanceTimersByTimeAsync(0);
+    };
     const answer = async (found: NodeIntegrity, which = asked.length - 1) => {
         asked[which]!.answer(found);
         await vi.advanceTimersByTimeAsync(0);
     };
-    return { at, asked, answer };
+    return { at, asked, answer, now, trustsOthers };
 }
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
@@ -124,52 +135,106 @@ describe('an item somebody looks at', () => {
         expect([at.look(file()), at.look(late)]).toEqual([undefined, undefined]);
     });
 
-    test('found wrong stays marked while it is asked about anew, and good is not taken for good any more', async () => {
-        const { at, asked, answer } = setUp();
-        const [bad, fine] = [file(), file({ id: 'fine' })];
-        for (const [node, found] of [
-            [bad, wrong],
-            [fine, good],
-        ] as const) {
-            at.show(node);
-            await answer(found);
-        }
-        at.judgeAgain();
-        expect(asked).toHaveLength(4);
-        expect(at.look(fine)?.found).toBeNull();
-        // Nor does an answer that never comes, or leaves something out, take that back.
+    test('that a press asks about once more keeps what is known until there is an answer about that', async () => {
+        const { at, answer } = setUp();
+        at.show(file());
+        await answer(wrong);
+        at.again(file());
         await vi.advanceTimersByTimeAsync(10_000);
-        await answer({ metadata: 'verified', version: 'unchecked' }, 2);
-        expect(said(at, bad)).toEqual(['bad-signature']);
-        expect(said(at, fine)).toEqual(['not checked']);
-        // An answer by the people trusted before doesn't count: only the one asked for since.
-        at.judgeAgain();
-        await answer(good, 3);
-        expect(said(at, fine)).toEqual(['not checked']);
-        await answer(good, asked.length - 1);
-        expect(said(at, fine)).toEqual([]);
+        expect(said(at)).toEqual(['bad-signature']);
+        await answer({ metadata: 'verified', version: 'unchecked' });
+        expect(said(at)).toEqual(['bad-signature']);
+        at.again(file());
+        await answer(good);
+        expect(said(at)).toEqual([]);
     });
 });
 
-test('a row found wrong is asked about anew once other people are trusted, though nobody shows it', async () => {
-    const { at, asked, answer } = setUp();
-    const close = at.show(file());
-    await answer(wrong);
-    close();
-    at.judgeAgain();
-    expect(said(at)).toEqual(['bad-signature']);
-    await answer(good, 1);
-    expect(said(at)).toEqual([]);
-    // Once, and it is over with that.
-    expect(asked).toHaveLength(2);
-    at.judgeAgain();
-    expect(asked).toHaveLength(2);
+describe('with others trusted than before', () => {
+    test('all that was looked at is judged again, shown or not, and the server is asked for nothing', async () => {
+        const { at, asked, answer, now, trustsOthers } = setUp();
+        const files = ['wrong', 'good', 'wrong and open', 'good and open', 'nothing'].map((id) =>
+            file({ id }),
+        );
+        for (const node of files) {
+            const close = at.show(node);
+            await answer(node.id === 'nothing' ? none : node.id.startsWith('good') ? good : wrong);
+            if (!node.id.endsWith('open')) close();
+        }
+        for (const { id } of files.slice(0, 4)) now.set(id, id.startsWith('good') ? wrong : good);
+        await trustsOthers();
+        expect(files.map((node) => said(at, node))).toEqual([
+            [],
+            ['bad-signature'],
+            [],
+            ['bad-signature'],
+            ['not checked'],
+        ]);
+        expect(asked).toHaveLength(files.length);
+    });
+
+    test('what can’t be judged any more stays marked, or says nothing and is asked about as it is next opened', async () => {
+        const { at, asked, answer, trustsOthers } = setUp();
+        const [bad, fine] = [file(), file({ id: 'fine' })];
+        for (const node of [bad, fine]) {
+            const close = at.show(node);
+            await answer(node === bad ? wrong : good);
+            close();
+        }
+        await trustsOthers();
+        expect([said(at, bad), said(at, fine)]).toEqual([['bad-signature'], []]);
+        expect(at.look(fine)?.found).toEqual(unasked);
+        expect(asked).toHaveLength(2);
+        at.show(fine);
+        expect(asked).toHaveLength(3);
+    });
+
+    test('an answer on its way is said by those trusted as it is said', async () => {
+        const { at, asked, answer, now, trustsOthers } = setUp();
+        at.show(file());
+        await trustsOthers();
+        now.set('file', wrong);
+        await answer(good);
+        expect(said(at)).toEqual(['bad-signature']);
+        expect(asked).toHaveLength(1);
+    });
 });
 
 test('what a row knows by itself stands, whatever was found', () => {
     const shut: NodeIntegrity = { ...unasked, metadata: 'bad-signature' };
     expect(withLook(shut, good)).toMatchObject({ metadata: 'bad-signature', version: 'verified' });
-    expect(withLook(wrong, good)).toBe(wrong);
+    expect(withLook(wrong, good)).toMatchObject(wrong);
+});
+
+test('a record that is good, and whose change of keys isn’t, is marked by what a look found of the change', () => {
+    const by = (over: Partial<RekeyNote>): NodeIntegrity => ({
+        metadata: 'verified',
+        version: 'verified',
+        rekeyed: {
+            metadata: { writer: signer, by: signer, integrity: 'unchecked', bound: true, ...over },
+            version: null,
+        },
+    });
+    const rekey = { signature: LONG, origin: { signature: 'v1' } };
+    const at = setUp();
+    const node = file({
+        metadataRekey: rekey as never,
+        currentVersion: { id: 'one', signature: 'v1', signer } as never,
+        integrity: by({ waits: 'unasked' }),
+    });
+    const names = { userId: null, checked: {} };
+    expect(waitsStill(node.integrity)).toBe(true);
+    expect([said(at.at, node), rekeyedLines(node, names).replacedBy]).toEqual([[], []]);
+    const integrity = withLook(node.integrity, by({ integrity: 'bad-signature' }));
+    expect(integrityIssues({ ...node, integrity })).toMatchObject([
+        { integrity: 'bad-signature', signer: null, rekey: { cause: 'unattested' } },
+    ]);
+    // Left out, or without an answer: said in Info, as of any change nobody could check.
+    for (const over of [{}, { waits: 'unanswered' as const }]) {
+        const without = { ...node, integrity: withLook(node.integrity, by(over)) };
+        expect(rekeyedLines(without, names).replacedBy).toHaveLength(1);
+        expect(integrityIssues(without)).toEqual([]);
+    }
 });
 
 test('one version of a file is marked by what was found of that one, and never for the file’s name', () => {

@@ -120,6 +120,7 @@ import {
     type Naming,
     type WriteGate,
 } from './write-gate';
+import { eachVerdict } from './verdicts';
 import {
     GranteeRefusedError,
     PENDING,
@@ -399,6 +400,7 @@ function rekeyNoteOf(
         integrity: check.rekeyer,
         via: check.via ?? null,
         bound: check.bound,
+        ...(check.waits ? { waits: 'unasked' } : {}),
     };
 }
 
@@ -535,7 +537,12 @@ export type VerifiedRecords = {
         listed?: Listed;
     }[];
 }[];
-export type RekeyChecked = { rekeyer: RecordIntegrity; via: string | null; bound: boolean | null };
+export type RekeyChecked = {
+    rekeyer: RecordIntegrity;
+    via: string | null;
+    bound: boolean | null;
+    waits?: true;
+};
 /* The page of an "add files" link as an operator opened it: its title ('' for none), and what it came from. */
 export type ReportedPage = {
     linkId: string;
@@ -1640,8 +1647,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     ...(result?.waits || version?.waits
                         ? {
                               waits: {
-                                  metadata: result?.waits === true,
-                                  version: version?.waits === true && onItsList(version),
+                                  metadata: result?.waits ? 'unasked' : null,
+                                  version: version?.waits && onItsList(version) ? 'unasked' : null,
                               },
                           }
                         : {}),
@@ -4380,34 +4387,35 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /*
      * What a file, or a folder, checks as with what the server keeps beside its records in version 2, for whoever looks
      * at that one item: nothing is asked for one in version 1. `version`: this one of the file in place of the present
-     * one, as `versions` lists it. A record that still `waits` in the answer was `asked` about and got none, late,
-     * refused or offline alike; with an answer that left something out it is `unchecked`. `signal`: nobody looks any
-     * more, and whatever is said then is nobody's. Throws once the session is over.
+     * one, as `versions` lists it. A verdict that still waits in the answer is `unanswered`: none came, late, refused or
+     * offline alike; with an answer that left something out it is `unchecked`. `signal`: nobody looks any more, and
+     * whatever is said then is nobody's. Throws once the session is over.
+     *
+     * `judge` says it again, by whom this person trusts by then and what came for this look. It asks for nothing: a
+     * request made as they trust somebody else would tell the server whom.
      */
     async function lookAt(
         node: DriveNode,
         version?: ListedVersion & { keyEpoch: number },
         signal?: AbortSignal,
-    ): Promise<NodeIntegrity | null> {
-        if (!node.integrity) return null;
+    ): Promise<{ integrity: NodeIntegrity; judge: () => Promise<NodeIntegrity> }> {
         const row = version
             ? { ...node, keyEpoch: version.keyEpoch, currentVersion: version }
             : node;
+        const signed = signedNodeOf(row, row.currentVersion ? [row.currentVersion] : []);
         const wait: ActWait = { ...newWait(LOOKED_FOR_MS), missing: new Map(), signal };
-        const found = await inAct(wait, node.workspaceId, () => verify([row], { wait }));
-        const { waits, ...integrity } = found.get(node.id)!;
-        if (!waits) return integrity;
-        const none = unanswered(
-            signedNodeOf(row, row.currentVersion ? [row.currentVersion] : []),
-            wait,
-        );
-        const still = {
-            metadata: waits.metadata && none.metadata,
-            version: waits.version && none.version,
+        // As one batch, so that what comes stays in hand.
+        gathered.together([signed], wait);
+        const judge = async () => {
+            const found = await inAct(wait, node.workspaceId, () => verify([row], { wait }));
+            return eachVerdict(found.get(node.id)!, (verdict, of) => ({
+                ...verdict,
+                waits: verdict.waits && unanswered(signed, wait, of) ? 'unanswered' : null,
+            }));
         };
-        return still.metadata || still.version
-            ? { ...integrity, waits: { ...still, asked: true } }
-            : integrity;
+        const integrity = await judge();
+        wait.left = 0;
+        return { integrity, judge };
     }
     /* The record as a rename sends it, or a new version's completion: checked, sealed and signed alike. */
     async function sealRecord(

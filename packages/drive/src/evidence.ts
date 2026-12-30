@@ -39,7 +39,10 @@ export type Evidence = { halves?: SignatureHalves; writers?: ServedWriter[]; sho
 /* A record's signatures: its own, a key change's over it, and the one its writer gave it before that. */
 type Signed = {
     signature: string | null;
-    rekey?: { signature: string; origin: { signature: string | null } } | null;
+    rekey?: {
+        signature: string;
+        origin: { signature: string | null; signerId?: string | null };
+    } | null;
 };
 const signaturesOf = ({ signature, rekey }: Signed) => [
     signature,
@@ -69,23 +72,28 @@ const neededOf = (record: Signed) =>
 const needed = (nodes: readonly DriveSignedNode[]) => recordsOf(nodes).flatMap(neededOf);
 
 /*
- * Whether a record still waits for an answer: not where one left out something it needs, whatever else is missing
- * (ActWait's `missing`).
+ * Whether whoever wrote a record, or changed its keys, still waits for an answer: not where one left out something of
+ * theirs, whatever else is missing (ActWait's `missing`). Where nothing of the writer's is, theirs hangs on the
+ * other's: only a change of keys that is good tells whether it kept what was written.
  */
-export function unanswered(node: DriveSignedNode, { missing }: Pick<ActWait, 'missing'>) {
-    const named = namedInNodes([node]);
-    const waits = (record: Signed, id: string) => {
-        const people = named.find((one) => one.id === id)?.people ?? [];
-        const why = [...neededOf(record), ...people.map((one) => one.id.toLowerCase())].map((one) =>
-            missing?.get(one),
-        );
-        return !why.includes('left out') && why.includes('no answer');
-    };
+export function unanswered(
+    node: DriveSignedNode,
+    { missing }: Pick<ActWait, 'missing'>,
+    { record, who }: { record: 'metadata' | 'version'; who: 'writer' | 'rekeyer' },
+) {
     const [version] = node.versions ?? [];
-    return {
-        metadata: waits(nameOf(node), node.id),
-        version: version !== undefined && waits(version, version.id),
-    };
+    const { signature, rekey, signer } =
+        record === 'metadata'
+            ? { ...nameOf(node), signer: node.metadataSigner }
+            : { ...version, signature: version?.signature ?? null };
+    const why = (half: string | null | undefined, person: string | null | undefined) =>
+        [half && hasHalf(half) ? halfId(half) : null, person?.toLowerCase()].flatMap(
+            (one) => (one && missing?.get(one)) || [],
+        );
+    const theirs = rekey ? why(rekey.signature, signer) : [];
+    const own = rekey ? why(rekey.origin.signature, rekey.origin.signerId) : why(signature, signer);
+    const whys = who === 'rekeyer' || !own.length ? theirs : own;
+    return !whys.includes('left out') && whys.includes('no answer');
 }
 
 export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'>) {

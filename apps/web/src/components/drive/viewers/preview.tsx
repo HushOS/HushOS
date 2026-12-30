@@ -40,7 +40,7 @@ import {
     pdfViewer,
     richText,
 } from '@/components/drive/viewers/late';
-import { withLook, type VersionRow } from '@/lib/trust/looked-at';
+import { isLookedAt, withLook, type VersionRow } from '@/lib/trust/looked-at';
 import { useLook, useLookAt } from '@/lib/trust/use-looked-at';
 import { headerRow, nextRead, type EditorRead } from '@/lib/editor/editor-marks';
 import {
@@ -302,9 +302,11 @@ export function Preview({
     const slideTo = (node: DriveNode | null) =>
         setPassed(node && current ? { node, from: current.id } : null);
     // The marks while editing: of the version the editor holds, never a newer one the listing shows.
-    const { waiting } = useLookAt(visiting || editing ? null : current, { version: version?.row });
+    const held = headerRow(shown, current, editing);
+    const looked = visiting ? null : editing ? held : current;
+    const { waiting } = useLookAt(looked, { version: version?.row });
     // Said by what a look found of it, in the row as here.
-    const headed = slid ? null : headerRow(shown, current, editing);
+    const headed = slid ? null : held;
     const found = useLook(headed)?.found;
     const marked = headed && { ...headed, integrity: withLook(headed.integrity, found) };
     /*
@@ -313,8 +315,8 @@ export function Preview({
      */
     const body = current ? (current.currentVersion?.id ?? current.id) : null;
     const [onScreen, setOnScreen] = useState<string | null>(null);
-    if (!waiting && onScreen !== body) setOnScreen(body);
-    const unjudged = waiting && onScreen !== body;
+    if (!waiting && !editing && onScreen !== body) setOnScreen(body);
+    const unjudged = waiting && !editing && onScreen !== body;
     const sent = marked && sentOf(marked);
     const index = current ? files.findIndex((file) => file.id === current.id) : -1;
     /* The open one's place, or that of the one in the row's middle. */
@@ -577,9 +579,12 @@ export function Preview({
                                         <UnverifiedMark node={marked} />
                                     )}
                                     {/* The versions list marks an earlier one; what was asked as it opened is said here. */}
-                                    {version?.row.waits && current && !unjudged && (
-                                        <UnverifiedMark node={current} version={version.row} />
-                                    )}
+                                    {version &&
+                                        current &&
+                                        isLookedAt(current, version.row) &&
+                                        !unjudged && (
+                                            <UnverifiedMark node={current} version={version.row} />
+                                        )}
                                 </div>
                                 <DialogDescription className="truncate text-[13px] text-muted-foreground tabular-nums">
                                     {version

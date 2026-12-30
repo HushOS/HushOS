@@ -453,7 +453,9 @@ export function rekeyedLines(
                 'unknown-signer': 'Keys replaced by someone you haven’t checked',
                 unchecked: 'HushOS couldn’t check who replaced its keys',
             };
-            return { label, phrase: phrase[note!.integrity] ?? null };
+            // Nobody asked the server about them yet.
+            const said = note!.waits !== 'unasked';
+            return { label, phrase: (said && phrase[note!.integrity]) || null };
         }),
     );
     return { writtenBy: writers.length ? writers.join(', ') : null, replacedBy };

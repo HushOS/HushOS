@@ -31,7 +31,13 @@ import {
     type SignerNames,
 } from '@/lib/trust/integrity';
 import { changedSince, seenLine } from '@/lib/trust/integrity-lines';
-import { versionIssues, withLook, type LookedAt, type VersionRow } from '@/lib/trust/looked-at';
+import {
+    isLookedAt,
+    versionIssues,
+    withLook,
+    type LookedAt,
+    type VersionRow,
+} from '@/lib/trust/looked-at';
 import { useLook } from '@/lib/trust/use-looked-at';
 
 /*
@@ -213,13 +219,12 @@ const issuesOf = ({ node, version }: MarkProps, found?: NodeIntegrity | null) =>
         : integrityIssues({ ...node, integrity: withLook(node.integrity, found) });
 export function UnverifiedMark(props: MarkProps) {
     const { node, version } = props;
-    if (version ? version.waits : shownIntegrity(node.integrity)?.waits)
-        return <LookedAtMark {...props} />;
+    if (isLookedAt(node, version)) return <LookedAtMark {...props} />;
     // Nearly every row has nothing to say: it costs no queries or state until it does.
     const issues = issuesOf(props);
     return issues.length ? <IssuesMark {...props} issues={issues} /> : null;
 }
-/* Of what lacks only what the server keeps beside it: what a look at it found, and nothing until there was one. */
+/* Of one in version 2: with what a look at it found, and nothing of what waits for one until there was one. */
 function LookedAtMark(props: MarkProps) {
     const issues = issuesOf(props, useLook(props.node, props.version)?.found);
     return issues.length ? <IssuesMark {...props} issues={issues} /> : null;

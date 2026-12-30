@@ -1226,6 +1226,8 @@ export type GroupRekeyCheck = {
     rekeyer: GroupIntegrity;
     via: string | null;
     bound: boolean | null;
+    /* The same of this verdict as `waits` beside the record's own. */
+    waits?: true;
 };
 function rekeyCheckOf(verdict: {
     rekeyer: { integrity: GroupIntegrity; via: string | null };
@@ -4768,6 +4770,20 @@ export function createGroupSession(host: GroupHost) {
             const half = await again((alone ??= by(edAlone)));
             return half.integrity === 'unchecked' ? {} : { waits: true };
         };
+        /* Both verdicts of a record a key change locked again, each with what it alone waits for. */
+        const rekeyed = async (
+            { signature, origin }: ServedRekey,
+            check: (judge: RecordVerdicts) => ReturnType<RecordVerdicts['rekeyed']>,
+        ) => {
+            const checked = await check(verdict);
+            const again = (whose: 'origin' | 'rekeyer') => async (judge: RecordVerdicts) =>
+                (await check(judge))[whose];
+            // Whether it holds what was written may hang on the change's half.
+            const open = [signature, origin.signature];
+            const waits = await waiting(checked.origin, again('origin'), ...open);
+            const by = await waiting(checked.rekeyer, again('rekeyer'), signature);
+            return { origin: checked.origin, waits, rekey: { ...rekeyCheckOf(checked), ...by } };
+        };
         const nodes: GroupResults['groupVerify']['nodes'] = [];
         for (const node of input.nodes) {
             const key =
@@ -4784,8 +4800,7 @@ export function createGroupSession(host: GroupHost) {
             let metadataRekey: GroupRekeyCheck | null = null;
             let waits: { waits?: true };
             if (node.metadataRekey) {
-                const { signature, origin } = node.metadataRekey;
-                const check = (judge: RecordVerdicts) =>
+                const checked = await rekeyed(node.metadataRekey, (judge) =>
                     judge.rekeyed(
                         servedRekeyedRecord(
                             'metadata',
@@ -4796,12 +4811,9 @@ export function createGroupSession(host: GroupHost) {
                         ),
                         key,
                         node.metadataSigner,
-                    );
-                const checked = await check(verdict);
-                metadata = checked.origin;
-                metadataRekey = rekeyCheckOf(checked);
-                const again = async (judge: RecordVerdicts) => (await check(judge)).origin;
-                waits = await waiting(metadata, again, signature, origin.signature);
+                    ),
+                );
+                ({ origin: metadata, waits, rekey: metadataRekey } = checked);
             } else {
                 const check = (judge: RecordVerdicts) =>
                     judge(
@@ -4840,7 +4852,7 @@ export function createGroupSession(host: GroupHost) {
                 const under = past ? { listed: past.listed } : {};
                 if (version.rekey) {
                     const { rekey } = version;
-                    const check = (judge: RecordVerdicts) =>
+                    const { origin, waits, ...checked } = await rekeyed(rekey, (judge) =>
                         judge.rekeyed(
                             servedRekeyedRecord(
                                 'version',
@@ -4851,17 +4863,14 @@ export function createGroupSession(host: GroupHost) {
                             ),
                             past ? past.key : key,
                             version.signer,
-                        );
-                    const checked = await check(verdict);
-                    const again = async (judge: RecordVerdicts) => (await check(judge)).origin;
-                    const open = [rekey.signature, rekey.origin.signature];
-                    const waits = await waiting(checked.origin, again, ...open);
+                        ),
+                    );
                     past?.key?.fill(0);
                     versions.push({
                         id: version.id,
-                        ...checked.origin,
+                        ...origin,
                         ...waits,
-                        rekey: rekeyCheckOf(checked),
+                        rekey: checked.rekey,
                         ...under,
                     });
                     continue;

@@ -3,7 +3,7 @@ import type { DriveSignedNode } from '@hushos/crypto';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { newWait } from './act-wait';
 import type { SignatureHalves } from './api';
-import { createEvidence, halfIdsIn } from './evidence';
+import { createEvidence, halfIdsIn, unanswered } from './evidence';
 
 /* What is asked of the server for records signed in version 2, how often, and what of its answers is handed on. */
 const WS = 'drive';
@@ -350,9 +350,35 @@ test('it is short where no answer came about somebody, and not where the server 
         answerFor(ids.filter((id) => id !== idOf(own))),
     );
     expect((await gather([kept])).short).toBeUndefined();
+    // Whether what was locked again is what was written may hang on the change, so nothing goes on without it either.
+    signatureHalves.mockImplementation(async () => answerFor([idOf(before)]));
+    expect((await gather([kept])).short).toBe(true);
     // Nor does the server have a half of what is no signature, or a later app's: its form says all of it.
     signatureHalves.mockImplementation(async () => answerFor([]));
     const later = Buffer.from(longer(), 'base64url').fill(3, 0, 1).toString('base64url');
     for (const signature of [randomBytes(70).toString('base64url'), later])
         expect((await gather([node('odd', signature)])).short).toBeUndefined();
+});
+
+test('of a record whose keys were changed, who wrote it and who changed them each wait for what is theirs alone', () => {
+    const [change, before] = [longer(), longer()];
+    const kept = node('kept', null, {
+        metadataSigner: 'Changed',
+        metadataRekey: { signature: change, origin: { signature: before, signerId: 'wrote' } },
+    });
+    const wait = (missing: Record<string, 'left out' | 'no answer'>) => {
+        const by = { missing: new Map(Object.entries(missing)) };
+        return (['writer', 'rekeyer'] as const).map((who) =>
+            unanswered(kept, by, { record: 'metadata', who }),
+        );
+    };
+    expect(wait({ [idOf(before)]: 'no answer', [idOf(change)]: 'left out' })).toEqual([
+        true,
+        false,
+    ]);
+    expect(wait({ [idOf(before)]: 'left out', changed: 'no answer' })).toEqual([false, true]);
+    // What the server left out of theirs no other answer brings.
+    expect(wait({ [idOf(before)]: 'left out', wrote: 'no answer' })).toEqual([false, false]);
+    // With all of the writer's here, it is the change that would tell whether that is what was written.
+    expect(wait({ [idOf(change)]: 'no answer' })).toEqual([true, true]);
 });
