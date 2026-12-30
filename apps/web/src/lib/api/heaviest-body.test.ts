@@ -126,6 +126,7 @@ test.each([
     '/drive/nodes/:id/metadata',
     '/drive/nodes/:id/copy',
     '/drive/uploads',
+    '/drive/uploads/:id/parts',
     '/drive/uploads/begin-batch',
     '/drive/uploads/attach-batch',
     '/drive/uploads/:id/attach',
