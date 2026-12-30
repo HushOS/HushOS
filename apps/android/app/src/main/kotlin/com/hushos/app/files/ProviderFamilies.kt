@@ -137,7 +137,7 @@ class ProviderFamilies internal constructor(
      * (a removal wipes it in this vault's ledger, its copies with it), then each active family synced. A family accepted
      * is a root; one whose sync got no answer keeps the root it had (its ledger kept it, as the app keeps it read only);
      * anything else (a removal, a fork, an unchecked or refused chain, a family still waiting to be let in) has none.
-     * A list that didn't answer keeps every root as it was. Files is told of the roots and of each family whose folders
+     * A list that didn't answer keeps every root as it was; one that was refused leaves none. Files is told of the roots and of each family whose folders
      * changed.
      */
     fun load(): List<FamilyRoot> = synchronized(loadLock) { loadHeld() }

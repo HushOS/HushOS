@@ -23,6 +23,7 @@ const STANDING: Record<RecordIntegrity, number> = {
     'retired-key': 2,
     'former-member': 3,
     'unknown-signer': 4,
+    untold: 4,
     unsigned: 5,
     unchecked: 6,
     'newer-app': 6,

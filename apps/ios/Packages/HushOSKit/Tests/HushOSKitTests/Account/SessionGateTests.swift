@@ -581,10 +581,14 @@ import Testing
                              recordReset: false, ownEntryWrong: false, ownEntryBehind: false, foreign: []))
     }
 
-    /* No connection says nothing new: "Unverified" and the like stay on the rows. Anything a sync found moves the generation. */
+    /*
+     * No answer says nothing new, whatever the words for it: "Unverified" and the like stay on the rows. Anything a sync found moves
+     * the generation, an app too old for the server included.
+     */
     @Test func aSyncWithNoAnswerKeepsTheMarks() {
-        #expect(!FamilyVerdictBook.moves(after: .failed(FamilyWords.noAnswer)))
-        #expect(FamilyVerdictBook.moves(after: .failed("Refused")))
+        #expect(!FamilyVerdictBook.moves(after: .failed(FamilyWords.noAnswer, .noAnswer)))
+        #expect(!FamilyVerdictBook.moves(after: .failed("Something went wrong. Try again in a moment.", .noAnswer)))
+        for cause in [FamilySync.FailureCause.refusal, .outdated, .session, .removal] { #expect(FamilyVerdictBook.moves(after: .failed("Refused", cause))) }
         #expect(FamilyVerdictBook.moves(after: accepted))
         #expect(FamilyVerdictBook.moves(after: .wiped))
         #expect(FamilyVerdictBook.moves(after: .fork(FamilyFork(memberList: true, version: 2, sides: []))))
@@ -603,9 +607,10 @@ import Testing
         #expect(!listings.admits(mark, state: accepted), "a listing begun before the clear landed")
         let fresh = listings.mark(group)
         #expect(listings.admits(fresh, state: accepted))
-        #expect(listings.admits(fresh, state: .failed(FamilyWords.noAnswer)))
+        #expect(listings.admits(fresh, state: .failed(FamilyWords.noAnswer, .noAnswer)))
+        #expect(listings.admits(fresh, state: .failed("Something went wrong. Try again in a moment.", .noAnswer)))
         #expect(!listings.admits(fresh, state: .fork(FamilyFork(memberList: true, version: 2, sides: []))))
-        #expect(!listings.admits(fresh, state: .failed("Refused")))
+        for cause in [FamilySync.FailureCause.refusal, .outdated, .session, .removal] { #expect(!listings.admits(fresh, state: .failed("Refused", cause))) }
         #expect(!listings.admits(fresh, state: nil))
         // A folder of no family always lands; another family's clear holds nothing back.
         #expect(listings.admits(listings.mark(nil), state: nil))

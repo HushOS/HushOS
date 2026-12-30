@@ -706,3 +706,56 @@ fn who_may_close_a_key_is_said_again_once_the_account_has_other_keys() {
     let made = ledger.rotate_node(AREA.into(), work, 3, f.seed(2)).unwrap();
     assert!(made.ring.is_some());
 }
+
+#[test]
+fn what_the_server_kept_of_somebody_gone_is_for_the_screen_and_a_copy_is_signed_as_without_it() {
+    let f = family();
+    let earlier = version_by(&f, 1, &NOW, Some(1));
+    let listed = line(&earlier);
+    let ending = EndingKey { key_id: id_of(&NOW), count: 1, digest: digest_of(&listed), listed: None };
+    let history = FileHistory { open: vec![ending], ..FileHistory::default() };
+    let work = RotatingNode { history: Some(history), ..file(&f) };
+    let rotated = ready(&f, 2).rotate_node(AREA.into(), work, 3, f.seed(2)).unwrap();
+    let reading = reading_ledger(&f, &rotated, 3, 4);
+    let read = |served: &VersionToRead, writers: Vec<GroupWriter>| -> VersionRead {
+        reading.version_read(GROUP.into(), f.reader(4), writers, served.clone(), 3, None).unwrap()
+    };
+    let nothing = || {
+        let mut writers = f.writers();
+        writers[1] = GroupWriter { served: None, links: None, gone: true, ..writers[1].clone() };
+        writers
+    };
+
+    // Person 1 wrote it, and person 2 closed its key, with the keys only their own link leads to.
+    let mut closed = first_version(rotated.ring.as_ref().unwrap(), &earlier, listed.clone(), f.id(2));
+    assert_eq!(read(&closed, nothing()).restore_as, Some(Integrity::Verified), "with the listed keys");
+    let list = HistoryList {
+        version: 1,
+        workspace_id: AREA.into(),
+        node_id: node(FILE),
+        closes: HistoryCloses::Key { key_id: id_of(&NOW) },
+        signer_id: f.id(2),
+        signer_key_version: 1,
+    };
+    let signed = history_sign_list(list, 1, digest_of(&listed), f.seed(3).into()).unwrap();
+    closed.past_key.as_mut().unwrap().signature = signed.signature;
+    let (screen, before) = (read(&closed, f.writers_kept()), read(&closed, nothing()));
+    assert_eq!((screen.listed, before.listed), (Some(Listed::Listed), Some(Listed::Unlisted)));
+    assert_eq!(
+        (screen.restore_as, before.restore_as),
+        (Some(Integrity::Resealed), Some(Integrity::Resealed))
+    );
+
+    // Person 2 wrote it, with those keys.
+    let mut written = closed;
+    let version = version_by(&f, 1, &NOW, Some(3));
+    written.version = RotatingVersion { signer: Some(f.id(2)), ..version };
+    written.past_key = None;
+    let (screen, before) = (read(&written, f.writers_kept()), read(&written, nothing()));
+    assert_eq!(screen.verdict, RecordVerdict::Signed { verdict: side(GroupVerdict::Verified, true) });
+    assert_eq!(before.verdict, RecordVerdict::Signed { verdict: side(GroupVerdict::UnknownSigner, false) });
+    assert_eq!(
+        (screen.restore_as, before.restore_as),
+        (Some(Integrity::Resealed), Some(Integrity::Resealed))
+    );
+}

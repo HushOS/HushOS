@@ -307,11 +307,11 @@ export async function versionStatements(
  * record's verdict as it was: `verified` stays ordinary, `saved-from-link`
  * stays saved, anything else is re-sealed, so re-locking never launders a
  * record into one this person vouches for. A record whose check did not run
- * is not re-signed at all. Rotations move to the rekeyed form and compatForm
+ * is not re-signed at all, nor one in a form that came after this app. Rotations move to the rekeyed form and compatForm
  * (docs/integrity-design.md, "Re-keyed records"); renames and copies keep this.
  */
-export function resealForm(prior: Integrity): SignatureForm {
-    if (prior === 'unchecked')
+export function resealForm(prior: Integrity | 'newer-app'): SignatureForm {
+    if (prior === 'unchecked' || prior === 'newer-app')
         throw new CryptoError(
             'HushOS couldn’t check who wrote this, so it was not locked again. Try again.',
         );
@@ -339,7 +339,7 @@ export function compatForm(prior: Integrity, ownRecord: boolean): SignatureForm 
  * a link (a visitor never sees signatures, so `prior` does not matter),
  * otherwise as a reseal of the original's verdict.
  */
-export function copyForm(prior: Integrity | null, fromLink: boolean): SignatureForm {
+export function copyForm(prior: Integrity | 'newer-app' | null, fromLink: boolean): SignatureForm {
     if (fromLink) return 'saved';
     return resealForm(prior ?? 'unchecked');
 }

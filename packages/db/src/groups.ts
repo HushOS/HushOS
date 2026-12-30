@@ -24,10 +24,9 @@ import {
     beginTakeover,
     endTakeover,
     endTakeoverOf,
-    endUnnamedTakeover,
+    followStandIn,
     isSuspended,
     isTakeover,
-    namedStandIn,
     runningTakeover,
     takeoverWait,
     takesOverIn,
@@ -43,13 +42,17 @@ import {
 } from './drive';
 import { ENDED_SUBSCRIPTION_STATUSES } from './billing';
 import { recordDissolveNotices } from './dissolve-notices';
+import { oweDone, takeoverReadyAt } from './takeover-notices';
 import { madeFor } from './ids';
 import { admissionFits, lockPool } from './pool';
+import { setRight } from './counted';
+import { drivesOf } from './version-space';
 import { pgCode } from './readiness';
 import type { RequestHalves } from './record-signatures';
 import { unheldWorkspaceCondition } from './reports';
 import {
     endDisallowedShares,
+    namedStandIn,
     oweAddLinkChoices,
     settleDepartures,
     oweLinkChoices,
@@ -97,6 +100,7 @@ import {
     ONE_FAMILY_INDEX,
     type GroupKind,
     type GroupRole,
+    personalWorkspaces,
 } from './schema';
 
 /*
@@ -631,7 +635,15 @@ export async function admissionFitsNow(groupId: string, userId: string) {
         .from(groupMemberships)
         .where(and(eq(groupMemberships.groupId, groupId), eq(groupMemberships.userId, userId)));
     if (row?.state !== 'accepted' || row.kind !== 'family') return true;
-    return admissionFits(db, groupId, userId, { lock: false });
+    const fits = () => admissionFits(db, groupId, userId, { lock: false });
+    if (await fits()) return true;
+    // Before anybody is kept out: a drive that was counted wrongly is set right, as before an upload is refused.
+    const [own] = await db
+        .select({ id: personalWorkspaces.workspaceId })
+        .from(personalWorkspaces)
+        .where(eq(personalWorkspaces.userId, userId));
+    const drives = [...(await drivesOf(db, { groupId })), ...(own ? [own.id] : [])];
+    return (await setRight(drives)) && fits();
 }
 
 /* The account's family (one at most), with its name: for route checks and the join page. */
@@ -1764,7 +1776,10 @@ export async function appendChain(input: {
                     // A sharing setting turned off or narrowed ends what it no longer allows, in
                     // this very transaction (docs/family-sharing-design.md 4).
                     await endDisallowedShares(tx, groupId, roster.statement);
-                    await endUnnamedTakeover(tx, groupId, roster.statement);
+                    await followStandIn(tx, groupId, roster.statement, group.rosterVersion, {
+                        signer: uploader,
+                        finished: takeover,
+                    });
                     // 6. The diff policy, and whether a holder is dropped.
                     const dropsHolder = await applyRoster(
                         tx,
@@ -1775,6 +1790,8 @@ export async function appendChain(input: {
                         departed,
                     );
                     if (dropsHolder !== roster.dropsHolder) invalid('drops-holder');
+                    // They manage the family from here on, and so are told as one who does.
+                    if (takeover) await oweDone(tx, groupId, uploader);
                     // A hold lasts only while its placer holds `members`: a demotion ends theirs.
                     if (dropsHolder) await dropOrphanHolds(tx, groupId);
                     /*
@@ -2602,7 +2619,9 @@ export async function stopTakeover(groupId: string, userId: string): Promise<Sto
                     (await namedStandIn(tx, groupId, group.rosterVersion)) !== userId
                 )
                     return { status: 'forbidden' };
-                return { status: 'ok', stopped: await endTakeover(tx, groupId) };
+                // The stand-in took it back: no manager's doing, so all of them are told.
+                const by = roles.includes('members') ? userId : null;
+                return { status: 'ok', stopped: await endTakeover(tx, groupId, { by }) };
             }),
         async () => ({ status: 'unavailable' }),
     );
@@ -2652,7 +2671,8 @@ export async function endTakeoversByOldApp(userId: string) {
         await db.transaction(async (tx) => {
             if (!(await lockGroup(tx, groupId))) return;
             const roles = (await activeMembers(tx, groupId, [userId])).get(userId);
-            if (roles?.includes('members')) await endTakeover(tx, groupId, { oldApp: true });
+            if (roles?.includes('members'))
+                await endTakeover(tx, groupId, { by: userId }, { oldApp: true });
         });
 }
 
@@ -3137,7 +3157,7 @@ export async function listGroupsFor(userId: string) {
             rosterVersion: groups.rosterVersion,
             groupKeyVersion: groups.groupKeyVersion,
             standInUserId: groupTakeovers.standInUserId,
-            readyAt: groupTakeovers.readyAt,
+            readyAt: takeoverReadyAt,
         })
         .from(groupMemberships)
         .innerJoin(groups, eq(groups.id, groupMemberships.groupId))

@@ -4,8 +4,10 @@ import { describe, expect, test } from 'vitest';
 import type * as growth from '@hushos/billing/growth';
 import type * as billing from '@hushos/billing/server';
 import {
-    affiliateDeletedResponse,
+    affiliateChangesResponse,
+    affiliateOrdersResponse,
     affiliatePaidResponse,
+    affiliateRemovedResponse,
     affiliateResponse,
     affiliatesResponse,
     catalogueResponse,
@@ -165,7 +167,7 @@ const managerLive: GroupBilling = {
     },
     lastPlan: null,
     lapsedPlan: null,
-    storage: { usedBytes: GiB(310), quotaBytes: GiB(6144) },
+    storage: { usedBytes: GiB(310), filesBytes: GiB(250), quotaBytes: GiB(6144) },
     usage: {
         ownBytes: '123456789',
         foldersBytes: GiB(12),
@@ -255,7 +257,7 @@ const groupSamples = {
 /* ------------------------------------------------------------------------- */
 /* Referrals and affiliates */
 
-type Affiliate = Reply<typeof growth.listAffiliates>[number];
+type Affiliate = Reply<typeof growth.listAffiliates>['affiliates'][number];
 const creator: Affiliate = {
     id: affiliateId,
     name: 'Ada Reviews',
@@ -266,8 +268,18 @@ const creator: Affiliate = {
     duration: 'repeating',
     durationMonths: 3,
     commissionBps: 2500,
+    live: true,
     active: true,
+    parentId: null,
+    level: 1,
+    mayBringIn: true,
+    endedAt: null,
+    earningEndedAt: null,
+    accountDeleted: false,
+    readyDigest: 'a'.repeat(64),
+    codeSettled: true,
     userId,
+    accountEmail: 'ada@example.com',
     pendingEmail: null,
     notes: 'Video in December.',
     providerDiscountId: 'disc_ada',
@@ -275,7 +287,10 @@ const creator: Affiliate = {
     stats: {
         signups: 12,
         orders: 3,
-        earnings: { usd: { unpaid: 374, paid: 1248 }, eur: { unpaid: 0, paid: 114 } },
+        earnings: {
+            usd: { waiting: 374, nextReadyAt: '2026-11-04T09:00:00.000Z', ready: 500, paid: 1248 },
+            eur: { waiting: 0, nextReadyAt: null, ready: 0, paid: 114 },
+        },
     },
 };
 const pending: Affiliate = {
@@ -286,12 +301,35 @@ const pending: Affiliate = {
     url: 'http://localhost:5173/go/grace',
     duration: 'once',
     durationMonths: null,
+    live: false,
     active: false,
+    parentId: affiliateId,
+    level: 2,
+    endedAt: '2026-11-01T12:00:00.000Z',
+    earningEndedAt: '2026-11-02T12:00:00.000Z',
+    readyDigest: null,
     userId: null,
+    accountEmail: null,
     pendingEmail: 'grace@example.com',
     notes: null,
     providerDiscountId: null,
     stats: { signups: 0, orders: 0, earnings: {} },
+};
+
+/* The first one, as its own creator gets it. */
+const own: Reply<typeof growth.getReferralSummary>['affiliates'][number] = {
+    id: affiliateId,
+    name: 'Ada Reviews',
+    code: 'ADA20',
+    url: 'http://localhost:5173/go/ada',
+    percentOff: 20,
+    duration: 'repeating',
+    durationMonths: 3,
+    commissionBps: 2500,
+    live: true,
+    ended: false,
+    hasDiscount: true,
+    stats: creator.stats,
 };
 
 /*
@@ -475,7 +513,7 @@ const cases: Record<string, Case> = {
                 joined: 4,
                 signup: { count: 3, bytes: GiB(3), bonusBytes: GiB(1), capBytes: GiB(10) },
                 paid: { count: 1, bytes: GiB(5), bonusBytes: GiB(5), capBytes: GiB(50) },
-                affiliates: [creator],
+                affiliates: [own],
             } satisfies Reply<typeof growth.getReferralSummary>,
             'nothing yet': {
                 code: 'k3x9q2',
@@ -487,19 +525,24 @@ const cases: Record<string, Case> = {
             } satisfies Reply<typeof growth.getReferralSummary>,
         },
         stray: (v) => v.affiliates[0]?.stats ?? v.signup,
-        required: ['runs a creator', (v) => delete v.affiliates[0].providerDiscountId],
+        required: ['runs a creator', (v) => delete v.affiliates[0].hasDiscount],
     },
     'GET /billing/affiliates': {
         schema: affiliatesResponse,
         samples: {
-            two: [creator, pending] satisfies Reply<typeof growth.listAffiliates>,
-            none: [] satisfies Reply<typeof growth.listAffiliates>,
+            two: {
+                asOf: '2026-11-01T12:00:00.123Z',
+                affiliates: [creator, pending],
+            } satisfies Reply<typeof growth.listAffiliates>,
+            none: {
+                asOf: '2026-11-01T12:00:00.123Z',
+                affiliates: [],
+            } satisfies Reply<typeof growth.listAffiliates>,
         },
-        top: (v) => v[0] ?? {},
-        stray: (v) => v[1].stats,
+        stray: (v) => v.affiliates[1].stats,
         // The empty list has nothing to plant a field in.
         strayIn: ['two'],
-        required: ['two', (v) => delete v[1].pendingEmail],
+        required: ['two', (v) => delete v.affiliates[1].pendingEmail],
     },
     'POST /billing/affiliates and PATCH /billing/affiliates/:id': {
         schema: affiliateResponse,
@@ -517,16 +560,18 @@ const cases: Record<string, Case> = {
         required: ['taken', (v) => delete v.free],
     },
     'DELETE /billing/affiliates/:id': {
-        schema: affiliateDeletedResponse,
-        samples: { deleted: { deleted: true } satisfies Reply<typeof growth.deleteAffiliate> },
+        schema: affiliateRemovedResponse,
+        samples: {
+            deleted: { removed: 'deleted' } satisfies Reply<typeof growth.removeAffiliate>,
+            ended: { removed: 'ended' } satisfies Reply<typeof growth.removeAffiliate>,
+        },
         stray: (v) => v,
-        required: ['deleted', (v) => delete v.deleted],
+        required: ['ended', (v) => delete v.removed],
     },
     'POST /billing/affiliates/:id/paid': {
         schema: affiliatePaidResponse,
         samples: {
-            paid: { paid: 3 } satisfies Reply<typeof growth.markAffiliatePaid>,
-            'nothing owed': { paid: 0 } satisfies Reply<typeof growth.markAffiliatePaid>,
+            paid: { paid: { usd: 500, eur: 114 } } satisfies Reply<typeof growth.markAffiliatePaid>,
         },
         stray: (v) => v,
         required: ['paid', (v) => delete v.paid],
@@ -594,6 +639,13 @@ test("a lapsed plan's ids reach only the member who pays", async () => {
     expect((await serve(groupBillingResponse, missing)).status).toBe(500);
 });
 
+/* A creator's own page is sent what it shows, whatever else of the operator's row is handed on. */
+test("a creator's page never carries the operator's fields", async () => {
+    const sample = cases['GET /billing/referrals']!.samples['runs a creator'] as any;
+    const planted = { ...clone(sample), affiliates: [{ ...creator, ...own }] };
+    expect(await serve(referralsResponse, planted)).toEqual({ status: 200, body: sample });
+});
+
 /* Prices and earnings are keyed by currency: a field planted inside one is dropped too. */
 test('drops a field planted inside a per-currency price or earning', async () => {
     const prices = clone(catalogue) as any;
@@ -619,7 +671,7 @@ test('refuses an amount that is not whole minor units', async () => {
     place.nextPlace.amount = 172.8;
     expect((await serve(groupBillingResponse, place)).status).toBe(500);
     const earnings = clone(creator) as any;
-    earnings.stats.earnings.usd.unpaid = '374';
+    earnings.stats.earnings.usd.ready = '374';
     expect((await serve(affiliateResponse, earnings)).status).toBe(500);
 });
 
@@ -679,8 +731,11 @@ const expectedSchemas: Record<string, AnySchema> = {
     'GET /api/billing/affiliates/handle': handleResponse,
     'POST /api/billing/affiliates': affiliateResponse,
     'PATCH /api/billing/affiliates/:id': affiliateResponse,
-    'DELETE /api/billing/affiliates/:id': affiliateDeletedResponse,
+    'POST /api/billing/affiliates/:id/move': affiliateResponse,
+    'DELETE /api/billing/affiliates/:id': affiliateRemovedResponse,
     'POST /api/billing/affiliates/:id/paid': affiliatePaidResponse,
+    'GET /api/billing/affiliates/:id/orders': affiliateOrdersResponse,
+    'GET /api/billing/affiliates/changes': affiliateChangesResponse,
 };
 
 test('each billing route carries its reply schema', async () => {

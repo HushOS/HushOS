@@ -90,6 +90,33 @@ test('the stand-in asks, the family reads it, and a manager stops it', async () 
     expect((await ask('GET', at, sam)).body.takeover).toBeUndefined();
 });
 
+test('two tabs of a manager that both say it end it once, and once is told', async () => {
+    const { fam, maya, sam, at } = await walker();
+    await ask('POST', `${at}/takeover`, sam);
+    const stop = () => ask('POST', `${at}/takeover/stop`, maya);
+    const answers = await Promise.all([stop(), stop()]);
+    expect(answers.map(({ status }) => status)).toEqual([200, 200]);
+    expect(answers.filter(({ body }) => body.stopped)).toHaveLength(1);
+    const { rows } = await edge.db.$client.query(
+        "select user_id from group_takeover_notices where group_id = $1 and kind = 'stopped' order by user_id",
+        [fam.groupId],
+    );
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map((row) => row.user_id))).toEqual(new Set([maya.userId, sam.userId]));
+});
+
+test('the hour of a deploy: a tab from before ends one by itself and goes on changing the family, the new tab beside it finds nothing left', async () => {
+    const { fam, maya, sam, at } = await walker();
+    await ask('POST', `${at}/takeover`, sam);
+    const { call } = await kit.nextRoster(fam, maya, kit.entries(fam.h));
+    expect((await ask('POST', `${at}/rosters`, maya, OLD, call)).status).toBe(200);
+    expect(await runs(fam.groupId)).toBe(false);
+    expect(await ask('POST', `${at}/takeover/stop`, maya)).toMatchObject({
+        status: 200,
+        body: { stopped: false },
+    });
+});
+
 test('a manager’s old app ends it with any request, Drive’s too, and nothing else that arrives does', async () => {
     const { fam, maya, sam, at } = await walker();
     await ask('POST', `${at}/takeover`, sam);
@@ -114,4 +141,32 @@ test('an old app that is refused where it asks has still been there', async () =
     const older = { ...OLD, [GROUP_WRITE_HEADER]: '1' };
     expect((await ask('POST', `${at}/rosters`, maya, older, call)).status).toBe(426);
     expect(await runs(fam.groupId)).toBe(false);
+});
+
+test('every notice about a stand-in reaches a device as it was recorded', async () => {
+    const { fam, maya, sam } = await walker();
+    const { notificationsRepository } = await import('@hushos/db');
+    const groupId = fam.groupId;
+    const theirs = { groupId, standInUserId: sam.userId };
+    const when = { ...theirs, readyAt: '2027-01-27T10:14:00.000Z' };
+    const notices = [
+        { kind: 'stand-in-named', data: { groupId } },
+        { kind: 'takeover-asked', data: when },
+        { kind: 'takeover-asked-family', data: when },
+        { kind: 'takeover-soon', data: when },
+        { kind: 'takeover-stopped', data: theirs },
+        { kind: 'takeover-ready', data: { groupId } },
+        { kind: 'takeover-done', data: theirs },
+        { kind: 'takeover-done-family', data: theirs },
+    ] as const;
+    for (const notice of notices) {
+        const { id } = (await notificationsRepository.recordEvent({
+            userId: maya.userId,
+            ...notice,
+        }))!;
+        expect(await ask('GET', `/notifications/${id}`, maya)).toMatchObject({
+            status: 200,
+            body: { notification: notice },
+        });
+    }
 });

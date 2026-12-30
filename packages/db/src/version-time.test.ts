@@ -168,7 +168,9 @@ test('a shorter time chosen just before the plan ended still says when it begins
     await db
         .update(storageEntitlements)
         .set({ startsAt: ago('100 days'), expiresAt: ago('40 days'), revokedAt: null });
-    await db.update(driveVersionSettings).set({ planGoneAt: ago('40 days') });
+    await db
+        .update(driveVersionSettings)
+        .set({ planGoneAt: ago('40 days'), toldAt: ago('40 days') });
     expect(await read(ana, ana.userId)).toMatchObject({ now: '30 days', changesAt: null });
 });
 
@@ -181,8 +183,11 @@ test('without a plan nothing can be chosen, and what was counts again with the n
     await chooseVersionTime(ana.workspaceId, ana.userId, '10 years');
     await personPays(ana.userId, null);
     expect(await chooseVersionTime(ana.workspaceId, ana.userId, '30 days')).toBe('no-plan');
-    // The worker saw the end of it, ten days ago: it goes on as it was for twenty more.
-    await db.update(driveVersionSettings).set({ planGoneAt: ago('10 days') });
+    // The worker saw the end of it, and nobody has been told: nothing says yet when any go.
+    await db.update(driveVersionSettings).set({ planGoneAt: ago('11 days') });
+    expect(await read(ana, ana.userId)).toMatchObject({ now: '10 years', goesAt: null });
+    // Told ten days ago: it goes on as it was for twenty more.
+    await db.update(driveVersionSettings).set({ toldAt: ago('10 days') });
     await db
         .update(storageEntitlements)
         .set({ startsAt: ago('100 days'), expiresAt: ago('12 days'), revokedAt: null });
@@ -193,7 +198,9 @@ test('without a plan nothing can be chosen, and what was counts again with the n
     await db
         .update(storageEntitlements)
         .set({ startsAt: ago('100 days'), expiresAt: ago('40 days'), revokedAt: null });
-    await db.update(driveVersionSettings).set({ planGoneAt: ago('40 days') });
+    await db
+        .update(driveVersionSettings)
+        .set({ planGoneAt: ago('40 days'), toldAt: ago('40 days') });
     expect(await read(ana, ana.userId)).toMatchObject({
         chosen: '10 years',
         now: '30 days',

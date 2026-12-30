@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { openVersion, sealVersion } from '@hushos/crypto/drive';
 import { historyKeyId } from '@hushos/crypto/history';
-import { eq, sql, type SQL } from 'drizzle-orm';
+import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { applyCustomerState, applyGroupState, readingStamp } from '../src/billing';
 import { db } from '../src/client';
 import { restoreAsNew } from '../src/restore';
-import { fileVersions } from '../src/schema';
+import { billingSubscriptions, fileVersions, groupBillingSubscriptions } from '../src/schema';
 import { versionStatement } from '../src/signatures';
 import { signerFor } from './helpers';
 import { buffer, versionsOf } from './history-device';
@@ -105,13 +105,21 @@ export const ago = (time: string) => sql`now() - ${time}::interval`;
 /*
  * What billing writes as it reads that a family, or a person, has this one plan now: until then and with so much
  * space, or none any more (null). `unpaid`: its first payment isn't in yet. `unread`: of a product it can't read.
+ * With an `id`, the same subscription as before.
  */
-type Plan = { until: Date; quotaBytes: bigint; unpaid?: boolean; unread?: boolean };
-const subscription = ({ until, quotaBytes, unpaid }: Plan) => ({
-    id: randomUUID(),
+type Plan = {
+    until: Date;
+    quotaBytes: bigint;
+    unpaid?: boolean;
+    unread?: boolean;
+    id?: string;
+    status?: string;
+};
+const subscription = ({ until, quotaBytes, unpaid, id, status }: Plan) => ({
+    id: id ?? randomUUID(),
     productId: 'prod_test',
     productName: 'A plan',
-    status: 'active',
+    status: status ?? 'active',
     recurringInterval: 'month',
     amount: 1500,
     currency: 'usd',
@@ -148,6 +156,95 @@ export async function personPays(userId: string, plan: Plan | null) {
         subscriptions: plan ? [subscription(plan)] : [],
     });
     if (done !== 'applied') throw new Error(done);
+}
+
+/*
+ * Billing hears of the subscriptions whose time has run out: that they ended with it, or that they are `unpaid`. Of
+ * one that was already, that it is closed as of now.
+ */
+export async function billingHears(what: 'ended' | 'unpaid' = 'ended') {
+    const isOver = (row: { currentPeriodEnd: Date }) =>
+        row.currentPeriodEnd.getTime() <= Date.now();
+    const heard = <Row extends { currentPeriodEnd: Date; status: string }>(row: Row) => {
+        if (!isOver(row)) return { ...row, endedAt: null };
+        if (row.status === 'unpaid') return { ...row, endedAt: new Date() };
+        if (what === 'unpaid') return { ...row, status: what, endedAt: null };
+        return { ...row, status: 'canceled', endedAt: row.currentPeriodEnd };
+    };
+    const own = await db
+        .select()
+        .from(billingSubscriptions)
+        .where(isNull(billingSubscriptions.endedAt));
+    for (const userId of new Set(own.map((row) => row.userId))) {
+        const subscriptions = own.filter((row) => row.userId === userId).map(heard);
+        if (!subscriptions.some(isOver)) continue;
+        await applyCustomerState({
+            ...(await reading()),
+            userId,
+            customerId: `customer of ${userId}`,
+            subscriptions,
+        });
+    }
+    const families = await db
+        .select()
+        .from(groupBillingSubscriptions)
+        .where(
+            and(
+                isNull(groupBillingSubscriptions.endedAt),
+                eq(groupBillingSubscriptions.productUnread, false),
+            ),
+        );
+    for (const groupId of new Set(families.map((row) => row.groupId))) {
+        const subscriptions = families
+            .filter((row) => row.groupId === groupId)
+            .map((row) => ({ ...heard(row), paidTier: undefined }));
+        if (!subscriptions.some(isOver)) continue;
+        await applyGroupState({
+            ...(await reading()),
+            groupId,
+            customerId: `customer of ${groupId}`,
+            subscriptions,
+        });
+    }
+}
+/* The card of whoever has an unpaid subscription is charged again: there is a plan until then. */
+export async function chargedAgain(until: Date) {
+    const again = <Row>(row: Row) => ({
+        ...row,
+        status: 'past_due',
+        endedAt: null,
+        currentPeriodStart: new Date(),
+        currentPeriodEnd: until,
+    });
+    const own = await db
+        .select()
+        .from(billingSubscriptions)
+        .where(
+            and(isNull(billingSubscriptions.endedAt), eq(billingSubscriptions.status, 'unpaid')),
+        );
+    for (const row of own)
+        await applyCustomerState({
+            ...(await reading()),
+            userId: row.userId,
+            customerId: `customer of ${row.userId}`,
+            subscriptions: [again(row)],
+        });
+    const families = await db
+        .select()
+        .from(groupBillingSubscriptions)
+        .where(
+            and(
+                isNull(groupBillingSubscriptions.endedAt),
+                eq(groupBillingSubscriptions.status, 'unpaid'),
+            ),
+        );
+    for (const row of families)
+        await applyGroupState({
+            ...(await reading()),
+            groupId: row.groupId,
+            customerId: `customer of ${row.groupId}`,
+            subscriptions: [{ ...again(row), paidTier: undefined }],
+        });
 }
 
 /* Until somebody else waits for a lock, for a test whose connection holds one; or, with false, until `done`. */

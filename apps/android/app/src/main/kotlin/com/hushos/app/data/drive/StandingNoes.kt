@@ -53,10 +53,10 @@ internal class StandingNoes private constructor(private val session: Shared.Sess
         if (status == 401) ended() else question(asked)?.let { noes[it] = ItemsSaid.now() }
     }
 
-    /* A refusal in HushOS's own words, whatever its code: a proxy's page refuses nothing. Those that need none are heard by then. */
+    /* A refusal in HushOS's own words, whatever its code (`ownRefusal`): a proxy's page refuses nothing. Those that need none are heard by then. */
     private fun refused(asked: Asked, status: Int, text: String) {
         val said = runCatching { JSONObject(text) }.getOrNull()
-        if (decides(status) || busy(status) || said?.opt("message") !is String || said.opt("code") !is String) return
+        if (decides(status) || busy(status) || !ownRefusal(said)) return
         val at = ItemsSaid.now()
         // Also where it is only about that request, which is looked into (`served`).
         if (status == 426) noes[version] = at

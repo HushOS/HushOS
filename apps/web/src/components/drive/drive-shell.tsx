@@ -33,6 +33,7 @@ import {
 import { useDroppedFamilies } from '@/lib/families/families-dropped';
 import { familiesSyncAllKey, keyChangeRunning } from '@/lib/families/families-keys';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
+import { watchHere } from '@/lib/families/here';
 import { forgetSpaceReads } from '@/lib/drive/forget-space';
 import { useChangeFeed } from '@/lib/drive/feed';
 import { watchArrivals } from '@/lib/drive/arrivals';
@@ -113,6 +114,8 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
             ),
         [queryClient],
     );
+    // Somebody who manages a family is here, which ends a stand-in's take-over of it.
+    useEffect(() => watchHere(queryClient, user.id), [queryClient, user.id]);
     const opened = useQuery({ ...driveOpenQueryOptions(user.id), enabled: unlocked });
     // How long the drive took to open (open-marks.ts): here, where it opens on every page, Account and Billing too.
     useEffect(() => {

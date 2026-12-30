@@ -202,14 +202,50 @@ sealed interface FamilyState {
     /* The server said this account is not in the family: what the phone kept of it is gone. */
     data object Wiped : FamilyState
     /*
-     * Couldn't check, in FamilyWords' words. `transient`: there was no answer (`FamilySync.transient`), so what is open stays.
-     * `removal`: the server said this account is not in the family, but this phone couldn't let go of it yet (its guard not
-     * stored or read); the family is refused meanwhile. `again`: what waits for the check asks again later (`FamilySync.mayPass`).
+     * Couldn't check, in FamilyWords' words, which never decide anything. `transient`: there was no answer (`FamilySync.transient`),
+     * so nothing is known that wasn't, and what is open stays. `removal`: the server said this account is not in the family, but
+     * this phone couldn't let go of it yet (its guard not stored or read); the family is refused meanwhile. `outdated`: the server
+     * no longer serves this version of the app. `again`: what waits for the check asks again later (`FamilySync.mayPass`).
      */
-    data class Failed(val words: String, val transient: Boolean = false, val removal: Boolean = false, val again: Boolean = transient) : FamilyState {
+    data class Failed(val words: String, val transient: Boolean = false, val removal: Boolean = false, val outdated: Boolean = false, val again: Boolean = transient) : FamilyState {
         companion object {
-            fun of(error: Throwable) = Failed(FamilyWords.error(error), transient = FamilySync.transient(error), again = FamilySync.mayPass(error))
+            fun of(error: Throwable) = Failed(FamilyWords.error(error), transient = FamilySync.transient(error), outdated = com.hushos.app.data.platform.Problems.refusedAsOld(error), again = FamilySync.mayPass(error))
         }
+    }
+
+    /* Whether nothing of the family is open on this phone by it: everything but accepted, and no answer. */
+    val letsGo: Boolean get() = when (this) {
+        is Accepted -> false
+        is Failed -> !transient
+        else -> true
+    }
+
+    /* Whether a family closed as this stays so after a later look found `state`: no answer opens nothing, and covers no reason. */
+    fun staysClosed(state: FamilyState): Boolean = letsGo && state is Failed && state.transient
+}
+
+/*
+ * What the screens make of a families' list that didn't come. Refused, by HushOS or with an answer this app can't place, it
+ * closes every family open here, as its own check would, with why; nothing of a family goes from this phone for it, and none
+ * is let go of. The next list that comes has each checked, which opens it again. No answer changes nothing.
+ */
+class FamilyListFailure(error: Throwable, served: Boolean?, states: Map<String, FamilyState>) {
+    /* The list was answered with a no: only one that comes opens a family again, never a check of that family alone. */
+    val refused: Boolean = !FamilySync.transient(error)
+
+    /*
+     * The server has no families, which it says so itself (501). One from before them has no such route, and its bare 404 counts
+     * only where no family was heard of: in front of a server that has them it is somebody else's.
+     */
+    val unserved: Boolean = error is GroupsApiError && (error.status == 404 || error.status == 501) && (refused || served != true && states.isEmpty())
+
+    /* The families that close, and as what. */
+    val closed: Map<String, FamilyState.Failed> =
+        if (refused) states.filterValues { !it.letsGo }.mapValues { FamilyState.Failed.of(error) } else emptyMap()
+
+    companion object {
+        /* Whether the list is asked for by itself again: always, but of a server that has no families, and had none open here. */
+        fun asksAgain(served: Boolean?, states: Map<String, FamilyState>): Boolean = served != false || states.isNotEmpty()
     }
 }
 
@@ -306,6 +342,7 @@ class FamilySync(
     } catch (error: Throwable) {
         // No family was checked: what is kept from them waits for a check that ends accepted.
         vault.familyState.noneChecked()
+        if (!transient(error)) savesWait.addAll(accepted)
         throw error
     }
 
@@ -338,13 +375,6 @@ class FamilySync(
         false
     } catch (error: GroupsApiError) {
         if (error.isNotMember) true else throw error
-    }
-
-    /* Whether a sync's state let go of what was open of the family (refuse or wipe ran): everything but accepted and no answer. */
-    private fun letGo(state: FamilyState): Boolean = when (state) {
-        is FamilyState.Accepted -> false
-        is FamilyState.Failed -> !state.transient
-        else -> true
     }
 
     /*
@@ -450,7 +480,7 @@ class FamilySync(
         // Anything that let go of what was open (a removal finished or not, a fork, an unchecked chain, a rollback or any
         // other refusal): the screens let go of it too, whoever ran the sync. Only an accepted family, or no answer at all
         // (which leaves things as they were), isn't published.
-        if (letGo(revised.state)) publishRemovals(listOf(revised))
+        if (revised.state.letsGo) publishRemovals(listOf(revised))
         return revised
     }
 
@@ -536,9 +566,17 @@ class FamilySync(
     /* Whether the family's last acceptance in this process still holds: no answer leaves it, anything else that failed ends it (`refuse`). */
     fun stands(groupId: String): Boolean = groupId.lowercase() in accepted
 
-    /* Refused (a rollback, a race that kept losing, keys that didn't check): nothing of the family stays open. No answer, a busy server's included, leaves it as it was. */
+    /*
+     * Whether an open editor may save into the family: its last acceptance holds, and nothing since holds saves back until the next
+     * one. A check does that when something came back that isn't an answer (a 408, a 429, a 5xx, a page), and so does a refused list
+     * of families. No connection doesn't.
+     */
+    fun saves(groupId: String): Boolean = stands(groupId) && groupId.lowercase() !in savesWait
+    private val savesWait: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /* Refused (a rollback, a race that kept losing, keys that didn't check): nothing of the family stays open. No answer leaves it as it was. */
     private fun forgetUnlessUnanswered(groupId: String, error: Throwable) {
-        if (!transient(error)) refuse(groupId)
+        if (!transient(error)) refuse(groupId) else if (!unanswered(error) || isPage(error)) savesWait.add(groupId.lowercase())
     }
 
     /*
@@ -587,6 +625,7 @@ class FamilySync(
             is Settled.Forked -> { refuse(groupId, fork = true); FamilyState.Fork(settled.fork) }
             is Settled.Done -> {
                 // Newly accepted in this process (a join, a relaunch's first sync): the Files app's roots are checked again.
+                savesWait.remove(groupId.lowercase())
                 if (accepted.add(groupId.lowercase()) && tellsFiles) FamilyRootsSignal.moved(vault.context)
                 // The member list's names: a failure keeps the acceptance, but a not-member here is a removal like any
                 // other (the sync's or the join's wipe), never an accepted family with its keys and copies kept.
@@ -931,7 +970,7 @@ class FamilySync(
                 val envelope = row?.let { runCatching { base64urlDecode(it.envelope) }.getOrNull() }
                 val grant = if (row != null && envelope != null) {
                     // Without this account's identity at the grant's key version it cannot open; the self-grant still may.
-                    val holder = try { vault.identityEnvelope(row.granteeKeyVersion) } catch (error: Exception) { if (unanswered(error) || error is NotAuthenticated) throw error; null }
+                    val holder = try { vault.identityEnvelope(row.granteeKeyVersion) } catch (error: Exception) { if (transient(error) || error is NotAuthenticated) throw error; null }
                     holder?.let {
                         // The granter's keys only when route 6 serves their identity: an account gone serves none.
                         val granter = served[row.granterUserId.lowercase()]?.takeIf { m -> m.identity != null }
@@ -962,7 +1001,7 @@ class FamilySync(
                 }
                 folder = folder.copy(write = write(opened.opened.reason, folder.rootListed, folder.root != null))
             } catch (error: Exception) {
-                if ((error as? GroupsApiError)?.isNotMember == true || unanswered(error) || error is NotAuthenticated) throw error
+                if ((error as? GroupsApiError)?.isNotMember == true || transient(error) || error is NotAuthenticated) throw error
                 folder = folder.copy(root = null, name = null, write = AreaWrite.READ_ONLY)
             }
             folder to pinArea
@@ -1266,9 +1305,10 @@ class FamilySync(
         }
 
         /*
-         * No answer, by one list for all that asks about a family: no connection, none in time, or a server that can't for now
-         * (`noAnswer`). Nothing is known then that wasn't, so what is open stays, and a retry may pass. Anything else the server
-         * said is its answer, one this app doesn't know included.
+         * No answer, by one list for all that asks about a family (as the web's): no connection, none in time, or a server
+         * that can't for now (`noAnswer`). Nothing is known then that wasn't, so what is open stays, and a retry may pass. Anything
+         * else the server said is its answer, one this app doesn't know included. A refusal without HushOS's own code is from
+         * something in front of it (a proxy, a hotel's sign-in page), and none.
          */
         fun transient(error: Throwable): Boolean = unanswered(error) || noAnswer(error)
 
@@ -1284,6 +1324,10 @@ class FamilySync(
             is Unreachable, is AuthUnreachable, is java.io.IOException, is kotlinx.coroutines.CancellationException -> true
             else -> false
         }
+
+        /* No answer, but something came in its place, from whichever route the check asked. */
+        private fun isPage(error: Throwable): Boolean =
+            (error as? GroupsApiError)?.page == true || (error as? AuthUnreachable)?.page == true || (error as? Unreachable)?.page == true
 
         /* A family area's top folder: a folder of that very workspace, at its top (no parent, or the workspace itself). */
         fun isAreaRoot(root: NodeView, workspaceId: String): Boolean =

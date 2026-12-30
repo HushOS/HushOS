@@ -7,6 +7,10 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 ## Group routes
 
 - `data/families/GroupsApi.kt` reads routes 2, 3, 5, 6, 14, 15, 23 and 25, and sends the managing routes (see [Managing members](#managing-members-invite-and-let-them-in)).
+- No answer is `FamilySync.transient`, by [the shared list](../../../docs/families-clients.md#answers-from-the-server); `noAnswer` and `busy` (`Answers.kt`) have its statuses, and `ApiError.silent`, `NotFound.silent` and `AuthFailure.silent` say that a refusal wasn't HushOS's own (`ownRefusal`). `isJson` tells an answer that doesn't read from a page in its place. A page keeps its mark (`page` on `GroupsApiError`, `AuthUnreachable` and `Unreachable`) from whichever route the check asked, so that `FamilySync.saves` waits after it.
+    - `FamilyState.Failed.of` sets `transient` and `outdated` where the error arose; `FamilyState.letsGo` reads them. Nothing compares the words.
+    - A state that let go stays through a later look without an answer (`FamilyState.staysClosed`).
+    - A families' list that didn't come is judged by `FamilyListFailure`, and `FamiliesModel.listFailed` closes what it says. `listRefused` stays until a list comes: `refreshFamily` then asks for the list instead, and `show` drops what a check that was out found. Tests: `aRefusedListClosesWhatIsShownAndAGoodOneOpensIt`, `onlyAListThatComesOpensAFamilyAfterARefusedOne`.
 - A refusal is `GroupsApiError`. `sendCall` answers a `CallAnswer` (status 0 is no answer) and never throws for a refusal.
 - The family-write number is `GROUP_WRITE`, on `call` and `raw`; its 426 is said by `callWords`. Test: `FamilyManageTest.anUnknownOutcomeResendsTheSameBytes`.
 
@@ -111,7 +115,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
     - It lists the folder through its ledger, then uploads through the same write path.
 - A family route 2 no longer lists, with no not-member come back, is asked about directly (`FamilySync.notMember`, route 5).
     - So a process that died between the family's wipe and the end of its uploads, leaving no record, still ends them as a removal.
-- Group routes that don't answer, and a 408, 429 or 5xx inside the family's sync (`FamilyState.Failed.again`), make the run the network's.
+- No answer from the group routes or inside the family's sync, and one the app can't use (`FamilyState.Failed.again`), makes the run the network's.
 - A completion refused because a key change reached the file or its folder while the parts went up is `KeyChangeConflict` in a family upload.
     - The server answers 409 `conflict` with `data.conflicted` (`packages/db/src/drive.ts` `finishCompleting`); `ApiError.data` keeps it.
     - It is waited out like `rotating`: aborted, the family opened again and the file sealed afresh.
@@ -279,7 +283,7 @@ Keep on this phone as My files has it (the same sheet rows, mark, panel and On t
     - So the pass takes `checkStop` (JobStopped, as the transfer workers' `stoppable`).
     - It checks it between families, walks, batches and feed pages, never with a batch's keys pending.
     - A stopped pass sends nothing more, leaves no folder locked, and answers STOPPED (retried).
-- A pass answers RETRY for no answer, 408, 429 and 5xx, from route 2 or a family's sync, and an answer the app can't use (`FamilySync.mayPass`, `FamilyState.Failed.again`).
+- A pass answers RETRY for no answer from route 2 or a family's sync, for one the app can't use (`FamilySync.mayPass`, `FamilyState.Failed.again`), and for a refused list while this phone still keeps a family.
 - Jobs are per session: a tag, unique names, and input carrying `FamilyWalkWork.sessionKey` (a digest of account and token).
     - A pass works and stops only while its vault is open and still the session signed in (`current`).
     - Stops cancel only its own session's jobs; a job of an ended session does nothing.
@@ -661,7 +665,7 @@ Code: `files/ProviderFamilies.kt`.
 - These keep the root they had, read only, until a sync accepts the family again (`FamilyRoot.readOnly`: no create flag, direct writes refused):
     - a sync that got no answer;
     - a family route 2 leaves out without a confirmed not-member;
-    - a failed family list.
+    - a family list that got no answer.
 - Anything else drops the root.
 - Each root's folders carry the revocation count read before the sync accepted them (`FamilyRoot.Folder.epoch`).
     - A load that gets no answer keeps a cached root only while that count holds.

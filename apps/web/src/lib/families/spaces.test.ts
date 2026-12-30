@@ -64,6 +64,7 @@ const walked = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('@/lib/drive/folder-walk-lock', () => ({ folderWalkLock: walked }));
 const { authClient } = await import('@/lib/auth/auth-client');
 const { driveClient, refreshKeyChange, refusedNow } = await import('@/lib/drive/drive');
+const { driveApi } = await import('@/lib/drive/drive-api');
 const { NotYet } = await import('@/lib/drive/transfers/held-files');
 const { areaClient, openArea, openForSearch, pruneAreas, seeFamilyShares } =
     await import('./spaces');
@@ -191,6 +192,44 @@ test('what the guard notes of the members’ keys is read again once it moved, a
     seconds(11);
     await listing();
     expect(asked).toHaveBeenCalledTimes(6);
+});
+
+test('what somebody wrote whose account is gone is checked by the keys the server kept of them', async () => {
+    const GONE = 'a0000000-0000-4000-8000-000000000009';
+    asked.mockResolvedValue({
+        identities: [{ userId: GONE, identity: null, links: [] }],
+        next: null,
+    });
+    // Text as long as their keys are.
+    const keys = {
+        keyVersion: 2,
+        encryptionPublicKey: 'x'.repeat(43),
+        signingPublicKey: 'e'.repeat(43),
+        mlDsaPublicKey: 'm'.repeat(2603),
+        kemPublicKey: 'k'.repeat(1579),
+    };
+    const people = [{ id: GONE, identityVersion: 2, keysSignature: 'word', links: [], ...keys }];
+    const writers = vi.spyOn(driveApi, 'writers').mockResolvedValue({ people } as never);
+    const checks = vi.mocked(authClient.rpc);
+    const judged = () => (checks.mock.lastCall![1] as { writers: unknown[]; signs: boolean }) ?? {};
+    const theirs = (signature: string) =>
+        ({ ...record, metadataSigner: GONE, metadataSignature: signature }) as never;
+    const kept = { userId: GONE, served: { ...keys, keysSignature: 'word' }, links: [] };
+
+    // In version 1 for what is shown, never for what is signed by the answer.
+    await client.checkToSign({ ...record, metadataSigner: { id: GONE } } as never);
+    expect(judged()).toMatchObject({ signs: true, writers: [{ userId: GONE, served: null }] });
+    expect(writers).not.toHaveBeenCalled();
+    await given.options!.verify!(AREA, [theirs('signed')]);
+    expect(judged()).toMatchObject({ signs: false, writers: [kept] });
+    expect(writers).toHaveBeenCalledWith(AREA, { nodeIds: [record.id], versionIds: [] });
+    // In version 2 for both, and for a copy's judges.
+    const longer = 'A'.repeat(102);
+    const named = [{ kind: 'node' as const, id: 'other', people: [{ id: GONE, longer: true }] }];
+    expect(await given.options!.rotationTrust!(true, named)).toMatchObject({ writers: [kept] });
+    await given.options!.verify!(AREA, [theirs(longer)], true);
+    expect(judged()).toMatchObject({ signs: true, writers: [kept] });
+    expect(writers).toHaveBeenCalledTimes(1);
 });
 
 test('a check for files waiting to go in opens the folder, which no page or index may have done', async () => {

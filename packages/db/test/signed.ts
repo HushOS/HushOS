@@ -16,6 +16,7 @@ import {
 import {
     metadataRekeyedStatement,
     metadataStatement,
+    storedBytes,
     versionRekeyedStatement,
     versionStatement,
     type StatementForm,
@@ -74,7 +75,11 @@ function sealVersion(
 
 async function objectOfVersion(versionId: string) {
     const [row] = await db
-        .select({ objectId: fileVersions.objectId, contentSuite: driveObjects.contentSuite })
+        .select({
+            objectId: fileVersions.objectId,
+            contentSuite: driveObjects.contentSuite,
+            contentRoot: driveObjects.contentRoot,
+        })
         .from(fileVersions)
         .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
         .where(eq(fileVersions.id, versionId));
@@ -454,6 +459,7 @@ export async function versionAt(
     const { contentSuite } = object;
     return {
         statement: { workspaceId, nodeId, versionId, objectId: object.objectId!, contentSuite },
+        bytes: storedBytes(object),
         origin: originOf(part || { ...row, envelope: row.contentKeyEnvelope }),
     };
 }
@@ -564,7 +570,7 @@ export async function signedBatch(
             }
             const { contentKeyEnvelope } = version;
             if (whole) {
-                const { statement, origin } = (await versionAt(
+                const { statement, bytes, origin } = (await versionAt(
                     input.workspaceId,
                     item.id,
                     version.id,
@@ -573,7 +579,7 @@ export async function signedBatch(
                 const { signed, ...sent } = await relocked(
                     input.userId,
                     by.keyVersion,
-                    { record: 'version', statement, envelope: contentKeyEnvelope, bytes: 'unread' },
+                    { record: 'version', statement, envelope: contentKeyEnvelope, bytes },
                     version.dropOrigin ? null : origin,
                     epoch,
                 );

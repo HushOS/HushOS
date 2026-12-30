@@ -19,7 +19,13 @@ import * as drive from '../src/drive';
 import type { HistoryWork, PastKeys, RingInput } from '../src/history';
 import * as rotations from '../src/rotations';
 import { driveHistoryKeys, fileVersions, driveObjects } from '../src/schema';
-import { digest, historyListStatement, listedVersion, versionStatement } from '../src/signatures';
+import {
+    digest,
+    historyListStatement,
+    listedVersion,
+    storedBytes,
+    versionStatement,
+} from '../src/signatures';
 
 /*
  * A device in a change of keys that leaves a file's earlier versions as they are (src/history.ts): it has only what
@@ -409,14 +415,17 @@ export const pastOf = async (file: Item) =>
     (await versionsOf(file.id)).filter((version) => version.supersededAt);
 /* The lines of a file's earlier versions as `listVersion` has them, whoever wrote them. */
 export async function linesOf(file: Item, listVersion: 1 | 2) {
+    const stored = new Map(
+        (await db.select().from(driveObjects)).map((object) => [object.id, object]),
+    );
     const lines = (await pastOf(file)).flatMap(
         (row) =>
             listedVersion(listVersion, {
                 ...row,
-                bytes: 'unread',
+                bytes: storedBytes(stored.get(row.objectId!)!),
                 versionId: row.id,
                 objectId: row.objectId!,
-                contentSuite: 2,
+                contentSuite: stored.get(row.objectId!)!.contentSuite,
                 contentKeyEnvelope: row.contentKeyEnvelope!,
             }) ?? [],
     );

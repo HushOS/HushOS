@@ -11,6 +11,8 @@ import {
     type ReplacedPart,
     type ReplacedVerdict,
 } from '../drive/replaced';
+import { longerSignature } from '../drive/row-verdict';
+import { recordOfRow } from '../drive/signed-records';
 import { whichOpens } from '../drive/stored-file';
 import { CryptoError } from '../primitives/errors';
 import { decode } from '../primitives/keys';
@@ -25,6 +27,7 @@ import {
 import type { DriveVersionEnvelope } from '../session';
 import type { GroupIntegrity } from './group-trust';
 import type { RecordVerdicts } from './group-verdicts';
+import { isKeptInVersion2 } from './kept-records';
 import { openVersionUnder, type PutBackRecords, type ServedRekey } from './rotation-records';
 import { servedRekeyedRecord, type GroupRotationTrust } from './session-groups';
 
@@ -98,6 +101,7 @@ export type PutBack = PutBackRecords & {
 };
 
 const HOLDS: ReadonlySet<GroupIntegrity> = new Set(['verified', 'seen', 'saved-from-link']);
+const UNTOLD: ReadonlySet<GroupIntegrity> = new Set(['unchecked', 'newer-app', 'untold']);
 
 export function createReplacedSession(host: {
     /* The folder's keys here, for a page (session.ts, pageKeys). */
@@ -157,31 +161,31 @@ export function createReplacedSession(host: {
     /*
      * Whose record it is, and whether their signature holds on it: the writer's own, which is the
      * origin's on a record a key change sealed again, and only while that is what the record says.
+     * `untold`: it is signed in version 2, or after it, and that can't be checked now. In version 1 what
+     * can't be checked is settled as a signature that doesn't hold.
      */
     async function writerOf(
         verdicts: RecordVerdicts,
         at: { statement: MetadataStatement | VersionStatement; keyEpoch: number; envelope: string },
         by: SignedBy,
         key: Uint8Array,
-    ): Promise<{ writer: string | null; integrity: GroupIntegrity }> {
+    ): Promise<{ writer: string | null; integrity: GroupIntegrity; untold: boolean }> {
         const { statement, keyEpoch, envelope } = at;
         const named = 'versionId' in statement;
         if (by.rekey) {
             const { signerId } = by.rekey.origin;
-            const checked = await verdicts.rekeyed(
-                servedRekeyedRecord(
-                    named ? 'version' : 'metadata',
-                    statement,
-                    keyEpoch,
-                    envelope,
-                    by.rekey,
-                ),
-                key,
-                by.signer,
+            const record = servedRekeyedRecord(
+                named ? 'version' : 'metadata',
+                statement,
+                keyEpoch,
+                envelope,
+                by.rekey,
             );
+            const { bound, origin } = await verdicts.rekeyed(record, key, by.signer);
             return {
                 writer: signerId,
-                integrity: checked.bound === true ? checked.origin.integrity : 'bad-signature',
+                integrity: bound === true ? origin.integrity : 'bad-signature',
+                untold: UNTOLD.has(origin.integrity) && isKeptInVersion2(record),
             };
         }
         const { integrity } = await verdicts(
@@ -191,8 +195,10 @@ export function createReplacedSession(host: {
                     : metadataStatements(statement, decode(envelope)),
             by.signer,
             by.signature,
+            () => recordOfRow(named ? 'version' : 'metadata', statement, decode(envelope)),
         );
-        return { writer: by.signer, integrity };
+        const untold = UNTOLD.has(integrity) && longerSignature(by.signature) !== null;
+        return { writer: by.signer, integrity, untold };
     }
 
     async function answersTo(
@@ -218,6 +224,8 @@ export function createReplacedSession(host: {
             if (kept.integrity === 'saved-from-link') signAs = 'saved';
             else if (HOLDS.has(kept.integrity)) signAs = 'ordinary';
             let attested = false;
+            // The kept one goes back as it is but where an earlier name does, which is signed anew.
+            let unsure = kept.untold && (ask.name.opens || !ask.name.current);
             if (ask.name.opens)
                 for (const key of held.present) {
                     const own = await writerOf(
@@ -232,8 +240,13 @@ export function createReplacedSession(host: {
                         (HOLDS.has(own.integrity) || own.integrity === 'former-member') &&
                         (!!item.name.rekey ||
                             own.writer?.toLowerCase() === kept.writer?.toLowerCase());
+                    unsure ||= own.untold;
                 }
-            name = { attested, holds: HOLDS.has(kept.integrity) };
+            name = {
+                attested,
+                holds: HOLDS.has(kept.integrity),
+                ...(unsure && !attested ? { unsure } : {}),
+            };
         }
         const versions: Record<string, 'signed'> = {};
         for (const asked of ask.versions) {
@@ -318,6 +331,7 @@ export function createReplacedSession(host: {
             past,
             unsettled:
                 ask.unsettled !== null ||
+                answers.name?.unsure === true ||
                 verdict.versions.length < ask.versions.length ||
                 // What a move left of it is that look's to settle (drive/kept.ts).
                 item.keys.length + item.names.length > 0,

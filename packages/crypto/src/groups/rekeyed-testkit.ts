@@ -80,14 +80,16 @@ function groupTrustOf(value: unknown): GroupWriterTrust | undefined {
     if (!isObject(value)) return undefined;
     const trust = text(value, 'trust');
     if (trust === 'outside' || trust === 'unchecked' || trust === 'key-conflict') return { trust };
+    if (trust === 'untold') return { trust };
     const signer = signerOf(value.signer);
     const linksLoaded = typeof value.linksLoaded === 'boolean' ? value.linksLoaded : undefined;
     if (!signer || linksLoaded === undefined) return undefined;
-    if (trust === 'former-member') return { trust, signer, linksLoaded };
+    const loaded = { linksLoaded, nothingKept: value.nothingKept === true };
+    if (trust === 'former-member') return { trust, signer, ...loaded };
     if (trust !== 'roster') return undefined;
     const via = nullable(value, 'via', (v) => (typeof v === 'string' ? v : undefined));
     if (via === undefined) return undefined;
-    return { trust, signer, via, followed: null, linksLoaded };
+    return { trust, signer, via, followed: null, ...loaded };
 }
 
 export type RekeyedInput = {
@@ -870,6 +872,32 @@ export async function rekeyedCases(m: CaseMaterial): Promise<{
         { ...bothRoster, origin: { trust: 'key-conflict' }, originPersonal: W },
         { origin: side('key-conflict'), rekeyer: side('verified', m.group), bound: true },
     );
+    // Gone, and nothing is kept of them: no writer is accused, and whoever changed the keys keeps the mark.
+    const nothingKept = { ...roster(m.stranger), nothingKept: true };
+    const leftAndGone = {
+        trust: 'former-member',
+        signer: signer(m.stranger),
+        linksLoaded: true,
+        nothingKept: true,
+    };
+    for (const [name, trust, writer, rekeyer] of [
+        ['an unknown key', nothingKept, 'unknown-signer', 'bad-signature'],
+        ['an unknown key after leaving', leftAndGone, 'unknown-signer', 'bad-signature'],
+        ['a pin the list disagrees with', { trust: 'untold' }, 'unknown-signer', 'key-conflict'],
+    ] as const) {
+        family(
+            `family writer gone, ${name}`,
+            metadata,
+            { ...bothRoster, origin: trust },
+            { origin: side(writer), rekeyer: side('verified', m.group), bound: true },
+        );
+        family(
+            `family rekeyer gone, ${name}`,
+            metadata,
+            { ...bothRoster, rekeyer: trust },
+            { origin: side('verified', m.group), rekeyer: side(rekeyer), bound: true },
+        );
+    }
     family(
         'family no node key',
         metadata,

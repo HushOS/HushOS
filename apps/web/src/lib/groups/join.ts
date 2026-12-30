@@ -1,6 +1,7 @@
 import type { RosterFork, ServedChain } from '@hushos/crypto';
 import { isNotMember } from './api';
 import { sameSession, type GroupContext } from './context';
+import { listed } from './families-list';
 import {
     afterAccept,
     draftsBefore,
@@ -75,7 +76,7 @@ async function acceptJoining(
 }
 
 async function admitted(ctx: GroupContext, groupId: string) {
-    const { groups } = await ctx.api.listGroups();
+    const groups = await listed(ctx.userId, async () => (await ctx.api.listGroups()).groups);
     return groups.find((group) => group.id === groupId)?.state === 'active';
 }
 

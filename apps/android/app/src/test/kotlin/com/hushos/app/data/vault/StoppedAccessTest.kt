@@ -291,7 +291,7 @@ class StoppedAccessTest {
         server.extraRoutes = { method, segments, _, _ ->
             val rotation = listOf("drive", "nodes", file, "rotation")
             when {
-                method == "POST" && segments == rotation -> { tries.add(now); if (status == 200) null else status to JSONObject().put("message", "No") }
+                method == "POST" && segments == rotation -> { tries.add(now); if (status == 200) null else status to JSONObject().put("message", "No").apply { if (status == 400) put("code", "invalid") } }
                 method == "GET" && segments == rotation + "work" -> 200 to JSONObject().put("rotation", JSONObject().put("targetEpoch", server.node(file).keyEpoch + 1))
                     .put("nodes", org.json.JSONArray().put(server.node(file).json().put("workspaceId", java.util.UUID.randomUUID().toString())
                         .put("versions", org.json.JSONArray()).put("shares", org.json.JSONArray()).put("links", org.json.JSONArray())))

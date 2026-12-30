@@ -547,7 +547,7 @@ pub struct RecordProbe {
     pub pinned_via: Option<String>,
     pub served: Option<ServedKeys>,
     pub links: Option<Vec<SuccessionLink>>,
-    /* The server has no identity for the writer: their account is gone. */
+    /* The writer's account is gone: `served` and `links` are what the server kept, or `None`. */
     pub gone: bool,
     /* The workspace the record is in, when not the family's area (which alone is in the areas). */
     pub workspace_id: Option<String>,
@@ -1806,7 +1806,7 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
             "record-two-link-lag",
             probe(RecordProbe {
                 served: Some(served_keys(&adult3)),
-                links: Some(vec![link, second]),
+                links: Some(vec![link.clone(), second.clone()]),
                 ..lag.clone()
             }),
             reads("retired-key", None, 2),
@@ -1850,8 +1850,8 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
         let gone_cases = [
             // The entry's own keys hold as they did.
             ("record-gone-entry-key", gone.clone(), "verified", Some(GROUP)),
-            // Nothing says the key was ever theirs, and nothing ever will: bad, never unchecked for good.
-            ("record-gone-replaced-key", old.clone(), "bad-signature", None),
+            // Nothing says the key was ever theirs, and nothing ever will: whose it is can't be told, for good.
+            ("record-gone-replaced-key", old.clone(), "unknown-signer", None),
             // Without the server's word for it, the links may still come.
             ("record-not-gone", RecordProbe { gone: false, ..old.clone() }, "unchecked", None),
             // A server that says it of someone it serves an identity for says nothing.
@@ -1871,26 +1871,26 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
             (
                 "record-gone-pinned-entry-replaced-key",
                 RecordProbe { pinned: Some(pinned(&adult2)), ..old.clone() },
-                "bad-signature",
+                "unknown-signer",
                 None,
             ),
-            // The pin and the entry disagree: a conflict, never the entry's word instead.
+            // The pin and the entry disagree, and nothing will join them: nobody's word, and nobody accused.
             (
                 "record-gone-pin-disagrees",
                 RecordProbe { pinned: Some(pinned(&adult)), ..gone.clone() },
-                "key-conflict",
+                "unknown-signer",
                 None,
             ),
             (
                 "record-gone-pin-disagrees-replaced-key",
                 RecordProbe { pinned: Some(pinned(&adult)), ..old.clone() },
-                "key-conflict",
+                "unknown-signer",
                 None,
             ),
             (
                 "record-gone-family-pin-disagrees",
                 RecordProbe { pinned: Some(pinned(&adult)), pinned_via: Some(GROUP.into()), ..gone.clone() },
-                "key-conflict",
+                "unknown-signer",
                 None,
             ),
             // Said wrongly once, then served again: the verdict is what it was.
@@ -1908,12 +1908,75 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
                 reads(integrity, via, 3),
             ));
         }
+        // What the server kept of their keys comes with their links, and is held to the list and the pin.
+        let rival = person_at(child.n, 2);
+        let kept = RecordProbe {
+            served: Some(served_keys(&adult2)),
+            links: Some(vec![link.clone()]),
+            ..gone.clone()
+        };
+        let old = RecordProbe { signature: by_old.clone(), ..kept.clone() };
+        // Neither signature is over it: its consent alone would hold too, for both pairs of keys sign that.
+        let broken = SuccessionLink {
+            signature: second.signature.clone(),
+            consent: second.consent.clone(),
+            ..link.clone()
+        };
+        let by = |who: &Person, links: Vec<SuccessionLink>| RecordProbe {
+            signature: record_signature(who),
+            served: Some(served_keys(who)),
+            links: Some(links),
+            ..gone.clone()
+        };
+        let links = |record: &RecordProbe, links: Vec<SuccessionLink>| RecordProbe {
+            links: Some(links),
+            ..record.clone()
+        };
+        let to =
+            |record: &RecordProbe, who: &Person| RecordProbe { pinned: Some(pinned(who)), ..record.clone() };
+        let aside = by(&rival, vec![link_between(&adult, &rival)]);
+        let kept_cases = [
+            ("record-kept-entry-key", kept.clone(), "verified", Some(GROUP)),
+            ("record-kept-replaced-key", old.clone(), "retired-key", None),
+            ("record-kept-pin-joined", to(&kept, &adult), "verified", Some(GROUP)),
+            ("record-kept-pin-joined-replaced-key", to(&old, &adult), "retired-key", None),
+            // Without a link, or with one that doesn't hold, they are the server's word alone.
+            ("record-kept-no-link-replaced-key", links(&old, vec![]), "bad-signature", None),
+            ("record-kept-no-link-pin", to(&links(&kept, vec![]), &adult), "unknown-signer", None),
+            ("record-kept-bad-link-replaced-key", links(&old, vec![broken.clone()]), "bad-signature", None),
+            ("record-kept-bad-link-pin", to(&links(&kept, vec![broken]), &adult), "unknown-signer", None),
+            ("record-kept-no-link-newer-key", by(&adult3, vec![]), "bad-signature", None),
+            // From the pin, but to other keys than the list's; and from the list's, with a pin of others.
+            (
+                "record-kept-pin-elsewhere",
+                to(&RecordProbe { signature: kept.signature.clone(), ..aside.clone() }, &adult),
+                "unknown-signer",
+                None,
+            ),
+            ("record-kept-pin-elsewhere-its-key", to(&aside, &adult), "unknown-signer", None),
+            ("record-kept-list-elsewhere", to(&by(&adult3, vec![second]), &outsider), "unknown-signer", None),
+            // Of somebody who is there it hides a conflict, and gives no name.
+            ("record-kept-conflict", to(&kept, &outsider), "unknown-signer", None),
+            (
+                "record-kept-conflict-not-gone",
+                RecordProbe { gone: false, ..to(&kept, &outsider) },
+                "key-conflict",
+                None,
+            ),
+        ];
+        for (name, record, integrity, via) in kept_cases {
+            cases.push((
+                name,
+                CaseInput { record: Some(record), ..listed.clone() },
+                reads(integrity, via, 3),
+            ));
+        }
         // And marked as left in the member list.
         let left = adult2.entry(&[GroupRole::Billing], 1, MemberStatus::Left);
         h.roster(&organizer, vec![owner.clone(), left], None);
         for (name, signature, integrity) in [
             ("record-gone-left-entry-key", by_new, "former-member"),
-            ("record-gone-left-replaced-key", by_old, "bad-signature"),
+            ("record-gone-left-replaced-key", by_old, "unknown-signer"),
         ] {
             cases.push((
                 name,
@@ -1921,6 +1984,11 @@ pub fn group_cases() -> Vec<(&'static str, CaseInput, Value)> {
                 reads(integrity, None, 4),
             ));
         }
+        cases.push((
+            "record-kept-left-replaced-key",
+            CaseInput { record: Some(RecordProbe { signature: old.signature, ..kept }), ..from_one(&h) },
+            reads("former-member", None, 4),
+        ));
     }
     // The fifth review's probes. p4: an unsigned chain naming the child as signer, against a pin;
     // p7: an unsigned roster after the cache that does not continue it. Neither is a warning.

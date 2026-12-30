@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import { familyChecked } from '@/lib/families/family-index-state';
+import { listsOf } from '@/lib/groups/families-list';
 import { closesFamily, type FailedSync } from '@/lib/groups/refused';
 import type { SyncResult } from '@/lib/groups/sync';
 
@@ -38,6 +39,8 @@ const words = new Map<string, Word>();
 let told = 0;
 export const toldSoFar = () => told;
 
+/* The family's latest word, whatever it was. */
+export const wordNow = (groupId: string) => words.get(groupId)?.result;
 /* What stands for the family: its latest word, if that accepted it. */
 export const standing = (groupId: string): Accepted | null => {
     const result = words.get(groupId)?.result;
@@ -114,8 +117,10 @@ export function forgetWords() {
     words.clear();
     for (const watcher of watchers) watcher();
 }
+listsOf(authClient.store.getState().unlockedUserId);
 authClient.store.subscribe((state, previous) => {
     if (state.unlockedUserId === previous.unlockedUserId) return;
     session++;
     forgetWords();
+    listsOf(state.unlockedUserId);
 });

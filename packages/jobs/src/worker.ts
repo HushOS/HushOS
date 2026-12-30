@@ -12,7 +12,9 @@ import { groupsEnv } from '@hushos/env/groups';
 import { evidenceConfigured, replicaConfigured } from '@hushos/env/storage';
 import { cleanupExpired } from './jobs/cleanup-expired';
 import { groupsDissolveNotices, groupsPurgeDissolved } from './jobs/groups';
+import { groupsTakeoverNotices } from './jobs/takeover-notices';
 import { twoStepReseal } from './jobs/two-step';
+import { driveVersionNotices } from './jobs/version-notices';
 import { folderPingsOn, pingChangedFolders } from '@hushos/auth/folder-pings';
 import { currentRelease, startReleaseTasks } from './jobs/release';
 import {
@@ -39,6 +41,7 @@ import {
     reconcileBilling,
     reissueGroupCut,
 } from './jobs/reconcile-billing';
+import { settleAffiliateCodes } from './jobs/settle-affiliates';
 
 /*
  * The background worker: one process, started with `bun run --cwd packages/jobs start`
@@ -150,7 +153,20 @@ if (groupsEnv.GROUPS_ENABLED) {
             if (job) await groupsDissolveNotices(job);
         },
     );
-} else await boss.unschedule(queues.groupsDissolveNotices);
+    // Every minute too: who is told of a family's stand-in, and the reminders before one can take over.
+    await boss.schedule(queues.groupsTakeoverNotices, '* * * * *', {}, { tz: 'UTC' });
+    await boss.send(queues.groupsTakeoverNotices, {});
+    await boss.work<JobPayloads[typeof queues.groupsTakeoverNotices]>(
+        queues.groupsTakeoverNotices,
+        { batchSize: 1, pollingIntervalSeconds: 10 },
+        async ([job]) => {
+            if (job) await groupsTakeoverNotices(job);
+        },
+    );
+} else {
+    await boss.unschedule(queues.groupsDissolveNotices);
+    await boss.unschedule(queues.groupsTakeoverNotices);
+}
 
 // Once a day, and once now: a delivery missed during downtime is caught before its grace ends.
 if (billingEnabled()) {
@@ -205,7 +221,20 @@ if (billingEnabled()) {
                 if (job) await reissueGroupCut(job);
             },
         );
-} else await boss.unschedule(queues.reconcileBilling);
+    // What an account's deletion, a crash or a Polar that was away left to do for affiliates' codes.
+    await boss.schedule(queues.billingSettleAffiliates, '*/5 * * * *', {}, { tz: 'UTC' });
+    await boss.send(queues.billingSettleAffiliates, {});
+    await boss.work<JobPayloads[typeof queues.billingSettleAffiliates]>(
+        queues.billingSettleAffiliates,
+        { batchSize: 1, pollingIntervalSeconds: 30 },
+        async ([job]) => {
+            if (job) await settleAffiliateCodes(job);
+        },
+    );
+} else {
+    await boss.unschedule(queues.reconcileBilling);
+    await boss.unschedule(queues.billingSettleAffiliates);
+}
 
 /*
  * Drive: uploads past their expiry hourly, the deletion outbox and replication
@@ -250,6 +279,10 @@ log.info({
         : 'No evidence store configured: a report holds its bytes in the primary bucket only',
     schema: 'drive',
 });
+// The email before older versions go once a plan has ended. Without billing none ever does.
+if (billingEnabled())
+    driveJobs.push([queues.driveVersionNotices, '*/15 * * * *', driveVersionNotices]);
+else await boss.unschedule(queues.driveVersionNotices);
 if (replica) {
     driveJobs.push([queues.driveReplicate, '*/5 * * * *', driveReplicate]);
     driveJobs.push([queues.driveReplicateLarge, '* * * * *', driveReplicateLarge]);

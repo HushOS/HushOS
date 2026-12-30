@@ -200,7 +200,7 @@ class FilesSaveOrderTest {
     /* Every begin refused for good (a 400) while set. */
     private fun refuseBegins(refuse: Boolean) {
         server.extraRoutes = if (!refuse) null else { method, segments, _, _ ->
-            if (method == "POST" && segments == listOf("drive", "uploads")) 400 to JSONObject().put("message", "Refused.") else null
+            if (method == "POST" && segments == listOf("drive", "uploads")) 400 to JSONObject().put("code", "invalid").put("message", "Refused.") else null
         }
     }
 
@@ -341,7 +341,7 @@ class FilesSaveOrderTest {
             if (method == "POST" && segments == listOf("drive", "uploads")) {
                 server.extraRoutes = null
                 WriteBacks.save(app, Reservations.generation, target, File(app.cacheDir, "newer").apply { writeText("newer save") })
-                400 to JSONObject().put("message", "Refused.")
+                400 to JSONObject().put("code", "invalid").put("message", "Refused.")
             } else null
         }
         assertEquals(ListenableWorker.Result.success(), runSlot(slot))

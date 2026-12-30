@@ -394,7 +394,7 @@ sha256(["hushos/drive/listed", 2, versionId, objectId, contentSuite, sha256(cont
     - **It is asked as `former-writers` is,** and by the same rule: `{ nodeIds, versionIds }`, 1 to 64 together, items and versions the asker can open, and it covers the same signers of each. `400` for none or too many, `404` for a drive the asker can read nothing in, `429` over 120 a minute, which are counted apart from the other's.
     - **It answers in the same shape:** `{ people: [{ id, keyVersion, identityVersion, encryptionPublicKey, signingPublicKey, mlDsaPublicKey, kemPublicKey, keysSignature, links }] }`. Each person once, with the keys they have now, or the ones kept of an account that is gone, and every link between their keys, the oldest first. No name and no address.
     - **It doesn't mark who is gone:** they are answered like anybody else, by the keys that were kept. A reader who needs to know that asks `former-writers`.
-    - **Left out** are the asker, a record they can't open, and anybody the server has no keys to check with: an account that is gone and had none kept, or one still on version 1. Nobody in the answer is no finding: such a record reads "Couldn't check", or what the reader's own list or pin already says.
+    - **Left out** are the asker, a record they can't open, and anybody the server has no keys to check with: an account that is gone and had none kept, or one still on version 1. That accuses nobody. Such a record reads what the reader's own list or pin already says, else "HushOS can't tell who wrote this." in a family's folder (docs/groups-design.md 2.8) and "Couldn't check" elsewhere.
     - **A reader asks by what is on screen, never by whom it has or hasn't pinned,** or the server would learn whom a device knows. It leaves out only records that name nobody but itself.
     - **Nothing in it is trusted as it comes.** The keys count once the present ones match the member list or a pin, or a chain of links that all hold leads to them from there. A chain that ends anywhere else changes no pin.
 - **Which version an account signs follows from its identity.** On version 3 it is version 2, both halves, at its present key version. On version 2 it is version 1. An app that was open while another device upgraded the account still signs version 1. It is refused as any signature under replaced keys is: 400, `bad-signature`, with `{ identity: "upgraded" }` beside it. Every released app takes that as a refusal, never as an item that is gone or a session that ended, and the web and Android read their identity again on it. An upload begun before the upgrade still finishes. So does a family's new folder, whose request goes again as the very same bytes with its member list (section 3): the name of its root may be in version 1 from an account whose upgrade replaced version 2 keys, and from no other on version 3.
@@ -484,6 +484,31 @@ contentRoot = sha256(["hushos/drive/content-root", 1, objectId, contentNonce, ch
 - **The thumbnail's hash goes in the sealed envelope** too, beside the file's size, so a thumbnail can be checked alone. The device opens the envelope anyway. In the open it would tell the server which files have a thumbnail, which the padding hides today.
 - **The version envelope grows** from 84 to 120 bytes: the thumbnail's hash, and the chunk size (section 6).
 - **The hash covers the sealed bytes**, so it says nothing about the contents, and anyone who only holds the sealed file can check it.
+
+### What the server has, and what it answers
+
+Built, with no client that writes or reads suite 4 yet:
+
+- **The root is on the stored file's row** (`drive_objects.content_root`), and the list in a table of its own (`drive_object_hashes`), which goes when the stored bytes go and not before. A report that holds a deleted file's bytes holds its list with them.
+- **A version of a suite 4 file is only ever checked with the root on the row of the file it points at.** The server takes no root from whoever signs, and a row without one is an error, never `unread`.
+- **An account on version 2 can't write a new record of such a file:** no copy, no restore that writes one, no taking in, since its statement has no words for the bytes. The older restore, which only makes an earlier version the present one again, signs nothing, and that version's own signature goes on holding. It is answered `needs-identity-v3` before anything is written or counted. Its key changes go through, or a family with such a member couldn't remove anybody.
+- **Views say `contentRoot`** for suite 4 and leave it out otherwise.
+
+Every answer that says where a file is (one's own, shared, through a link, in a report, several at once, waiting to be taken in) has one shape. Suites 1 to 3 have `url`, as they always did. Suite 4 has no `url`:
+
+```
+pieces: [{ url, from, bytes }]        hashes?: Base64url        hashesLeftOut?: "ask-alone" | "none"
+```
+
+What a reader does with it, on every client:
+
+- **It holds the pieces to this and refuses any other answer:** `from` and `bytes` are decimal strings, in order, without gaps, from 0 to `ciphertextSize`, and no chunk is across two pieces. It assumes nothing about how large a piece is, that all are equal, or how many there are below what the file's size allows. Today there is always one.
+- **It passes over fields it doesn't know,** in a piece as well. The one `urlExpiresAt` is good for the whole answer.
+- **`contentRoot` is what the server says. What counts is the root the signature holds with.** The list is checked against that one before the first chunk is opened, never the other way round.
+- **The list comes only where it is asked for** (`hashes=1`, or `hashes: true` in a body). An answer about several files has at most 4 MiB of lists, the shortest first. Where one was asked for and isn't there, `hashesLeftOut` says why: `ask-alone`, the answer was full, and the file asked for by itself brings its list whatever its length; `none`, the server has none. Any other word is read as `none`. What waits to be taken in can't be asked for alone, so there the page ends sooner instead.
+- **Thumbnails come without a list,** since the version's envelope has the thumbnail's own hash.
+
+`contentSuites` in the server's capabilities still says 3 alone: it is what may be written, and uploads of suite 4 aren't taken yet.
 
 ### When it is checked, and what the screen says
 

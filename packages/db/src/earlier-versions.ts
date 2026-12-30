@@ -4,6 +4,7 @@ import { versionsEnv } from '@hushos/env/versions';
 import type { db } from './client';
 import type { Tx } from './drive';
 import { uuids } from './kept';
+import { LIVE_STATUSES } from './plan-status';
 import {
     driveNodes,
     driveVersionSettings,
@@ -44,6 +45,43 @@ export const toCompare = (version: SQL) => sql`exists (
  */
 export const waits = (version: SQL) => sql`(${version}.key_id_waits or ${toCompare(version)})`;
 const guarded = (version: SQL) => sql`coalesce(${version}.guard_until > now(), false)`;
+
+export const isPresent = (version: SQL) => sql`exists (
+    select 1 from drive_nodes n where n.id = ${version}.node_id and n.current_version_id = ${version}.id)`;
+export const monthOf = (at: SQL) => sql`date_trunc('month', ${at} at time zone 'UTC')`;
+
+/*
+ * Those of `these` earlier versions that age can take, as it judges them at `at`: what is 30 days old by then and
+ * guarded no more. `last` counts from the last one of its month (UTC), each file on its own. One that waits for a
+ * manager's device neither goes nor makes another go. The worker goes by this now, and whoever says what a shorter
+ * time deletes by a day from now.
+ */
+export const oldBy = (these: SQL, at: SQL) => sql`(
+    select v.id, v.node_id, v.object_id, v.month_kept, v.retained, v.superseded_at,
+           row_number() over (
+               partition by v.node_id, v.retained, ${monthOf(sql`v.superseded_at`)}
+               order by v.superseded_at desc, v.id desc) as last
+    from file_versions v
+    where ${these} and ${isEarlier(sql`v`)}
+      and v.superseded_at < ${at} - make_interval(days => ${EVERY_VERSION_DAYS})
+      and coalesce(v.guard_until <= ${at}, true)
+      and not ${isPresent(sql`v`)} and not ${waits(sql`v`)})`;
+/* Which of them go, in a drive that keeps the monthly ones for `keep`: of a file from before, any. */
+export const goesBy = (keep: VersionTime, at: SQL) =>
+    sql`(not retained or last > 1 or ${isPast(sql`superseded_at`, keep, at)})`;
+/* Whether what was replaced at `replaced` has been kept for so long at `at`. */
+export const isPast = (replaced: SQL, keep: VersionTime, at: SQL) =>
+    sql`(${replaced} < ${at} - ${keep}::interval)`;
+/*
+ * The first moment at which that is so. A year before the 28th of February is the 28th, in a leap year too, so what
+ * was replaced on the 29th is past its year on the 1st of March: where the same day a year on isn't past it, the next
+ * one is.
+ */
+export const pastFrom = (replaced: SQL, keep: VersionTime) => {
+    const on = sql`(${replaced} + ${keep}::interval)`;
+    const right = isPast(replaced, keep, sql`(${on} + interval '1 microsecond')`);
+    return sql`(case when ${right} then ${on} else date_trunc('day', ${on}) + interval '1 day' end)`;
+};
 
 /* The database's clock, once the drive's lock is held: what is compared with its `now()` is written by it too. */
 export async function clock(tx: Tx) {
@@ -318,8 +356,13 @@ export type DrivePlan = Setting & {
     /* Whose it is and that they have, or had, a plan is known. */
     known: boolean;
     live: boolean;
-    /* When the last plan there was ended. */
+    /* When the last plan there stopped giving anything: a subscription may be closed long after. */
     endedAt: number | null;
+    /*
+     * Whether billing has a subscription there that is live, though its time may have run out: its card is being
+     * charged again, or nobody has heard yet that it ended.
+     */
+    open: boolean;
     /*
      * What the drive may hold, for a file's earlier versions to have a share of. Null where that isn't known,
      * without a plan, and where a plan gives none: its first payment isn't in yet.
@@ -330,39 +373,63 @@ export type DrivePlan = Setting & {
      * null where it isn't known.
      */
     ended: { at: number; space: bigint | null }[];
-    /* Since when the worker found none, and whether it has kept monthly versions here, which only a plan does. */
+    /*
+     * Since when the worker found none, when everybody who is to know had been told (version-notices.ts), and whether
+     * it has kept monthly versions here, which only a plan does.
+     */
     goneAt: number | null;
+    toldAt: number | null;
     monthly: boolean;
 };
+/* Since when it has none, null where another plan has ended since that was written down: that one's end begins anew. */
+const goneSince = ({ goneAt, endedAt, now }: DrivePlan) =>
+    goneAt !== null && endedAt !== null && endedAt > goneAt && endedAt <= now ? null : goneAt;
+
 /*
- * Until when a drive without a plan goes on as it was with the one it had: another 30 days, from the day that ended or
- * the day it was first seen, whichever is later. Null where there is a plan, or none was ever seen gone.
+ * When a plan that ended stops counting here, for how long versions stay and for space alike: 30 days after everybody
+ * who is to know was told, or after its end if that was later. Null where there is a plan, where its subscription is
+ * live still, and for as long as somebody is to be told. Never by time alone.
  */
-export const letGoAt = (drive: DrivePlan) =>
-    !drive.known || drive.live || drive.goneAt === null
-        ? null
-        : Math.max(drive.goneAt, drive.endedAt ?? 0) + EVERY_VERSION_DAYS * DAY_MS;
+export function letGoAt(drive: DrivePlan) {
+    const { known, live, open, toldAt, endedAt } = drive;
+    const since = goneSince(drive);
+    if (!known || live || open || since === null || toldAt === null || toldAt < since) return null;
+    return Math.max(toldAt, endedAt ?? 0) + EVERY_VERSION_DAYS * DAY_MS;
+}
+const hasLetGo = (drive: DrivePlan) => {
+    const at = letGoAt(drive);
+    return at !== null && drive.now >= at;
+};
+/*
+ * Whether a plan has ended here that somebody is still to be told of. Not while its subscription is live: its time
+ * may run out days before a late payment comes in, or before billing hears of the end.
+ */
+export const owesNotice = (drive: DrivePlan) =>
+    drive.known && !drive.open && timeOf(drive).goneAt !== null && letGoAt(drive) === null;
 
 /* How long a drive keeps its monthly versions, null where that isn't known, and since when it has no plan. */
 export function timeOf(drive: DrivePlan): { keep: VersionTime | null; goneAt: number | null } {
     if (!drive.known) return { keep: null, goneAt: drive.goneAt };
     const chosen = settingNow(drive, drive.now);
     if (drive.live) return { keep: chosen, goneAt: null };
-    const until = letGoAt(drive);
-    if (until !== null)
-        return { keep: drive.now < until ? chosen : '30 days', goneAt: drive.goneAt };
-    const had = drive.endedAt !== null || drive.monthly;
-    return had ? { keep: chosen, goneAt: drive.now } : { keep: '30 days', goneAt: null };
+    if (drive.goneAt === null && drive.endedAt === null && !drive.monthly)
+        return { keep: '30 days', goneAt: null };
+    return {
+        keep: hasLetGo(drive) ? '30 days' : chosen,
+        goneAt: goneSince(drive) ?? drive.now,
+    };
 }
 
 /*
  * The space that no room is made below, `allowance` being what there is now. A plan that ended goes on counting with
  * all it gave: an account that is back on Free may still upload what its files leave free there, and years of
- * versions would go for that within a minute. Beside another plan it counts for 30 days, from when that one gives
- * space itself, which it doesn't before its first payment is in. Null: nothing goes for space.
+ * versions would go for that within a minute. So until it has let go (letGoAt), whether or not anybody knows how much
+ * that was. Beside another plan it counts for 30 days, from when that one gives space itself, which it doesn't before
+ * its first payment is in. Null: nothing goes for space.
  */
 export function spaceKept(drive: DrivePlan, allowance: bigint) {
     if (!drive.known) return null;
+    if (hasLetGo(drive)) return allowance > 0n ? allowance : null;
     // It had one, and what that was is gone with its family.
     if (!drive.live && !drive.ended.length && (drive.goneAt !== null || drive.monthly)) return null;
     let most = allowance;
@@ -375,17 +442,26 @@ export function spaceKept(drive: DrivePlan, allowance: bigint) {
     return most > 0n ? most : null;
 }
 
+/* A subscription that gives what was paid for, or is about to again, by what billing goes by. */
+const isLive = (subscription: SQL) =>
+    sql`(${subscription}.ended_at is null and ${subscription}.status in (${sql.join(
+        [...LIVE_STATUSES].map((status) => sql`${status}`),
+        sql`, `,
+    )}))`;
 const ms = (at: SQL) => sql`(extract(epoch from ${at}) * 1000)::float8`;
 /*
  * A family's plan, for its folders and its members' own files alike: whether there is one now and with how much
- * space, and when the last one ended. Billing empties the family's storage as a plan ends, so that is asked of the
- * plans it had: one that never served it (`served_until`) is none. `unsure`: it has one that billing can't read.
- * `had`: what the last one gave, null where that isn't known.
+ * space, and when the last one ended. Billing empties the family's storage as a plan ends, and writes down until when
+ * that gave something (`gave_until`). A server from before doesn't, so the plans it had are asked as well: one that
+ * never served it (`served_until`) is none. The latest counts. `unsure`: it has one that billing can't read. `had`:
+ * what the last one gave, null where that isn't known. `open`: a subscription of its is live. `stopped_at`: when the
+ * last one stopped giving anything, which one that isn't paid does before it is closed.
  */
 const familyPlan = (groupId: SQL, at: SQL) => sql`(
     select coalesce(g.expires_at > ${at}, false) as live, g.quota_bytes,
-           greatest(g.expires_at, had.ended_at) as ended_at,
-           not coalesce(g.expires_at > ${at}, false) and had.unread as unsure,
+           greatest(g.expires_at, g.gave_until, had.ended_at) as ended_at,
+           greatest(g.expires_at, g.gave_until, had.served_until) as stopped_at,
+           not coalesce(g.expires_at > ${at}, false) and had.unread as unsure, had.open,
            coalesce(nullif(g.quota_bytes, 0), had.quota_bytes) as had
     from group_storage g, lateral (
         select (array_agg(case when b.paid_quota_bytes > 0 and b.quota_bytes > 0
@@ -393,7 +469,9 @@ const familyPlan = (groupId: SQL, at: SQL) => sql`(
                           order by least(b.served_until, b.ended_at) desc)
                 filter (where b.served_until is not null))[1] as quota_bytes,
                max(greatest(b.served_until, b.ended_at)) filter (where b.served_until is not null) as ended_at,
-               coalesce(bool_or(b.product_unread and b.ended_at is null), false) as unread
+               max(b.served_until) as served_until,
+               coalesce(bool_or(b.product_unread and b.ended_at is null), false) as unread,
+               coalesce(bool_or(${isLive(sql`b`)}), false) as open
         from group_billing_subscriptions b where b.group_id = g.group_id
     ) had
     where g.group_id = ${groupId})`;
@@ -412,6 +490,7 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
         known: boolean;
         live: boolean | null;
         ended_at: number | null;
+        open: boolean;
         space: string | null;
         own_ended: number | null;
         own_had: string | null;
@@ -425,6 +504,7 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
         before: VersionTime | null;
         changed_at: number | null;
         gone_at: number | null;
+        told_at: number | null;
         monthly: boolean;
     }>(sql`
         with clock as materialized (select clock_timestamp() as at)
@@ -433,7 +513,10 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
                     when w.group_id is not null then family.ended_at is not null and not family.unsure
                     else p.user_id is not null and not coalesce(member.unsure, false) end as known,
                not ${billed} or family.live or own.live or member.live as live,
-               ${ms(sql`greatest(family.ended_at, own.ended_at, member.ended_at, u.family_until)`)} as ended_at,
+               ${ms(sql`greatest(family.stopped_at, own.ended_at, member.stopped_at, u.family_until)`)} as ended_at,
+               coalesce(family.open, member.open, false) or exists (
+                   select 1 from billing_subscriptions b
+                   where b.user_id = p.user_id and ${isLive(sql`b`)}) as open,
                (case when ${billed} and w.group_id is not null then family.quota_bytes
                      when ${billed} and member.live then member.quota_bytes
                      else coalesce(u.base_quota_bytes, 0) + own.quota_bytes end)::text as space,
@@ -448,6 +531,7 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
                coalesce(member.had_unknown, family.had is null) as family_unknown,
                ${ms(sql`u.family_until`)} as left_until, u.family_space::text as left_space,
                s.keep, s.before, ${ms(sql`s.changed_at`)} as changed_at, ${ms(sql`s.plan_gone_at`)} as gone_at,
+               ${ms(sql`s.told_at`)} as told_at,
                exists (select 1 from file_versions v
                        where v.workspace_id = w.id and v.month_kept and v.purged_at is null)
                or exists (select 1 from workspaces o join file_versions v on v.workspace_id = o.id
@@ -468,8 +552,8 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
             where e.workspace_id = w.id and e.starts_at <= clock.at
         ) own on true
         left join lateral (
-            select bool_or(f.live) as live, bool_or(f.unsure) as unsure,
-                   max(f.quota_bytes) as quota_bytes, max(f.ended_at) as ended_at,
+            select bool_or(f.live) as live, bool_or(f.unsure) as unsure, bool_or(f.open) as open,
+                   max(f.quota_bytes) as quota_bytes, max(f.stopped_at) as stopped_at,
                    max(f.ended_at) filter (where f.ended_at <= clock.at) as over_at,
                    max(f.had) filter (where f.ended_at <= clock.at) as had,
                    bool_or(f.had is null) filter (where f.ended_at <= clock.at) as had_unknown
@@ -488,6 +572,7 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
                     known: row.known,
                     live,
                     endedAt: row.ended_at,
+                    open: row.open,
                     space: row.known && live && space > 0n ? space : null,
                     ended: [
                         ...(row.own_ended === null
@@ -518,6 +603,7 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
                     before: row.before,
                     changedAt: row.changed_at,
                     goneAt: row.gone_at,
+                    toldAt: row.told_at,
                     monthly: row.monthly,
                 },
             ];
@@ -526,7 +612,7 @@ export async function drivePlans(tx: Tx | typeof db, workspaceIds: readonly stri
 }
 
 /* Whose setting a drive's is: its family's, for a family's folder, or its own. */
-async function settingOf(tx: Tx, workspaceId: string) {
+export async function settingOf(tx: Tx | typeof db, workspaceId: string) {
     const [drive] = await tx
         .select({ groupId: workspaces.groupId, userId: personalWorkspaces.userId })
         .from(workspaces)
@@ -552,7 +638,8 @@ const lockSetting = (tx: Tx, owner: { groupId?: string; workspaceId?: string }, 
 
 /*
  * How long this drive keeps its monthly versions and the space a file's earlier ones have a share of, for whoever
- * then deletes some in the same transaction. Writes down that a plan is gone, or is there again.
+ * then deletes some in the same transaction. Writes down that a plan is gone, or is there again: nobody has been told
+ * of that end yet.
  */
 export async function driveTime(tx: Tx, workspaceId: string) {
     const setting = await settingOf(tx, workspaceId);
@@ -564,7 +651,7 @@ export async function driveTime(tx: Tx, workspaceId: string) {
         await tx.insert(driveVersionSettings).values(setting.owner).onConflictDoNothing();
         await tx
             .update(driveVersionSettings)
-            .set({ planGoneAt: goneAt === null ? null : new Date(goneAt) })
+            .set({ planGoneAt: goneAt === null ? null : new Date(goneAt), toldAt: null })
             .where(setting.its);
     }
     return { keep, space: plan.space, now: plan.now };

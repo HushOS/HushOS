@@ -1,4 +1,4 @@
-import type { AffiliateView, ReferralSummary } from '@hushos/billing/api';
+import type { OwnAffiliateView, ReferralSummary } from '@hushos/billing/api';
 import { useQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
 import { RotateCcwIcon } from 'lucide-react';
@@ -10,6 +10,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { money, NOTHING, waiting } from '@/lib/billing/earnings';
 import { describeCommission, describeDiscount, referralsQueryOptions } from '@/lib/billing/growth';
 import {
     readInvitesSeen,
@@ -20,7 +21,7 @@ import {
     type InviteFigures,
 } from '@/lib/billing/invite';
 import { storageQueryOptions, useBillingEnabled } from '@/lib/billing/queries';
-import { formatMoney, formatSpace } from '@/lib/platform/format';
+import { formatSpace } from '@/lib/platform/format';
 
 export const Route = createFileRoute('/_authenticated/app/_drive/referrals')({
     head: () => ({ meta: [{ title: 'Invite friends · HushOS' }] }),
@@ -402,7 +403,7 @@ function Seats({ taken, total }: { taken: number; total: number }) {
 }
 
 /* The creator codes the account runs, if any: one card each, under its own name when there are several. */
-function CreatorCodes({ affiliates }: { affiliates: AffiliateView[] }) {
+function CreatorCodes({ affiliates }: { affiliates: OwnAffiliateView[] }) {
     if (affiliates.length === 0) return null;
     const [only] = affiliates;
     if (only && affiliates.length === 1)
@@ -440,17 +441,17 @@ function CreatorCodes({ affiliates }: { affiliates: AffiliateView[] }) {
     );
 }
 
-const CodeState = ({ of }: { of: AffiliateView }) => (
-    <Badge variant="secondary">{of.active ? 'Active' : 'Paused'}</Badge>
+const CodeState = ({ of }: { of: OwnAffiliateView }) => (
+    <Badge variant="secondary">{of.live ? 'Active' : of.ended ? 'Ended' : 'Paused'}</Badge>
 );
 
 /*
  * One creator code: its page and code to copy, what it gives and earns, and its numbers. Earnings
  * stay per code: each is owed and paid out on its own, often in different currencies.
  */
-function CreatorRows({ affiliate }: { affiliate: AffiliateView }) {
+function CreatorRows({ affiliate }: { affiliate: OwnAffiliateView }) {
     const { stats } = affiliate;
-    const owed = money(stats.earnings, 'unpaid');
+    const ready = money(stats.earnings, 'ready');
     return (
         <>
             <Setting
@@ -466,7 +467,7 @@ function CreatorRows({ affiliate }: { affiliate: AffiliateView }) {
                 <Mono>{affiliate.code}</Mono>
             </Setting>
             {/* Without a discount at Polar, checkout takes nothing off: their page names none either. */}
-            {affiliate.providerDiscountId && (
+            {affiliate.hasDiscount && (
                 <Fact label="They get">{describeDiscount(affiliate, 'their')}</Fact>
             )}
             <Fact label="You earn">
@@ -474,24 +475,13 @@ function CreatorRows({ affiliate }: { affiliate: AffiliateView }) {
             </Fact>
             <Fact label="Sign-ups">{stats.signups}</Fact>
             <Fact label="Paid orders">{stats.orders}</Fact>
-            <Fact label="Owed to you">
-                {owed === NOTHING
+            <Fact label="Waiting">{waiting(stats.earnings)}</Fact>
+            <Fact label="Ready">
+                {ready === NOTHING
                     ? 'Nothing yet. HushOS pays it out.'
-                    : `${owed}, paid out by HushOS`}
+                    : `${ready}, paid out by HushOS`}
             </Fact>
             <Fact label="Paid out">{money(stats.earnings, 'paid')}</Fact>
         </>
     );
-}
-
-const NOTHING = '–';
-/* Totals per currency on one line: "$12.00 · ₹900.00", or a dash when nothing. */
-export function money(
-    earnings: Record<string, { unpaid: number; paid: number }>,
-    side: 'unpaid' | 'paid',
-) {
-    const parts = Object.entries(earnings)
-        .filter(([, totals]) => totals[side] > 0)
-        .map(([currency, totals]) => formatMoney(totals[side], currency));
-    return parts.length ? parts.join(' · ') : NOTHING;
 }

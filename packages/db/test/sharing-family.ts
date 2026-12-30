@@ -324,7 +324,7 @@ export async function familyOf(
                     metadataEnvelope: randomBytes(100),
                 },
             },
-            version: { id: randomUUID(), contentKeyEnvelope: randomBytes(72) },
+            version: { id: randomUUID(), contentKeyEnvelope: randomBytes(84) },
             object: {
                 id: objectId,
                 objectKey: `ws/${areaId}/${objectId}`,

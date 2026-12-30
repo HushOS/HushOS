@@ -1470,7 +1470,7 @@ fn rekeyer_current(input: &rekeyed::Input) -> Option<Vec<u8>> {
                 Some(signer.current.clone())
             }
             GroupWriterTrust::Outside => group.rekeyer_personal.as_ref().map(|k| k.current.clone()),
-            GroupWriterTrust::Unchecked | GroupWriterTrust::KeyConflict => None,
+            GroupWriterTrust::Unchecked | GroupWriterTrust::KeyConflict | GroupWriterTrust::Untold => None,
         },
     }
 }

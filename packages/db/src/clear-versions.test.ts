@@ -27,6 +27,7 @@ import {
 } from '../test/helpers';
 import {
     ago,
+    billingHears,
     currentOf,
     earlierOf,
     familyPays,
@@ -42,6 +43,7 @@ import { clearEarlierVersions, removeEmptied } from './clear-versions';
 import { db } from './client';
 import * as drive from './drive';
 import { drivePlans, setVersionTime, type VersionTime } from './earlier-versions';
+import { tellOfEndedPlans } from './version-notices';
 import {
     driveObjectDeletions,
     driveOriginDrops,
@@ -88,7 +90,10 @@ afterAll(async () => {
     await closeDatabase();
 });
 
+/* Billing's delivery and the worker's two jobs: whoever is owed an email gets it (version-notices.test.ts), then what may go does. */
 const clear = async () => {
+    await billingHears();
+    await tellOfEndedPlans({ send: async () => {} });
     const { purged, failed } = await clearEarlierVersions(60_000);
     expect(failed).toBe(0);
     return purged;
@@ -135,26 +140,33 @@ const kept = (all: Map<string, Date>, now: Date, years = 1) =>
     new Set([...all.keys()].filter((id) => keeps(all, id, now, years)));
 
 describe('the last one of each month', () => {
-    const START = Date.UTC(2024, 11, 28, 5);
-    /* Two on most days for four months, some at the very ends of a month. */
-    const moments = Array.from(
-        { length: 230 },
-        (_, index) => new Date(START + index * 13 * (DAY / 24) + index * 7919),
-    ).concat([
-        new Date('2025-01-31T23:59:59Z'),
-        new Date('2025-02-01T00:00:01Z'),
-        new Date('2025-02-28T23:30:00Z'),
-        new Date('2025-03-31T23:59:59Z'),
-    ]);
-    const day = (index: number) => new Date(START + index * DAY + 17 * 60_000);
+    /* From three days before the year begins. */
+    const winter = (year: number) => {
+        const START = Date.UTC(year - 1, 11, 28, 5);
+        /* Two on most days for four months, some at the very ends of a month. */
+        const moments = Array.from(
+            { length: 230 },
+            (_, index) => new Date(START + index * 13 * (DAY / 24) + index * 7919),
+        ).concat([
+            new Date(`${year}-01-31T23:59:59Z`),
+            new Date(`${year}-02-01T00:00:01Z`),
+            new Date(Date.UTC(year, 2, 1) - 30 * 60_000),
+            new Date(`${year}-03-31T23:59:59Z`),
+        ]);
+        return { moments, day: (index: number) => new Date(START + index * DAY + 17 * 60_000) };
+    };
+    const { moments, day } = winter(2025);
 
-    test.each([
-        ['each day', (index: number) => index % 1 === 0],
-        ['every eleven days, twice', (index: number) => index % 11 === 0],
-        ['for the first time after 150 days', (index: number) => index === 150],
+    test.each<[string, number, (index: number) => boolean]>([
+        ['each day', 2025, () => true],
+        // 1 to 3 March, and the days on which what was replaced around 29 February turns 30 days old.
+        ['around 29 February', 2024, (index) => [64, 65, 66, 93, 94, 95, 96].includes(index)],
+        ['every eleven days, twice', 2025, (index) => index % 11 === 0],
+        ['for the first time after 150 days', 2025, (index) => index === 150],
     ])(
         'whichever way the worker comes by: %s',
-        async (_, runs) => {
+        async (_, year, runs) => {
+            const { moments, day } = winter(year);
             await plan();
             const all = await replacedAt(moments);
             for (let index = 25; index <= 160; index++) {
@@ -437,8 +449,9 @@ describe('a family', () => {
             await starts('2025-07-15');
             await ends('2025-07-15');
             expect(await counts('2025-07-25')).toEqual([1, 1]);
-            expect(await counts('2025-08-13')).toEqual([1, 1]);
-            expect(await counts('2025-08-16')).toEqual([0, 0]);
+            // Its email went out then, late.
+            expect(await counts('2025-08-23')).toEqual([1, 1]);
+            expect(await counts('2025-08-25')).toEqual([0, 0]);
         });
     });
 

@@ -75,6 +75,29 @@ extension OnFakeDrive {
         }
 
         /*
+         * The server is busy as the sheet opens the folder it is to save into: nothing is known of the family, and the save waits as
+         * for a connection. A refusal stops it. Fails if a busy server is said as the family's no, or if a no is waited out.
+         */
+        @Test(arguments: [true, false]) func aBusyServerIsNoRefusalOfTheFolder(theList: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            let targets = sheet(phone, family)
+            let folder = try #require(try await targets.listFamilies().first?.folders.first)
+            func opened(_ answer: (Int, Any)) async throws {
+                server.lock.withLock { if theList { server.groupsAnswer = answer } else { server.rostersAnswer = answer } }
+                _ = try await targets.open(folder)
+            }
+            do { try await opened((503, ["code": "unavailable", "message": "Not now."])); Issue.record("opened") } catch {
+                guard case DriveAPIError.transport = error else { Issue.record("a busy server: \(error)"); return }
+            }
+            for answer in [FamilySyncTests.notServed, FamilySyncTests.outdated] {
+                do { try await opened(answer); Issue.record("opened") } catch { #expect(!FamilySync.transient(error), "\(answer.0): \(error)") }
+            }
+        }
+
+        /*
          * Codex #283, 1: Maya's family is no longer listed by the time a fresh process seals her shared file into it, so the
          * queue's family seal refuses it and removes its folder. The sheet still holds the file, and saving it into Files
          * then works. Fails if a refused family seal takes the sheet's only copy with it.

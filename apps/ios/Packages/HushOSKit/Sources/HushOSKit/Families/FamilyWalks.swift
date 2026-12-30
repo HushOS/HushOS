@@ -187,15 +187,16 @@ extension FamilySync {
     }
 
     /*
-     * Whether a failure is worth trying again by itself: no answer, a timeout, too many requests or a
-     * server error, from either the groups or the drive routes. Anything else waits for a change. The
-     * one classifier for "no verdict": nothing a family sync, join, walk or Files read meets here
-     * cleans anything up. (`unanswered`, no answer at all, is only its first half.)
+     * Whether a failure is no answer: it says nothing of what was asked (`DriveAPIError.saysNothing`), from either the
+     * groups or the drive routes, and is worth trying again by itself. Anything else is an answer and waits for a change. The
+     * one classifier for "no verdict": nothing a family sync, join, walk or Files read meets here cleans anything up or
+     * closes what is open. (`unanswered`, nothing back at all, is only its first half.)
      */
     public static func transient(_ error: Error) -> Bool {
         if unanswered(error) { return true }
-        if let error = error as? GroupsAPIError { return [408, 429].contains(error.status) || error.status >= 500 }
-        if case DriveAPIError.server(let status, _) = error { return [408, 429].contains(status) || status >= 500 }
+        if let error = error as? GroupsAPIError { return DriveAPIError.saysNothing(error.status, code: error.code) }
+        // Without its code this one counts as an answer: a drive route where a page in between must not is asked `certain` or `worded`.
+        if case DriveAPIError.server(let status, _) = error { return DriveAPIError.saysNothing(status, code: "") }
         return false
     }
 }

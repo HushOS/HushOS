@@ -80,7 +80,8 @@ class AlreadyEnded(message: String) : NotFound(message)
 class SharedAgain(message: String) : Refused("Still shared", message)
 /* A delete held to a version (`DELETE /versions/:id/beneath/:currentId`, `/nodes/:id/while-only/:versionId`) that the server has no route for: nothing deleted. */
 class HeldDeleteUnsupported : Exception("This server needs updating before it can delete earlier versions safely.")
-class Unreachable : Exception("Couldn’t reach HushOS. Check your connection and try again.")
+/* `page`: something came, but not HushOS's answer (`isJson`): a page of something in between. */
+class Unreachable(val page: Boolean = false) : Exception("Couldn’t reach HushOS. Check your connection and try again.")
 
 /*
  * The requests of a session under way. At its end (`end`) each is cut off, so none holds what the next session waits for,
@@ -491,8 +492,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
      * `CUT_BODY_MAX` bytes, so a server that trickles its answer can't hold the caller.
      */
     private fun finish(sent: Sent, call: RangeCall? = null): JSONObject =
-        // Every route answers with JSON. A page in its place (a Wi-Fi sign-in), or nothing, is no answer.
-        answer(sent, call).let { text -> try { JSONObject(text) } catch (_: JSONException) { throw Unreachable() } }.also { heard(sent.asked, it) }
+        // Every route answers with JSON. A page in its place, or nothing, is no answer.
+        answer(sent, call).let { text -> try { JSONObject(text) } catch (error: JSONException) { throw if (isJson(text)) UnreadAnswer(error) else Unreachable(page = true) } }.also { heard(sent.asked, it) }
 
     private val standing get() = StandingNoes.of(session)
 
@@ -539,10 +540,10 @@ class DriveApi(val session: Shared.Session) : RootApi {
         if (status !in 200..299) {
             val body = runCatching { JSONObject(text) }.getOrNull()
             // A 501 is an answer, whoever words it: this server doesn't do what was asked.
-            val silent = busy(status) || (status != 501 && body?.opt("message") !is String && body?.opt("code") !is String)
+            val silent = busy(status) || (status != 501 && !ownRefusal(body))
             if (!silent) refused(sent.asked, status, body)
             val message = body?.optString("message")
-            val code = body?.optString("code")?.ifEmpty { null }
+            val code = (body?.opt("code") as? String)?.ifEmpty { null }
             // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported` for a
             // Drive route it doesn't define, or an older one's 404 that isn't the route's own "no such version".
             if ((connection.url.path.contains("/beneath/") || connection.url.path.contains("/while-only/")) && (status == 501 || (status == 404 && code != "not-found"))) throw HeldDeleteUnsupported()
@@ -1217,7 +1218,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             throw calls.noAnswer()
         }
         if (status == 401) signedOut(connection)
-        if (status !in 200..299 && !busy(status)) runCatching { JSONObject(text) }.getOrNull().let { said -> if (said?.opt("message") is String) refused(opened.asked, status, said) }
+        if (status !in 200..299 && !busy(status)) runCatching { JSONObject(text) }.getOrNull().let { said -> if (status == 501 || ownRefusal(said)) refused(opened.asked, status, said) }
         return batchAnswers(status, text).also { answers ->
             Silence.over()
             calls.ear?.heard(opened.asked, gone = answers.filter { it is Trashed || it is Covered || it is Purged || (it is BatchRefusal && it.reason in listOf("not-found", "trashed")) }.map { it.id })

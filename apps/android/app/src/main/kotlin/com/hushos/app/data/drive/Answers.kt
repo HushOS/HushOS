@@ -6,6 +6,9 @@ import com.hushos.app.data.account.AuthFailure
 import com.hushos.app.data.account.AuthUnreachable
 import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.GroupsApiError
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
@@ -37,6 +40,15 @@ internal inline fun <T> reading(read: () -> T): T = try { read() } catch (unread
     // Bytes in it that aren't base64.
     throw UnreadAnswer(unread)
 }
+
+/*
+ * Whether `text` is JSON as HushOS answers with (an object, or a list): then it is an answer, though it may not read as the one asked
+ * for. Anything else in an answer's place, nothing included, is a page of something in between (a Wi-Fi sign-in), and no answer.
+ */
+fun isJson(text: String): Boolean = runCatching { JSONTokener(text).nextValue() }.getOrNull().let { it is JSONObject || it is JSONArray }
+
+/* Whether a refusal is one of HushOS's drive or group routes': each comes with a code and words. One alone is somebody else's. */
+fun ownRefusal(body: JSONObject?): Boolean = body?.opt("code").let { it is String && it.isNotEmpty() } && body?.opt("message") is String
 
 /* The server was asked for a file another app opens, and didn't answer. As one that isn't there to the app: it has no other word for it. */
 class NobodyAnswered : java.io.FileNotFoundException(GroupsApiError.NO_ANSWER)

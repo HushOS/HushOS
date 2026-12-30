@@ -11,6 +11,8 @@ import {
 } from './earlier-versions';
 import { isHolder } from './kept';
 
+export { goneByShorter } from './version-stays';
+
 /*
  * How long a drive keeps its earlier versions, as somebody reads or chooses it (docs/version-history-design.md 1): for
  * their own files, or for a family's folders, which any manager may do.
@@ -29,7 +31,7 @@ export async function readVersionTime(workspaceId: string, userId: string) {
         /* For as long as the choice counts, which it does for a while after the plan's end too. */
         changesAt:
             keep === settingNow(drive, drive.now) ? settingChangesAt(drive, drive.now) : null,
-        /* When a drive whose plan ended begins to keep them for 30 days only. Null once it does, too. */
+        /* When a drive whose plan ended begins to keep them for 30 days only. Null until that is settled, and once it does. */
         goesAt: goesAt !== null && drive.now < goesAt ? goesAt : null,
         mayChoose:
             drive.known &&

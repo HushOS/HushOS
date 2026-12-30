@@ -31,6 +31,8 @@ type Host = Parameters<typeof createReplacedSession>[0];
 type Said = { integrity: GroupIntegrity; bound?: boolean };
 const signature = encode(randomBytes(64));
 const by = (signer: string): SignedBy => ({ signer, signature });
+/* The same in version 2. */
+const longer = (signer: string): SignedBy => ({ signer, signature: encode(randomBytes(76)) });
 /* Sealed again by CAROL from what `writer` signed. */
 const again = (writer: string): SignedBy => ({
     signer: CAROL,
@@ -141,6 +143,43 @@ test('a name that opens stays on its writer’s signature, not on that of whoeve
     const nobodys = { [DAVE]: { integrity: 'unsigned' } as const, [CAROL]: verified };
     const { found } = await look(drive, item, { name: by(CAROL) }, nobodys);
     expect(found).toMatchObject({ verdict: { do: 'wait', for: 'signature' } });
+});
+
+test('a name nobody can check now waits, and is never put back as this person’s to answer for', async () => {
+    const drive = await keptDrive('untold', { family: true });
+    const item = await drive.make('item', drive.root);
+    await drive.batch(item);
+    const [mine, theirs] = [longer(DAVE), longer(CAROL)];
+    const can = { [DAVE]: verified, [CAROL]: verified };
+    const cannot = (whose: string, integrity: 'unchecked' | 'newer-app' = 'unchecked') => ({
+        ...can,
+        [whose]: { integrity },
+    });
+    const lookAt = async (keptName: SignedBy, name: SignedBy, said: Record<string, Said>) =>
+        (await look(drive, item, { name, keptName }, said)).found;
+    const waits = { verdict: { do: 'wait', for: 'unchecked' } };
+
+    // Another name of the same version opens now: whichever of the two can't be checked, neither is chosen.
+    item.metadataEnvelope = await drive.named(item.id, item.nowKey, 1, 'Something else');
+    for (const integrity of ['unchecked', 'newer-app'] as const) {
+        expect(await lookAt(mine, by(CAROL), cannot(DAVE, integrity))).toMatchObject(waits);
+        expect(await lookAt(by(DAVE), theirs, cannot(CAROL, integrity))).toMatchObject(waits);
+    }
+    // The present one is its writer's own: the other says nothing any more.
+    expect(await lookAt(by(DAVE), mine, { [DAVE]: verified })).toMatchObject({
+        verdict: { do: 'confirm' },
+    });
+    // In version 1 it is settled as ever.
+    expect(await lookAt(by(DAVE), by(CAROL), cannot(CAROL))).toMatchObject(back({ name: 1 }));
+
+    // The present one opens for nobody. Of the same version the kept one goes back with its writer's signature.
+    item.metadataEnvelope = garbage('name', item.metadataEnvelope.length);
+    expect(await lookAt(mine, by(CAROL), cannot(DAVE))).toMatchObject(back({ name: 1 }));
+    // One of an earlier version would be signed as a new name.
+    item.metadataVersion = 2;
+    expect(await lookAt(mine, by(CAROL), cannot(DAVE))).toMatchObject(waits);
+    expect(await lookAt(mine, by(CAROL), can)).toMatchObject(back({ name: 1 }));
+    expect(await lookAt(by(DAVE), by(CAROL), cannot(DAVE))).toMatchObject(back({ name: 1 }));
 });
 
 test('a file the server has none of decides nothing, and one it can’t reach is asked again', async () => {

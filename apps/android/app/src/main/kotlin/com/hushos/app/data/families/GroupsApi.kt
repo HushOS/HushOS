@@ -42,6 +42,8 @@ class GroupsApiError(
     val plans: List<FamilyLapsedPlan> = emptyList(),
     /* The app is below the server's minimum. Only a read is refused with 426 for that alone; a write's names what that write needs. */
     val outdated: Boolean = false,
+    /* No answer, but something came: a page of something in between (a Wi-Fi sign-in). */
+    val page: Boolean = false,
 ) : Exception(message) {
     val isNotMember: Boolean get() = status == 404 && code == "not-member"
 
@@ -49,10 +51,11 @@ class GroupsApiError(
     val words: String get() = when {
         status == 0 -> NO_ANSWER
         outdated -> com.hushos.app.data.platform.Problems.UPDATE
+        // Before the code: a server without families, or without this part of them, needs its own update, not this app's.
+        status == 501 -> "Families aren’t available on this server."
         code == "not-member" -> "You’re not in this family any more."
         code == "rate-limited" -> "Too many tries. Try again later."
         code == "unsupported" -> "Update HushOS to do this."
-        status == 501 -> "Families aren’t available on this server."
         else -> "Something went wrong. Try again in a moment."
     }
 
@@ -67,8 +70,7 @@ class GroupsApiError(
                 val name = f.optString("name").ifEmpty { null }
                 if (id != null && name != null) Invitation.Family(id, name) else null
             }
-            // Its code comes with its words: one alone is somebody else's.
-            val code = body?.optString("code")?.ifEmpty { null }?.takeIf { body.opt("message") is String }
+            val code = body?.optString("code")?.takeIf { com.hushos.app.data.drive.ownRefusal(body) }
             return GroupsApiError(status, code, body?.optString("message")?.ifEmpty { null } ?: "Please try again.",
                 family, data?.optString("reason")?.ifEmpty { null }, data?.optBoolean("invitee") == true, FamilyLapsedPlan.listIn(data), outdated = status == 426 && read && code != null)
         }
@@ -409,17 +411,16 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
             throw GroupsApiError(0, null, GroupsApiError.NO_ANSWER)
         }
         if (status == 401) throw NotAuthenticated()
-        val answer = if (text.isEmpty() && status in 200..299) JSONObject() else runCatching { JSONObject(text) }.getOrNull()
-        // A page in the server's place (a Wi-Fi sign-in) says nothing.
-        if (answer == null && status in 200..299) throw GroupsApiError(0, null, GroupsApiError.NO_ANSWER)
         if (status !in 200..299) throw GroupsApiError.refusal(status, text, read = method == "GET")
             .also {
                 if (!com.hushos.app.data.drive.noAnswer(it)) said(false)
                 val since = com.hushos.app.data.drive.ItemsSaid.now()
                 if (it.outdated && com.hushos.app.data.platform.AppUpdate.heard(session.origin, it.code, calls) == true) standing.served(since)
             }
-        said(true)
-        return answer!!
+        // What it reads comes as JSON: a page in its place, or nothing, is no answer. JSON that isn't what was asked for is one.
+        return try { if (text.isEmpty() && method != "GET") JSONObject() else JSONObject(text) } catch (error: org.json.JSONException) {
+            throw if (method == "GET" && !com.hushos.app.data.drive.isJson(text)) GroupsApiError(0, null, GroupsApiError.NO_ANSWER, page = true) else com.hushos.app.data.drive.UnreadAnswer(error)
+        }.also { said(true) }
     }
 
     /* The status is heard first: the body may never come, and that of a refused session isn't waited for. */
@@ -447,12 +448,8 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
     fun listGroups(): List<GroupSummary> =
         read("/groups", { it.getJSONArray("groups").objects().map(GroupSummary::from) }) { said, read -> read.size == said.rows("groups") }
 
-    /* 3. An answer that doesn't read as one (a Wi-Fi sign-in page's) isn't the server's: none at all. */
-    fun group(groupId: String): GroupDetail = try {
-        read("/groups/${id(groupId)}", GroupDetail::from) { said, read -> read.members.size == said.rows("members") }
-    } catch (_: org.json.JSONException) {
-        throw GroupsApiError(0, null, GroupsApiError.NO_ANSWER)
-    }
+    /* 3. No check goes by it: one that doesn't read is asked for again (`FamilySync.mayPass`). */
+    fun group(groupId: String): GroupDetail = read("/groups/${id(groupId)}", GroupDetail::from) { said, read -> read.members.size == said.rows("members") }
 
     /*
      * The same as a manager acts on it: who left, and whose keys aren't the ones the member list names. The server tells every

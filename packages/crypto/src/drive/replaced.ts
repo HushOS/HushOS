@@ -121,9 +121,9 @@ export type ReplacedAsk = {
 export type ReplacedAnswers = {
     /*
      * Of an asked name. `attested`: the present one is what its writer signed, and that signature
-     * holds. `holds`: the kept one's does.
+     * holds. `holds`: the kept one's does. `unsure`: that can't be told now of the one it hangs on.
      */
-    name?: { attested: boolean; holds: boolean };
+    name?: { attested: boolean; holds: boolean; unsure?: boolean };
     /*
      * Of each asked version: whose content key opens the stored file, the present one tried first.
      * `signed`: the file wasn't asked, and the kept record's signature holds, by an active member.
@@ -149,7 +149,8 @@ export type ReplacedVerdict = { id: string; changeSeq: number } & (
      * the page was too much, and the item has to be asked for by itself. `name`: a name given since
      * doesn't open, and the one before it is kept. `list`: who signed a past key's list can't be told now.
      * `unnamed`: no key here opens an earlier version whose key a batch named, or couldn't; or the file
-     * has more past keys, or versions to compare, than one key change takes.
+     * has more past keys, or versions to compare, than one key change takes. `unchecked`: who wrote one of its
+     * names couldn't be checked just now, and it is asked again at the next look.
      */
     | {
           do: 'wait';
@@ -161,6 +162,7 @@ export type ReplacedVerdict = { id: string; changeSeq: number } & (
               | 'alone'
               | 'name'
               | 'signature'
+              | 'unchecked'
               | 'file'
               | 'fetch'
               | 'list'
@@ -499,9 +501,10 @@ export function settleReplaced(ask: ReplacedAsk, answers: ReplacedAnswers): Repl
     if (ask.versions.some((version) => file(version) === 'unreachable'))
         return { ...id, do: 'wait', for: 'fetch' };
     const back: Kept[] = [];
-    let unsettled: ReplacedAsk['unsettled'] | 'signature' | 'file' = ask.unsettled;
+    let unsettled: ReplacedAsk['unsettled'] | 'signature' | 'unchecked' | 'file' = ask.unsettled;
     let name = false;
-    if (ask.name && !answers.name?.attested) {
+    if (ask.name && answers.name?.unsure) unsettled = 'unchecked';
+    else if (ask.name && !answers.name?.attested) {
         // One before a name given since is asked about only where nothing opens that, for certain.
         name = !ask.name.opens || answers.name?.holds === true;
         if (name) back.push(ask.name);

@@ -2,6 +2,7 @@ package com.hushos.app.data.account
 
 import android.content.Context
 import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.busy
 import com.hushos.app.data.drive.CLIENT_HEADER
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
@@ -46,7 +47,8 @@ class SessionUnavailable(val status: Int) : java.io.IOException("HushOS answered
 class NoRecoveryKey : AuthFailure("This account has no recovery key.")
 
 /* An account call that couldn't reach the server: offline, told apart by its type (Problems.offline), never by its words. */
-class AuthUnreachable : AuthFailure(Auth.UNREACHABLE)
+/* `page`: something came, but no answer of the server's (a Wi-Fi sign-in). */
+class AuthUnreachable(val page: Boolean = false) : AuthFailure(Auth.UNREACHABLE)
 
 /* The password did not open what the server holds for the account: told apart by its type where that decides something (a reset's proof). */
 class WrongPassword : AuthFailure(Auth.MISMATCH)
@@ -1157,20 +1159,20 @@ object Auth {
      */
     private fun <T> onTheWay(ask: () -> T): T = try {
         ask()
-    } catch (_: AuthUnreachable) {
-        throw Unreachable()
+    } catch (error: AuthUnreachable) {
+        throw Unreachable(error.page)
     } catch (error: AuthFailure) {
         throw if (error.status == 408 || error.status == 429 || error.status >= 500) ApiError(error.status, error.message.orEmpty()).also { it.silent = busy(error.status) } else error
     }
 
     /* The identity envelope the server keeps for this account. A 200 without it (a Wi-Fi sign-in page's) isn't the server's answer. */
     fun identity(context: Context, `as`: Shared.Session? = null): com.hushos.core.IdentityEnvelope = onTheWay {
-        identityEnvelope(call(context, "/api/auth/identity", `as` = `as`).optJSONObject("identity") ?: throw AuthUnreachable())
+        identityEnvelope(call(context, "/api/auth/identity", `as` = `as`).optJSONObject("identity") ?: throw AuthUnreachable(page = true))
     }
 
     /* The account's earlier identities, oldest first, still sealed under the root: shares sealed to earlier keys open only with them. */
     fun identityHistory(context: Context, `as`: Shared.Session? = null): List<com.hushos.core.IdentityEnvelope> = onTheWay {
-        val list = call(context, "/api/auth/identity/history", `as` = `as`).optJSONArray("identities") ?: throw AuthUnreachable()
+        val list = call(context, "/api/auth/identity/history", `as` = `as`).optJSONArray("identities") ?: throw AuthUnreachable(page = true)
         (0 until list.length()).map { identityEnvelope(list.getJSONObject(it)) }
     }
 
@@ -1194,7 +1196,7 @@ object Auth {
      * sign-in page's) isn't the server's answer, and never means there are none.
      */
     fun succession(context: Context, userId: String, `as`: Shared.Session? = null): List<com.hushos.core.IdentityLink> = onTheWay {
-        val links = call(context, "/api/auth/contacts/${java.net.URLEncoder.encode(userId, "UTF-8")}/succession?from=$CHAIN_FROM", `as` = `as`).optJSONArray("links") ?: throw AuthUnreachable()
+        val links = call(context, "/api/auth/contacts/${java.net.URLEncoder.encode(userId, "UTF-8")}/succession?from=$CHAIN_FROM", `as` = `as`).optJSONArray("links") ?: throw AuthUnreachable(page = true)
         com.hushos.core.identityLinksRead(links.toString())
     }
 
@@ -1264,6 +1266,8 @@ object Auth {
     data class StoredSettings(val envelope: com.hushos.core.SettingsEnvelope?, val key: com.hushos.core.SettingsKeyEnvelope?, val sequence: ULong = envelope?.settingsVersion ?: 0uL)
 
     fun settings(context: Context, `as`: Shared.Session? = null): StoredSettings = call(context, "/api/auth/settings", `as` = `as`).let { body ->
+        // An account without any says so. Nothing at all is a page of something in between (a Wi-Fi sign-in), never older settings.
+        if (body.length() == 0) throw AuthUnreachable(page = true)
         val envelope = body.optJSONObject("settings")?.let(::settingsEnvelope)
         StoredSettings(envelope,
             body.optJSONObject("settingsKey")?.let { com.hushos.core.SettingsKeyEnvelope(it.getString("nonce"), it.getString("ciphertext")) },

@@ -17,6 +17,23 @@ const api = () => apiClient().drive;
 const KNOWS = { pastKeys: '1' } as const;
 
 /*
+ * This app reads files that are at one `url` (content suites 1 to 3). One that comes in pieces (AddressView in
+ * @hushos/drive) it can't open, so it is left out, as one that isn't there.
+ */
+const fetchable = <A extends { url?: string }>(address: A): address is A & { url: string } =>
+    address.url !== undefined;
+type Addresses = { urls: { versionId: string; url?: string }[]; urlExpiresAt: string };
+async function several(reply: Promise<Addresses>) {
+    const { urls, urlExpiresAt } = await reply;
+    return { urls: urls.filter(fetchable), urlExpiresAt };
+}
+async function single<A extends { url?: string }>(reply: Promise<A>) {
+    const address = await reply;
+    if (fetchable(address)) return address;
+    throw new DriveApiError('Update HushOS to open this file.', 'unsupported', 409);
+}
+
+/*
  * A visitor holding a link has no session. While the link page is open, reads
  * inside the linked workspace go through the link's own endpoints, so the
  * engines (downloads, previews, thumbnails) need no idea a link is in play.
@@ -193,8 +210,10 @@ const serverApi: DriveApi = {
         if (token) return linkApi.thumbnailUrls(token, versionIds);
         const reportId = viaReport(workspaceId);
         if (reportId) return reportApi.thumbnailUrls(reportId, versionIds);
-        return unwrapDrive(
-            api().thumbnails.get({ query: { workspaceId, versions: versionIds.join(',') } }),
+        return several(
+            unwrapDrive(
+                api().thumbnails.get({ query: { workspaceId, versions: versionIds.join(',') } }),
+            ),
         );
     },
     downloadUrls: (workspaceId, versionIds) => {
@@ -210,7 +229,7 @@ const serverApi: DriveApi = {
                 return Promise.resolve({ urls: held, urlExpiresAt: held[0]!.expiresAt });
             return reportApi.downloadUrls(reportId, versionIds);
         }
-        return unwrapDrive(api().versions.urls.post({ workspaceId, versionIds }));
+        return several(unwrapDrive(api().versions.urls.post({ workspaceId, versionIds })));
     },
     downloadUrl: (workspaceId, versionId) => {
         const token = viaLink(workspaceId);
@@ -221,14 +240,28 @@ const serverApi: DriveApi = {
                 const held = evidenceUrl(versionId);
                 return held ? { ...issued, url: held.url, urlExpiresAt: held.expiresAt } : issued;
             });
-        return unwrapDrive(api().versions({ id: versionId }).url.get({ query: { workspaceId } }));
+        return single(
+            unwrapDrive(api().versions({ id: versionId }).url.get({ query: { workspaceId } })),
+        );
     },
     purge: (workspaceId, nodeId) =>
         unwrapDrive(api().nodes({ id: nodeId }).delete({ workspaceId })),
     storageBreakdown: (workspaceId) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).storage.get()),
-    discardSupersededVersions: (workspaceId) =>
-        unwrapDrive(api().workspaces({ id: workspaceId }).versions['discard-superseded'].post({})),
+    discardSupersededVersions: (workspaceId, upTo) =>
+        unwrapDrive(
+            api()
+                .workspaces({ id: workspaceId })
+                .versions['discard-superseded'].post(upTo === undefined ? {} : { upTo }),
+        ),
+    versionTime: (workspaceId) =>
+        unwrapDrive(api().workspaces({ id: workspaceId })['version-time'].get()),
+    shorterVersionTime: (workspaceId, keep) =>
+        unwrapDrive(
+            api().workspaces({ id: workspaceId })['version-time'].shorter.get({ query: { keep } }),
+        ),
+    chooseVersionTime: (workspaceId, keep) =>
+        unwrapDrive(api().workspaces({ id: workspaceId })['version-time'].put({ keep })),
     emptyTrash: (workspaceId) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).trash.empty.post({})),
     copy: (workspaceId, sourceNodeId, input) =>
@@ -252,6 +285,13 @@ const serverApi: DriveApi = {
                         ...(listsOnce ? { lists: 'once' as const } : {}),
                     },
                 }),
+        ),
+    discardHistory: (workspaceId, nodeId, currentId, seen) =>
+        unwrapDrive(
+            api()
+                .nodes({ id: nodeId })
+                .history.beneath({ currentId })
+                .delete({ workspaceId, ...seen }),
         ),
     restoreVersions: (workspaceId, files) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).versions.restore.post({ files })),
@@ -338,8 +378,12 @@ const serverApi: DriveApi = {
         unwrapDrive(api()['add-links']({ id: linkId }).delete({ workspaceId })),
     undoAddLink: (workspaceId, linkId, waitingUntil) =>
         unwrapDrive(api()['add-links']({ id: linkId }).undo.post({ workspaceId, waitingUntil })),
-    waitingFiles: (after) =>
-        unwrapDrive(api()['add-links'].waiting.get({ query: after ? { after } : {} })),
+    waitingFiles: async (after) => {
+        const page = await unwrapDrive(
+            api()['add-links'].waiting.get({ query: after ? { after } : {} }),
+        );
+        return { ...page, files: page.files.filter(fetchable) };
+    },
     takeIn: (workspaceId, files) =>
         unwrapDrive(api()['add-links'].waiting['take-in'].post({ workspaceId, files })),
     deleteWaiting: (workspaceId, linkId, id) =>
@@ -382,6 +426,8 @@ const serverApi: DriveApi = {
         unwrapDrive(
             api().workspaces({ id: workspaceId }).replaced.confirm.post({ items, pastKeys: true }),
         ),
+    writers: (workspaceId, records) =>
+        unwrapDrive(api().workspaces({ id: workspaceId }).writers.post(records)),
     rekeysDue: (workspaceId) => unwrapDrive(api().workspaces({ id: workspaceId }).rekeys.get()),
     workspaceGrants: (workspaceId) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).grants.get()),
@@ -441,15 +487,17 @@ export const linkApi: LinkApi = {
                 .children.get({ ...linkHeaders(token), query: after ? { after } : {} }),
         ),
     downloadUrl: (token, versionId) =>
-        unwrapDrive(linkRoutes().versions({ versionId }).url.get(linkHeaders(token))),
+        single(unwrapDrive(linkRoutes().versions({ versionId }).url.get(linkHeaders(token)))),
     downloadUrls: (token, versionIds) =>
-        unwrapDrive(linkRoutes().versions.urls.post({ versionIds }, linkHeaders(token))),
+        several(unwrapDrive(linkRoutes().versions.urls.post({ versionIds }, linkHeaders(token)))),
     thumbnailUrls: (token, versionIds) =>
-        unwrapDrive(
-            linkRoutes().thumbnails.get({
-                ...linkHeaders(token),
-                query: { versions: versionIds.join(',') },
-            }),
+        several(
+            unwrapDrive(
+                linkRoutes().thumbnails.get({
+                    ...linkHeaders(token),
+                    query: { versions: versionIds.join(',') },
+                }),
+            ),
         ),
 };
 
@@ -486,9 +534,9 @@ export const reportApi: ReportApi = {
     children: (reportId, parentId) =>
         unwrapDrive(admin().reports({ id: reportId }).nodes({ nodeId: parentId }).children.get()),
     downloadUrl: (reportId, versionId) =>
-        unwrapDrive(admin().reports({ id: reportId }).versions({ versionId }).url.get()),
+        single(unwrapDrive(admin().reports({ id: reportId }).versions({ versionId }).url.get())),
     downloadUrls: (reportId, versionIds) =>
-        unwrapDrive(admin().reports({ id: reportId }).versions.urls.post({ versionIds })),
+        several(unwrapDrive(admin().reports({ id: reportId }).versions.urls.post({ versionIds }))),
     removal: (reportId, nodeIds) =>
         unwrapDrive(admin().reports({ id: reportId }).removal.post({ nodeIds })),
     resolve: (reportId, resolution) =>
@@ -499,10 +547,12 @@ export const reportApi: ReportApi = {
         unwrapDrive(admin().reports({ id: reportId }).uploader.post({ suspended })),
     note: (reportId, note) => unwrapDrive(admin().reports({ id: reportId }).notes.post({ note })),
     thumbnailUrls: (reportId, versionIds) =>
-        unwrapDrive(
-            admin()
-                .reports({ id: reportId })
-                .thumbnails.get({ query: { versions: versionIds.join(',') } }),
+        several(
+            unwrapDrive(
+                admin()
+                    .reports({ id: reportId })
+                    .thumbnails.get({ query: { versions: versionIds.join(',') } }),
+            ),
         ),
     requestEvidence: (reportId) => unwrapDrive(admin().reports({ id: reportId }).evidence.post({})),
     evidenceRequest: (reportId, requestId) =>

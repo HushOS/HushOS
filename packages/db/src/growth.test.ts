@@ -384,7 +384,6 @@ describe('affiliates and earnings', () => {
             userId: customer.userId,
             currency: 'usd',
             netAmount: 1000,
-            commissionBps: 2500,
         });
         expect(await growth.deleteAffiliate(created.id)).toBe(true);
         expect(await growth.deleteAffiliate(created.id)).toBe(false);
@@ -400,13 +399,12 @@ describe('affiliates and earnings', () => {
     test('an order whose customer deleted their account since is still the affiliate’s, with nobody named', async () => {
         const created = await affiliate();
         const gone = randomUUID();
-        const row = await growth.recordEarning({
+        const [row] = await growth.recordEarning({
             affiliateId: created.id,
             orderId: 'order_gone',
             userId: gone,
             currency: 'usd',
             netAmount: 2000,
-            commissionBps: 2500,
         });
         expect(row).toMatchObject({ orderId: 'order_gone', userId: null, commissionAmount: 500 });
         // Replayed: recorded once.
@@ -417,9 +415,8 @@ describe('affiliates and earnings', () => {
                 userId: gone,
                 currency: 'usd',
                 netAmount: 2000,
-                commissionBps: 2500,
             }),
-        ).toBeNull();
+        ).toEqual([]);
         // An affiliate that is gone is still refused: only a missing customer is let through.
         await expect(
             growth.recordEarning({
@@ -428,7 +425,6 @@ describe('affiliates and earnings', () => {
                 userId: null,
                 currency: 'usd',
                 netAmount: 2000,
-                commissionBps: 2500,
             }),
         ).rejects.toThrow();
     });
@@ -439,13 +435,12 @@ describe('affiliates and earnings', () => {
         await growth.attributeSignup({ userId: customer.userId, code: 'CREATOR20' });
         expect((await growth.findAffiliateForCustomer(customer.userId))?.id).toBe(created.id);
         expect((await growth.findAffiliateByDiscount('disc_1'))?.id).toBe(created.id);
-        const first = await growth.recordEarning({
+        const [first] = await growth.recordEarning({
             affiliateId: created.id,
             orderId: 'order_1',
             userId: customer.userId,
             currency: 'usd',
             netAmount: 799,
-            commissionBps: 2500,
         });
         // 25% of 7.99 is 1.9975: never rounded up.
         expect(first?.commissionAmount).toBe(199);
@@ -457,9 +452,8 @@ describe('affiliates and earnings', () => {
                 userId: customer.userId,
                 currency: 'usd',
                 netAmount: 799,
-                commissionBps: 2500,
             }),
-        ).toBeNull();
+        ).toEqual([]);
         expect(
             await growth.recordEarning({
                 affiliateId: created.id,
@@ -467,29 +461,40 @@ describe('affiliates and earnings', () => {
                 userId: customer.userId,
                 currency: 'usd',
                 netAmount: 0,
-                commissionBps: 2500,
             }),
-        ).toBeNull();
+        ).toEqual([]);
         await growth.recordEarning({
             affiliateId: created.id,
             orderId: 'order_2',
             userId: customer.userId,
             currency: 'inr',
             netAmount: 79900,
-            commissionBps: 2500,
         });
         let stats = await growth.affiliateStats(created.id);
         expect(stats).toMatchObject({ signups: 1, orders: 2 });
+        const waits = { nextReadyAt: expect.any(Date), ready: 0, paid: 0 };
         expect(stats.earnings).toEqual({
-            usd: { unpaid: 199, paid: 0 },
-            inr: { unpaid: 19975, paid: 0 },
+            usd: { waiting: 199, ...waits },
+            inr: { waiting: 19975, ...waits },
         });
-        expect(await growth.markEarningsPaid(created.id)).toBe(2);
-        expect(await growth.markEarningsPaid(created.id)).toBe(0);
+        await db
+            .update(affiliateEarnings)
+            .set({ orderPaidAt: sql`${affiliateEarnings.orderPaidAt} - interval '31 days'` });
+        const asOf = new Date();
+        await growth.markEarningsPaid(
+            created.id,
+            {
+                asOf,
+                ready: { usd: 199, inr: 19975 },
+                digest: (await growth.readyDigests([created.id], asOf))(created.id)!,
+            },
+            { role: 'operator', userId: null },
+        );
         stats = await growth.affiliateStats(created.id);
+        const paid = { waiting: 0, nextReadyAt: null, ready: 0 };
         expect(stats.earnings).toEqual({
-            usd: { unpaid: 0, paid: 199 },
-            inr: { unpaid: 0, paid: 19975 },
+            usd: { ...paid, paid: 199 },
+            inr: { ...paid, paid: 19975 },
         });
         expect(await db.select().from(affiliateEarnings)).toHaveLength(2);
     });
@@ -504,15 +509,16 @@ describe('affiliates and earnings', () => {
                 userId: customer.userId,
                 currency: 'usd',
                 netAmount: 1000,
-                commissionBps: 2500,
             });
         // Withdrawn before any commission was recorded: the late delivery records none.
         expect(await growth.withdrawEarning('order_late')).toBe('none');
-        expect(await earn('order_late')).toBeNull();
+        expect(await earn('order_late')).toEqual([]);
+        // But it was a sale of theirs, so they aren't deleted as somebody nothing came of.
+        expect(await growth.hasBooks(created.id)).toBe(true);
         // Recorded, then withdrawn while unpaid: gone, and a replayed delivery doesn't bring it back.
-        expect(await earn('order_kept')).not.toBeNull();
+        expect(await earn('order_kept')).toHaveLength(1);
         expect(await growth.withdrawEarning('order_kept')).toBe('withdrawn');
-        expect(await earn('order_kept')).toBeNull();
+        expect(await earn('order_kept')).toEqual([]);
         // A delivery and the refund at once, in either order: never payable afterwards.
         await Promise.all(
             Array.from({ length: 12 }, (_, index) =>
