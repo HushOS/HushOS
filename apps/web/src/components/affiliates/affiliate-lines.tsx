@@ -1,5 +1,5 @@
 import { cn } from 'cn';
-import type { AffiliateRow } from '@/lib/admin/affiliate-tree';
+import type { TreeRow } from '@/lib/billing/affiliate-tree';
 
 /*
  * The lines of the tree in one row, as in a file tree: down from under a person's mark, and right to
@@ -15,7 +15,7 @@ export function TreeLines({
     row: { depth, more, below, open },
     marked,
 }: {
-    row: AffiliateRow;
+    row: TreeRow;
     /* Whether the row has a mark (a chevron, a radio) for its branch to end at, or only its name. */
     marked: boolean;
 }) {

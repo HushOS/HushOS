@@ -41,7 +41,6 @@ import { toast } from '@/components/ui/toast';
 import { adminAccountsQueryOptions } from '@/lib/admin/admin';
 import {
     type AffiliateDraft,
-    basisPoints,
     type DraftField,
     draftBelow,
     draftFrom,
@@ -49,9 +48,11 @@ import {
     emptyDraft,
     readDraft,
 } from '@/lib/admin/affiliate-form';
-import { allBelow, chainAbove, rateWords } from '@/lib/admin/affiliate-tree';
+import { rateWords } from '@/lib/admin/affiliate-tree';
+import { allBelow, chainAbove } from '@/lib/billing/affiliate-tree';
 import { describeCommission } from '@/lib/billing/growth';
 import { growthApi } from '@/lib/billing/growth-api';
+import { basisPoints } from '@/lib/billing/percent';
 import { noAnswer } from '@/lib/platform/no-answer';
 import { useDebouncedValue } from '@/lib/platform/use-debounced-value';
 

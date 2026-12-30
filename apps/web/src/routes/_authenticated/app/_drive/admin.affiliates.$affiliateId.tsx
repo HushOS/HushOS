@@ -8,12 +8,13 @@ import {
     MarkAsPaid,
     useAffiliateActions,
 } from '@/components/admin/affiliate-actions';
-import { AffiliateCode } from '@/components/admin/affiliate-code';
 import { AffiliateChanges, AffiliateOrders } from '@/components/admin/affiliate-books';
 import { AffiliateTree, codeTrouble, NotRead } from '@/components/admin/affiliate-table';
+import { AffiliateCode } from '@/components/affiliates/affiliate-code';
 import { OperatorHeader, OperatorTable, td, th } from '@/components/app/operator';
 import { CopyValue } from '@/components/shared/copy-value';
-import { allBelow, chainAbove, inSight, keeps, stateWords } from '@/lib/admin/affiliate-tree';
+import { inSight, keeps, stateWords } from '@/lib/admin/affiliate-tree';
+import { allBelow, chainAbove } from '@/lib/billing/affiliate-tree';
 import { describeCommission, describeDiscount } from '@/lib/billing/growth';
 import { COMES_OFF, NOTHING } from '@/lib/billing/earnings';
 import { formatDay } from '@/lib/drive/drive';
@@ -133,7 +134,7 @@ function Facts({ affiliate, all }: { affiliate: AffiliateView; all: AffiliateVie
         [
             'Code',
             <>
-                <AffiliateCode affiliate={affiliate} />
+                <AffiliateCode affiliate={{ ...affiliate, whose: `${affiliate.name}’s` }} />
                 {trouble && <span className="block text-destructive">{trouble}</span>}
             </>,
         ],
