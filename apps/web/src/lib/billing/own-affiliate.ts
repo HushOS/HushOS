@@ -1,6 +1,6 @@
 import { queryOptions, useQuery } from '@tanstack/react-query';
 import { growthApi } from '@/lib/billing/growth-api';
-import { useBillingEnabled } from '@/lib/billing/queries';
+import { goesWhenRefused } from '@/lib/platform/no-answer';
 
 /* What an affiliate's own page reads, and whether there is one to go to. */
 
@@ -8,18 +8,17 @@ export const ownAffiliateQueryOptions = queryOptions({
     queryKey: ['growth', 'own-affiliate'],
     queryFn: () => growthApi.ownAffiliate(),
     staleTime: 10_000,
-    retry: false,
+    // Whoever is no affiliate any more is shown nothing of it again.
+    ...goesWhenRefused,
 });
 
 const isAffiliateQueryOptions = queryOptions({
     queryKey: ['growth', 'is-affiliate'],
     queryFn: () => growthApi.isAffiliate(),
-    // Asked for everybody signed in, for a line in a menu.
-    staleTime: 5 * 60_000,
+    // Asked for everybody signed in, for a line in a menu: once.
+    staleTime: Infinity,
+    gcTime: Infinity,
     retry: false,
 });
-/* Whether the account has that page: nobody else is offered it. */
-export function useIsAffiliate() {
-    const sells = useBillingEnabled();
-    return useQuery({ ...isAffiliateQueryOptions, enabled: sells }).data?.affiliate === true;
-}
+/* Whether the account has that page, also where no plans are sold: nobody else is offered it. */
+export const useIsAffiliate = () => useQuery(isAffiliateQueryOptions).data?.affiliate === true;

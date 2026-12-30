@@ -28,6 +28,7 @@ const person = (
     code: name,
     url: name && `https://hushos.test/go/${id}`,
     commissionBps: 1000,
+    earns: true,
     keepBps: 1000,
     mayBringIn: true,
     state,
@@ -106,10 +107,19 @@ test('whoever is held is paused with the nearest one above who was', () => {
 });
 
 test('no code is offered to copy that doesn’t work, nor a rate that earns nothing', () => {
-    const [you, ben] = linesOf(
-        place([person('ben', 'me', 'held')], { state: 'paused', earns: false }),
-    );
-    expect([you!.works, you!.commissionBps, ben!.works]).toEqual([false, null, false]);
+    const people = [
+        person('ben', 'me', 'held'),
+        person('eve', 'me', 'removed'),
+        { ...person('dan', 'me', 'removed'), earns: false },
+    ];
+    const lines = linesOf(place(people, { state: 'paused', earns: false }));
+    expect(lines.map((one) => [one.name, one.works, one.commissionBps, one.keepBps])).toEqual([
+        ['You', false, null, null],
+        ['ben', false, 1000, 1000],
+        // Removed, and still paid for whom they brought; the other isn't.
+        ['eve', false, 1000, 1000],
+        ['dan', false, null, null],
+    ]);
 });
 
 test('somebody is found in the place they are below, and one who isn’t is nowhere', () => {
@@ -137,9 +147,16 @@ test('a new commission says what is kept and who goes down with it, and what can
     expect(says('12,5')).toEqual([1250, false, 'You keep 17.5%.']);
     expect(says('20')).toEqual([2000, true, 'You keep 10%.']);
     const cleo = at('cleo', 'ben', 1500);
-    const below = [cleo, at('dana', 'cleo', 800), at('finn', 'ben', 1500, 'removed')];
+    const gone = { ...at('finn', 'ben', 1500, 'removed'), earns: false };
+    const below = [cleo, at('dana', 'cleo', 800), gone];
     expect(says('10', below)).toEqual([1000, false, 'You keep 20%. cleo goes down to 10% too.']);
     expect(says('5', below)).toEqual([500, false, 'You keep 25%. 2 below them go down to 5% too.']);
+    // Whoever was removed and still earns gets less from now on too.
+    expect(says('10', [at('eve', 'ben', 1500, 'removed'), gone])).toEqual([
+        1000,
+        false,
+        'You keep 20%. eve goes down to 10% too.',
+    ]);
     expect(says('30.01')).toBe('You get 30%, so they can’t get more.');
     expect(says('0.99')).toBe('They get at least 1%.');
     expect(says('')).toBe('Enter a percentage, with up to two decimals.');

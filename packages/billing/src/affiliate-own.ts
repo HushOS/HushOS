@@ -88,6 +88,7 @@ function placeView(place: Read): AffiliatePlace {
                 code: person.accountDeleted ? null : person.code,
                 url: person.accountDeleted ? null : affiliateUrl(person.slug),
                 commissionBps: person.commissionBps,
+                earns: person.earns,
                 keepBps: Math.max(0, place.commissionBps - directly(person).commissionBps),
                 mayBringIn: person.mayBringIn,
                 state: stateOf(person),

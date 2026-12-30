@@ -204,10 +204,12 @@ function Row({
                 className={cn(
                     cell,
                     'text-sm max-xl:col-span-2 max-xl:row-start-2',
-                    line.commissionBps === null && wide,
+                    line.commissionBps === null && !line.person && wide,
                 )}
             >
-                {line.commissionBps !== null && describeCommission(line.commissionBps)}
+                {line.commissionBps !== null
+                    ? describeCommission(line.commissionBps)
+                    : line.person && 'No commission'}
                 {line.keepBps !== null && (
                     <span className="text-muted-foreground max-xl:before:content-['_·_'] xl:block xl:text-xs">
                         You keep {describeCommission(line.keepBps)}

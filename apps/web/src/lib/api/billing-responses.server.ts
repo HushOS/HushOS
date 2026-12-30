@@ -324,6 +324,7 @@ export const myAffiliateResponse = t.Object({
                     code: t.Nullable(t.String()),
                     url: t.Nullable(t.String()),
                     commissionBps: t.Integer(),
+                    earns: t.Boolean(),
                     keepBps: t.Integer(),
                     mayBringIn: t.Boolean(),
                     state: affiliateState,

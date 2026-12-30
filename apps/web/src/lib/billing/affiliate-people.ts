@@ -39,6 +39,7 @@ export type Line = InTree & {
     code: string | null;
     url: string | null;
     works: boolean;
+    /* None where they earn nothing any more. */
     commissionBps: number | null;
     /* Of an order they sell, what is left for the reader; none beside the reader's own. */
     keepBps: number | null;
@@ -52,6 +53,7 @@ const lineOf = (person: AffiliatePerson, place: AffiliatePlace): Line => ({
     name: personName(person),
     works: person.state === 'working',
     state: personState(person, place),
+    ...(person.earns ? {} : { commissionBps: null, keepBps: null }),
     person,
 });
 
@@ -101,10 +103,6 @@ export function findPerson(places: AffiliatePlace[], id: string) {
     return null;
 }
 
-/* Who works below somebody, at any depth. */
-const stillBelow = (person: AffiliatePerson, people: AffiliatePerson[]) =>
-    allBelow(person, people).filter(({ state }) => state !== 'removed');
-
 /* A commission as it is typed: what it comes to, what the reader keeps and who goes down with it, or what is wrong. */
 export function commissionWords(typed: string, person: AffiliatePerson, place: AffiliatePlace) {
     const bps = basisPoints(typed);
@@ -115,7 +113,10 @@ export function commissionWords(typed: string, person: AffiliatePerson, place: A
         };
     if (bps < LOWEST_BPS)
         return { problem: `They get at least ${describeCommission(LOWEST_BPS)}.` };
-    const along = stillBelow(person, place.people).filter((one) => one.commissionBps > bps);
+    // Also whoever was removed and still earns.
+    const along = allBelow(person, place.people).filter(
+        (one) => one.earns && one.commissionBps > bps,
+    );
     const down = `to ${describeCommission(bps)} too.`;
     return {
         bps,

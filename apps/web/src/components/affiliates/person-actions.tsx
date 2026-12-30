@@ -55,6 +55,8 @@ export function usePersonActions(place: AffiliatePlace) {
     const queryClient = useQueryClient();
     const [asked, setAsked] = useState<Asked | null>(null);
     const [open, setOpen] = useState(false);
+    // A dialog stays until its answer is there, which closes it and no later one.
+    const [saving, setSaving] = useState(false);
     // Whose change is on its way: their menu and switch wait.
     const [busy, setBusy] = useState<string | null>(null);
     const readAgain = () =>
@@ -107,7 +109,12 @@ export function usePersonActions(place: AffiliatePlace) {
                 () => growthApi.removePerson(person.id),
                 () => toast.add({ type: 'success', title: `${personName(person)} removed` }),
             ),
-        question: asked && { ...asked, open, onOpenChange: setOpen },
+        question: asked && {
+            ...asked,
+            open,
+            onOpenChange: (next: boolean) => !saving && setOpen(next),
+            form: { saving, setSaving, readAgain, onClose: () => setOpen(false) },
+        },
     };
 }
 export type PersonActions = ReturnType<typeof usePersonActions>;
@@ -176,9 +183,9 @@ export function PersonMenu({
 
 /* The one question or form that is open. */
 export function PersonQuestions({ actions }: { actions: PersonActions }) {
-    const { question, place, readAgain, remove } = actions;
+    const { question, place, remove } = actions;
     if (!question) return null;
-    const { what, person, open, onOpenChange } = question;
+    const { what, person, open, onOpenChange, form } = question;
     const name = personName(person);
     if (what === 'remove')
         return (
@@ -220,8 +227,7 @@ export function PersonQuestions({ actions }: { actions: PersonActions }) {
                             const { bps } = commissionWords(typed, person, place);
                             return growthApi.changePerson(person.id, { commissionBps: bps! });
                         }}
-                        readAgain={readAgain}
-                        onClose={() => onOpenChange(false)}
+                        {...form}
                     />
                 ) : (
                     <ChangeForm
@@ -231,8 +237,7 @@ export function PersonQuestions({ actions }: { actions: PersonActions }) {
                         maxLength={32}
                         says={(typed) => codeWords(typed, person)}
                         save={(typed) => growthApi.changePerson(person.id, { code: typed.trim() })}
-                        readAgain={readAgain}
-                        onClose={() => onOpenChange(false)}
+                        {...form}
                     />
                 )}
             </DialogContent>
@@ -251,6 +256,8 @@ function ChangeForm({
     suffix,
     says,
     save,
+    saving,
+    setSaving,
     readAgain,
     onClose,
     ...input
@@ -261,6 +268,8 @@ function ChangeForm({
     suffix?: ReactNode;
     says: (typed: string) => { same?: boolean; problem?: string; does?: string };
     save: (typed: string) => Promise<unknown>;
+    saving: boolean;
+    setSaving: (saving: boolean) => void;
     readAgain: () => Promise<void>;
     onClose: () => void;
     inputMode?: 'decimal';
@@ -269,7 +278,6 @@ function ChangeForm({
     const id = useId();
     const [typed, setTyped] = useState(start);
     const [left, setLeft] = useState(false);
-    const [pending, setPending] = useState(false);
     const [refused, setRefused] = useState('');
     const { same, problem, does } = says(typed);
     const wrong = (left && problem) || refused;
@@ -278,7 +286,7 @@ function ChangeForm({
         setLeft(true);
         if (problem) return;
         if (same) return onClose();
-        setPending(true);
+        setSaving(true);
         setRefused('');
         try {
             await save(typed);
@@ -288,7 +296,7 @@ function ChangeForm({
             setRefused(unsure(error));
             void readAgain();
         } finally {
-            setPending(false);
+            setSaving(false);
         }
     }
     return (
@@ -297,7 +305,7 @@ function ChangeForm({
             noValidate
             onSubmit={(event) => {
                 event.preventDefault();
-                if (!pending) void submit();
+                if (!saving) void submit();
             }}
         >
             <DialogHeader>
@@ -344,11 +352,11 @@ function ChangeForm({
                 )}
             </div>
             <DialogFooter>
-                <Button type="button" variant="outline" onClick={onClose} disabled={pending}>
+                <Button type="button" variant="outline" onClick={onClose} disabled={saving}>
                     Cancel
                 </Button>
-                <Button type="submit" disabled={pending}>
-                    <PendingLabel pending={pending} idle="Save" busy="Saving" />
+                <Button type="submit" disabled={saving}>
+                    <PendingLabel pending={saving} idle="Save" busy="Saving" />
                 </Button>
             </DialogFooter>
         </form>

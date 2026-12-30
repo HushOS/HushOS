@@ -99,8 +99,9 @@ function Person({
                             )
                         }
                     >
-                        {describeCommission(person.commissionBps)}, you keep{' '}
-                        {describeCommission(person.keepBps)}
+                        {person.earns
+                            ? `${describeCommission(person.commissionBps)}, you keep ${describeCommission(person.keepBps)}`
+                            : 'No commission'}
                     </Setting>
                     {person.code && person.url && (
                         <Setting

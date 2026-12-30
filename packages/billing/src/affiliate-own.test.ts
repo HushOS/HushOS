@@ -142,6 +142,7 @@ test('the page says of those below only what their one above may know', async ()
                     code: 'BEN',
                     url: 'http://localhost:5173/go/ben',
                     commissionBps: 2000,
+                    earns: true,
                     keepBps: 1000,
                     mayBringIn: true,
                     state: 'working',
@@ -157,6 +158,7 @@ test('the page says of those below only what their one above may know', async ()
                     code: 'CLEO',
                     url: 'http://localhost:5173/go/cleo',
                     commissionBps: 1500,
+                    earns: true,
                     // Of what Cleo sells Ada keeps what she has over Ben, not over Cleo.
                     keepBps: 1000,
                     mayBringIn: false,
@@ -341,6 +343,8 @@ test('somebody whose account was deleted is there for what they brought, without
         code: null,
         url: null,
         state: 'removed',
+        // Nobody is left to pay for later orders.
+        earns: false,
         canChange: false,
         figures: { all: { orders: 1, earned: { usd: 200 } } },
     });
@@ -369,6 +373,14 @@ test('what is taken from somebody is told to them, and to those it is lowered al
     await changePerson(ada.userId, ben.id, { commissionBps: 1250 });
     await afterReplySettled();
     expect(sent.map(({ to }) => to).sort()).toEqual([ben.email, cleo.email, eve.email].sort());
+    // And on Ada's page: Eve, removed, still earns, and less than before.
+    const removed = (await ownAffiliate(ada.userId)).places[0]!.people.filter(
+        ({ state }) => state === 'removed',
+    );
+    expect(removed.map((one) => [one.name, one.earns, one.commissionBps])).toEqual([
+        ['Eve', true, 1250],
+        ['Dan', false, 1250],
+    ]);
     expect(new Set(sent.map(({ subject }) => subject))).toEqual(
         new Set(['Your commission changed · HushOS']),
     );

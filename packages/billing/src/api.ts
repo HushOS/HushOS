@@ -320,6 +320,8 @@ export type AffiliatePerson = {
     code: string | null;
     url: string | null;
     commissionBps: number;
+    /* Whether they get that commission: somebody removed may still. */
+    earns: boolean;
     /* What the reader keeps of an order this person sells. */
     keepBps: number;
     mayBringIn: boolean;

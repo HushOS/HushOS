@@ -115,6 +115,8 @@ const placeColumns = {
     active: affiliates.active,
     live: sql<boolean>`${live}`,
     ended: sql<boolean>`${affiliates.endedAt} is not null`,
+    /* Whoever was removed goes on earning, unless an operator ended that or their account is gone. */
+    earns: sql<boolean>`${affiliates.earningEndedAt} is null`,
     accountDeleted: sql<boolean>`${affiliates.accountDeletedAt} is not null`,
 };
 
@@ -130,7 +132,6 @@ export async function ownPlaces(userId: string) {
             const mine = await tx
                 .select({
                     ...placeColumns,
-                    earns: sql<boolean>`${affiliates.earningEndedAt} is null`,
                     percentOff: affiliates.percentOff,
                     duration: affiliates.duration,
                     durationMonths: affiliates.durationMonths,

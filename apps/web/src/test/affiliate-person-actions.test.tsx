@@ -15,8 +15,6 @@ const server = vi.hoisted(() => ({ change: vi.fn(), remove: vi.fn() }));
 vi.mock('@/lib/billing/growth-api', () => ({
     growthApi: { changePerson: server.change, removePerson: server.remove },
 }));
-// Asks who is signed in, which nothing here does.
-vi.mock('@/lib/billing/queries', () => ({ useBillingEnabled: () => true }));
 beforeEach(() => {
     server.change.mockReset().mockResolvedValue({ success: true });
     server.remove.mockReset().mockResolvedValue({ success: true });
@@ -29,6 +27,7 @@ const ben = {
     code: 'BEN20',
     url: 'https://hushos.test/go/ben',
     commissionBps: 2000,
+    earns: true,
     keepBps: 1000,
     mayBringIn: true,
     state: 'working',
