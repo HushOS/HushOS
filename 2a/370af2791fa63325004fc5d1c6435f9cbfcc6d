@@ -1,0 +1,95 @@
+apps/web/src/components/families/family-billing.tsx
+  s_4677cab5ae2f49::t_bf662029b83f02 65,1860
+apps/web/src/lib/api/auth-responses.server.ts
+  s_4677cab5ae2f49::t_b7b6c9950edaff 42,49
+apps/web/src/lib/api/auth-responses.test.ts
+  s_4677cab5ae2f49::t_62a5ef7a4b321e 314,320
+apps/web/src/lib/api/billing-responses.server.ts
+  s_4677cab5ae2f49::t_629617c65d625c 108-114
+apps/web/src/lib/api/billing-responses.test.ts
+  s_4677cab5ae2f49::t_e2ba4c08cbc22f 168
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_1731619cd98e72 376-377,394,1408-1412
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_2f8bd9607b7d47 36,905-918,942,1937-1947,2227
+apps/web/src/lib/api/drive.server.ts
+  s_4677cab5ae2f49::t_3b77674e0adf21 892-893,904
+apps/web/src/lib/api/version-time.db.test.ts
+  s_4677cab5ae2f49::t_832932ff3beb80 45,65-71
+apps/web/src/lib/api/version-time.server.ts
+  s_4677cab5ae2f49::t_d5907db19f7fb2 5-9,22-31
+apps/web/src/lib/drive/drive-api.test.ts
+  s_4677cab5ae2f49::t_2def9ba5f622e3 82-84,90
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_a5d6dc73948bbe 255-268,293-299
+apps/web/src/lib/families/family-billing.test.ts
+  s_4677cab5ae2f49::t_e12a31e9d76181 471-481,591-598
+apps/web/src/lib/families/family-billing.ts
+  s_4677cab5ae2f49::t_d4d94189841ecb 412-418,428,596,602
+docs/families-shared-pool.md
+  s_4677cab5ae2f49::t_04b858a3007254 70
+docs/version-history-design.md
+  s_4677cab5ae2f49::t_78f2c3f32324d1 120-121,309
+packages/auth/src/api.ts
+  s_4677cab5ae2f49::t_c77bf85fb04a1e 54-58,74-79
+packages/billing/src/api.ts
+  s_4677cab5ae2f49::t_7e6a65537e8835 86-92,106,179
+packages/billing/src/groups.ts
+  s_4677cab5ae2f49::t_751b66f97e5278 2172,3349,3624
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_83f1f9f8aa02f7 1135-1144,10131-10157,12702-12726
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_977c0b32271f37 27,1166-1168,1176-1178,1191,1200,1210
+packages/db/src/billing.ts
+  s_4677cab5ae2f49::t_bf2e3ec2314385 3,7-8,1896-1898,1901-1915
+packages/db/src/clear-versions.ts
+  s_4677cab5ae2f49::t_1a24e2e48c9bc9 10,12-13,41-42,45-49
+packages/db/src/drive.pool.test.ts
+  s_4677cab5ae2f49::t_e6045b1346c58e 43
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_976ce6a500366d 98,5133-5139,5173-5175,5193-5194,5196-5199,5236-5239,5248-5255,5268-5275,5423-5424,5432,5434,5454-5459
+packages/db/src/earlier-versions.ts
+  s_4677cab5ae2f49::t_062cfb4a782ca3 49-85
+packages/db/src/files-room.test.ts
+  s_4677cab5ae2f49::t_5e3ca57b544f70 1-165
+packages/db/src/groups.ts
+  s_4677cab5ae2f49::t_ce2eb509919dc3 48-49,103,638-646
+packages/db/src/pool.ts
+  s_4677cab5ae2f49::t_b1bc2390d55321 1,3,75-90,113-114,123-124,133-134,138,143,149,160,197-207,211-212,221-228,233,251,275,277,291-293,296-300,308-309,313,375,377,388,393,402,412,416,421,430-431,434-435,454-456,472-473,479
+packages/db/src/version-stays.test.ts
+  s_4677cab5ae2f49::t_44ea3f1d34072c 1-536
+packages/db/src/version-stays.ts
+  s_4677cab5ae2f49::t_653225eb076967 1-183
+packages/db/src/version-time.ts
+  s_4677cab5ae2f49::t_6496f4ddc34716 14-15
+packages/db/test/admission.ts
+  s_4677cab5ae2f49::t_91875918107e44 1-32
+packages/db/test/helpers.ts
+  s_4677cab5ae2f49::t_d40eaac3720fba 559,562-566
+packages/db/test/space.ts
+  s_4677cab5ae2f49::t_82960c2d5b829d 30-31,37,39,41-46
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_fc685c2574ea80 945-951,973-977,1571-1575,1806-1807,1811,1813-1816,1827-1836
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_16e671383bad1e 50,1508-1514,1527,1710,1719,2080-2090
+packages/drive/src/server.version-time.test.ts
+  s_4677cab5ae2f49::t_f08c84324d5c09 74-92
+packages/drive/src/write-gate.ts
+  s_4677cab5ae2f49::t_cb1199dd566c15 179-180,228-229
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2a370af2791fa63325004fc5d1c6435f9cbfcc6d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
