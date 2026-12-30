@@ -1,4 +1,5 @@
 import type { DownloadItem } from '@hushos/drive/downloads';
+import { MAKING_ROOM } from '@hushos/drive/making-room';
 import { fileProgress, formatRate, type UploadItem } from '@hushos/drive/transfers';
 import { cn } from 'cn';
 import {
@@ -52,6 +53,8 @@ import {
     opensByItself,
     transferHeadline,
     waitsForKeyChange,
+    movesNow,
+    waitsForRoom,
     WAITING_FOR_CONNECTION as WAITING,
 } from '@/lib/drive/transfers/transfer-headline';
 
@@ -79,6 +82,7 @@ function statusLine(item: UploadItem, offline: boolean) {
             return item.waitingFor ?? 'Waiting';
         case 'preparing':
             // Kept only by this tab: a reload asks for the file again, as for any upload.
+            if (waitsForRoom(item)) return `${MAKING_ROOM} · Waiting while this tab is open`;
             return item.waitingFor
                 ? `${FINISHING_KEY_CHANGE} · Waiting while this tab is open`
                 : 'Preparing';
@@ -309,8 +313,8 @@ function UploadRow({ item, offline }: { item: UploadItem; offline: boolean }) {
         item.errorCode === OVER_QUOTA &&
         item.origin !== 'result' &&
         !item.shared;
-    // Waiting out a key change: nothing moves, so no bar, and the reason is read whole.
-    const waiting = waitsForKeyChange(item);
+    // Waiting out a key change, or for room: nothing moves, so no bar, and the reason is read whole.
+    const waiting = waitsForKeyChange(item) || waitsForRoom(item);
     // Nothing to resume or to choose while it goes on by itself.
     const paused = item.status === 'paused' && !opensByItself(item);
     return (
@@ -424,7 +428,9 @@ function runUploads(uploads: readonly UploadItem[], offline: boolean) {
                   ? `Paused · ${sent}`
                   : offline
                     ? `${WAITING} · ${sent}`
-                    : sent,
+                    : live.some(waitsForRoom) && !live.some(movesNow)
+                      ? MAKING_ROOM
+                      : sent,
         pausable: live.filter((item) => item.status === 'uploading' || item.status === 'queued'),
         resumable: live.filter((item) => item.status === 'paused'),
     };

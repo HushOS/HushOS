@@ -169,10 +169,17 @@ function ToastIcon({ type }: { type: string | undefined }) {
 
 function ToastList() {
     const { toasts } = ToastPrimitive.useToastManager();
+    // One that only its own action ends has no cross.
+    const stays = (data: unknown) => (data as { stays?: boolean } | undefined)?.stays === true;
     return toasts.map((item) => (
         <Toast key={item.id} toast={item}>
             <ToastContent>
-                <div className="flex min-w-0 flex-1 items-center gap-3 py-3.5 pr-1 pl-4">
+                <div
+                    className={cn(
+                        'flex min-w-0 flex-1 items-center gap-3 py-3.5 pl-4',
+                        stays(item.data) ? 'pr-2' : 'pr-1',
+                    )}
+                >
                     <ToastIcon type={item.type} />
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                         <ToastTitle />
@@ -180,7 +187,7 @@ function ToastList() {
                     </div>
                     <ToastAction />
                 </div>
-                <ToastClose />
+                {!stays(item.data) && <ToastClose />}
             </ToastContent>
         </Toast>
     ));
