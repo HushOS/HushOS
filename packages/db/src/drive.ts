@@ -5337,6 +5337,7 @@ const earlierThan = (nodeId: string) => sql`(
 const earlierOf = (nodeId: string, which: SQL = sql`true`) =>
     sql<number>`(select count(*)::int from file_versions v where ${earlierThan(nodeId)} and ${which})`;
 
+/* Every read of an answer sees the same moment. It locks nothing and never has to retry. */
 const SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
 /* How many versions a page of a file's history has. */
 export const HISTORY_PAGE = 50;
@@ -8359,8 +8360,6 @@ export async function authorizeLinkVersions(tokenHash: Buffer, versionIds: strin
 /* ------------------------------------------------------------------------- */
 /* Change feeds                                                               */
 /* ------------------------------------------------------------------------- */
-
-/* Every read of a page of a feed sees the same moment. It locks nothing and never has to retry. */
 
 export type Change =
     | { kind: 'node'; changeSeq: number; node: NodeRow & { currentVersion: VersionRow | null } }
