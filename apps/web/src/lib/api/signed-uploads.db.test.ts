@@ -22,6 +22,8 @@ const store = vi.hoisted(() => ({
     fails: null as Error | null,
     /* What happens once the store has said what it lists. */
     listed: null as (() => unknown) | null,
+    /* What each upload was opened there with. */
+    opened: [] as unknown[],
     /* Whether they stay as others are finished: every upload here has the same. */
     kept: false,
 }));
@@ -33,7 +35,10 @@ vi.mock('../../../../../packages/drive/src/part-check-watch', () => ({
 vi.mock('../../../../../packages/drive/src/storage', async (original) => ({
     ...(await original<object>()),
     primaryStore: () => ({
-        createMultipart: async () => 'mp',
+        createMultipart: async (_key: string, _type?: string, held?: unknown) => {
+            store.opened.push(held);
+            return 'mp';
+        },
         abortMultipart: async () => {},
         presignPart: async (_key: string, _id: string, part: number, length: number) =>
             `https://store.test/part/${part}?length=${length}`,
@@ -79,7 +84,7 @@ beforeEach(async () => {
     check.form = 'off';
     store.parts = new Map();
     store.object = store.fails = store.listed = null;
-    store.kept = false;
+    [store.kept, store.opened] = [false, []];
     await edge.resetDatabase();
     owner = await signedIn(edge);
     await helpers.holdOwnWorkspace(owner);
@@ -506,6 +511,17 @@ describe('in a batch', () => {
             },
         ]);
         expect(reply.body.results[0]).not.toHaveProperty('parts');
+    });
+
+    test('each is opened at the store to be held to its hashes, as one alone is', async () => {
+        const { begin } = await batch();
+        check.form = 'sha256-checksum';
+        await post('/uploads', await (await send(1)).body([]));
+        const begun = await begin(await (await send(2)).body([1]));
+        expect(begun.body.results).toMatchObject([
+            { parts: [{ headers: [{ name: 'x-amz-checksum-sha256' }] }] },
+        ]);
+        expect(store.opened).toEqual([{ sha256: true }, { sha256: true }]);
     });
 
     test('begun again, an answer lost: the same upload, and addresses for what it takes now', async () => {
