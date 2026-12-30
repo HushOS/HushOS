@@ -271,6 +271,7 @@ extension OnFakeDrive {
         await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]), key: server.workspaceKey)
         await vault.adopt(identity: server.identity)
         await vault.adopt(signers: try server.ownerTrusts())
+        await vault.withoutPauses()
         await vault.adopt(accountKey: try randomBytes(length: 32))
         let file = AppGroup.temporary.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
         await vault.useMirror(try #require(Mirror(url: file)), page: 100)

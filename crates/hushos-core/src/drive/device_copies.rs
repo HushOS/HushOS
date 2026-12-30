@@ -296,9 +296,15 @@ pub struct CopyCard {
     /// The object was sealed on this phone, from a copy kept readable before, so it is not the
     /// store's own bytes and a check of those can't be made on it.
     pub sealed_here: bool,
+    /// The version of the item's record that `name`, `mime` and `modified` are of. `None` on a card
+    /// from before it was noted: they may be from before a rename.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub metadata_version: Option<u64>,
 }
 
 /// What a card gave.
+// Opened one at a time and never held by the many; the bindings take no box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CopyCardOpening {
@@ -332,6 +338,9 @@ struct CardText {
     mime: Option<String>,
     modified: Option<String>,
     sealed_here: bool,
+    /* An app that doesn't know it reads past it, and a card without it opens. */
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metadata_version: Option<u64>,
 }
 
 struct Place {
@@ -379,7 +388,7 @@ impl KeptFileKey {
     /// let key = kept_file_key_create(user, account_key, settings)?.key;
     /// let place = CopyPlace { workspace_id: "11111111-1111-4111-8111-111111111111".into(), node_id: "22222222-2222-4222-8222-222222222222".into(), version_id: "44444444-4444-4444-8444-444444444444".into() };
     /// let content = content_new(place.workspace_id.clone(), 1000, 0)?;
-    /// let card = CopyCard { content, name: "Passport.pdf".into(), mime: None, modified: None, sealed_here: true };
+    /// let card = CopyCard { content, name: "Passport.pdf".into(), mime: None, modified: None, sealed_here: true, metadata_version: Some(1) };
     /// let sealed = key.seal_card(place.clone(), card)?;
     /// let CopyCardOpening::Opened { card } = key.open_card(place.clone(), sealed.clone())? else { panic!() };
     /// assert_eq!(card.name, "Passport.pdf");
@@ -403,6 +412,7 @@ impl KeptFileKey {
                 mime: card.mime,
                 modified: card.modified,
                 sealed_here: card.sealed_here,
+                metadata_version: card.metadata_version,
             })
             .map_err(|_| input("Invalid kept file."))?,
         );
@@ -454,6 +464,7 @@ impl KeptFileKey {
                 mime: text.mime,
                 modified: text.modified,
                 sealed_here: text.sealed_here,
+                metadata_version: text.metadata_version,
             },
         })
     }
@@ -639,6 +650,7 @@ mod tests {
             mime: Some("application/pdf".into()),
             modified: Some("2026-12-22T10:00:00.000Z".into()),
             sealed_here: false,
+            metadata_version: Some(7),
         }
     }
 
@@ -651,6 +663,8 @@ mod tests {
             ("Reisepass Zo\u{eb}.pdf", Some("application/pdf"))
         );
         assert_eq!((card.modified, card.sealed_here), (None, true));
+        // From before the record's version was noted: the name says nothing of being the latest.
+        assert_eq!(card.metadata_version, None);
         assert_eq!(card.content.key, vec![7; 32]);
         assert_eq!(card.content.nonce, vec![8; 16]);
         assert_eq!(card.content.object_id, "66666666-6666-4666-8666-666666666666");
@@ -676,7 +690,8 @@ mod tests {
         let renewal = kept_file_key_renew(USER.into(), after.clone(), now, made.file).unwrap();
         let KeptFileKeyRenewal::Renewed { sealed: renewed } = renewal else { panic!("{renewal:?}") };
         let key = opened(kept_file_key_open(USER.into(), after, renewed.file.clone()).unwrap());
-        assert_eq!(card_of(key.open_card(place(), sealed).unwrap()).name, "Passport.pdf");
+        let card = card_of(key.open_card(place(), sealed).unwrap());
+        assert_eq!((card.name.as_str(), card.metadata_version), ("Passport.pdf", Some(7)));
         assert!(matches!(
             kept_file_key_open(USER.into(), before, renewed.file).unwrap(),
             KeptFileKeyOpening::NeedsSettingsKey
