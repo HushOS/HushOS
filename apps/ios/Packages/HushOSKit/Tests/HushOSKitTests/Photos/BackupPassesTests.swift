@@ -104,6 +104,18 @@ import Testing
         #expect(phone.slept.isEmpty, "it doesn't wait for its turn")
     }
 
+    /* The same, and the pass that follows fails. Fails if that one change makes for a third at once: it is to wait as after any other. */
+    @Test func oneChangeIsOnePass() async throws {
+        let phone = Phone(), passes = phone.passes()
+        phone.held = true
+        passes.use(Drive())
+        try await until("a pass") { phone.ran.count == 1 }
+        passes.changed()
+        (phone.held, phone.says) = (false, { throw URLError(.notConnectedToInternet) })
+        try await until("the wait") { !phone.slept.isEmpty }
+        #expect(phone.ran.count == 2 && phone.slept == [.seconds(5)])
+    }
+
     /*
      * The server can't be reached for an hour, or the phone has no network. Fails if the passes give up, if they come ever faster,
      * or if the network's return waits for the next one's time.
@@ -297,17 +309,24 @@ import Testing
 
     /* A pass that looks, as often as `may` lets it, and rests after each look until something wakes it. */
     private final class Looks: Sendable {
-        private let now = Mutex((may: 0, begun: 0, unheld: 0))
+        private let now = Mutex((may: 0, begun: 0, unheld: 0, asleep: false))
         var may: Int { get { now.withLock { $0.may } } set { now.withLock { $0.may = newValue } } }
         /* Looks begun, and how many of them ended with nobody holding iOS off. */
         var begun: Int { now.withLock { $0.begun } }
         var unheld: Int { now.withLock { $0.unheld } }
+        /* Nothing that wakes it is heard until this is over. */
+        var asleep: Bool { get { now.withLock { $0.asleep } } set { now.withLock { $0.asleep = newValue } } }
         @MainActor func go(_ phone: Phone, _ turn: BackupTurn) async throws {
             while true {
                 let at = now.withLock { $0.begun += 1; return $0.begun }
                 while may < at { try await Task.sleep(for: .milliseconds(5)) }
                 if phone.away, phone.holding == 0 { now.withLock { $0.unheld += 1 } }
-                try await turn.rest { try await Task.sleep(for: .seconds(60)) }
+                try await turn.rest { [self] in
+                    do { try await Task.sleep(for: .seconds(60)) } catch {
+                        while asleep { await Task.detached { try? await Task.sleep(for: .milliseconds(5)) }.value }
+                        throw error
+                    }
+                }
             }
         }
     }
@@ -387,15 +406,16 @@ import Testing
         try await until("at rest") { !passes.busy && looks.begun == 1 && phone.now == 1 }
         var through = !woken
         if woken {
+            looks.asleep = true
             Task { await passes.sent({ nil }, within: .seconds(60)); through = true }
-            // As soon as it took the time, before the run is awake.
-            for _ in 0 ..< 1000 where phone.holds < 2 { await Task.yield() }
+            // It took the time, and the run isn't awake yet.
+            try await until("its time") { phone.holds == 2 }
         }
         passes.stop()
-        let begun = looks.begun
+        looks.asleep = false
         try await until("over") { phone.now == 0 && phone.holding == 0 && through }
         try await aMoment()
-        #expect(looks.begun == begun && phone.ran.count == 1)
+        #expect(looks.begun == 1 && phone.ran.count == 1)
     }
 
     /*
@@ -412,10 +432,7 @@ import Testing
                 worked += 1
                 try await Task.sleep(for: .milliseconds(20))
                 if await phone.away, await phone.holding == 0 { unheld += 1 }
-                turn.rests(true)
-                defer { turn.rests(false) }
-                try await Task.sleep(for: .milliseconds(60))
-                try await turn.goesOn()
+                try await turn.rest { try await Task.sleep(for: .milliseconds(60)) }
             }
         }
         passes.use(Drive())

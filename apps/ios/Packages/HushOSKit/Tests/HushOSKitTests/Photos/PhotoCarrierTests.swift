@@ -39,8 +39,8 @@ private final class Store: @unchecked Sendable {
     }
     private let session = Kept<String?>("me")
     /* What the server says to a question for new addresses. */
-    var renews: ([Int]) throws -> [Int: String]? { get { server.value } set { server.value = newValue } }
-    private let server = Kept<([Int]) throws -> [Int: String]?> { _ in nil }
+    var renews: ([Int]) async throws -> [Int: String]? { get { server.value } set { server.value = newValue } }
+    private let server = Kept<([Int]) async throws -> [Int: String]?> { _ in nil }
     /* It takes its time over them for as long as this is true. */
     var slow: Bool { get { waits.value } set { waits.value = newValue } }
     private let waits = Kept(false)
@@ -83,7 +83,7 @@ private final class Store: @unchecked Sendable {
         configuration.protocolClasses = [Wire.self]
         return PhotoCarrier(root: root, configuration: configuration, signedIn: { [unowned self] in who }, wake: wake, quiet: quiet, outdated: { [unowned self] in outdated }) { [unowned self] _, _, parts, _ in
             while slow { try await Task.sleep(for: .milliseconds(10)) }
-            guard let fresh = try renews(parts) else { throw URLError(.notConnectedToInternet) }
+            guard let fresh = try await renews(parts) else { throw URLError(.notConnectedToInternet) }
             return fresh
         }
     }
@@ -622,7 +622,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
             asked.change { $0.append(parts[0]) }
             if it == "session" { store.who = "her" }
             if it == "update" { store.outdated = true }
-            if it == "let go of" { Task { await carrier.forget("a") }; while store.left("a") { usleep(1000) } }
+            if it == "let go of" { await carrier.forget("a") }
             return Dictionary(uniqueKeysWithValues: parts.prefix(2).map { ($0, store.url($0, "new/")) })
         }
         try store.seal("a", 1 ... 5, carrier)

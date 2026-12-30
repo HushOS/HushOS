@@ -24,7 +24,7 @@ import Synchronization
  *   by `DriveAPI` and `Auth.request` before every request of a pass, whoever makes it.
  * - `goesOn`, after every wait: the app is on the screen, or iOS gave this very turn the time (`gives`). Off the screen iOS stops the
  *   app wherever it is, and ends one that holds a file of the group's then. So a pass works there only from one rest to the next,
- *   in time of its own: `rests` ends it in the same step, and whatever goes on after that asks anew.
+ *   in time of its own: its rest ends that in the same step, and whatever goes on after that asks anew.
  *
  * A pass waits in one place alone, in the middle of a run as before its next try (`BackupTurn.rest`), and news ends it.
  */
@@ -176,8 +176,7 @@ import Synchronization
         var tries = 0
         while (try? await mine.goesOn()) != nil, (try? mine.mayWork()) != nil {
             again = false
-            _ = mine.newer()
-            mine.needsPower(false)
+            mine.begins()
             // What fails is what the next one tries again.
             let more = (try? await pass(drive, mine)) ?? true
             if Task.isCancelled { return }
@@ -198,7 +197,7 @@ import Synchronization
     private func hasTime(_ mine: BackupTurn) -> Bool {
         if !time.away {
             // From here `left` finds it at work.
-            mine.rests(false)
+            mine.works()
             return true
         }
         if mine.hasTime { return true }
@@ -247,6 +246,7 @@ public final class BackupTurn: Sendable {
             time?.given.cancel()
             time = nil
         }
+        /* The time iOS gave it ends with that, here and at once. */
         mutating func comesToRest() {
             resting = true
             rests += 1
@@ -297,7 +297,8 @@ public final class BackupTurn: Sendable {
      * 1. `wakes` ends it, and nobody else: whatever happens on the phone comes through there (`BackupPasses.wake`).
      * 2. What happens during work is kept, once however much it was: the next wait is none then. The turn never came to rest, so it
      *    keeps its time, and nobody hears that it is through before it has looked again.
-     * 3. News is used up by the one wait that it ends, or that is none for it. So one never makes for more than one more look.
+     * 3. News is used up by the one wait that it ends, or that is none for it, and by a pass that begins, which looks at everything
+     *    (`begins`). So one never makes for more than one more look.
      * 4. Stopped or cancelled while it waits, it ends here by an error, with news or without, and nothing is begun any more.
      * 5. While it rests nobody holds iOS off for it. Whoever wakes it may take the time at once (`BackupPasses.sent`); else the turn
      *    does so here, before it goes on (`goesOn`).
@@ -314,7 +315,7 @@ public final class BackupTurn: Sendable {
             return nap
         }
         guard let nap else { return try mayWork() }
-        defer { rests(false) }
+        defer { works() }
         do { try await withTaskCancellationHandler { try await nap.value } onCancel: { nap.cancel() } } catch {
             // Woken, it goes on, whatever the sleep makes of that.
             if state.withLock({ $0.nap != nil }) { throw error }
@@ -344,7 +345,7 @@ public final class BackupTurn: Sendable {
             try await Task.sleep(for: .milliseconds(100))
             try goesByNow()
         }
-        rests(false)
+        works()
     }
 
     /* By the person: a low battery doesn't hold it up. */
@@ -353,12 +354,11 @@ public final class BackupTurn: Sendable {
     /* Whether the library changed since this was asked last. */
     func newer() -> Bool { state.withLock { now in defer { now.newer = false }; return now.newer } }
     func comes() { state.withLock { $0.newer = true } }
-    /* It waits for nothing but what iOS sends, or for its next try. The time iOS gave it ends with that, here and at once. */
-    func rests(_ now: Bool) {
-        state.withLock {
-            if now { $0.comesToRest() } else { $0.resting = false }
-        }
-    }
+    /* A pass begins, and looks at everything: what happened before it is no news to it any more. */
+    func begins() { state.withLock { ($0.news, $0.newer, $0.power) = (false, false, false) } }
+    /* It rests no more. */
+    fileprivate func works() { state.withLock { $0.resting = false } }
+    /* It waits for nothing but what iOS sends, or for its next try. */
     var resting: Bool { state.withLock { $0.resting } }
     /* It works from here on in time that `given` gives back, at the latest `until` then. */
     func goes(on given: Task<Void, Never>, until: ContinuousClock.Instant) {
