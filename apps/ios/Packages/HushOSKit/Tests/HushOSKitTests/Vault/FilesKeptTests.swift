@@ -687,11 +687,11 @@ extension OnFakeDrive {
                 #expect(await earlier?.value == true)
             case .goodToSomethingElse:
                 if drive == .own {
-                    world.answers(to: "/workspace", 200, ["workspaceId": workspace])
-                    _ = try? await api.workspace()
+                    world.answers(to: "/workspace", 200, Data(#"{"workspaceId":"\#(workspace)","changeSeq":1,"grant":null,"root":null}"#.utf8))
+                    _ = try await api.workspace()
                 } else {
-                    world.answers(to: "/rosters", 200, ["rosters": [String]()])
-                    _ = try? await GroupsAPI(drive: api).rosters(family, after: 0)
+                    world.answers(to: "/groups", 200, Data(#"{"groups":[]}"#.utf8))
+                    _ = try await GroupsAPI(drive: api).listGroups()
                 }
             case .page, .empty:
                 world.answers(to: route, 200, since == .page ? World.said("page") : [String: String]())
@@ -769,7 +769,7 @@ extension OnFakeDrive {
      */
     enum After401: CaseIterable, Sendable {
         case written, liftedElsewhere, stalled, itsOwn, ofTheAccount
-        case unwritten, checked, checkedBefore, goodAnswer, served
+        case unwritten, checked, checkedBefore, goodAnswer, served, refusedSince
 
         var stalls: Bool { [.stalled, .itsOwn, .ofTheAccount].contains(self) }
         var isWritten: Bool { stalls || [.written, .liftedElsewhere].contains(self) }
@@ -780,7 +780,7 @@ extension OnFakeDrive {
      * The file's own request gets no answer. Fails if Files is told that HushOS can't be reached, and doesn't offer to sign in; if the copy
      * opens because the 401 couldn't be written down, or was waited for to its end; or if it stays shut once the session's own check here,
      * the app's, or a good answer, said that the session stands. A check asked before the 401 came doesn't say that, nor does the version's
-     * being served.
+     * being served. `refusedSince`: the drive, or the family, is refused after it, which Files isn't told instead.
      */
     @Test(arguments: Drive.allCases, After401.allCases) func a401AsksForTheSignIn(drive: Drive, after: After401) async throws {
         try await on(drive) { world in
@@ -854,6 +854,12 @@ extension OnFakeDrive {
                     }
                     await #expect(throws: DriveAPIError.self) { _ = try await api.performDataPublic(try api.mutationPublic("/versions/\(UUID().uuidString)/restore", body: ["workspaceId": workspace])) }
                     #expect(look.withLock { $0 } == 1)
+                case .refusedSince:
+                    let family = world.family.groupId
+                    world.answers(to: drive == .own ? "/changes" : "/groups/\(family)", 403, World.said("a-word-of-later"))
+                    await #expect(throws: (any Error).self) {
+                        if drive == .own { _ = try await api.changes(workspaceId: workspace, since: 0) } else { _ = try await GroupsAPI(drive: api).group(family) }
+                    }
                 }
                 if held {
                     world.offline()
@@ -897,6 +903,62 @@ extension OnFakeDrive {
                 #expect(copy.item.node.currentVersion?.id == now.currentVersion?.id && copy.item.node.parentId == now.parentId)
                 #expect(world.stored == (what == "replaced" ? 1 : 0))
             }
+        }
+    }
+
+    /*
+     * The same, and the folder the file is in by then is gone, in the trash, or refused with the session. Fails if Files is told that the
+     * file is gone, which it would take away, if the copy opens as if nobody had answered, or if it isn't told to ask for the sign-in.
+     */
+    @Test(arguments: Drive.allCases, ["not-found", "trashed", "signed-out"]) func aFolderThatIsGoneSaysNothingOfTheFile(drive: Drive, code: String) async throws {
+        try await on(drive) { world in
+            try await world.listed()
+            let moved = try world.moved()
+            world.server.lock.withLock { world.server.onVersionURL = { world.server.put(moved) } }
+            world.answers(to: "/children", ["not-found": 404, "trashed": 409][code] ?? 401, World.said(code))
+            await #expect { try await world.open() } throws: {
+                if case DriveAPIError.notAuthenticated = $0 { return code == "signed-out" }
+                if case DriveAPIError.server(DriveAPIError.own, _) = $0 { return code != "signed-out" }
+                return false
+            }
+            #expect(world.plain.isEmpty)
+        }
+    }
+
+    /*
+     * What the address says of the file: nothing (an older server), something that can't be read, or another item. Fails if the version
+     * found is opened where that isn't known to be the file's, or if an older server's isn't.
+     */
+    @Test(arguments: Drive.allCases, ["absent", "unreadable", "null", "another"]) func whatIsSaidOfTheFileHasToBeRead(drive: Drive, what: String) async throws {
+        try await on(drive) { world in
+            try await world.listed()
+            var node = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(world.file.node.with(trashedAt: "2026-12-01T00:00:00.000Z"))) as? [String: Any])
+            node[what == "another" ? "id" : "metadataVersion"] = what == "another" ? UUID().uuidString.lowercased() : "a word"
+            if what == "another" { node["trashedAt"] = NSNull() }
+            var answer: [String: Any] = ["url": "https://store.test/\(world.place.versionId)"]
+            if what != "absent" { answer["node"] = what == "null" ? NSNull() : node }
+            world.addressAnswers(200, try JSONSerialization.data(withJSONObject: answer))
+            if what == "absent" {
+                #expect(try await world.opens())
+            } else {
+                await #expect { try await world.open() } throws: { if case DriveAPIError.server(DriveAPIError.own, _) = $0 { true } else { false } }
+                #expect(world.plain.isEmpty)
+            }
+        }
+    }
+
+    /* A link's visitor is told less of the file (`visitorNode`). Fails if it isn't read, or if one that can't be read takes the address along. */
+    @Test func aVisitorsAnswerIsRead() async throws {
+        try await on(.own) { world in
+            var node = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(world.file.node)) as? [String: Any])
+            for field in node.keys where field.hasPrefix("metadata") && !["metadataVersion", "metadataEnvelope"].contains(field) { node[field] = nil }
+            var version = try #require(node["currentVersion"] as? [String: Any])
+            for field in ["signer", "signature", "rekey"] { version[field] = nil }
+            node["currentVersion"] = version
+            func read() throws -> VersionURL { try JSONDecoder().decode(VersionURL.self, from: JSONSerialization.data(withJSONObject: ["url": "https://store.test/1", "node": node])) }
+            #expect(try read().node?.currentVersion?.id == world.place.versionId)
+            node["keyEpoch"] = "a word"
+            #expect(try read().url == "https://store.test/1")
         }
     }
 

@@ -23,6 +23,8 @@ final class StandingNoes: @unchecked Sendable {
         let whose: Whose, asked: String
 
         static let version = Question(whose: .everyone, asked: "version")
+        /* A 401, by its name (`suspended`). */
+        var isSession: Bool { whose == .everyone && self != .version }
 
         init(whose: Whose, asked: String) { (self.whose, self.asked) = (whose, asked) }
 
@@ -79,12 +81,15 @@ final class StandingNoes: @unchecked Sendable {
 
     /* A 401 by its name in `SessionVerdicts`, which didn't take it: the disk is full. */
     func suspended(_ name: String, _ session: SharedKeychain.Session) { stands(Question(whose: .everyone, asked: name), .notAuthenticated(session: session.tag)) }
-    var suspensions: [String] { lock.withLock { noes.keys.filter { $0.whose == .everyone && $0 != .version }.map(\.asked) } }
-    func lift(_ names: [String]) { takeOff(.max) { $0.whose == .everyone && names.contains($0.asked) } }
+    var suspensions: [String] { lock.withLock { noes.keys.filter(\.isSession).map(\.asked) } }
+    func lift(_ names: [String]) { takeOff(.max) { $0.isSession && names.contains($0.asked) } }
 
-    /* The last one that stands for any of `whose`, or for everyone. */
+    /* The last one that stands for any of `whose`, or for everyone. A session that is out goes before any other, as one on the disk does. */
     func no(for whose: Set<Whose>) -> DriveAPIError? {
-        lock.withLock { noes.filter { $0.key.whose == .everyone || whose.contains($0.key.whose) }.max { $0.value.at < $1.value.at }?.value.no }
+        lock.withLock {
+            let its = noes.filter { $0.key.whose == .everyone || whose.contains($0.key.whose) }
+            return (its.first { $0.key.isSession } ?? its.max { $0.value.at < $1.value.at })?.value.no
+        }
     }
 
     private func stands(_ question: Question, _ no: DriveAPIError) {

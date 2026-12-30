@@ -136,6 +136,8 @@ extension Vault {
     }
 
     static let unreached = DriveAPIError.transport(DriveAPIError.noReply)
+    /* HushOS answered, and it can't be told what the file is by now: Files asks again, and no copy kept here is opened for it. */
+    private static let unclear = DriveAPIError.server(DriveAPIError.own, "HushOS is catching up with a change. Try again.")
 
     /* `apart`: what other callers may be waiting for too (the drive, a listing) isn't cancelled with this file, only the address. */
     private func ask(_ id: String, apart: Bool) async throws -> (asked: FileAsked, rootId: String) {
@@ -152,20 +154,26 @@ extension Vault {
     /*
      * The server's word on the file's current version, which its address is. It gives that of an earlier one too, and of a file in the
      * trash, with the file as it is now: replaced or moved since it was opened here, it is looked up where it is. Once: one that moves
-     * again is opened, and one replaced again is asked for later.
+     * again is opened, and one replaced again is asked for later. So is one whose folder is gone by then, which says nothing of the
+     * file (as `FamilyFilesSource.lookUp`), and one that can't be read in the answer.
      */
     func address(of item: Opened, again: Bool = true) async throws -> FileAsked {
         try Task.checkCancellation()
         let opened = try openVersion(item)
         let family = isFamilyWorkspace(item.node.workspaceId)
         let url = try await api.versionURL(opened.versionId, workspaceId: item.node.workspaceId)
-        if let now = url.node, now.ref == item.ref {
+        if url.saysFile {
+            guard let now = url.node, now.ref == item.ref else { throw Self.unclear }
             guard now.trashedAt == nil else { throw DriveAPIError.trashed("This item is in the trash.") }
             let replaced = now.currentVersion?.id.lowercased() != opened.versionId.lowercased()
             if replaced || again && now.parentId?.lowercased() != item.node.parentId?.lowercased() {
-                guard again, let parent = now.parentId else { throw Self.askAgain }
-                _ = try await openListing(of: parent, in: item.node.workspaceId, for: item.id)
-                guard let found = self.opened[item.ref] else { throw Self.askAgain }
+                guard again, let parent = now.parentId else { throw Self.unclear }
+                let list: OpenedListing
+                do { list = try await openListing(of: parent, in: item.node.workspaceId, for: item.id) } catch DriveAPIError.notFound(DriveAPIError.noReply) {
+                    throw Self.unreached
+                } catch DriveAPIError.notFound, DriveAPIError.trashed { throw Self.unclear }
+                if let closed = list.closed[item.ref] { throw closed.error }
+                guard let found = self.opened[item.ref] else { throw Self.unclear }
                 return try await address(of: found, again: false)
             }
         }
@@ -281,11 +289,19 @@ extension Vault {
         guard unnoted.isEmpty || !KeptStore.isBegun() else { throw Self.unreached }
     }
 
-    /* The same of what photo backup hears of files it sent: the app may be told so before its feed is. */
-    func note(_ said: [PhotoCopy: CopySaid], in workspaceId: String) {
-        let gone = said.compactMap { copy, now in ["gone", "trashed"].contains(now.state) ? copy.id : now.state == "replaced" ? copy.versionId : nil }
-        guard !gone.isEmpty, KeptStore.isBegun() else { return }
-        try? note(ItemsSaid(gone: gone, in: workspaceId))
+    /*
+     * The same of what photo backup hears of files it sent: the app may be told so before its feed is. Returns those of which it couldn't
+     * be written. It is tried again at each later answer, for not every one of them is asked about again.
+     */
+    func note(_ said: [PhotoCopy: CopySaid], in workspaceId: String) -> Set<PhotoCopy> {
+        guard KeptStore.isBegun() else { return [] }
+        let gone = said.filter { ["gone", "trashed", "replaced"].contains($0.value.state) }
+        if gone.isEmpty {
+            _ = noted(in: workspaceId.lowercased())
+            return []
+        }
+        do { try note(ItemsSaid(gone: gone.map { $1.state == "replaced" ? $0.versionId : $0.id }, in: workspaceId)) } catch { return Set(gone.keys) }
+        return []
     }
 
     /* Whether what was said of a drive's items is in the mirror by now. */

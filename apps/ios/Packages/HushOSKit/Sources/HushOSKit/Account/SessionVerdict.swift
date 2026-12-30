@@ -19,11 +19,13 @@ public enum SessionVerdicts {
     static let path = "local/sessions"
     private static var folder: URL { home ?? Unbacked.group.appendingPathComponent(path, isDirectory: true) }
 
-    /* One empty file for each thing heard, never one rewritten, so two processes' answers can't undo each other. Each 401 is a file of its own. */
-    private static func note(_ name: String, _ session: SharedKeychain.Session) {
+    /* One empty file for each thing heard, never one rewritten, so two processes' answers can't undo each other. Each 401 is a file of its own. False where it couldn't be written. */
+    @discardableResult
+    private static func note(_ name: String, _ session: SharedKeychain.Session) -> Bool {
         Unbacked.folder(folder)
-        try? Data().write(to: folder.appendingPathComponent("\(session.tag).\(name)"))
+        let isWritten = (try? Data().write(to: folder.appendingPathComponent("\(session.tag).\(name)"))) != nil
         if name != SessionVerdict.good.rawValue { SharedKeychain.moved() }
+        return isWritten
     }
 
     private static func notes(_ session: SharedKeychain.Session) -> [String] {
@@ -36,8 +38,8 @@ public enum SessionVerdicts {
     /* Any other request's 401. One the disk didn't take stands in this process (`StandingNoes`), until it is lifted here as any other, or by a good answer. */
     public static func suspend(_ session: SharedKeychain.Session) {
         let name = "\(SessionVerdict.suspended.rawValue)-\(UUID().uuidString)"
-        note(name, session)
-        if !notes(session).contains(name) { StandingNoes.of(session).suspended(name, session) }
+        // Not looked for afterwards: another process may have lifted it by then.
+        if !note(name, session) { StandingNoes.of(session).suspended(name, session) }
     }
 
     /* The 401s heard so far: what an answer asked for now can lift. One heard while it is on its way is newer than the answer. */

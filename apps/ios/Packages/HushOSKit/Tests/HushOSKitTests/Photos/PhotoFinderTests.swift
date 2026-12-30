@@ -814,12 +814,7 @@ extension OnFakeDrive {
      * still opens in Files without a network, or stays shut once the feed was read to its end.
      */
     @Test(arguments: ["trashed", "gone", "replaced", "there"]) func whatIsSaidOfACopyIsKnownOfTheFile(state: String) async throws {
-        let home = AppGroup.temporary.appendingPathComponent("kept-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: home) }
-        try await Offline.$home.withValue(home) {
-            let here = try await Here()
-            _ = try KeptStore(userId: here.server.session.userId).makeKey(accountKey: here.accountKey, served: try settingsKeyCreate(userId: here.server.session.userId, accountKey: here.accountKey).envelope)
+        try await keeping { here in
             here.phone.take("1", "a|home", "7")
             let copy = try await here.send(try here.goes(.send, try await here.look()))
             _ = try await here.vault.sync()
@@ -832,6 +827,81 @@ extension OnFakeDrive {
             here.changed(copy.id)
             _ = try await here.vault.sync()
             #expect(mirror.chain(here.server.workspace, copy.id) != nil)
+        }
+    }
+
+    /* A phone that keeps files for when there is no network. */
+    private func keeping(_ body: (Here) async throws -> Void) async throws {
+        let home = AppGroup.temporary.appendingPathComponent("kept-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await Offline.$home.withValue(home) {
+            let here = try await Here()
+            _ = try KeptStore(userId: here.server.session.userId).makeKey(accountKey: here.accountKey, served: try settingsKeyCreate(userId: here.server.session.userId, accountKey: here.accountKey).envelope)
+            try await body(here)
+        }
+    }
+
+    /*
+     * The same, and it can't be written down for Files: in the month's question, as a photo is found that nobody sent from here, as a Live
+     * Photo's halves are looked for, and there where HushOS can't say which version the file has by now. Fails if backup stops for it, if it
+     * asks without end, if the next question isn't about that photo again, or if Files doesn't know it after that.
+     */
+    @Test(arguments: ["trashed", "gone", "replaced"], ["month", "found", "halves", "undecided"]) func whatFilesCouldNotBeToldIsAskedAgain(state: String, how: String) async throws {
+        // Found again and not in the Trash, it goes up as another file, and nothing here is of the first.
+        if how == "found", state != "trashed" { return }
+        try await keeping { here in
+            here.phone.take("1", "a|home", "7")
+            let copy = how == "found" ? try await here.send(try here.goes(.send, try await here.look())) : try await here.back(.send)
+            _ = try await here.vault.sync()
+            let mirror = try #require(Mirror(url: here.file)), drive = here.server.workspace
+            try #require(mirror.chain(drive, copy.id) != nil)
+            here.said[copy.id] = (state, state != "gone")
+            try #require(mirror.exec("CREATE TRIGGER full BEFORE INSERT ON documents WHEN NEW.key LIKE 'files-shown:%' BEGIN SELECT RAISE(ABORT, 'full'); END"))
+            here.asked = []
+            switch how {
+            case "month":
+                here.clock += 31 * 24 * 60 * 60
+                _ = try await here.finder().recheck(most: 1, more: { here.asked.count < 5 })
+                #expect(here.asked.count == 1)
+            case "found": #expect(try await here.finder().find([Self.one]) == [.settled(Self.one)])
+            case "undecided":
+                here.feed.refusal = 503
+                _ = try await here.finder().kept([Self.one])
+                here.feed.refusal = nil
+            default: _ = try await here.finder().kept([Self.one])
+            }
+            #expect(mirror.chain(drive, copy.id) != nil, "nothing stood in its way")
+            try #require(mirror.exec("DROP TRIGGER full"))
+            here.asked = []
+            // The feed, read to its end, would say how the file is by now.
+            here.feed.refusal = 503
+            _ = try await here.finder().recheck()
+            #expect(here.asked.count == 1)
+            #expect(mirror.chain(drive, copy.id) == nil)
+            here.asked = []
+            if state != "replaced" {
+                _ = try await here.finder().recheck()
+                #expect(here.asked.isEmpty, "asked about twice in a month")
+            }
+        }
+    }
+
+    /* Then HushOS is asked about another photo alone. Fails if what it said of the first is lost. */
+    @Test func whatFilesCouldNotBeToldGoesWithTheNextAnswer() async throws {
+        try await keeping { here in
+            here.phone.take("1", "a|home", "7")
+            here.phone.take("2", "b|home", "8")
+            let (first, second) = (try await here.back(.send), try await here.back(.send, PhotoRef(id: "2")))
+            _ = try await here.vault.sync()
+            let mirror = try #require(Mirror(url: here.file))
+            here.said[first.id] = ("trashed", true)
+            try #require(mirror.exec("CREATE TRIGGER full BEFORE INSERT ON documents WHEN NEW.key LIKE 'files-shown:%' BEGIN SELECT RAISE(ABORT, 'full'); END"))
+            #expect(try await here.finder().there([first]) == [first: false])
+            try #require(mirror.chain(here.server.workspace, first.id) != nil)
+            try #require(mirror.exec("DROP TRIGGER full"))
+            #expect(try await here.finder().there([second]) == [second: true])
+            #expect(mirror.chain(here.server.workspace, first.id) == nil)
         }
     }
 

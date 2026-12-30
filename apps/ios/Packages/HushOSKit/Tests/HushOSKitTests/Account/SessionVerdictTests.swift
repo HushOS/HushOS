@@ -40,6 +40,23 @@ extension OnFakeDrive {
             }
         }
 
+        /*
+         * A 401 is written, and gone again before anybody here looks: another process asked, and lifted it. In its place a folder that can
+         * be written to and not looked into. Fails if it stands in this process then, where nobody would lift it.
+         */
+        @Test func aSuspensionThatWasWrittenIsntKeptHereToo() async throws {
+            try await shared {
+                let session = Self.session("written"), home = try #require(SessionVerdicts.home)
+                try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+                try FileManager.default.setAttributes([.posixPermissions: 0o300], ofItemAtPath: home.path)
+                defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: home.path) }
+                SessionVerdicts.suspend(session)
+                #expect(StandingNoes.of(session).suspensions.isEmpty)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: home.path)
+                #expect(SessionVerdicts.of(session) == .suspended)
+            }
+        }
+
         /* The session route as a server (or what is in front of it) answers: the host names what it says. */
         final class Route: URLProtocol {
             nonisolated(unsafe) static var meanwhile: (() -> Void)?
